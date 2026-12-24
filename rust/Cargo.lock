@@ -5177,6 +5177,7 @@ dependencies = [
  "http-body-util",
  "ou-admin",
  "ou-auth",
+ "ou-base-api",
  "ou-blob",
  "ou-cache",
  "ou-config",

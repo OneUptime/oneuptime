@@ -84,9 +84,8 @@ mod workspace_dm;
 pub use ou_delivery_ledger::DeliveryChannel;
 pub use push_and_messaging::PushPresentation;
 pub use service::{
-    ExceptionAssignmentNotice, SendUserNotificationRequest, SendUserNotificationSummary,
-    UserNotificationDeliveryOptions, UserNotificationService, UserWhatsAppPayload,
-    WorkspaceDirectMessageBlocks,
+    SendUserNotificationRequest, SendUserNotificationSummary, UserNotificationDeliveryOptions,
+    UserNotificationService, UserWhatsAppPayload, WorkspaceDirectMessageBlocks,
 };
 
 /// GlobalConfig singleton row ID (`ObjectID.getZeroObjectID()`).

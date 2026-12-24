@@ -1,0 +1,293 @@
+//! Who is told that an exception was assigned to them, and what they are told.
+
+use super::*;
+use crate::execution::CronRunReport;
+use crate::executors::telemetry::assigned_exceptions::{
+    exception_name, message_to, Assignment, Facts,
+};
+use crate::test_helpers::CapturedEmails;
+use crate::user_notifications::EVENT_EXCEPTION_ASSIGNED;
+use ou_testkit::TestPgDatabase;
+use sqlx::PgPool;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+struct Shop {
+    _database: TestPgDatabase,
+    pool: PgPool,
+    deps: ExecutorDeps,
+    mails: CapturedEmails,
+    project: String,
+    /// The service that sends the exceptions, which carries the label `payments`.
+    service: String,
+    payments: String,
+    vault: String,
+    /// The team everybody is on.
+    members: String,
+}
+
+impl Shop {
+    async fn new() -> TestResult<Option<Self>> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        let project = seed_row(&pool, "", "Project", json!({ "name": "Shop" })).await?;
+        let (mail_service, mails) = capture_mail_service(&pool, false);
+        let label = |name: &'static str| {
+            let row = json!({ "name": name, "color": "#64748b" });
+            seed_row(&pool, &project, "Label", row)
+        };
+        let (payments, vault) = (label("Payments").await?, label("Vault").await?);
+        let service = seed_row(&pool, &project, "Service", json!({ "name": "checkout" })).await?;
+        let labelled = json!({ "serviceId": service, "labelId": payments });
+        seed_row(&pool, &project, "ServiceLabel", labelled).await?;
+        Ok(Some(Self {
+            _database: database,
+            deps: test_deps(pool.clone()).with_mail_service(mail_service),
+            mails,
+            service,
+            payments,
+            vault,
+            members: seed_row(&pool, &project, "Team", json!({ "name": "Members" })).await?,
+            project,
+            pool,
+        }))
+    }
+
+    async fn add(&self, table: &str, row: Value) -> TestResult<String> {
+        Ok(seed_row(&self.pool, &self.project, table, row).await?)
+    }
+
+    /// Somebody on the team "Members" and on a team of their own that holds `permissions`, each
+    /// for all the project unless it is limited to a label.
+    async fn person(
+        &self,
+        name: &str,
+        permissions: &[(Value, Option<&str>)],
+    ) -> TestResult<String> {
+        let email = format!("{name}@example.com");
+        let person = self
+            .add("User", json!({ "name": name, "email": email }))
+            .await?;
+        let address = json!({
+            "userId": person, "email": email, "isVerified": true, "verificationCode": "123456",
+        });
+        self.add("UserEmail", address).await?;
+        let own = self.add("Team", json!({ "name": name })).await?;
+        for team in [&own, &self.members] {
+            let member = json!({ "teamId": team, "userId": person, "hasAcceptedInvitation": true });
+            self.add("TeamMember", member).await?;
+        }
+        for (permission, label) in permissions {
+            let mut permission = permission.clone();
+            permission["teamId"] = json!(own);
+            let held = self.add("TeamPermission", permission).await?;
+            if let Some(label) = label {
+                let limit = json!({ "teamPermissionId": held, "labelId": label });
+                self.add("TeamPermissionLabel", limit).await?;
+            }
+        }
+        Ok(person)
+    }
+
+    /// An exception `by` assigned to the person or the team that `to` names.
+    async fn assign(&self, name: &str, by: &str, to: Value) -> TestResult<String> {
+        let exception = json!({
+            "primaryEntityId": self.service, "fingerprint": Uuid::new_v4(), "exceptionType": name,
+            "assignToUserId": to["assigneeUserId"], "assignToTeamId": to["assigneeTeamId"],
+        });
+        let exception = self.add("TelemetryException", exception).await?;
+        let entry = json!({
+            "telemetryExceptionId": exception, "activityType": "Assigned", "userId": by,
+            "assigneeUserId": to["assigneeUserId"], "assigneeTeamId": to["assigneeTeamId"],
+            "isAssigneeNotified": false,
+        });
+        self.add("TelemetryExceptionActivity", entry).await?;
+        Ok(exception)
+    }
+
+    /// Whom one run of the job mailed, and about what.
+    async fn mailed(&self) -> TestResult<Vec<(String, String)>> {
+        let report = CronRunReport::new();
+        send_assigned_exception_notifications(&self.deps, &JobDeadline::none(), &report).await?;
+        assert_eq!(report.into_failure(), None);
+        let sent = std::mem::take(&mut *self.mails.lock().await);
+        let mut mailed: Vec<_> = sent.into_iter().map(|(to, about, _)| (to, about)).collect();
+        mailed.sort();
+        Ok(mailed)
+    }
+}
+
+fn whole(permission: &str) -> (Value, Option<&'static str>) {
+    (json!({ "permission": permission }), None)
+}
+
+#[tokio::test]
+async fn only_those_who_may_read_an_exception_are_told_it_was_assigned_to_them() -> TestResult {
+    let Some(shop) = Shop::new().await? else {
+        return Ok(());
+    };
+    let labelled = json!({ "permission": "TelemetryMember", "scope": "Labels" });
+    let owned = (
+        json!({ "permission": "TelemetryMember", "scope": "Owned" }),
+        None,
+    );
+    let ana = shop.person("ana", &[whole("ProjectOwner")]).await?;
+    shop.person("mia", &[whole("ProjectMember")]).await?;
+    let payments = Some(shop.payments.as_str());
+    shop.person("pat", &[(labelled.clone(), payments)]).await?;
+    let olga = shop.person("olga", std::slice::from_ref(&owned)).await?;
+    let owns = json!({ "serviceId": shop.service, "userId": olga });
+    shop.add("ServiceOwnerUser", owns).await?;
+
+    // These may not read it: a role without exceptions, another service's label, no service of
+    // their own, a block.
+    let billie = shop.person("billie", &[whole("BillingViewer")]).await?;
+    let vera = shop
+        .person("vera", &[(labelled, Some(shop.vault.as_str()))])
+        .await?;
+    let owen = shop.person("owen", &[owned]).await?;
+    let block = json!({ "permission": "ReadTelemetryException", "isBlockPermission": true });
+    let bob = shop
+        .person("bob", &[whole("ProjectMember"), (block, None)])
+        .await?;
+    // This one may read it, and has turned these messages off.
+    let nora = shop.person("nora", &[whole("ProjectMember")]).await?;
+    let off =
+        json!({ "userId": nora, "eventType": EVENT_EXCEPTION_ASSIGNED, "alertByEmail": false });
+    shop.add("UserNotificationSetting", off).await?;
+    // This one has left the project.
+    let lee = shop.person("lee", &[whole("ProjectMember")]).await?;
+    sqlx::query(r#"UPDATE "TeamMember" SET "deletedAt" = now() WHERE "userId" = $1::uuid"#)
+        .bind(&lee)
+        .execute(&shop.pool)
+        .await?;
+
+    let team = json!({ "assigneeTeamId": shop.members });
+    shop.assign("ErrF", &ana, team).await?;
+    let about = "Exception assigned to Members: ErrF".to_string();
+    let told = ["mia", "olga", "pat"].map(|name| (format!("{name}@example.com"), about.clone()));
+    assert_eq!(shop.mailed().await?, told);
+
+    for person in [&billie, &vera, &owen, &bob, &nora, &lee, &ana] {
+        let alone = json!({ "assigneeUserId": person });
+        shop.assign("ErrA", &ana, alone).await?;
+    }
+    assert_eq!(shop.mailed().await?, []);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_assignment_that_was_taken_back_is_told_to_nobody() -> TestResult {
+    let Some(shop) = Shop::new().await? else {
+        return Ok(());
+    };
+    let ana = shop.person("ana", &[whole("ProjectOwner")]).await?;
+    let mia = shop.person("mia", &[whole("ProjectMember")]).await?;
+    let to_mia = json!({ "assigneeUserId": mia });
+    let taken_back = shop.assign("ErrB", &ana, to_mia.clone()).await?;
+    let handed_on = shop.assign("ErrC", &ana, to_mia.clone()).await?;
+    shop.assign("ErrD", &ana, to_mia).await?;
+    for (exception, now_with) in [(taken_back, None), (handed_on, Some(ana))] {
+        sqlx::query(
+            r#"UPDATE "TelemetryException" SET "assignToUserId" = $2::uuid WHERE "_id" = $1::uuid"#,
+        )
+        .bind(exception)
+        .bind(now_with)
+        .execute(&shop.pool)
+        .await?;
+    }
+
+    let told = [("mia@example.com", "Exception assigned to you: ErrD")];
+    assert_eq!(
+        shop.mailed().await?,
+        told.map(|(to, about)| (to.to_string(), about.to_string()))
+    );
+    assert_eq!(shop.mailed().await?, [], "each is told once");
+    Ok(())
+}
+
+#[test]
+fn every_channel_says_what_was_assigned_by_whom_to_whom_and_in_which_project() {
+    let [project, exception, person, team] = [1, 2, 3, 4].map(Uuid::from_u128);
+    let url = format!("https://oneuptime.example.com/dashboard/{project}/exceptions/{exception}");
+    let link = format!(r#"<a href="{url}">{url}</a>"#);
+    let to_person = Assignment {
+        id: Uuid::from_u128(5),
+        project_id: project,
+        telemetry_exception_id: exception,
+        user_id: Some(Uuid::from_u128(6)),
+        api_key_name: None,
+        assignee_user_id: Some(person),
+        assignee_team_id: Some(team),
+    };
+    let by_key_to_team = Assignment {
+        user_id: None,
+        api_key_name: Some("lab".to_string()),
+        assignee_user_id: None,
+        ..to_person.clone()
+    };
+    let facts = Facts {
+        exception_type: Some("ErrA".to_string()),
+        message: Some("<b>first</b> failed\nat checkout".to_string()),
+        project_name: Some("Shop".to_string()),
+        team_name: Some("Members".to_string()),
+        assigned_by: None,
+    };
+    let by_ana = Facts {
+        assigned_by: Some("Ana".to_string()),
+        ..facts.clone()
+    };
+    let base_url = "https://oneuptime.example.com/";
+
+    let told = message_to(person, &to_person, &by_ana, base_url);
+    let subject = "Exception assigned to you: ErrA: <b>first</b> failed";
+    assert_eq!(told.email_envelope.subject, subject);
+    assert_eq!(told.email_envelope.vars["subject"], subject);
+    assert_eq!(
+        told.email_envelope.vars["message"],
+        json!(format!("Ana assigned the exception ErrA: &lt;b&gt;first&lt;/b&gt; failed to you, in the project Shop. You can view it here: {link}"))
+    );
+    assert_eq!(told.sms_message, "OneUptime: An exception was assigned to you: ErrA: <b>first</b> failed. Turn off in User Settings > Notification Settings.");
+    assert_eq!(told.call_message, "This is a message from OneUptime. Ana assigned an exception to you, in the project Shop. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.");
+    assert_eq!(told.push_title, "Exception assigned to you");
+    assert_eq!(
+        told.push_body,
+        "ErrA: <b>first</b> failed. Click to view it."
+    );
+    assert_eq!(told.push_url, Some(url.clone()));
+    let name = r"ErrA: \<b>first\</b> failed";
+    assert_eq!(
+        told.workspace_markdown.unwrap_or_default(),
+        format!("🔔 **Exception assigned to you: {name}**\n\nAna assigned the exception {name} to you, in the project Shop. [View the exception]({url})")
+    );
+    assert_eq!(told.about.team_id, None);
+
+    let told = message_to(person, &by_key_to_team, &facts, base_url);
+    assert_eq!(
+        told.email_envelope.subject,
+        "Exception assigned to Members: ErrA: <b>first</b> failed"
+    );
+    assert_eq!(
+        told.email_envelope.vars["message"],
+        json!(format!("The API key lab assigned the exception ErrA: &lt;b&gt;first&lt;/b&gt; failed to the team Members, which you are on, in the project Shop. You can view it here: {link}"))
+    );
+    assert_eq!(told.sms_message, "OneUptime: An exception was assigned to your team Members: ErrA: <b>first</b> failed. Turn off in User Settings > Notification Settings.");
+    assert_eq!(told.call_message, "This is a message from OneUptime. The API key lab assigned an exception to the team Members, which you are on, in the project Shop. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.");
+    assert_eq!(told.push_title, "Exception assigned to Members");
+    assert_eq!(told.about.team_id, Some(team));
+}
+
+#[test]
+fn an_exception_is_named_by_its_type_and_the_first_line_of_its_message() {
+    assert_eq!(
+        exception_name("TypeError", " x is undefined \r\n    at checkout.js:3"),
+        "TypeError: x is undefined"
+    );
+    assert_eq!(exception_name("TypeError", ""), "TypeError");
+    assert_eq!(exception_name("  ", "boom"), "boom");
+    assert_eq!(exception_name("", " \nboom"), "An exception");
+    let long = exception_name("E", &"a".repeat(200));
+    assert_eq!(long, format!("E: {}…", "a".repeat(116)));
+    assert_eq!(long.chars().count(), 120);
+}

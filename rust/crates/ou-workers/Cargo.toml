@@ -16,6 +16,7 @@ futures.workspace = true
 hex.workspace = true
 ou-admin.workspace = true
 ou-auth.workspace = true
+ou-base-api.workspace = true
 ou-blob.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true

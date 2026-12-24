@@ -2546,15 +2546,6 @@ async fn live_user_notification_service_all_channels_settings_and_records(
         )
         .await?,
     )?;
-    let other_user_id = Uuid::parse_str(
-        &seed_row(
-            &pool,
-            "",
-            "User",
-            json!({ "email": "assigner@example.com", "name": "Assigner" }),
-        )
-        .await?,
-    )?;
     let proj_id = Uuid::parse_str(
         &seed_row(
             &pool,
@@ -2813,7 +2804,7 @@ async fn live_user_notification_service_all_channels_settings_and_records(
     assert_eq!(parsed_mqtt.transport, "mqtt");
     assert!(parsed_mqtt.mqtt.is_some());
 
-    let (mail_svc, sent_emails) = capture_mail_service(&pool, false);
+    let (mail_svc, _) = capture_mail_service(&pool, false);
     let mut env = EnvSource::new();
     env.set("GLOBAL_TWILIO_ACCOUNT_SID", "AC_SVC");
     env.set("GLOBAL_TWILIO_AUTH_TOKEN", "tok_svc");
@@ -2912,40 +2903,6 @@ async fn live_user_notification_service_all_channels_settings_and_records(
     let chat_res = svc.send_user_notification(&base_req).await?;
     assert_eq!(chat_res.attempted, 3);
     assert_eq!(chat_res.succeeded, 3);
-
-    // send_exception_assigned_notification: self-assignment skip + real send with blank type & message
-    let exc_id = Uuid::new_v4();
-    let self_skip = svc
-        .send_exception_assigned_notification(&ExceptionAssignmentNotice {
-            project_id: proj_id,
-            exception_id: exc_id,
-            recipient_user_id: user_id,
-            assigned_by_user_id: Some(user_id),
-            assigned_by_name: Some("Self"),
-            exception_type: "TypeError",
-            exception_message: "oops",
-            service_name: Some("api"),
-        })
-        .await?;
-    assert!(!self_skip.setting_found);
-    assert_eq!(self_skip.attempted, 0);
-
-    let before_emails = sent_emails.lock().await.len();
-    let exc_res = svc
-        .send_exception_assigned_notification(&ExceptionAssignmentNotice {
-            project_id: proj_id,
-            exception_id: exc_id,
-            recipient_user_id: user_id,
-            assigned_by_user_id: Some(other_user_id),
-            assigned_by_name: None,
-            exception_type: "   ",
-            exception_message: "",
-            service_name: None,
-        })
-        .await?;
-    assert!(exc_res.setting_found);
-    assert_eq!(exc_res.succeeded, 1);
-    assert_eq!(sent_emails.lock().await.len(), before_emails + 1);
 
     server.abort();
     Ok(())

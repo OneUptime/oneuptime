@@ -3,9 +3,8 @@
 //!   real affected monitors, real `declaredBy`, user timezone/12h formatting, safe markdown,
 //!   WhatsApp templates, push `entityType`/`entityId`, correct `EVENT_*_OWNER_ADDED` setting,
 //!   retry on transport failure, and real delivery on stalled `Pending` resume.
-//! - `#14422` F3/F4: `send_exception_assigned_notification` (respects `EVENT_EXCEPTION_ASSIGNED`,
-//!   skips self-assignment, links to `/dashboard/<project>/exceptions/<id>`), `EmailRollupWriter`
-//!   burst bundling (first 4 immediate, 5th deferred, honors opt-out), and long SMS shortening.
+//! - `#14422` F4: `EmailRollupWriter` burst bundling (first 4 immediate, 5th deferred, honors
+//!   opt-out), and long SMS shortening.
 //! - `#14454` F1/F5 & `#14455` F3 & `#14407`: strict `ProjectCallSMSConfig` `usedFor` & default
 //!   routing, high-risk country pricing, auto-recharge + owner warning email sent BEFORE flipping
 //!   the balance warning flag, Twilio status callbacks, and server-scoped `CustomNotificationChannel`
@@ -37,12 +36,11 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::owner_dispatch::OwnerNotificationKind;
 use ou_workers::user_notifications::{
-    register_auto_recharge_handler, AutoRechargeHandler, ChannelDispatcher,
-    ExceptionAssignmentNotice, NotificationAbout, NotificationChannelsScope,
-    SendUserNotificationRequest, UserNotificationService, EVENT_ALERT_ADDED_TO_EPISODE,
-    EVENT_ALERT_EPISODE_CREATED, EVENT_ALERT_EPISODE_NOTE_POSTED, EVENT_ALERT_EPISODE_OWNER_ADDED,
-    EVENT_ALERT_EPISODE_STATE_CHANGED, EVENT_ALERT_NOTE_POSTED, EVENT_ALERT_OWNER_ADDED,
-    EVENT_ALERT_STATE_CHANGED, EVENT_EXCEPTION_ASSIGNED, EVENT_INCIDENT_ADDED_TO_EPISODE,
+    register_auto_recharge_handler, AutoRechargeHandler, ChannelDispatcher, NotificationAbout,
+    NotificationChannelsScope, SendUserNotificationRequest, UserNotificationService,
+    EVENT_ALERT_ADDED_TO_EPISODE, EVENT_ALERT_EPISODE_CREATED, EVENT_ALERT_EPISODE_NOTE_POSTED,
+    EVENT_ALERT_EPISODE_OWNER_ADDED, EVENT_ALERT_EPISODE_STATE_CHANGED, EVENT_ALERT_NOTE_POSTED,
+    EVENT_ALERT_OWNER_ADDED, EVENT_ALERT_STATE_CHANGED, EVENT_INCIDENT_ADDED_TO_EPISODE,
     EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_EPISODE_CREATED,
     EVENT_INCIDENT_EPISODE_NOTE_POSTED, EVENT_INCIDENT_EPISODE_OWNER_ADDED,
     EVENT_INCIDENT_EPISODE_STATE_CHANGED, EVENT_INCIDENT_MEMBER_ADDED, EVENT_INCIDENT_NOTE_POSTED,
@@ -1015,33 +1013,26 @@ async fn email_rollup_bundling_and_exception_assigned_channel_preferences() -> T
     let deps = build_deps_with_transport(&pool, Arc::clone(&transport));
     let notif_service = UserNotificationService::from_executor_deps(&deps);
 
-    // 1. Send 5 monitor-status owner emails in a burst: first 4 sent immediately, 5th deferred to rollup!
-    for idx in 1..=5 {
-        let mut vars = Map::new();
-        vars.insert(
-            "subject".to_owned(),
-            json!(format!("Monitor #{idx} offline")),
-        );
-        vars.insert(
-            "message".to_owned(),
-            json!(format!("Monitor #{idx} went down")),
-        );
-        vars.insert(
-            "monitorViewLink".to_owned(),
-            json!(format!(
-                "https://app.example.com/dashboard/{project_id}/monitors/m-{idx}"
-            )),
-        );
-        let req = SendUserNotificationRequest {
+    let went_offline = |idx: u32| {
+        let subject = format!("Monitor #{idx} offline");
+        let link = format!("https://app.example.com/dashboard/{project_id}/monitors/m-{idx}");
+        SendUserNotificationRequest {
             project_id,
             user_id,
             event_type: EVENT_MONITOR_STATUS_CHANGED.to_owned(),
             channels: NotificationChannelsScope::All,
             email_envelope: EmailEnvelope {
-                subject: format!("Monitor #{idx} offline"),
+                subject: subject.clone(),
                 is_subject_literal: true,
                 template_type: Some("SimpleMessage.hbs".to_owned()),
-                vars,
+                vars: Map::from_iter([
+                    ("subject".to_owned(), json!(subject)),
+                    (
+                        "message".to_owned(),
+                        json!(format!("Monitor #{idx} went down")),
+                    ),
+                    ("monitorViewLink".to_owned(), json!(link)),
+                ]),
                 body: None,
                 language: None,
             },
@@ -1058,8 +1049,14 @@ async fn email_rollup_bundling_and_exception_assigned_channel_preferences() -> T
                 user_id: Some(user_id),
                 ..NotificationAbout::default()
             },
-        };
-        let summary = notif_service.send_user_notification(&req).await?;
+        }
+    };
+
+    // 1. Send 5 monitor-status owner emails in a burst: first 4 sent immediately, 5th deferred to rollup!
+    for idx in 1..=5 {
+        let summary = notif_service
+            .send_user_notification(&went_offline(idx))
+            .await?;
         assert_eq!(summary.succeeded, 1);
     }
 
@@ -1082,7 +1079,7 @@ async fn email_rollup_bundling_and_exception_assigned_channel_preferences() -> T
         "5th burst email must defer to EmailRollupItem with sentAt IS NULL"
     );
 
-    // 2. Disable rollup -> next exception-assigned email goes immediately, with valid /exceptions/{id} link!
+    // 2. Disable rollup -> the next email goes immediately
     sqlx::query(
         r#"UPDATE "UserNotificationEmailRollupSetting" SET "isEnabled" = FALSE WHERE "projectId" = $1 AND "userId" = $2"#,
     )
@@ -1091,77 +1088,11 @@ async fn email_rollup_bundling_and_exception_assigned_channel_preferences() -> T
     .execute(&pool)
     .await?;
 
-    let exc_id = Uuid::new_v4();
-    let assigner_id = Uuid::new_v4();
-
-    // Self-assignment sends nothing
-    let self_res = notif_service
-        .send_exception_assigned_notification(&ExceptionAssignmentNotice {
-            project_id,
-            exception_id: exc_id,
-            recipient_user_id: user_id,
-            assigned_by_user_id: Some(user_id),
-            assigned_by_name: Some("Self"),
-            exception_type: "TypeError",
-            exception_message: "Cannot read properties of undefined",
-            service_name: Some("checkout-web"),
-        })
+    let summary = notif_service
+        .send_user_notification(&went_offline(6))
         .await?;
-    assert_eq!(self_res.attempted, 0);
-    assert!(transport.take_sent().is_empty());
-
-    // Assigning by another user delivers with `/dashboard/{project_id}/exceptions/{exc_id}` (NOT `/telemetry/exceptions/`)
-    let assigned_res = notif_service
-        .send_exception_assigned_notification(&ExceptionAssignmentNotice {
-            project_id,
-            exception_id: exc_id,
-            recipient_user_id: user_id,
-            assigned_by_user_id: Some(assigner_id),
-            assigned_by_name: Some("Teammate"),
-            exception_type: "TypeError",
-            exception_message: "Cannot read properties of undefined",
-            service_name: Some("checkout-web"),
-        })
-        .await?;
-    assert_eq!(assigned_res.succeeded, 1);
-    let exc_emails = transport.take_sent();
-    assert_eq!(exc_emails.len(), 1);
-    assert!(
-        exc_emails[0]
-            .html
-            .contains(&format!("/dashboard/{project_id}/exceptions/{exc_id}")),
-        "exception link must use /dashboard/<project>/exceptions/<id>"
-    );
-    assert!(
-        !exc_emails[0].html.contains("/telemetry/exceptions/"),
-        "must not emit broken /telemetry/exceptions/ link"
-    );
-
-    // Turning off EVENT_EXCEPTION_ASSIGNED suppresses further exception emails
-    sqlx::query(
-        r#"UPDATE "UserNotificationSetting"
-           SET "alertByEmail" = FALSE
-           WHERE "projectId" = $1 AND "userId" = $2 AND "eventType" = $3"#,
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .bind(EVENT_EXCEPTION_ASSIGNED)
-    .execute(&pool)
-    .await?;
-    let opted_out = notif_service
-        .send_exception_assigned_notification(&ExceptionAssignmentNotice {
-            project_id,
-            exception_id: exc_id,
-            recipient_user_id: user_id,
-            assigned_by_user_id: Some(assigner_id),
-            assigned_by_name: Some("Teammate"),
-            exception_type: "TypeError",
-            exception_message: "Again",
-            service_name: None,
-        })
-        .await?;
-    assert_eq!(opted_out.attempted, 0);
-    assert!(transport.take_sent().is_empty());
+    assert_eq!(summary.succeeded, 1);
+    assert_eq!(transport.take_sent().len(), 1);
     Ok(())
 }
 
