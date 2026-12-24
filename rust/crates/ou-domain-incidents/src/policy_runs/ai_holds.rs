@@ -21,7 +21,7 @@
 //!    policy's first escalation rule via [`EscalationEngine`] (handing back via
 //!    [`hand_started_run_to_escalation`] if advancing fails).
 
-use crate::escalation::EscalationEngine;
+use crate::escalation::{EscalationEngine, RunPlace};
 use crate::paging_feed::RunFeedNews;
 use crate::pg::pg_err;
 use crate::policy_runs::execute_pending::{
@@ -889,20 +889,21 @@ async fn page_first_level(
     now: DateTime<Utc>,
 ) {
     // Promote Started -> Executing first, so that the engine claims and pages the level cleanly.
-    let promoted = sqlx::query(
+    let promoted = sqlx::query_as(
         r#"UPDATE "OnCallDutyPolicyExecutionLog"
            SET "status" = 'Executing',
                "version" = "version" + 1,
                "updatedAt" = CURRENT_TIMESTAMP
-           WHERE "_id" = $1 AND "status" = 'Started' AND "deletedAt" IS NULL"#,
+           WHERE "_id" = $1 AND "status" = 'Started' AND "deletedAt" IS NULL
+           RETURNING "lastExecutedEscalationRuleId", "lastEscalationRuleExecutedAt""#,
     )
     .bind(run_id)
-    .execute(deps.pool)
+    .fetch_optional(deps.pool)
     .await;
-    if !promoted.is_ok_and(|done| done.rows_affected() > 0) {
+    let Some(taken_at) = promoted.ok().flatten().map(RunPlace::taken) else {
         hand_started_run_to_escalation(deps.pool, run_id, due_at, StuckIn::Started).await;
         return;
-    }
+    };
     let engine = EscalationEngine::new(
         Arc::clone(&deps.oncall_store),
         Arc::clone(&deps.dispatcher),
@@ -914,7 +915,8 @@ async fn page_first_level(
     };
     let run = run_id.to_string();
     let paged =
-        timing::run_in_page_start(page_start, engine.advance_execution(&run, None, true)).await;
+        timing::run_in_page_start(page_start, engine.start_first_level(&run, &taken_at, None))
+            .await;
     let Err(error) = paged else {
         return;
     };
