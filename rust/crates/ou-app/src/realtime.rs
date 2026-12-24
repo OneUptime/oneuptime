@@ -23,7 +23,7 @@ use ou_auth::session_length::{
 };
 use ou_base_api::PgAuthResolver;
 use ou_cache::{CacheBackend, CacheError};
-use ou_db_pg::{InteractionProps, SqlxPgExecutor};
+use ou_db_pg::InteractionProps;
 use ou_realtime::{
     AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError, PgPostmortemDocumentStore,
     PgRealtimeAuthProvider, RealtimeAuthSources, RealtimeBus, RealtimeServerBuilder,
@@ -158,11 +158,6 @@ pub async fn router_with_session_lengths(
         identities: Arc::new(PgIdentityStore::new(pool.clone(), &identity)),
         resolver: auth.clone(),
         service: composition.database.service(),
-        executor: Arc::new(SqlxPgExecutor::with_waiters(
-            pool.clone(),
-            None,
-            composition.datastores.postgres_waiters.clone(),
-        )),
     })
     .with_analytics_access(Arc::new(AnalyticsRealtimeAccessAdapter::on_postgres(pool)));
     if let Some(lengths) = session_lengths {

@@ -173,6 +173,8 @@ scenarios!(
     readers_are_what_the_api_reads_as,
     a_delete_is_told_to_whoever_read_the_record,
     a_postmortem_is_edited_by_whoever_may_change_its_note,
+    a_private_incident_s_postmortem_is_edited_as_the_api_changes_it,
+    what_ends_the_right_to_write_a_postmortem_ends_it_at_once,
     a_table_with_hooks_is_read_a_batch_at_a_time,
     billing_plan_and_unpaid_lockout_are_enforced_on_cloud,
     a_lookup_that_fails_is_an_error,
@@ -311,6 +313,7 @@ struct Person {
 struct World {
     provider: Arc<PgRealtimeAuthProvider>,
     sources: RealtimeAuthSources,
+    executor: Arc<dyn PgExecutor>,
     resolver: Arc<FlakyResolver>,
     clock: Arc<ManualRealtimeClock>,
     rows: Rows,
@@ -359,7 +362,6 @@ impl World {
             identities,
             resolver: resolver.clone(),
             service: Arc::new(PgService::new(executor.clone(), PgServiceConfig::default())),
-            executor,
         };
         let clock = Arc::new(ManualRealtimeClock::new(now_ms()?));
         let provider =
@@ -367,6 +369,7 @@ impl World {
         Ok(Some(Self {
             provider,
             sources,
+            executor,
             resolver,
             clock,
             rows,
@@ -414,6 +417,92 @@ impl World {
             }
         }
         Ok(project_id)
+    }
+
+    /// Puts `row` into `table`, and answers its id.
+    async fn put(&self, table: &str, row: Value) -> Result<String, Box<dyn std::error::Error>> {
+        let id = Uuid::new_v4().to_string();
+        let mut row: PgRow = serde_json::from_value(row)?;
+        row.insert("_id".to_string(), json!(id));
+        match &self.rows {
+            Rows::Memory(executor) => executor.seed_row(table, row),
+            Rows::Postgres(pool) => {
+                row.insert("version".to_string(), json!(1));
+                let columns: Vec<String> = row.keys().map(|name| format!("\"{name}\"")).collect();
+                let columns = columns.join(", ");
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    r#"INSERT INTO "{table}" ({columns}) SELECT {columns} FROM jsonb_populate_record(NULL::"{table}", $1)"#
+                )))
+                .bind(Value::Object(row))
+                .execute(pool)
+                .await?;
+            }
+        }
+        Ok(id)
+    }
+
+    /// Writes `change` to the incident, as OneUptime itself.
+    async fn change_incident(&self, incident_id: &str, change: Value) -> TestResult {
+        let written = self
+            .change_incident_as(incident_id, change, &InteractionProps::root())
+            .await?;
+        assert_eq!(written, 1, "the incident changed");
+        Ok(())
+    }
+
+    /// Writes `change` to the incident as the API does for `props`, and answers how many
+    /// incidents that changed.
+    async fn change_incident_as(
+        &self,
+        incident_id: &str,
+        change: Value,
+        props: &InteractionProps,
+    ) -> Result<u64, Box<dyn std::error::Error>> {
+        let incidents = find_table("Incident").ok_or("Incident is a model")?;
+        let change: PgRow = serde_json::from_value(change)?;
+        Ok(self
+            .sources
+            .service
+            .update_one_by_id(
+                incidents,
+                Uuid::parse_str(incident_id)?,
+                change,
+                None,
+                props,
+            )
+            .await?)
+    }
+
+    /// What `reader` may do with the incident's postmortem.
+    async fn postmortem_access(
+        &self,
+        reader: &RealtimeReader,
+        incident_id: &str,
+    ) -> Result<PostmortemAccess, AuthProviderError> {
+        self.provider
+            .check_postmortem_access(reader, incident_id)
+            .await
+    }
+
+    /// A team of `project_id` whose members are `people`.
+    async fn team(
+        &self,
+        project_id: &str,
+        people: &[&Person],
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let slug = format!("team-{}", Uuid::new_v4());
+        let row = json!({ "projectId": project_id, "name": "Team", "slug": slug });
+        let team = self.put("Team", row).await?;
+        for person in people {
+            let row = json!({
+                "projectId": project_id,
+                "teamId": team,
+                "userId": person.user_id,
+                "hasAcceptedInvitation": true,
+            });
+            self.put("TeamMember", row).await?;
+        }
+        Ok(team)
     }
 
     /// A label of `project_id`.
@@ -1295,10 +1384,16 @@ async fn a_postmortem_is_edited_by_whoever_may_change_its_note(world: &World) ->
             PostmortemAccess::ReadWrite
         );
     }
-    // Kept with the reader.
+    // That they may read it is kept with the reader, for what its open pages are sent.
     assert_eq!(
-        reader.get_remembered_answer(&format!("postmortem-document-edit:{labelled}")),
+        reader.get_remembered_answer(&format!("postmortem-document-read:{labelled}")),
         Some(true)
+    );
+    assert!(
+        world
+            .provider
+            .may_read_postmortem(&reader, &labelled)
+            .await?
     );
 
     // A viewer reads them, and changes none.
@@ -1373,8 +1468,171 @@ async fn a_postmortem_is_edited_by_whoever_may_change_its_note(world: &World) ->
     Ok(())
 }
 
+/// On a private incident the permissions of the teams that own it count, and those of the people
+/// named as its owners: in the editor as in any other change of the note.
+async fn a_private_incident_s_postmortem_is_edited_as_the_api_changes_it(
+    world: &World,
+) -> TestResult {
+    let project = world.project(|_| {}).await?;
+    let person = world.person(false).await?;
+    let [owning, other] = [
+        world.team(&project, &[&person]).await?,
+        world.team(&project, &[&person]).await?,
+    ];
+    let strangers = world.team(&project, &[]).await?;
+    let holds = |permission: &str, team: &str| {
+        UserPermission::allow(permission).with_team(team, Some("Team"))
+    };
+    let edits_from = |team: &str| {
+        vec![
+            holds("ReadProjectIncident", &other),
+            holds("EditProjectIncident", team),
+        ]
+    };
+
+    // Who owns the private incident, what the person holds, and what they may do.
+    let cases = [
+        (
+            "the permission of a team that owns it",
+            (&owning, false),
+            edits_from(&owning),
+            PostmortemAccess::ReadWrite,
+        ),
+        (
+            "the permission of another team only",
+            (&owning, false),
+            edits_from(&other),
+            PostmortemAccess::ReadOnly,
+        ),
+        (
+            "named as an owner, the permission of any team",
+            (&strangers, true),
+            edits_from(&other),
+            PostmortemAccess::ReadWrite,
+        ),
+        (
+            "named as an owner, no permission to change it",
+            (&strangers, true),
+            vec![holds("ReadProjectIncident", &other)],
+            PostmortemAccess::ReadOnly,
+        ),
+        (
+            "a Project Admin",
+            (&strangers, false),
+            vec![holds("ProjectAdmin", &other)],
+            PostmortemAccess::ReadWrite,
+        ),
+        (
+            "no owner",
+            (&strangers, false),
+            edits_from(&other),
+            PostmortemAccess::Denied,
+        ),
+    ];
+    for (who, (owner_team, is_named), permissions, may) in cases {
+        let incident = world.incident(&project, &[]).await?;
+        let owned = json!({ "projectId": project, "incidentId": incident, "teamId": owner_team });
+        world.put("IncidentOwnerTeam", owned).await?;
+        if is_named {
+            let named =
+                json!({ "projectId": project, "incidentId": incident, "userId": person.user_id });
+            world.put("IncidentOwnerUser", named).await?;
+        }
+        world.member(&person, &project, permissions);
+        let reader = world
+            .reader(&person, false, &project)
+            .await?
+            .ok_or("a member reads their project")?;
+        world
+            .change_incident(&incident, json!({ "isPrivate": true }))
+            .await?;
+
+        let access = world.postmortem_access(&reader, &incident).await?;
+        assert_eq!(access, may, "{who}");
+        let note = json!({ "postmortemNote": "What happened." });
+        let written = world
+            .change_incident_as(&incident, note, reader.props())
+            .await;
+        assert_eq!(
+            written.is_ok_and(|changed| changed == 1),
+            may == PostmortemAccess::ReadWrite,
+            "{who}, through the API"
+        );
+    }
+    Ok(())
+}
+
+/// The right to write is asked about at each edit, and never kept: the same reader has it no more
+/// once the incident is made private, or loses the owner or the label it came from.
+async fn what_ends_the_right_to_write_a_postmortem_ends_it_at_once(world: &World) -> TestResult {
+    let project = world.project(|_| {}).await?;
+    let person = world.person(false).await?;
+    let label = world.label(&project).await?;
+    let public = world.incident(&project, &[]).await?;
+    let labelled = world.incident(&project, &[&label]).await?;
+    let private = world.incident(&project, &[]).await?;
+    world
+        .change_incident(&private, json!({ "isPrivate": true }))
+        .await?;
+    let named = json!({ "projectId": project, "incidentId": private, "userId": person.user_id });
+    let named = world.put("IncidentOwnerUser", named).await?;
+
+    let reads = UserPermission::allow("ReadProjectIncident");
+    let edits = UserPermission::allow("EditProjectIncident");
+    let edits_labelled = edits.clone().with_labels([label.clone()]);
+    world.member(&person, &project, vec![reads.clone(), edits]);
+    let reader = world
+        .reader(&person, false, &project)
+        .await?
+        .ok_or("a member reads their project")?;
+    for incident in [&public, &private] {
+        assert_eq!(
+            world.postmortem_access(&reader, incident).await?,
+            PostmortemAccess::ReadWrite
+        );
+    }
+    world
+        .change_incident(&public, json!({ "isPrivate": true }))
+        .await?;
+    let owners = find_table("IncidentOwnerUser").ok_or("IncidentOwnerUser is a model")?;
+    world
+        .sources
+        .service
+        .delete_one_by_id(
+            owners,
+            Uuid::parse_str(&named)?,
+            true,
+            &InteractionProps::root(),
+        )
+        .await?;
+    for incident in [&public, &private] {
+        assert_eq!(
+            world.postmortem_access(&reader, incident).await?,
+            PostmortemAccess::Denied
+        );
+    }
+
+    world.member(&person, &project, vec![reads, edits_labelled]);
+    let reader = world
+        .reader(&person, false, &project)
+        .await?
+        .ok_or("a member reads their project")?;
+    assert_eq!(
+        world.postmortem_access(&reader, &labelled).await?,
+        PostmortemAccess::ReadWrite
+    );
+    world
+        .change_incident(&labelled, json!({ "labels": [] }))
+        .await?;
+    assert_eq!(
+        world.postmortem_access(&reader, &labelled).await?,
+        PostmortemAccess::ReadOnly
+    );
+    Ok(())
+}
+
 async fn a_table_with_hooks_is_read_a_batch_at_a_time(world: &World) -> TestResult {
-    let mut service = PgService::new(world.sources.executor.clone(), PgServiceConfig::default());
+    let mut service = PgService::new(world.executor.clone(), PgServiceConfig::default());
     service.register_hooks("Incident", Arc::new(NoopPgHooks));
     let sources = RealtimeAuthSources {
         service: Arc::new(service),
@@ -1431,7 +1689,7 @@ async fn billing_plan_and_unpaid_lockout_are_enforced_on_cloud(world: &World) ->
         rbac: RbacEngine::new().with_billing_enabled(true),
         ..PgServiceConfig::default()
     };
-    let billing_service = Arc::new(PgService::new(world.sources.executor.clone(), billing_cfg));
+    let billing_service = Arc::new(PgService::new(world.executor.clone(), billing_cfg));
     let provider = PgRealtimeAuthProvider::new(RealtimeAuthSources {
         service: billing_service,
         ..world.sources.clone()
