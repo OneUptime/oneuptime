@@ -28,6 +28,7 @@ ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-testkit = { workspace = true, optional = true }
 ou-tls.workspace = true
+ou-tz.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
 rand.workspace = true

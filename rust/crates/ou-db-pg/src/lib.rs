@@ -75,6 +75,7 @@ pub mod stored_boolean;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod time_zones;
 pub mod tls;
 pub mod trial_features;
 mod typed_columns;
