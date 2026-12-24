@@ -1237,7 +1237,7 @@ pub(super) async fn add_member_roles(
 }
 
 /// One role a monitor gives: to a member of the project, where it is free for them.
-pub(super) async fn add_member_role(
+async fn add_member_role(
     ctx: HookContext<'_>,
     incident_id: &str,
     project_id: &str,
@@ -1245,9 +1245,6 @@ pub(super) async fn add_member_role(
     role_id: &str,
     monitor_name: Option<&str>,
 ) -> Result<(), DbError> {
-    if !is_project_member(ctx, project_id, user_id).await? {
-        return Ok(());
-    }
     let Some(role) = IncidentRole::read(ctx, project_id, role_id).await? else {
         return Ok(());
     };

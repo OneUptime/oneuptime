@@ -43,7 +43,7 @@ pub struct ReferenceColumn {
 }
 
 /// A table whose Node service extends `ProjectReferencesService`, with what the check needs of
-/// it (`project_reference_tables.rs`, written from Node's sources).
+/// it (`project_reference_tables.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProjectReferenceTable {
     /// The table.
