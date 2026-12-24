@@ -50,18 +50,30 @@ pub async fn on_each_server(test: impl AsyncFn(Harness) -> TestResult) -> TestRe
 
 /// A server without Valkey. None where the test Postgres is not there.
 pub async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
-    harness_with(Arc::new(LocalCacheBackend::new(10_000))).await
+    harness_of(&Uuid::new_v4().to_string()).await
+}
+
+/// A server without Valkey, whose project is `project_id`.
+pub async fn harness_of(project_id: &str) -> Result<Option<Harness>, Box<dyn std::error::Error>> {
+    server_of(project_id, Arc::new(LocalCacheBackend::new(10_000))).await
 }
 
 /// A server whose cache is `cache`.
 async fn harness_with(
     cache: Arc<dyn ServerCache>,
 ) -> Result<Option<Harness>, Box<dyn std::error::Error>> {
+    server_of(&Uuid::new_v4().to_string(), cache).await
+}
+
+async fn server_of(
+    project_id: &str,
+    cache: Arc<dyn ServerCache>,
+) -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
     ou_telemetry::server_cache::configure(Arc::clone(&cache));
-    let project_id = Uuid::new_v4().to_string();
+    let project_id = project_id.to_string();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1::uuid, 'Inventories', $1, 1)"#,
     )

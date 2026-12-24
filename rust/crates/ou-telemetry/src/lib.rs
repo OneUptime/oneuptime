@@ -64,6 +64,7 @@ pub mod profile_frames;
 pub mod project_retention;
 pub mod replay_footage;
 pub mod resource_attributes;
+pub mod resource_entities;
 pub mod retention_edition;
 pub mod scrub_built_in_patterns;
 pub mod scrub_json_keys;
@@ -124,10 +125,9 @@ pub use budget_gate::{
 pub use cache_generations::CacheGenerations;
 pub use change_detection::OwnChanges;
 pub use correlation::{
-    canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
-    key_for_database_endpoint, key_for_database_server_row, key_for_message_queue,
-    key_for_openstack_resource, DatabaseCallEntityKeys, EntityType, MessagingEntityKeys,
-    OpenStackTraceEntityKeys,
+    canonicalize_entity_value, entity_key, escape_identity_token, key_for_database_endpoint,
+    key_for_database_server_row, key_for_message_queue, key_for_openstack_resource,
+    DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 pub use decode_budget::{
     estimate_initial_decode_bytes, telemetry_decode_max_inflight_bytes, DecodeByteLease,

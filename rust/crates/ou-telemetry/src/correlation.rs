@@ -4,7 +4,7 @@
 //! Matches `Common/Utils/Telemetry/EntityKey.ts`, `DatabaseCallEntityKeys.ts`,
 //! `MessagingEntityKeys.ts` and `OpenStackTraceEntityKeys.ts` byte-for-byte.
 
-use crate::otlp_codec::{MetricItemV3, ScalarEntityKeys, SpanItemV3};
+use crate::otlp_codec::{MetricItemV3, SpanItemV3};
 use ou_config::js::trim as js_trim;
 use ou_databases::endpoint::{instance_name as database_instance_name, CallerContext};
 use ou_databases::resolver::{
@@ -21,7 +21,7 @@ use ou_message_queues::resolver::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 /// Canonical OTel-aligned entity type vocabulary matching `Common/Types/Telemetry/EntityType.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -62,10 +62,6 @@ pub enum EntityType {
     VMwareDatastore,
     /// `docker.swarm.cluster`
     DockerSwarmCluster,
-    /// `docker.swarm.node`
-    DockerSwarmNode,
-    /// `docker.swarm.service`
-    DockerSwarmService,
     /// `storage.array`
     StorageArray,
     /// `xcp_ng.pool`
@@ -108,8 +104,6 @@ impl EntityType {
             Self::VMwareVirtualMachine => "vmware.vm",
             Self::VMwareDatastore => "vmware.datastore",
             Self::DockerSwarmCluster => "docker.swarm.cluster",
-            Self::DockerSwarmNode => "docker.swarm.node",
-            Self::DockerSwarmService => "docker.swarm.service",
             Self::StorageArray => "storage.array",
             Self::XcpNgPool => "xcp_ng.pool",
             Self::DatabaseServer => "database.server",
@@ -169,267 +163,6 @@ pub fn entity_key(
     hex::encode(&digest[..8])
 }
 
-fn non_empty_attr<'a>(attrs: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-    attrs
-        .get(key)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-/// Extracts resource-level entity keys and the 6 scalar entity key columns from
-/// raw (unprefixed) resource attributes.
-pub fn extract_resource_entity_keys(
-    project_id: &str,
-    resource_attrs: &BTreeMap<String, String>,
-) -> (Vec<String>, ScalarEntityKeys) {
-    let mut entity_keys = Vec::new();
-    let mut scalar = ScalarEntityKeys::default();
-
-    let mut push_key = |k: String| entity_keys.push(k);
-
-    if let Some(svc_name) = non_empty_attr(resource_attrs, "service.name") {
-        let mut id = BTreeMap::new();
-        id.insert("service.name".to_string(), svc_name.to_string());
-        if let Some(ns) = non_empty_attr(resource_attrs, "service.namespace") {
-            id.insert("service.namespace".to_string(), ns.to_string());
-        }
-        let k = entity_key(project_id, EntityType::Service, &id);
-        scalar.service_entity_key = k.clone();
-        push_key(k);
-    }
-
-    if let Some(host_name) = non_empty_attr(resource_attrs, "host.name") {
-        let mut id = BTreeMap::new();
-        id.insert("host.name".to_string(), host_name.to_string());
-        let k = entity_key(project_id, EntityType::Host, &id);
-        scalar.host_entity_key = k.clone();
-        push_key(k);
-    }
-
-    let k8s_cluster = non_empty_attr(resource_attrs, "k8s.cluster.name");
-    let k8s_ns = non_empty_attr(resource_attrs, "k8s.namespace.name");
-
-    if let Some(cluster) = k8s_cluster {
-        let mut id = BTreeMap::new();
-        id.insert("k8s.cluster.name".to_string(), cluster.to_string());
-        let k = entity_key(project_id, EntityType::KubernetesCluster, &id);
-        scalar.k8s_cluster_entity_key = k.clone();
-        push_key(k);
-    }
-
-    if let Some(node) = non_empty_attr(resource_attrs, "k8s.node.name") {
-        let mut id = BTreeMap::new();
-        if let Some(cluster) = k8s_cluster {
-            id.insert("k8s.cluster.name".to_string(), cluster.to_string());
-        }
-        id.insert("k8s.node.name".to_string(), node.to_string());
-        let k = entity_key(project_id, EntityType::KubernetesNode, &id);
-        scalar.k8s_node_entity_key = k.clone();
-        push_key(k);
-    }
-
-    if let Some(pod) = non_empty_attr(resource_attrs, "k8s.pod.name") {
-        let mut id = BTreeMap::new();
-        if let Some(cluster) = k8s_cluster {
-            id.insert("k8s.cluster.name".to_string(), cluster.to_string());
-        }
-        if let Some(ns) = k8s_ns {
-            id.insert("k8s.namespace.name".to_string(), ns.to_string());
-        }
-        id.insert("k8s.pod.name".to_string(), pod.to_string());
-        let k = entity_key(project_id, EntityType::KubernetesPod, &id);
-        scalar.k8s_pod_entity_key = k.clone();
-        push_key(k);
-    }
-
-    if let Some(ns) = k8s_ns {
-        let mut id = BTreeMap::new();
-        if let Some(cluster) = k8s_cluster {
-            id.insert("k8s.cluster.name".to_string(), cluster.to_string());
-        }
-        id.insert("k8s.namespace.name".to_string(), ns.to_string());
-        push_key(entity_key(project_id, EntityType::KubernetesNamespace, &id));
-    }
-
-    if let Some(deployment) = non_empty_attr(resource_attrs, "k8s.deployment.name") {
-        let mut id = BTreeMap::new();
-        if let Some(cluster) = k8s_cluster {
-            id.insert("k8s.cluster.name".to_string(), cluster.to_string());
-        }
-        if let Some(ns) = k8s_ns {
-            id.insert("k8s.namespace.name".to_string(), ns.to_string());
-        }
-        id.insert("k8s.deployment.name".to_string(), deployment.to_string());
-        push_key(entity_key(
-            project_id,
-            EntityType::KubernetesDeployment,
-            &id,
-        ));
-    }
-
-    if let Some(container_id) = non_empty_attr(resource_attrs, "container.id") {
-        let mut id = BTreeMap::new();
-        id.insert("container.id".to_string(), container_id.to_string());
-        let k = entity_key(project_id, EntityType::Container, &id);
-        scalar.container_entity_key = k.clone();
-        push_key(k);
-    }
-
-    // Ceph cluster (`ceph.cluster.name`, matches `EntityKey.keyForCephCluster`).
-    if let Some(ceph_cluster) = non_empty_attr(resource_attrs, "ceph.cluster.name") {
-        let mut id = BTreeMap::new();
-        id.insert("ceph.cluster.name".to_string(), ceph_cluster.to_string());
-        push_key(entity_key(project_id, EntityType::CephCluster, &id));
-    }
-
-    // Proxmox VE cluster / node / guest (`proxmox.cluster.name`, matches `EntityKey.keyForProxmoxCluster`).
-    let proxmox_cluster = non_empty_attr(resource_attrs, "proxmox.cluster.name");
-    if let Some(cluster) = proxmox_cluster {
-        let mut id = BTreeMap::new();
-        id.insert("proxmox.cluster.name".to_string(), cluster.to_string());
-        push_key(entity_key(project_id, EntityType::ProxmoxCluster, &id));
-    }
-    let proxmox_node = non_empty_attr(resource_attrs, "proxmox.node.name");
-    if let Some(node) = proxmox_node {
-        let mut id = BTreeMap::new();
-        if let Some(cluster) = proxmox_cluster {
-            id.insert("proxmox.cluster.name".to_string(), cluster.to_string());
-        }
-        id.insert("proxmox.node.name".to_string(), node.to_string());
-        push_key(entity_key(project_id, EntityType::ProxmoxNode, &id));
-    }
-    if let Some(vmid) = non_empty_attr(resource_attrs, "proxmox.guest.vmid") {
-        let mut id = BTreeMap::new();
-        if let Some(cluster) = proxmox_cluster {
-            id.insert("proxmox.cluster.name".to_string(), cluster.to_string());
-        }
-        if let Some(node) = proxmox_node {
-            id.insert("proxmox.node.name".to_string(), node.to_string());
-        }
-        id.insert("proxmox.guest.vmid".to_string(), vmid.to_string());
-        push_key(entity_key(project_id, EntityType::ProxmoxGuest, &id));
-    }
-
-    // VMware vSphere (`vmware.vcenter.name` + children, matches `EntityKey.keyForVMwareVCenter`).
-    let vmware_vcenter = non_empty_attr(resource_attrs, "vmware.vcenter.name");
-    if let Some(vcenter) = vmware_vcenter {
-        let mut id = BTreeMap::new();
-        id.insert("vmware.vcenter.name".to_string(), vcenter.to_string());
-        push_key(entity_key(project_id, EntityType::VMwareVCenter, &id));
-    }
-    if let Some(vc_cluster) = non_empty_attr(resource_attrs, "vcenter.cluster.name") {
-        let mut id = BTreeMap::new();
-        if let Some(vcenter) = vmware_vcenter {
-            id.insert("vmware.vcenter.name".to_string(), vcenter.to_string());
-        }
-        id.insert("vcenter.cluster.name".to_string(), vc_cluster.to_string());
-        push_key(entity_key(project_id, EntityType::VMwareCluster, &id));
-    }
-    if let Some(vc_host) = non_empty_attr(resource_attrs, "vcenter.host.name") {
-        let mut id = BTreeMap::new();
-        if let Some(vcenter) = vmware_vcenter {
-            id.insert("vmware.vcenter.name".to_string(), vcenter.to_string());
-        }
-        id.insert("vcenter.host.name".to_string(), vc_host.to_string());
-        push_key(entity_key(project_id, EntityType::VMwareHost, &id));
-    }
-    if let Some(vc_vm) = non_empty_attr(resource_attrs, "vcenter.vm.id")
-        .or_else(|| non_empty_attr(resource_attrs, "vcenter.vm_template.id"))
-    {
-        let mut id = BTreeMap::new();
-        if let Some(vcenter) = vmware_vcenter {
-            id.insert("vmware.vcenter.name".to_string(), vcenter.to_string());
-        }
-        id.insert("vcenter.vm.id".to_string(), vc_vm.to_string());
-        push_key(entity_key(
-            project_id,
-            EntityType::VMwareVirtualMachine,
-            &id,
-        ));
-    }
-    if let Some(vc_ds) = non_empty_attr(resource_attrs, "vcenter.datastore.name") {
-        let mut id = BTreeMap::new();
-        if let Some(vcenter) = vmware_vcenter {
-            id.insert("vmware.vcenter.name".to_string(), vcenter.to_string());
-        }
-        id.insert("vcenter.datastore.name".to_string(), vc_ds.to_string());
-        push_key(entity_key(project_id, EntityType::VMwareDatastore, &id));
-    }
-
-    // Docker Swarm (`docker.swarm.cluster.name` + children, matches `EntityKey.keyForDockerSwarmCluster`).
-    let swarm_cluster = non_empty_attr(resource_attrs, "docker.swarm.cluster.name");
-    if let Some(cluster) = swarm_cluster {
-        let mut id = BTreeMap::new();
-        id.insert("docker.swarm.cluster.name".to_string(), cluster.to_string());
-        push_key(entity_key(project_id, EntityType::DockerSwarmCluster, &id));
-    }
-    if let Some(swarm_node) = non_empty_attr(resource_attrs, "docker.swarm.node.id") {
-        let mut id = BTreeMap::new();
-        if let Some(cluster) = swarm_cluster {
-            id.insert("docker.swarm.cluster.name".to_string(), cluster.to_string());
-        }
-        id.insert("docker.swarm.node.id".to_string(), swarm_node.to_string());
-        push_key(entity_key(project_id, EntityType::DockerSwarmNode, &id));
-    }
-    if let Some(swarm_svc) = non_empty_attr(resource_attrs, "docker.swarm.service.id") {
-        let mut id = BTreeMap::new();
-        if let Some(cluster) = swarm_cluster {
-            id.insert("docker.swarm.cluster.name".to_string(), cluster.to_string());
-        }
-        id.insert("docker.swarm.service.id".to_string(), swarm_svc.to_string());
-        push_key(entity_key(project_id, EntityType::DockerSwarmService, &id));
-    }
-
-    // Storage Array (`storage.array.name`, matches `EntityKey.keyForStorageArray`).
-    if let Some(arr_name) = non_empty_attr(resource_attrs, "storage.array.name") {
-        let mut id = BTreeMap::new();
-        id.insert("storage.array.name".to_string(), arr_name.to_string());
-        push_key(entity_key(project_id, EntityType::StorageArray, &id));
-    }
-
-    // XCP-ng Pool (`xcp_ng.pool.id`, matches `EntityKey.keyForXcpNgPool`).
-    if let Some(pool_id) = non_empty_attr(resource_attrs, "xcp_ng.pool.id") {
-        let mut id = BTreeMap::new();
-        id.insert("xcp_ng.pool.id".to_string(), pool_id.to_string());
-        push_key(entity_key(project_id, EntityType::XcpNgPool, &id));
-    }
-
-    // OpenStack Cloud / Hypervisor / Instance: a hypervisor by `openstack.hypervisor.name`, as
-    // `TelemetryEntity` keyed it and the Dashboard reads it.
-    let os_cloud = non_empty_attr(resource_attrs, "openstack.cloud.name");
-    if let Some(cloud) = os_cloud {
-        let mut id = BTreeMap::new();
-        id.insert("openstack.cloud.name".to_string(), cloud.to_string());
-        push_key(entity_key(project_id, EntityType::OpenStackCloud, &id));
-    }
-    if let Some(hv) = non_empty_attr(resource_attrs, "openstack.hypervisor.name") {
-        let mut id = BTreeMap::new();
-        if let Some(cloud) = os_cloud {
-            id.insert("openstack.cloud.name".to_string(), cloud.to_string());
-        }
-        id.insert("openstack.hypervisor.name".to_string(), hv.to_string());
-        push_key(entity_key(project_id, EntityType::OpenStackHypervisor, &id));
-    }
-    if let Some(inst) = non_empty_attr(resource_attrs, "openstack.instance.id") {
-        let mut id = BTreeMap::new();
-        if let Some(cloud) = os_cloud {
-            id.insert("openstack.cloud.name".to_string(), cloud.to_string());
-        }
-        id.insert("openstack.instance.id".to_string(), inst.to_string());
-        push_key(entity_key(project_id, EntityType::OpenStackInstance, &id));
-    }
-
-    // A database's row is no entity the attributes name: its key is the row discovery found
-    // for them (`key_for_database_server_row`), whatever id they carry.
-
-    // Keys of different entity types differ unless their hashes collide; the
-    // first of any such pair is kept.
-    let mut seen = HashSet::new();
-    entity_keys.retain(|k| seen.insert(k.clone()));
-    (entity_keys, scalar)
-}
-
 /// `keyForDatabaseServerRow`: the key that makes a row a database's telemetry, whatever
 /// endpoint it reported, or none.
 pub fn key_for_database_server_row(project_id: &str, database_server_id: &str) -> String {
@@ -453,7 +186,7 @@ pub fn key_for_database_endpoint(
     if let Some(p) = port {
         attrs.insert("server.port".to_string(), p.to_string());
     }
-    if let Some(c) = k8s_cluster.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(c) = k8s_cluster.map(js_trim).filter(|s| !s.is_empty()) {
         attrs.insert("k8s.cluster.name".to_string(), c.to_string());
     }
     entity_key(project_id, EntityType::DatabaseServer, &attrs)
@@ -472,7 +205,7 @@ pub fn key_for_message_queue(
         "messaging.destination.name".to_string(),
         destination.to_string(),
     );
-    if let Some(scope) = broker_scope.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(scope) = broker_scope.map(js_trim).filter(|s| !s.is_empty()) {
         attrs.insert(
             "oneuptime.messaging.broker.scope".to_string(),
             scope.to_string(),
@@ -815,6 +548,11 @@ const OPENSTACK_RESOURCE_ATTRS: &[(&str, &str)] = &[
     ("openstack.snapshot.id", "snapshot"),
     ("openstack.subnet.id", "subnet"),
 ];
+
+fn non_empty_attr<'a>(attrs: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    let text = js_trim(attrs.get(key)?);
+    (!text.is_empty()).then_some(text)
+}
 
 /// Per-request OpenStack trace entity key extractor for spans carrying
 /// `openstack.cloud.name` (or `resource.openstack.cloud.name`).
