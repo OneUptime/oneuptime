@@ -152,6 +152,60 @@ pub(crate) async fn tie_new_monitor(service: &PgService, monitor: Uuid) -> Optio
     }
 }
 
+/// A monitor whose steps are about to be written, as it is stored.
+pub(crate) struct MonitorBeforeWrite<'a> {
+    pub(crate) id: Uuid,
+    pub(crate) project: Uuid,
+    /// The kind it is once it is written.
+    pub(crate) monitor_type: &'a str,
+    pub(crate) steps: Option<&'a Value>,
+    /// The device it is tied to.
+    pub(crate) device: Uuid,
+}
+
+/// Which device a monitor is of once `written` are its steps (`followAddressChange`): the one
+/// that its probes see at the address they check, or none. `None` when its tie stays as it is:
+/// it checks the address it did, or somebody tied it to a device at another address.
+pub(crate) async fn tie_after_address_change(
+    pool: &PgPool,
+    monitor: &MonitorBeforeWrite<'_>,
+    written: Option<&Value>,
+) -> Result<Option<Option<Uuid>>, sqlx::Error> {
+    let same_host = |one: &str, other: &str| bare_host(one).eq_ignore_ascii_case(&bare_host(other));
+    let Some(checked) = monitor_checked_host(monitor.monitor_type, monitor.steps) else {
+        return Ok(None);
+    };
+    let checks = monitor_checked_host(monitor.monitor_type, written);
+    if checks
+        .as_deref()
+        .is_some_and(|host| same_host(host, &checked))
+    {
+        return Ok(None);
+    }
+    let device_at: Option<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "hostname" FROM "NetworkDevice"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(monitor.device)
+    .bind(monitor.project)
+    .fetch_optional(pool)
+    .await?;
+    let followed_the_address = device_at
+        .flatten()
+        .is_some_and(|hostname| same_host(&hostname, &checked));
+    if !followed_the_address {
+        return Ok(None);
+    }
+    let Some(host) = checks else {
+        return Ok(Some(None));
+    };
+    let seen = see_device_at(pool, monitor.project, monitor.id, &host).await?;
+    Ok(Some(match seen {
+        SeenFromProbes::Device(device) => Some(device),
+        SeenFromProbes::Ambiguous | SeenFromProbes::None => None,
+    }))
+}
+
 fn log_tie_not_worked_out(monitor: Uuid, error: &(dyn std::error::Error + Send + Sync)) {
     tracing::error!(
         monitor_id = %monitor,

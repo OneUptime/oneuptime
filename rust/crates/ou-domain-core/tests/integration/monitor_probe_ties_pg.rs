@@ -1,6 +1,7 @@
 //! The network device a monitor is of follows the probes it runs on (Node's
-//! `MonitorTieOnProbeChange`), on PostgreSQL with the hooks the server has. Two sites each have
-//! a device at 10.0.0.5: which of the two a monitor of that address checks, its probes say.
+//! `MonitorTieOnProbeChange`) and the address it checks (`MonitorDeviceLink`), on PostgreSQL
+//! with the hooks the server has. Two sites each have a device at 10.0.0.5: which of the two a
+//! monitor of that address checks, its probes say.
 
 use super::leaving_a_project_pg::TestResult;
 use async_trait::async_trait;
@@ -73,6 +74,7 @@ struct Network {
 /// A site, by the probe that looks into it and the device it polls there.
 #[derive(Clone, Copy)]
 struct Site {
+    id: Uuid,
     probe: Uuid,
     device: Uuid,
 }
@@ -90,18 +92,19 @@ fn id_of(row: &PgRow) -> TestResult<Uuid> {
     Ok(Uuid::parse_str(id.ok_or("the row has no id")?)?)
 }
 
-/// The steps of a monitor that pings `address`.
-fn ping(address: &str) -> Value {
-    json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [
-        { "_type": "MonitorStep", "value": {
+/// The steps of a monitor that pings each of `hosts`.
+fn ping(hosts: &[&str]) -> Value {
+    let step = |host: &&str| {
+        json!({ "_type": "MonitorStep", "value": {
             "id": Uuid::new_v4(),
-            "monitorDestination": { "_type": "IP", "value": address },
+            "monitorDestination": { "_type": "Hostname", "value": host },
             "monitorCriteria": {
-                "_type": "MonitorCriteria",
-                "value": { "monitorCriteriaInstanceArray": [] },
+                "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": [] },
             },
-        } },
-    ] } })
+        } })
+    };
+    let steps: Vec<Value> = hosts.iter().map(step).collect();
+    json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": steps } })
 }
 
 impl Network {
@@ -145,7 +148,7 @@ impl Network {
 
     /// A site with a probe of its own, which polls the site's device at 10.0.0.5.
     async fn site(&self, name: &str) -> TestResult<Site> {
-        let (site, probe, device) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (site, probe) = (Uuid::new_v4(), Uuid::new_v4());
         sqlx::query(
             r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "probeVersion", "connectionStatus", "isGlobalProbe")
                VALUES ($1, 1, $2, $3, $4, $4, '1.0.0', 'connected', false)"#,
@@ -167,26 +170,64 @@ impl Network {
         .bind(probe)
         .execute(&self.pool)
         .await?;
+        let mut site = Site {
+            id: site,
+            probe,
+            device: Uuid::nil(),
+        };
+        site.device = self
+            .device(site, "10.0.0.5", &format!("{name}'s switch"))
+            .await?;
+        Ok(site)
+    }
+
+    /// A device at `address` in `site`, which the site's probe polls.
+    async fn device(&self, site: Site, address: &str, name: &str) -> TestResult<Uuid> {
+        let device = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname", "siteId", "probeId")
-               VALUES ($1, 1, $2, $3, $4, '10.0.0.5', $5, $6)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
         )
         .bind(device)
         .bind(self.project)
-        .bind(format!("{name}'s switch"))
+        .bind(name)
         .bind(format!("device-{}", device.simple()))
-        .bind(site)
-        .bind(probe)
+        .bind(address)
+        .bind(site.id)
+        .bind(site.probe)
         .execute(&self.pool)
         .await?;
-        Ok(Site { probe, device })
+        Ok(device)
+    }
+
+    /// The monitor edited to ping `hosts`, as its form saves its steps.
+    async fn readdress(&self, monitor: Uuid, hosts: &[&str]) -> TestResult {
+        let change = UpdateBy::by_id(
+            monitor,
+            row(json!({ "monitorSteps": ping(hosts) })),
+            InteractionProps::root(),
+        );
+        let changed = self.service.update_by(table("Monitor")?, change).await?;
+        assert_eq!(changed, 1);
+        Ok(())
+    }
+
+    /// Ties the monitor as stored: a person's pick, or one made for the device.
+    async fn tied(&self, monitor: Uuid, tie: &str, device: Uuid) -> TestResult {
+        let statement = format!(r#"UPDATE "Monitor" SET {tie} WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .bind(monitor)
+            .bind(device)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// A new monitor that pings `address` from `probes`, as its form makes one.
     async fn monitor(&self, address: &str, probes: &[Uuid]) -> TestResult<PgRow> {
         let monitor = row(json!({
             "projectId": self.project, "name": "Ping", "monitorType": "Ping",
-            "monitorSteps": ping(address),
+            "monitorSteps": ping(&[address]),
         }));
         let mut create = CreateBy::new(monitor, InteractionProps::root());
         create
@@ -382,6 +423,89 @@ async fn what_happens_meanwhile_is_not_lost() -> TestResult {
     ));
     network.add_probe(monitor, north.probe).await?;
     let theirs = (Some(south.device), Some("Person".to_string()));
+    assert_eq!(network.tie(monitor).await?, theirs);
+    Ok(())
+}
+
+/// A monitor that is given another address goes to the device its probes see there: of two sites
+/// that both have one at the address, the one its probe is in. Its feed says nothing of it, as no
+/// probe of it changed.
+#[tokio::test]
+async fn a_monitor_given_another_address_goes_to_the_device_there() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let network = Network::on(pool).await?;
+    let (north, south) = (network.site("North").await?, network.site("South").await?);
+    let mut new_switches = Vec::new();
+    for site in [north, south] {
+        new_switches.push(network.device(site, "10.0.0.6", "New switch").await?);
+    }
+
+    for (site, new_switch) in [north, south].into_iter().zip(new_switches) {
+        let monitor = id_of(&network.monitor("10.0.0.5", &[site.probe]).await?)?;
+        assert_eq!(network.tie(monitor).await?, automatic(Some(site.device)));
+        network.readdress(monitor, &["10.0.0.6"]).await?;
+        assert_eq!(network.tie(monitor).await?, automatic(Some(new_switch)));
+        assert_eq!(*network.heard.changed.lock(), [monitor]);
+        // Other steps at the same address, however it is written: the tie is not touched.
+        network.readdress(monitor, &["10.0.0.6:22"]).await?;
+        assert_eq!(*network.heard.changed.lock(), [monitor]);
+        assert_eq!(network.tie(monitor).await?, automatic(Some(new_switch)));
+        assert!(network.feed(monitor).await?.is_empty());
+    }
+    Ok(())
+}
+
+/// With no device at the new address, or more than one its probes cannot tell apart, or two
+/// addresses, a monitor is of none.
+#[tokio::test]
+async fn a_monitor_given_an_address_of_no_one_device_is_of_none() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let network = Network::on(pool).await?;
+    let (north, south) = (network.site("North").await?, network.site("South").await?);
+    let alone = network.device(north, "10.0.0.7", "Alone").await?;
+    let cases: [(&[&str], &str); 3] = [
+        (&["10.0.0.9"], "no device is there"),
+        (&["10.0.0.5"], "both sites have one there"),
+        (&["10.0.0.7", "10.0.0.9"], "it checks two"),
+    ];
+    for (hosts, why) in cases {
+        let monitor = network
+            .monitor("10.0.0.7", &[north.probe, south.probe])
+            .await?;
+        let monitor = id_of(&monitor)?;
+        assert_eq!(network.tie(monitor).await?, automatic(Some(alone)));
+        network.readdress(monitor, hosts).await?;
+        assert_eq!(network.tie(monitor).await?, automatic(None), "{why}");
+    }
+    Ok(())
+}
+
+/// A tie that somebody made to a device at another address is theirs, and a monitor that an
+/// import, a rule or an alert policy made is its device's: neither follows the address. One that
+/// somebody made to the device at the address does.
+#[tokio::test]
+async fn a_tie_that_was_never_the_addresss_stays() -> TestResult {
+    const PICKED: &str = r#""networkDeviceId" = $2, "networkDeviceTieSource" = 'Person'"#;
+    const MADE_FOR_IT: &str = r#""networkDeviceId" = $2, "autoProvisionedNetworkDeviceId" = $2"#;
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let network = Network::on(pool).await?;
+    let (north, south) = (network.site("North").await?, network.site("South").await?);
+    let moved_to = network.device(north, "10.0.0.6", "New switch").await?;
+    for (tie, tied_to, afterwards) in [
+        (PICKED, south.device, moved_to),
+        (MADE_FOR_IT, north.device, north.device),
+    ] {
+        let monitor = id_of(&network.monitor("10.0.0.5", &[north.probe]).await?)?;
+        network.tied(monitor, tie, tied_to).await?;
+        network.readdress(monitor, &["10.0.0.6"]).await?;
+        assert_eq!(network.tie(monitor).await?.0, Some(afterwards), "{tie}");
+    }
+
+    // The device by its second interface, which is no device's address.
+    let monitor = id_of(&network.monitor("192.0.2.1", &[north.probe]).await?)?;
+    network.tied(monitor, PICKED, north.device).await?;
+    network.readdress(monitor, &["10.0.0.6"]).await?;
+    let theirs = (Some(north.device), Some("Person".to_string()));
     assert_eq!(network.tie(monitor).await?, theirs);
     Ok(())
 }

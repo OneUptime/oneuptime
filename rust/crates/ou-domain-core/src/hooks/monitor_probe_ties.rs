@@ -1,4 +1,5 @@
-//! Which network device a monitor checks, worked out again when its probes change: what Node's
+//! Which network device a monitor checks: worked out when it is made, and again when its probes
+//! or its address change. What Node's `MonitorService` has `MonitorDeviceLink` do, and its
 //! `MonitorProbeService` has `MonitorTieOnProbeChange` do.
 //!
 //! Two sites can each have a 10.0.0.5, so the device at the address a monitor checks is the one
@@ -7,7 +8,9 @@
 //! still.
 
 use super::*;
-use crate::monitors_probes::{follow_probes_of, tie_new_monitor, AUTOMATIC_TIE};
+use crate::monitors_probes::{
+    follow_probes_of, tie_after_address_change, tie_new_monitor, MonitorBeforeWrite, AUTOMATIC_TIE,
+};
 
 /// What marks the rows a new monitor is created with, in what `ou-model-hooks` hands on with
 /// them. They are written one by one, and what the first of them sees is not what they all do:
@@ -149,7 +152,8 @@ impl ModelHooks for MonitorProbeTieFollowUpHooks {
 
 /// Ties a new monitor to the network device that its probes see at the address it checks, once
 /// the probes it is created with are its own. Node works this out before it writes the monitor
-/// (`MonitorDeviceLink.findDeviceOfNewMonitor`).
+/// (`MonitorDeviceLink.findDeviceOfNewMonitor`). A monitor that is given another address goes
+/// with it to the device there.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NewMonitorTieHooks;
 
@@ -173,5 +177,62 @@ impl ModelHooks for NewMonitorTieHooks {
             }
         }
         Ok(created)
+    }
+
+    /// One monitor's edit, a form's, that names no device itself: each of several would go to a
+    /// device of its own. One made for its device stays that device's.
+    async fn on_update_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let writes = |column: &str| update_by.data.contains_key(column);
+        if !writes("monitorSteps") || writes("networkDeviceId") || writes("networkDevice") {
+            return Ok(());
+        }
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(());
+        };
+        let select = columns([
+            "_id",
+            "projectId",
+            "monitorType",
+            "monitorSteps",
+            "networkDeviceId",
+            "autoProvisionedNetworkDeviceId",
+        ]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        let [stored] = rows.as_slice() else {
+            return Ok(());
+        };
+        let (Some(id), Some(project), Some(device), None) = (
+            id_in(stored, "_id"),
+            id_in(stored, "projectId"),
+            id_in(stored, "networkDeviceId"),
+            id_in(stored, "autoProvisionedNetworkDeviceId"),
+        ) else {
+            return Ok(());
+        };
+        let type_in = |row: &PgRow| Some(row.get("monitorType")?.as_str()?.to_string());
+        let written_type = type_in(&update_by.data).filter(|written| !written.is_empty());
+        let monitor = MonitorBeforeWrite {
+            id,
+            project,
+            monitor_type: &written_type.or_else(|| type_in(stored)).unwrap_or_default(),
+            steps: stored.get("monitorSteps"),
+            device,
+        };
+        let tie = tie_after_address_change(pool, &monitor, update_by.data.get("monitorSteps"))
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))?;
+        if let Some(device) = tie {
+            let set = &mut update_by.server_set_columns;
+            set.insert("networkDeviceId".to_string(), json!(device));
+            set.insert("networkDeviceTieSource".to_string(), json!(AUTOMATIC_TIE));
+        }
+        Ok(())
     }
 }
