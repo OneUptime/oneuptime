@@ -35,19 +35,6 @@ const PAGE_COLUMNS: &str = r#"SELECT p."_id", p."name", p."pageTitle", p."isPubl
            CASE WHEN p."enableCustomSubscriberEmailNotificationFooterText"
                 THEN p."subscriberEmailNotificationFooterText" END AS "footer""#;
 
-/// The address of each page's own domain, the ones with a certificate first.
-const DOMAINS: &str = r#"SELECT DISTINCT ON ("statusPageId") "statusPageId", "fullDomain",
-           COALESCE("isSslProvisioned", FALSE) OR COALESCE("isCustomCertificate", FALSE)
-    FROM "StatusPageDomain"
-    WHERE "statusPageId" = ANY($1::uuid[])
-      AND "deletedAt" IS NULL
-      AND (COALESCE("isSslProvisioned", FALSE)
-           OR COALESCE("isCustomCertificate", FALSE)
-           OR COALESCE("isCnameVerified", FALSE))
-    ORDER BY "statusPageId",
-             (COALESCE("isSslProvisioned", FALSE) OR COALESCE("isCustomCertificate", FALSE)) DESC,
-             "createdAt" ASC"#;
-
 /// The newest template of each page and channel for one event.
 const TEMPLATES: &str = r#"SELECT DISTINCT ON (linked."statusPageId", t."notificationMethod")
            linked."statusPageId", t."notificationMethod", t."emailSubject", t."templateBody"
@@ -202,15 +189,20 @@ pub(super) async fn prepare_send(
         .collect();
     let event_type = meta.custom_template_event_type;
     let mut templates = load_page_templates(pool, payload.project_id, &told, event_type).await?;
+    let addresses = deps.page_addresses().of_status_pages(pool, &told).await;
+    let mut addresses = addresses.map_err(database)?;
     let mut mail_servers: HashMap<Uuid, PageMailServer> = HashMap::new();
     let mut prepared = Vec::with_capacity(pages.len());
-    for (page, resources) in pages {
+    for (mut page, resources) in pages {
         if let Some(reason) = passed_over(kind, payload, &page) {
             prepared.push(PreparedPage {
                 page,
                 send: Err(reason),
             });
             continue;
+        }
+        if let Some(address) = addresses.remove(&page.id) {
+            page.url = address;
         }
         let mail_server = match page.smtp_config_id {
             None => PageMailServer::Installation,
@@ -376,7 +368,9 @@ async fn is_project_blocked(pool: &PgPool, project_id: Uuid) -> Result<bool, DbE
 
 /// The pages of `project_id` among `ids` that send anything at all, by name (Node's
 /// `getStatusPagesToSendNotification`): neither archived nor deleted, of a project that is not
-/// blocked. `shown_by` is the column of a page that says whether it shows what is sent.
+/// blocked. `shown_by` is the column of a page that says whether it shows what is sent. Each page
+/// comes with its address on the installation at `base_url`; what is sent about it names the one
+/// that [`PageAddresses`](ou_db_pg::page_addresses::PageAddresses) gives.
 pub(super) async fn load_status_pages(
     pool: &PgPool,
     base_url: &str,
@@ -407,27 +401,11 @@ pub(super) async fn load_status_pages(
         .fetch_all(pool)
         .await
         .map_err(database)?;
-    let domains: Vec<(Uuid, String, bool)> = sqlx::query_as(DOMAINS)
-        .bind(ids)
-        .fetch_all(pool)
-        .await
-        .map_err(database)?;
-    let mut addresses: HashMap<Uuid, String> = HashMap::new();
-    for (page_id, domain, has_certificate) in domains {
-        let domain = domain.trim().trim_end_matches('/');
-        if !domain.is_empty() {
-            let is_https = has_certificate || base_url.starts_with("https://");
-            let scheme = if is_https { "https" } else { "http" };
-            addresses.insert(page_id, format!("{scheme}://{domain}"));
-        }
-    }
     let base_url = base_url.trim_end_matches('/');
     rows.iter()
         .map(|row| {
             let mut page = read_status_page(row, project_id)?;
-            page.url = addresses
-                .remove(&page.id)
-                .unwrap_or_else(|| format!("{base_url}/status-page/{}", page.id));
+            page.url = format!("{base_url}/status-page/{}", page.id);
             if row.try_get("hasLogo")? {
                 page.logo_url = format!("{base_url}/status-page-api/logo/{}", page.id);
             }

@@ -35,19 +35,6 @@ const PAGES: &str = r#"SELECT p."_id", p."name", p."pageTitle",
       AND COALESCE(p."isArchived", FALSE) = FALSE
     ORDER BY p."name" ASC, p."_id" ASC"#;
 
-/// The domain a page is read at, the ones with a certificate first.
-const DOMAIN: &str = r#"SELECT "fullDomain",
-           COALESCE("isSslProvisioned", FALSE) OR COALESCE("isCustomCertificate", FALSE)
-    FROM "StatusPageDomain"
-    WHERE "statusPageId" = $1
-      AND "deletedAt" IS NULL
-      AND (COALESCE("isSslProvisioned", FALSE)
-           OR COALESCE("isCustomCertificate", FALSE)
-           OR COALESCE("isCnameVerified", FALSE))
-    ORDER BY (COALESCE("isSslProvisioned", FALSE) OR COALESCE("isCustomCertificate", FALSE)) DESC,
-             "createdAt" ASC
-    LIMIT 1"#;
-
 /// A status page that lists a monitor of the incident.
 #[derive(Debug, Clone, Default)]
 pub(super) struct StatusPage {
@@ -127,29 +114,6 @@ impl StatusPage {
             shows_only_scoped: row.try_get("showsOnlyScoped")?,
             resources: ResourcesInWords::default(),
         })
-    }
-
-    /// Where the page is read: on its own domain when it has one that works, else on `base_url`,
-    /// this installation's address.
-    pub(super) async fn url(&self, pool: &PgPool, base_url: &str) -> Result<String, DbError> {
-        let domain: Option<(String, bool)> = sqlx::query_as(DOMAIN)
-            .bind(self.id)
-            .fetch_optional(pool)
-            .await
-            .map_err(database)?;
-        if let Some((domain, has_certificate)) = domain {
-            let domain = domain.trim().trim_end_matches('/');
-            if !domain.is_empty() {
-                let is_https = has_certificate || base_url.starts_with("https://");
-                let scheme = if is_https { "https" } else { "http" };
-                return Ok(format!("{scheme}://{domain}"));
-            }
-        }
-        Ok(format!(
-            "{}/status-page/{}",
-            base_url.trim_end_matches('/'),
-            self.id
-        ))
     }
 }
 

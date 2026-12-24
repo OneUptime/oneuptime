@@ -300,6 +300,8 @@ async fn the_report_reaches_the_address_named_and_no_subscriber() -> TestResult 
         !report.html.contains("/unsubscribe/"),
         "a test report has no unsubscribe link"
     );
+    let on_oneuptime = format!("href=\"https://oneuptime.com/status-page/{}", seeded.page);
+    assert!(report.html.contains(&on_oneuptime), "{}", report.html);
 
     // The project's email log keeps it, about the page.
     let logged: Vec<(String, Option<Uuid>)> = sqlx::query_as(
@@ -316,6 +318,28 @@ async fn the_report_reaches_the_address_named_and_no_subscriber() -> TestResult 
         )]
     );
 
+    // The page is linked at its own domain now (#18866).
+    let domain = new_id();
+    let row = json!({
+        "_id": domain,
+        "projectId": project,
+        "domain": "example.com",
+        "domainVerificationText": "one",
+        "isVerified": true,
+    });
+    store.seed_row("Domain", row).await?;
+    let row = json!({
+        "projectId": project,
+        "statusPageId": seeded.page,
+        "domainId": domain,
+        "subdomain": "status",
+        "fullDomain": "status.example.com",
+        "cnameVerificationToken": "one",
+        "isCnameVerified": true,
+        "isSslProvisioned": true,
+    });
+    store.seed_row("StatusPageDomain", row).await?;
+
     // The address is read as Node's Email reads it.
     let shouted =
         json!({ "statusPageId": seeded.page.to_uppercase(), "email": "  SomeOne@Example.com " });
@@ -326,6 +350,8 @@ async fn the_report_reaches_the_address_named_and_no_subscriber() -> TestResult 
         mail.iter().map(|m| m.to.as_str()).collect::<Vec<_>>(),
         vec![TARGET_EMAIL]
     );
+    let on_its_domain = "href=\"https://status.example.com";
+    assert!(mail[0].html.contains(on_its_domain), "{}", mail[0].html);
     Ok(())
 }
 
