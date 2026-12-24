@@ -181,11 +181,7 @@ impl MonitorExecutor {
     /// Constructs a `MonitorExecutor` configured from `ProbeConfig`.
     pub fn from_config(config: &ProbeConfig) -> Self {
         revocation::cache::caches().set_max_mb(config.crl_cache_max_mb);
-        let ssrf_policy = SsrfPolicy {
-            allow_private_networks: config.allow_private_network_monitors,
-            opaque_errors: !config.allow_private_network_monitors,
-            ..SsrfPolicy::default()
-        };
+        let ssrf_policy = SsrfPolicy::egress(!config.allow_private_network_monitors);
         let registry_policy = SsrfPolicy {
             opaque_errors: ssrf_policy.opaque_errors && config.is_shared_probe(),
             ..ssrf_policy.clone()

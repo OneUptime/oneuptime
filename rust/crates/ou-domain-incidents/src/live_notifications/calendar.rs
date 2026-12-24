@@ -230,11 +230,7 @@ pub fn normalize_external_calendar_link(value: &str) -> Result<(String, String),
 /// blocked for everyone (`DataSourceEgressGuard`, `#14417` Finding 2).
 pub(super) fn calendar_policy(env: &EnvSource, billing_enabled: bool) -> SsrfPolicy {
     let block_private = should_block_private_addresses(env, billing_enabled, &mut Vec::new());
-    SsrfPolicy {
-        allow_private_networks: !block_private,
-        opaque_errors: block_private,
-        ..SsrfPolicy::default()
-    }
+    SsrfPolicy::egress(block_private)
 }
 
 /// What a calendar's row keeps of a refusal of its address (`fromGuardError`).

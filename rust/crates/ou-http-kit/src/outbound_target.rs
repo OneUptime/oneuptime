@@ -6,9 +6,7 @@
 //! network are refused in the same words. No refusal names the address a name was found at: that
 //! is in the debug log.
 
-use crate::ssrf::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
-};
+use crate::ssrf::{classify_ip, AddressTier, SsrfPolicy};
 use std::net::IpAddr;
 
 /// The check of one address that a person wrote. Its caller looks the name up.
@@ -29,14 +27,10 @@ impl OutboundTarget<'_> {
         let address = host.parse::<IpAddr>().ok();
         let tier = if self.is_named_by_operator(host) {
             AddressTier::Public
-        } else if is_forbidden_hostname(host) {
-            AddressTier::Forbidden
         } else if let Some(address) = address {
             self.tier_of(address)
-        } else if is_private_hostname(host) {
-            AddressTier::Private
         } else {
-            AddressTier::Public
+            self.policy.tier_of_name(host)
         };
         match self.refusal(tier, "points to") {
             Some(refusal) => Err(refusal),
