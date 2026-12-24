@@ -363,9 +363,11 @@ async fn an_update_of_conditions_says_whether_the_rule_is_on() -> TestResult {
     let mut rule = as_the_form_sends("Hourly", 60, true);
     rule["projectId"] = json!(pages.project.project_id);
     let (rule, _) = pages.create(route, rule).await?;
+    let mut criteria = obj(conditions(Value::Null));
+    criteria.remove("isEnabled");
     for (data, says) in [
         (
-            json!({ "criteria": conditions(Value::Null) }),
+            json!({ "criteria": criteria }),
             "isEnabled must be supplied when updating criteria for this rule.",
         ),
         (
@@ -380,8 +382,6 @@ async fn an_update_of_conditions_says_whether_the_rule_is_on() -> TestResult {
     }
 
     // The rule itself may say it, as one made with Terraform does.
-    let mut criteria = obj(conditions(Value::Null));
-    criteria.remove("isEnabled");
     let data = json!({ "criteria": criteria, "isEnabled": false });
     assert_eq!(pages.save(route, rule, data).await?.0, 200);
     let stored = pages.stored(rules, rule).await?;

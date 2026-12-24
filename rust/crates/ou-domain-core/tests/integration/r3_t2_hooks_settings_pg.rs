@@ -389,7 +389,7 @@ async fn r3_t2_09_connection_hooks_block_cross_tenant_and_cross_label_oracles() 
                 "projectId": proj_b.to_string(),
                 "name": "B S3",
                 "destinationType": "s3",
-                "config": { "bucket": "b-audit" },
+                "config": { "bucket": "b-audit", "accessKeyId": "AKIAEXAMPLE" },
                 "secrets": { "secretAccessKey": "s3-secret" }
             })),
             &root,

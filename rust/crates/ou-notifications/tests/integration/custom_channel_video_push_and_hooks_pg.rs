@@ -18,7 +18,7 @@ use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_P
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::{
-    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    find_table, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -2203,19 +2203,35 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
         )
         .await
         .is_err());
-    assert!(service
-        .create(
-            icp,
-            obj(json!({
-                "projectId": proj_id,
-                "name": "Bad Lang",
-                "greetingLanguage": "en; DROP TABLE"
-            })),
-            &InteractionProps::root(),
-            Vec::new(),
-        )
-        .await
-        .is_err());
+    // A greeting is spoken in a language a voice speaks, which is kept as the voices name it.
+    let greeted_in = |language: Value| {
+        let name = format!("Greeting {language}");
+        obj(json!({ "projectId": proj_id, "name": name, "greetingLanguage": language }))
+    };
+    let root = InteractionProps::root();
+    for language in [json!("en-US"), json!(" tlh "), json!(12_345)] {
+        let refused = service
+            .create(icp, greeted_in(language.clone()), &root, Vec::new())
+            .await;
+        let named = language
+            .as_str()
+            .map_or(language.to_string(), str::to_string);
+        let why = format!("The greeting language \"{named}\" is not one an incoming call can be spoken in. Choose one of en, de, fr, es, it, pt, nl, da, no, sv, ru, ja, ko, zh-CN, zh-TW, hi, ar, or leave it empty for English.");
+        assert!(
+            matches!(&refused, Err(DbError::BadData(answer)) if *answer == why),
+            "{refused:?}"
+        );
+    }
+    for (written, stored) in [
+        (json!(" zh-CN "), json!("zh-CN")),
+        (json!("  "), Value::Null),
+        (Value::Null, Value::Null),
+    ] {
+        let policy = service
+            .create(icp, greeted_in(written), &root, Vec::new())
+            .await?;
+        assert_eq!(policy.record["greetingLanguage"], stored);
+    }
     let created_icp = service
         .create(
             icp,
@@ -2223,7 +2239,7 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
                 "projectId": proj_id,
                 "name": "Hotline",
                 "repeatPolicyIfNoOneAnswersTimes": 2,
-                "greetingLanguage": "en-US"
+                "greetingLanguage": "en"
             })),
             &InteractionProps::root(),
             Vec::new(),
