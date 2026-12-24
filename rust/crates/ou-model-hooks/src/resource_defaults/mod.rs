@@ -21,6 +21,7 @@ mod probe_hooks;
 mod slo_secrets_keys;
 mod status_page_reports;
 mod status_page_users;
+mod subscriber_contacts;
 mod subscriber_notifications;
 mod subscribers_roles;
 #[cfg(test)]
@@ -34,6 +35,7 @@ pub use oncall_schedule_layers::*;
 pub use probe_hooks::*;
 pub use slo_secrets_keys::*;
 pub use status_page_users::*;
+pub use subscriber_contacts::*;
 pub use subscriber_notifications::*;
 pub use subscribers_roles::*;
 

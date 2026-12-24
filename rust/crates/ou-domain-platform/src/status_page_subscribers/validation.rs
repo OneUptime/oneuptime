@@ -13,6 +13,7 @@ use ou_db_pg::{
     WorkflowTriggerEvent,
 };
 use ou_http_kit::{OutboundTarget, SsrfPolicy};
+use ou_model_hooks::resource_defaults::{confirmation_link_sent_message, subscriber_phone};
 use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
 use ou_security::subscriber_messages::{phone_line, webhook_address};
 use ou_security::{
@@ -137,18 +138,6 @@ pub(super) fn is_valid_email(value: &str) -> bool {
         && !domain.ends_with('.')
 }
 
-pub(super) fn is_valid_phone(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.len() < 7 || trimmed.len() > 30 {
-        return false;
-    }
-    let digits: usize = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
-    digits >= 7
-        && trimmed
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | ' ' | '(' | ')'))
-}
-
 pub(super) fn is_valid_slack_webhook(raw: &str) -> bool {
     let trimmed = raw.trim();
     let Ok(url) = Url::parse(trimmed) else {
@@ -259,6 +248,98 @@ impl SubscriberContact {
             Self::Teams { .. } => "microsoft-teams",
             Self::Webhook(_) => "webhook",
         }
+    }
+
+    /// The contacts `sub` is reached at.
+    pub(super) fn all_of(sub: &StatusPageSubscriberFull) -> Vec<Self> {
+        let slack = |url| Self::Slack {
+            url,
+            workspace: None,
+        };
+        let teams = |url| Self::Teams {
+            url,
+            workspace: None,
+        };
+        [
+            sub.record.subscriber_email.clone().map(Self::Email),
+            sub.subscriber_phone.clone().map(Self::Phone),
+            sub.slack_incoming_webhook_url.clone().map(slack),
+            sub.microsoft_teams_incoming_webhook_url.clone().map(teams),
+            sub.subscriber_webhook.clone().map(Self::Webhook),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|contact| !contact.text().trim().is_empty())
+        .collect()
+    }
+
+    /// The column of a subscriber that holds the contact.
+    pub(super) fn column(&self) -> &'static str {
+        match self {
+            Self::Email(_) => "subscriberEmail",
+            Self::Phone(_) => "subscriberPhone",
+            Self::Slack { .. } => "slackIncomingWebhookUrl",
+            Self::Teams { .. } => "microsoftTeamsIncomingWebhookUrl",
+            Self::Webhook(_) => "subscriberWebhook",
+        }
+    }
+
+    /// The contact as it is written.
+    pub(super) fn text(&self) -> &str {
+        match self {
+            Self::Email(text)
+            | Self::Phone(text)
+            | Self::Slack { url: text, .. }
+            | Self::Teams { url: text, .. }
+            | Self::Webhook(text) => text,
+        }
+    }
+
+    /// The contact in the form a subscription keeps it in, however it was typed: an email address
+    /// in small letters, a phone number as it is dialled. Refused when it is neither.
+    pub(super) fn into_kept(self) -> Result<Self, PlatformError> {
+        let refused = |message: &str| PlatformError::BadData(message.to_string());
+        match self {
+            Self::Email(typed) if is_valid_email(&typed) => {
+                Ok(Self::Email(typed.trim().to_lowercase()))
+            }
+            Self::Email(_) => Err(refused("Invalid email address.")),
+            Self::Phone(typed) => subscriber_phone(&typed)
+                .map(Self::Phone)
+                .ok_or_else(|| refused("Invalid phone number.")),
+            webhook => Ok(webhook),
+        }
+    }
+
+    /// Refuses a visitor while one of `subscriptions`, all of this contact on one page, holds it
+    /// (`assertContactNotHeld`). They are told that they are subscribed; or, while each that
+    /// holds it waits for its confirmation, that a link to confirm was sent, and when they can
+    /// ask for a new one.
+    pub(super) fn assert_free(
+        &self,
+        subscriptions: &[&StatusPageSubscriberFull],
+        now: DateTime<Utc>,
+    ) -> Result<(), PlatformError> {
+        let holds = |sub: &&&StatusPageSubscriberFull| holds_its_contact(sub, now);
+        let holders: Vec<_> = subscriptions.iter().filter(holds).collect();
+        if holders.is_empty() {
+            return Ok(());
+        }
+        if holders.iter().any(|holder| holder.record.is_confirmed) {
+            return Err(PlatformError::BadData(
+                ALREADY_SUBSCRIBED_MESSAGE.to_string(),
+            ));
+        }
+        let last_sent = holders.iter().filter_map(|holder| holder.created_at).max();
+        let left = last_sent.map_or_else(Duration::zero, |sent| {
+            sent + Duration::hours(CONFIRMATION_LINK_TTL_HOURS) - now
+        });
+        Err(PlatformError::TooManyRequests {
+            message: confirmation_link_sent_message(self.column()).to_string(),
+            retry_after_secs: u64::try_from(left.num_milliseconds())
+                .unwrap_or_default()
+                .div_ceil(1000),
+        })
     }
 
     /// The contact as its sign-ups are counted (`getSignUpContacts`).
@@ -844,14 +925,4 @@ pub(super) fn read_resource_ids(body: &Value, key: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-pub(super) fn is_email_at_allowed_domain(email: &str, allowed_domains: &[String]) -> bool {
-    let Some((_, domain)) = email.trim().rsplit_once('@') else {
-        return false;
-    };
-    let lower_domain = domain.to_ascii_lowercase();
-    allowed_domains
-        .iter()
-        .any(|allowed| lower_domain == allowed.to_ascii_lowercase())
 }
