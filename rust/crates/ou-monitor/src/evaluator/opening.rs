@@ -86,16 +86,6 @@ pub(super) struct OpeningPass<'a> {
     pub(super) guard: &'a EvaluationLockGuard,
 }
 
-/// A match as the records know the series it is about.
-pub(super) fn series_to_open(one: &PerSeriesMatch) -> SeriesToOpen<'_> {
-    SeriesToOpen::new(
-        Some(&one.fingerprint),
-        Some(&one.labels),
-        one.context.as_ref(),
-        &one.root_cause,
-    )
-}
-
 /// What a criteria judged on the check as a whole opens records for, and why: the monitor, or
 /// each value a request is grouped by.
 pub(super) fn opens_for(
@@ -183,7 +173,7 @@ impl PgMonitorEvaluator {
         let labels: Vec<&Map<String, Value>> = planned
             .iter()
             .flat_map(|(_, records)| records)
-            .filter_map(RecordToOpen::series_labels)
+            .filter_map(RecordToOpen::series_identity)
             .collect();
         if !labels.is_empty() {
             let monitor = judged.monitor;

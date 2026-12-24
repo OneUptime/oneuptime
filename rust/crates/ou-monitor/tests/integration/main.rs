@@ -41,6 +41,7 @@ mod probe_scheduling_views;
 mod probe_store;
 mod probe_syslog_device_vendor;
 mod probe_syslog_line_read_again;
+mod promql_monitors;
 mod receiving_heartbeat;
 mod record_text;
 mod records;

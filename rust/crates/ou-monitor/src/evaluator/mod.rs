@@ -288,6 +288,9 @@ pub enum EvaluationError {
     /// or the lock is unreachable.
     #[error("The monitor's evaluation lock could not be taken: {0}")]
     Locked(String),
+    /// ClickHouse, or what it was asked for, did not answer.
+    #[error("The telemetry this monitor checks could not be read: {0}")]
+    Telemetry(String),
 }
 
 /// Payload and metadata for [`PgMonitorEvaluator::record_not_evaluated`].

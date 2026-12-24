@@ -136,8 +136,19 @@ pub struct PerSeriesMatch {
     pub criteria: Arc<Map<String, Value>>,
     pub fingerprint: String,
     pub labels: Map<String, Value>,
+    /// What the telemetry the series was read from calls what its labels say, when that is known
+    /// to be something else: PromQL's `resource_host_name` is `resource.host.name` there.
+    pub attributes: Option<Map<String, Value>>,
     pub context: Option<Map<String, Value>>,
     pub root_cause: String,
+}
+
+impl PerSeriesMatch {
+    /// What says which host, service or other resource the series is about
+    /// (`SeriesResourceLabels.identityOf`).
+    pub(crate) fn identity(&self) -> &Map<String, Value> {
+        self.attributes.as_ref().unwrap_or(&self.labels)
+    }
 }
 
 /// What a step's criteria made of a check (`processMonitorStep`): the first

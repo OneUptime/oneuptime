@@ -49,9 +49,7 @@ use ou_monitor::js_expression::{
     build_expression_storage_map, evaluate_javascript_expression, extract_expression_references,
 };
 use ou_monitor::lock_renewal::DistributedLockRenewer;
-use ou_monitor::metric_formula::{
-    evaluate_metric_formula, promql_evaluation_times, MetricPoint, NamedMetricSeries,
-};
+use ou_monitor::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::monitor_log::{
@@ -483,8 +481,6 @@ fn pure_helpers_subscription_confirmation_process_watch_unmeasured_and_agreement
             .is_err()
     );
     assert!(evaluate_metric_formula("", &[series_a], &ZeroFill::default()).is_ok());
-    let long_window = promql_evaluation_times(t0 - ChronoDuration::days(30), t0);
-    assert!(long_window.step_ms >= 60_000);
 
     // 7. Probe secret cache + request body secret replacement
     let sec_cache = MonitorSecretCache::new();

@@ -138,7 +138,8 @@ impl From<EvaluationError> for IngestError {
             EvaluationError::Database(_)
             | EvaluationError::Domain(_)
             | EvaluationError::Records(_)
-            | EvaluationError::Locked(_) => Self::Retry(error.to_string()),
+            | EvaluationError::Locked(_)
+            | EvaluationError::Telemetry(_) => Self::Retry(error.to_string()),
         }
     }
 }

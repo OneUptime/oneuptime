@@ -45,9 +45,7 @@ fn append_label_op(stmt: &mut Statement, label_value: &Statement, op: MatchOp, v
 fn keys_of_label(label: &str) -> String {
     match label {
         "job" => "job|resource[.]service[.]name|resource[.]service[.]namespace".to_string(),
-        "instance" => {
-            "instance|resource[.]service[.]instance[.]id|resource[.]host[.]name".to_string()
-        }
+        "instance" => "instance|resource[.]service[.]instance[.]id".to_string(),
         // An underscore stands for any character a label cannot hold.
         _ => label.replace('_', "[^a-zA-Z0-9]"),
     }
@@ -74,10 +72,7 @@ pub(in crate::promql_loki) fn single_value_of_label(
                 "if({name} != '' AND {namespace} != '', concat({namespace}, '/', {name}), {name})"
             )
         }
-        "instance" => {
-            let (id, host) = (resource("service.instance.id"), resource("host.name"));
-            format!("if({id} != '', {id}, {host})")
-        }
+        "instance" => resource("service.instance.id"),
         _ if label.contains('_') => return None,
         _ => {
             let mut value = Statement::from_sql(format!("{attributes}["));
@@ -234,8 +229,7 @@ mod tests {
         assert_eq!(
             asked("instance", MatchOp::Neq, "a")?,
             " AND if(attributes['instance'] != '', attributes['instance'], \
-             if(attributes['resource.service.instance.id'] != '', \
-             attributes['resource.service.instance.id'], attributes['resource.host.name'])) != 'a'"
+             attributes['resource.service.instance.id']) != 'a'"
         );
         Ok(())
     }

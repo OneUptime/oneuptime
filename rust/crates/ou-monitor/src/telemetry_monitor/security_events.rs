@@ -130,9 +130,7 @@ impl TelemetryMonitorEvaluator {
                     let names = names.join(", ");
                     NotJudged(format!("The project has no watchlist named {names}.")).into()
                 }
-                CountAsError::Read(error) => EvaluationError::Locked(format!(
-                    "The security events could not be counted: {error}"
-                )),
+                CountAsError::Read(error) => EvaluationError::Telemetry(error.to_string()),
             })?;
         Ok(json!({ "securityEventCount": count, "evaluatedAt": now.to_rfc3339() }))
     }

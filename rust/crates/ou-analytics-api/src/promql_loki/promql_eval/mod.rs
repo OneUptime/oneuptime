@@ -27,7 +27,7 @@ pub(in crate::promql_loki) const DEFAULT_SUBQUERY_STEP_MS: i64 = 60_000;
 /// - `Timeout` -> HTTP 504 (`errorType: "timeout"`)
 /// - `Internal` -> HTTP 500 unexplained server failure
 #[derive(Debug, thiserror::Error)]
-pub(in crate::promql_loki) enum PromEvalError {
+pub enum PromEvalError {
     #[error("{0}")]
     BadData(String),
     #[error("{0}")]
@@ -80,12 +80,23 @@ impl<'a> EvalContext<'a> {
         query_start_ms: i64,
         query_end_ms: i64,
     ) -> Self {
+        let source = MetricSource {
+            store: state.into(),
+            project_id,
+            service_filter,
+            origins: None,
+        };
+        Self::over(source, query_start_ms, query_end_ms)
+    }
+
+    /// The evaluation of a query over the metric points of `source`.
+    pub(in crate::promql_loki) fn over(
+        source: MetricSource<'a>,
+        query_start_ms: i64,
+        query_end_ms: i64,
+    ) -> Self {
         Self {
-            source: PromDataSource::ClickHouse(MetricSource {
-                state,
-                project_id,
-                service_filter,
-            }),
+            source: PromDataSource::ClickHouse(source),
             query_start_ms,
             query_end_ms,
             lookback_ms: DEFAULT_PROMQL_LOOKBACK_MS,
@@ -188,8 +199,9 @@ pub(super) async fn eval_range_windows<'a>(
             let step_windows: Vec<(i64, i64)> = eval_timestamps_ms
                 .iter()
                 .map(|&ts| {
-                    let ref_ms = ctx.resolve_at(selector.at, ts) - selector.selector.offset_ms;
-                    (ref_ms - *range_ms, ref_ms)
+                    let at_ms = ctx.resolve_at(selector.at, ts);
+                    let ref_ms = at_ms.saturating_sub(selector.selector.offset_ms);
+                    (ref_ms.saturating_sub(*range_ms), ref_ms)
                 })
                 .collect();
             let min_start = step_windows
@@ -223,13 +235,13 @@ pub(super) async fn eval_range_windows<'a>(
             let step_windows: Vec<(i64, i64)> = eval_timestamps_ms
                 .iter()
                 .map(|&ts| {
-                    let ref_ms = ctx.resolve_at(*at, ts) - *offset_ms;
-                    (ref_ms - *range_ms, ref_ms)
+                    let ref_ms = ctx.resolve_at(*at, ts).saturating_sub(*offset_ms);
+                    (ref_ms.saturating_sub(*range_ms), ref_ms)
                 })
                 .collect();
             let mut grid: BTreeSet<i64> = BTreeSet::new();
             for &(win_start, win_end) in &step_windows {
-                let mut cur = (win_start.div_euclid(eff_step)) * eff_step;
+                let mut cur = win_start.div_euclid(eff_step).saturating_mul(eff_step);
                 if cur <= win_start {
                     cur = cur.saturating_add(eff_step);
                 }
@@ -364,7 +376,10 @@ fn evaluate<'a>(
             RichPromExpr::VectorSelector(vs) => {
                 let ref_times: Vec<i64> = eval_timestamps_ms
                     .iter()
-                    .map(|&ts| ctx.resolve_at(vs.at, ts) - vs.selector.offset_ms)
+                    .map(|&ts| {
+                        let at_ms = ctx.resolve_at(vs.at, ts);
+                        at_ms.saturating_sub(vs.selector.offset_ms)
+                    })
                     .collect();
                 let min_ref = ref_times
                     .iter()
@@ -373,17 +388,22 @@ fn evaluate<'a>(
                     .unwrap_or(ctx.query_start_ms);
                 let max_ref = ref_times.iter().copied().max().unwrap_or(ctx.query_end_ms);
                 let raw = ctx
-                    .load_raw_series(&vs.selector, min_ref - ctx.lookback_ms, max_ref)
+                    .load_raw_series(
+                        &vs.selector,
+                        min_ref.saturating_sub(ctx.lookback_ms),
+                        max_ref,
+                    )
                     .await?;
                 let mut result = Vec::new();
                 for s in raw {
                     let mut pts = Vec::new();
                     for (&ts, &ref_ms) in eval_timestamps_ms.iter().zip(ref_times.iter()) {
+                        let oldest_ms = ref_ms.saturating_sub(ctx.lookback_ms);
                         let Some(p) = s
                             .samples
                             .iter()
                             .rev()
-                            .find(|p| p.ts_ms <= ref_ms && p.ts_ms > ref_ms - ctx.lookback_ms)
+                            .find(|p| p.ts_ms <= ref_ms && p.ts_ms > oldest_ms)
                         else {
                             continue;
                         };
@@ -744,6 +764,45 @@ mod tests {
             let res =
                 eval_rich_prom_expr(&ctx, &parse_promql_rich(q)?, &[base_ms + 120_000]).await?;
             assert!(matches!(res, EvalValue::Vector(_)), "{q}");
+        }
+        Ok(())
+    }
+
+    /// A range and an offset may reach further than a time can say.
+    #[tokio::test]
+    async fn a_range_longer_than_all_times_reads_what_there_is(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let at_ms: i64 = 1_700_000_040_000;
+        let series = RawSeries {
+            labels: LabelMap::new(),
+            samples: vec![SamplePoint {
+                ts_ms: at_ms,
+                value: 3.0,
+            }],
+            stale_timestamps_ms: Vec::new(),
+            is_delta: false,
+        };
+        let map = BTreeMap::from([("m".to_string(), vec![series])]);
+        let ctx = EvalContext::in_memory(&map, at_ms, at_ms, DEFAULT_PROMQL_LOOKBACK_MS);
+        for (query, found) in [
+            ("count_over_time(m[300000y])", 1),
+            ("count_over_time(m[9223372036854775807w])", 1),
+            (
+                "count_over_time(m[9223372036854775807w] offset 9223372036854775807w)",
+                0,
+            ),
+            (
+                "count_over_time(m[9223372036854775807w:1000000y] offset 9223372036854775807w)",
+                0,
+            ),
+            ("m offset 9223372036854775807w", 0),
+            ("m offset -9223372036854775807w", 0),
+        ] {
+            let answer = eval_rich_prom_expr(&ctx, &parse_promql_rich(query)?, &[at_ms]).await?;
+            let EvalValue::Vector(series) = answer else {
+                return Err(format!("{query}: expected a vector").into());
+            };
+            assert_eq!(series.len(), found, "{query}");
         }
         Ok(())
     }

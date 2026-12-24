@@ -320,9 +320,11 @@ async fn judge_series(
             let name = format_series_label_summary(&series.labels);
             let finding = named_finding(check.heading(), &name, finding);
             let context = request_context(input.ctx.monitor, input.step, response);
+            let attributes = series.item.pointer("/labelAttributes/attributes");
             SeriesHit {
                 fingerprint: series.fingerprint.clone(),
                 labels: series.labels.clone(),
+                attributes: attributes.and_then(Value::as_object).cloned(),
                 context: series.context.clone(),
                 root_cause: render_root_cause(
                     judged.criteria,

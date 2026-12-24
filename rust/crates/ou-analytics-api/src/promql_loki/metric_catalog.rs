@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::metric_names::StoredMetric;
-use super::metric_sql::{append_names, Measurements, MetricSource, ReadWindow};
+use super::metric_sql::{append_names, Measurements, MetricSource, MetricStore, ReadWindow};
 use super::PromEvalError;
 use crate::audit_log_access::interaction_props_for_caller;
 use crate::scope::CallerContext;
@@ -46,13 +46,13 @@ impl Default for StoredMetricsCache {
 /// and the rows themselves are read through the caller's scope. None on an install without
 /// PostgreSQL.
 pub(in crate::promql_loki) async fn stored_metrics(
-    state: &AnalyticsApiState,
+    store: MetricStore<'_>,
     project_id: &str,
 ) -> Result<Arc<Vec<StoredMetric>>, PromEvalError> {
-    let (Some(pool), Ok(project)) = (state.pg_pool(), Uuid::parse_str(project_id)) else {
+    let (Some(pool), Ok(project)) = (store.pool, Uuid::parse_str(project_id)) else {
         return Ok(Arc::default());
     };
-    let remembered = &state.stored_metrics.0;
+    let remembered = &store.catalogues.0;
     if let Some(metrics) = remembered.lock().get(project_id, Instant::now()) {
         return Ok(metrics);
     }

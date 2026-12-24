@@ -368,6 +368,15 @@ pub(crate) fn compared_result(
     })
 }
 
+/// The value of a data point. JSON has no number for an infinite one, which is written as text.
+fn value_of_point(point: &Value) -> Option<f64> {
+    match point.get("value")? {
+        Value::String(text) if text == "Infinity" => Some(f64::INFINITY),
+        Value::String(text) if text == "-Infinity" => Some(f64::NEG_INFINITY),
+        value => value.as_f64(),
+    }
+}
+
 pub(super) fn extract_metric_timestamped_points(
     response: &Value,
     target_index: Option<usize>,
@@ -392,11 +401,7 @@ pub(super) fn extract_metric_timestamped_points(
     for item in slice {
         if let Some(data) = item.get("data").and_then(Value::as_array) {
             for pt in data {
-                if let Some(v) = pt
-                    .get("value")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite())
-                {
+                if let Some(v) = value_of_point(pt) {
                     let ts_ms = pt.get("timestamp").and_then(|t| {
                         t.as_i64().or_else(|| {
                             t.as_str()
