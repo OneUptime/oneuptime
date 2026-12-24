@@ -2,11 +2,14 @@
 //! what it returned stored once, its alerts' cases opened, and how it went written on the
 //! connection.
 //!
+//! An alert is stored only once it is in line for its case. A run that cannot put it there fails,
+//! and the next one reads it again.
+//!
 //! ClickHouse does not keep an event's id unique, so a product's records are looked up before they
 //! are stored, and one project's reads of one product take turns under a lock: two connections to
 //! the same product cannot both miss what the other is storing.
 
-use super::cases::record_alerts;
+use super::cases;
 use super::connection::Connection;
 use super::crowdsec_own_address::{find_own_address_bans, mark_findings, CrowdSecOwnAddressBan};
 use super::run::{
@@ -634,15 +637,24 @@ impl Run<'_> {
             .clickhouse
             .as_ref()
             .ok_or_else(|| "The analytics database is not reachable.".to_string())?;
-        let (fresh, rows) = self.store_once(clickhouse, unique, result).await?;
+        let (runs, connection, definition) = (self.runs, self.connection, self.definition);
+        let looked_up = unique.len();
+        let NewEvents { fresh, rows, .. } =
+            new_events_of(runs, connection, definition, clickhouse, unique).await?;
+        result.duplicate_count += (looked_up - fresh.len()) as u64;
         if fresh.is_empty() {
             return Ok(());
         }
+        let mut line = cases::line_of(runs, connection);
+        if opens_cases {
+            cases::put_in_line(&mut line, connection, definition, &fresh, &rows).await?;
+        }
+        insert_at_once(clickhouse, &rows).await?;
         // Judged by the project's real-time rules a few seconds from now, once they can be read.
-        real_time::screen(&self.runs.deps.pool, self.connection.project_id, &rows).await;
+        real_time::screen(&runs.deps.pool, connection.project_id, &rows).await;
         result.ingested_count += rows.len() as u64;
         if opens_cases {
-            record_alerts(self.runs, self.connection, self.definition, &fresh, &rows).await;
+            cases::open_cases(runs, &mut line, connection, definition, &fresh).await;
         }
         let times = |pick: fn(String, String) -> String, so_far: Option<String>| {
             fresh
@@ -656,32 +668,11 @@ impl Run<'_> {
         result.event_time_end = times(std::cmp::max, result.event_time_end.take());
         Ok(())
     }
-
-    /// Looks `events` up and stores those that are not there, as one step: the events stored, and
-    /// their rows.
-    async fn store_once(
-        &self,
-        clickhouse: &ClickHouseClient,
-        events: Vec<NormalizedEvent>,
-        result: &mut RunResult,
-    ) -> Result<(Vec<NormalizedEvent>, Vec<Value>), RunError> {
-        let looked_up = events.len();
-        let stored = store_new_events(
-            self.runs,
-            self.connection,
-            self.definition,
-            clickhouse,
-            events,
-        )
-        .await?;
-        result.duplicate_count += (looked_up - stored.fresh.len()) as u64;
-        Ok((stored.fresh, stored.rows))
-    }
 }
 
-/// What storing a batch of a product's records came to.
-pub(super) struct Stored {
-    /// The records that were not stored before, now stored.
+/// The records of a batch that are not stored yet, ready to be.
+pub(super) struct NewEvents {
+    /// The records.
     pub(super) fresh: Vec<NormalizedEvent>,
     /// Their rows.
     pub(super) rows: Vec<Value>,
@@ -689,16 +680,16 @@ pub(super) struct Stored {
     pub(super) own_address_bans: Vec<CrowdSecOwnAddressBan>,
 }
 
-/// Looks `events` up and stores those that are not there, as the connection's, as one step: the
-/// events stored, and their rows (`lookUpAndInsert`). A poll's records and the alerts a product
-/// sends through its connection are stored alike.
-pub(super) async fn store_new_events(
+/// Looks `events` up and makes those that are not there ready to be stored as the connection's
+/// (`lookUpAndInsert`): a poll's records and the alerts a product sends through its connection
+/// alike. [`insert_at_once`] stores them, once their alerts are in line for their cases.
+pub(super) async fn new_events_of(
     runs: &SecurityConnections,
     connection: &Connection,
     definition: &'static ConnectorDefinition,
     clickhouse: &ClickHouseClient,
     events: Vec<NormalizedEvent>,
-) -> Result<Stored, RunError> {
+) -> Result<NewEvents, RunError> {
     let project_id = connection.project_id;
     let cluster = runs.cluster();
     let source = DedupeSource {
@@ -714,7 +705,7 @@ pub(super) async fn store_new_events(
         .filter(|event| !existing.ids.contains(&event.event_uid))
         .collect();
     if fresh.is_empty() {
-        return Ok(Stored {
+        return Ok(NewEvents {
             fresh,
             rows: Vec::new(),
             own_address_bans: Vec::new(),
@@ -726,7 +717,7 @@ pub(super) async fn store_new_events(
         .await;
     let mut own_address_bans =
         if connection.provider == Some(ou_security_connectors::Provider::CrowdSec) {
-            find_own_address_bans(runs, project_id, &fresh).await
+            find_own_address_bans(runs, project_id, &fresh).await?
         } else {
             Vec::new()
         };
@@ -753,8 +744,7 @@ pub(super) async fn store_new_events(
             build_security_event_row(event, project_id, &service, stored_at)
         })
         .collect();
-    insert_at_once(clickhouse, &rows).await?;
-    Ok(Stored {
+    Ok(NewEvents {
         fresh,
         rows,
         own_address_bans,
@@ -772,7 +762,10 @@ fn stored_time(event: &NormalizedEvent, row: &Value) -> String {
 
 /// Stores `rows` and waits until they can be read: the source's lock must not be given back while
 /// the next read of it would not find them.
-async fn insert_at_once(clickhouse: &ClickHouseClient, rows: &[Value]) -> Result<(), String> {
+pub(super) async fn insert_at_once(
+    clickhouse: &ClickHouseClient,
+    rows: &[Value],
+) -> Result<(), String> {
     let settings = ClickHouseInsertSettings {
         async_insert: false,
         additional_settings: BTreeMap::from([(

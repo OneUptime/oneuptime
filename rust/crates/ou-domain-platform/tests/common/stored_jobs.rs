@@ -3,6 +3,7 @@
 //! hands an executor its job itself does not see when the two do not fit (#16970, #17444).
 
 use async_trait::async_trait;
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_domain_platform::register_executors;
@@ -20,7 +21,10 @@ use ou_workers::{ExecutorDeps, PgQueueBackend, WorkerConfig, WorkerRuntime};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -158,4 +162,41 @@ impl StoredJobs {
         self.run(entry["jobName"].as_str().ok_or("an entry without a job")?)
             .await
     }
+}
+
+/// Runs `work` until it has taken threats out of their line and is about to open the cases of
+/// `project`, and stops it there, as a server stops. Another run takes them five minutes later,
+/// which are over at once.
+pub async fn stop_as_it_opens_cases<Work>(pool: &PgPool, project: Uuid, work: Work) -> TestResult
+where
+    Work: Future + Send + 'static,
+    Work::Output: Send + 'static,
+{
+    // One at a time opens the cases of a project.
+    let semaphore = Semaphore::in_process();
+    let mut turn = LockRequest::new("SecurityCaseIngest", project.to_string());
+    turn.lock_timeout = Some(Duration::from_secs(300));
+    let turn = semaphore.lock(turn).await?;
+    let work = tokio::spawn(work);
+    let mut has_taken = false;
+    while !has_taken {
+        if work.is_finished() {
+            return Err("it ended without opening a case".into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        has_taken = sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS (SELECT 1 FROM "ou_threats_waiting" WHERE "taken_at" IS NOT NULL)"#,
+        )
+        .fetch_one(pool)
+        .await?;
+    }
+    work.abort();
+    if work.await.is_ok() {
+        return Err("it was not stopped".into());
+    }
+    semaphore.release(&turn).await?;
+    sqlx::query(r#"UPDATE "ou_threats_waiting" SET "taken_at" = now() - INTERVAL '6 minutes'"#)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
