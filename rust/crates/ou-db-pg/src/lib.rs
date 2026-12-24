@@ -8,6 +8,7 @@ pub mod ai_run_privacy;
 pub mod baseline;
 pub mod bridge_18x;
 pub(crate) mod bridge_custom;
+pub mod create_limit;
 pub mod create_scope;
 pub mod creator_owner;
 pub mod data_check_health;
@@ -85,6 +86,7 @@ pub use baseline::{
 };
 pub use bridge_18x::{all_bridge_migrations, BridgeMigration, BridgeStep};
 pub use bridge_custom::{backfill_incident_custom_field_variable_keys_on_pool, BridgeSqlParam};
+pub use create_limit::{CreateLimit, ProjectCountLimit};
 pub use create_scope::PendingRecord;
 pub use hooks::{
     CarryForward, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext,

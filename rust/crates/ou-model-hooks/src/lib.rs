@@ -78,6 +78,7 @@ pub mod private_user_invitations;
 pub mod probe_flags;
 pub mod probe_pending_work;
 pub mod project_default_row;
+mod project_plan;
 mod project_records;
 pub mod recommendation;
 pub mod record_entries;
@@ -494,7 +495,8 @@ fn telemetry_and_resource_default_hooks(
                     deps.postgres.clone(),
                 )
                 .with_messages(deps.status_page_subscriber_messages.clone())
-                .with_webhook_addresses(deps.webhook_addresses.clone()),
+                .with_webhook_addresses(deps.webhook_addresses.clone())
+                .with_free_plan_limit(deps.free_plan.subscribers),
             ),
         ),
         (

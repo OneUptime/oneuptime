@@ -245,6 +245,16 @@ impl SubscriptionStatus {
     }
 }
 
+/// Whether a project is served with `status` on a subscription
+/// (`SubscriptionStatusUtil.isSubscriptionActive`): one without a
+/// subscription is, and one whose payment failed is for as long as the
+/// provider tries it again (`past_due`).
+pub fn is_subscription_active(status: Option<&str>) -> bool {
+    status.is_none_or(|status| {
+        status.is_empty() || SubscriptionStatus::from_provider(status).is_active()
+    })
+}
+
 /// One subscription on a page of them (Node's `SubscriptionStatusPage`'s).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubscriptionStatusEntry {
@@ -365,7 +375,10 @@ mod tests {
             assert_eq!(SubscriptionStatus::from_provider(word), status);
             assert_eq!(status.as_str(), word);
             assert_eq!(status.is_active(), active, "{word}");
+            assert_eq!(is_subscription_active(Some(word)), active, "{word}");
         }
+        assert!(is_subscription_active(None));
+        assert!(is_subscription_active(Some("")));
     }
 
     #[test]
