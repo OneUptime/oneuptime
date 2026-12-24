@@ -49,6 +49,7 @@ use crate::ai_rules::{
 use crate::code_task::access::Repository;
 use crate::code_task::telemetry_ai::{count_automatic_fixes_today, oneuptime_gate_props};
 use crate::code_task::CodeTaskApiState;
+use crate::insight_scan::turns::StillFound;
 use crate::telemetry_ai::lanes::{
     FixVerdict, TelemetryAiLane, TELEMETRY_AI_LANES, TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY,
     TELEMETRY_AI_PROBLEMS_PER_PAGE,
@@ -331,10 +332,15 @@ struct WaitingProblem {
     service: RuleService,
 }
 
-/// The open problems of the types `$2` still being found, with no fix yet.
+/// The open problems of the types `$2` still being found, with no fix yet: last found since
+/// `$3`, or, in one of the services `$4`, since the time at its place in `$5`.
 const WITHOUT_FIX: &str = r#"i."projectId" = $1 AND i."insightType" = ANY($2)
               AND i.status IN ('ActionRequired', 'FixOpened') AND i."fixAiRunId" IS NULL
-              AND i."lastSeenAt" >= $3 AND i."deletedAt" IS NULL"#;
+              AND i."lastSeenAt" >= COALESCE(
+                    (SELECT waited.since
+                       FROM UNNEST($4::uuid[], $5::timestamptz[]) AS waited("serviceId", since)
+                      WHERE waited."serviceId" = i."telemetryServiceId"), $3)
+              AND i."deletedAt" IS NULL"#;
 
 fn insight_types_of(lane: TelemetryAiLane) -> Vec<String> {
     lane.definition()
@@ -349,14 +355,18 @@ async fn count_waiting_problems(
     pool: &PgPool,
     project_id: Uuid,
     lane: TelemetryAiLane,
+    still_found: &StillFound,
     now: DateTime<Utc>,
 ) -> Result<i64, sqlx::Error> {
+    let (waited, since) = still_found.waited(lane, now);
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*) FROM "AIInsight" i WHERE {WITHOUT_FIX}"#
     )))
     .bind(project_id)
     .bind(insight_types_of(lane))
-    .bind(now - Duration::minutes(lane.still_found_minutes()))
+    .bind(still_found.since(lane, None, now))
+    .bind(waited)
+    .bind(since)
     .fetch_one(pool)
     .await
 }
@@ -367,9 +377,11 @@ async fn waiting_problems(
     pool: &PgPool,
     project_id: Uuid,
     lane: TelemetryAiLane,
+    still_found: &StillFound,
     now: DateTime<Utc>,
     offset: i64,
 ) -> Result<Vec<WaitingProblem>, sqlx::Error> {
+    let (waited, since) = still_found.waited(lane, now);
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT i."_id", i."insightType", i.status::text AS status, i."serviceName",
                   i."telemetryServiceId", i."telemetryExceptionId", i."evidence",
@@ -383,11 +395,13 @@ async fn waiting_problems(
             WHERE {WITHOUT_FIX}
             ORDER BY array_position(ARRAY['Critical', 'High', 'Medium', 'Low'], i.severity::text) NULLS LAST,
                      i."occurrenceCount" DESC, i."lastSeenAt" DESC, i."_id"
-            LIMIT $4 OFFSET $5"#
+            LIMIT $6 OFFSET $7"#
     )))
     .bind(project_id)
     .bind(insight_types_of(lane))
-    .bind(now - Duration::minutes(lane.still_found_minutes()))
+    .bind(still_found.since(lane, None, now))
+    .bind(waited)
+    .bind(since)
     .bind(TELEMETRY_AI_PROBLEMS_PER_PAGE)
     .bind(offset)
     .fetch_all(pool)
@@ -487,6 +501,7 @@ async fn link_fix(
 pub async fn start_waiting_fixes(
     code: &CodeTaskApiState,
     project_id: Uuid,
+    still_found: &StillFound,
     is_lane_due: &(dyn Fn(TelemetryAiLane) -> bool + Sync),
     out_of_time: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<FixSweep, sqlx::Error> {
@@ -506,11 +521,14 @@ pub async fn start_waiting_fixes(
         let mut looked_at = 0;
         loop {
             if out_of_time() {
-                let left = count_waiting_problems(code.pool(), project_id, lane, now).await?;
+                let left =
+                    count_waiting_problems(code.pool(), project_id, lane, still_found, now).await?;
                 tracing::warn!(%project_id, lane = lane.as_str(), left = left - looked_at, "AI: the time of this scan is over; it did not come to the problems that are left, the next scan looks at them");
                 return Ok(sweep);
             }
-            let problems = waiting_problems(code.pool(), project_id, lane, now, looked_at).await?;
+            let problems =
+                waiting_problems(code.pool(), project_id, lane, still_found, now, looked_at)
+                    .await?;
             let is_last = (problems.len() as i64) < TELEMETRY_AI_PROBLEMS_PER_PAGE;
             sweep.problems_read += problems.len() as u64;
             if rules.is_none() && !problems.is_empty() {

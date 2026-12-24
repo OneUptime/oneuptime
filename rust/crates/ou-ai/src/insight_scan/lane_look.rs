@@ -155,6 +155,7 @@ mod tests {
             now: Utc::now(),
             telemetry: None,
             cache: None,
+            kept: None,
             sensitivity_multiplier: 1.0,
             suppressed_fingerprints: &[],
         };

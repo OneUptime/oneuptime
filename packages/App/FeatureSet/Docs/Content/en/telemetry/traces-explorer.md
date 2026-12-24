@@ -127,6 +127,8 @@ An operation is a service's spans of one name, such as `GET /orders`. OneUptime 
 | **Failing Operation** | At least 20 of the operation's spans failed, 5% or more of them, and the most recent failures say why, with an exception or an error message. | Fixes why it fails. |
 | **Missing Tracing** | The traces cannot say why: every one of a service's 500 or more spans was the root of its trace, with no span of the service under it, a slow request spent 60% or more of its time (and 500 ms or more) in one span with nothing traced under it, or an operation's failures recorded no error message and no exception. | Adds the tracing it lacks. |
 
+Each hour OneUptime reads up to three services closely for each kind of problem: three with slow operations, three with failing operations, and three with no spans inside their requests. In each, it looks at the two slowest operations and the two that fail the most. When more services have a problem, the next hours go on with the ones read longest ago, and a service that was not read yet comes first.
+
 OneUptime AI opens a failing operation's pull request on its own only once it finds the code at fault. A failure that comes from somewhere else, such as a dependency that is down, gets no pull request unless someone asks for one with **Fix with AI**.
 
 ### Turn it on

@@ -343,6 +343,8 @@ A function of your own code is filed when its service sent at least 500 samples 
 - it takes at least 10% of the service's CPU time or wall time over the last hour, or
 - its share grew by 5 points or more since the same hour the day before, to at least 5%.
 
+Each hour OneUptime reads up to ten services closely, and files at most two functions of each. When more services sent enough samples, the next hours go on with the ones read longest ago, and a service that was not read yet comes first.
+
 ### Turn it on
 
 **Products → Profiles → AI → Settings** holds two switches: **Find slow code**, on by default for every project (read-only; changes no code), and **Fix slow code with pull requests**, off until you turn it on. With **Enable AI** off, slow code is still found, but OneUptime AI does nothing with it. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.

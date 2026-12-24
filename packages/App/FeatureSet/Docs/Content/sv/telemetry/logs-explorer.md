@@ -147,6 +147,8 @@ OneUptime registrerar tre sorters fynd:
 | **Saknad loggning** | Minst 20 av en operations spans misslyckades under timmen, 5 % eller fler av dem, medan minst 100 av tjänstens loggar bär ett spår-id, och ingen av operationens 20 senaste misslyckade förfrågningar skrev en loggrad. Eller en tjänst skickade 500 loggar eller fler och 100 spans eller fler under timmen, och färre än 1 % av dess loggar bär ett spår-id. | Loggar misslyckandet där det sker, eller får tjänstens loggar att bära spår-id:t. |
 | **Brusig logg** | Ett meddelande som loggas under Error utgör 25 % eller mer av en tjänsts rader under timmen, omkring 10 000 rader eller fler. | Loggar raden mindre: med Debug, en gång per omgång eller inte alls. |
 
+Varje timme läser OneUptime upp till tre tjänster noggrant för varje sorts problem: tre med felloggar, tre med misslyckade förfrågningar, tre vars loggar inte bär ett spår-id och tre med många loggar. I varje tittar den på de två vanligaste felen och de två operationer som misslyckas mest. Har fler tjänster ett problem fortsätter de följande timmarna med dem som lästes för längst sedan, och en tjänst som ännu inte har lästs kommer först.
+
 Ett fynd sparar ett meddelande som dess mönster: de delar som ändras från rad till rad, till exempel tal och id:n, maskeras. Pull requesten begärs med det mönstret, aldrig med en rad som den loggades, och OneUptime AI uppmanas att aldrig logga hemligheter eller personuppgifter, eller kopiera loggrader till pull requesten.
 
 OneUptime AI öppnar bara själv pull requesten för en fellogg när den hittar den skyldiga koden. Ett fel som kommer från något annat håll, till exempel ett beroende som ligger nere, får ingen pull request om inte någon ber om en med **Åtgärda med AI**.
