@@ -13,7 +13,7 @@
 //!   waiting runs, test-page timeout, direct-page completion, retry backoff).
 
 use crate::readiness_pg::without_a_method;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{any, post};
 use axum::{Json, Router};
 use chrono::{Duration as ChronoDuration, Utc};
@@ -65,6 +65,7 @@ use ou_notifications::rules::{
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1463,6 +1464,233 @@ async fn live_notifications_all_channels_and_record_kinds_delivery_pg() -> TestR
     let refused = dispatcher.dispatch_setup_reminder(&project_id, &nowhere);
     assert!(refused.await.is_err());
 
+    Ok(())
+}
+
+/// What a person's own webhook received: each post's `X-OneUptime-Event` header and its body.
+type WebhookPosts = Arc<Mutex<Vec<(String, Value)>>>;
+
+async fn recording_webhook() -> TestResult<(String, WebhookPosts)> {
+    let posts = WebhookPosts::default();
+    let kept = Arc::clone(&posts);
+    let app = Router::new().route(
+        "/pages",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let event = headers
+                .get("x-oneuptime-event")
+                .and_then(|event| event.to_str().ok())
+                .unwrap_or_default();
+            kept.lock().push((event.to_string(), body));
+            async { StatusCode::OK }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}/pages", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok((address, posts))
+}
+
+/// A page sent to a person's own webhook has the event and the fields its docs show, with the
+/// record it is about as the project has it, for each kind of record.
+#[tokio::test]
+async fn a_persons_own_webhook_receives_the_documented_page_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let seed = seed_base_project(&pool, "documented").await?;
+    let (address, posts) = recording_webhook().await?;
+    let [incident, alert, incident_episode, alert_episode] = [(); 4].map(|()| Uuid::new_v4());
+    let (project, person, policy) = (seed.project_id, seed.user_id, seed.policy_id);
+    let (state, severity) = (seed.inc_created, seed.inc_sev_id);
+    let (alert_state, alert_severity) = (seed.alert_created, seed.alert_sev_id);
+    // The webhook is all she has, so every page goes to it.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "UserWebhook" (version, "projectId", "userId", name, "webhookUrl")
+           VALUES (1, '{project}', '{person}', 'Phone bridge', '{address}');
+           INSERT INTO "Incident" ("_id", version, "projectId", title, slug, description, "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix")
+           VALUES ('{incident}', 1, '{project}', 'Checkout is down', 'checkout', 'No answer for 5 minutes', '{state}', '{severity}', 42, 'INC-42');
+           INSERT INTO "Alert" ("_id", version, "projectId", title, description, "currentAlertStateId", "alertSeverityId", "alertNumber", "alertNumberWithPrefix")
+           VALUES ('{alert}', 1, '{project}', 'CPU above 90%', 'Host web-1', '{alert_state}', '{alert_severity}', 7, 'ALT-7');
+           INSERT INTO "IncidentEpisode" ("_id", version, "projectId", title, "currentIncidentStateId", "incidentSeverityId", "episodeNumber")
+           VALUES ('{incident_episode}', 1, '{project}', 'Payments fail', '{state}', '{severity}', 2);
+           INSERT INTO "AlertEpisode" ("_id", version, "projectId", title, "currentAlertStateId", "alertSeverityId", "episodeNumber", "episodeNumberWithPrefix")
+           VALUES ('{alert_episode}', 1, '{project}', 'Slow queries', '{alert_state}', '{alert_severity}', 3, 'AE-3');"#
+    )))
+    .execute(&pool)
+    .await?;
+    let dispatcher = LiveNotificationDispatcher::new(
+        pool.clone(),
+        None,
+        Arc::new(InMemoryTwilioAccounts::new()),
+        SECRET,
+        None,
+    )
+    .with_webhook_ssrf_policy(loopback_ssrf())
+    .with_public_base_url("https://oneuptime.test")
+    .with_signing_key(SECRET);
+
+    let record = |id: Uuid, title: &str, description: &str, number: &str, told: [Value; 2]| {
+        let [plain, prefixed] = told;
+        json!({
+            "id": id,
+            "title": title,
+            "description": description,
+            number: plain,
+            format!("{number}WithPrefix"): prefixed,
+        })
+    };
+    let with_level = |mut record: Value, severity: &str, state: &str| {
+        record["severity"] = json!(severity);
+        record["state"] = json!(state);
+        record
+    };
+    for (event_type, column, about, event, key, expected) in [
+        (
+            "Incident Created",
+            "triggeredByIncidentId",
+            incident,
+            "on-call.incident.created",
+            "incident",
+            with_level(
+                record(
+                    incident,
+                    "Checkout is down",
+                    "No answer for 5 minutes",
+                    "incidentNumber",
+                    [json!(42), json!("INC-42")],
+                ),
+                "Sev 1",
+                "Created",
+            ),
+        ),
+        (
+            "Alert Created",
+            "triggeredByAlertId",
+            alert,
+            "on-call.alert.created",
+            "alert",
+            with_level(
+                record(
+                    alert,
+                    "CPU above 90%",
+                    "Host web-1",
+                    "alertNumber",
+                    [json!(7), json!("ALT-7")],
+                ),
+                "Crit",
+                "Triggered",
+            ),
+        ),
+        (
+            "Incident Episode Created",
+            "triggeredByIncidentEpisodeId",
+            incident_episode,
+            "on-call.incidentEpisode.created",
+            "incidentEpisode",
+            with_level(
+                record(
+                    incident_episode,
+                    "Payments fail",
+                    "",
+                    "episodeNumber",
+                    [json!(2), Value::Null],
+                ),
+                "Sev 1",
+                "Created",
+            ),
+        ),
+        (
+            "Alert Episode Created",
+            "triggeredByAlertEpisodeId",
+            alert_episode,
+            "on-call.alertEpisode.created",
+            "alertEpisode",
+            with_level(
+                record(
+                    alert_episode,
+                    "Slow queries",
+                    "",
+                    "episodeNumber",
+                    [json!(3), json!("AE-3")],
+                ),
+                "Crit",
+                "Triggered",
+            ),
+        ),
+        // A test page names the severity its rules are tried for.
+        (
+            "Test Page",
+            "testPageSeverityId",
+            alert_severity,
+            "test",
+            "testPage",
+            json!({ "recordKind": "Alert", "severity": "Crit" }),
+        ),
+    ] {
+        let is_test = event == "test";
+        let (run, rule) = (Uuid::new_v4(), seed.esc_rule_id);
+        // A record is named by the run and by the person's log, a test page by the run alone.
+        let (run_columns, run_values) = if is_test {
+            (
+                format!(r#", "{column}", "testPageRecordKind""#),
+                format!(", '{about}', 'Alert'"),
+            )
+        } else {
+            (format!(r#", "{column}""#), format!(", '{about}'"))
+        };
+        let (log_column, log_value) = if is_test {
+            (String::new(), String::new())
+        } else {
+            (run_columns.clone(), run_values.clone())
+        };
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", version, "projectId", "onCallDutyPolicyId", status, "statusMessage", "userNotificationEventType", "onCallPolicyExecutionRepeatCount"{run_columns})
+               VALUES ('{run}', 1, '{project}', '{policy}', 'Executing', 'Paging', '{event_type}', 1{run_values});
+               INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", version, "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyEscalationRuleId", "userNotificationEventType", status, "statusMessage", "alertSentToUserId")
+               VALUES ('{run}', 1, '{project}', '{policy}', '{run}', '{rule}', '{event_type}', 'Executing', 'Sending', '{person}');
+               INSERT INTO "UserOnCallLog" ("_id", version, "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "onCallDutyPolicyEscalationRuleId", "userId", "userNotificationEventType", status, "statusMessage"{log_column})
+               VALUES ('{run}', 1, '{project}', '{policy}', '{run}', '{run}', '{rule}', '{person}', '{event_type}', 'Scheduled', 'Queued'{log_value});"#
+        )))
+        .execute(&pool)
+        .await?;
+        let sent = dispatcher
+            .dispatch_page(
+                &project.to_string(),
+                &run.to_string(),
+                &person.to_string(),
+                "Paging",
+            )
+            .await?;
+        assert!(sent, "{event_type}");
+        on_their_way::finish().await;
+
+        let received = std::mem::take(&mut *posts.lock());
+        let [(header, body)] = received.as_slice() else {
+            return Err(format!("{event_type}: {received:?}").into());
+        };
+        assert_eq!(header, event);
+        assert_eq!(body["eventType"], event);
+        let sent_at: chrono::DateTime<Utc> =
+            body["timestamp"].as_str().ok_or("no time")?.parse()?;
+        assert!((Utc::now() - sent_at).num_minutes() < 1);
+        for (field, id) in [
+            ("projectId", project),
+            ("userId", person),
+            ("onCallPolicyId", policy),
+            ("onCallPolicyEscalationRuleId", rule),
+        ] {
+            assert_eq!(body[field], json!(id), "{event_type}: {field}");
+        }
+        let mut told = body[key].clone();
+        if is_test {
+            assert_eq!(body["isTestPage"], true);
+            let fields = told.as_object_mut().ok_or("no test page")?;
+            assert_eq!(fields.remove("executionLogId"), Some(json!(run)));
+            let acknowledge = fields.remove("acknowledgeUrl");
+            assert!(acknowledge.is_some_and(|link| link
+                .as_str()
+                .is_some_and(|link| link.starts_with("https://oneuptime.test/"))));
+        }
+        assert_eq!(told, expected, "{event_type}");
+    }
     Ok(())
 }
 
