@@ -687,6 +687,9 @@ impl LlmCallTelemetry {
                     "NotFoundException".to_string()
                 }
                 ou_db_pg::DbError::Conflict(_) => "ConflictException".to_string(),
+                ou_db_pg::DbError::TooManyRequestsWithRetryAfter { .. } => {
+                    "TooManyRequestsException".to_string()
+                }
                 ou_db_pg::DbError::TooManyRequests(_) => "TooManyRequestsException".to_string(),
                 ou_db_pg::DbError::QueryTimeout(_) => "TimeoutException".to_string(),
                 ou_db_pg::DbError::Database(_)
