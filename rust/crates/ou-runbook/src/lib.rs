@@ -3,6 +3,7 @@
 //! Production Runner Runtime, `InHouseCodeAgent`, and fail-closed `RunnerSandboxDriver`
 //! (`ou-runbook`, Phase 6.4 / `#13749`).
 
+mod agent_ai_settings;
 mod agent_posture;
 pub mod ai_output;
 pub mod code_agent;
@@ -18,6 +19,7 @@ pub mod engine;
 pub mod git_command_error;
 pub mod git_host_guard;
 pub mod governance;
+mod in_cluster_runner;
 #[cfg(unix)]
 pub mod js_step_process;
 pub mod js_step_sandbox;

@@ -539,10 +539,25 @@ impl ModelHooks for TimelineHooks {
             },
         )
         .await?;
-        if let Some((project_id, record_id)) = deleted {
-            if let (Ok(proj_uuid), Ok(rec_uuid)) =
-                (Uuid::parse_str(&project_id), Uuid::parse_str(&record_id))
-            {
+        if let Some(deleted) = deleted {
+            if let (Ok(proj_uuid), Ok(rec_uuid)) = (
+                Uuid::parse_str(&deleted.project_id),
+                Uuid::parse_str(&deleted.record_id),
+            ) {
+                if let (Record::Incident, Some(pool)) = (self.record, &self.postgres) {
+                    let (ids, now) = ((proj_uuid, rec_uuid), Utc::now());
+                    let moved = (deleted.state_id.as_str(), deleted.state_now.as_str());
+                    if let Err(err) =
+                        start_sla_if_reopened(pool, ctx.service, ids, moved, now).await
+                    {
+                        tracing::error!(
+                            project_id = %proj_uuid,
+                            incident_id = %rec_uuid,
+                            error = %err,
+                            "Failed to start the SLA of an incident that is open again"
+                        );
+                    }
+                }
                 let measured_kind = match self.record {
                     Record::Incident => MeasuredRecordKind::Incident,
                     Record::Alert => MeasuredRecordKind::Alert,
@@ -939,7 +954,12 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             SCHEDULED_MAINTENANCE_DELETE_SPEC,
         )
         .await?;
-        if let Some((project_id, event_id)) = deleted {
+        if let Some(StateRemoved {
+            project_id,
+            record_id: event_id,
+            ..
+        }) = deleted
+        {
             if !project_id.is_empty() {
                 invalidate_maintenance_suppression_projects(
                     self.cache.as_ref(),

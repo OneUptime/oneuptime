@@ -613,7 +613,7 @@ impl World {
         .bind(&results)
         .execute(&self.pool)
         .await?;
-        let mut job = ou_jobs::EnqueueJob::new(
+        let job = ou_jobs::EnqueueJob::new(
             "Worker",
             json!({
                 "jobName": RUN_PLAYBOOK_JOB,
@@ -622,7 +622,6 @@ impl World {
                 "data": { "projectId": self.project.to_string(), "runId": run.to_string() },
             }),
         );
-        job.idempotency_key = Some(format!("security-playbook-run-{run}"));
         PgJobQueue::new(self.pool.clone()).enqueue(&job).await?;
         Ok(())
     }

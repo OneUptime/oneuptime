@@ -194,7 +194,7 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     let queued = claim_and_queue_due_stores(&pool, &|| false).await?;
     assert_eq!(queued, 2);
     let jobs: Vec<(Value, Option<String>)> = sqlx::query_as(
-        r#"SELECT payload, idempotency_key FROM ou_jobs WHERE queue = 'Worker' ORDER BY idempotency_key"#,
+        r#"SELECT payload, waiting_dedup_key FROM ou_jobs WHERE queue = 'Worker' ORDER BY waiting_dedup_key"#,
     )
     .fetch_all(&pool)
     .await?;

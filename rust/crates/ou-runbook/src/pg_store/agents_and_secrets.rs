@@ -53,7 +53,7 @@ impl PgRunbookStore {
             FROM "KubernetesAiAgent" a
             INNER JOIN "KubernetesCluster" kc ON kc."_id" = a."kubernetesClusterId"
             WHERE a."projectId" = $1
-              AND kc."clusterIdentifier" = $2
+              AND LOWER(kc."clusterIdentifier") = LOWER($2)
               AND a."deletedAt" IS NULL
             LIMIT 1
             "#,
@@ -433,16 +433,23 @@ impl PgRunbookStore {
         .await?)
     }
 
-    /// Keeps `posture` on the agent's row, when it differs from the one there.
-    pub async fn set_resource_ai_agent_posture(
+    /// Keeps `posture` on the row of an agent of `table`, when it differs from the one there.
+    pub async fn set_ai_agent_posture(
         &self,
+        table: AiAgentTable,
         agent_id: Uuid,
         posture: &Value,
     ) -> Result<(), PgRunbookStoreError> {
-        sqlx::query(
-            r#"UPDATE "ResourceAiAgent" SET "posture" = $2
-               WHERE "_id" = $1 AND "deletedAt" IS NULL AND "posture" IS DISTINCT FROM $2"#,
-        )
+        sqlx::query(match table {
+            AiAgentTable::Kubernetes => {
+                r#"UPDATE "KubernetesAiAgent" SET "posture" = $2
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL AND "posture" IS DISTINCT FROM $2"#
+            }
+            AiAgentTable::Resource => {
+                r#"UPDATE "ResourceAiAgent" SET "posture" = $2
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL AND "posture" IS DISTINCT FROM $2"#
+            }
+        })
         .bind(agent_id)
         .bind(posture)
         .execute(&self.pool)
@@ -451,7 +458,8 @@ impl PgRunbookStore {
     }
 
     /// Ties an agent that registered before OneUptime had seen its resource to the resource's
-    /// row, once there is one; an agent whose resource is known is left as it is.
+    /// row, once there is one: the row it is tied to now. An agent whose resource is known is
+    /// left as it is.
     pub async fn tie_agent_to_resource(
         &self,
         agent_id: Uuid,
@@ -475,14 +483,14 @@ impl PgRunbookStore {
         if identifier.trim().is_empty()
             || resource_id != deterministic_resource_uuid(project_id, &resource_type, &identifier)
         {
-            return Ok(Some(resource_id));
+            return Ok(None);
         }
         let Some(found) = self
             .find_agent_resource(project_id, &resource_type, &identifier)
             .await?
             .filter(|found| *found != resource_id)
         else {
-            return Ok(Some(resource_id));
+            return Ok(None);
         };
         // A resource has one agent: where another holds it already, this one keeps its own id.
         let tied = sqlx::query(
@@ -499,11 +507,7 @@ impl PgRunbookStore {
         .bind(found)
         .execute(&self.pool)
         .await?;
-        Ok(Some(if tied.rows_affected() == 1 {
-            found
-        } else {
-            resource_id
-        }))
+        Ok((tied.rows_affected() == 1).then_some(found))
     }
 
     /// Updates `ResourceAiAgent` liveness timestamp & connected status.

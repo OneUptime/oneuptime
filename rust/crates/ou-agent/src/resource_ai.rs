@@ -273,6 +273,28 @@ impl AgentAiFixesMode {
             _ => None,
         }
     }
+
+    /// How a configuration writes it (`AGENT_AI_FIXES_SETTING_VALUES`).
+    const fn setting(self) -> &'static str {
+        match self {
+            Self::Disabled => "off",
+            Self::RequireApproval => "ask-for-approval",
+            Self::Automatic => "automatic",
+            Self::BypassApproval => "bypass-approval",
+        }
+    }
+}
+
+/// What an agent makes of its AI settings (`ResolvedAgentAiSettings`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedAiSettings {
+    /// What it reports, defaults included.
+    pub settings: AgentAiSettings,
+    /// Whether it runs changes: when its write switch is on, and never while its configuration
+    /// turns fixes off.
+    pub allow_writes: bool,
+    /// What is worth saying once, as it starts.
+    pub warnings: Vec<String>,
 }
 
 /// A setting without what its spelling may vary in: case, spaces, dashes and underscores.
@@ -285,8 +307,14 @@ fn squash_setting(value: &str) -> String {
 }
 
 /// `resolveAgentAiSettings`: what `ONEUPTIME_AI_INVESTIGATION` and `ONEUPTIME_AI_FIXES` allow,
-/// with `allow_writes` the agent's write switch. One it cannot read allows nothing, and is said.
-pub fn resolve_agent_ai_settings(env: &EnvSource, allow_writes: bool) -> AgentAiSettings {
+/// with `write_switch` what the agent's write switch, called `write_switch_name`, says. One it
+/// cannot read allows nothing.
+pub fn resolve_agent_ai_settings(
+    env: &EnvSource,
+    write_switch: bool,
+    write_switch_name: &str,
+) -> ResolvedAiSettings {
+    let mut warnings = Vec::new();
     let investigation = env.get_non_empty("ONEUPTIME_AI_INVESTIGATION");
     let fixes = env.get_non_empty("ONEUPTIME_AI_FIXES");
     let is_configured = investigation.is_some() || fixes.is_some();
@@ -296,23 +324,40 @@ pub fn resolve_agent_ai_settings(env: &EnvSource, allow_writes: bool) -> AgentAi
             "true" => true,
             "false" => false,
             _ => {
-                warn!("ONEUPTIME_AI_INVESTIGATION=\"{value}\" is not \"true\" or \"false\", so AI investigation stays off. Set it to \"true\" or \"false\".");
+                warnings.push(format!("ONEUPTIME_AI_INVESTIGATION=\"{value}\" is not \"true\" or \"false\", so AI investigation stays off. Set it to \"true\" or \"false\"."));
                 false
             }
         },
     };
     let fixes = match fixes {
-        None if allow_writes => AgentAiFixesMode::RequireApproval,
+        None if write_switch => AgentAiFixesMode::RequireApproval,
         None => AgentAiFixesMode::Disabled,
-        Some(value) => AgentAiFixesMode::parse(&value).unwrap_or_else(|| {
-            warn!("ONEUPTIME_AI_FIXES=\"{value}\" is not one of off, ask-for-approval, automatic, bypass-approval, so AI fixes stay off.");
-            AgentAiFixesMode::Disabled
-        }),
+        Some(value) => {
+            let fixes = AgentAiFixesMode::parse(&value).unwrap_or_else(|| {
+                warnings.push(format!("ONEUPTIME_AI_FIXES=\"{value}\" is not one of off, ask-for-approval, automatic, bypass-approval, so AI fixes stay off."));
+                AgentAiFixesMode::Disabled
+            });
+            match (fixes, write_switch) {
+                (AgentAiFixesMode::Disabled, true) => warnings.push(format!(
+                    "{write_switch_name}=true, but AI fixes are off (ONEUPTIME_AI_FIXES): the agent stays read-only."
+                )),
+                (AgentAiFixesMode::Disabled, false) | (_, true) => {}
+                (_, false) => warnings.push(format!(
+                    "ONEUPTIME_AI_FIXES={}, but {write_switch_name} is not \"true\": the agent stays read-only, so no fix can run. Set {write_switch_name}=true as well.",
+                    fixes.setting()
+                )),
+            }
+            fixes
+        }
     };
-    AgentAiSettings {
-        investigation,
-        fixes,
-        is_configured,
+    ResolvedAiSettings {
+        settings: AgentAiSettings {
+            investigation,
+            fixes,
+            is_configured,
+        },
+        allow_writes: write_switch && fixes != AgentAiFixesMode::Disabled,
+        warnings,
     }
 }
 
@@ -449,10 +494,14 @@ impl ResourceAiConfig {
         }) {
             warn!("ONEUPTIME_AI_ALLOW_WRITES=\"{value}\" is not \"true\" or \"false\", so changes (fixes) stay off. Set it to \"true\" to allow them.");
         }
-        let ai_settings = resolve_agent_ai_settings(env, write_switch);
+        let ai = resolve_agent_ai_settings(env, write_switch, "ONEUPTIME_AI_ALLOW_WRITES");
+        for warning in &ai.warnings {
+            warn!("{warning}");
+        }
+        let ai_settings = ai.settings;
         let writes_off_by_fixes = ai_settings.fixes == AgentAiFixesMode::Disabled
             && env.get_non_empty("ONEUPTIME_AI_FIXES").is_some();
-        let mut allow_writes = write_switch && !writes_off_by_fixes;
+        let mut allow_writes = ai.allow_writes;
 
         // Where fixes need a second opt-in, the write switch is not a choice of how they run:
         // with this agent's AI settings in its .env, only naming a mode there can be that choice.

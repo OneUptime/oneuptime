@@ -9,7 +9,7 @@
 
 use super::{
     each_once, give_monitors_back, hold_monitors_in_maintenance, is_event_holding, pg_failed,
-    LetGo, MonitorPauses, StatusChange, Writer,
+    record_holds_monitors, LetGo, MonitorPauses, StatusChange, Writer,
 };
 use crate::hooks::request_network_site_rollups;
 use crate::maintenance_phase::EventPhase;
@@ -194,7 +194,7 @@ pub(crate) async fn apply_incident_edit(
     let mut pauses = MonitorPauses::new(service, pool, project_id, now.monitors.len()).await?;
     if changes_them {
         if before.holds_monitors != Some(true) {
-            record_holds_monitors(pool, project_id, incident_id).await?;
+            record_holds_monitors(pool, project_id, incident_id, true).await?;
         }
         if let Some(status) = now.status_id {
             let change = StatusChange {
@@ -223,26 +223,6 @@ pub(crate) async fn apply_incident_edit(
     }
     pauses.follow_up().await;
     Ok(())
-}
-
-/// An incident holds its monitors from here (`recordHoldsMonitors`), so its resolve gives them
-/// back.
-async fn record_holds_monitors(
-    pool: &PgPool,
-    project_id: Uuid,
-    incident_id: Uuid,
-) -> Result<(), DomainError> {
-    sqlx::query(
-        r#"UPDATE "Incident"
-           SET "holdsMonitors" = TRUE, "updatedAt" = NOW(), "version" = "version" + 1
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(incident_id)
-    .bind(project_id)
-    .execute(pool)
-    .await
-    .map(|_| ())
-    .map_err(|e| pg_failed("monitor_edit.holds", e))
 }
 
 /// Does to a maintenance event's monitors what an edit of it means for them.

@@ -148,7 +148,7 @@ async fn count(pool: &PgPool, project: Uuid) -> TestResult<i64> {
 /// The reconciles of the project's blocklist queued on the worker queue, taken off it.
 async fn reconciles_queued(pool: &PgPool, project: Uuid) -> TestResult<usize> {
     let jobs: Vec<Value> = sqlx::query_scalar(
-        r#"DELETE FROM "ou_jobs" WHERE "idempotency_key" = $1 RETURNING "payload""#,
+        r#"DELETE FROM "ou_jobs" WHERE "waiting_dedup_key" = $1 RETURNING "payload""#,
     )
     .bind(format!("security-blocklist-reconcile-{project}"))
     .fetch_all(pool)

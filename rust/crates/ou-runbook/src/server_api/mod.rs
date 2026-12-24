@@ -5,10 +5,12 @@
 
 mod ai_agents;
 mod helpers_and_operators;
+mod in_cluster_runner;
 mod runner_ingest;
 
 pub use ai_agents::*;
 pub use helpers_and_operators::*;
+use in_cluster_runner::handle_register_kubernetes_agent;
 pub use runner_ingest::*;
 
 use crate::ai_output::{redact_ai_job_result, AiJobTextRedactor, ResourceCommand};
@@ -85,7 +87,7 @@ pub const REGISTRATION_REFUSAL_RETRY_AFTER_SECS: u64 = 30;
 pub const LEGACY_RUNNER_ONLINE_RETRY_AFTER_SECS: u64 = 20;
 /// How long a Runner's last heartbeat keeps it online (`RunnerLiveStatus`'s alive window,
 /// `RUNNER_ALIVE_WINDOW_IN_MINUTES`).
-pub(super) const RUNNER_ALIVE_WINDOW_SECONDS: i64 = 5 * 60;
+pub(crate) const RUNNER_ALIVE_WINDOW_SECONDS: i64 = 5 * 60;
 /// The requests a minute a server key makes to a registration route when its owner set none
 /// (`DEFAULT_IDENTITY_REGISTRATION_REQUESTS_PER_MINUTE`): a registration is a handful of calls in
 /// an agent's life, so a key hammering it is abuse, not traffic. A limit set on the key wins.
@@ -93,9 +95,10 @@ pub const DEFAULT_REGISTRATION_REQUESTS_PER_MINUTE: u64 = 30;
 /// What a key past its requests a minute is told (`TelemetryIngest`'s `TooManyRequestsException`).
 pub(super) const INGESTION_KEY_LIMIT_MESSAGE: &str =
     "Too many telemetry requests for this ingestion key. Please retry later.";
-/// The most AI agents of one kind a project holds, and the most of them made in an hour
-/// (`MAX_KUBERNETES_AI_AGENTS_PER_PROJECT`, `MAX_RESOURCE_AI_AGENTS_PER_PROJECT`,
-/// `MAX_NEW_*_AI_AGENTS_PER_PROJECT_PER_HOUR`): a registration takes only an ingestion key, which
+/// The most AI agents of one kind, and the most in-cluster Runners, a project holds, and the most
+/// of them made in an hour (`MAX_KUBERNETES_AI_AGENTS_PER_PROJECT`,
+/// `MAX_RESOURCE_AI_AGENTS_PER_PROJECT`, `MAX_KUBERNETES_AGENT_RUNNERS_PER_PROJECT`,
+/// `MAX_NEW_*_PER_PROJECT_PER_HOUR`): a registration takes only an ingestion key, which
 /// every collector and CI job holds, so the rows it makes are bounded like anything else a key
 /// can create.
 pub const MAX_AI_AGENTS_PER_PROJECT: i64 = 250;

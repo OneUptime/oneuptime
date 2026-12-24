@@ -1,6 +1,4 @@
-use super::rules::match_relation_operator;
 use super::*;
-use serde_json::json;
 
 #[test]
 fn hold_state_right_away_wins_and_earliest_hold_wins() {
@@ -31,31 +29,6 @@ fn hold_state_right_away_wins_and_earliest_hold_wins() {
 
     state.merge(Some((t1, false)));
     assert_eq!(state, PolicyHoldState::RightAway);
-}
-
-#[test]
-fn relation_operators_match_any_all_and_none() {
-    let a = Uuid::new_v4();
-    let b = Uuid::new_v4();
-    let c = Uuid::new_v4();
-    let actual: HashSet<Uuid> = [a, b].into_iter().collect();
-
-    assert!(match_relation_operator("HasAnyOf", &actual, &json!([a, c])));
-    assert!(!match_relation_operator("HasAnyOf", &actual, &json!([c])));
-    assert!(match_relation_operator("HasAllOf", &actual, &json!([a, b])));
-    assert!(!match_relation_operator(
-        "HasAllOf",
-        &actual,
-        &json!([a, c])
-    ));
-    assert!(match_relation_operator("HasNoneOf", &actual, &json!([c])));
-    assert!(!match_relation_operator(
-        "HasNoneOf",
-        &actual,
-        &json!([b, c])
-    ));
-    assert!(!match_relation_operator("HasAnyOf", &actual, &json!([])));
-    assert!(!match_relation_operator("Unknown", &actual, &json!([a])));
 }
 
 #[test]

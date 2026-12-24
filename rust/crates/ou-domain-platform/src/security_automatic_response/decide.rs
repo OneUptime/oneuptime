@@ -351,7 +351,8 @@ pub async fn enqueue_decisions(
         if !seen.insert(id.clone()) {
             continue;
         }
-        let mut queued_job = worker_job(DECIDE_JOB, job.to_json(), StdDuration::ZERO, Some(id));
+        let mut queued_job = worker_job(DECIDE_JOB, job.to_json(), StdDuration::ZERO, None);
+        queued_job.idempotency_key = Some(id);
         queued_job.max_attempts = 1;
         if enqueue(
             pool,

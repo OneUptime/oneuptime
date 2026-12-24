@@ -18,13 +18,13 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService};
-use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::member_name;
 use ou_notifications::chat_members::{read_as_member, ChatRecordKind, ChatRefusal};
@@ -35,7 +35,6 @@ use ou_notifications::playbook_approval::{
     StoredRun, REJECT, SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
 };
 use ou_notifications::workspace_message_time;
-use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -43,6 +42,7 @@ use uuid::Uuid;
 use crate::caller::principal_of;
 use crate::security_case_ai_hold::ACTIVE_AI_RESPONSE_STATES;
 use crate::security_data::SELF_APPROVAL_REFUSED_MESSAGE;
+use crate::security_data_hooks::common::{enqueue, worker_job};
 use crate::security_data_hooks::network_address_block;
 use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
 use crate::security_protected_addresses::ProtectedAddresses;
@@ -789,21 +789,19 @@ pub async fn decide_step(
     }
 
     if decision.approved {
-        let mut job = EnqueueJob::new(
-            QueueName::Worker.as_str(),
-            json!({
-                "jobName": RUN_PLAYBOOK_JOB_NAME,
-                "isScheduledRun": false,
-                "dueAt": Utc::now().to_rfc3339(),
-                "data": { "projectId": decision.project_id.to_string(), "runId": decision.run_id.to_string() },
-            }),
+        // Without a key: the job that asked for the approval may not have ended yet. What cannot be
+        // queued the recovery sweep queues within a couple of minutes.
+        let job = worker_job(
+            RUN_PLAYBOOK_JOB_NAME,
+            json!({ "projectId": decision.project_id, "runId": decision.run_id }),
+            Duration::ZERO,
+            None,
         );
-        job.max_attempts = QueueName::Worker.policy().retry.max_attempts;
-        job.idempotency_key = Some(format!("security-playbook-run-{}", decision.run_id));
-        // The recovery sweep queues it again within a couple of minutes.
-        if let Err(error) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
-            tracing::error!(run_id = %decision.run_id, error = %error, "SecurityPlaybookRunDecision: the approved run could not be queued");
-        }
+        let what = format!(
+            "SecurityPlaybookRunDecision: the approved run {} could not be queued:",
+            decision.run_id
+        );
+        enqueue(Some(pool), &job, &what).await;
     }
 
     // Every copy of the step's approval message says who decided and what came of it, wherever

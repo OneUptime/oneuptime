@@ -350,6 +350,7 @@ pub(in crate::hooks::records) struct TimelineDeleteSpec {
 pub(in crate::hooks::records) struct TimelineDeleteCarry {
     project_id: String,
     record_id: String,
+    state_id: String,
     before_id: Option<Uuid>,
     before_ends_at: Option<Value>,
 }
@@ -365,7 +366,14 @@ pub(in crate::hooks::records) async fn timeline_on_before_delete(
         return Ok(OnDelete::new(delete_by));
     }
 
-    let select = columns(&["_id", "projectId", spec.record_column, "startsAt", "endsAt"]);
+    let select = columns(&[
+        "_id",
+        "projectId",
+        spec.record_column,
+        spec.state_column,
+        "startsAt",
+        "endsAt",
+    ]);
     let to_be_deleted = ctx
         .service
         .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &select)
@@ -463,10 +471,21 @@ pub(in crate::hooks::records) async fn timeline_on_before_delete(
         CarryForward::new(TimelineDeleteCarry {
             project_id,
             record_id,
+            state_id: id_of(&row, spec.state_column),
             before_id,
             before_ends_at,
         }),
     ))
+}
+
+/// What the delete of a row of a state timeline leaves behind it.
+pub(in crate::hooks::records) struct StateRemoved {
+    pub(in crate::hooks::records) project_id: String,
+    pub(in crate::hooks::records) record_id: String,
+    /// The state of the row that is gone.
+    pub(in crate::hooks::records) state_id: String,
+    /// The state the record is in now, that of its latest row.
+    pub(in crate::hooks::records) state_now: String,
 }
 
 pub(in crate::hooks::records) async fn timeline_on_delete_success(
@@ -474,7 +493,7 @@ pub(in crate::hooks::records) async fn timeline_on_delete_success(
     on_delete: &mut OnDelete,
     deleted_ids: &[Uuid],
     spec: TimelineDeleteSpec,
-) -> Result<Option<(String, String)>, DbError> {
+) -> Result<Option<StateRemoved>, DbError> {
     if deleted_ids.is_empty() {
         return Ok(None);
     }
@@ -508,8 +527,12 @@ pub(in crate::hooks::records) async fn timeline_on_delete_success(
     .into_iter()
     .next();
 
+    let state_now = latest
+        .as_ref()
+        .map(|row| id_of(row, spec.state_column))
+        .unwrap_or_default();
     if let Some(latest_row) = latest {
-        let latest_state_id = id_of(&latest_row, spec.state_column);
+        let latest_state_id = state_now.clone();
         if !latest_state_id.is_empty() {
             let mut update = object([(spec.parent_state_column, json!(&latest_state_id))]);
             if spec.updates_resolved_at {
@@ -554,7 +577,12 @@ pub(in crate::hooks::records) async fn timeline_on_delete_success(
         }
     }
 
-    Ok(Some((carry.project_id, carry.record_id)))
+    Ok(Some(StateRemoved {
+        project_id: carry.project_id,
+        record_id: carry.record_id,
+        state_id: carry.state_id,
+        state_now,
+    }))
 }
 
 pub(in crate::hooks::records) const SCHEDULED_MAINTENANCE_DELETE_SPEC: TimelineDeleteSpec =

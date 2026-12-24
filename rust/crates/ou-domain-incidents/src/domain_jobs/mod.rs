@@ -15,8 +15,12 @@
 //!   `AlertOwner:SendUnresolvedReminderNotification`,
 //!   `ScheduledMaintenanceOwner:SendUnresolvedReminderNotification`
 //!   ([`crate::owner_reminders`]).
+//!
+//! And runs one of its own: monitors that nothing pauses any more are checked again
+//! ([`give_back_monitors_nothing_pauses`]).
 
 use crate::maintenance_schedule::MaintenanceTemplateSchedule;
+use crate::monitor_pause::give_back_monitors_nothing_pauses;
 use crate::owner_reminders::send_unresolved_reminders;
 use crate::rules::{
     episode_grouping_lock, episode_membership_lock, evaluate_alert_incident_rules,
@@ -31,10 +35,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, InteractionProps};
-use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::catalog::{
+    DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
+};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::{failed, root, ExecutorDeps};
+use ou_workers::queues::QueueName;
 use ou_workers::user_notifications::UserNotificationService;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -63,13 +70,31 @@ pub const OVERRIDDEN_JOBS: [&str; 11] = [
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
 ];
 
-/// Registers all domain worker job overrides onto `registry`.
+const GIVE_BACK_MONITORS_JOB: &str = "Monitor:GiveBackMonitorsNothingPauses";
+
+/// The jobs of this crate that Node's catalog does not have.
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
+    name: GIVE_BACK_MONITORS_JOB,
+    domain: JobDomain::Monitor,
+    kind: JobKind::ScheduledCron {
+        schedule: "*/5 * * * *",
+        dev_schedule: None,
+        run_on_startup: true,
+    },
+    queue: QueueName::Worker,
+    timeout_ms: 300_000,
+    allow_overlap: false,
+    is_enterprise: false,
+}];
+
+/// Registers all domain worker job overrides onto `registry`, and the jobs Node did not have.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let executor: Arc<dyn DomainJobExecutor> =
         Arc::new(IncidentsDomainJobsExecutor { deps: deps.clone() });
-    for job in OVERRIDDEN_JOBS {
+    for job in OVERRIDDEN_JOBS.into_iter().chain([GIVE_BACK_MONITORS_JOB]) {
         registry.register_job(job, Arc::clone(&executor));
     }
+    registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +147,12 @@ impl DomainJobExecutor for IncidentsDomainJobsExecutor {
                     ReminderRecordKind::ScheduledMaintenance,
                 )
                 .await?
+            }
+            GIVE_BACK_MONITORS_JOB => {
+                let deps = &self.deps;
+                give_back_monitors_nothing_pauses(&deps.service, &deps.pool, &ctx.deadline)
+                    .await
+                    .map_err(failed)?
             }
             other => {
                 return Err(HandlerError::Failed(format!(

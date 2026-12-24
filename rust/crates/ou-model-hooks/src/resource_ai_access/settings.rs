@@ -13,9 +13,11 @@
 //!   later leaves the settings as chosen, and is told on the resource's feed.
 
 use super::{allowlist, AiResourceType};
+use crate::cloud_account::CLOUD_ACCOUNT_FEED;
 use crate::cloud_cost_report::holds_any_of;
 use crate::deps::DashboardUrl;
-use crate::feed::{user_markdown, FeedItem, GRAY_500, YELLOW_500};
+use crate::feed::{user_markdown, FeedItem, FeedTable, GRAY_500, YELLOW_500};
+use crate::owner_feeds::OWNED_RESOURCES;
 use chrono::Utc;
 use ou_db_pg::{
     find_table, relation_id, CreateBy, DbError, HookContext, InteractionProps, PgRow, PgService,
@@ -51,6 +53,24 @@ pub enum Place {
 }
 
 impl Place {
+    /// The table these places are in.
+    pub const fn table(self) -> &'static str {
+        match self {
+            Self::Resource(kind) => kind.table(),
+            Self::KubernetesCluster => "KubernetesCluster",
+        }
+    }
+
+    /// Their feed.
+    pub fn feed(self) -> Option<FeedTable> {
+        let table = self.table();
+        if table == "CloudAccount" {
+            return Some(CLOUD_ACCOUNT_FEED);
+        }
+        let owned = OWNED_RESOURCES.iter().find(|place| place.table == table);
+        owned.map(|place| place.feed)
+    }
+
     /// The column of the changes AI may make there without asking.
     pub const fn allowlist_column(self) -> &'static str {
         match self {

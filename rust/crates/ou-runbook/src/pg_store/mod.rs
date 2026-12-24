@@ -1056,4 +1056,6 @@ impl PgRunbookServerState {
 }
 
 mod agents_and_secrets;
+mod ai_agent_settings;
+mod in_cluster_runners;
 mod runners_and_jobs;

@@ -329,7 +329,7 @@ impl Harness {
     /// The jobs queued: each one's key, payload, attempts and how long it waits, in seconds.
     async fn jobs(&self) -> Result<Vec<(Option<String>, Value, i32, f64)>, sqlx::Error> {
         sqlx::query_as(
-            r#"SELECT "idempotency_key", "payload", "max_attempts", EXTRACT(EPOCH FROM ("available_at" - "created_at"))::float8 FROM "ou_jobs" ORDER BY "id""#,
+            r#"SELECT "waiting_dedup_key", "payload", "max_attempts", EXTRACT(EPOCH FROM ("available_at" - "created_at"))::float8 FROM "ou_jobs" ORDER BY "id""#,
         )
         .fetch_all(&self.pool)
         .await
