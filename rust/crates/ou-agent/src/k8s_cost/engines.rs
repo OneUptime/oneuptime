@@ -1,6 +1,7 @@
 //! Which cost engine the agent reads: the one that `cost.engine.url` names, the one that the
 //! cluster ran already, or the OpenCost that the chart brought.
 
+use super::engine_pods::shown;
 use super::pricing::{prices_of, PriceSource, Prices};
 use super::readings::{clusters_of, collected_through, is_whole, reach_of};
 use super::services::{
@@ -16,23 +17,31 @@ use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
-/// The Services of the cluster that `selector` names.
-async fn services(api: &KubernetesApi, selector: (&str, &str)) -> Result<Vec<Value>, String> {
+/// Where the Kubernetes API has the Services of every namespace.
+pub(super) const SERVICES: &str = "/api/v1/services";
+
+/// What the cluster has at `path` that `selector` names.
+pub(super) async fn listed(
+    api: &KubernetesApi,
+    path: &str,
+    selector: (&str, &str),
+) -> Result<Vec<Value>, String> {
     let request = api
-        .get("/api/v1/services")
+        .get(path)
         // What the API server has at hand, which spares its database.
         .query(&[("resourceVersion", "0"), selector]);
-    let failed = |error: String| format!("k8s list services failed: {error}");
+    let failed = |error: String| format!("k8s list {path} failed: {error}");
     let answer = answer_to(request)
         .await
         .map_err(|error| failed(error.to_string()))?;
     let mut list: Value =
         serde_json::from_slice(&answer).map_err(|error| failed(error.to_string()))?;
     match list.get_mut("items").map(Value::take) {
-        Some(Value::Array(services)) => Ok(services),
+        Some(Value::Array(items)) => Ok(items),
         // An empty list may come as null.
         _ => Ok(Vec::new()),
     }
@@ -46,7 +55,7 @@ async fn engines_of(
     let bundled = bundled.and_then(service_of_url);
     let mut engines = BTreeSet::new();
     for query in ENGINE_SERVICE_QUERIES {
-        let services = services(api, query).await?;
+        let services = listed(api, SERVICES, query).await?;
         engines.extend(services.iter().filter_map(engine_service).filter(|found| {
             !bundled.as_ref().is_some_and(|(namespace, name)| {
                 *namespace == found.namespace && *name == found.name
@@ -168,6 +177,19 @@ impl Engine {
         is_whole
     }
 
+    /// Whether the cluster ran it already, and the chart did not bring it.
+    pub(super) fn is_clusters_own(&self) -> bool {
+        self.service.is_some()
+    }
+
+    /// The namespace and the name of its Service, if it is behind one of this cluster.
+    pub(super) fn place(&self) -> Option<(String, String)> {
+        match &self.service {
+            Some(service) => Some((service.namespace.clone(), service.name.clone())),
+            None => service_of_url(&self.client.base_url),
+        }
+    }
+
     /// Whether it corrects its prices later with what the cloud's bill says.
     pub(super) fn reconciles(&self) -> bool {
         self.prices.source == PriceSource::BillingIntegration
@@ -218,7 +240,7 @@ pub(super) struct CostEngines {
     look_again_after: Duration,
     failures_before_looking_again: u32,
     http: Client,
-    api: Result<KubernetesApi, String>,
+    api: Result<Arc<KubernetesApi>, String>,
     in_use: Option<Engine>,
     looked_at: Option<Instant>,
     /// Whether the kind of the engine that is named was asked for at the Kubernetes API.
@@ -230,7 +252,7 @@ impl CostEngines {
     pub(super) fn new(
         cfg: &K8sCostConfig,
         http: Client,
-        api: Result<KubernetesApi, String>,
+        api: Result<Arc<KubernetesApi>, String>,
     ) -> Self {
         Self {
             source: if cfg.is_auto_engine() {
@@ -277,7 +299,7 @@ impl CostEngines {
         let kind = match (&self.api, service_of_url(&self.own_url)) {
             (Ok(api), Some((namespace, name))) => {
                 let selector = format!("metadata.name={name},metadata.namespace={namespace}");
-                services(api, ("fieldSelector", &selector)).await
+                listed(api, SERVICES, ("fieldSelector", &selector)).await
             }
             // Its answers will say which one it is.
             _ => Ok(Vec::new()),
@@ -396,7 +418,7 @@ impl CostEngines {
         info!(
             engine = engine.client.engine_kind().unwrap_or_default(),
             service = engine.service_name(),
-            url = engine.client.base_url,
+            url = shown(&engine.client.base_url),
             leaves_bundled_unused = engine.leaves_bundled_unused,
             "reading cost from this engine"
         );

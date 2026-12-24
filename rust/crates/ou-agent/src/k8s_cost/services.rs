@@ -72,18 +72,7 @@ pub(super) fn engine_service(service: &Value) -> Option<EngineService> {
     {
         return None;
     }
-    let ports: Vec<(String, u16)> = service
-        .pointer("/spec/ports")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|port| {
-            let number = u16::try_from(port.get("port")?.as_u64()?).ok()?;
-            let name = port.get("name").and_then(Value::as_str);
-            let name = name.unwrap_or_default().to_ascii_lowercase();
-            (number > 0).then_some((name, number))
-        })
-        .collect();
+    let ports = ports_of(service);
     let port = match kind {
         // What it calls its front, with the page and the API behind it.
         EngineKind::Kubecost => ports.iter().find(|(name, _)| name == "tcp-frontend"),
@@ -101,6 +90,18 @@ pub(super) fn engine_service(service: &Value) -> Option<EngineService> {
         name: name.to_string(),
         url: format!("http://{name}.{namespace}.svc:{port}"),
     })
+}
+
+/// The ports of `service` with their names.
+pub(super) fn ports_of(service: &Value) -> Vec<(String, u16)> {
+    let ports = service.pointer("/spec/ports").and_then(Value::as_array);
+    let ports = ports.into_iter().flatten().filter_map(|port| {
+        let number = u16::try_from(port.get("port")?.as_u64()?).ok()?;
+        let name = port.get("name").and_then(Value::as_str);
+        let name = name.unwrap_or_default().to_ascii_lowercase();
+        (number > 0).then_some((name, number))
+    });
+    ports.collect()
 }
 
 /// The namespace and the name of the Service that `url` leads to, if it names one.

@@ -59,15 +59,32 @@ pub struct CostEngineHealth {
     pub pricing_provider: String,
 }
 
-/// Prometheus origin surfaced on `/healthz` (`origin` MUST stay first for `troubleshoot.sh`).
+/// The Prometheus that the memory peaks come from, on `/healthz`. `troubleshoot.sh` reads
+/// `origin`, which stays first, and `note`, which stays before `cluster`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CostPrometheusHealth {
     /// `"bundled"`, `"engine"`, or `"configured"`.
     pub origin: String,
-    /// Optional operator note explaining how memory peaks are collected.
+    /// Where its address was found.
+    pub source: String,
+    /// The scrape job whose series are read.
+    pub cadvisor_job: String,
+    /// What somebody who looks at it should know.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// What only this cluster's series have, where it holds several clusters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<CostPrometheusCluster>,
+}
+
+/// A label of a Prometheus and its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CostPrometheusCluster {
+    /// The label that holds a cluster's name.
+    pub label: String,
+    /// The name of this cluster.
+    pub value: String,
 }
 
 /// Kubecost billing-reconciliation state (`windowsToReadAgain` then `windowsCorrected` for `troubleshoot.sh`).
@@ -728,7 +745,13 @@ mod tests {
             Some("http://prometheus.oneuptime.svc.cluster.local:9090".to_string()),
             Some(CostPrometheusHealth {
                 origin: "bundled".to_string(),
+                source: "the chart's own Prometheus".to_string(),
+                cadvisor_job: "kubelet".to_string(),
                 note: Some("reading memory peaks from bundled Prometheus".to_string()),
+                cluster: Some(CostPrometheusCluster {
+                    label: "cluster_id".to_string(),
+                    value: "prod".to_string(),
+                }),
             }),
             None,
         );
@@ -745,6 +768,11 @@ mod tests {
             body.contains(r#""costPrometheus":{"origin":"bundled""#),
             "costPrometheus must place origin first: {body}"
         );
+        // Nothing that is in braces of its own may stand before the note.
+        let (_, prometheus) = body.split_once(r#""costPrometheus":{"#).unwrap_or_default();
+        let (before_note, _) = prometheus.split_once(r#""note":""#).unwrap_or_default();
+        assert!(before_note.contains("cadvisorJob"), "{body}");
+        assert!(!before_note.contains('}'), "{body}");
         assert!(
             body.contains(r#""costCorrections":{"windowsToReadAgain":3,"windowsCorrected":1}"#),
             "costCorrections must place windowsToReadAgain before windowsCorrected: {body}"

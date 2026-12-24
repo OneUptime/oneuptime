@@ -10,6 +10,15 @@
       {"metadata": {"name": "kubecost-forecasting", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "forecasting", "app.kubernetes.io/instance": "kubecost", "app": "forecasting"}}, "spec": {"selector": {"app.kubernetes.io/name": "forecasting", "app.kubernetes.io/instance": "kubecost", "app": "forecasting"}, "ports": [{"name": "tcp-api", "port": 5000}]}},
       {"metadata": {"name": "kubecost-grafana", "namespace": "kubecost", "labels": {"app": "grafana"}}, "spec": {"selector": {"app": "grafana", "release": "kubecost"}, "ports": [{"name": "tcp-service", "port": 80}]}},
       {"metadata": {"name": "kubecost-prometheus-server", "namespace": "kubecost", "labels": {"app": "prometheus"}}, "spec": {"selector": {"component": "server", "app": "prometheus", "release": "kubecost"}, "ports": [{"name": "http", "port": 80}]}}
+    ],
+    "pods": [
+      {"metadata": {"name": "kubecost-cost-analyzer-0", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "cost-analyzer", "app.kubernetes.io/instance": "kubecost", "app": "cost-analyzer"}}, "spec": {"containers": [{"name": "cost-model", "env": [{"name": "PROMETHEUS_SERVER_ENDPOINT", "valueFrom": {"configMapKeyRef": {"name": "kubecost-cost-analyzer", "key": "prometheus-server-endpoint"}}}, {"name": "CLUSTER_ID", "value": "cluster-one"}]}, {"name": "cost-analyzer-frontend"}, {"name": "aggregator", "env": [{"name": "CLUSTER_ID", "value": "cluster-one"}]}, {"name": "cloud-cost"}]}, "status": {"phase": "Running"}},
+      {"metadata": {"name": "kubecost-forecasting-0", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "forecasting", "app.kubernetes.io/instance": "kubecost", "app": "forecasting"}}, "spec": {"containers": [{"name": "forecasting"}]}, "status": {"phase": "Running"}},
+      {"metadata": {"name": "kubecost-grafana-0", "namespace": "kubecost", "labels": {"app": "grafana", "release": "kubecost"}}, "spec": {"containers": [{"name": "grafana-sc-dashboard"}, {"name": "grafana"}]}, "status": {"phase": "Running"}},
+      {"metadata": {"name": "kubecost-prometheus-server-0", "namespace": "kubecost", "labels": {"component": "server", "app": "prometheus", "release": "kubecost", "heritage": "Helm"}}, "spec": {"containers": [{"name": "prometheus-server"}]}, "status": {"phase": "Running"}}
+    ],
+    "configMaps": [
+      {"metadata": {"name": "kubecost-cost-analyzer", "namespace": "kubecost"}, "data": {"prometheus-alertmanager-endpoint": "http://kubecost-prometheus-alertmanager.kubecost", "prometheus-server-endpoint": "http://kubecost-prometheus-server.kubecost"}}
     ]
   },
   {
@@ -26,7 +35,18 @@
       {"metadata": {"name": "kubecost-frontend", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "kubecost", "app.kubernetes.io/instance": "kubecost", "app": "kubecost"}}, "spec": {"selector": {"app.kubernetes.io/name": "frontend", "app.kubernetes.io/instance": "kubecost", "app": "cost-analyzer"}, "ports": [{"name": "tcp-frontend", "port": 9090}]}},
       {"metadata": {"name": "kubecost-local-store", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "kubecost-local-store", "app.kubernetes.io/instance": "kubecost", "app": "kubecost-local-store"}}, "spec": {"selector": {"app.kubernetes.io/name": "kubecost-local-store", "app.kubernetes.io/instance": "kubecost", "app": "kubecost-local-store"}, "ports": [{"name": "tcp-api", "port": 9006}]}},
       {"metadata": {"name": "kubecost-network-costs", "namespace": "kubecost", "labels": {"app.kubernetes.io/instance": "kubecost", "app.kubernetes.io/name": "network-costs", "app": "kubecost-network-costs"}}, "spec": {"selector": {"app": "kubecost-network-costs"}, "ports": [{"name": "metrics", "port": 3001}]}}
-    ]
+    ],
+    "pods": [
+      {"metadata": {"name": "kubecost-finopsagent-0", "namespace": "kubecost", "labels": {"app.kubernetes.io/instance": "kubecost", "app.kubernetes.io/managed-by": "Helm", "app.kubernetes.io/name": "finopsagent", "app.kubernetes.io/version": "v1.0.34", "helm.sh/chart": "finopsagent-1.0.34", "app.kubernetes.io/part-of": "finops-agent", "app.kubernetes.io/component": "agent"}}, "spec": {"containers": [{"name": "finops-agent", "env": [{"name": "CLUSTER_ID", "value": "prod"}]}]}, "status": {"phase": "Running"}},
+      {"metadata": {"name": "kubecost-mcp-0", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "mcp", "app.kubernetes.io/instance": "kubecost"}}, "spec": {"containers": [{"name": "mcp-kubecost", "envFrom": [{"configMapRef": {"name": "kubecost-mcp-config"}}]}]}, "status": {"phase": "Running"}},
+      {"metadata": {"name": "kubecost-cloud-cost-0", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "cloud-cost", "app.kubernetes.io/instance": "kubecost", "app": "cloud-cost"}}, "spec": {"containers": [{"name": "cloud-cost"}]}, "status": {"phase": "Running"}},
+      {"metadata": {"name": "kubecost-cluster-controller-0", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "cluster-controller", "app": "kubecost-cluster-controller"}}, "spec": {"containers": [{"name": "kubecost-cluster-controller", "env": [{"name": "CLUSTER_ID", "value": "prod"}]}]}, "status": {"phase": "Running"}},
+      {"metadata": {"name": "kubecost-forecasting-0", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "forecasting", "app.kubernetes.io/instance": "kubecost", "app": "forecasting"}}, "spec": {"containers": [{"name": "forecasting"}]}, "status": {"phase": "Running"}},
+      {"metadata": {"name": "kubecost-frontend-0", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "frontend", "app.kubernetes.io/instance": "kubecost", "app": "cost-analyzer"}}, "spec": {"containers": [{"name": "frontend"}]}, "status": {"phase": "Running"}},
+      {"metadata": {"name": "kubecost-local-store-0", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "kubecost-local-store", "app.kubernetes.io/instance": "kubecost", "app": "kubecost-local-store"}}, "spec": {"containers": [{"name": "local-object-store"}]}, "status": {"phase": "Running"}},
+      {"metadata": {"name": "kubecost-aggregator-0", "namespace": "kubecost", "labels": {"app.kubernetes.io/name": "aggregator", "app.kubernetes.io/instance": "kubecost", "app": "aggregator"}}, "spec": {"containers": [{"name": "aggregator", "env": [{"name": "CLUSTER_ID", "value": "prod"}]}]}, "status": {"phase": "Running"}}
+    ],
+    "configMaps": []
   },
   {
     "of": "OpenCost (chart opencost 2.5.37)",
@@ -34,7 +54,11 @@
     "url": "http://opencost.opencost.svc:9003",
     "services": [
       {"metadata": {"name": "opencost", "namespace": "opencost", "labels": {"app.kubernetes.io/name": "opencost", "app.kubernetes.io/instance": "opencost", "app.kubernetes.io/version": "1.122.0", "app.kubernetes.io/part-of": "opencost"}}, "spec": {"selector": {"app.kubernetes.io/name": "opencost", "app.kubernetes.io/instance": "opencost"}, "ports": [{"name": "http", "port": 9003}, {"name": "mcp-server", "port": 8081}, {"name": "http-ui", "port": 9090}]}}
-    ]
+    ],
+    "pods": [
+      {"metadata": {"name": "opencost-0", "namespace": "opencost", "labels": {"app.kubernetes.io/name": "opencost", "app.kubernetes.io/instance": "opencost"}}, "spec": {"containers": [{"name": "opencost", "env": [{"name": "PROMETHEUS_SERVER_ENDPOINT", "value": "http://prometheus-server.prometheus-system.svc.cluster.local:80"}, {"name": "CLUSTER_ID", "value": "default-cluster"}]}, {"name": "opencost-ui"}]}, "status": {"phase": "Running"}}
+    ],
+    "configMaps": []
   },
   {
     "of": "OpenCost (manifest of v1.114.0)",
