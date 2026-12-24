@@ -8,6 +8,7 @@ pub(crate) mod access;
 pub(crate) mod body;
 mod chunks_flow_status;
 mod list_manifest;
+mod view_log;
 mod views_exceptions;
 
 pub(crate) use chunks_flow_status::*;

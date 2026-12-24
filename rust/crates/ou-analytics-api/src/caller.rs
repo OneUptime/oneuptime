@@ -16,10 +16,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::extract::{FromRef, FromRequestParts, Query};
+use axum::extract::{ConnectInfo, FromRef, FromRequestParts, Query};
+use axum::http::header::USER_AGENT;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Request};
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
@@ -223,6 +225,8 @@ fn grants_of(rows: &[UserPermission]) -> (BTreeSet<String>, BTreeSet<String>) {
 /// route asks.
 pub struct RequestCaller {
     request: Parts,
+    /// Where the connection comes from, when the server was told.
+    peer: Option<IpAddr>,
     callers: Arc<dyn CallerResolver>,
     pg_pool: Option<PgPool>,
     is_billing_enabled: bool,
@@ -235,6 +239,7 @@ impl RequestCaller {
         request.headers = headers;
         Self {
             request,
+            peer: None,
             callers: Arc::clone(&state.callers),
             pg_pool: state.pg_pool().cloned(),
             is_billing_enabled: state.is_billing_enabled(),
@@ -266,6 +271,18 @@ impl RequestCaller {
         Ok(caller)
     }
 
+    /// The address the request came from, as the proxies the server trusts name it
+    /// (`getClientIp`).
+    pub(crate) fn client_ip(&self, state: &AnalyticsApiState) -> Option<String> {
+        state.client_ip.resolve(&self.request.headers, self.peer)
+    }
+
+    /// What the program that sent the request calls itself.
+    pub(crate) fn user_agent(&self) -> Option<String> {
+        let name = self.request.headers.get(USER_AGENT)?;
+        Some(String::from_utf8_lossy(name.as_bytes()).into_owned())
+    }
+
     /// Underlying PostgreSQL pool if available from state or caller resolver.
     pub(crate) fn pg_pool(&self) -> Option<&PgPool> {
         self.pg_pool.as_ref().or_else(|| self.callers.pg_pool())
@@ -295,8 +312,10 @@ where
         request.uri = parts.uri.clone();
         request.version = parts.version;
         request.headers = parts.headers.clone();
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
         Ok(Self {
             request,
+            peer: peer.map(|ConnectInfo(address)| address.ip()),
             callers: Arc::clone(&state.callers),
             pg_pool: state.pg_pool().cloned(),
             is_billing_enabled: state.is_billing_enabled(),
@@ -469,6 +488,7 @@ mod tests {
         let (request, ()) = Request::new(()).into_parts();
         let request = RequestCaller {
             request,
+            peer: None,
             callers: resolver,
             pg_pool: None,
             is_billing_enabled: false,
