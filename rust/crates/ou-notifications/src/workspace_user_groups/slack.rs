@@ -21,6 +21,7 @@
 //! [`UserGroupError`] whose problem the schedule's card puts in plain words,
 //! and a rate limit puts the group's next look where Slack asked.
 
+use ou_runtime::job_places::WaitsOutside;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -174,6 +175,7 @@ impl SlackUserGroups {
             .bearer_auth(auth_token)
             .form(body)
             .send()
+            .outside()
             .await
         {
             Ok(response) => response,

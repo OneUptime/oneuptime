@@ -16,6 +16,7 @@
 //! `channel_not_found` for one it was removed from, as for one deleted. One try each, no retries:
 //! a person is waiting on the page for the answer, and a refusal is told to them as it is.
 
+use ou_runtime::job_places::WaitsOutside;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -199,6 +200,7 @@ impl ChannelMembers {
             .bearer_auth(token)
             .form(form)
             .send()
+            .outside()
             .await
             .map_err(|error| {
                 tracing::debug!(method, error = %error.without_url(), "Slack did not answer.");

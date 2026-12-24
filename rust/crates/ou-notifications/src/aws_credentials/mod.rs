@@ -29,6 +29,7 @@ pub use sts_xml::{
     read_xml_element, refresh_at, sts_host,
 };
 
+use ou_runtime::job_places::WaitsOutside;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
@@ -417,7 +418,7 @@ impl AwsChainHttpClient for ReqwestChainHttp {
             },
             is_timeout: error.is_timeout(),
         };
-        let mut response = builder.send().await.map_err(failed)?;
+        let mut response = builder.send().outside().await.map_err(failed)?;
         let status = response.status().as_u16();
         let mut bytes: Vec<u8> = Vec::new();
         while bytes.len() < MAX_ANSWER_LENGTH {

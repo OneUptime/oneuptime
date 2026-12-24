@@ -35,6 +35,7 @@ use std::time::Duration;
 use chrono::{DateTime, SecondsFormat, Utc};
 // What Meta's codes mean: the Delivery page's words too, kept below every sender.
 use ou_delivery_ledger::reason::WHATSAPP_CODE_MEANINGS;
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::header::ACCEPT;
 use reqwest::RequestBuilder;
 use serde_json::{Map, Value};
@@ -410,6 +411,7 @@ pub(crate) async fn read(
         .header(ACCEPT, "application/json")
         .timeout(SERVER_CREDENTIALS_CHECK_TIMEOUT)
         .send()
+        .outside()
         .await
         .map_err(not_reached)?;
     let status = response.status().as_u16();
@@ -484,6 +486,7 @@ pub async fn check_twilio(
             .header(ACCEPT, "application/json")
             .timeout(SERVER_CREDENTIALS_CHECK_TIMEOUT)
             .send()
+            .outside()
             .await
             .map_err(not_reached)?;
         let status = response.status().as_u16();

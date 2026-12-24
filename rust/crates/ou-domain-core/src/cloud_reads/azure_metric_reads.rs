@@ -46,6 +46,7 @@ use super::azure_metrics::{call_aggregations, CallGroup, MetricSeries, SelectedM
 use crate::cloud_costs::records::ReadBudget;
 use crate::cloud_savings::cloud::{CloudError, FailureKind};
 use futures::stream::{self, StreamExt};
+use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -280,7 +281,9 @@ pub trait MetricsApi: Send + Sync {
 
     /// Waits before a call is asked again.
     async fn sleep(&self, wait_ms: i64) {
-        tokio::time::sleep(Duration::from_millis(u64::try_from(wait_ms).unwrap_or(0))).await;
+        tokio::time::sleep(Duration::from_millis(u64::try_from(wait_ms).unwrap_or(0)))
+            .outside()
+            .await;
     }
 
     /// What jitter is drawn from: a number from 0 to 1.

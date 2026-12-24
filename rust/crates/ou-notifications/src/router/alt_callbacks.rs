@@ -17,6 +17,7 @@ use aws_lc_rs::{hmac, signature};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use ou_http_kit::is_within_timestamp_tolerance;
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -1071,7 +1072,7 @@ pub async fn confirm_aws_sns_subscription(subscribe_url: &str) -> bool {
     else {
         return false;
     };
-    match client.get(subscribe_url).send().await {
+    match client.get(subscribe_url).send().outside().await {
         Ok(resp) => resp.status().is_success(),
         Err(_) => false,
     }

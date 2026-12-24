@@ -19,6 +19,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::mpsc::{self, error::TrySendError};
 
 // ============================================================================
 // WorkerQueueBackend trait + PgQueueBackend + InMemoryQueueBackend
@@ -632,6 +633,8 @@ pub struct InMemoryQueueBackend {
     pub(crate) failures: Mutex<Vec<(i64, JobFailure)>>,
     pub(crate) fail_backlog_reads: AtomicBool,
     pub(crate) fail_enqueues: AtomicBool,
+    /// Those who asked to hear of queued jobs ([`WorkerQueueBackend::job_wakeups`]).
+    pub(crate) told: Mutex<Vec<mpsc::Sender<String>>>,
 }
 
 impl InMemoryQueueBackend {
@@ -644,6 +647,7 @@ impl InMemoryQueueBackend {
             failures: Mutex::new(Vec::new()),
             fail_backlog_reads: AtomicBool::new(false),
             fail_enqueues: AtomicBool::new(false),
+            told: Mutex::new(Vec::new()),
         }
     }
 
@@ -768,6 +772,13 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
                 last_error: None,
             },
         );
+        drop(guard);
+        self.told.lock().retain(|heard| {
+            !matches!(
+                heard.try_send(job.queue.clone()),
+                Err(TrySendError::Closed(_))
+            )
+        });
         Ok(Some(id))
     }
 
@@ -1185,10 +1196,10 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         Ok(u64::try_from(doomed.len()).unwrap_or(u64::MAX))
     }
 
-    async fn job_wakeups(
-        &self,
-    ) -> Result<Option<tokio::sync::mpsc::Receiver<String>>, WorkerError> {
-        Ok(None)
+    async fn job_wakeups(&self) -> Result<Option<mpsc::Receiver<String>>, WorkerError> {
+        let (heard, wakeups) = mpsc::channel(pg_queue::WAKEUPS_KEPT);
+        self.told.lock().push(heard);
+        Ok(Some(wakeups))
     }
 }
 

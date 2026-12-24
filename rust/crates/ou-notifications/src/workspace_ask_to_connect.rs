@@ -43,6 +43,7 @@ use crate::workspace_messaging::{DecryptedWorkspaceAuth, LiveWorkspaceMessaging}
 use crate::workspace_user_groups::organization;
 use ou_http_kit::trusting_process_roots;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_runtime::job_places::WaitsOutside;
 
 /// The last run, for the page: by project and workspace.
 pub const RUN_NAMESPACE: &str = "workspace-ask-to-connect-run";
@@ -330,6 +331,7 @@ async fn slack_call(
         .bearer_auth(auth_token)
         .form(form)
         .send()
+        .outside()
         .await
         .map_err(|_| SlackAnswer("no_answer".to_string()))?;
     let status = response.status();
@@ -1043,6 +1045,7 @@ impl WorkspaceAskToConnect {
                 .get(&url)
                 .bearer_auth(&bot_token)
                 .send()
+                .outside()
                 .await
                 .map_err(|err| err.without_url().to_string())?;
             let status = response.status();
@@ -1148,6 +1151,7 @@ impl WorkspaceAskToConnect {
                     .bearer_auth(&auth.auth_token)
                     .json(&body)
                     .send()
+                    .outside()
                     .await
                     .map_err(|err| err.without_url().to_string())?;
                 let answer: Value = response.json().await.unwrap_or(Value::Null);

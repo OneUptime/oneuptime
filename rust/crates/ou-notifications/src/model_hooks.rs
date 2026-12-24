@@ -17,6 +17,7 @@ use ou_db_pg::{
     InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, PgService,
     UpdateBy,
 };
+use ou_runtime::job_places::WaitsOutside;
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -723,6 +724,7 @@ impl VideoCallConnectionOAuthRevocationHooks {
                     .header("Accept", "application/json")
                     .form(&[("token", token)])
                     .send()
+                    .outside()
                     .await
                     .map_err(|e| e.to_string())?;
                 if !resp.status().is_success() {
@@ -774,6 +776,7 @@ impl VideoCallConnectionOAuthRevocationHooks {
                                 ("refresh_token", refresh_token),
                             ])
                             .send()
+                            .outside()
                             .await
                             .map_err(|e| e.to_string())?;
                         if !refresh_resp.status().is_success() {
@@ -800,6 +803,7 @@ impl VideoCallConnectionOAuthRevocationHooks {
                     .header("Accept", "application/json")
                     .form(&[("token", access_token.as_str())])
                     .send()
+                    .outside()
                     .await
                     .map_err(|e| e.to_string())?;
                 if !resp.status().is_success() {

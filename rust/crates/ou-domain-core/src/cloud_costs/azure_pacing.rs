@@ -24,6 +24,7 @@ use super::records::{ReadBudget, ReadError};
 use crate::cloud_savings::cloud::{scrub, CloudError};
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, NaiveDate, Utc};
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::header::HeaderMap;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -348,7 +349,9 @@ impl Clock {
             return;
         }
         let until = self.now_ms() + milliseconds;
-        tokio::time::sleep(Duration::from_millis(milliseconds.unsigned_abs())).await;
+        tokio::time::sleep(Duration::from_millis(milliseconds.unsigned_abs()))
+            .outside()
+            .await;
         let mut floor = self.floor_ms.lock();
         *floor = (*floor).max(until);
     }

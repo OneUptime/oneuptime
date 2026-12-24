@@ -4,6 +4,7 @@
 //! [`crate::components::IntegrationBackend`] with optional exponential backoff
 //! retry (`retry-count` and `retry-delay-ms`, Node's `RetryHelper.ts`).
 
+use ou_runtime::job_places::WaitsOutside;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -148,7 +149,9 @@ pub(crate) async fn run_integration_step(
             retry.max_retries
         ));
         if delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            tokio::time::sleep(Duration::from_millis(delay_ms))
+                .outside()
+                .await;
         }
     }
 }
