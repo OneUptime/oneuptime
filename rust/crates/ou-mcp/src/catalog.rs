@@ -4,9 +4,7 @@
 //!   omitting `update_*` when a model has 0 updatable columns) and read-only `list_*`/`count_*`
 //!   tools for all `@EnableMCP` ClickHouse analytics tables.
 //! - Offers the tools of the toolsets a request names (`toolsets.rs`).
-//! - Enforces `MCP_READ_ONLY`, `MCP_ALLOW_DESTRUCTIVE`, per-credential read-only gating,
-//!   `AlwaysAskWrites` Data Security human-approval refusals, tenant/RBAC permission checks,
-//!   and 10-attempt restricted-column stripping on read retries.
+//! - Enforces `MCP_READ_ONLY` and `MCP_ALLOW_DESTRUCTIVE`.
 
 use crate::always_ask::describe_writes_that_ask_a_person;
 use crate::toolsets;
@@ -20,24 +18,22 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
 mod execution;
+#[cfg(any(test, feature = "testkit"))]
+mod in_memory;
 pub(crate) mod listed_order;
 
-pub(crate) use execution::extract_written;
-#[cfg(any(test, feature = "testkit"))]
-pub use execution::InMemoryMcpBackend;
-pub use execution::{
-    execute_read_with_column_retry, execute_read_with_column_retry_reporting_status,
-    extract_create_data, extract_owners_on_create, extract_update_data, not_run_message,
-    takes_owners_on_create, BackendReadError, McpToolBackend, McpToolFailure, ToolExecutionContext,
-    OWNER_TEAMS_ON_CREATE_KEY, OWNER_USERS_ON_CREATE_KEY, TABLES_TAKING_OWNERS_ON_CREATE,
+pub(crate) use execution::{
+    extract_owners_on_create, extract_written, takes_owners_on_create, OWNER_TEAMS_ON_CREATE_KEY,
+    OWNER_USERS_ON_CREATE_KEY,
 };
+pub use execution::{not_run_message, McpToolBackend, McpToolFailure, ToolExecutionContext};
+#[cfg(any(test, feature = "testkit"))]
+pub use in_memory::InMemoryMcpBackend;
 
 /// Default pagination limit for MCP `list_*` tools.
 pub const LIST_DEFAULT_LIMIT: usize = 10;
 /// Maximum pagination limit for MCP `list_*` tools.
 pub const LIST_MAX_LIMIT: usize = 100;
-/// Maximum restricted-column strip retries on read calls (`10`).
-pub const MAX_SELECT_COLUMN_RETRIES: usize = 10;
 
 /// Access tier required by an MCP tool (enforced by `RequestGate` before JSON-RPC dispatch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,9 +137,6 @@ pub struct McpToolDescriptor {
     /// Required permissions (at least one must be held by caller, unless master admin or public).
     #[serde(skip_serializing)]
     pub required_permissions: Vec<String>,
-    /// Readable columns for PG/CH models (used for `readableColumnsOnly` default select).
-    #[serde(skip_serializing)]
-    pub readable_columns: Vec<String>,
     /// Whether this tool belongs to ClickHouse analytics storage.
     #[serde(skip_serializing)]
     pub is_analytics: bool,
@@ -508,12 +501,6 @@ pub fn tool_name_form(name: &str) -> String {
 
 fn is_column_readable(col: &PgColumnDescriptor) -> bool {
     !col.secret && !col.hashed && !col.read_permissions().is_empty()
-}
-
-/// What a read of a record of `table` selects when the call does not say.
-pub(crate) fn readable_columns(table: &PgTableDescriptor) -> Vec<String> {
-    let columns = table.columns().iter().filter(|c| is_column_readable(c));
-    columns.map(|c| c.name.to_string()).collect()
 }
 
 fn is_column_creatable(col: &PgColumnDescriptor) -> bool {
@@ -892,7 +879,6 @@ fn static_tool(
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }
 }

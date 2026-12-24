@@ -47,50 +47,6 @@ pub const MEMBER_TOKEN: &str = "delegation-token-of-a-member";
 pub const ON_CALL_LOGS_ONLY_TOKEN: &str = "delegation-token-of-on-call-logs-only";
 pub const DASHBOARD: &str = "https://oneuptime.test/dashboard";
 
-/// The app's routes as the MCP server calls them in process (`AppRouterApiClient`).
-#[derive(Debug, Clone)]
-struct Routes(Router);
-
-#[async_trait::async_trait]
-impl McpApiClient for Routes {
-    async fn post_json(
-        &self,
-        path: &str,
-        body: Value,
-        headers: &[(String, String)],
-    ) -> Result<McpApiResponse, String> {
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json");
-        for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        let request = request
-            .body(Body::from(body.to_string()))
-            .map_err(|e| e.to_string())?;
-        let response = match self.0.clone().oneshot(request).await {
-            Ok(response) => response,
-            Err(never) => match never {},
-        };
-        let status = response.status().as_u16();
-        let bytes = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|e| e.to_string())?
-            .to_bytes();
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
-        };
-        Ok(McpApiResponse { status, body })
-    }
-}
-
 /// The API keys the tests call with, by what they may do.
 pub struct Keys {
     /// An owner of project A, who reads its security events too.
@@ -284,7 +240,7 @@ pub fn mcp(
         CodeHosts::new(Arc::clone(&service), Arc::new(UnguardedTransportForTests)),
     );
     let backend = PgMcpBackend::with_auth_resolver(Arc::clone(&service), Arc::clone(&auth))
-        .with_api_client(Arc::new(Routes(routes)))
+        .with_api_client(Arc::new(RouterApiClient::over(routes)))
         .with_dashboard_base_url(DASHBOARD)
         .with_server_products(ServerProducts::new(service, server_products, false))
         .with_analytics(analytics)

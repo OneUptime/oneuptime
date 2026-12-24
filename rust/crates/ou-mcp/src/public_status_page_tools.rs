@@ -57,7 +57,6 @@ fn tool(name: &str, title: &str, description: String, input_schema: Value) -> Mc
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }
 }
