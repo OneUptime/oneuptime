@@ -97,6 +97,8 @@ Les critères décident quand la zone compte comme en ligne, dégradée ou hors 
 | **Consensus des résolveurs DNSSEC (indicateur AD)** | **Vrai**, **Faux** | Chaque résolveur de **Résolveurs** renvoie l'indicateur AD. |
 | **Serveurs de noms DNSSEC cohérents** | **Vrai**, **Faux** | Chaque serveur de noms faisant autorité répond avec le même numéro de série SOA. Toujours **Vrai** tant que **Vérifier la cohérence des serveurs de noms** est désactivé. |
 
+Une vérification qui échoue, par exemple parce qu'elle manque de temps, n'a pas lu la zone. **Chaîne DNSSEC valide** est alors **Faux**, et l'incident dit pourquoi la vérification a échoué ; les autres filtres ne correspondent ni à **Vrai** ni à **Faux**.
+
 Avec deux filtres ou plus, **Condition de correspondance** décide si **Tous** doivent correspondre ou si **Au moins un** suffit. Les **Actions** d'un critère décident de ce qu'il fait : changer l'état du moniteur, créer une alerte, déclarer un incident, ou plusieurs de ces actions.
 
 ### Critères par défaut
