@@ -225,7 +225,6 @@ enum EmailTemplateType {
    */
   TelemetrySpendAlert = "TelemetrySpendAlert.hbs",
 
-  ClickhouseCapacityWarning = "ClickhouseCapacityWarning.hbs",
   RedisHealthWarning = "RedisHealthWarning.hbs",
   PostgresHealthWarning = "PostgresHealthWarning.hbs",
   /*

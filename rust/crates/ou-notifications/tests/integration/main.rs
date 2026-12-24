@@ -59,6 +59,7 @@ mod email_store;
 mod email_template_goldens;
 mod email_transports;
 mod email_words_goldens;
+mod every_email_is_sent;
 mod expo_push;
 mod expo_push_fit;
 mod expo_push_goldens;
