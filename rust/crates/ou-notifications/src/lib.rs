@@ -106,10 +106,10 @@ pub use messaging_push::{
     is_valid_telegram_secret_token, parse_unified_push_subscription, scrub_expo_push_tokens,
     scrub_telegram_bot_token, send_discord_webhook, send_signed_webhook, send_unified_push,
     send_web_push, verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPlatform,
-    ExpoPushClient, ExpoPushReceipt, ExpoPushTarget, ExpoPushTicket, ExpoRelayOutcome,
-    MessagingError, PushDeliveryLevel, PushEndpointOutcome, SignedWebhookDelivery, TelegramClient,
-    TelegramMessage, UnifiedPushDeviceKeys, UnifiedPushSubscription, WhatsAppClient,
-    WhatsAppDeliveryStatus, WhatsAppSendOnItsWay, WhatsAppSending, WhatsAppSendsOnTheirWay,
+    ExpoPushClient, ExpoPushReceipt, ExpoPushTarget, ExpoPushTicket, MessagingError,
+    PushDeliveryLevel, PushEndpointOutcome, SignedWebhookDelivery, TelegramClient, TelegramMessage,
+    UnifiedPushDeviceKeys, UnifiedPushSubscription, WhatsAppClient, WhatsAppDeliveryStatus,
+    WhatsAppSendOnItsWay, WhatsAppSending, WhatsAppSendsOnTheirWay,
     WHATSAPP_AUTHENTICATION_TEMPLATES,
 };
 pub use router::{

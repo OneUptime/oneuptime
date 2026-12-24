@@ -72,6 +72,7 @@ mod pg_and_valkey_stores;
 mod phone_numbers_pg;
 mod provider_servers_pg;
 mod provider_webhooks;
+mod push_through_relay;
 mod push_token_scrubbing;
 mod record_channels_pg;
 mod restriction_times;

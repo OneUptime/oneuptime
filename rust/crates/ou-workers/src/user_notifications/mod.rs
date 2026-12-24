@@ -510,8 +510,6 @@ pub struct ChannelDispatcher {
     global_twilio: Option<(String, String, String, String)>,
     alternative_dispatcher: AlternativeTelephonyDispatcher,
     expo_push_client: ExpoPushClient,
-    push_via_relay: bool,
-    push_relay_url: String,
     vapid_public_key: Option<String>,
     vapid_private_key: Option<String>,
     vapid_subject: String,
@@ -539,7 +537,7 @@ impl fmt::Debug for ChannelDispatcher {
             .field("billing_enabled", &self.billing_enabled)
             .field("costs", &self.costs)
             .field("has_global_twilio", &self.global_twilio.is_some())
-            .field("push_via_relay", &self.push_via_relay)
+            .field("push_via_relay", &self.expo_push_client.is_relay())
             .field("enterprise_features", &self.enterprise_features)
             .finish_non_exhaustive()
     }
@@ -594,7 +592,7 @@ impl ChannelDispatcher {
         };
         let expo_token = env.get_non_empty("EXPO_ACCESS_TOKEN");
         let relay_url_env = env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL");
-        let (expo_push_client, push_via_relay, push_relay_url) =
+        let expo_push_client =
             build_expo_push_client(expo_token.as_deref(), relay_url_env.as_deref());
         let vapid_public_key = env.get_non_empty("VAPID_PUBLIC_KEY");
         let vapid_private_key = env.get_non_empty("VAPID_PRIVATE_KEY");
@@ -625,8 +623,6 @@ impl ChannelDispatcher {
                 .with_ssrf_policy(webhook_ssrf_policy.clone())
                 .with_smpp_receipts(smpp_receipts),
             expo_push_client,
-            push_via_relay,
-            push_relay_url,
             vapid_public_key,
             vapid_private_key,
             vapid_subject,
@@ -981,7 +977,6 @@ impl ChannelDispatcher {
     #[must_use]
     pub fn with_expo_push_client(mut self, client: ExpoPushClient) -> Self {
         self.expo_push_client = client;
-        self.push_via_relay = false;
         self
     }
 

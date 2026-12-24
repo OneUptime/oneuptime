@@ -197,7 +197,7 @@ impl LiveNotificationDispatcher {
             });
         let enc = encryption_secret.into();
         let signing_key = enc.clone();
-        let (default_expo_client, _, _) = build_expo_push_client(None, None);
+        let default_expo_client = build_expo_push_client(None, None);
         Self {
             pool,
             mail_service,

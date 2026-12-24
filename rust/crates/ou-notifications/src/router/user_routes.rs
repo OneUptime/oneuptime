@@ -40,7 +40,9 @@ use crate::push_support::{
     build_expo_push_client, push_failure_reason, push_provider, send_push_to_device,
     DevicePushMessage, DEFAULT_VAPID_SUBJECT,
 };
-use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
+use crate::sending_health::{
+    ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
+};
 use crate::voice_sms::{
     build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
@@ -933,25 +935,13 @@ pub(crate) async fn handle_server_test_push(
         (Some(uid), Some(store)) => store.list_user_push_devices(uid).await.unwrap_or_default(),
         _ => Vec::new(),
     };
-    let (fallback_expo, fallback_via_relay) = if state.expo_client.is_none() {
-        let (client, via_relay, _) = build_expo_push_client(
+    let expo_client = match state.expo_client.as_deref() {
+        Some(client) => client.clone(),
+        None => build_expo_push_client(
             std::env::var("EXPO_ACCESS_TOKEN").ok().as_deref(),
             std::env::var("PUSH_NOTIFICATION_RELAY_URL").ok().as_deref(),
-        );
-        (Some(client), via_relay)
-    } else {
-        (None, false)
+        ),
     };
-    let Some(expo_client) = state.expo_client.as_deref().or(fallback_expo.as_ref()) else {
-        return server_test_answer(
-            "Push",
-            "not-set-up",
-            "",
-            None,
-            Some("Push notifications are not configured on this OneUptime server."),
-        );
-    };
-    let via_relay = state.expo_client.is_none() && fallback_via_relay;
     let vapid_keys = match &state.data_store {
         Some(store) => store.load_or_create_vapid_keys().await.ok().flatten(),
         None => None,
@@ -966,7 +956,7 @@ pub(crate) async fn handle_server_test_push(
             "Push",
             "not-set-up",
             "",
-            Some(if via_relay {
+            Some(if expo_client.is_relay() {
                 "OneUptime Push Relay"
             } else {
                 "Expo"
@@ -983,7 +973,7 @@ pub(crate) async fn handle_server_test_push(
     let mut accepted_count = 0usize;
     let mut failure_reasons: Vec<String> = Vec::new();
     let mut provider_used: Option<&'static str> = None;
-    let mut saw_server_failure = false;
+    let mut server_failure: Option<ServerSendingFailureScope> = None;
 
     for device in &devices {
         let msg = DevicePushMessage {
@@ -1005,8 +995,7 @@ pub(crate) async fn handle_server_test_push(
         let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Push);
         let outcome = send_push_to_device(
             &msg,
-            expo_client,
-            via_relay,
+            &expo_client,
             vapid_keys.as_ref(),
             &vapid_subject,
             true,
@@ -1026,7 +1015,7 @@ pub(crate) async fn handle_server_test_push(
         if outcome.accepted {
             accepted_count += 1;
         } else {
-            saw_server_failure |= outcome.server_failure;
+            server_failure = server_failure.or(outcome.server_failure);
             failure_reasons.push(format!(
                 "{}: {}",
                 device.device_name, outcome.status_message
@@ -1061,8 +1050,11 @@ pub(crate) async fn handle_server_test_push(
     } else {
         let reason = failure_reasons.join("; ");
         if let Some(store) = &state.data_store {
-            let health_outcome = if saw_server_failure {
-                ServerSendingOutcome::failure(ServerSendingChannel::Push, reason.clone(), None)
+            let health_outcome = if let Some(scope) = server_failure {
+                ServerSendingOutcome {
+                    scope,
+                    ..ServerSendingOutcome::failure(ServerSendingChannel::Push, &reason, None)
+                }
             } else {
                 ServerSendingOutcome::recipient_refusal(
                     ServerSendingChannel::Push,

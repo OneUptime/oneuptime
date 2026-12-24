@@ -1,11 +1,12 @@
-//! Pushes to the OneUptime app through Expo or the push relay, against a local fake:
+//! Pushes to the OneUptime app through Expo itself, against a local fake (through the push
+//! relay: `push_through_relay.rs`):
 //! the message Node's `PushNotificationService` sends (`getExpoDeliveryOptions`,
 //! `buildExpoDataPayload`), its tickets and receipts, and push tokens kept out of
 //! everything a person reads.
 use crate::support::{refused_url, Answer, FakeServer, TestResult};
 use ou_notifications::{
-    build_expo_message_json, ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome,
-    MessagingError, PushDeliveryLevel,
+    build_expo_message_json, ExpoPlatform, ExpoPushClient, ExpoPushTarget, MessagingError,
+    PushDeliveryLevel,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -153,9 +154,7 @@ async fn pushes_go_in_chunks_of_100_with_the_access_token() -> TestResult {
     let targets: Vec<ExpoPushTarget> = (0..101)
         .map(|_| target(PushDeliveryLevel::Standard))
         .collect();
-    let ExpoRelayOutcome::Tickets(tickets) = client.send_batch(&targets).await? else {
-        return Err("tickets".into());
-    };
+    let tickets = client.send_batch(&targets).await?;
     assert_eq!(tickets.len(), 101);
     assert_eq!(tickets[100].id.as_deref(), Some("t-100"));
     let requests = server.requests();
@@ -187,12 +186,9 @@ async fn tickets_carry_expos_status_id_code_and_words() -> TestResult {
     )])
     .await?;
     let client = ExpoPushClient::new(&server.base, &server.base, None);
-    let ExpoRelayOutcome::Tickets(tickets) = client
+    let tickets = client
         .send_batch(&[target(PushDeliveryLevel::Standard)])
-        .await?
-    else {
-        return Err("tickets".into());
-    };
+        .await?;
     assert_eq!(tickets[0].status, "ok");
     assert_eq!(
         tickets[0].id.as_deref(),
@@ -216,47 +212,10 @@ async fn tickets_carry_expos_status_id_code_and_words() -> TestResult {
 async fn an_answer_without_tickets_has_none() -> TestResult {
     let server = FakeServer::start(vec![Answer::json(200, &json!({ "errors": [] }))]).await?;
     let client = ExpoPushClient::new(&server.base, &server.base, None);
-    assert_eq!(
-        client
-            .send_batch(&[target(PushDeliveryLevel::Standard)])
-            .await?,
-        ExpoRelayOutcome::Tickets(Vec::new())
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn relay_says_the_token_is_gone() -> TestResult {
-    // Node PushNotificationService.getRelayDeviceNotRegisteredAnswer.
-    let server = FakeServer::start(vec![Answer::json(
-        410,
-        &json!({
-            "message": "Expo says this device is no longer registered for push notifications (DeviceNotRegistered).",
-            "details": { "error": "DeviceNotRegistered" }
-        }),
-    )])
-    .await?;
-    let client = ExpoPushClient::new(&server.base, &server.base, None);
-    assert!(matches!(
-        client.send_batch(&[target(PushDeliveryLevel::Critical)]).await?,
-        ExpoRelayOutcome::GoneDeactivate(words) if words.contains("no longer registered")
-    ));
-    Ok(())
-}
-
-#[tokio::test]
-async fn relay_passes_on_expos_refusal() -> TestResult {
-    // Node PushNotificationService.getRelayExpoRefusalAnswer.
-    let server = FakeServer::start(vec![Answer::json(
-        422,
-        &json!({ "message": "Message too big", "details": { "error": "MessageTooBig" } }),
-    )])
-    .await?;
-    let client = ExpoPushClient::new(&server.base, &server.base, None);
-    assert!(matches!(
-        client.send_batch(&[target(PushDeliveryLevel::Standard)]).await?,
-        ExpoRelayOutcome::InvalidPayload(words) if words.contains("MessageTooBig")
-    ));
+    let tickets = client
+        .send_batch(&[target(PushDeliveryLevel::Standard)])
+        .await?;
+    assert!(tickets.is_empty());
     Ok(())
 }
 
