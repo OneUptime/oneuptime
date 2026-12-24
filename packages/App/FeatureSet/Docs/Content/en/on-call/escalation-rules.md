@@ -272,7 +272,7 @@ Each rule's card has **Edit rule**, and a **⋯** menu with the other actions:
 
 Escalation rules are the `/api/on-call-duty-policy-escalation-rule` resource; the people, teams and schedules a rule pages are the `/api/on-call-duty-policy-escalation-rule-user`, `-team` and `-schedule` resources.
 
-- A rule created without a `name` is named after its level, as in the dashboard: **Level 3** for a rule that becomes the third level of its policy. Terraform's escalation rule resource still takes a name.
+- A rule created without a `name` is named after its level, as in the dashboard: **Level 3** for a rule that becomes the third level of its policy.
 - `escalateAfterInMinutes` has no default outside the dashboard. A rule created without it does not wait: the next level is paged as soon as this one has run. Set it explicitly — 30 is what the dashboard suggests.
 - A rule created with `onCallSchedules`, `teams` or `users` (lists of ids) in its `miscDataProps` gets those responders, which is how the dashboard's **Notify** picker sends them. A rule created without them pages nobody until you add responders through the resources above.
 - A rule created with `nextInRotationSchedules` (a list of schedule ids) in its `miscDataProps` pages the next person in each of those schedules' rotations. On the `-schedule` resource, a row with `pageNextInRotation` set to `true` does the same; it is set when the row is created.

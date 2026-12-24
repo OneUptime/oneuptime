@@ -3721,6 +3721,17 @@ async fn required_fields_validation_returns_400_naming_missing_column(
             json!({ "projectId": P1, "name": "Every hour" }),
             "reminderIntervalInMinutes is required. Fill in Reminder Interval (Minutes), then try again.",
         ),
+        // The name is made from the identifier, so it is not the name that is missing.
+        (
+            "CloudResource",
+            json!({ "projectId": P1 }),
+            "resourceIdentifier is required. Fill in Resource Identifier, then try again.",
+        ),
+        (
+            "CloudResource",
+            json!({ "projectId": P1, "resourceIdentifier": "aws_ecs||" }),
+            "name is required. Fill in Name, then try again.",
+        ),
     ] {
         let table = find_pg_table(table).ok_or(table)?;
         let refused = svc
