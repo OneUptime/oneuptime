@@ -780,3 +780,79 @@ async fn a_measurement_written_again_counts_once_as_it_was_last_written() -> Tes
     }
     Ok(())
 }
+
+/// Incidents by an attribute of theirs: each once, under the value it has now, and a deleted one
+/// not at all.
+#[tokio::test]
+async fn a_measurement_is_read_by_the_value_of_an_attribute() -> TestResult {
+    const MEASURED: &str = "oneuptime.incident.time-to-acknowledge";
+    let (_db, client) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["MutableMetricItem"]).await?
+    );
+    let start: DateTime<Utc> = START.parse()?;
+    let writes = [
+        ("p1", "inc-1", vec![(1, "eu", "Minor", 10.0)]),
+        ("p1", "inc-1", vec![(1, "us", "Minor", 50.0)]),
+        ("p1", "inc-2", vec![(2, "eu", "Major", 20.0)]),
+        ("p1", "inc-3", vec![(6, "eu", "Minor", 30.0)]),
+        ("p1", "inc-4", vec![(3, "us", "Major", 900.0)]),
+        ("p1", "inc-4", vec![]),
+        ("p2", "inc-9", vec![(1, "eu", "Major", 9999.0)]),
+    ];
+    for (project, incident, measured) in writes {
+        let points: Vec<MutableMetricPoint> = measured
+            .into_iter()
+            .map(|(minute, region, severity, value)| MutableMetricPoint {
+                name: MEASURED.to_owned(),
+                metric_point_id: "acknowledged".to_owned(),
+                metric_point_type: "Gauge".to_owned(),
+                time: start + Duration::minutes(minute),
+                value,
+                attributes: BTreeMap::from([
+                    ("region".to_owned(), region.to_owned()),
+                    ("severity".to_owned(), severity.to_owned()),
+                ]),
+            })
+            .collect();
+        let managed = [MEASURED.to_owned()];
+        replace_entity_mutable_metrics(
+            &client, project, "Incident", incident, &managed, &points, 365,
+        )
+        .await?;
+    }
+
+    let of = |lines: &[&str]| lines.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let mut request = by_region(MEASURED, AggregationType::Avg)?;
+    assert_eq!(
+        series(&rows(&client, &request, "Gauge").await?),
+        (of(&["eu 00 20", "eu 05 30", "us 00 50"]), None)
+    );
+    request.top_k = top(1, TopKRankBy::Max);
+    assert_eq!(
+        series(&rows(&client, &request, "Gauge").await?),
+        (of(&["us 00 50"]), Some(2.0))
+    );
+    request.top_k = None;
+    request.aggregation_interval = Some(AggregationInterval::Total);
+    assert_eq!(
+        series(&rows(&client, &request, "Gauge").await?),
+        (of(&["eu 02 25", "us 01 50"]), None)
+    );
+    let minor = json!({ "severity": "Minor" });
+    request.query.insert("attributes".to_owned(), minor);
+    assert_eq!(
+        series(&rows(&client, &request, "Gauge").await?),
+        (of(&["eu 06 30", "us 01 50"]), None)
+    );
+
+    let mut sampled = by_region(MEASURED, AggregationType::Max)?;
+    sampled.include_sample_attributes = true;
+    let found = rows(&client, &sampled, "Gauge").await?;
+    assert!(
+        found
+            .iter()
+            .any(|row| row["attributes"] == json!({ "region": "eu", "severity": "Major" })),
+        "{found:?}"
+    );
+    Ok(())
+}
