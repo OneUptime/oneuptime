@@ -952,7 +952,7 @@ Après avoir ajouté le pack, choisissez les niveaux de gravité et les politiqu
 
 ## Traps SNMP
 
-L'interrogation détecte un problème à la prochaine interrogation ; les traps le détectent en quelques secondes. Chaque sonde exécute un récepteur de traps SNMP qui accepte les traps et informs v1, v2c et v3 et les transmet à OneUptime. Il accuse réception de chaque inform, pour que l'équipement cesse de le renvoyer.
+L'interrogation détecte un problème à la prochaine interrogation ; les traps le détectent en quelques secondes. Chaque sonde exécute un récepteur de traps SNMP qui accepte les traps et informs v1, v2c et v3 et les transmet à OneUptime. Il accuse réception de chaque inform qu'il accepte, pour que l'équipement cesse de le renvoyer.
 
 ```mermaid title="D'un trap à un incident"
 flowchart TB
@@ -977,6 +977,8 @@ Le récepteur est activé par défaut et écoute sur UDP 162. Configurez-le sur 
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | Le port UDP sur lequel écoute le récepteur. | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Combien de traps il transmet par minute avant d'abandonner le reste. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | L'identifiant de moteur SNMPv3 de la sonde, en hexadécimal (5 à 32 octets). Ne le définissez que pour garder l'identifiant de moteur d'un récepteur que cette sonde remplace. | Dérivé de l'identifiant de la sonde |
+
+La limite vaut pour tous les équipements réunis. Une fois qu'elle est atteinte, les traps d'un équipement qui en a envoyé moins d'un dixième passent encore, jusqu'à autant de nouveau pour tous ces équipements, si bien qu'un équipement bavard ne fait pas taire les autres. La sonde abandonne le reste et note dans son journal combien, et quelle adresse en a envoyé le plus. Elle n'accuse pas réception d'un inform qu'elle abandonne, donc l'équipement le renvoie.
 
 Avec le réseau de l'hôte, qu'utilise chaque configuration de la page [Sondes personnalisées](/docs/probe/custom-probe), la sonde reçoit les traps à l'adresse de l'hôte lui-même. Sans lui, publiez le port UDP pour que les traps puissent l'atteindre :
 
