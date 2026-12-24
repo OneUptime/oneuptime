@@ -20,6 +20,7 @@ pub mod api_key;
 pub mod api_key_permission;
 pub mod archivable_value_guard;
 pub mod archivable_values;
+pub mod audit_log_export;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
@@ -86,6 +87,7 @@ pub mod resource_defaults;
 pub mod resource_feeds;
 pub mod resource_rules;
 pub mod rule_criteria;
+mod rule_criteria_hooks;
 pub mod rule_matching;
 pub mod rule_patterns;
 pub mod rum_pages;
@@ -108,12 +110,14 @@ pub mod service_ai_note;
 pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
+mod settings_checks;
 pub mod slo_owners;
 pub mod state_changes;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
 pub mod status_page_lists;
+mod storage_names;
 pub mod subscriber_messages;
 pub mod subscriber_templates;
 pub mod team_compliance;
@@ -133,6 +137,7 @@ mod weekly_windows;
 pub mod workflow;
 pub mod workspace_project_auth_token;
 pub mod xcp_ng_events;
+mod xcp_ng_pool_collection;
 
 pub use deps::{
     AiFirstResponderHandoff, AiFirstResponderHandoffRelay, DashboardUrl, HookCache, ModelHookDeps,
@@ -592,6 +597,10 @@ pub fn register_model_hooks(
         "RumSessionErasureRequest",
         Arc::new(rum_session_erasure::RumSessionErasureRequestHooks),
     )?;
+    registry.register_additional(
+        "XcpNgPool",
+        Arc::new(xcp_ng_pool_collection::XcpNgPoolCollectionHooks),
+    )?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
     resource_feeds::register_resource_feed_hooks(registry, deps)?;
@@ -605,6 +614,12 @@ pub fn register_model_hooks(
     // Each kind's rules, once its feed says how it came; a monitor's own hooks apply its rules.
     resource_rules::register_new_resource_rule_hooks(registry, deps)?;
     activation_milestones::register_activation_milestone_hooks(registry)?;
+    registry.register_additional(
+        "ProjectCallSMSConfig",
+        Arc::new(global_config::ProjectCallSmsHooks),
+    )?;
+    settings_checks::register_settings_checks(registry)?;
+    rule_criteria_hooks::register_rule_criteria_hooks(registry)?;
     Ok(())
 }
 
@@ -743,8 +758,10 @@ mod tests {
         }
         tables.extend(resource_rules::kinds_ruled_on_create().map(|kind| kind.table));
         tables.extend(activation_milestones::ACTIVATION_MILESTONE_HOOK_TABLES);
-        tables.extend(["DatabaseServer", "DatabaseServerEndpoint"]);
-        tables.push("RumSessionErasureRequest");
+        tables.extend(["DatabaseServer", "DatabaseServerEndpoint", "MessageQueue"]);
+        tables.extend(["ProjectCallSMSConfig", "RumSessionErasureRequest"]);
+        tables.extend(settings_checks::checked_tables());
+        tables.extend(rule_criteria_hooks::rule_tables());
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

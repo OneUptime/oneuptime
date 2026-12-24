@@ -615,8 +615,9 @@ pub(super) fn check_required_fields(
             row.remove(col.name);
             continue;
         }
+        // A column the database lets be empty is asked for of callers only.
         if !col.required
-            || col.nullable
+            || (col.nullable && props.is_root)
             || col.default_value.is_some()
             || col.primary
             || col.computed
@@ -647,13 +648,38 @@ pub(super) fn check_required_fields(
         {
             continue;
         }
-        let title = humanize_column_name(col.name);
-        return Err(DbError::BadData(format!(
-            "{} is required. Fill in {title}, then try again.",
-            col.name
-        )));
+        return Err(required_field_missing(col.name, col.title));
     }
     Ok(())
+}
+
+/// The lists of records a create must name, as [`check_required_fields`] asks for the
+/// columns. An empty list is an answer.
+pub(super) fn check_required_lists(
+    table: &PgTableDescriptor,
+    data: &PgRow,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root {
+        return Ok(());
+    }
+    let missing = table.relations().iter().find(|relation| {
+        relation.required
+            && relation.relation_type == "many-to-many"
+            && data.get(relation.property_name).is_none_or(Value::is_null)
+    });
+    missing.map_or(Ok(()), |list| {
+        Err(required_field_missing(list.property_name, list.title))
+    })
+}
+
+/// `getRequiredFieldMessage`: its name, which an API client sends, and its title, which a
+/// form shows.
+fn required_field_missing(name: &str, title: Option<&str>) -> DbError {
+    let title = title.unwrap_or(name);
+    DbError::BadData(format!(
+        "{name} is required. Fill in {title}, then try again."
+    ))
 }
 
 /// Marks SQL this crate built as safe for `sqlx::query`: the query compiler

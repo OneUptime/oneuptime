@@ -10,6 +10,7 @@ use super::monitor_lifecycle_helpers::{
     validate_incoming_email_custom_local_part_update, MONITOR_TEMPLATE_RELATION_KEYS,
 };
 use super::*;
+use crate::monitor_rules::slos::check_monitor_type;
 use crate::network_device_status::{restamp_monitor_backed_devices, MonitorBacked};
 use crate::saved_monitor_steps::{
     complete_steps, hold_active_hours_of_monitor, only_one, project_of, stored_steps_of_one,
@@ -731,6 +732,7 @@ impl ModelHooks for MonitorHooks {
                 "Monitor type required to create monitor.".to_string(),
             ));
         };
+        check_monitor_type(create_by.data.get("monitorType"))?;
 
         let Some(project_id) = project_id_of(&create_by.data, &create_by.props) else {
             return Err(DbError::BadData(

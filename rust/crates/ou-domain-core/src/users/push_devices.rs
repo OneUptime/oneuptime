@@ -9,6 +9,10 @@
 
 use super::*;
 use crate::state::PushDeviceChange;
+use async_trait::async_trait;
+use ou_db_pg::{
+    find_table, relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgRow,
+};
 use ou_notifications::messaging_push::{
     is_allowed_web_push_endpoint, parse_unified_push_subscription, ExpoPlatform, ExpoPushTarget,
     PushDeliveryLevel,
@@ -52,6 +56,11 @@ const DEFAULT_CRITICAL_ALERT_SOUND: &str = "default";
 
 /// How loud a critical page is until the phone's owner chooses: full volume.
 const DEFAULT_CRITICAL_ALERT_VOLUME: i32 = 100;
+
+/// Why a device of no kind there is is refused.
+fn unknown_kind() -> String {
+    format!("Device type must be one of: {}", DEVICE_KINDS.join(", "))
+}
 
 /// A phone reached through Expo, with Apple's or Google's push service behind it.
 fn is_expo_phone(kind: &str) -> bool {
@@ -140,12 +149,7 @@ impl Registration {
         let token = required_device_token(payload)?;
         let kind = payload.get("deviceType").and_then(Value::as_str);
         let kind = kind.filter(|kind| DEVICE_KINDS.contains(kind));
-        let kind = kind.ok_or_else(|| {
-            DomainError::BadData(format!(
-                "Device type must be one of: {}",
-                DEVICE_KINDS.join(", ")
-            ))
-        })?;
+        let kind = kind.ok_or_else(|| DomainError::BadData(unknown_kind()))?;
         if kind == UNIFIED_PUSH {
             assert_is_unified_push_subscription(token)?;
         }
@@ -947,4 +951,89 @@ async fn set_verified(
         ..PushDeviceChange::default()
     };
     state.store.change_push_device(&device.id, change).await
+}
+
+/// A device added as any other record is, by an API client or Terraform, is held to what a
+/// phone's or a browser's own registration is held to (`UserPushService`): one nothing can be
+/// sent to would stay silent when its owner is paged.
+pub(crate) struct PushDeviceHooks;
+
+impl PushDeviceHooks {
+    /// The rows of `table_name` that match, read as the server.
+    async fn rows(
+        ctx: HookContext<'_>,
+        table_name: &str,
+        query: Map<String, Value>,
+        column: &str,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let table = find_table(table_name)
+            .ok_or_else(|| DbError::Database(format!("There is no {table_name} table.")))?;
+        let select = Map::from_iter([(column.to_string(), Value::Bool(true))]);
+        let props = InteractionProps::root_no_hooks();
+        let found = ctx
+            .service
+            .find_by(table, query, Some(&select), None, 0, 1, &props, false)
+            .await?;
+        Ok(found.rows)
+    }
+}
+
+#[async_trait]
+impl ModelHooks for PushDeviceHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let refuse = |refusal: &str| Err(DbError::BadData(refusal.to_string()));
+        let settings = Self::rows(ctx, "GlobalConfig", Map::new(), "disablePushNotifications");
+        if settings
+            .await?
+            .iter()
+            .any(|settings| settings.get("disablePushNotifications") == Some(&Value::Bool(true)))
+        {
+            return refuse(PUSH_TURNED_OFF_MESSAGE);
+        }
+        let device = &create_by.data;
+        let Some(token) = token_of(device, "deviceToken") else {
+            return refuse(DEVICE_TOKEN_REQUIRED_MESSAGE);
+        };
+        match device.get("deviceType") {
+            None | Some(Value::Null) => return refuse("Device type is required"),
+            Some(Value::String(kind)) if kind.is_empty() => {
+                return refuse("Device type is required")
+            }
+            Some(kind)
+                if kind
+                    .as_str()
+                    .is_some_and(|kind| DEVICE_KINDS.contains(&kind)) => {}
+            Some(_) => return refuse(&unknown_kind()),
+        }
+        let written = |column: &str| device.get(column).filter(|value| !value.is_null());
+        if written("criticalAlertSound").is_some_and(|sound| known_sound(sound).is_none()) {
+            return refuse(&format!(
+                "Critical alert sound must be one of: {}.",
+                CRITICAL_ALERT_SOUND_NAMES.join(", ")
+            ));
+        }
+        if written("criticalAlertVolume").is_some_and(|volume| known_volume(volume).is_none()) {
+            return refuse("Critical alert volume must be a whole number from 10 to 100.");
+        }
+
+        let user = relation_id::read_consistent(device, &["userId", "user"], "User")?
+            .or_else(|| create_by.props.user_id.clone());
+        let project = relation_id::read_consistent(device, &["projectId", "project"], "Project")?
+            .or_else(|| create_by.props.normalized_tenant_id());
+        if let (Some(user), Some(project)) = (user, project) {
+            let same = Map::from_iter([
+                ("deviceToken".to_string(), json!(token)),
+                ("userId".to_string(), json!(user)),
+                ("projectId".to_string(), json!(project)),
+            ]);
+            if !Self::rows(ctx, "UserPush", same, "_id").await?.is_empty() {
+                return refuse("This device is already registered for push notifications");
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
 }

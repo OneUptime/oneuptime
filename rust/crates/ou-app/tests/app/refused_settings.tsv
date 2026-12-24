@@ -1,0 +1,436 @@
+record	field	value	writes	beside	answer starts with	left out because
+AIAgent	(any create)		create		Version is not in valid format.	#17000 checks the form of versions, links, emails and phone numbers
+AIAgentTaskPullRequest	pullRequestState	""	create		pullRequestState is required. Fill in State, then try again.	
+AIPostmortemRule	criteria	"text"	create+update		Rule criteria must be an object.	
+AIPostmortemRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+AlertCustomField	dropdownOptions	""	update	{"mapFromResourceType": "Monitor", "mapFromCustomFieldName": "mapFromCustomFieldName AlertCustomField A"}	Monitor does not have a custom field called "mapFromCustomFieldName AlertCustomField A". Create it first, or choose a different field.	
+AlertEpisode	alertGroupingRuleId	"x"	create		Invalid ID for "alertGroupingRuleId" in the data: "x". An ID is a UUID, such as "	the server writes this itself and leaves out what is sent
+AlertEpisodeLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+AlertEpisodeLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+AlertEpisodeOnCallRule	aiHoldTimeInMinutes	-1	create+update		OneUptime AI Hold Time In Minutes is a whole number from 1 to 30.	
+AlertEpisodeOnCallRule	alertSeverities	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+AlertEpisodeOnCallRule	criteria	"text"	create+update		Rule criteria must be an object.	
+AlertEpisodeOnCallRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+AlertEpisodeOnCallRule	episodeLabels	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+AlertEpisodeOnCallRule	onCallDutyPolicies	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+AlertEpisodeOnCallRule	whenToPage	"   "	create+update		When to Page is "Right Away" or "Working Hours" or "After OneUptime AI".	
+AlertEpisodeOnCallRule	workingHours	5	update		Invalid Restriction Times	
+AlertEpisodeOnCallRule	workingHoursTimezone	""	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+AlertEpisodeOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+AlertEpisodeOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+AlertEpisodePrivacyRule	criteria	"text"	create+update		Rule criteria must be an object.	
+AlertEpisodePrivacyRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+AlertGroupingRule	criteria	"text"	create+update		Rule criteria must be an object.	
+AlertGroupingRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+AlertGroupingRule	flappingAlertCountThreshold	-1	create+update		Flapping Alert Count Threshold must be a whole number from 2 to 100.	
+AlertGroupingRule	flappingCooldownMinutes	-1	create+update		Flapping Cooldown (Minutes) must be a whole number from 1 to 10080.	
+AlertGroupingRule	flappingWindowMinutes	-1	create+update		Flapping Window (Minutes) must be a whole number from 1 to 10080.	
+AlertGroupingRule	minimumAlertCount	-1	create+update		Minimum Alert Count must be a whole number from 1 to 100.	
+AlertIncidentRule	criteria	"text"	create+update		Rule criteria must be an object.	
+AlertIncidentRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+AlertIncidentRule	declareAfterInMinutes	-1	create+update		Declare After (Minutes) must be a whole number of minutes: 0 to declare the incident as soon as the alert is created, or how long the alert must stay unresolved first.	
+AlertIncidentRule	groupingTimeWindowMinutes	-1	create+update		Grouping Time Window (Minutes) must be a whole number between 1 and 10080.	
+AlertLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+AlertLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+AlertOnCallRule	aiHoldTimeInMinutes	-1	create+update		OneUptime AI Hold Time In Minutes is a whole number from 1 to 30.	
+AlertOnCallRule	alertLabels	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+AlertOnCallRule	alertSeverities	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+AlertOnCallRule	criteria	"text"	create+update		Rule criteria must be an object.	
+AlertOnCallRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+AlertOnCallRule	monitorLabels	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+AlertOnCallRule	monitors	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+AlertOnCallRule	onCallDutyPolicies	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+AlertOnCallRule	whenToPage	"   "	create+update		When to Page is "Right Away" or "Working Hours" or "After OneUptime AI".	
+AlertOnCallRule	workingHours	5	update		Invalid Restriction Times	
+AlertOnCallRule	workingHoursTimezone	""	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+AlertOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+AlertOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+AlertPrivacyRule	criteria	"text"	create+update		Rule criteria must be an object.	
+AlertPrivacyRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+AlertReminderRule	criteria	null	update		Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.	
+AlertReminderRule	criteria	"text"	create+update		Rule criteria must be an object.	
+AlertReminderRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+AuditLogExport	(any create)		create		Bucket is required for Amazon S3.	
+AuditLogExport	config	{}	update		Bucket is required for Amazon S3.	
+AuditLogExport	destinationType	" padded "	create		Destination must be one of: Amazon S3, S3-compatible storage, Google Cloud Storage, Azure Blob Storage, Webhook or Syslog.	
+AuditLogExport	secrets	""	update		Bucket is required for Amazon S3.	
+AuditLogExport	startsAt	{"_type": "DateTime", "value": "2027-01-02T03:04:05.000Z"}	update		Export From cannot be in the future. Leave it empty to export from now on.	
+AutoRemediationRule	aiContext	12345	create+update		The AI context must be text.	
+AutoRemediationRule	criteria	"text"	create+update		Rule criteria must be an object.	
+AutoRemediationRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+AutoRemediationRule	fixes	null	create		Fixes must be true or false.	
+AutoRemediationRule	investigates	null	create		Investigates must be true or false.	
+AutoRemediationRule	remediationAction	""	create+update		Fix With must be one of: OneUptimeAI, Runbooks.	
+AutoRemediationRule	triggerEntityType	"   "	create		Trigger Entity Type must be one of Incident, Alert, Profile, Trace, Exception, Log, Metric, DataSecurityIssue, CloudSaving.	
+CephClusterLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+CephClusterLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+CephClusterOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+CephClusterOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+CloudCostReport	isSentToGroupTeams	true	create+update		Only a report of a cost view sends each group's team its own section.	
+CloudResourceLabelRule	cloudResourceKind	"   "	update		A cloud rule applies to "environment" (App Platforms' environments), "resource" (Cloud's resources) or, left empty, both.	
+CloudResourceLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+CloudResourceLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+CloudResourceOwnerRule	cloudResourceKind	"   "	update		A cloud rule applies to "environment" (App Platforms' environments), "resource" (Cloud's resources) or, left empty, both.	
+CloudResourceOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+CloudResourceOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DashboardDomain	isCustomCertificate	true	update		To serve your own certificate, add both the certificate and its private key.	
+DashboardLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+DashboardLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DashboardOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+DashboardOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DataAssetLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+DataAssetLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DataAssetOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+DataAssetOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DataPipelineOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+DataPipelineOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DataReconciliation	(any create)		create		A reconciliation needs its two tables: a source and a target.	
+DataReconciliation	intervalInMinutes	"12"	update		A reconciliation runs every 15 minutes, hour, 6 hours or day: its interval is 15, 60, 360 or 1440.	
+DataReconciliation	sourceMeasure	""	update		The source's measure is Row Count, Sum, Distinct Count or Custom SQL.	
+DataReconciliation	targetMeasure	""	update		The target's measure is Row Count, Sum, Distinct Count or Custom SQL.	
+DataReconciliation	tolerance	-1	update		A reconciliation's tolerance is a number, 0 or more: 0 means the two must agree exactly.	
+DataReconciliation	toleranceType	""	update		A reconciliation's tolerance is Absolute or Percent.	
+DataStore	probeConnectionVariable	12345	create		Only a self-managed database is scanned with a connection string.	
+DataStoreLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+DataStoreLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DataStoreOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+DataStoreOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DatabaseServer	(any create)		create		Server address is required. Enter the host name or IP address applications use to reach this database, for example orders-db.example.com:5432.	
+DatabaseServer	dbSystem	"   "	create		Database engine is required. Choose the engine this database runs, for example PostgreSQL or MySQL.	
+DatabaseServer	serverPort	-1	create		Server port must be a whole number between 1 and 65535.	
+DatabaseServerEndpoint	endpoint	12345	create		Endpoint is required. Enter the host name or IP address applications use to reach this database, with an optional port, for example orders-db.example.com:5432.	
+DatabaseServerEndpoint	endpoint	" padded "	create		padded already belongs to the database "fz serverAddress1". An endpoint can belong to only one database in a project - remove it from that database first.	the audit had given this address to another database
+DatabaseServerLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+DatabaseServerLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DatabaseServerOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+DatabaseServerOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DetectionRule	isRealTime	true	update		Sigma rule: YAML must be a mapping.	
+DockerHostLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+DockerHostLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DockerHostOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+DockerHostOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DockerSwarmClusterLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+DockerSwarmClusterLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+DockerSwarmClusterOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+DockerSwarmClusterOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+ExternalMcpServer	bearerToken	""	create		A project can have at most 20 MCP servers. Remove one you no longer use first.	the audit had added as many as a project or a page may have
+FormDomain	isCustomCertificate	true	update		To serve your own certificate, add both the certificate and its private key.	
+Holiday	name	""	update		Name the holiday.	
+HolidayCalendar	calendarUrl	12345	create+update		Enter the calendar's link.	
+HolidayCalendar	name	"   "	create		name is required. Fill in Name, then try again.	
+HostLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+HostLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+HostOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+HostOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+Incident	isScopedToStatusPages	""	update		isScopedToStatusPages must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+IncidentEpisode	incidentGroupingRuleId	"x"	create		Invalid ID for "incidentGroupingRuleId" in the data: "x". An ID is a UUID, such as "	the server writes this itself and leaves out what is sent
+IncidentEpisodeLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+IncidentEpisodeLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+IncidentEpisodeOnCallRule	aiHoldTimeInMinutes	-1	create+update		OneUptime AI Hold Time In Minutes is a whole number from 1 to 30.	
+IncidentEpisodeOnCallRule	criteria	"text"	create+update		Rule criteria must be an object.	
+IncidentEpisodeOnCallRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+IncidentEpisodeOnCallRule	episodeLabels	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+IncidentEpisodeOnCallRule	incidentSeverities	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+IncidentEpisodeOnCallRule	onCallDutyPolicies	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+IncidentEpisodeOnCallRule	whenToPage	"   "	create+update		When to Page is "Right Away" or "Working Hours" or "After OneUptime AI".	
+IncidentEpisodeOnCallRule	workingHours	5	update		Invalid Restriction Times	
+IncidentEpisodeOnCallRule	workingHoursTimezone	""	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+IncidentEpisodeOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+IncidentEpisodeOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+IncidentEpisodePrivacyRule	criteria	"text"	create+update		Rule criteria must be an object.	
+IncidentEpisodePrivacyRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+IncidentGroupingRule	criteria	"text"	create+update		Rule criteria must be an object.	
+IncidentGroupingRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+IncidentGroupingRule	minimumIncidentCount	-1	create+update		Minimum Incident Count must be a whole number from 1 to 100.	
+IncidentLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+IncidentLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+IncidentOnCallRule	aiHoldTimeInMinutes	-1	create+update		OneUptime AI Hold Time In Minutes is a whole number from 1 to 30.	
+IncidentOnCallRule	criteria	"text"	create+update		Rule criteria must be an object.	
+IncidentOnCallRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+IncidentOnCallRule	incidentLabels	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+IncidentOnCallRule	incidentSeverities	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+IncidentOnCallRule	monitorLabels	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+IncidentOnCallRule	monitors	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+IncidentOnCallRule	onCallDutyPolicies	[]	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+IncidentOnCallRule	whenToPage	"   "	create+update		When to Page is "Right Away" or "Working Hours" or "After OneUptime AI".	
+IncidentOnCallRule	workingHours	5	update		Invalid Restriction Times	
+IncidentOnCallRule	workingHoursTimezone	""	update		Invalid Restriction Times	the rule the audit wrote to held working hours that are none, so nothing else of it could be saved
+IncidentOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+IncidentOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+IncidentPostmortemActionItem	status	null	update		An action item's status is Open, Done or WontDo, not "null".	
+IncidentPostmortemComment	isResolved	""	create+update		isResolved must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+IncidentPostmortemComment	mentionedUserIds	"text"	create		Mentioned User IDs must be a list of the IDs of the people the comment mentions.	
+IncidentPostmortemStatus	isCompletedStatus	true	update		A postmortem is started, drafted and then completed, so the completed status ("name IncidentPostmortemStatus A") has to stay below the not started status ("Not Started").	
+IncidentPostmortemStatus	isDraftStatus	true	update		A postmortem is started, drafted and then completed, so the draft status ("name IncidentPostmortemStatus A") has to stay below the not started status ("Not Started").	
+IncidentPrivacyRule	criteria	"text"	create+update		Rule criteria must be an object.	
+IncidentPrivacyRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+IncidentReminderRule	criteria	null	update		Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.	
+IncidentReminderRule	criteria	"text"	create+update		Rule criteria must be an object.	
+IncidentReminderRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+IncidentSlaRule	criteria	"text"	create+update		Rule criteria must be an object.	
+IncidentSlaRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+IncidentTemplate	isScopedToStatusPages	""	update		isScopedToStatusPages must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+IncomingCallLogItem	(any create)		create		status is required. Fill in Status, then try again.	
+IncomingCallLogItem	isAnswered	""	create		isAnswered must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+IncomingCallPolicy	greetingLanguage	" padded "	create+update		The greeting language " padded " is not one an incoming call can be spoken in. Choose one of en, de, fr, es, it, pt, nl, da, no, sv, ru, ja, ko, zh-CN, zh-TW, hi, ar, or leave it empty for English.	
+IncomingCallPolicy	greetingLanguage	12345	create+update		The greeting language "12345" is not one an incoming call can be spoken in. Choose one of en, de, fr, es, it, pt, nl, da, no, sv, ru, ja, ko, zh-CN, zh-TW, hi, ar, or leave it empty for English.	
+IncomingCallPolicyLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+IncomingCallPolicyLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+IncomingCallPolicyOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+IncomingCallPolicyOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+IncomingRequestSecret	secretValue	12345	create		An incoming request secret needs at least 16 characters. Enter a longer one, or leave it empty and OneUptime generates a strong one.	
+IoTFleetLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+IoTFleetLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+IoTFleetOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+IoTFleetOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+KubernetesClusterLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+KubernetesClusterLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+KubernetesClusterOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+KubernetesClusterOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+LlmObservabilityConnection	conversationReaders	""	update		Who can read conversations must be 'admins' or 'everyone'.	
+LlmObservabilityConnection	secrets	""	create		Admin key is required for OpenAI.	
+LlmObservabilityConnection	secrets	{"a": 1}	create		Credentials contains an unknown setting "a" for OpenAI.	
+LogRecordingRule	(any create)		create		Choose an aggregation.	
+LogRecordingRule	definition	{}	update		Choose an aggregation.	
+LogRecordingRule	definition	"text"	create+update		Definition is not valid JSON.	
+LogSavedView	columns	null	create		columns is required. Fill in Columns, then try again.	
+LogScrubRule	fieldsToScrub	"   "	create+update		Fields to scrub " " is not one ingest knows, so the rule would scrub none of your logs' fields. Use one of body, attributes, both.	
+LogScrubRule	fieldsToScrub	""	create+update		Fields to scrub "" is not one ingest knows, so the rule would scrub none of your logs' fields. Use one of body, attributes, both.	
+LogScrubRule	fieldsToScrub	12345	create+update		Fields to scrub "12345" is not one ingest knows, so the rule would scrub none of your logs' fields. Use one of body, attributes, both.	
+MessageQueue	destinationName	" padded "	create		"messagingSystem MessageQueue A fz" is not a messaging system. Choose one from the list, or enter the messaging.system value your applications report: lowercase letters, digits, ".", "_" and "-", at most 64 characters.	
+MessageQueue	messagingSystem	"   "	create		Messaging system is required. Choose the broker this queue lives on, for example Apache Kafka, RabbitMQ or Amazon SQS.	
+MessageQueueLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+MessageQueueLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+MessageQueueOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+MessageQueueOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+MetricType	isMonotonic	""	create		isMonotonic must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+Monitor	incomingEmailSecretKey	"x"	update		Invalid ID for "incomingEmailSecretKey" in the data: "x". An ID is a UUID, such as "	
+Monitor	incomingRequestSecretKey	"x"	update		Invalid ID for "incomingRequestSecretKey" in the data: "x". An ID is a UUID, such as "	
+Monitor	monitorSteps	"x"	create+update		Invalid monitor steps	#17033 checks the steps of a monitor
+Monitor	monitorSteps	null	update		Only Network Device, Ping, IP, Port, NTP, Website, API and SSL Certificate monitors can carry auto-provisioning provenance.	the audit had made a Manual monitor a network device's by hand, which nobody can
+Monitor	monitorType	"x"	create		Invalid monitor type "x". Valid monitor types are Manual, Website, API, Ping, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, OpenStack, VMware, XCP-ng, Ceph, Storage Array, IoT Device, IP, Incoming Request, Incoming Emai	
+Monitor	serverMonitorSecretKey	"x"	update		Invalid ID for "serverMonitorSecretKey" in the data: "x". An ID is a UUID, such as "	
+MonitorLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+MonitorLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+MonitorOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+MonitorOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+MonitorSecret	labels	[{"_id": "x"}]	create		Invalid ID for "labels" in the data: "x". An ID is a UUID, such as "	#17094 gives the wrong ID of a list its words
+MonitorSecret	monitors	[{"_id": "x"}]	create		Invalid ID for "monitors" in the data: "x". An ID is a UUID, such as "	#17094 gives the wrong ID of a list its words
+MonitorSecret	secretType	""	create+update		Secret type must be one of: Text, TOTP.	
+MonitorTemplate	monitorSteps	"x"	update		Invalid monitor steps	#17033 checks the steps of a monitor
+MonitorTemplate	monitoringInterval	" padded "	update		Invalid Monitoring Interval "padded". Expected a cron expression - use "*/5 * * * *" for every 5 minutes.	
+NetworkAlertPolicy	monitorTemplateId	null	create+update		Monitor Template is required.	#17187 checks an alert policy
+NetworkAlertPolicy	name	""	update		Name is required.	#17187 checks an alert policy
+NetworkDevice	isMacAddressLearned	""	create		isMacAddressLearned must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+NetworkDevice	macAddress	12345	create+update		MAC Address must be text.	
+NetworkDevice	otherAddresses	12345	create+update		Other Addresses must be text.	
+NetworkDevice	otherAddresses	" padded "	create+update		Other Addresses takes IP addresses only, separated by commas. Not an IP address: padded.	
+NetworkDeviceAutoImportRule	isEnabled	true	update		Pick a Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate monitor template: a monitor made from any other kind cannot check a device.	
+NetworkDeviceAutoImportRule	isExclusion	true	update		Exclusion rules cannot select a monitor template.	
+NetworkDeviceLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+NetworkDeviceLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+NetworkDeviceLinkRule	childDeviceLabels		create		childDeviceLabels is required. Fill in Child Device Labels, then try again.	
+NetworkDeviceLinkRule	parentDeviceLabels		create		parentDeviceLabels is required. Fill in Parent Device Labels, then try again.	
+NetworkDeviceNamingRule	criteria	null	update	{"ipMatchTarget": "ipMatchTarget NetworkDeviceNamingRule A"}	"ipMatchTarget NetworkDeviceNamingRule A" is not an IP address range a naming rule can match. Use a CIDR such as 10.48.145.0/24, or octet ranges such as 10.0-255.0-255.150-159, where * is any number (10.*.*.51).	
+NetworkDeviceOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+NetworkDeviceOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+OnCallDutyPolicy	acknowledgementTimeoutInMinutes	-1	create+update		The acknowledgement timeout is a whole number of minutes from 5 to 1440 (24 hours), or null to turn it off.	
+OnCallDutyPolicyEscalationRuleUser	userId	null	create		userId is required. Fill in User ID, then try again.	
+OnCallDutyPolicyLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+OnCallDutyPolicyLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+OnCallDutyPolicyOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+OnCallDutyPolicyOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+OnCallDutyPolicyScheduleLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+OnCallDutyPolicyScheduleLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+OnCallDutyPolicyScheduleOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+OnCallDutyPolicyScheduleOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+OpenStackCloudCheck	isApiCheckEnabled	true	update		Give these checks Keystone's address and a credential: this cloud's agent has them, and no probe does.	
+OpenStackCloudCheck	isLifecycleCheckEnabled	true	update		Give these checks Keystone's address and a credential: this cloud's agent has them, and no probe does.	
+OpenStackCloudLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+OpenStackCloudLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+OpenStackCloudOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+OpenStackCloudOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+PodmanHostLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+PodmanHostLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+PodmanHostOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+PodmanHostOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+Probe	(any create)		create		Version is not in valid format.	#17000 checks the form of versions, links, emails and phone numbers
+Probe	key	"   "	create		This key is a value the OneUptime repository ships ("secret", a "please-change-this-to-random-value" placeholder from config.example.env, or a blank key), which is public, so it is not stored as a probe's key. Leave the key out to	
+ProjectCallSMSConfig	(any create)		create		A Twilio config used for calls and SMS needs a Twilio Primary Phone Number: calls go out from it.	
+ProjectCallSMSConfig	isProjectDefault	""	create		isProjectDefault must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+ProjectCallSMSConfig	providerType	"   "	create+update		Provider Type must be one of "Twilio", "AWS End User Messaging", "Amazon SNS", "Telnyx", "Vonage", "Plivo", "Azure Communication Services", "Sinch", "Gateway", "HTTP Template", "SMPP", "SNPP", "SIP Voice Gateway", not " ".	
+ProjectCallSMSConfig	providerType	" padded "	create+update		Provider Type must be one of "Twilio", "AWS End User Messaging", "Amazon SNS", "Telnyx", "Vonage", "Plivo", "Azure Communication Services", "Sinch", "Gateway", "HTTP Template", "SMPP", "SNPP", "SIP Voice Gateway", not " padded ".	
+ProjectCallSMSConfig	providerType	""	create+update		Provider Type must be one of "Twilio", "AWS End User Messaging", "Amazon SNS", "Telnyx", "Vonage", "Plivo", "Azure Communication Services", "Sinch", "Gateway", "HTTP Template", "SMPP", "SNPP", "SIP Voice Gateway", not "".	
+ProjectCallSMSConfig	providerType	12345	create+update		Provider Type must be one of "Twilio", "AWS End User Messaging", "Amazon SNS", "Telnyx", "Vonage", "Plivo", "Azure Communication Services", "Sinch", "Gateway", "HTTP Template", "SMPP", "SNPP", "SIP Voice Gateway".	
+ProjectCallSMSConfig	twilioCallVoice	" padded "	create+update		The call voice " padded " is not one OneUptime offers. Choose one of Polly.Joanna-Neural, Polly.Matthew-Neural, Polly.Amy-Neural, Polly.Brian-Neural, Google.en-US-Neural2-F, Google.en-US-Neural2-J, or leave it empty for your Twili	
+ProjectCallSMSConfig	twilioCallVoice	12345	create+update		The call voice "12345" is not one OneUptime offers. Choose one of Polly.Joanna-Neural, Polly.Matthew-Neural, Polly.Amy-Neural, Polly.Brian-Neural, Google.en-US-Neural2-F, Google.en-US-Neural2-J, or leave it empty for your Twilio a	
+ProjectCallSMSConfig	twilioSmsPhoneNumbers	12345	create+update		Twilio SMS Phone Numbers must be phone numbers separated by commas.	
+ProjectCallSMSConfig	twilioSmsPhoneNumbers	" padded "	create+update		Twilio SMS Phone Numbers: "padded" is not a phone number. Write each number with its country code and separate them with commas, like +14155550123, +447700900123.	
+ProjectCallSMSConfig	usedFor	"   "	create+update		Used For must be "Calls and SMS", "SMS only" or "Calls only", not " ".	
+ProjectCallSMSConfig	usedFor	""	create+update		Used For must be "Calls and SMS", "SMS only" or "Calls only", not "".	
+ProjectCallSMSConfig	usedFor	12345	create+update		Used For must be "Calls and SMS", "SMS only" or "Calls only".	
+ProjectOIDC	signOutOfIdentityProvider	true	create+update	{"discoveryURL": "https://127.0.0.1:9/"}	OneUptime could not read this identity provider's discovery document, so it cannot tell whether the provider can sign people out. Check the discovery URL and try again, or leave Sign out of the identity provider too off.	
+ProjectSMTPConfig	amazonSesAuthenticationType	"   "	create+update		Amazon SES's Authentication Type must be "Access Key" or "IAM Role".	
+ProjectSMTPConfig	amazonSesRoleArn	12345	create		Enter the ARN of an IAM role in your AWS account, such as arn:aws:iam::123456789012:role/OneUptimeSes.	
+ProjectSMTPConfig	hostname	"   "	create		Hostname is not in valid format.	
+ProjectSMTPConfig	port	-1	create		positiveNumber cannot be less than 0	
+ProjectSSO	signOutOfIdentityProvider	true	create		This identity provider has no Sign Out URL, so OneUptime cannot sign people out of it. Enter the identity provider's single sign-out URL as the Sign Out URL, or leave Sign Out of the Identity Provider Too off.	
+ProxmoxClusterLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+ProxmoxClusterLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+ProxmoxClusterOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+ProxmoxClusterOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+RumApplication	appIdentifier	" padded "	create		Product analytics can be kept for 3, 6, 13 or 25 months. Choose one of these.	#17172 checks the settings of session replay
+RumApplication	productAnalyticsRetentionInMonths	"12"	update		Product analytics can be kept for 3, 6, 13 or 25 months. Choose one of these.	#17172 checks the settings of session replay
+RumApplication	productAnalyticsUserPropertyKeys	"text"	update		Product analytics user properties must be a list of trait keys.	#17172 checks the settings of session replay
+RumApplication	sessionReplayFrustrationSignals	"text"	update		Frustration signals must be an object.	#17172 checks the settings of session replay
+RumApplication	sessionReplayNeverRecordPages	"text"	update		Never record these pages must be a list of page paths, such as ["/checkout*"].	#17172 checks the settings of session replay
+RumApplication	sessionReplayReadableEventProperties	"text"	update		Readable event properties must be a list of property keys, such as ["plan", "step"].	#17172 checks the settings of session replay
+RumApplication	sessionReplayRecordOnlyPages	"text"	update		Record only these pages must be a list of page paths, such as ["/checkout*"].	#17172 checks the settings of session replay
+RumApplicationLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+RumApplicationLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+RumApplicationOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+RumApplicationOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+RumSessionErasureRequest	(any create)		create		targetValue is required for a BySessionId erasure request.	
+RumSessionErasureRequest	requestType	12345	create		targetValue is required for a 12345 erasure request.	
+RumSessionErasureRequest	requestType	"   "	create		targetValue is required for a erasure request.	
+RumSessionErasureRequest	requestType	" padded "	create		targetValue is required for a padded erasure request.	
+Runbook	isScheduleEnabled	true	create		Set when the runbook runs (Schedule Cron) before turning its schedule on.	
+RunbookLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+RunbookLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+RunbookOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+RunbookOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+RunbookRule	criteria	"text"	create+update		Rule criteria must be an object.	
+RunbookRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
+RunbookVariable	isAvailableToGlobalRunners	""	update		isAvailableToGlobalRunners must be true or false.	#17298: whatever is no yes or no is refused for every switch in one place
+Runner	key	"   "	create		This key is a value the OneUptime repository ships ("secret", a "please-change-this-to-random-value" placeholder from config.example.env, or a blank key), which is public, so it is not stored as a Runner's key. Leave the key out t	
+ScheduledMaintenance	sendSubscriberNotificationsOnBeforeTheEvent	[{"a": 1}]	create		Invalid Rotation	
+ScheduledMaintenance	sendSubscriberNotificationsOnBeforeTheEvent	5	update		Invalid Rotation	
+ScheduledMaintenanceLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+ScheduledMaintenanceLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+ScheduledMaintenanceOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+ScheduledMaintenanceOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+ScheduledMaintenanceReminderRule	(any create)		create		This reminder rule would never send a reminder: Remind While Event is Scheduled is off, so it waits for the event to start, and Stop Reminders When is Ongoing, so it stops when the event starts. Turn on Remind While Event is Sched	
+ScheduledMaintenanceReminderRule	criteria	null	update		Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.	
+ScheduledMaintenanceReminderRule	criteria	"text"	update		Rule criteria must be an object.	
+ScheduledMaintenanceReminderRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+ScheduledMaintenanceTemplate	customFields	"text"	update		Invalid Rotation	the row the audit wrote to held a repetition that is none, so nothing else of it could be saved
+ScheduledMaintenanceTemplate	isRecurringEvent	true	update		Invalid Rotation	the row the audit wrote to held a repetition that is none, so nothing else of it could be saved
+ScheduledMaintenanceTemplate	recurringInterval	5	update		Invalid Rotation	
+ScheduledMaintenanceTemplate	scheduleNextEventAt	"2027-01-01"	update		Invalid Rotation	the row the audit wrote to held a repetition that is none, so nothing else of it could be saved
+ScheduledMaintenanceTemplate	sendSubscriberNotificationsOnBeforeTheEvent	"text"	update		Invalid Rotation	
+ScheduledMaintenanceTemplate	shouldStatusPageSubscribersBeNotifiedOnEventCreated	true	update		Invalid Rotation	the row the audit wrote to held a repetition that is none, so nothing else of it could be saved
+ScheduledMaintenanceTemplate	shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded	true	update		Invalid Rotation	the row the audit wrote to held a repetition that is none, so nothing else of it could be saved
+ScheduledMaintenanceTemplate	shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing	true	update		Invalid Rotation	the row the audit wrote to held a repetition that is none, so nothing else of it could be saved
+ScheduledMaintenanceTemplate	timezone	""	update		Invalid Rotation	the row the audit wrote to held a repetition that is none, so nothing else of it could be saved
+ScheduledMaintenanceTemplate	timezone	"   "	update		The timezone must be an IANA time zone name, such as "Europe/Berlin", "America/New_York" or "UTC". Events from the template keep the same time of day there all year.	
+SecurityCaseStatus	isAcknowledgedStatus	true	update		A case is opened, taken on, contained and then closed, so the acknowledged status ("name SecurityCaseStatus A") has to stay below the new status ("New").	
+SecurityCaseStatus	isClosedStatus	true	update		A case is opened, taken on, contained and then closed, so the closed status ("name SecurityCaseStatus A") has to stay below the new status ("New").	
+SecurityCaseStatus	isContainedStatus	true	update		A case is opened, taken on, contained and then closed, so the contained status ("name SecurityCaseStatus A") has to stay below the new status ("New").	
+ServerlessFunctionLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+ServerlessFunctionLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+ServerlessFunctionOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+ServerlessFunctionOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+ServiceLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+ServiceLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+ServiceLevelObjectiveBurnRateRule	(any create)		create		Long window must be greater than the short window.	
+ServiceLevelObjectiveBurnRateRule	alertDescriptionTemplate	12345	update		Alert description template must be text.	
+ServiceLevelObjectiveBurnRateRule	alertRemediationNotes	12345	update		Alert remediation notes must be text.	
+ServiceLevelObjectiveBurnRateRule	alertTitleTemplate	12345	update		Alert title template must be text.	
+ServiceLevelObjectiveBurnRateRule	incidentDescriptionTemplate	12345	update		Incident description template must be text.	
+ServiceLevelObjectiveBurnRateRule	incidentRemediationNotes	12345	update		Incident remediation notes must be text.	
+ServiceLevelObjectiveBurnRateRule	incidentTitleTemplate	12345	update		Incident title template must be text.	
+ServiceLevelObjectiveBurnRateRule	minimumSampleCount	-1	update		Minimum sample count must be a whole number greater than or equal to 0.	
+ServiceLevelObjectiveBurnRateRule	refireSuppressionMinutes	-1	update		Re-fire suppression must be a number of minutes greater than or equal to 0.	
+ServiceLevelObjectiveBurnRateRule	shortWindowInMinutes	"12"	update		Long window must be greater than the short window.	
+ServiceLevelObjectiveErrorBudgetPolicyTier	alertDescriptionTemplate	12345	update		Alert description template must be text.	
+ServiceLevelObjectiveErrorBudgetPolicyTier	alertRemediationNotes	12345	update		Alert remediation notes must be text.	
+ServiceLevelObjectiveErrorBudgetPolicyTier	alertTitleTemplate	12345	update		Alert title template must be text.	
+ServiceLevelObjectiveErrorBudgetPolicyTier	incidentDescriptionTemplate	12345	update		Incident description template must be text.	
+ServiceLevelObjectiveErrorBudgetPolicyTier	incidentRemediationNotes	12345	update		Incident remediation notes must be text.	
+ServiceLevelObjectiveErrorBudgetPolicyTier	incidentTitleTemplate	12345	update		Incident title template must be text.	
+ServiceLevelObjectiveErrorBudgetPolicyTier	name	""	update		An error budget policy tier needs a name.	
+ServiceLevelObjectiveErrorBudgetPolicyTier	whatWeDo	""	update		An error budget policy tier needs a "what we do": what the team agreed to do while the SLO is in it.	
+ServiceLevelObjectiveLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+ServiceLevelObjectiveLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+ServiceLevelObjectiveOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+ServiceLevelObjectiveOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+ServiceOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+ServiceOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+StatusPage	enableSmsSubscribers	true	update		Visitors can't subscribe by SMS while SMS is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.	
+StatusPage	reportRecurringInterval	"text"	create+update		reportRecurringInterval is not a recurring interval. Send it as {"_type": "Recurring", "value": {"intervalType": "Month", "intervalCount": 1}}, with an interval type of Hour, Day, Week, Month or Year and a count of 1 or more.	
+StatusPageDomain	isCustomCertificate	true	update		To serve your own certificate, add both the certificate and its private key.	
+StatusPageFooterLink	(any create)		create		This status page cannot have more than 3 footer links	the audit had added as many as a project or a page may have
+StatusPageFooterLink	(any create)		create		URL link StatusPageFooterLink A is not in valid format.	#17000 checks the form of versions, links, emails and phone numbers
+StatusPageHeaderLink	(any create)		create		This status page cannot have more than 3 header links	the audit had added as many as a project or a page may have
+StatusPageHeaderLink	(any create)		create		URL link StatusPageHeaderLink A is not in valid format.	#17000 checks the form of versions, links, emails and phone numbers
+StatusPageLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+StatusPageLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+StatusPageOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+StatusPageOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+StorageArrayConnection	password	""	update	{"isPasswordSet": false}	Enter the password.	
+StorageArrayConnection	username	" padded "	update	{"isPasswordSet": false}	Enter the password.	
+StorageArrayLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+StorageArrayLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+StorageArrayOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+StorageArrayOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+TelemetryIngestionKey	logsDailyIngestionBudgetInGB	3000000000	create+update		Logs daily budget is invalid. A daily budget can be at most 1,000,000 GB per day.	
+TelemetryIngestionKey	logsDailyIngestionBudgetInGB	-1	create+update		Logs daily budget is invalid. A daily budget must be more than 0 GB per day. Leave it empty for no limit.	
+TelemetryIngestionKey	logsIngestionRateLimitInMBPerSecond	3000000000	create+update		Logs rate limit is invalid. A rate limit can be at most 1,000,000 MB per second.	
+TelemetryIngestionKey	logsIngestionRateLimitInMBPerSecond	-1	create+update		Logs rate limit is invalid. A rate limit must be more than 0 MB per second. Leave it empty for no limit.	
+TelemetryIngestionKey	metricsDailyIngestionBudgetInGB	3000000000	create+update		Metrics daily budget is invalid. A daily budget can be at most 1,000,000 GB per day.	
+TelemetryIngestionKey	metricsDailyIngestionBudgetInGB	-1	create+update		Metrics daily budget is invalid. A daily budget must be more than 0 GB per day. Leave it empty for no limit.	
+TelemetryIngestionKey	metricsIngestionRateLimitInMBPerSecond	3000000000	create+update		Metrics rate limit is invalid. A rate limit can be at most 1,000,000 MB per second.	
+TelemetryIngestionKey	metricsIngestionRateLimitInMBPerSecond	-1	create+update		Metrics rate limit is invalid. A rate limit must be more than 0 MB per second. Leave it empty for no limit.	
+TelemetryIngestionKey	profilesDailyIngestionBudgetInGB	3000000000	create+update		Profiles daily budget is invalid. A daily budget can be at most 1,000,000 GB per day.	
+TelemetryIngestionKey	profilesDailyIngestionBudgetInGB	-1	create+update		Profiles daily budget is invalid. A daily budget must be more than 0 GB per day. Leave it empty for no limit.	
+TelemetryIngestionKey	profilesIngestionRateLimitInMBPerSecond	3000000000	create+update		Profiles rate limit is invalid. A rate limit can be at most 1,000,000 MB per second.	
+TelemetryIngestionKey	profilesIngestionRateLimitInMBPerSecond	-1	create+update		Profiles rate limit is invalid. A rate limit must be more than 0 MB per second. Leave it empty for no limit.	
+TelemetryIngestionKey	secretKey	"x"	update		Invalid ID for "secretKey" in the data: "x". An ID is a UUID, such as "	
+TelemetryIngestionKey	securityEventsDailyIngestionBudgetInGB	3000000000	create+update		Security events daily budget is invalid. A daily budget can be at most 1,000,000 GB per day.	
+TelemetryIngestionKey	securityEventsDailyIngestionBudgetInGB	-1	create+update		Security events daily budget is invalid. A daily budget must be more than 0 GB per day. Leave it empty for no limit.	
+TelemetryIngestionKey	securityEventsIngestionRateLimitInMBPerSecond	3000000000	update		Security events rate limit is invalid. A rate limit can be at most 1,000,000 MB per second.	
+TelemetryIngestionKey	securityEventsIngestionRateLimitInMBPerSecond	-1	update		Security events rate limit is invalid. A rate limit must be more than 0 MB per second. Leave it empty for no limit.	
+TelemetryIngestionKey	tracesDailyIngestionBudgetInGB	3000000000	create+update		Traces daily budget is invalid. A daily budget can be at most 1,000,000 GB per day.	
+TelemetryIngestionKey	tracesDailyIngestionBudgetInGB	-1	create+update		Traces daily budget is invalid. A daily budget must be more than 0 GB per day. Leave it empty for no limit.	
+TelemetryIngestionKey	tracesIngestionRateLimitInMBPerSecond	3000000000	create+update		Traces rate limit is invalid. A rate limit can be at most 1,000,000 MB per second.	
+TelemetryIngestionKey	tracesIngestionRateLimitInMBPerSecond	-1	create+update		Traces rate limit is invalid. A rate limit must be more than 0 MB per second. Leave it empty for no limit.	
+TracePipelineProcessor	configuration	null	create		configuration is required. Fill in Configuration, then try again.	
+TraceScrubRule	fieldsToScrub	"   "	create+update		Fields to scrub " " is not one ingest knows, so the rule would scrub none of your spans' fields. Use one of name, attributes, events, all.	
+TraceScrubRule	fieldsToScrub	""	create+update		Fields to scrub "" is not one ingest knows, so the rule would scrub none of your spans' fields. Use one of name, attributes, events, all.	
+TraceScrubRule	fieldsToScrub	12345	create+update		Fields to scrub "12345" is not one ingest knows, so the rule would scrub none of your spans' fields. Use one of name, attributes, events, all.	
+UserNotificationRule	(any create)		create		Call, SMS, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost, Webhook, Custom Channel, Email, or Push notification is required	
+UserNotificationRule	isOptOut	true	update	{"userEmailId": {"id of": "UserEmail"}}	An opt-out notification rule cannot have a notification method. Remove the notification method, or turn off opt-out.	
+UserNotificationRule	pushNotificationLevel	""	create+update		Push notification level must be one of: Critical, Standard.	
+UserNotificationRule	repeatEveryMinutes	"12"	create+update		Repeat every minutes must be one of: 0, 1, 2, 3, 5, 10, 15, 30.	
+UserNotificationRule	userPushId	null	update	{"repeatEveryMinutes": 1}	Only push notification rules can repeat until acknowledged.	
+UserNotificationSetting	eventType	"   "	create		UserId is required for UserNotificationSetting	the audit named no person; with one, Node.js saves it too
+UserPush	(any create)		create	{"deviceToken": "old deviceToken"}	This device is already registered for push notifications	
+UserPush	criticalAlertSound	""	create		Critical alert sound must be one of: default, klaxon, siren, digital, smoke_alarm, rising.	
+UserPush	criticalAlertVolume	-1	create		Critical alert volume must be a whole number from 10 to 100.	
+UserPush	deviceType	"   "	create		Device type must be one of: web, ios, android, unifiedpush	
+UserTelegram	(any create)		create		Telegram is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.	#16997 checks what somebody is notified by
+VMwareVCenterLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+VMwareVCenterLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+VMwareVCenterOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+VMwareVCenterOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+VideoCallConnection	(any create)		create		Account ID is required for Zoom.	#17037 checks the settings of a video call connection
+VideoCallConnection	authMethod	""	create		Auth method must be AppCredentials. A connection made by signing in is created by signing in.	#17037 checks the settings of a video call connection
+VideoCallConnection	provider	" padded "	create		Provider must be one of Zoom, Google Meet, Microsoft Teams or Meeting link.	#17037 checks the settings of a video call connection
+Workflow	incomingEmailSecretKey	"x"	update		Invalid ID for "incomingEmailSecretKey" in the data: "x". An ID is a UUID, such as "	
+Workflow	runAs	"   "	create+update		Run As is one of: Default, ProjectOwner, CustomRole.	
+Workflow	webhookSigningSecret	""	update		Paste the endpoint's signing secret from Huntress to save it.	
+WorkflowLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+WorkflowLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+WorkflowOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+WorkflowOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+WorkspaceNotificationSummary	(any create)		create		The summary has no channel to post in.	#17048 checks what a summary says and when it is sent
+WorkspaceNotificationSummary	channelNames	5	update		The summary has no channel to post in.	#17048 checks what a summary says and when it is sent
+WorkspaceNotificationSummary	channelNames	"text"	create		The summary has no items picked under What to Include.	#17048 checks what a summary says and when it is sent
+WorkspaceNotificationSummary	recurringInterval	"text"	update		recurringInterval is not a recurring interval. Send it as {"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}, with an interval type of Hour, Day, Week, Month or Year and a count of 1 or more.	#17048 checks what a summary says and when it is sent
+WorkspaceNotificationSummary	summaryItems	5	update		The summary has no items picked under What to Include.	#17048 checks what a summary says and when it is sent
+WorkspaceNotificationSummary	timezone	""	update		timezone is not a time zone. Send an IANA time zone name, such as "Europe/Berlin", "America/New_York" or "UTC". The summary goes out at the same time of day there all year.	#17048 checks what a summary says and when it is sent
+XcpNgPool	collectionMethod	""	update		Collection method must be one of Agent, Probe.	
+XcpNgPoolLabelRule	criteria	"text"	update		Rule criteria must be an object.	
+XcpNgPoolLabelRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
+XcpNgPoolOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
+XcpNgPoolOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	

@@ -550,6 +550,19 @@ pub(super) struct ScheduledMaintenanceTemplateHooks {
     pub(super) postgres: Option<PgPool>,
 }
 
+/// What a template's time zone that is none is refused with (`TIMEZONE_NOT_A_TIME_ZONE`).
+const TIMEZONE_NOT_A_TIME_ZONE: &str = "The timezone must be an IANA time zone name, such as \"Europe/Berlin\", \"America/New_York\" or \"UTC\". Events from the template keep the same time of day there all year.";
+
+/// The time zone a write names, spelled as the zones' list spells it; none for nothing at all.
+fn written_timezone(written: Option<&Value>) -> Result<Option<String>, DbError> {
+    let timezone = to_timezone(written);
+    let is_nothing = written.is_none_or(|value| value.is_null() || *value == "");
+    if timezone.is_none() && !is_nothing {
+        return refuse(TIMEZONE_NOT_A_TIME_ZONE);
+    }
+    Ok(timezone)
+}
+
 pub(super) fn compute_template_next_event_at(
     data: &PgRow,
     now: DateTime<Utc>,
@@ -609,35 +622,16 @@ impl ModelHooks for ScheduledMaintenanceTemplateHooks {
         )
         .await?;
 
-        // Default timezone from creator's user profile when omitted.
-        let has_tz = create_by
+        // The clock the form showed its creator the times on, when it names none.
+        let timezone = match written_timezone(create_by.data.get("timezone"))? {
+            Some(timezone) => timezone,
+            None => creator_timezone(self.postgres.as_ref(), &create_by.props)
+                .await?
+                .unwrap_or_else(|| DEFAULT_TIMEZONE.to_string()),
+        };
+        create_by
             .data
-            .get("timezone")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        if !has_tz {
-            let mut resolved_tz = "UTC".to_string();
-            if let (Some(pool), Some(uid_str)) =
-                (self.postgres.as_ref(), create_by.props.user_id.as_deref())
-            {
-                if let Ok(uid) = Uuid::parse_str(uid_str) {
-                    if let Ok(Some(Some(user_tz))) = sqlx::query_scalar::<_, Option<String>>(
-                        r#"SELECT "timezone" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(uid)
-                    .fetch_optional(pool)
-                    .await
-                    {
-                        if !user_tz.trim().is_empty() {
-                            resolved_tz = user_tz;
-                        }
-                    }
-                }
-            }
-            create_by
-                .data
-                .insert("timezone".to_string(), json!(resolved_tz));
-        }
+            .insert("timezone".to_string(), json!(timezone));
 
         if create_by.data.get("isRecurringEvent") == Some(&Value::Bool(true)) {
             let next_at = compute_template_next_event_at(&create_by.data, Utc::now())?;
@@ -701,6 +695,13 @@ impl ModelHooks for ScheduledMaintenanceTemplateHooks {
             "recurringInterval",
             "timezone",
         ];
+        if update_by.data.contains_key("timezone") {
+            let timezone = written_timezone(update_by.data.get("timezone"))?
+                .unwrap_or_else(|| DEFAULT_TIMEZONE.to_string());
+            update_by
+                .data
+                .insert("timezone".to_string(), json!(timezone));
+        }
         if !SCHEDULE_COLS
             .iter()
             .any(|col| update_by.data.contains_key(*col))

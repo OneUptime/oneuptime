@@ -283,3 +283,54 @@ fn network_parity_helpers_cover_sites_likeness_logcat_mac_cidr_wildcards_and_sco
     );
     Ok(())
 }
+
+/// What is typed as a device's addresses is stored in the form that its traps, logs and flows
+/// are matched by, or refused.
+#[test]
+fn a_device_is_given_only_addresses_it_can_be_matched_by() {
+    let settled = |written: Value| {
+        let mut data = written.as_object().cloned().unwrap_or_default();
+        hooks::settle_addresses(&mut data)
+            .map(|()| Value::Object(data))
+            .map_err(|refusal| refusal.to_string())
+    };
+    let typed = |mac: Value, others: Value| json!({ "macAddress": mac, "otherAddresses": others });
+
+    let stored = settled(typed(
+        json!(" AA-BB-CC-dd-ee-ff "),
+        json!("10.255.0.1;  2001:DB8:0::1\n10.255.0.1"),
+    ));
+    let expected = json!({
+        "macAddress": "aa:bb:cc:dd:ee:ff",
+        "otherAddresses": "10.255.0.1, 2001:db8::1",
+        "isMacAddressLearned": false,
+    });
+    assert_eq!(stored, Ok(expected));
+    let cleared = settled(typed(json!("  "), json!("  ")));
+    let expected =
+        json!({ "macAddress": null, "otherAddresses": null, "isMacAddressLearned": false });
+    assert_eq!(cleared, Ok(expected));
+    for untouched in [json!({}), typed(Value::Null, Value::Null)] {
+        assert_eq!(settled(untouched.clone()), Ok(untouched));
+    }
+    let learned = json!({ "macAddress": "aa:bb:cc:dd:ee:ff", "isMacAddressLearned": true });
+    assert_eq!(settled(learned.clone()), Ok(learned));
+
+    let eleven: Vec<String> = (1..=11).map(|host| format!("10.0.0.{host}")).collect();
+    for (mac, others, refusal) in [
+        (json!(12345), Value::Null, "MAC Address must be text."),
+        (Value::Null, json!(["10.255.0.1"]), "Other Addresses must be text."),
+        (
+            Value::Null,
+            json!("10.255.0.1, core.example.com, 10.0.0.256"),
+            "Other Addresses takes IP addresses only, separated by commas. Not an IP address: core.example.com, 10.0.0.256.",
+        ),
+        (
+            Value::Null,
+            json!(eleven.join(" ")),
+            "Other Addresses takes up to 10 addresses.",
+        ),
+    ] {
+        assert_eq!(settled(typed(mac, others)), Err(refusal.to_string()));
+    }
+}

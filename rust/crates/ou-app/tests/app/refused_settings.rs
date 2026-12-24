@@ -1,0 +1,385 @@
+//! Rules and settings that can never work are refused as they are saved, in the words Node used
+//! (#17002).
+//!
+//! `refused_settings.tsv` is what an audit of this server found: it sent every field of every
+//! kind of record values the field cannot work with, to Node and to this server, and kept those
+//! Node refused and this server saved. A line holds, between tabs: the record, its field, the
+//! value as JSON (nothing where the field is left out), the writes it is sent with, what else the
+//! new record or the stored one has (`{"id of": "User"}` is the stored user's ID), how the answer
+//! starts, and, on a line that is not sent, why.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use ou_app::database::{register_model_hooks, workflow_hook_deps};
+use ou_config::EnvSource;
+use ou_db_pg::metadata::{find_column, find_table};
+use ou_db_pg::{
+    DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_model_hooks::ModelHookDeps;
+use ou_testkit::TestPgDatabase;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+
+use crate::support::TestResult;
+
+/// A value a record is written with, and how it is refused.
+struct Line {
+    record: &'static str,
+    field: &'static str,
+    value: Option<Value>,
+    writes: &'static str,
+    beside: PgRow,
+    answer: &'static str,
+}
+
+/// The lines that are sent.
+fn lines() -> TestResult<Vec<Line>> {
+    let mut lines = Vec::new();
+    for text in include_str!("refused_settings.tsv").lines().skip(1) {
+        let cells: Vec<&'static str> = text.split('\t').collect();
+        let [record, field, value, writes, beside, answer, left_out] = cells[..] else {
+            return Err(format!("not seven cells: {text}").into());
+        };
+        if !left_out.is_empty() {
+            continue;
+        }
+        let value = (!value.is_empty())
+            .then(|| serde_json::from_str(value))
+            .transpose()?;
+        let beside = if beside.is_empty() {
+            PgRow::new()
+        } else {
+            serde_json::from_str(beside)?
+        };
+        lines.push(Line {
+            record,
+            field,
+            value,
+            writes,
+            beside,
+            answer,
+        });
+    }
+    Ok(lines)
+}
+
+/// The rules' conditions that are none, and how each is refused.
+fn conditions_that_are_none() -> [(Value, &'static str); 5] {
+    const NO_OBJECT: &str = "Rule criteria must be an object.";
+    const NO_VERSION: &str = "Rule criteria schemaVersion must be 1.";
+    [
+        (json!("text"), NO_OBJECT),
+        (json!(5), NO_OBJECT),
+        (json!([]), NO_OBJECT),
+        (json!({}), NO_VERSION),
+        (
+            json!({ "schemaVersion": 2, "filterCondition": "All", "filters": [] }),
+            NO_VERSION,
+        ),
+    ]
+}
+
+/// A project with one record of every kind, written through the app's own hooks.
+struct World {
+    _db: TestPgDatabase,
+    svc: PgService,
+    ids: BTreeMap<String, String>,
+}
+
+impl World {
+    async fn new() -> TestResult<Option<Self>> {
+        let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        let deps = ModelHookDeps::new().with_postgres(pool.clone());
+        let workflow = workflow_hook_deps(&EnvSource::default(), &pool);
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(&mut hooks, &deps, &workflow)?;
+        let config = PgServiceConfig {
+            encryption_secret: "refused-settings-secret".to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        };
+        let ids = seed(&pool).await?;
+        let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool, None)), config);
+        Ok(Some(Self { _db: db, svc, ids }))
+    }
+
+    fn id(&self, record: &str) -> &str {
+        self.ids.get(record).map_or("", String::as_str)
+    }
+
+    /// The project's owner, as a request of theirs is made.
+    fn owner(&self) -> InteractionProps {
+        let project = self.id("Project");
+        let mut props = InteractionProps::for_user(self.id("User"), Some(project));
+        props.current_plan = Some(PlanType::Enterprise);
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: vec![project.to_string()],
+            global_permissions: ["Public", "User", "CurrentUser"].map(String::from).to_vec(),
+        });
+        props.user_tenant_access_permission.insert(
+            project.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props
+    }
+
+    /// What a new `record` with `more` is answered. It has every field a create must give, and
+    /// other names than the stored one.
+    async fn create(&self, record: &str, more: PgRow) -> TestResult<String> {
+        let table = find_table(record).ok_or_else(|| format!("no table {record}"))?;
+        let mut data = PgRow::new();
+        for column in table.columns() {
+            let is_given =
+                column.required && !column.computed && !column.create_permissions().is_empty();
+            if is_given || column.name == "projectId" {
+                let relation = table
+                    .relations()
+                    .iter()
+                    .find(|relation| relation.join_column == Some(column.name));
+                let value = match relation {
+                    Some(relation) => json!(self.id(relation.target_table)),
+                    None => a_value(record, column.name, column.sql_type, "new"),
+                };
+                data.insert(column.name.to_string(), value);
+            }
+        }
+        for (column, value) in more {
+            data.insert(column, value);
+        }
+        data.retain(|_, value| value != &json!({ "leave": "out" }));
+        let created = self
+            .svc
+            .create(table, data, &self.owner(), Vec::new())
+            .await;
+        Ok(answer(created))
+    }
+
+    /// What an update of the stored `record`, which has `has`, is answered.
+    async fn update(&self, record: &str, has: &PgRow, written: PgRow) -> TestResult<String> {
+        let table = find_table(record).ok_or_else(|| format!("no table {record}"))?;
+        let query = object(json!({ "_id": self.id(record) }));
+        if !has.is_empty() {
+            let root = InteractionProps::root_no_hooks();
+            let has = UpdateBy::new(query.clone(), has.clone(), root);
+            self.svc
+                .update_by(table, has)
+                .await
+                .map_err(|error| format!("{record} cannot have what its line says: {error}"))?;
+        }
+        let update = UpdateBy::new(query, written, self.owner());
+        Ok(match self.svc.update_by(table, update).await {
+            Ok(0) => "no such record".to_string(),
+            updated => answer(updated),
+        })
+    }
+}
+
+/// What a write was refused with, as the caller's own mistake.
+fn answer<T>(result: Result<T, DbError>) -> String {
+    match result {
+        Ok(_) => "saved".to_string(),
+        Err(DbError::BadData(message)) => message,
+        Err(other) => format!("{other:?}"),
+    }
+}
+
+fn object(value: Value) -> PgRow {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+/// A value `column` of `table` takes: one it allows, or else one of its type.
+fn a_value(table: &str, column: &str, sql_type: &str, age: &str) -> Value {
+    let described = find_table(table).and_then(|table| find_column(table, column));
+    if let Some(allowed) = described.and_then(|column| column.allowed_values().first()) {
+        return json!(allowed);
+    }
+    let kind = described
+        .and_then(|column| column.column_type)
+        .unwrap_or_default();
+    match (kind, sql_type) {
+        ("Color", _) => json!("#ff0000"),
+        ("Email", _) => json!(format!("{age}@example.com")),
+        ("URL" | "Short URL" | "Long URL", _) => json!(format!("https://example.com/{age}")),
+        ("Phone", _) => json!("+15555550100"),
+        ("Monitor Type", _) => json!("Manual"),
+        ("Domain", _) => json!(format!("{age}.example.com")),
+        ("Version", _) => json!("1.0.0"),
+        ("Custom Field Type", _) => json!("Text"),
+        ("Permission", _) => json!("ReadProjectIncident"),
+        (_, "uuid") => json!("00000000-0000-4000-8000-ffffffffffff"),
+        (_, "bool" | "boolean") => json!(false),
+        (_, "int2" | "int4" | "int8" | "integer" | "bigint" | "numeric" | "float8") => json!(1),
+        (_, "timestamptz" | "timestamp" | "date") => json!("2026-03-01T10:00:00.000Z"),
+        (_, "jsonb" | "json") => json!({}),
+        _ => json!(format!("{age} {column}")),
+    }
+}
+
+/// One record of every kind, each naming the others it has to: their ids by table.
+async fn seed(pool: &PgPool) -> TestResult<BTreeMap<String, String>> {
+    type Column = (String, String, String, Option<i32>);
+    let columns: Vec<Column> = sqlx::query_as(
+        r#"SELECT table_name::text, column_name::text, udt_name::text, character_maximum_length::int4
+           FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name <> 'GlobalConfig'
+             AND (is_nullable = 'NO' AND column_default IS NULL
+                  OR column_name IN ('_id', 'projectId'))
+           ORDER BY 1, ordinal_position"#,
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut tables: BTreeMap<String, Vec<Column>> = BTreeMap::new();
+    for column in columns {
+        if find_table(&column.0).is_some() {
+            tables.entry(column.0.clone()).or_default().push(column);
+        }
+    }
+    let mut ids: BTreeMap<String, String> = tables
+        .keys()
+        .enumerate()
+        .map(|(at, table)| (table.clone(), format!("00000000-0000-4000-8000-{at:012x}")))
+        .collect();
+    // The server's own settings are one row, which a new database has already.
+    let settings: String = sqlx::query_scalar(r#"SELECT "_id"::text FROM "GlobalConfig""#)
+        .fetch_one(pool)
+        .await?;
+    ids.insert("GlobalConfig".to_string(), settings);
+    let mut sql = String::from("SET LOCAL session_replication_role = replica;\n");
+    for (table, columns) in &tables {
+        let mut names = Vec::new();
+        let mut values = Vec::new();
+        for (_, name, sql_type, length) in columns {
+            let named = find_table(table).and_then(|table| {
+                table
+                    .relations()
+                    .iter()
+                    .find(|relation| relation.join_column == Some(name.as_str()))
+            });
+            let value = match named.and_then(|relation| ids.get(relation.target_table)) {
+                Some(id) => json!(id),
+                None if name == "_id" => json!(ids.get(table)),
+                None => a_value(table, name, sql_type, "old"),
+            };
+            let mut text = value.as_str().map_or(value.to_string(), str::to_string);
+            if let Some(length) = length.and_then(|length| usize::try_from(length).ok()) {
+                text = text.chars().take(length).collect();
+            }
+            names.push(format!("\"{name}\""));
+            values.push(format!("'{}'::\"{sql_type}\"", text.replace('\'', "''")));
+        }
+        sql += &format!(
+            "INSERT INTO \"{table}\" ({}) VALUES ({});\n",
+            names.join(", "),
+            values.join(", ")
+        );
+    }
+    let mut transaction = pool.begin().await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(ids)
+}
+
+/// The list has its answers with one space between two words.
+fn words_of(answer: &str) -> String {
+    answer.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[tokio::test]
+async fn what_can_never_work_is_refused_in_nodes_words() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let mut wrong = Vec::new();
+    let mut lines = lines()?;
+    for line in &mut lines {
+        for value in line.beside.values_mut() {
+            if let Some(record) = value["id of"].as_str() {
+                *value = json!(world.id(record));
+            }
+        }
+        for write in line.writes.split('+') {
+            let mut written = PgRow::new();
+            written.insert(
+                line.field.to_string(),
+                line.value.clone().unwrap_or(json!({ "leave": "out" })),
+            );
+            let answer = if write == "create" {
+                let mut more = line.beside.clone();
+                more.extend(written);
+                world.create(line.record, more).await?
+            } else {
+                world.update(line.record, &line.beside, written).await?
+            };
+            if !words_of(&answer).starts_with(&words_of(line.answer)) {
+                wrong.push(format!(
+                    "{} {} = {:?}, {write}\n    is: {answer}\n    not: {}",
+                    line.record,
+                    line.field,
+                    line.value.as_ref().map(Value::to_string),
+                    line.answer
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} answers on {} lines are not the ones Node gave:\n{}",
+        wrong.len(),
+        lines.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// Every kind of rule there is, whoever checks what else is in it.
+#[tokio::test]
+async fn no_rule_is_saved_with_conditions_that_are_none() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let has = |table: &str, column: &str| {
+        find_table(table).is_some_and(|table| find_column(table, column).is_some())
+    };
+    let rules: Vec<&str> = world
+        .ids
+        .keys()
+        .map(String::as_str)
+        .filter(|table| has(table, "criteria") && has(table, "emptiedLimits"))
+        .collect();
+    assert!(rules.len() >= 95, "{} kinds of rule", rules.len());
+    let mut wrong = Vec::new();
+    for rule in rules {
+        for (criteria, refusal) in conditions_that_are_none() {
+            let written = object(json!({ "criteria": criteria }));
+            let answers = [
+                ("create", world.create(rule, written.clone()).await?),
+                (
+                    "update",
+                    world.update(rule, &PgRow::new(), written.clone()).await?,
+                ),
+            ];
+            for (write, answer) in answers {
+                if answer != refusal {
+                    wrong.push(format!("{rule} {criteria}, {write}: {answer}"));
+                }
+            }
+        }
+        // Conditions that are some are the rule's to judge.
+        let every = json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [] });
+        let answer = world
+            .update(rule, &PgRow::new(), object(json!({ "criteria": every })))
+            .await?;
+        if answer.starts_with("Rule criteria") {
+            wrong.push(format!("{rule} with good conditions: {answer}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}

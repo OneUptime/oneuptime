@@ -712,7 +712,7 @@ async fn what_the_server_refuses_or_leaves_out_points_at_fields() -> TestResult 
     assert_refused(
         &out,
         CliExitCode::GeneralError,
-        &format!("API error (400): incidentSeverityId is required. Fill in Incident Severity Id, then try again.\n{FIELDS_HINT}"),
+        &format!("API error (400): incidentSeverityId is required. Fill in Incident Severity ID, then try again.\n{FIELDS_HINT}"),
     );
 
     let out = server

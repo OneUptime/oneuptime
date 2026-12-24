@@ -17,8 +17,11 @@ use chrono::{
     DateTime, Datelike, Days, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, Offset,
     SecondsFormat, TimeZone, Timelike, Utc,
 };
+use ou_db_pg::{DbError, InteractionProps};
 use ou_tz::{Tz, TZ_VARIANTS};
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
 
 /// The hour of the day a first send defaults to (`DEFAULT_SEND_HOUR`).
 pub const DEFAULT_SEND_HOUR: u32 = 9;
@@ -343,6 +346,27 @@ pub fn to_current_timezone(value: Option<&Value>) -> Option<String> {
     } else {
         timezone
     })
+}
+
+/// The zone in the profile of the person who makes a schedule, under the name it goes by now
+/// (`getCreatorTimezone`), read as OneUptime; none for a key, or on a server with no `pool`.
+pub async fn creator_timezone(
+    pool: Option<&PgPool>,
+    props: &InteractionProps,
+) -> Result<Option<String>, DbError> {
+    let person = props.user_id.as_deref();
+    let (Some(pool), Some(person)) = (pool, person.and_then(|id| Uuid::parse_str(id).ok())) else {
+        return Ok(None);
+    };
+    let timezone: Option<Option<String>> =
+        sqlx::query_scalar(r#"SELECT "timezone" FROM "User" WHERE "_id" = $1"#)
+            .bind(person)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))?;
+    Ok(to_current_timezone(
+        timezone.flatten().map(Value::String).as_ref(),
+    ))
 }
 
 /// `getTimezone`: the zone a value names, else UTC.

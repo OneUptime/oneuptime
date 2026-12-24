@@ -125,7 +125,7 @@ fn service(pool: &PgPool, audit: &Arc<RecordingAuditEmitter>) -> PgService {
 fn every_list_a_rule_can_be_limited_to_has_its_join_table() -> TestResult {
     // Node's RULE_CRITERIA_FIELDS_BY_MODEL, as the TypeScript has it.
     let fixture: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!(
-        "../fixtures/rule_criteria_fields_by_model.json"
+        "../../../ou-model-hooks/src/rule_criteria_fields_by_model.json"
     ))?;
     let lists = rule_limit_lists();
     let mut found = 0;
