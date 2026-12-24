@@ -625,6 +625,14 @@ impl RumClientKind {
             TelemetryIngestionKeyType::Server => None,
         }
     }
+
+    /// What the kind is called on a batch's resources and in the row of its app.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+            Self::Mobile => "mobile",
+        }
+    }
 }
 
 /// What a request says about the service its resources are from, past the resources.

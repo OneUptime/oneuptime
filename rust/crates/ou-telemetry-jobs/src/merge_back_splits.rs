@@ -129,7 +129,7 @@ pub struct SweptException {
     pub project_id: String,
     /// Its service (or other resource).
     pub primary_entity_id: Option<String>,
-    /// The fingerprint it is under.
+    /// The fingerprint it is under; empty when it has none, as one made through the API may.
     pub fingerprint: String,
     /// When it was made.
     pub created_at: Option<DateTime<Utc>>,
@@ -199,7 +199,9 @@ pub enum OccurrenceVerdict {
     Unread,
 }
 
-/// Why a run stopped where it did: a read of PostgreSQL failed, or a page did not move on.
+/// Why a run stopped where it did: a read of PostgreSQL failed, or a page did not move on. It
+/// names the table and the rows: a data migration that fails stops the upgrade, and this is all a
+/// person has to go by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepError(pub String);
 
@@ -210,12 +212,6 @@ impl fmt::Display for SweepError {
 }
 
 impl std::error::Error for SweepError {}
-
-impl From<sqlx::Error> for SweepError {
-    fn from(err: sqlx::Error) -> Self {
-        Self(err.to_string())
-    }
-}
 
 /// What a sweep reads and writes through: PostgreSQL, ClickHouse, Valkey and the merge
 /// ([`DefaultMergeBackSplitsEnvironment`]). Tests hand in their own.
@@ -785,18 +781,25 @@ impl DefaultMergeBackSplitsEnvironment {
     }
 
     async fn executed_at(&self, name: &str) -> Result<Option<DateTime<Utc>>, SweepError> {
-        Ok(sqlx::query_scalar(EXECUTED_AT_SQL)
+        sqlx::query_scalar(EXECUTED_AT_SQL)
             .bind(name)
             .fetch_one(&self.deps.pool)
-            .await?)
+            .await
+            .map_err(|err| {
+                SweepError(format!(
+                    r#"could not read when "{name}" ran from the table "DataMigrations": {err}"#
+                ))
+            })
     }
 }
 
+/// A row of [`SWEEP_PAGE_SQL`], column by column: an exception made through the API may have no
+/// fingerprint, message, stack trace, type and seen times.
 type SweptRow = (
     String,
     String,
     Option<String>,
-    String,
+    Option<String>,
     Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
@@ -824,7 +827,13 @@ impl MergeBackSplitsEnvironment for DefaultMergeBackSplitsEnvironment {
             .bind(request.cutoff)
             .bind(request.limit)
             .fetch_all(&self.deps.pool)
-            .await?;
+            .await
+            .map_err(|err| {
+                SweepError(format!(
+                    r#"could not read the {} exceptions after {} from the table "TelemetryException": {err}"#,
+                    request.limit, request.after
+                ))
+            })?;
         Ok(rows
             .into_iter()
             .map(
@@ -844,7 +853,7 @@ impl MergeBackSplitsEnvironment for DefaultMergeBackSplitsEnvironment {
                     id,
                     project_id,
                     primary_entity_id,
-                    fingerprint,
+                    fingerprint: fingerprint.unwrap_or_default(),
                     created_at,
                     first_seen_at,
                     last_seen_at,
@@ -862,7 +871,14 @@ impl MergeBackSplitsEnvironment for DefaultMergeBackSplitsEnvironment {
         project_id: &str,
         fingerprints: &[String],
     ) -> Result<HashMap<String, KnownGroup>, SweepError> {
-        Ok(read_known_groups(&self.deps.pool, project_id, fingerprints).await?)
+        read_known_groups(&self.deps.pool, project_id, fingerprints)
+            .await
+            .map_err(|err| {
+                SweepError(format!(
+                    r#"could not look up {} fingerprints of project {project_id} in the table "TelemetryException": {err}"#,
+                    fingerprints.len()
+                ))
+            })
     }
 
     /// The texts of an exception's earliest and latest occurrences ClickHouse still keeps -
@@ -985,7 +1001,12 @@ impl MergeBackSplitsEnvironment for DefaultMergeBackSplitsEnvironment {
         .bind(SWEPT_MARKER_NAME)
         .bind(at)
         .execute(&self.deps.pool)
-        .await?;
+        .await
+        .map_err(|err| {
+            SweepError(format!(
+                r#"could not record "{SWEPT_MARKER_NAME}" in the table "DataMigrations": {err}"#
+            ))
+        })?;
         Ok(())
     }
 }

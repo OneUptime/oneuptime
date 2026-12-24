@@ -22,6 +22,7 @@ mod keys_on_postgres;
 mod monitor_edge;
 mod mqtt_refusals_counted;
 mod node_refusals;
+mod pinned_key_protocols;
 mod probe_and_monitor_ingest;
 mod probe_api_on_postgres;
 mod probe_heartbeat_live;

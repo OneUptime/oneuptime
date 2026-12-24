@@ -18,9 +18,9 @@ use ou_telemetry::exception_split_heal::{
 };
 use ou_telemetry_jobs::merge_back_splits::{
     continue_sweep, grouping_v2_since, read_sweep_progress, sweep, sweep_progress_key,
-    write_sweep_progress, MergeBackSplitsEnvironment, MergeBackSplitsResult, OccurrenceQuery,
-    PageRequest, SweepError, SweepProgress, SweptException, FIRST_ID, MERGE_BACK_SPLITS_JOB_NAME,
-    SWEPT_MARKER_NAME,
+    write_sweep_progress, DefaultMergeBackSplitsEnvironment, MergeBackSplitsEnvironment,
+    MergeBackSplitsResult, OccurrenceQuery, PageRequest, SweepError, SweepProgress, SweptException,
+    FIRST_ID, MERGE_BACK_SPLITS_JOB_NAME, SWEPT_MARKER_NAME,
 };
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
@@ -711,6 +711,38 @@ async fn exception_row(
     Ok(id)
 }
 
+/// An exception with what the API requires and nothing else: no fingerprint, message, stack
+/// trace, type and seen times.
+async fn bare_exception_row(
+    pool: &PgPool,
+    project: Uuid,
+    service: Uuid,
+    made_at: DateTime<Utc>,
+) -> Result<Uuid, AnyError> {
+    let id = Uuid::new_v4();
+    write_unchecked(
+        pool,
+        &format!(
+            r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "createdAt")
+               VALUES ('{id}', 1, '{project}', '{service}', '{}')"#,
+            made_at.to_rfc3339()
+        ),
+    )
+    .await?;
+    Ok(id)
+}
+
+/// The first page of the sweep, after the id `after`.
+fn page_after(after: &str) -> PageRequest {
+    PageRequest {
+        after: after.to_string(),
+        since: grouping_v2_since(),
+        cutoff: Utc::now(),
+        limit: 100,
+        max_text_bytes: 1024,
+    }
+}
+
 /// Occurrences of an exception as the ingest writes them to ClickHouse.
 async fn occurrences(
     clickhouse: &ClickHouseClient,
@@ -1057,7 +1089,83 @@ async fn the_job_leaves_what_it_cannot_prove_and_what_a_person_decided() -> Test
 }
 
 #[tokio::test]
+async fn an_exception_without_a_fingerprint_is_left_as_it_is_and_the_sweep_goes_on() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse_with(&["ExceptionItemV3"]).await?);
+    let deps = deps(&pool).with_clickhouse(clickhouse);
+    mid_sweep(&pool).await?;
+    let project = project_row(&pool).await?;
+    let service = Uuid::new_v4();
+    let bare = bare_exception_row(&pool, project, service, day(3)).await?;
+
+    let page = DefaultMergeBackSplitsEnvironment::new(&deps)
+        .read_page(&page_after(FIRST_ID))
+        .await?;
+    let read: Vec<_> = page
+        .iter()
+        .map(|row| (row.id.clone(), row.fingerprint.as_str(), row.text_bytes))
+        .collect();
+    assert_eq!(read, [(bare.to_string(), "", 0)]);
+
+    let text = frames_text("basket");
+    let fps = compute_occurrence_fingerprints(
+        &project.to_string(),
+        &service.to_string(),
+        &text,
+        None,
+        deps.service.encryption_secret(),
+    );
+    let mut made = Vec::new();
+    for (fingerprint, on) in [(&fps.hashes.v2, day(1)), (&fps.hashes.v1, day(8))] {
+        made.push(exception_row(&pool, project, service, fingerprint, &text, on, 1, on).await?);
+    }
+
+    assert_eq!(run(&deps).await?, 1, "the duplicate beside it is merged");
+    assert!(is_swept(&pool).await?);
+    assert_eq!(state_of(&pool, made[1]).await?.0, Some(made[0]));
+    let (merged_into, merged_by, count, first_seen, last_seen) = state_of(&pool, bare).await?;
+    assert_eq!((merged_into, merged_by, count), (None, None, 1));
+    assert_eq!((first_seen, last_seen), (None, None));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_that_cannot_be_read_is_named_with_its_table_and_its_place() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::query(r#"ALTER TABLE "TelemetryException" RENAME COLUMN "stackTrace" TO "trace""#)
+        .execute(&pool)
+        .await?;
+    let after = "11113000-0000-4000-8000-0000000000ff";
+
+    let read = DefaultMergeBackSplitsEnvironment::new(&deps(&pool))
+        .read_page(&page_after(after))
+        .await;
+
+    let Err(SweepError(message)) = read else {
+        return Err("a table without one of its columns was read".into());
+    };
+    let expected = format!(
+        r#"could not read the 100 exceptions after {after} from the table "TelemetryException": "#
+    );
+    assert!(message.starts_with(&expected), "{message}");
+    assert!(message.contains("stackTrace"), "{message}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_job_merges_into_where_the_original_was_merged_since() -> TestResult {
+    merged_into_where_the_original_was_merged(true).await
+}
+
+#[tokio::test]
+async fn the_job_merges_into_an_exception_without_a_fingerprint_the_original_was_merged_into(
+) -> TestResult {
+    merged_into_where_the_original_was_merged(false).await
+}
+
+/// The duplicate of an exception a person merged into another one is merged into that one, which
+/// has a fingerprint or, made through the API, none.
+async fn merged_into_where_the_original_was_merged(survivor_has_one: bool) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse_with(&["ExceptionItemV3"]).await?);
     let deps = deps(&pool).with_clickhouse(clickhouse.clone());
@@ -1085,6 +1193,12 @@ async fn the_job_merges_into_where_the_original_was_merged_since() -> TestResult
         day(3),
     )
     .await?;
+    if !survivor_has_one {
+        sqlx::query(r#"UPDATE "TelemetryException" SET "fingerprint" = NULL WHERE "_id" = $1"#)
+            .bind(survivor)
+            .execute(&pool)
+            .await?;
+    }
     let original = exception_row(
         &pool,
         project,
@@ -1232,11 +1346,9 @@ impl MergeBackSplitsEnvironment for OutcomeWorld {
 #[tokio::test]
 async fn sweep_covers_error_display_summary_variants_too_long_and_all_heal_outcomes() -> TestResult
 {
-    // 1. SweepError Display & From<sqlx::Error> + all MergeBackSplitsResult::summary() branches
+    // 1. SweepError Display + all MergeBackSplitsResult::summary() branches
     let e1 = SweepError("boom".to_string());
     assert_eq!(e1.to_string(), "boom");
-    let e2 = SweepError::from(sqlx::Error::RowNotFound);
-    assert!(!e2.to_string().is_empty());
 
     let swept_res = MergeBackSplitsResult {
         was_swept_before: true,

@@ -251,10 +251,11 @@ struct HealRow {
     former_fingerprint_of_id: Option<String>,
 }
 
-/// A row of [`SPLIT_HEAL_ROWS_SQL`] or [`SPLIT_HEAL_ROW_BY_ID_SQL`], column by column.
+/// A row of [`SPLIT_HEAL_ROWS_SQL`] or [`SPLIT_HEAL_ROW_BY_ID_SQL`], column by column. One read by
+/// its id may have no fingerprint: the API makes an exception without.
 type HealRowColumns = (
     String,
-    String,
+    Option<String>,
     Option<DateTime<Utc>>,
     Option<String>,
     Option<String>,
@@ -266,7 +267,7 @@ impl From<HealRowColumns> for HealRow {
     ) -> Self {
         Self {
             id,
-            fingerprint,
+            fingerprint: fingerprint.unwrap_or_default(),
             created_at,
             merged_into_id,
             former_fingerprint_of_id,
