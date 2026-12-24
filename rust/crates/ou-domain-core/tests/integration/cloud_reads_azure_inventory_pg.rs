@@ -11,6 +11,8 @@
 //! - a listing that says what the last one said only marks its resources listed; one no longer
 //!   listed is archived; one whose subnets could not be listed keeps them;
 //! - the read's own hourly listing never archives what the inventory alone keeps;
+//! - Resource Graph does not say that it left a subscription out, so nothing of one that the
+//!   app may not read is archived, and the connection names it (#18820);
 //! - Resource Graph refusing the credential fails the read.
 
 use async_trait::async_trait;
@@ -41,11 +43,16 @@ type TestResult = Result<(), AnyError>;
 
 const SECRET: &str = "cloud-reads-azure-inventory-test-secret";
 const SUBSCRIPTION: &str = "11111111-2222-3333-4444-555555555555";
+/// The subscription that only some of the tests name.
+const SECOND: &str = "77777777-2222-3333-4444-555555555555";
 
 fn arm(group: &str, rest: &str) -> String {
     format!("/subscriptions/{SUBSCRIPTION}/resourceGroups/{group}/providers/{rest}")
 }
 
+fn second_nsg() -> String {
+    format!("/subscriptions/{SECOND}/resourceGroups/data/providers/Microsoft.Network/networkSecurityGroups/data-nsg")
+}
 fn vm() -> String {
     arm("web", "Microsoft.Compute/virtualMachines/web-01")
 }
@@ -71,8 +78,26 @@ fn site() -> String {
     arm("shop", "Microsoft.Web/sites/checkout")
 }
 
+/// What the app finds of the second subscription.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Second {
+    /// The connection does not name it.
+    #[default]
+    NotNamed,
+    /// The app may read it, and it has a network security group.
+    Readable,
+    /// The app may read it, and there is nothing in it.
+    Empty,
+    /// The app has no role on it.
+    NoRole,
+}
+
 #[derive(Default)]
 struct FakeAzure {
+    /// The second subscription.
+    second: Mutex<Second>,
+    /// The list of the subscriptions the app may read fails.
+    subscriptions_fail: Mutex<bool>,
     /// The Resource Graph queries asked, with their bodies.
     graph: Mutex<Vec<Value>>,
     /// The network security group is no longer listed.
@@ -188,13 +213,23 @@ async fn handle(
             json!({ "access_token": "arm-token", "expires_in": 3600 }),
         );
     }
+    let second = *fake.second.lock();
     if path == "/azure/subscriptions" {
-        return json_response(
-            StatusCode::OK,
-            json!({ "value": [
-                { "subscriptionId": SUBSCRIPTION, "displayName": "Production", "state": "Enabled" }
-            ]}),
-        );
+        if *fake.subscriptions_fail.lock() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": { "code": "BadRequest", "message": "Not just now." } }),
+            );
+        }
+        let mut listed = vec![
+            json!({ "subscriptionId": SUBSCRIPTION, "displayName": "Production", "state": "Enabled" }),
+        ];
+        if matches!(second, Second::Readable | Second::Empty) {
+            listed.push(
+                json!({ "subscriptionId": SECOND, "displayName": "Data", "state": "Enabled" }),
+            );
+        }
+        return json_response(StatusCode::OK, json!({ "value": listed }));
     }
     if path == "/azure/providers/Microsoft.ResourceGraph/resources" && method == Method::POST {
         let asked: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -222,7 +257,17 @@ async fn handle(
             return json_response(StatusCode::OK, json!({ "data": FakeAzure::subnet_rows() }));
         }
         // Two pages: the first three rows, then the rest.
-        let rows = fake.main_rows();
+        let mut rows = fake.main_rows();
+        let asked_for_second = asked["subscriptions"]
+            .as_array()
+            .is_some_and(|ids| ids.contains(&json!(SECOND)));
+        if asked_for_second && second == Second::Readable {
+            rows.push(row(
+                &second_nsg(),
+                "Microsoft.Network/networkSecurityGroups",
+                json!({ "subscriptionId": SECOND }),
+            ));
+        }
         if asked["options"]["$skipToken"].as_str() == Some("page-2") {
             return json_response(StatusCode::OK, json!({ "data": rows[3..] }));
         }
@@ -241,6 +286,17 @@ async fn handle(
             })
             .collect();
         return json_response(StatusCode::OK, json!({ "value": value }));
+    }
+    if path == format!("/azure/subscriptions/{SECOND}/resources") {
+        return match second {
+            Second::Readable | Second::Empty => {
+                json_response(StatusCode::OK, json!({ "value": [] }))
+            }
+            Second::NotNamed | Second::NoRole => json_response(
+                StatusCode::FORBIDDEN,
+                json!({ "error": { "code": "AuthorizationFailed", "message": "No role on it." } }),
+            ),
+        };
     }
     if path.ends_with("/providers/Microsoft.Insights/metricDefinitions") {
         return json_response(StatusCode::OK, json!({ "value": [] }));
@@ -476,6 +532,17 @@ impl World {
 
     fn graph_queries(&self) -> usize {
         self.fake.graph.lock().len()
+    }
+
+    /// The connection names both subscriptions, and the app may read them.
+    async fn name_both(&self) -> TestResult {
+        *self.fake.second.lock() = Second::Readable;
+        sqlx::query(r#"UPDATE "CloudConnection" SET "config" = "config" || $2 WHERE "_id" = $1"#)
+            .bind(self.connection_id)
+            .bind(json!({ "subscriptionIds": format!("{SUBSCRIPTION}, {SECOND}") }))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 }
 
@@ -714,5 +781,101 @@ async fn resource_graph_refusing_the_credential_fails_the_read() -> TestResult {
         "{}",
         pulled.state
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_of_a_subscription_the_app_may_no_longer_read_is_archived() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    w.name_both().await?;
+    w.read(now).await?;
+    assert!(!w.kept(&second_nsg()).await?.archived);
+
+    // The app's role is taken away, and a security group of the other subscription is deleted.
+    *w.fake.second.lock() = Second::NoRole;
+    *w.fake.nsg_gone.lock() = true;
+    let pulled = w.read(now + Duration::minutes(31)).await?;
+    assert_eq!(pulled.last_error, None, "{}", pulled.summary);
+    assert!(
+        !w.kept(&second_nsg()).await?.archived,
+        "nobody could look for it"
+    );
+    assert!(
+        w.kept(&nsg()).await?.archived,
+        "gone from a subscription that was read"
+    );
+    let asked = w.fake.graph.lock().last().cloned().unwrap_or_default();
+    assert_eq!(asked["subscriptions"], json!([SUBSCRIPTION]));
+
+    // The connection says which one it is and which role to give, also in the reads that do
+    // not list.
+    let expected = format!("The app may not read subscription {SECOND}: ");
+    let between = w.read(now + Duration::minutes(36)).await?;
+    for warnings in [
+        pulled.summary["warnings"].to_string(),
+        between.summary["warnings"].to_string(),
+    ] {
+        assert!(warnings.contains(&expected), "{warnings}");
+        assert!(warnings.contains("Monitoring Reader role"), "{warnings}");
+    }
+
+    // The role is given again: nothing had gone, and there is nothing left to say.
+    *w.fake.second.lock() = Second::Readable;
+    let back = w.read(now + Duration::minutes(67)).await?;
+    assert!(!back.summary["warnings"].to_string().contains(&expected));
+    assert!(!w.kept(&second_nsg()).await?.archived);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_readable_subscription_with_nothing_left_in_it_has_its_resources_archived() -> TestResult
+{
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    w.name_both().await?;
+    w.read(now).await?;
+
+    // The first listing without it may have come before Resource Graph knew of a new role.
+    *w.fake.second.lock() = Second::Empty;
+    let first = w.read(now + Duration::minutes(31)).await?;
+    assert_eq!(first.summary["archivedResources"], 0, "{}", first.summary);
+    assert!(!w.kept(&second_nsg()).await?.archived);
+
+    let second = w.read(now + Duration::minutes(62)).await?;
+    assert_eq!(second.summary["archivedResources"], 1, "{}", second.summary);
+    assert!(w.kept(&second_nsg()).await?.archived);
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_is_archived_when_the_readable_subscriptions_cannot_be_listed() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    w.name_both().await?;
+    w.read(now).await?;
+
+    *w.fake.subscriptions_fail.lock() = true;
+    *w.fake.nsg_gone.lock() = true;
+    *w.fake.second.lock() = Second::NoRole;
+    let pulled = w.read(now + Duration::minutes(31)).await?;
+    assert_eq!(pulled.last_error, None, "{}", pulled.summary);
+    assert_eq!(pulled.summary["archivedResources"], 0, "{}", pulled.summary);
+    assert!(!w.kept(&nsg()).await?.archived);
+    assert!(!w.kept(&second_nsg()).await?.archived);
+    let warnings = pulled.summary["warnings"].to_string();
+    assert!(
+        warnings.contains("Could not list the subscriptions the app may read"),
+        "{warnings}"
+    );
+
+    // Listed again: what is gone is archived.
+    *w.fake.subscriptions_fail.lock() = false;
+    w.read(now + Duration::minutes(62)).await?;
+    assert!(w.kept(&nsg()).await?.archived);
+    assert!(!w.kept(&second_nsg()).await?.archived);
     Ok(())
 }

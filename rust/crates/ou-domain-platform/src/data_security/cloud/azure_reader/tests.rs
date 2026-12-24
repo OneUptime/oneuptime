@@ -10,6 +10,7 @@ use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -780,5 +781,111 @@ async fn read_azure_data_security_covers_all_store_types_rbac_external_shares_er
         .any(|w| w.contains("reached its limit")));
 
     server.abort();
+    Ok(())
+}
+
+/// Azure answers for the subscriptions the app may read and does not say that one is missing
+/// (#18820): the read names it, and counts as partial.
+#[tokio::test]
+async fn a_named_subscription_the_app_may_not_read_makes_the_read_partial() -> TestResult {
+    const READABLE: &str = "aaaaaaaa-1111-2222-3333-444444444444";
+    const NOT_READABLE: &str = "bbbbbbbb-1111-2222-3333-444444444444";
+    let lists = Arc::new(AtomicBool::new(true));
+    let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route(
+            "/azure-login/{tenant}/oauth2/v2.0/token",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    r#"{"access_token":"az-tok","expires_in":3600}"#,
+                )
+            }),
+        )
+        .route(
+            "/azure/subscriptions",
+            get({
+                let lists = Arc::clone(&lists);
+                move || async move {
+                    if !lists.load(Ordering::Relaxed) {
+                        return (StatusCode::BAD_REQUEST, "{}".to_string());
+                    }
+                    let list = json!([
+                        {"subscriptionId": READABLE, "displayName": "Web", "state": "Enabled"}
+                    ]);
+                    (StatusCode::OK, json!({ "value": list }).to_string())
+                }
+            }),
+        )
+        .route(
+            "/azure/subscriptions/{subscription}/providers/Microsoft.Authorization/roleAssignments",
+            get(|| async { (StatusCode::OK, r#"{"value":[]}"#) }),
+        )
+        .route(
+            "/azure/providers/Microsoft.ResourceGraph/resources",
+            post({
+                let asked = Arc::clone(&asked);
+                move |body: String| async move {
+                    let body = serde_json::from_str::<Value>(&body).unwrap_or_default();
+                    if let Ok(mut asked) = asked.lock() {
+                        asked.push(body["subscriptions"].clone());
+                    }
+                    (StatusCode::OK, json!({ "data": [] }).to_string())
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let clouds = Clouds::local(&format!("http://{address}"), test_aws_keys())?;
+    let read = |named: Value| {
+        let settings = conn_settings(
+            json!({"tenantId": "contoso.onmicrosoft.com", "clientId": READABLE, "subscriptionIds": named}),
+            json!({"clientSecret": "az-sec"}),
+        );
+        let clouds = &clouds;
+        async move {
+            read_azure_data_security(
+                clouds,
+                &settings,
+                AzureDataSecurityReadOptions {
+                    connected_subscription_ids: vec![],
+                    now: Utc::now(),
+                    budget: None,
+                },
+            )
+            .await
+            .map_err(|error| error.message)
+        }
+    };
+
+    let partial = read(json!([READABLE, NOT_READABLE])).await?;
+    assert!(!partial.complete);
+    assert_eq!(partial.warnings.len(), 1, "{:?}", partial.warnings);
+    assert!(partial.warnings[0].contains(NOT_READABLE));
+    assert!(partial.warnings[0].contains("Monitoring Reader"));
+
+    let whole = read(json!([READABLE])).await?;
+    assert!(whole.complete, "{:?}", whole.warnings);
+    assert!(whole.warnings.is_empty(), "{:?}", whole.warnings);
+
+    // The list cannot be read: both are asked for, and the read is not a whole one.
+    lists.store(false, Ordering::Relaxed);
+    let unsure = read(json!([READABLE, NOT_READABLE])).await?;
+    assert!(!unsure.complete);
+    assert!(!unsure.warnings.is_empty());
+
+    server.abort();
+    let asked = asked.lock().map_err(|_| "lock")?.clone();
+    assert_eq!(
+        asked,
+        vec![
+            json!([READABLE]),
+            json!([READABLE]),
+            json!([READABLE, NOT_READABLE]),
+        ]
+    );
     Ok(())
 }
