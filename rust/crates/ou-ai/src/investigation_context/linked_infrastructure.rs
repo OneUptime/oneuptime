@@ -11,7 +11,7 @@ use ou_db_pg::{DbError, PgRow};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use super::{iso, of_related, relative_time, Reads, Subject};
+use super::{iso, of_related, openstack, relative_time, Reads, Subject};
 use crate::ai_memory::{
     any_of, id_at, read_or_nothing, text_at, time_at, MemoryReader, MemorySubjectKind,
 };
@@ -38,7 +38,7 @@ pub(crate) struct Kind {
     pub(crate) activity: &'static str,
     /// What one is called, and in the middle of a sentence.
     noun: &'static str,
-    in_sentence: &'static str,
+    pub(super) in_sentence: &'static str,
 }
 
 const fn kind(
@@ -263,7 +263,8 @@ pub(super) async fn section(
     }
     let window_start = subject.created_at - Duration::minutes(LOOKBACK_MINUTES);
     let (alerts, has_more) = alerts_on(reads, subject, window_start).await?;
-    let text = write(subject, &alerts, has_more, window_start);
+    let openstack = &openstack::of(reads.audience, subject).await.text;
+    let text = write(subject, openstack, &alerts, has_more, window_start);
     Ok(Some((text, activity(subject, &alerts, has_more))))
 }
 
@@ -433,6 +434,7 @@ fn add<'a>(
 /// `buildContextSection`.
 fn write(
     subject: &Subject,
+    openstack: &str,
     alerts: &[RelatedAlert<'_>],
     has_more: bool,
     window_start: DateTime<Utc>,
@@ -446,6 +448,7 @@ fn write(
     for resource in &subject.resources {
         let _ = writeln!(text, "- {}", resource.describe_for_tools());
     }
+    text.push_str(openstack);
     text.push('\n');
     if alerts.is_empty() {
         let _ = writeln!(
