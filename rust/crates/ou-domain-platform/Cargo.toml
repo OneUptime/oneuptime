@@ -97,7 +97,7 @@ ou-base-api = { workspace = true, features = ["testkit"] }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
-ou-cache.workspace = true
+ou-cache = { workspace = true, features = ["testing"] }
 ou-domain-platform = { path = ".", features = ["testing"] }
 # A certificate authority of a test's own, trusted by a child process of the test.
 ou-http-kit = { workspace = true, features = ["testing"] }
