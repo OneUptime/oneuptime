@@ -7,9 +7,9 @@
 //! everyone the server's SSO requirement covers, or by an organization for its own people.
 //! Each person something was removed from is recorded in the audit log of every project they
 //! are a member of, as an Update of them by whoever cleared it, and is emailed what was
-//! removed and how they sign in now (#9818), by a job a worker sends (#9991,
-//! `ou_workers::executors::sign_in_settings_cleared`): the clear never waits for the mail
-//! service, nor fails with it.
+//! removed and how they sign in now (#9818), by a job that is queued in the write that clears
+//! them and that a worker sends (#9991, `ou_workers::executors::sign_in_settings_cleared`): the
+//! clear never waits for the mail service, nor fails with it.
 //!
 //! TWO CLEARS OF ONE PERSON AT THE SAME MOMENT (#10776). Every clear reads what a person has,
 //! then clears it. Two at once - a master admin's and an owner's, or the same dialog sent
@@ -43,9 +43,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{InteractionProps, SignInSettingsClearedAudit};
 use ou_workers::executors::sign_in_settings_cleared::{
-    notify, LocalSignInSettings, SignInSettingsClearedBy, SignInSettingsClearedEmail,
+    LocalSignInSettings, SignInSettingsClearedBy, SignInSettingsClearedEmail,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -161,7 +162,7 @@ pub(crate) async fn clear_person(
                 CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE.to_string(),
             ));
         }
-        forget_saved_settings(state, &user, is_master_admin_confirmed)
+        forget_saved_settings(state, &user, is_master_admin_confirmed, clearer)
             .await?
             .ok_or_else(|| {
                 DomainError::BadData(
@@ -171,15 +172,15 @@ pub(crate) async fn clear_person(
             })
     })
     .await?;
-    tell_of(state, clearer, std::slice::from_ref(&cleared)).await;
+    record(state, clearer, std::slice::from_ref(&cleared)).await;
     Ok(cleared)
 }
 
 /// Clears these people's saved sign-in settings, a batch at a time (`readAndClear`): what each
 /// has, read under their lock, and then cleared - only those who have anything left, and never
 /// a master admin, so somebody made one since they were chosen keeps everything. Each is
-/// recorded and emailed once their batch is done, also when a later person of it fails. How
-/// many it cleared.
+/// recorded once their batch is done, also when a later person of it fails. How many it
+/// cleared.
 pub(crate) async fn clear_people(
     state: &CoreDomainState,
     user_ids: &[String],
@@ -194,34 +195,40 @@ pub(crate) async fn clear_people(
                     continue;
                 };
                 if !user.is_master_admin && has_anything_saved(&user, state.now_ms()) {
-                    cleared.extend(forget_saved_settings(state, &user, false).await?);
+                    cleared.extend(forget_saved_settings(state, &user, false, clearer).await?);
                 }
             }
             Ok(())
         })
         .await;
         people_cleared += cleared.len();
-        tell_of(state, clearer, &cleared).await;
+        record(state, clearer, &cleared).await;
         done?;
     }
     Ok(people_cleared)
 }
 
-/// Forgets everything `user` saved (`LocalSignInClearing.clearPeople`), ends their non-SSO
-/// sessions explicitly, and clears their wrong second-step codes. `None`, with nothing cleared,
-/// when the account is gone, or a master admin's by now and theirs are not included.
+/// Forgets everything `user` saved (`LocalSignInClearing.clearPeople`), together with the email
+/// that tells them, ends their non-SSO sessions explicitly, and clears their wrong second-step
+/// codes. `None`, with nothing cleared, when the account is gone, or a master admin's by now and
+/// theirs are not included.
 async fn forget_saved_settings(
     state: &CoreDomainState,
     user: &UserRecord,
     is_master_admin_included: bool,
+    clearer: &Clearer,
 ) -> Result<Option<ClearedPerson>, DomainError> {
     let user_id = user.id.to_ascii_lowercase();
     let cleared = saved_settings_of(user, state.now_ms());
     let everything_saved = AccountChange::SavedSettingsCleared {
         is_master_admin_included,
     };
+    let email = email_about(state, &user_id, cleared, clearer);
     let store = &state.store;
-    if !store.change_account(&user_id, everything_saved).await? {
+    if !store
+        .change_account_and_tell(&user_id, everything_saved, email.as_ref())
+        .await?
+    {
         return Ok(None);
     }
     let sessions_ended = store.end_user_sessions_without_sso(&user_id).await?;
@@ -287,47 +294,42 @@ async fn release(semaphore: &Semaphore, locks: &[HeldLock]) {
     }
 }
 
-/// Records each person something was removed from in the audit log of their projects, and tells
-/// them what was removed and how they sign in now (`recordSignInSettingsCleared`,
-/// `SignInSettingsClearedEmail.notify`): one job each, queued for a worker to send. Nobody is
-/// told where no PostgreSQL keeps the server's queues.
-async fn tell_of(state: &CoreDomainState, clearer: &Clearer, people: &[ClearedPerson]) {
-    let removed: Vec<(Uuid, LocalSignInSettings)> = people
+/// The job that emails the person what was `cleared` and how they sign in now
+/// (`SignInSettingsClearedEmail`): none when nothing was.
+fn email_about(
+    state: &CoreDomainState,
+    user_id: &str,
+    cleared: LocalSignInSettings,
+    clearer: &Clearer,
+) -> Option<JobWithRecord> {
+    let email = SignInSettingsClearedEmail {
+        user_id: Uuid::parse_str(user_id).ok()?,
+        cleared_by: clearer.by,
+        cleared_at: DateTime::<Utc>::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now),
+        cleared,
+    };
+    email.job()
+}
+
+/// Records each person something was removed from in the audit log of their projects
+/// (`recordSignInSettingsCleared`).
+async fn record(state: &CoreDomainState, clearer: &Clearer, people: &[ClearedPerson]) {
+    let Ok(cleared_by_user_id) = Uuid::parse_str(clearer.user_id.trim()) else {
+        return;
+    };
+    let events: Vec<SignInSettingsClearedAudit> = people
         .iter()
         .filter(|person| person.cleared.has_any())
-        .filter_map(|person| Some((Uuid::parse_str(&person.user_id).ok()?, person.cleared)))
-        .collect();
-    if removed.is_empty() {
-        return;
-    }
-    if let Ok(cleared_by_user_id) = Uuid::parse_str(clearer.user_id.trim()) {
-        let events: Vec<SignInSettingsClearedAudit> = removed
-            .iter()
-            .map(|(user_id, cleared)| SignInSettingsClearedAudit {
-                user_id: *user_id,
+        .filter_map(|person| {
+            Some(SignInSettingsClearedAudit {
+                user_id: Uuid::parse_str(&person.user_id).ok()?,
                 cleared_by_user_id,
-                changes: audit_changes_of(cleared),
+                changes: audit_changes_of(&person.cleared),
             })
-            .collect();
-        state.store.record_sign_in_settings_cleared(&events).await;
-    }
-    let cleared_at =
-        DateTime::<Utc>::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
-    let emails: Vec<SignInSettingsClearedEmail> = removed
-        .iter()
-        .map(|(user_id, cleared)| SignInSettingsClearedEmail {
-            user_id: *user_id,
-            cleared_by: clearer.by,
-            cleared_at,
-            cleared: *cleared,
         })
         .collect();
-    match state.store.pg_pool() {
-        Some(pool) => notify(pool, &emails).await,
-        None => tracing::warn!(
-            people = emails.len(),
-            "The emails saying their sign-in settings were cleared were not queued: this server keeps no queue."
-        ),
+    if !events.is_empty() {
+        state.store.record_sign_in_settings_cleared(&events).await;
     }
 }
 

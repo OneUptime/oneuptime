@@ -3,7 +3,8 @@
 //!
 //! A clear - a master admin's of one person or of everyone the server's SSO requirement
 //! covers, or a project owner's of their people - queues one job on the Worker queue for
-//! each person it removed something from ([`notify`]), and a worker sends it
+//! each person it removed something from ([`SignInSettingsClearedEmail::job`]), in the write
+//! that removes it, and a worker sends it
 //! ([`send_sign_in_settings_cleared_email`]): to the address on the person's account read
 //! when the email is written, never one a caller names, in the language on their account,
 //! with the time of the clear in their own time zone. It says who cleared them by role
@@ -30,9 +31,9 @@ use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{managing_sso_provider_names, SsoManagedBy};
 use ou_auth::store::IdentityStore;
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_db_pg::job_with_record::{JobWithRecord, BEHIND_THE_OTHERS};
 use ou_i18n::dates::{Clock, DateShape};
 use ou_i18n::{to_reader_language, ServerTranslator};
-use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
@@ -45,6 +46,7 @@ use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::support::ExecutorDeps;
 use crate::node_dates::{date_in_timezone, prefers_twelve_hour};
 use crate::queues::QueueName;
+use crate::JOB_BACKOFF_DELAY_FIELD;
 
 /// The Worker queue's job that sends one email (`SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB`).
 pub const SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB: &str = "SignInSettingsCleared:SendEmail";
@@ -53,22 +55,10 @@ pub const SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB: &str = "SignInSettingsCleared:Send
 /// (`EMAIL_HAND_OFF_TIMEOUT_IN_MS`).
 pub const EMAIL_HAND_OFF_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How many times an email is tried, the first included (`EMAIL_JOB_ATTEMPTS`).
-pub const EMAIL_JOB_ATTEMPTS: i32 = 6;
-
-/// How long an email waits before its second try (`EMAIL_JOB_BACKOFF_IN_MS`), then twice
-/// as long each time: 30 seconds, a minute, two, four and eight - about a quarter of an hour
-/// in all, long enough for a mail service that restarts.
-pub const EMAIL_JOB_BACKOFF: Duration = Duration::from_secs(30);
-
-/// Where an email's job stands among the Worker queue's: after every job queued without
-/// one, so its crons and notifications are never held up behind a clear of thousands of
-/// people (Node's `EMAIL_JOB_PRIORITY`; this queue runs higher numbers first).
-pub const EMAIL_JOB_PRIORITY: i32 = -10;
-
-/// The longest a clear waits for its emails to be queued (`EMAIL_ENQUEUE_TIMEOUT_IN_MS`):
-/// the clear goes on without them then.
-pub const EMAIL_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an email waits before its second try, and twice as long before each one after: the
+/// fifth and last is made half an hour after the first, long enough for a mail service that
+/// restarts.
+const TRIED_AGAIN_AFTER_MS: u64 = 120_000;
 
 /// How long an email that went is remembered by what it said
 /// (`EMAIL_SENT_WINDOW_IN_SECONDS`): the same email queued again in that time is not sent.
@@ -287,57 +277,27 @@ impl SignInSettingsClearedEmail {
     pub fn job_id(&self) -> String {
         format!("{SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB}-{}", self.email_key())
     }
-}
 
-/// Queues an email for each person whose clear removed something (`notify`): never fails,
-/// and never waits longer than [`EMAIL_ENQUEUE_TIMEOUT`], so a clear is never blocked or
-/// failed by an email. An email that could not be queued is logged by the person's id.
-pub async fn notify(pool: &PgPool, emails: &[SignInSettingsClearedEmail]) {
-    let to_send: Vec<&SignInSettingsClearedEmail> = emails
-        .iter()
-        .filter(|email| email.cleared.has_any())
-        .collect();
-    if to_send.is_empty() {
-        return;
-    }
-    let queue = PgJobQueue::new(pool.clone());
-    let queued = async {
-        for email in &to_send {
-            enqueue(&queue, email).await;
+    /// The job that sends this email, none for a clear that removed nothing. The same email queued
+    /// while its job still waits is that job, never a second one. A clear of thousands of people
+    /// holds up nothing else that waits in the queue.
+    pub fn job(&self) -> Option<JobWithRecord> {
+        if !self.cleared.has_any() {
+            return None;
         }
-    };
-    if tokio::time::timeout(EMAIL_ENQUEUE_TIMEOUT, queued)
-        .await
-        .is_err()
-    {
-        tracing::error!(
-            "The emails saying their sign-in settings were cleared were not all queued within {} ms ({} people). The clear went on.",
-            EMAIL_ENQUEUE_TIMEOUT.as_millis(),
-            to_send.len()
-        );
-    }
-}
-
-async fn enqueue(queue: &PgJobQueue, email: &SignInSettingsClearedEmail) {
-    let mut payload = json!({
-        "jobName": SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB,
-        "isScheduledRun": false,
-        "dueAt": Utc::now().to_rfc3339(),
-        "data": email.to_job_data(),
-    });
-    payload[crate::JOB_BACKOFF_DELAY_FIELD] =
-        json!(u64::try_from(EMAIL_JOB_BACKOFF.as_millis()).unwrap_or(30_000));
-    let mut job = EnqueueJob::new(QueueName::Worker.as_str(), payload);
-    job.priority = EMAIL_JOB_PRIORITY;
-    job.max_attempts = EMAIL_JOB_ATTEMPTS;
-    // The same email queued while its job still waits is that job, never a second one.
-    job.idempotency_key = Some(email.job_id());
-    if let Err(error) = queue.enqueue(&job).await {
-        tracing::error!(
-            %error,
-            "The email saying their sign-in settings were cleared could not be queued for user {}.",
-            email.user_id
-        );
+        let mut payload = json!({
+            "jobName": SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB,
+            "isScheduledRun": false,
+            "data": self.to_job_data(),
+        });
+        payload[JOB_BACKOFF_DELAY_FIELD] = json!(TRIED_AGAIN_AFTER_MS);
+        payload[BEHIND_THE_OTHERS] = json!(true);
+        Some(JobWithRecord {
+            queue: QueueName::Worker.as_str(),
+            idempotency_key: self.job_id(),
+            payload,
+            held_for: Duration::ZERO,
+        })
     }
 }
 
@@ -827,6 +787,7 @@ fn is_uuid(text: &str) -> bool {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use ou_jobs::PgJobQueue;
 
     fn email(cleared_by: SignInSettingsClearedBy) -> SignInSettingsClearedEmail {
         SignInSettingsClearedEmail {
@@ -1199,14 +1160,14 @@ mod tests {
         )
         .await?;
 
-        // 1. notify() skips empty-cleared emails and queues non-empty ones with idempotency key.
+        // 1. A clear that removed nothing has no email, and another's is queued once.
         let empty_job = SignInSettingsClearedEmail {
             user_id: member_id,
             cleared_by: SignInSettingsClearedBy::ServerAdmin,
             cleared_at: Utc::now(),
             cleared: LocalSignInSettings::default(),
         };
-        notify(&pool, &[empty_job]).await;
+        assert_eq!(empty_job.job(), None);
         let owner_job = SignInSettingsClearedEmail {
             user_id: member_id,
             cleared_by: SignInSettingsClearedBy::ProjectOwner { project_id },
@@ -1216,7 +1177,11 @@ mod tests {
                 ..LocalSignInSettings::default()
             },
         };
-        notify(&pool, &[owner_job]).await;
+        let mut conn = pool.acquire().await?;
+        for _ in 0..2 {
+            let job = owner_job.job().ok_or("no job")?;
+            job.queue_on(&mut conn).await?;
+        }
         let queued: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_jobs""#)
             .fetch_one(&pool)
             .await?;
