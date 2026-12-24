@@ -639,31 +639,6 @@ impl NetworkInventoryStore for InMemoryCoreStore {
         Ok(is_in_project && guard.network_sites.remove(&key).is_some())
     }
 
-    async fn list_discovered_devices(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<NetworkDiscoveredDeviceRecord>, DomainError> {
-        Ok(self
-            .inner
-            .read()
-            .discovered_devices
-            .values()
-            .filter(|d| d.project_id.eq_ignore_ascii_case(project_id))
-            .cloned()
-            .collect())
-    }
-
-    async fn upsert_discovered_device(
-        &self,
-        device: NetworkDiscoveredDeviceRecord,
-    ) -> Result<(), DomainError> {
-        self.inner
-            .write()
-            .discovered_devices
-            .insert(device.id.to_ascii_lowercase(), device);
-        Ok(())
-    }
-
     async fn get_discovery_import(
         &self,
         import_id: &str,
