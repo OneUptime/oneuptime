@@ -849,8 +849,7 @@ impl OAuth2TokenTransport for PinnedTokenTransport {
     }
 }
 
-/// Why the token endpoint gave no answer (`describeTransportError`). The client's own words
-/// hold its URL, so they are not said.
+/// Why the token endpoint gave no answer (`describeTransportError`).
 fn describe_failure(error: &PinnedRequestError) -> String {
     match failure_code(error) {
         ANSWER_TOO_LARGE => "its response was larger than a token response can be.".to_string(),
