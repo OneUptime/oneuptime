@@ -714,6 +714,8 @@ pub struct PgMonitorEvaluator {
     valkey_client: Option<ValkeyClient>,
     /// The projects' lists of the metrics that checks and polls store.
     metric_list: MetricList,
+    /// Which projects have a rule that hashes addresses, as far as it was asked of late.
+    hashing_projects: Arc<HashingProjects>,
     /// Per-project generation-keyed cache of resources inside ongoing scheduled maintenance
     /// windows (`MonitorMaintenanceSuppression`, `#11746`).
     maintenance_suppression: MaintenanceSuppressionCache,
@@ -784,6 +786,7 @@ impl PgMonitorEvaluator {
             last_log_fence: None,
             valkey_client: None,
             metric_list,
+            hashing_projects: Arc::default(),
             maintenance_suppression: MaintenanceSuppressionCache::new(),
             cache: None,
             series_behind_status: Arc::new(LocalCacheBackend::new(LOCALLY_KEPT_STEPS)),
@@ -797,7 +800,8 @@ impl PgMonitorEvaluator {
 
     /// Reads the monitors' secrets with `key_secrets`, so that the values of the Text secrets
     /// a monitor's steps name are hidden in each check made with them before anything reads it
-    /// (`MonitorCheckSecretValues`, #10825). Without it, a check is read as it came.
+    /// (`MonitorCheckSecretValues`, #10825). Without it, a check is read as it came. The tokens
+    /// that a scrub rule leaves in the place of addresses are made with them too.
     pub fn with_secret_values_hidden(mut self, key_secrets: KeySecrets) -> Self {
         self.secret_reader = Some(MonitorSecretReader {
             key_secrets,
@@ -1424,6 +1428,9 @@ mod result_order;
 mod verdict;
 mod without_ping;
 
+mod hashed_addresses;
+use hashed_addresses::HashingProjects;
+pub(crate) use hashed_addresses::{HashedAddresses, LookedFor};
 use helpers::*;
 use result_order::{ProbeResult, ProbeResultOrder};
 use without_ping::{says_nothing, summary_of};

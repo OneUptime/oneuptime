@@ -1,6 +1,6 @@
 //! What Logs and Traces monitors count in ClickHouse, and which reads each other type has.
 
-use super::attribute_filters::{attribute_clauses, attributes_of, resolved_by};
+use super::attribute_filters::{attribute_clauses_with, attributes_of, resolved_by};
 use super::count_baselines::CountedWindow;
 use super::span_groups::GroupedSpans;
 use super::*;
@@ -14,6 +14,7 @@ use crate::infra_scoping::{
     DEFAULT_LOGS_LOOKBACK_SECONDS, DEFAULT_TRACES_LOOKBACK_SECONDS,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_analytics_api::hashed_address::HashedAddressSignal;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -58,7 +59,11 @@ impl TelemetryMonitorEvaluator {
         step: &Map<String, Value>,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
-        let cfg = step.get("logMonitor").and_then(Value::as_object);
+        let saved = step.get("logMonitor");
+        let signal = HashedAddressSignal::Logs;
+        let hashed = self.evaluator.hashed_addresses(project_id, signal, saved);
+        let hashed = hashed.await?;
+        let cfg = saved.and_then(Value::as_object);
         let lookback = extract_lookback_seconds_with_default(
             cfg,
             "lastXSecondsOfLogs",
@@ -92,12 +97,10 @@ impl TelemetryMonitorEvaluator {
                 of_severities = Some(format!("severityText IN ({})", ch_in_list(&severities)));
             }
             if let Some(body_contains) = typed_text(cfg.get("body")) {
-                problem_clauses.push(format!(
-                    "positionCaseInsensitiveUTF8(ifNull(body, ''), {}) > 0",
-                    ch_quote(body_contains)
-                ));
+                let looked_for = hashed.among(vec![body_contains.to_string()]);
+                problem_clauses.push(looked_for.held_in("body"));
             }
-            problem_clauses.extend(attribute_clauses(attributes_of(cfg))?);
+            problem_clauses.extend(attribute_clauses_with(attributes_of(cfg), &hashed)?);
 
             group_by_attrs = string_list(cfg.get("groupByAttributes"))
                 .into_iter()
@@ -131,7 +134,7 @@ impl TelemetryMonitorEvaluator {
 
             if !resolved_by_attrs.is_empty() {
                 let mut res_clauses = base_clauses.clone();
-                res_clauses.extend(attribute_clauses(Some(&resolved_by_attrs))?);
+                res_clauses.extend(attribute_clauses_with(Some(&resolved_by_attrs), &hashed)?);
 
                 let sql = format!(
                     "SELECT countIf(__isProblem = 1) AS groupCount, \
@@ -263,7 +266,11 @@ impl TelemetryMonitorEvaluator {
         step: &Map<String, Value>,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
-        let cfg = step.get("traceMonitor").and_then(Value::as_object);
+        let saved = step.get("traceMonitor");
+        let signal = HashedAddressSignal::Traces;
+        let hashed = self.evaluator.hashed_addresses(project_id, signal, saved);
+        let hashed = hashed.await?;
+        let cfg = saved.and_then(Value::as_object);
         let lookback = extract_lookback_seconds_with_default(
             cfg,
             "lastXSecondsOfSpans",
@@ -291,10 +298,8 @@ impl TelemetryMonitorEvaluator {
                 ));
             }
             if let Some(span_name) = typed_text(cfg.get("spanName")) {
-                other_clauses.push(format!(
-                    "positionCaseInsensitiveUTF8(ifNull(name, ''), {}) > 0",
-                    ch_quote(span_name)
-                ));
+                let looked_for = hashed.among(vec![span_name.to_string()]);
+                other_clauses.push(looked_for.held_in("name"));
             }
             let statuses = parse_span_status_codes(cfg.get("spanStatuses"));
             if !statuses.is_empty() {
@@ -312,7 +317,7 @@ impl TelemetryMonitorEvaluator {
                 let min_ns = (min_ms * 1_000_000.0).round() as u64;
                 other_clauses.push(format!("durationUnixNano >= {min_ns}"));
             }
-            other_clauses.extend(attribute_clauses(attributes_of(cfg))?);
+            other_clauses.extend(attribute_clauses_with(attributes_of(cfg), &hashed)?);
 
             group_by_attrs = string_list(cfg.get("groupByAttributes"))
                 .into_iter()
