@@ -30,6 +30,7 @@ use crate::monitors::snmp::{
 use crate::unreadable;
 use crate::wire::SnmpSecurityLevel;
 use futures::stream::{self, StreamExt};
+use ou_network_events::system_name::normalize_system_name;
 use parking_lot::Mutex;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -715,10 +716,9 @@ impl DiscoveredHost {
         }
     }
 
+    /// Whether its SNMP system name names it: agents also answer "localhost" or their address.
     fn has_usable_sys_name(&self) -> bool {
-        self.sys_name
-            .as_deref()
-            .is_some_and(|s| !strip_trailing_padding(s).trim().is_empty())
+        normalize_system_name(self.sys_name.as_deref()).is_some()
     }
 }
 
