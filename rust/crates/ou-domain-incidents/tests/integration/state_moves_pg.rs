@@ -1,9 +1,10 @@
 //! A change of state whose writes PostgreSQL fails in the middle (#17760), with every hook a record
 //! has: the line of the timeline, the end of the line before it and the state on the record are
-//! written together or not at all, and what earlier versions left apart is put right.
+//! written together or not at all, and what earlier versions left apart is put right. So is a page
+//! that somebody escalates.
 
 use crate::on_call_world::{
-    signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, PROJECT,
+    signed_in, Kind, Line, OnCallWorld, Severity, State, TestResult, ADA, BOB, PROJECT,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
@@ -415,6 +416,47 @@ async fn an_event_that_is_due_starts_and_ends_at_the_next_run_of_the_job() -> Te
             assert_eq!(ends, starts, "{what}: {of_event:?}");
             assert_eq!(of_event[lines - 1].2, None, "{what}");
             assert_eq!(w.run_job(job).await?, 0, "{what}: once");
+        }
+    }
+    Ok(())
+}
+
+/// How many lines of a run say that somebody escalated their page.
+fn escalated(lines: &[Line]) -> usize {
+    let is_escalated = |line: &&Line| line.status == "Passed On";
+    lines.iter().filter(is_escalated).count()
+}
+
+/// Ada, alone on her level, escalates her page while one write of it fails. She hears of it, her
+/// page is as it was, and when she presses again the next level is paged.
+#[tokio::test]
+async fn an_escalated_page_is_written_whole_or_not_at_all() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?).0;
+    let policy = w.policy("Payments", &[(&[ADA], 30), (&[BOB], 30)]).await?;
+    for (table, operation) in [
+        ("OnCallDutyPolicyExecutionLogTimeline", "INSERT"),
+        ("UserOnCallLog", "UPDATE"),
+        ("UserOnCallLogTimeline", "UPDATE"),
+    ] {
+        for kind in Kind::ALL {
+            let what = format!("{kind:?}: {operation} {table}");
+            let record = w.open(kind, Severity::Critical, &[policy]).await?;
+            w.wait_for_people(kind, record, 1).await?;
+            w.settle().await;
+            let run = w.runs(kind, record).await?[0].id.to_string();
+            let ada = ADA.to_string();
+
+            fail_next(&w.pool, table, operation, r#"NEW."status" = 'Passed On'"#).await?;
+            let pressed = w.engine().pass_on_execution(&run, &ada, None).await;
+            assert!(pressed.is_err(), "{what}: {pressed:?}");
+            assert!(has_failed(&w.pool).await?, "{what}");
+            assert_eq!(escalated(&w.lines(kind, record).await?), 0, "{what}");
+            assert_eq!(w.people_notified(kind, record).await?, ["Ada"], "{what}");
+
+            let again = w.engine().pass_on_execution(&run, &ada, None).await?;
+            assert!(again.passed_on, "{what}: {again:?}");
+            assert_eq!(w.wait_for_people(kind, record, 1).await?, ["Bob"], "{what}");
+            assert_eq!(escalated(&w.lines(kind, record).await?), 1, "{what}");
         }
     }
     Ok(())

@@ -170,6 +170,10 @@ impl UserNotificationExecutionStatus {
 /// (`ON_CALL_PAGE_PASSED_ON_STATUS_MESSAGE`, `Types/OnCallDutyPolicy/OnCallPagePassOn.ts`).
 pub const PASSED_ON_STATUS_MESSAGE: &str = "Escalated: could not take this page.";
 
+/// The notifications of a page that are passed on with it: never one that was answered or skipped
+/// (`PASS_ON_MOVES_ON_FROM` in Node's `OnCallNotificationStatus.ts`, #13929).
+pub(crate) const PASS_ON_MOVES_ON_FROM: [&str; 4] = ["Sending", "Sent", "Error", "Not Answered"];
+
 /// The line of a level that names nobody, passed at once
 /// (`ON_CALL_LEVEL_HAS_NO_RESPONDERS_TIMELINE_MESSAGE`, `OnCallEmptyLevel.ts`).
 pub const LEVEL_HAS_NO_RESPONDERS_MESSAGE: &str =
