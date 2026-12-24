@@ -12,6 +12,7 @@
 use crate::probe_pending_work;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
+use ou_config::each_once;
 use ou_db_pg::relation_id;
 use ou_db_pg::{find_table, DbError, HookContext, InteractionProps, PgRow};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
@@ -382,17 +383,13 @@ pub(super) fn normalize_dedup_fingerprints(
     items: &[Value],
     item_message: &str,
 ) -> Result<Vec<String>, DbError> {
-    let mut kept: Vec<String> = Vec::new();
-    for item in items {
-        let fingerprint = item
-            .as_str()
-            .and_then(normalize_fingerprint)
-            .ok_or_else(|| refuse(item_message))?;
-        if !kept.contains(&fingerprint) {
-            kept.push(fingerprint);
-        }
-    }
-    Ok(kept)
+    let fingerprints = items
+        .iter()
+        .map(|item| item.as_str().and_then(normalize_fingerprint));
+    let fingerprints: Option<Vec<String>> = fingerprints.collect();
+    fingerprints
+        .map(each_once)
+        .ok_or_else(|| refuse(item_message))
 }
 
 /// The fingerprint of the certificate the probe found at the saved address.
@@ -786,5 +783,19 @@ mod tests {
             fingerprint_setting(&json!("ab")),
             Err(refuse(FINGERPRINT_MESSAGE))
         );
+    }
+
+    #[test]
+    fn many_entries_of_a_connection_are_read_in_a_time_in_line_with_their_number(
+    ) -> Result<(), DbError> {
+        let prints: Vec<String> = (0..300_000).map(|n| format!("{n:064X}")).collect();
+        let twice: Vec<Value> = prints
+            .iter()
+            .chain(&prints[..1])
+            .map(|print| json!(print))
+            .collect();
+        let kept = normalize_dedup_fingerprints(&twice, FINGERPRINT_MESSAGE)?;
+        assert_eq!(kept.len(), prints.len());
+        Ok(())
     }
 }

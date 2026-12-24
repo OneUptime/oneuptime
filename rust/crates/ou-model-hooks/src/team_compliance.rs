@@ -10,6 +10,7 @@
 use crate::feed::columns;
 use crate::js;
 use async_trait::async_trait;
+use ou_config::each_once;
 use ou_db_pg::{
     relation_id, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
     PgRow, UpdateBy,
@@ -246,12 +247,10 @@ fn normalise_severities(data: &mut PgRow) -> Result<(), DbError> {
                     kind.noun()
                 ))
             })?;
-            let id = id.trim().to_lowercase();
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
+            ids.push(id.trim().to_lowercase());
         }
-        let ids: Vec<Value> = ids.into_iter().map(|id| json!({ "_id": id })).collect();
+        let ids = each_once(ids).into_iter();
+        let ids: Vec<Value> = ids.map(|id| json!({ "_id": id })).collect();
         data.insert(kind.column().to_string(), Value::Array(ids));
     }
     Ok(())
@@ -662,5 +661,17 @@ mod tests {
             Severities::Incident,
         );
         assert_eq!(after, vec![add_id.to_string()]);
+    }
+
+    #[test]
+    fn many_severities_of_a_rule_are_read_in_a_time_in_line_with_their_number(
+    ) -> Result<(), DbError> {
+        let ids = ou_testkit::very_many_ids();
+        let twice = [ids.as_slice(), &[ids[10].to_uppercase()]].concat();
+        let mut rule = row(json!({ "incidentSeverities": twice }));
+        normalise_severities(&mut rule)?;
+        let kept = rule.get("incidentSeverities").and_then(Value::as_array);
+        assert_eq!(kept.map(Vec::len), Some(ids.len()));
+        Ok(())
     }
 }

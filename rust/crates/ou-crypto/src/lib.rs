@@ -10,6 +10,7 @@ use rand::RngCore;
 use scrypt::{scrypt, Params as ScryptParams};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use std::collections::HashSet;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
@@ -569,13 +570,14 @@ pub fn generate_inline_image_access_token() -> String {
 pub fn extract_inline_image_tokens(markdown: &str) -> Vec<String> {
     const NEEDLE: &str = "/file/image/access-token/";
     let mut tokens = Vec::new();
+    let mut known = HashSet::new();
     let mut rest = markdown;
     while let Some(pos) = rest.find(NEEDLE) {
         let after = &rest[pos + NEEDLE.len()..];
         let hex_len = after.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
         if hex_len > 0 {
             let token = &after[..hex_len];
-            if !tokens.iter().any(|existing: &String| existing == token) {
+            if known.insert(token) {
                 tokens.push(token.to_string());
             }
         }
@@ -975,5 +977,13 @@ mod tests {
         assert!(timing_safe_equal("secret-value", "secret-value"));
         assert!(!timing_safe_equal("secret-value", "secret-valuf"));
         assert!(!timing_safe_equal("short", "much-longer-secret"));
+    }
+
+    #[test]
+    fn many_images_of_a_text_are_read_in_a_time_in_line_with_their_number() {
+        let tokens: Vec<String> = (0..300_000).map(|n| format!("{n:032x}")).collect();
+        let image = |token: &String| format!("![](/file/image/access-token/{token}) ");
+        let text: String = tokens.iter().chain(&tokens[..1]).map(image).collect();
+        assert_eq!(extract_inline_image_tokens(&text), tokens);
     }
 }

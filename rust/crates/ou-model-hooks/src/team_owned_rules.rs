@@ -22,6 +22,7 @@
 
 use crate::common::select_of;
 use async_trait::async_trait;
+use ou_config::each_once;
 use ou_db_pg::metadata::operational_wildcard_for;
 use ou_db_pg::relation_id;
 use ou_db_pg::table_permission::{
@@ -275,19 +276,14 @@ fn picked_teams(misc_data_props: &Map<String, Value>) -> Result<Option<Vec<Strin
         Some(Value::Array(teams)) => teams.clone(),
         Some(team) => vec![team.clone()],
     };
-    let mut picked: Vec<String> = Vec::new();
-    for team in &sent {
-        let id = relation_id::read(team)
+    let ids = sent.iter().map(|team| {
+        relation_id::read(team)
             .and_then(|id| Uuid::parse_str(id.trim()).ok())
-            .ok_or_else(|| {
-                DbError::BadData("Owning teams must be a list of team IDs.".to_string())
-            })?
-            .to_string();
-        if !picked.contains(&id) {
-            picked.push(id);
-        }
-    }
-    Ok(Some(picked))
+            .map(|id| id.to_string())
+    });
+    let ids: Option<Vec<String>> = ids.collect();
+    ids.map(|ids| Some(each_once(ids)))
+        .ok_or_else(|| DbError::BadData("Owning teams must be a list of team IDs.".to_string()))
 }
 
 /// What saving a list of owning teams changes of a rule's.
@@ -692,4 +688,22 @@ pub fn register_team_owned_rule_hooks(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_owning_teams_are_read_in_a_time_in_line_with_their_number() -> Result<(), DbError> {
+        let ids = ou_testkit::very_many_ids();
+        let twice = json!([ids.as_slice(), &[ids[10].to_uppercase()]].concat());
+        let sent = Map::from_iter([(OWNING_TEAMS_KEY.to_string(), twice)]);
+        assert_eq!(picked_teams(&sent)?, Some(ids));
+
+        let sent = Map::from_iter([(OWNING_TEAMS_KEY.to_string(), json!([7]))]);
+        assert!(picked_teams(&sent).is_err());
+        assert_eq!(picked_teams(&Map::new())?, None);
+        Ok(())
+    }
 }

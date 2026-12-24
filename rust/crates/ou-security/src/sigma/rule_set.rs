@@ -11,7 +11,7 @@ use super::{
 };
 use crate::log_parsers::js::{js_len, js_string_to_number, js_trim};
 use crate::mitre::extract_mitre_from_sigma_tags;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The most documents one detection rule holds.
 pub const MAX_DOCUMENTS: usize = 25;
@@ -108,6 +108,7 @@ fn read_names(
         Some(value) => std::slice::from_ref(value),
     };
     let mut names: Vec<String> = Vec::new();
+    let mut known: HashSet<String> = HashSet::new();
     for item in items {
         if matches!(
             item,
@@ -121,7 +122,7 @@ fn read_names(
         if name.is_empty() {
             return Err(format!("Sigma correlation: {what} has an empty entry."));
         }
-        if !names.contains(&name) {
+        if known.insert(name.clone()) {
             names.push(name);
         } else if refuses_twice {
             return Err(format!("Sigma correlation: {what} names \"{name}\" twice."));
@@ -997,5 +998,19 @@ correlation:
         assert!(count_meets(5, &between) && count_meets(9, &between));
         assert!(!count_meets(4, &between) && !count_meets(10, &between));
         assert_eq!(minimum_count(&[]), 1);
+    }
+
+    #[test]
+    fn many_names_of_a_correlation_are_read_in_a_time_in_line_with_their_number() -> TestResult {
+        let names: Vec<String> = (0..300_000).map(|n| format!("rule_{n}")).collect();
+        let texts = names.iter().chain(&names[..1]).cloned();
+        let twice = YamlValue::List(texts.map(YamlValue::Text).collect());
+        assert_eq!(read_names(Some(&twice), "rules", false)?, names);
+        let refused = read_names(Some(&twice), "rules", true);
+        assert_eq!(
+            refused.err().as_deref(),
+            Some("Sigma correlation: rules names \"rule_0\" twice.")
+        );
+        Ok(())
     }
 }
