@@ -1637,6 +1637,65 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
     Ok(())
 }
 
+/// `#17800`: a webhook's host name that cannot be used is explained on a server of one's own.
+/// Where private addresses are blocked for everyone, as on OneUptime Cloud, the step says only
+/// that the address could not be reached. An address written as a number is explained everywhere.
+#[tokio::test]
+async fn a_webhooks_host_name_is_explained_only_where_the_network_is_the_readers_own() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut w = world(&pool).await?;
+    let hook = |id: &str, url: &str| {
+        let mut hook = step(id, "Send Webhook", json!({ "url": url }));
+        hook["continueOnFailure"] = json!(true);
+        hook
+    };
+    let playbook = w
+        .playbook(
+            "Hand on",
+            json!([
+                hook("name", "https://hooks.example.invalid/case"),
+                hook("number", "https://10.0.3.7/case"),
+            ]),
+        )
+        .await?;
+    for (setting, value, why) in [
+        (
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            "false",
+            "hostname could not be resolved via DNS.",
+        ),
+        (
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            "true",
+            "could not be reached.",
+        ),
+        ("BILLING_ENABLED", "true", "could not be reached."),
+    ] {
+        let env = [("HOST", "oneuptime.example.com"), (setting, value)];
+        w.deps = w.deps.clone().with_env(EnvSource::from_pairs(env));
+        let run = w.start(playbook).await?;
+        assert_eq!(w.run_queued().await?, 1);
+        let words = w.step_words(run).await?;
+        let could_not = |host: &str| format!("The webhook could not be sent to https://{host}/•••");
+        assert_eq!(
+            words[0],
+            format!("{}: Webhook URL {why}", could_not("hooks.example.invalid")),
+            "{setting}={value}"
+        );
+        let number = format!(
+            "{}: Webhook URL points to a private network address and is not allowed.",
+            could_not("10.0.3.7")
+        );
+        assert!(
+            words[1].starts_with(&number),
+            "{setting}={value}: {}",
+            words[1]
+        );
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------
 // The steps that look into the case
 // ---------------------------------------------------------------------------------------
