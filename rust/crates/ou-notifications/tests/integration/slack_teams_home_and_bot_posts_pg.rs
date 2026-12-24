@@ -843,8 +843,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         assert!(home.contains(uid) && home.contains(shown), "{home}");
     }
 
-    // app_mention when chat_ai is None -> posts CHAT_AI_NOT_AVAILABLE
-    let before = slack_calls.lock().len();
+    // app_mention when chat_ai is None -> tells whoever asked CHAT_AI_NOT_AVAILABLE
     let r = slack_post(
         &app_no_ai,
         "/api/slack/events",
@@ -864,10 +863,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK);
-    let posted_no_ai = slack_calls.lock()[before..]
-        .iter()
-        .any(|c| c.path == "/chat.postMessage" && c.body_text.contains(CHAT_AI_NOT_AVAILABLE));
-    assert!(posted_no_ai, "expected CHAT_AI_NOT_AVAILABLE reply");
+    answered(&slack_calls, "/chat.postEphemeral", CHAT_AI_NOT_AVAILABLE).await;
 
     // reaction_added (pushpin -> internal note, mega -> public note, viewer -> ephemeral refusal)
     for (uid, emoji, ts) in [
@@ -2577,7 +2573,7 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
     assert_eq!(hist.len(), 1);
     assert_eq!(
         slack
-            .conversations_replies("xoxb-1", "CNEW01", "1700000005.000000", 5)
+            .conversations_replies("xoxb-1", "CNEW01", "1700000005.000000")
             .await?
             .len(),
         1
