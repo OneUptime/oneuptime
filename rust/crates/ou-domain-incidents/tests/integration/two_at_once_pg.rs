@@ -313,12 +313,11 @@ async fn escalating_as_the_job_moves_the_run_on_pages_one_level() -> TestResult 
         })
         .await?;
         w.run_job(6).await?;
-        assert_eq!(w.wait_for_people(kind, record, 2).await?, ["Ada", "Bob"]);
+        assert_eq!(w.wait_for_people(kind, record, 1).await?, ["Bob"]);
 
         slow.goes_on().await?;
         let escalated = escalating.await??;
         w.settle().await;
-        // Ada's own message says by now that she passed it on.
         assert_eq!(
             w.people_notified(kind, record).await?,
             ["Bob"],
