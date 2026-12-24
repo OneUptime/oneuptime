@@ -135,9 +135,9 @@ fn shown(view: &Value, list: &str, field: &str) -> Vec<String> {
         .collect()
 }
 
-/// Lets nobody write to `table` until it is given back: who has to stands between having read the
-/// conversation and writing to it.
-async fn hold(pool: &PgPool, table: &str) -> TestResult<Transaction<'static, Postgres>> {
+/// Lets nobody write to `table` until it is given back: who has to stands between having read what
+/// is there and writing to it.
+pub(crate) async fn hold(pool: &PgPool, table: &str) -> TestResult<Transaction<'static, Postgres>> {
     let mut held = pool.begin().await?;
     let sql = format!(r#"LOCK TABLE "{table}" IN EXCLUSIVE MODE"#);
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -147,7 +147,7 @@ async fn hold(pool: &PgPool, table: &str) -> TestResult<Transaction<'static, Pos
 }
 
 /// Waits until what `sql` asks is so.
-async fn until(pool: &PgPool, sql: &'static str, about: &str) -> TestResult {
+pub(crate) async fn until(pool: &PgPool, sql: &'static str, about: &str) -> TestResult {
     for _ in 0..1500 {
         if sqlx::query_scalar(sql).bind(about).fetch_one(pool).await? {
             return Ok(());
@@ -158,7 +158,7 @@ async fn until(pool: &PgPool, sql: &'static str, about: &str) -> TestResult {
 }
 
 /// Whether somebody waits to write to a table.
-const SOMEBODY_WAITS: &str = r#"SELECT EXISTS (
+pub(crate) const SOMEBODY_WAITS: &str = r#"SELECT EXISTS (
     SELECT 1 FROM pg_locks
     WHERE NOT granted AND "relation" = to_regclass($1)
       AND "database" = (SELECT oid FROM pg_database WHERE datname = current_database()))"#;
