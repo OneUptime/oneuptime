@@ -6,34 +6,21 @@
 //! its monitors keep the status they last had. The server that hears such a probe check in, or
 //! hands a monitor out again, queues this job with the monitors it is about.
 
+use super::owner_notices::{tell_owners, Notice, ToldMonitor};
 use crate::cron::{HandlerError, WorkerJobContext};
-use crate::executors::owner_notifications::{
-    build_whatsapp_payload, render_safe_markdown, resolve_resource_owners,
-};
+use crate::executors::owner_notifications::{build_whatsapp_payload, render_safe_markdown};
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::owner_words::{call, sms, OwnerPush};
 use crate::queues::QueueName;
-use crate::user_notifications::{
-    NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
-    UserNotificationService,
-};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::InteractionProps;
 use ou_jobs::EnqueueJob;
-use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
 use serde_json::{json, Map, Value};
-use sqlx::Row;
 use uuid::Uuid;
 
 /// The job's name.
 pub const NO_PROBE_CAN_CHECK_JOB_NAME: &str = "Monitor:SayWhetherAProbeCanCheck";
-
-/// The setting a monitor's owners turn these notices on and off with
-/// (`SEND_MONITOR_NOTIFICATION_WHEN_NO_PROBES_ARE_MONITORING_THE_MONITOR`).
-const EVENT_NO_PROBE_MONITORS: &str =
-    "Send monitor notification when no probes are monitoring the monitor";
 
 /// The column that says why.
 const REASON_COLUMN: &str = "noProbeCanCheckReason";
@@ -98,7 +85,10 @@ pub(super) async fn say_whether_a_probe_can_check(
         };
         if has_changed {
             changed += 1;
-            tell_owners(deps, monitor_id, reason).await;
+            tell_owners(deps, NO_PROBE_CAN_CHECK_JOB_NAME, monitor_id, |monitor| {
+                notice(monitor, reason)
+            })
+            .await;
         }
     }
     Ok(changed)
@@ -160,137 +150,38 @@ async fn write_reason(
     Ok(written > 0)
 }
 
-/// Tells the monitor's owners, or its project's when it has none, that no probe can check it, for
-/// `reason`, or that one checks it again. What fails is logged: the monitor's page says it too.
-async fn tell_owners(deps: &ExecutorDeps, monitor_id: Uuid, reason: Option<&str>) {
-    let notices = match notices(deps, monitor_id, reason).await {
-        Ok(notices) => notices,
-        Err(error) => {
-            tracing::error!(
-                monitor_id = %monitor_id,
-                error = %error,
-                "{NO_PROBE_CAN_CHECK_JOB_NAME}: could not read whom to tell"
-            );
-            return;
-        }
-    };
-    let service = UserNotificationService::from_executor_deps(deps);
-    for notice in &notices {
-        if let Err(error) = service.send_user_notification(notice).await {
-            tracing::warn!(
-                monitor_id = %monitor_id,
-                user_id = %notice.user_id,
-                error = %error,
-                "{NO_PROBE_CAN_CHECK_JOB_NAME}: an owner could not be told"
-            );
-        }
-    }
-}
-
-/// The notice of each of the monitor's owners.
-async fn notices(
-    deps: &ExecutorDeps,
-    monitor_id: Uuid,
-    reason: Option<&str>,
-) -> Result<Vec<SendUserNotificationRequest>, sqlx::Error> {
-    let Some(monitor) = sqlx::query(
-        r#"SELECT m."name", m."description", m."monitorType", m."projectId",
-                  p."name" AS "projectName"
-           FROM "Monitor" m
-           INNER JOIN "Project" p ON p."_id" = m."projectId" AND p."deletedAt" IS NULL
-           WHERE m."_id" = $1 AND m."deletedAt" IS NULL"#,
-    )
-    .bind(monitor_id)
-    .fetch_optional(&deps.pool)
-    .await?
-    else {
-        return Ok(Vec::new());
-    };
-    let text = |column: &str| -> Result<String, sqlx::Error> {
-        Ok(monitor
-            .try_get::<Option<String>, _>(column)?
-            .unwrap_or_default())
-    };
-    let project_id: Uuid = monitor.try_get("projectId")?;
-    let (owners, are_project_owners) = resolve_resource_owners(
-        &deps.pool,
-        project_id,
-        "MonitorOwnerUser",
-        "MonitorOwnerTeam",
-        "monitorId",
-        monitor_id,
-        true,
-    )
-    .await?;
-
-    let name = text("name")?;
-    let link = format!(
-        "{}/dashboard/{project_id}/monitors/{monitor_id}",
-        deps.public_base_url()
-    );
-    let words = Words::of(&name, reason, &link);
+/// Says that no probe can check the monitor, for `reason`, or that one checks it again.
+fn notice(monitor: &ToldMonitor, reason: Option<&str>) -> Notice {
+    let words = Words::of(&monitor.name, reason, &monitor.link);
+    let description = render_safe_markdown(&monitor.description);
     let mut vars = Map::new();
     for (key, value) in [
-        ("title", words.sentence.clone()),
-        ("monitorName", name),
-        ("currentStatus", words.probe_status),
-        ("projectName", text("projectName")?),
-        (
-            "monitorDescription",
-            render_safe_markdown(&text("description")?),
-        ),
-        ("monitorViewLink", link.clone()),
-        ("monitorDestination", String::new()),
-        ("requestType", String::new()),
-        ("monitorType", text("monitorType")?),
+        ("title", words.sentence.as_str()),
+        ("monitorName", &monitor.name),
+        ("currentStatus", &words.probe_status),
+        ("projectName", &monitor.project_name),
+        ("monitorDescription", &description),
+        ("monitorViewLink", &monitor.link),
+        ("monitorDestination", ""),
+        ("requestType", ""),
+        ("monitorType", &monitor.monitor_type),
     ] {
-        vars.insert(key.to_string(), Value::String(value));
+        vars.insert(key.to_string(), json!(value));
     }
-    if !are_project_owners {
+    if monitor.has_owners {
         vars.insert("isOwner".to_string(), json!("true"));
     }
-    let push = OwnerPush::generic(
-        words.subject.clone(),
-        format!("{} Click to view details.", words.sentence),
-        Some(&link),
-    )
-    .with_tag("monitor-probe-status");
-    push.carry_data_in(&mut vars);
-
-    Ok(owners
-        .into_iter()
-        .map(|user_id| SendUserNotificationRequest {
-            project_id,
-            user_id,
-            event_type: EVENT_NO_PROBE_MONITORS.to_string(),
-            channels: NotificationChannelsScope::All,
-            email_envelope: EmailEnvelope {
-                subject: words.subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("MonitorProbesStatus.hbs".to_string()),
-                vars: vars.clone(),
-                body: None,
-                language: None,
-            },
-            sms_message: sms(&words.sentence),
-            call_message: call(&words.sentence),
-            push_title: push.title.clone(),
-            push_body: push.body.clone(),
-            push_url: push.url.clone(),
-            whatsapp: Some(build_whatsapp_payload(
-                words.whatsapp,
-                &words.whatsapp_values,
-            )),
-            telegram_html: None,
-            workspace_markdown: None,
-            about: NotificationAbout {
-                project_id: Some(project_id),
-                user_id: Some(user_id),
-                monitor_id: Some(monitor_id),
-                ..NotificationAbout::default()
-            },
-        })
-        .collect())
+    Notice {
+        subject: words.subject,
+        sentence: words.sentence,
+        email_template: "MonitorProbesStatus.hbs",
+        email_vars: vars,
+        push_tag: "monitor-probe-status",
+        whatsapp: Some(build_whatsapp_payload(
+            words.whatsapp,
+            &words.whatsapp_values,
+        )),
+    }
 }
 
 /// What a notice says of one monitor.
