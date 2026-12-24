@@ -1,6 +1,7 @@
 //! Probe disconnection grace, silence cutoff, and status-change notifications.
 
 use super::affected_monitors::tell_owners_of_affected_monitors;
+use super::probe_behind_notice::BehindNews;
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
@@ -322,10 +323,12 @@ impl ProbeFlipCandidate {
 }
 
 /// Tells the probe's owners, or the project's when it has none, that it connected or
-/// disconnected, and since when: in their own time zone and on their own clock.
+/// disconnected, or that it is behind on its network devices, and since when: in their own time
+/// zone and on their own clock.
 pub(super) async fn notify_probe_owners_on_status_change(
     deps: &ExecutorDeps,
     probe: &ProbeFlipCandidate,
+    behind: Option<&BehindNews>,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     let Some(project_id) = probe.project_id else {
@@ -375,7 +378,7 @@ pub(super) async fn notify_probe_owners_on_status_change(
         .flatten()
         .unwrap_or_else(|| "Project".to_string());
 
-    let status = probe.status_label();
+    let status = behind.map_or_else(|| probe.status_label(), |_| "Behind");
     let probe_name = probe.shown_name();
     let probe_description = if probe.description.trim().is_empty() {
         "No description provided".to_string()
@@ -387,8 +390,15 @@ pub(super) async fn notify_probe_owners_on_status_change(
         deps.public_base_url(),
         probe.id
     );
-    let last_alive = probe.last_alive.unwrap_or(now);
+    let since = behind.map_or(probe.last_alive.unwrap_or(now), |behind| behind.since);
     let sentence = format!("Probe {probe_name} is {status}.");
+    let (sms, call) = match behind {
+        Some(behind) => (
+            format!("Probe {probe_name} is {status} {}", behind.in_an_sms),
+            format!("{sentence} {}", behind.in_a_call),
+        ),
+        None => (sentence.clone(), sentence),
+    };
 
     let notif_service = UserNotificationService::from_executor_deps(deps);
     for user_id in owner_ids {
@@ -402,7 +412,10 @@ pub(super) async fn notify_probe_owners_on_status_change(
         set("probeDescription", probe_description.clone());
         set("projectName", project_name.clone());
         set("probeStatus", status.to_string());
-        set("lastAlive", date_for(last_alive, &prefs));
+        set("lastAlive", date_for(since, &prefs));
+        if let Some(behind) = behind {
+            set("statusDetails", behind.in_an_email.clone());
+        }
         set("viewProbesLink", view_probes_link.clone());
         if has_explicit_owners {
             set("isOwner", "true".to_string());
@@ -421,9 +434,9 @@ pub(super) async fn notify_probe_owners_on_status_change(
                 body: None,
                 language: None,
             },
-            sms_message: build_notification_sms(&sentence),
+            sms_message: build_notification_sms(&sms),
             call_message: format!(
-                "This is a message from OneUptime. {sentence} To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
+                "This is a message from OneUptime. {call} To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
             ),
             push_title: format!("Probe {status}: {probe_name}"),
             push_body: format!(
@@ -621,7 +634,7 @@ pub(super) async fn update_probe_connection_status(
                 any_real_transition = true;
                 let told = [
                     tell_owners_of_affected_monitors(deps, &candidate, &changed_monitors).await,
-                    notify_probe_owners_on_status_change(deps, &candidate, now).await,
+                    notify_probe_owners_on_status_change(deps, &candidate, None, now).await,
                 ];
                 for err in told.into_iter().filter_map(Result::err) {
                     tracing::error!(

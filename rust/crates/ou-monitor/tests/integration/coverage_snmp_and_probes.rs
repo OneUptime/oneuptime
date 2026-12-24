@@ -759,7 +759,15 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
     assert!(probe_backlog_in_minutes(&behind_probe).is_some());
     // WaitingForProbe
     assert_eq!(
-        classify_stale_poll(&base_dev, Some(&behind_probe), now, cutoff, backlog_cutoff).state,
+        classify_stale_poll(
+            &base_dev,
+            Some(&behind_probe),
+            now,
+            cutoff,
+            backlog_cutoff,
+            now
+        )
+        .state,
         StalePollState::WaitingForProbe
     );
     // Stale beyond backlog
@@ -769,7 +777,8 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
             Some(&behind_probe),
             now,
             cutoff,
-            Some(now - ChronoDuration::minutes(20))
+            Some(now - ChronoDuration::minutes(20)),
+            now
         )
         .state,
         StalePollState::Stale
@@ -780,16 +789,16 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
         ..behind_probe.clone()
     };
     assert!(
-        classify_stale_poll(&base_dev, Some(&disc_probe), now, cutoff, None)
+        classify_stale_poll(&base_dev, Some(&disc_probe), now, cutoff, None, now)
             .reason
-            .is_some_and(|r| r.contains("last alive"))
+            .is_some_and(|r| r.contains("last checked in at"))
     );
     let disc_no_alive = StalePollProbe {
         last_alive: None,
         ..disc_probe
     };
     assert!(
-        classify_stale_poll(&base_dev, Some(&disc_no_alive), now, cutoff, None)
+        classify_stale_poll(&base_dev, Some(&disc_no_alive), now, cutoff, None, now)
             .reason
             .is_some_and(|r| r.contains("disconnected"))
     );
@@ -799,26 +808,26 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
         ..behind_probe
     };
     assert!(
-        classify_stale_poll(&base_dev, Some(&ok_probe), now, cutoff, None)
+        classify_stale_poll(&base_dev, Some(&ok_probe), now, cutoff, None, now)
             .reason
             .is_some()
     );
-    assert!(classify_stale_poll(&base_dev, None, now, cutoff, None)
+    assert!(classify_stale_poll(&base_dev, None, now, cutoff, None, now)
         .reason
         .is_some());
     // Empty hostname & no probe_id
     base_dev.hostname = Some("  ".to_string());
-    assert!(classify_stale_poll(&base_dev, None, now, cutoff, None)
+    assert!(classify_stale_poll(&base_dev, None, now, cutoff, None, now)
         .reason
-        .is_some_and(|r| r.contains("no hostname")));
+        .is_some_and(|r| r.contains("It has no hostname")));
     base_dev.probe_id = None;
-    assert!(classify_stale_poll(&base_dev, None, now, cutoff, None)
+    assert!(classify_stale_poll(&base_dev, None, now, cutoff, None, now)
         .reason
         .is_some_and(|r| r.contains("No probe")));
     // OnTime
     base_dev.last_polled_at = Some(now);
     assert_eq!(
-        classify_stale_poll(&base_dev, None, now, cutoff, None).state,
+        classify_stale_poll(&base_dev, None, now, cutoff, None, now).state,
         StalePollState::OnTime
     );
     assert!(step_can_say_unreachable(&json!({
@@ -998,7 +1007,6 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
     assert_eq!(eff_tables.len(), 1);
 
     let dev_id = Uuid::new_v4();
-    let gone_dev_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "NetworkDevice" (
                "_id", "version", "projectId", "probeId", "name", "slug", "hostname", "otherAddresses",
@@ -1020,7 +1028,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         "_type": "MonitorSteps",
         "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": {
             "id": "s-nd",
-            "networkDeviceId": dev_id.to_string(),
+            "networkDeviceMonitor": { "networkDeviceId": dev_id.to_string() },
             "monitorCriteria": { "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": [{
                 "_type": "MonitorCriteriaInstance", "value": {
                     "id": "c-off", "name": "Offline", "changeMonitorStatus": true, "monitorStatusId": down_id.to_string(),
@@ -1033,18 +1041,6 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         .bind(mon_id).bind(project_id).bind(format!("ndm-{}", mon_id.simple()))
         .bind(monitor_type::NETWORK_DEVICE).bind(op_id).bind(&mon_steps)
         .execute(&pool).await?;
-    sqlx::query(
-        r#"INSERT INTO "MonitorNetworkDevice" ("_id", "version", "projectId", "monitorId", "networkDeviceId")
-           VALUES ($1, 1, $2, $3, $4), ($5, 1, $2, $3, $6)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(mon_id)
-    .bind(dev_id)
-    .bind(Uuid::new_v4())
-    .bind(gone_dev_id)
-    .execute(&pool)
-    .await?;
 
     // Hydrate network device monitor steps
     let key_secrets = KeySecrets::new("cov-m3-secret", None);
@@ -1143,7 +1139,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         Arc::new(LocalCacheBackend::new(1024)),
     );
 
-    // Run stale poll sweep (hits stale device + gone device, then deduplicates on pass 2)
+    // Run stale poll sweep (hits stale device, then deduplicates on pass 2)
     let cov = ReceivingCoverage::new(pool.clone());
     let dedupe_cache = LocalCacheBackend::new(1024);
     let sweep1 =

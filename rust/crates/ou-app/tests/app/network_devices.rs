@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::support::{composition, on_a_stack_of_its_own, post_json, Services, TestResult, LIMIT};
 
 mod poll_times;
+mod probe_behind;
 mod probe_work;
 mod site_defaults;
 mod sites;
