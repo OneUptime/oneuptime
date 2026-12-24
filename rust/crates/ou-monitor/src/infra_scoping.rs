@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use ou_db_ch::{AggregationInterval, ClickHouseClient};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
@@ -375,55 +375,50 @@ fn bucket_ms_sql(bucket_secs: Option<i64>, read_at: DateTime<Utc>) -> String {
     )
 }
 
-/// Extracts group-by attribute keys from `metricQueryData`, checking `groupByAttributeKeys`
-/// first (what Dashboard & all built-in templates save), then unioning `groupBy` / `groupByAttribute`.
-pub fn extract_group_by_keys(obj: Option<&Map<String, Value>>) -> Vec<String> {
-    let Some(obj) = obj else {
+/// The attributes a metric query is grouped by, each one once: those of `groupByAttributeKeys`,
+/// as every monitor is saved, and those of the older `groupBy` and `groupByAttribute`.
+///
+/// `groupBy` can also hold `name` and `time`, which are columns there. As an attribute `name` is a
+/// systemd unit, a container or a volume like any other.
+pub fn extract_group_by_keys(query: Option<&Map<String, Value>>) -> Vec<String> {
+    let Some(query) = query else {
         return Vec::new();
     };
-    let mut keys: Vec<String> = Vec::new();
-    let mut push_unique = |raw: &str| {
-        let trimmed = raw.trim();
-        let clean = trimmed.strip_prefix("attributes.").unwrap_or(trimmed);
-        if !clean.is_empty()
-            && clean != "time"
-            && clean != "name"
-            && !keys.iter().any(|k| k == clean)
-        {
-            keys.push(clean.to_string());
-        }
+    let of = |key: &str| query.get(key);
+    let texts = |list: Option<&Value>| -> Vec<String> {
+        let items = list.and_then(Value::as_array).into_iter().flatten();
+        items
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
     };
+    let mut keys = texts(of("groupByAttributeKeys"));
+    let mut of_columns = texts(of("groupBy"));
+    let chosen = of("groupBy")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten();
+    of_columns.extend(
+        chosen
+            .filter(|(_, is_chosen)| **is_chosen == Value::Bool(true))
+            .map(|(column, _)| column.clone()),
+    );
+    of_columns.retain(|key| !matches!(attribute_name(key), "time" | "name"));
+    keys.append(&mut of_columns);
+    keys.extend(non_empty_str(of("groupByAttribute")).map(str::to_string));
 
-    if let Some(Value::Array(arr)) = obj.get("groupByAttributeKeys") {
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                push_unique(s);
-            }
-        }
-    }
-    if let Some(gb) = obj.get("groupBy") {
-        match gb {
-            Value::Object(map) => {
-                for (k, v) in map {
-                    if v == &Value::Bool(true) {
-                        push_unique(k);
-                    }
-                }
-            }
-            Value::Array(arr) => {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
-                        push_unique(s);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(attr) = non_empty_str(obj.get("groupByAttribute")) {
-        push_unique(attr);
-    }
-    keys
+    let mut seen = HashSet::new();
+    keys.iter()
+        .map(|key| attribute_name(key))
+        .filter(|key| !key.is_empty() && seen.insert(*key))
+        .map(str::to_string)
+        .collect()
+}
+
+/// An attribute without the prefix that says it is one.
+fn attribute_name(key: &str) -> &str {
+    let key = key.trim();
+    key.strip_prefix("attributes.").unwrap_or(key)
 }
 
 /// Resolves live resource identifier from PG `"resourceId"` when set on a monitor step

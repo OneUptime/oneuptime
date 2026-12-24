@@ -208,8 +208,8 @@ fn plan_records<'a>(
 
 impl MonitorRecords {
     /// The records of `kind` the criteria opens for `series`, all of which met it
-    /// ([`plan_records`]). None when it opens none of the kind, a switch turns them off or a
-    /// parent monitor suppresses them.
+    /// ([`plan_records`]), but for those a parent monitor speaks for. None when it opens none of
+    /// the kind or a switch turns them off.
     pub(crate) fn records_to_open<'a>(
         &self,
         kind: RecordKind,
@@ -221,12 +221,13 @@ impl MonitorRecords {
         if !truthy(criteria.get(kind.creates_key())) || self.is_disabled(kind) {
             return Vec::new();
         }
-        if suppression.is_suppressed() {
+        let is_told = |one: &&SeriesToOpen<'a>| !suppression.speaks_for(one.labels);
+        let told: Vec<SeriesToOpen<'a>> = series.iter().filter(is_told).copied().collect();
+        if told.len() < series.len() {
             let (noun, reason) = (kind.noun(), suppression.reason());
             tracing::debug!("Skipping {noun} creation: {reason}.");
-            return Vec::new();
         }
-        plan_records(kind, criteria, open, series)
+        plan_records(kind, criteria, open, &told)
     }
 
     /// Opens a record [`Self::records_to_open`] listed: its id, or `None` when it could not be

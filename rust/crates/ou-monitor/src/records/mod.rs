@@ -481,11 +481,26 @@ pub struct SuppressingParent {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DependencySuppression {
     pub suppressing_parents: Vec<SuppressingParent>,
+    /// The series of a grouped monitor the parents speak for, when those are not all of them.
+    pub(crate) only_series: Option<SeriesOfParents>,
 }
 
 impl DependencySuppression {
     pub fn is_suppressed(&self) -> bool {
         !self.suppressing_parents.is_empty()
+    }
+
+    /// Whether the parents keep the monitor from opening anything
+    /// (`MonitorDependencyRule.isWholeMonitorSuppressed`).
+    pub(crate) fn is_of_every_series(&self) -> bool {
+        self.is_suppressed() && self.only_series.is_none()
+    }
+
+    /// Whether nothing is to be opened for the series with `labels`, or for a check that is not
+    /// split into series (`MonitorDependencyRule.isSeriesSuppressed`).
+    pub(crate) fn speaks_for(&self, labels: Option<&Map<String, Value>>) -> bool {
+        let of_some = self.only_series.as_ref().zip(labels);
+        self.is_suppressed() && of_some.is_none_or(|(series, labels)| series.include(labels))
     }
 
     /// `MonitorDependencyRule.buildSuppressionReason`.
@@ -852,11 +867,13 @@ fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
 }
 
 mod check_of_series;
+mod cloud_parents;
 mod formatting;
 mod series_pass;
 mod series_rollup;
 mod store;
 
+use cloud_parents::SeriesOfParents;
 use formatting::*;
 pub use formatting::{
     email_message_fingerprint, extract_email_thread_fingerprints, is_auto_reply_email,
@@ -893,10 +910,12 @@ mod tests {
         };
         let one = DependencySuppression {
             suppressing_parents: vec![parent("Database")],
+            ..DependencySuppression::default()
         };
         assert_eq!(one.reason(), "parent monitor \"Database\" is Offline");
         let two = DependencySuppression {
             suppressing_parents: vec![parent("Database"), parent("Cache")],
+            ..DependencySuppression::default()
         };
         assert_eq!(
             two.reason(),

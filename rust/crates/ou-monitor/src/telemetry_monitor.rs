@@ -42,6 +42,7 @@ mod extra_monitors;
 mod metric_arrivals;
 mod metric_baselines;
 mod metric_queries;
+mod openstack_machines;
 mod queries;
 mod resource_heartbeat;
 mod workflow_email;

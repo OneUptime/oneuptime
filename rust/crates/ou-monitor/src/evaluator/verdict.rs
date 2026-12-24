@@ -1,6 +1,6 @@
 use super::opening::{
-    opening_of, opens_for, series_by_criteria, series_to_open, OpeningPass, SeriesClaims,
-    SeriesOfCriteria, ToOpen,
+    opening_of, opens_for, record_kept_by_parents, series_by_criteria, series_to_open, OpeningPass,
+    SeriesClaims, SeriesOfCriteria, ToOpen,
 };
 use super::*;
 use crate::records::{steps_of_row, EmailReplyNote, SeriesToOpen};
@@ -334,9 +334,7 @@ impl PgMonitorEvaluator {
             .collect();
         let any_opens = !opening_matches.is_empty();
         let suppression = if any_opens {
-            self.records
-                .dependency_suppression(judged.monitor_id)
-                .await?
+            self.parents_in_the_way(judged).await?
         } else {
             DependencySuppression::default()
         };
@@ -418,12 +416,10 @@ impl PgMonitorEvaluator {
                         .apply_status(judged, status_criteria, root_cause)
                         .await?;
                 }
-            } else if !preserve_on_silence
-                && incidents.open.is_empty()
-                && alerts.open.is_empty()
-                && evaluation.incidents_opened.is_empty()
-                && evaluation.alerts_opened.is_empty()
-            {
+            } else if !preserve_on_silence {
+                // What is still open does not say where the monitor stands (`setStatusOfCheck`):
+                // an incident can wait for somebody to close it, and a criteria that only alerts
+                // changes no status.
                 if let Some(default) = judged
                     .default_status
                     .as_deref()
@@ -465,6 +461,7 @@ impl PgMonitorEvaluator {
         let suppressed = &maintenance.suppressed_series_fingerprints;
         let mut to_open = Vec::new();
         let mut left_out = Vec::new();
+        let mut kept_by_parents = Vec::new();
         // An incident and an alert of one series may come from two criteria, when one of them
         // opens only the other kind: each kind has claims of its own, and a criteria that opens
         // none of a kind claims nothing of it.
@@ -483,6 +480,15 @@ impl PgMonitorEvaluator {
                     .into_iter()
                     .partition(|one| suppressed.contains(&one.fingerprint));
                 left_out.extend(under_maintenance.into_iter().map(|one| (kind, one)));
+                if pass.suppression.is_of_every_series() {
+                    kept_by_parents.push((kind, None));
+                } else {
+                    let waiting = series.iter();
+                    let waiting =
+                        waiting.filter(|one| pass.suppression.speaks_for(Some(&one.labels)));
+                    kept_by_parents
+                        .extend(waiting.map(|one| (kind, Some(one.fingerprint.as_str()))));
+                }
                 to_open.push(ToOpen {
                     kind,
                     criteria: of_criteria.criteria,
@@ -502,6 +508,9 @@ impl PgMonitorEvaluator {
         .await?;
         for (kind, one) in left_out {
             record_series_suppressed(summary, kind, &one.fingerprint, judged.now);
+        }
+        for (kind, series) in kept_by_parents {
+            record_kept_by_parents(summary, kind, pass.suppression, series, judged.now);
         }
         Ok(())
     }
@@ -540,9 +549,7 @@ impl PgMonitorEvaluator {
             && (truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts")));
 
         let suppression = if opens {
-            self.records
-                .dependency_suppression(judged.monitor_id)
-                .await?
+            self.parents_in_the_way(judged).await?
         } else {
             DependencySuppression::default()
         };
@@ -680,6 +687,13 @@ impl PgMonitorEvaluator {
         if opens && maintenance.is_monitor_suppressed() {
             record_monitor_suppressed(summary, criteria, &maintenance, judged.now);
             return Ok(());
+        }
+        if suppression.is_suppressed() {
+            for kind in [RecordKind::Incident, RecordKind::Alert] {
+                if truthy(criteria.get(kind.creates_key())) {
+                    record_kept_by_parents(summary, kind, &suppression, None, judged.now);
+                }
+            }
         }
         let is_open_for_every_email = judged.monitor.identity.monitor_type
             == monitor_type::INCOMING_EMAIL

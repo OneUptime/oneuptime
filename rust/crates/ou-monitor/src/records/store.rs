@@ -65,7 +65,7 @@ fn has_stopped_breaching(
 /// Reads and writes a monitor's incidents and alerts.
 #[derive(Clone)]
 pub struct MonitorRecords {
-    pool: PgPool,
+    pub(super) pool: PgPool,
     service: Arc<PgService>,
     clickhouse: Option<ClickHouseClient>,
     incidents_disabled: bool,
