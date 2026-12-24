@@ -429,6 +429,25 @@ async fn a_backup_is_checked_at_the_destination_before_it_is_one() -> TestResult
         assert_eq!(run.says("verify-backup"), error);
         assert!(acme.storage.keys().is_empty());
     }
+    // It is there, at its size, but cannot be read back, or is not what was written.
+    acme.storage
+        .refuse("GET oneuptime/", 1, 403, "AccessDenied");
+    let run = acme.back_up(true).await?;
+    assert!(
+        run.error()
+            .contains(" did not let this key read the backup "),
+        "{}",
+        run.error()
+    );
+    acme.storage
+        .answer(answer("GET oneuptime/", 200, "not what was written"));
+    let run = acme.back_up(true).await?;
+    assert_eq!(
+        run.error(),
+        "pg_restore: error: input file does not appear to be a valid archive."
+    );
+    assert_eq!(format!("{}.", run.says("verify-backup")), run.error());
+    assert!(acme.storage.keys().is_empty());
     acme.clickhouse
         .script(vec![vec![status("BACKUP_CREATED", "", 3, 3000)]]);
     let run = acme.back_up(true).await?;
@@ -817,19 +836,7 @@ printf ' and the rest'
     )?;
     let id = acme.queue_backup(true).await?;
     acme.tick().await?;
-    let mut seen = Vec::new();
-    while acme.scheduler.current_run_id().is_some() {
-        let run = acme.run(id).await?;
-        let step = run
-            .steps
-            .as_ref()
-            .and_then(|steps| steps.as_array()?.get(1).cloned())
-            .unwrap_or_default();
-        if step["status"] == json!("running") {
-            seen.push(step["progress"].clone());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let seen = acme.progress_of(id, "back-up-postgres").await?;
     assert!(
         seen.iter()
             .any(|progress| progress["doneBytes"] == json!(10)
@@ -839,6 +846,45 @@ printf ' and the rest'
         "{seen:?}"
     );
     assert_eq!(acme.run(id).await?.status, "succeeded");
+    Ok(())
+}
+
+/// A backup stopped while its dump goes up leaves none of it: neither a file, nor the parts of
+/// one, which a storage keeps, and charges for, without listing them.
+#[tokio::test]
+async fn a_backup_cancelled_while_its_dump_goes_up_leaves_no_part_of_it() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    // Two parts of 16 MiB, and more to come.
+    acme.tools.write(
+        "pg_dump",
+        r#"
+[ "$1" = "--version" ] && echo "pg_dump (PostgreSQL) 18.1" && exit 0
+head -c 33554433 /dev/zero
+exec sleep 60
+"#,
+    )?;
+    let id = acme.queue_backup(false).await?;
+    acme.tick().await?;
+    while acme.storage.unfinished_uploads() == 0 && acme.scheduler.current_run_id().is_some() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    sqlx::query(r#"UPDATE "BackupRun" SET "cancelRequestedAt" = NOW() WHERE _id = $1"#)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    acme.scheduler.wait_for_current_run().await;
+    let run = acme.run(id).await?;
+    assert_eq!(run.status, "cancelled", "{run:?}");
+    assert_eq!(
+        run.error(),
+        "The backup was cancelled. Nothing it wrote was kept."
+    );
+    assert_eq!(acme.storage.unfinished_uploads(), 0);
+    assert!(acme.storage.keys().is_empty());
     Ok(())
 }
 
