@@ -19,6 +19,7 @@ use crate::ssh_step::{
 };
 use crate::step_dirs::{step_dir, PrivateDir, KUBECONFIG_DIRS};
 use async_trait::async_trait;
+use ou_config::js_json::{self, JsValue};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use parking_lot::RwLock;
@@ -109,7 +110,7 @@ impl DefaultJsStepEvaluator {
             OWN_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT
         };
         SandboxOptions {
-            args: args.clone(),
+            args: args.into(),
             script_timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
             fuel_limit: u64::MAX,
             memory_limit_bytes: JAVASCRIPT_STEP_MEMORY_LIMIT_BYTES,
@@ -146,11 +147,8 @@ pub fn javascript_step_outcome(result: SandboxResult) -> RunnerJobResult {
     let mut lines = result.log_messages;
     if result.has_return_value {
         lines.push(match &result.return_value {
-            Value::String(text) => format!("Return: {text}"),
-            other => format!(
-                "Return: {}",
-                serde_json::to_string_pretty(other).unwrap_or_default()
-            ),
+            JsValue::String(text) => format!("Return: {text}"),
+            other => format!("Return: {}", js_json::stringify_indented(other)),
         });
     }
     let output = truncate_bytes(&lines.join("\n"), MAX_BASH_OUTPUT_BYTES);

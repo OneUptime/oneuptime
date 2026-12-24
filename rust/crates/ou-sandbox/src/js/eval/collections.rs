@@ -1525,7 +1525,7 @@ mod tests {
             Arc::clone(&host_cycle),
         )
         .await;
-        assert_eq!(res.ok().flatten(), Some(serde_json::json!(5)));
+        assert_eq!(res.ok().flatten(), Some(js_json::JsValue::Number(5.0)));
         assert!(
             host_cycle.memory.peak_bytes() >= 2 * 1024 * 1024,
             "buffers inside Map/Set must be recorded in peak_bytes, got {}",

@@ -8,6 +8,7 @@
 //! - `var` hoisting/function-scoping, bare `for ([a, b] of x)`, large loops under default fuel
 
 use async_trait::async_trait;
+use ou_config::js_json::JsValue;
 use ou_sandbox::{
     HttpBridge, HttpBridgeRequest, HttpBridgeResponse, SandboxError, SandboxOptions, SandboxResult,
     SandboxRunner,
@@ -124,7 +125,7 @@ async fn legacy_vmrunner_isolation_scripts_run_unchanged() {
                 };
             "#,
             SandboxOptions {
-                args: json!({ "nested": { "value": "host value" }, "items": [1, 2, 3] }),
+                args: json!({ "nested": { "value": "host value" }, "items": [1, 2, 3] }).into(),
                 ..SandboxOptions::default()
             },
         )
@@ -159,7 +160,7 @@ async fn legacy_vmrunner_isolation_scripts_run_unchanged() {
     assert_eq!(res.script_error, None, "{res:?}");
     assert_eq!(res.return_value["cancelledTimerFired"], json!(false));
     assert!(
-        res.return_value["elapsed"].as_i64().unwrap_or(0) >= 5,
+        matches!(res.return_value["elapsed"], JsValue::Number(elapsed) if elapsed >= 5.0),
         "{:?}",
         res.return_value
     );

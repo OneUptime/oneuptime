@@ -134,7 +134,6 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
 
     let timeout_ms = u64::try_from(options.timeout.as_millis()).unwrap_or(u64::MAX);
     let sandbox_options = SandboxOptions {
-        args: Value::Object(Map::new()),
         script_timeout_ms: timeout_ms.max(1),
         remaining_workflow_ms: options.timeout.is_zero().then_some(0),
         fuel_limit: options.max_steps.max(1),
@@ -144,6 +143,7 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
         totp_provider: Some(totp_provider),
         private_network_hint: options.private_network_hint.clone().unwrap_or_default(),
         trust_roots,
+        ..SandboxOptions::default()
     };
 
     let start = Instant::now();
@@ -181,11 +181,8 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
     // Only an object's `data` property becomes `result`; primitives (`return 5`) or objects without
     // a `data` key produce `None` (Node's `undefined`).
     let result = if sandbox_result.script_error.is_none() && sandbox_result.has_return_value {
-        sandbox_result
-            .return_value
-            .as_object()
-            .and_then(|obj| obj.get("data"))
-            .map(|data| issuer.redact_value(data))
+        let data = sandbox_result.return_value.get("data");
+        data.map(|data| issuer.redact_value(&data.clone().into()))
     } else {
         None
     };

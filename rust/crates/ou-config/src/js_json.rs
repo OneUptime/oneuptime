@@ -851,6 +851,49 @@ pub fn stringify(value: &JsValue) -> String {
     out
 }
 
+/// `JSON.stringify(value, null, 2)`.
+pub fn stringify_indented(value: &JsValue) -> String {
+    let mut out = String::new();
+    write_indented(&mut out, value, 0);
+    out
+}
+
+fn write_indented(out: &mut String, value: &JsValue, level: usize) {
+    fn line(out: &mut String, level: usize) {
+        out.push('\n');
+        (0..level).for_each(|_| out.push_str("  "));
+    }
+    match value {
+        JsValue::Array(items) if !items.is_empty() => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                line(out, level + 1);
+                write_indented(out, item, level + 1);
+            }
+            line(out, level);
+            out.push(']');
+        }
+        JsValue::Object(object) if !object.is_empty() => {
+            out.push('{');
+            for (index, (key, item)) in object.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                line(out, level + 1);
+                write_string(out, &key);
+                out.push_str(": ");
+                write_indented(out, item, level + 1);
+            }
+            line(out, level);
+            out.push('}');
+        }
+        plain => write_value(out, plain),
+    }
+}
+
 fn write_value(out: &mut String, value: &JsValue) {
     match value {
         JsValue::Null => out.push_str("null"),
