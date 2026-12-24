@@ -339,7 +339,7 @@ impl PgPlatformStore {
             r#"UPDATE "StatusPageSubscriber"
                SET "isSubscriptionConfirmed" = true, "version" = "version" + 1, "updatedAt" = NOW()
                WHERE "_id" = $1 AND "subscriptionConfirmationToken" = $2
-                 AND "isSubscriptionConfirmed" = false AND "deletedAt" IS NULL
+                 AND "deletedAt" IS NULL
                RETURNING "projectId", "isUnsubscribed""#,
         )
         .bind(sub_uuid)

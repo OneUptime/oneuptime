@@ -205,7 +205,7 @@ async fn check_teams_are_the_projects(
 
 /// `ServiceLevelObjectiveService.getSloMarkdownLink`: `[SLO <name>](<its page>)`, its name read
 /// pinned to the project - `[SLO](<its page>)` for an SLO with none, or another project's.
-pub async fn slo_markdown_link(
+pub(crate) async fn slo_markdown_link(
     service: &PgService,
     dashboard_url: &DashboardUrl,
     project_id: &str,

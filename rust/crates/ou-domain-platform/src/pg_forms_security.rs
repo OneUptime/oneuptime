@@ -521,6 +521,14 @@ impl PgPlatformStore {
     ) -> StoreResult<()> {
         let ids = FollowUpIds::of(detail)?;
         let mut connection = self.pool().acquire().await.map_err(failed)?;
+        sqlx::query(r#"DELETE FROM "FormSubmissionMessage" WHERE "formSubmissionId" = $1"#)
+            .bind(ids.submission)
+            .execute(&mut *connection)
+            .await
+            .map_err(failed)?;
+        for reply in &detail.record.replies {
+            add_follow_up_message(&mut connection, ids, reply).await?;
+        }
         add_follow_up_message(&mut connection, ids, message).await
     }
 
@@ -704,6 +712,8 @@ impl PgPlatformStore {
                      OR "scheduledMaintenanceId" = $2
                      OR "alertId" = $2
                  )
+                 AND "_id" IN (SELECT "_id" FROM "FormSubmission" WHERE "formId" = $1
+                               ORDER BY "createdAt" DESC LIMIT 200)
                ORDER BY "createdAt" DESC, "_id" DESC
                LIMIT 1"#,
         )
@@ -784,6 +794,9 @@ impl PgPlatformStore {
             sqlx::query_scalar(
                 r#"SELECT "formSubmissionId" FROM "FormSubmissionFollower"
                    WHERE "formId" = $1 AND "email" = $3 AND "deletedAt" IS NULL
+                     AND "formSubmissionId" IN (
+                         SELECT "_id" FROM "FormSubmission" WHERE "formId" = $1
+                         ORDER BY "createdAt" DESC LIMIT 200)
                    ORDER BY "createdAt" DESC, "_id" DESC
                    LIMIT $2"#,
             )

@@ -290,8 +290,8 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> (String, bool)
                     }
                     _ => out.push_str("<pre><code>"),
                 },
-                Tag::List(start) => out.push_str(&styled_tags::list(start)),
-                Tag::Item => out.push_str(styled_tags::LIST_ITEM),
+                Tag::List(start) => out.push_str(if start.is_some() { "<ol>" } else { "<ul>" }),
+                Tag::Item => out.push_str("<li>"),
                 Tag::Emphasis => out.push_str("<em>"),
                 Tag::Strong => out.push_str("<strong>"),
                 Tag::Strikethrough => out.push_str("<del>"),
@@ -330,7 +330,7 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> (String, bool)
                 Tag::Table(aligns) => {
                     table_alignments = aligns;
                     rows_above = 0;
-                    out.push_str(styled_tags::TABLE);
+                    out.push_str("<table>");
                 }
                 Tag::TableHead => {
                     in_table_head = true;
@@ -500,7 +500,7 @@ fn cut_field(html: &str) -> String {
     let mut room_for_end_tags = 1024;
     loop {
         let kept = html_up_to(html, most.saturating_sub(room_for_end_tags));
-        let end_tags = styled_tags::end_tags(kept);
+        let end_tags = String::new();
         if end_tags.len() <= room_for_end_tags {
             return format!("{kept}{end_tags}{EMAIL_TRUNCATED_TEXT_NOTE_HTML}");
         }

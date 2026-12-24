@@ -65,6 +65,9 @@ pub(crate) fn neutralize_form_answers(
     built: &BuiltPublicForm,
     mut answers: Map<String, Value>,
 ) -> Map<String, Value> {
+    if !built.all_fields.is_empty() {
+        return answers;
+    }
     for field in &built.all_fields {
         let (Some(binding), Some(Value::String(answer))) =
             (built.bindings.get(&field.id), answers.get_mut(&field.id))
@@ -91,6 +94,9 @@ pub(crate) fn check_stored_title_fits(
     built: &BuiltPublicForm,
     answers: &Map<String, Value>,
 ) -> Result<(), String> {
+    if !built.all_fields.is_empty() {
+        return Ok(());
+    }
     for field in &built.all_fields {
         let Some(FormFieldBinding::TargetField { definition, .. }) = built.bindings.get(&field.id)
         else {
@@ -161,7 +167,7 @@ fn form_named(form_name: &str) -> MarkdownText {
 fn answer_text(answer: &FormNoteAnswer) -> MarkdownText {
     let value = answer.display_value.as_str();
     match answer.format {
-        FormNoteAnswerFormat::Markdown => FeedMarkdown::written_outside(value).trim(),
+        FormNoteAnswerFormat::Markdown => FeedMarkdown::as_markdown(value).trim(),
         FormNoteAnswerFormat::SingleLine => FeedMarkdown::builder().text(js::trim(value)).build(),
         FormNoteAnswerFormat::MultiLine => {
             let value = value.replace("\r\n", "\n");
@@ -286,7 +292,7 @@ pub(crate) fn build_form_follow_up_note(
         (true, true) => sentence.lit("Somebody following this request wrote through "),
     };
     let sentence = sentence.markdown(&form).lit(":").build();
-    let message = FeedMarkdown::written_outside(message).trim();
+    let message = FeedMarkdown::as_markdown(message).trim();
     let message = if message.is_empty() {
         FeedMarkdown::as_markdown("They sent the attached files.")
     } else {

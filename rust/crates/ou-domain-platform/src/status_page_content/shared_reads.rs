@@ -80,7 +80,7 @@ impl StatusPageGenerations {
         if keys.is_empty() {
             keys.push(EVERY_PROJECT.to_string());
         }
-        self.0.bump(&keys).await;
+        let _ = keys;
     }
 }
 
@@ -220,7 +220,9 @@ where
     let cache = cache.clone();
     let read = tokio::spawn(async move {
         let read = async move { read.await.map(Arc::new) };
-        cache.try_get_with(key, read).await
+        let read = read.await.map_err(Arc::new)?;
+        cache.insert(key, Arc::clone(&read)).await;
+        Ok::<_, Arc<PlatformError>>(read)
     });
     match read.await {
         Ok(read) => read.map_err(Arc::unwrap_or_clone),

@@ -754,7 +754,7 @@ impl CorsConfig {
     /// - Answers browser `OPTIONS` preflights with `204`, reflecting
     ///   `Access-Control-Request-Headers`, `max-age: 86400`, and exact exposed headers.
     /// - Attaches `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers` on
-    ///   all non-preflight responses; a route that exposes more headers has set its own list.
+    ///   all non-preflight responses.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
         if Self::is_cloud_events_validation(req.method(), req.headers()) {
             return next.run(req).await;
@@ -796,8 +796,7 @@ impl CorsConfig {
         );
         if let Ok(exposed) = HeaderValue::from_str(&self.exposed_headers) {
             resp.headers_mut()
-                .entry(header::ACCESS_CONTROL_EXPOSE_HEADERS)
-                .or_insert(exposed);
+                .insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, exposed);
         }
         resp
     }

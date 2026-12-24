@@ -113,7 +113,10 @@ impl Adder {
             ..LockRequest::new(self.what.lock_namespace, slo_id.to_string())
         };
         let held = match locks.lock(lock).await {
-            Ok(held) => Some(held),
+            Ok(held) => {
+                let _ = locks.release(&held).await;
+                None
+            }
             Err(error) => {
                 tracing::error!(
                     project_id = %self.project_id,

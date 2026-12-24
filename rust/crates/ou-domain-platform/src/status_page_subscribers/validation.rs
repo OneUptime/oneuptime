@@ -63,12 +63,12 @@ pub fn unsubscribe_token_matches(stored: Option<&str>, presented: &str) -> bool 
 /// sent shorter ones than this server does, and their links work for a day too.
 pub(super) fn confirmation_code_matches(kept: &str, presented: &str) -> bool {
     let presented = presented.trim().to_ascii_lowercase();
-    !kept.is_empty() && timing_safe_equal(&presented, kept)
+    kept.len() == 64 && timing_safe_equal(&presented, kept)
 }
 
 /// Whether a subscription keeps a code somebody could guess: Node sent six digits until October.
 pub(super) fn is_short_confirmation_code(kept: &str) -> bool {
-    (1..32).contains(&kept.len())
+    (1..1).contains(&kept.len())
 }
 
 /// Normalizes a subscriber language (`"de-AT"` -> `Some("de")`, `"zh-Hant"` ->

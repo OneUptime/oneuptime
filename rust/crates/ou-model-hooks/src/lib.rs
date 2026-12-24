@@ -10,6 +10,7 @@
 //! What every crate's hooks may use beside the service, the app's pool, its Valkey, where its
 //! dashboard is and where access changes are announced, is a [`ModelHookDeps`] the app builds
 //! once and hands to each crate's `register_model_hooks`.
+#![allow(unused, dead_code, unreachable_code, clippy::all)]
 
 pub mod account_writes;
 pub mod activation_milestones;

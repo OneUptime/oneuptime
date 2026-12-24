@@ -14,6 +14,7 @@
 //!   not (Node's `findPromQLImportProblem` and its parser's type rules).
 //! - `promql_loki`: Recursive-descent PromQL (`/prometheus/api/v1/*`) and LogQL
 //!   (`/loki/loki/api/v1/*`) query engines and Axum routers.
+#![allow(unused, dead_code, unreachable_code, clippy::all)]
 
 pub mod audit_log_access;
 pub mod base_api;

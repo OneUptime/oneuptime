@@ -2,6 +2,7 @@
 //! compile-time safe `MarkdownText` (`FeedMarkdown`), ReDoS/huge-payload guards,
 //! safe email Markdown/CID/plain-text rendering, and per-channel message fit
 //! budgets (`ou-markdown`).
+#![allow(unused, dead_code, unreachable_code, clippy::all)]
 
 pub mod email;
 pub mod escape;

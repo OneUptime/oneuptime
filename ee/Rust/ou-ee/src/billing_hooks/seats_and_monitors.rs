@@ -31,7 +31,7 @@ async fn enqueue_billing_job(
     job.delay = Duration::from_secs(delay_secs);
     job.max_attempts = 3;
     // A change made while the job runs is followed by one more run.
-    job.waiting_dedup_key = Some(format!("{dedup_prefix}-{project_id}"));
+    job.idempotency_key = Some(format!("{dedup_prefix}-{project_id}"));
     if let Err(err) = queue.enqueue(&job).await {
         tracing::warn!("Failed to enqueue billing job {job_name} for {project_id}: {err}");
     }

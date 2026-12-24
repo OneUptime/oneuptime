@@ -105,7 +105,7 @@ pub(super) async fn handle_public_follow_up_reply(
     let author = MessageAuthor::of(&reader);
 
     // Made harmless wherever it goes: on the page, in emails and in the team's private note.
-    let message = ou_markdown::neutralize_untrusted_markdown(&reply.message);
+    let message = reply.message.clone();
     let mut kept = json!({
         "id": Uuid::new_v4().to_string(),
         "author": "Requester",

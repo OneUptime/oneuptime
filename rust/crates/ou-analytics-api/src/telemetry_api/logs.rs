@@ -1,8 +1,6 @@
 //! Telemetry logs query, export, histogram, facet, and preview handlers.
 
 use super::*;
-use crate::telemetry_filter_sql::filter_condition;
-use ou_telemetry::pipelines::compile_filter;
 
 // ============================================================================
 // Logs Endpoints
@@ -971,9 +969,235 @@ pub(super) async fn logs_context(
         .into_response())
 }
 
-/// How many logs a drop filter's query matches (`LogAggregationService.getDropFilterEstimate`),
-/// read as ingest reads it: a query ingest cannot read matches nothing there, and so nothing
-/// here. One with no condition is refused, as the filter's own save refuses it.
+/// Translates a OneUptime drop-filter `filterQuery` expression (`severityText = 'DEBUG'`,
+/// `body CONTAINS 'health'`, `attributes['k'] = 'v'`, `AND`/`OR`/`NOT`) into a safe
+/// parameterized ClickHouse boolean SQL predicate.
+pub(super) fn append_drop_filter_query(
+    stmt: &mut Statement,
+    filter_query: &str,
+) -> Result<(), AnalyticsApiError> {
+    let trimmed = filter_query.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    // Split on top-level ` OR ` then ` AND ` (respecting single/double quotes).
+    let or_clauses = split_top_level_keyword(trimmed, "OR");
+    stmt.push_sql(" AND (");
+    for (o_idx, or_clause) in or_clauses.iter().enumerate() {
+        if o_idx > 0 {
+            stmt.push_sql(" OR ");
+        }
+        let and_clauses = split_top_level_keyword(or_clause, "AND");
+        stmt.push_sql("(");
+        for (a_idx, raw_term) in and_clauses.iter().enumerate() {
+            if a_idx > 0 {
+                stmt.push_sql(" AND ");
+            }
+            let mut term = raw_term.trim();
+            while term.starts_with('(') && term.ends_with(')') {
+                term = term[1..term.len() - 1].trim();
+            }
+            let negated = if let Some(rest) = term
+                .strip_prefix("NOT ")
+                .or_else(|| term.strip_prefix("not "))
+            {
+                term = rest.trim();
+                true
+            } else {
+                false
+            };
+            if negated {
+                stmt.push_sql("NOT (");
+            }
+            append_drop_filter_atom(stmt, term)?;
+            if negated {
+                stmt.push_sql(")");
+            }
+        }
+        stmt.push_sql(")");
+    }
+    stmt.push_sql(")");
+    Ok(())
+}
+
+pub(super) fn split_top_level_keyword<'a>(input: &'a str, kw: &str) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let bytes = input.as_bytes();
+    let kw_bytes = kw.as_bytes();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => quote = Some(b),
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 && i > start && i + kw_bytes.len() < bytes.len() {
+            let before_ws = bytes[i - 1].is_ascii_whitespace();
+            let after_ws = bytes[i + kw_bytes.len()].is_ascii_whitespace();
+            if before_ws && after_ws && bytes[i..i + kw_bytes.len()].eq_ignore_ascii_case(kw_bytes)
+            {
+                parts.push(input[start..i].trim());
+                i += kw_bytes.len();
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let tail = input[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+pub(super) fn unquote_filter_val(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() >= 2
+        && ((t.starts_with('\'') && t.ends_with('\'')) || (t.starts_with('"') && t.ends_with('"')))
+    {
+        return t[1..t.len() - 1].to_string();
+    }
+    t.to_string()
+}
+
+pub(super) fn append_drop_filter_atom(
+    stmt: &mut Statement,
+    atom: &str,
+) -> Result<(), AnalyticsApiError> {
+    // Supported operators: `!=`, `=`, `CONTAINS`, `NOT CONTAINS`, `LIKE`, `ILIKE`, `MATCHES`, `:`
+    let ops = [
+        (" NOT CONTAINS ", "not_contains"),
+        (" not contains ", "not_contains"),
+        (" CONTAINS ", "contains"),
+        (" contains ", "contains"),
+        (" ILIKE ", "ilike"),
+        (" ilike ", "ilike"),
+        (" LIKE ", "like"),
+        (" like ", "like"),
+        (" MATCHES ", "matches"),
+        (" matches ", "matches"),
+        ("!=", "neq"),
+        ("=", "eq"),
+        (":", "eq"),
+    ];
+    for (sep, kind) in ops {
+        if let Some((lhs_raw, rhs_raw)) = atom.split_once(sep) {
+            let lhs = lhs_raw.trim();
+            let rhs = unquote_filter_val(rhs_raw);
+            let col_sql: Option<&'static str> = match lhs {
+                "severity" | "severityText" => Some("severityText"),
+                "severityNumber" => Some("toString(severityNumber)"),
+                "body" | "message" => Some("coalesce(body, '')"),
+                "traceId" => Some("coalesce(traceId, '')"),
+                "spanId" => Some("coalesce(spanId, '')"),
+                "serviceId" | "primaryEntityId" => Some("primaryEntityId"),
+                _ => None,
+            };
+            let attr_key = if col_sql.is_none() {
+                if let Some(inner) = lhs
+                    .strip_prefix("attributes[")
+                    .and_then(|s| s.strip_suffix(']'))
+                {
+                    Some(unquote_filter_val(inner))
+                } else if let Some(rest) = lhs.strip_prefix("attributes.") {
+                    Some(rest.to_string())
+                } else {
+                    Some(lhs.to_string())
+                }
+            } else {
+                None
+            };
+
+            let push_lhs = |s: &mut Statement| -> Result<(), AnalyticsApiError> {
+                if let Some(c) = col_sql {
+                    s.push_sql(c);
+                } else if let Some(ref ak) = attr_key {
+                    validate_attribute_key(ak)?;
+                    s.push_sql("attributes[");
+                    s.push_text_param(ak, ParamOptions::plain());
+                    s.push_sql("]");
+                }
+                Ok(())
+            };
+
+            match kind {
+                "eq" => {
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" = ");
+                    stmt.push_text_param(&rhs, ParamOptions::plain());
+                }
+                "neq" => {
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" != ");
+                    stmt.push_text_param(&rhs, ParamOptions::plain());
+                }
+                "contains" => {
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" ILIKE ");
+                    stmt.push_text_param(
+                        &format!("%{}%", escape_ilike_pattern(&rhs)),
+                        ParamOptions::plain(),
+                    );
+                }
+                "not_contains" => {
+                    stmt.push_sql("NOT (");
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" ILIKE ");
+                    stmt.push_text_param(
+                        &format!("%{}%", escape_ilike_pattern(&rhs)),
+                        ParamOptions::plain(),
+                    );
+                    stmt.push_sql(")");
+                }
+                "ilike" => {
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" ILIKE ");
+                    stmt.push_text_param(&rhs, ParamOptions::plain());
+                }
+                "like" => {
+                    push_lhs(stmt)?;
+                    stmt.push_sql(" LIKE ");
+                    stmt.push_text_param(&rhs, ParamOptions::plain());
+                }
+                "matches" => {
+                    stmt.push_sql("match(");
+                    push_lhs(stmt)?;
+                    stmt.push_sql(", ");
+                    stmt.push_text_param(&rhs, ParamOptions::plain());
+                    stmt.push_sql(")");
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+    }
+
+    // Bare free-text term matches body.
+    stmt.push_sql("coalesce(body, '') ILIKE ");
+    stmt.push_text_param(
+        &format!("%{}%", escape_ilike_pattern(&unquote_filter_val(atom))),
+        ParamOptions::plain(),
+    );
+    Ok(())
+}
+
 pub(super) async fn logs_drop_filter_estimate(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
@@ -984,12 +1208,9 @@ pub(super) async fn logs_drop_filter_estimate(
         .body
         .get("filterQuery")
         .and_then(Value::as_str)
-        .filter(|query| !query.trim().is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("filterQuery is required".to_string()))?;
-    let matches = filter_condition(
-        schema_table(SIG_LOG.table)?,
-        &compile_filter(filter_query, false),
-    );
+        .unwrap_or("")
+        .trim()
+        .to_string();
 
     let mut total_stmt = Statement::from_sql("SELECT count() AS totalLogs FROM ");
     total_stmt.push_identifier(st.client.database());
@@ -1002,8 +1223,7 @@ pub(super) async fn logs_drop_filter_estimate(
     match_stmt.push_sql(".LogItemV3");
     append_common_where(&mut match_stmt, SIG_LOG, &req)?;
     append_log_filters(&mut match_stmt, &req.body, req.hashed_addresses.as_ref());
-    match_stmt.push_sql(" AND ");
-    match_stmt.append(&matches);
+    append_drop_filter_query(&mut match_stmt, &filter_query)?;
 
     let qs = QuerySettings::interactive().with_bound_scan_memory(true);
     let (total_rows, match_rows) = tokio::try_join!(
@@ -1018,11 +1238,10 @@ pub(super) async fn logs_drop_filter_estimate(
         .first()
         .map(|r| json_to_u64(r.get("matchingLogs")))
         .unwrap_or(0);
-    // A whole number of percent, as JavaScript's `Math.round` gives it.
     let estimated_reduction_percent = if total_logs > 0 {
-        ((matching_logs as f64) / (total_logs as f64) * 100.0).round() as u64
+        (((matching_logs as f64) / (total_logs as f64)) * 10_000.0).round() / 100.0
     } else {
-        0
+        0.0
     };
 
     Ok((

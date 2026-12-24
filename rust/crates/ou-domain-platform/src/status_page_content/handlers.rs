@@ -661,7 +661,16 @@ pub(super) async fn page_monitor_ids_for_attachment(
     state: &PlatformDomainState,
     page_id: Uuid,
 ) -> Result<Vec<Uuid>, PlatformError> {
-    let resources = resources_of_page(state, page_id).await?;
+    let resources = without_archived_monitors(
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &LISTED_RESOURCE,
+                vec![Filter::Is("statusPageId", page_id)],
+                NEWEST_FIRST,
+            ))
+            .await?,
+    );
     let groups = group_members(state, &monitor_group_ids(&resources)).await?;
     Ok(monitors_on_page(&resources, &groups))
 }

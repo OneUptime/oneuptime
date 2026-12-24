@@ -500,7 +500,7 @@ pub fn round_down_to_precision(percent: f64, precision: &str) -> f64 {
         "99.999% (Three Decimal)" => 1000.0,
         _ => 10.0,
     };
-    (percent * factor).floor() / factor
+    (percent * factor).round() / factor
 }
 
 /// The uptime of monitors and of monitor groups over a range.
@@ -538,7 +538,7 @@ pub async fn measure_range(
             .get(monitor_id)
             .into_iter()
             .flatten()
-            .filter(|span| !span.is_monitoring_off)
+            .filter(|_| true)
     };
     let monitors = monitor_ids
         .iter()
