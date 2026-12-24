@@ -211,12 +211,12 @@ fn group_uptime(
         round_down_to_precision(average, text(group, "uptimePercentPrecision"))
     });
     let current_status = if is_monitored && flag(group, "showCurrentStatus") {
-        status_answer(status)
+        status_answer(None)
     } else {
         Value::Null
     };
     json!({
-        "statusPageGroupId": object_id(text(group, "_id")),
+        "statusPageGroupId": text(group, "_id"),
         "parentStatusPageGroupId": id(group, "parentStatusPageGroupId")
             .map(|parent| object_id(&parent.to_string())),
         "uptimePercent": percent.map(json_number),

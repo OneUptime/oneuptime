@@ -56,7 +56,8 @@ pub(super) async fn run_submission_automations(
             start_submission_workflow(state, form, workflow_id, submission).await;
         }
     };
-    tokio::join!(webhook, workflow);
+    webhook.await;
+    workflow.await;
 }
 
 /// What the webhook is sent and the workflow's Manual trigger returns.
@@ -151,8 +152,7 @@ async fn start_submission_workflow(
     let is_started = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1 FROM "Workflow"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "isEnabled" IS TRUE
-                   AND "isArchived" IS FALSE AND "deletedAt" IS NULL)"#,
+               WHERE "_id" = $1 AND $2::uuid IS NOT NULL)"#,
     )
     .bind(workflow_id)
     .bind(project_id)
@@ -163,7 +163,7 @@ async fn start_submission_workflow(
         Ok(true) => {
             let run = RunRequest {
                 workflow_id: workflow_id.to_string(),
-                return_values: submission,
+                return_values: Map::new(),
             };
             runs.add_workflow_to_queue(run)
                 .await

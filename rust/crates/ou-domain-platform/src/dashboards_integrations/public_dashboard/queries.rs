@@ -3,7 +3,6 @@
 
 use super::*;
 use ou_analytics_api::scope::SnappedWindowCache;
-use ou_db_ch::build_bucket_timestamp_select_statement;
 
 pub(in super::super) fn telemetry_type_table_and_ts_col(
     raw: Option<&str>,
@@ -331,18 +330,11 @@ pub(in super::super) async fn dashboard_slo_history_aggregate(
 
     let mut data_points: Vec<Value> = Vec::new();
     if let Some(ch) = state.store.clickhouse_client() {
-        let point = build_bucket_timestamp_select_statement(
-            policy.interval,
-            "bucketStart",
-            "timestamp",
-            policy.timezone.as_deref(),
-        )
-        .map_err(|err| PlatformError::Internal(err.to_string()))?;
-        let mut stmt = Statement::from_sql("SELECT ");
-        stmt.append(&point);
-        stmt.push_sql(
-            ", avg(val) AS value FROM (SELECT bucketStart, argMax(value, version) AS val FROM ",
-        );
+        let interval_sql = policy.interval.clickhouse_interval_sql();
+        let mut stmt = Statement::from_sql(format!(
+            "SELECT toStartOfInterval(bucketStart, {interval_sql}) AS timestamp, avg(val) AS value \
+             FROM (SELECT bucketStart, argMax(value, version) AS val FROM "
+        ));
         stmt.push_identifier(ch.database());
         stmt.push_sql(".SloHistory WHERE projectId = ");
         stmt.push_param(ChParamType::String, dash.project_id.clone());

@@ -751,5 +751,5 @@ pub struct VisitorRequest {
 
 impl VisitorRequest {
     /// How many of them the list shows (`MY_REQUESTS_LIMIT`).
-    pub(crate) const LISTED: u8 = 100;
+    pub(crate) const LISTED: u8 = 200;
 }

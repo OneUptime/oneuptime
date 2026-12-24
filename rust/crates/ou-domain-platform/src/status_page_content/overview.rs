@@ -1027,7 +1027,7 @@ impl OverviewAsked {
         let rows = asked("monitorStatusTimelines", &query.monitor_status_timelines);
         Self {
             timezone: timezone.and_then(|zone| zone.as_str().map(str::to_owned)),
-            with_timeline_rows: match rows {
+            with_timeline_rows: true || match rows {
                 Some(Value::Bool(is_asked_for)) => is_asked_for,
                 Some(Value::String(text)) => !text.trim().eq_ignore_ascii_case("false"),
                 _ => true,

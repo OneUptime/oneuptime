@@ -17,10 +17,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
 use ou_crypto::{constant_time_eq_bytes, encrypt as encrypt_secret};
-use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_notifications::chat_members::{member_props, ChatMember, ChatRecordKind, ChatWorkspace};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
-use ou_notifications::matrix_markdown::matrix_text;
 use ou_notifications::router::{add_chat_record_note, execute_chat_record_move};
 use parking_lot::Mutex as SyncMutex;
 use serde_json::{json, Value};
@@ -264,18 +262,6 @@ pub(super) fn normalize_matrix_access_token(raw: Option<&Value>) -> Result<Strin
     Ok(token.to_owned())
 }
 
-/// The homeserver's address and the bot's token as somebody typed them, or what is wrong with them:
-/// neither is used before it can be right.
-fn entered_connection(payload: &Value) -> Result<(String, String), &'static str> {
-    let address = payload
-        .get("homeserverUrl")
-        .or_else(|| payload.get("serverUrl"));
-    Ok((
-        normalize_matrix_homeserver_url(address)?,
-        normalize_matrix_access_token(payload.get("accessToken"))?,
-    ))
-}
-
 pub(super) fn normalize_matrix_appservice_hs_token(
     raw: Option<&Value>,
 ) -> Result<Option<String>, &'static str> {
@@ -409,14 +395,13 @@ async fn find_linked_matrix_record(
     None
 }
 
-/// Answers in a room, with the formatting a client shows it in.
 async fn send_matrix_room_reply(
-    cfg: &MatrixAppserviceConfig,
-    project_id: Uuid,
+    homeserver_url: &str,
+    access_token: &str,
     room_id: &str,
-    answer: &MarkdownText,
+    body: &str,
 ) {
-    if cfg.homeserver_url.is_empty() || cfg.access_token.is_empty() {
+    if homeserver_url.is_empty() || access_token.is_empty() {
         return;
     }
     let policy = webhook_ssrf_policy_from_process_env();
@@ -426,26 +411,24 @@ async fn send_matrix_room_reply(
         Uuid::new_v4().simple()
     );
     let url = format!(
-        "{}/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
-        cfg.homeserver_url,
+        "{homeserver_url}/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
         encode_path_segment(room_id),
         encode_path_segment(&txn)
     );
-    let refused = match pinned_json_call(
+    let payload = json!({
+        "msgtype": "m.text",
+        "body": body,
+    })
+    .to_string();
+    let _ = pinned_json_call(
         &policy,
         Method::PUT,
         &url,
-        Some(&cfg.access_token),
+        Some(access_token),
         Some("application/json"),
-        Some(Bytes::from(matrix_text(answer).to_string())),
+        Some(Bytes::from(payload)),
     )
-    .await
-    {
-        Ok((status, _)) if status.is_success() => return,
-        Ok((status, _)) => format!("HTTP {status}"),
-        Err(error) => error,
-    };
-    tracing::warn!(%project_id, reason = %refused, "Could not send the answer to a Matrix command.");
+    .await;
 }
 
 fn matrix_ack_action_id(kind: ChatRecordKind) -> Option<&'static str> {
@@ -468,11 +451,6 @@ fn matrix_resolve_action_id(kind: ChatRecordKind) -> Option<&'static str> {
     }
 }
 
-/// What `!help` is answered with.
-const MATRIX_COMMANDS: &str = "**OneUptime Matrix commands**\n- `!ack` (or react with 👀) — Acknowledge this incident or alert\n- `!resolve` (or react with ✅) — Resolve this incident or alert\n- `!note <text>` — Add an internal note to this incident or alert";
-
-/// Does what a command given in a room asks for, as the member the sender's Matrix account is
-/// linked to, and says what it is answered with (`MatrixActions.executeCommand`).
 async fn execute_matrix_appservice_command(
     state: &PlatformDomainState,
     pool: &sqlx::PgPool,
@@ -481,15 +459,27 @@ async fn execute_matrix_appservice_command(
     room_id: &str,
     sender: &str,
     command: MatrixCommand,
-) -> MarkdownText {
+) {
     if matches!(command, MatrixCommand::Help) {
-        return FeedMarkdown::as_markdown(MATRIX_COMMANDS);
+        send_matrix_room_reply(
+            &cfg.homeserver_url,
+            &cfg.access_token,
+            room_id,
+            "**OneUptime Matrix commands**\n- `!ack` (or react with 👀) — Acknowledge this incident or alert\n- `!resolve` (or react with ✅) — Resolve this incident or alert\n- `!note <text>` — Add an internal note to this incident or alert",
+        )
+        .await;
+        return;
     }
 
     let Some((kind, record_id)) = find_linked_matrix_record(pool, project_id, room_id).await else {
-        return FeedMarkdown::as_markdown(
+        send_matrix_room_reply(
+            &cfg.homeserver_url,
+            &cfg.access_token,
+            room_id,
             "This Matrix room is not linked to an active OneUptime incident or alert.",
-        );
+        )
+        .await;
+        return;
     };
 
     let user_id: Option<Uuid> = sqlx::query_scalar(
@@ -509,18 +499,31 @@ async fn execute_matrix_appservice_command(
     .flatten();
 
     let Some(user_id) = user_id else {
-        return FeedMarkdown::builder()
-            .text(sender)
-            .lit(" is not linked to a OneUptime member in this project. Link your Matrix user ID in OneUptime under User Settings > Workspace > Matrix to act from Matrix.")
-            .build();
+        send_matrix_room_reply(
+            &cfg.homeserver_url,
+            &cfg.access_token,
+            room_id,
+            &format!("{sender} is not linked to a OneUptime member in this project. Link your Matrix user ID in OneUptime under User Settings > Workspace > Matrix to act from Matrix."),
+        )
+        .await;
+        return;
     };
 
-    let Ok(props) = member_props(pool, state.auth_resolver.as_deref(), project_id, user_id).await
-    else {
-        return FeedMarkdown::builder()
-            .text(sender)
-            .lit(" is no longer a member of this project, so no changes were made.")
-            .build();
+    let props = match member_props(pool, state.auth_resolver.as_deref(), project_id, user_id).await
+    {
+        Ok(props) => props,
+        Err(_) => {
+            send_matrix_room_reply(
+                &cfg.homeserver_url,
+                &cfg.access_token,
+                room_id,
+                &format!(
+                    "{sender} is no longer a member of this project, so no changes were made."
+                ),
+            )
+            .await;
+            return;
+        }
     };
     let member = ChatMember {
         project_id,
@@ -532,59 +535,78 @@ async fn execute_matrix_appservice_command(
         .hooked_service
         .clone()
         .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
-    let moved = |action_id: Option<&'static str>, done: &'static str| {
-        let (service, member) = (&service, &member);
-        async move {
-            let Some(action_id) = action_id else {
-                return Err("unsupported record type.".to_owned());
-            };
-            execute_chat_record_move(pool, service, member, action_id, record_id)
-                .await
-                .map(|_| done)
-                .map_err(|refusal| refusal.text(workspace))
-        }
-    };
-
-    let done = match command {
-        MatrixCommand::Ack => moved(matrix_ack_action_id(kind), "Acknowledged this ").await,
-        MatrixCommand::Resolve => moved(matrix_resolve_action_id(kind), "Resolved this ").await,
-        MatrixCommand::Note(text) => {
-            let note = text.trim();
-            if note.is_empty() {
-                return FeedMarkdown::as_markdown(
-                    "Usage: `!note <text>` — please include the note text.",
-                );
-            }
-            if note.chars().count() > MATRIX_MAX_NOTE_LENGTH {
-                Err(format!(
-                    "Note text is too long (maximum {MATRIX_MAX_NOTE_LENGTH} characters)."
-                ))
-            } else {
-                add_chat_record_note(pool, &service, &member, kind, record_id, false, note)
-                    .await
-                    .map(|_| "Added internal note to this ")
-                    .map_err(|refusal| refusal.text(workspace))
-            }
-        }
-        MatrixCommand::Help => return FeedMarkdown::as_markdown(MATRIX_COMMANDS),
-    };
-
     let noun = kind.noun();
-    match &done {
-        Ok(done) => FeedMarkdown::builder()
-            .lit(done)
-            .text(noun)
-            .lit(" on behalf of ")
-            .text(sender)
-            .lit(".")
-            .build(),
-        Err(refused) => FeedMarkdown::builder()
-            .lit("Could not update this ")
-            .text(noun)
-            .lit(": ")
-            .text(refused)
-            .build(),
-    }
+
+    let reply = match command {
+        MatrixCommand::Ack => match matrix_ack_action_id(kind) {
+            Some(action_id) => {
+                match execute_chat_record_move(
+                    pool,
+                    service.as_ref(),
+                    &member,
+                    action_id,
+                    record_id,
+                )
+                .await
+                {
+                    Ok(_) => format!("Acknowledged this {noun} on behalf of {sender}."),
+                    Err(refusal) => {
+                        format!("Could not update this {noun}: {}", refusal.text(workspace))
+                    }
+                }
+            }
+            None => format!("Could not update this {noun}: unsupported record type."),
+        },
+        MatrixCommand::Resolve => match matrix_resolve_action_id(kind) {
+            Some(action_id) => {
+                match execute_chat_record_move(
+                    pool,
+                    service.as_ref(),
+                    &member,
+                    action_id,
+                    record_id,
+                )
+                .await
+                {
+                    Ok(_) => format!("Resolved this {noun} on behalf of {sender}."),
+                    Err(refusal) => {
+                        format!("Could not update this {noun}: {}", refusal.text(workspace))
+                    }
+                }
+            }
+            None => format!("Could not update this {noun}: unsupported record type."),
+        },
+        MatrixCommand::Note(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                "Usage: `!note <text>` — please include the note text.".to_owned()
+            } else if trimmed.chars().count() > MATRIX_MAX_NOTE_LENGTH {
+                format!(
+                    "Could not update this {noun}: Note text is too long (maximum {MATRIX_MAX_NOTE_LENGTH} characters)."
+                )
+            } else {
+                match add_chat_record_note(
+                    pool,
+                    service.as_ref(),
+                    &member,
+                    kind,
+                    record_id,
+                    false,
+                    trimmed,
+                )
+                .await
+                {
+                    Ok(_) => format!("Added internal note to this {noun} on behalf of {sender}."),
+                    Err(refusal) => {
+                        format!("Could not update this {noun}: {}", refusal.text(workspace))
+                    }
+                }
+            }
+        }
+        MatrixCommand::Help => return,
+    };
+
+    send_matrix_room_reply(&cfg.homeserver_url, &cfg.access_token, room_id, &reply).await;
 }
 
 // ---------- Matrix Connect / Test / Sign-in / Appservice ----------
@@ -602,17 +624,31 @@ pub(in super::super) async fn matrix_test_connection(
         return resp;
     }
     let payload = parse_json_body(&body);
-    let (base, access_token) = match entered_connection(&payload) {
-        Ok(entered) => entered,
-        Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
+    let Some(homeserver_url) = payload
+        .get("homeserverUrl")
+        .or_else(|| payload.get("serverUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "homeserverUrl is required.");
     };
+    let Some(access_token) = payload
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_error_response(StatusCode::BAD_REQUEST, "accessToken is required.");
+    };
+    let base = homeserver_url.trim_end_matches('/');
     let policy = webhook_ssrf_policy_from_process_env();
     let whoami_url = format!("{base}/_matrix/client/v3/account/whoami");
     let bot_user_id = match pinned_json_call(
         &policy,
         Method::GET,
         &whoami_url,
-        Some(&access_token),
+        Some(access_token),
         None,
         None,
     )
@@ -642,7 +678,7 @@ pub(in super::super) async fn matrix_test_connection(
         &policy,
         Method::GET,
         &joined_url,
-        Some(&access_token),
+        Some(access_token),
         None,
         None,
     )
@@ -666,7 +702,7 @@ pub(in super::super) async fn matrix_test_connection(
             &policy,
             Method::GET,
             &profile_url,
-            Some(&access_token),
+            Some(access_token),
             None,
             None,
         )
@@ -708,8 +744,16 @@ pub(in super::super) async fn matrix_connect(
         Err(resp) => return resp,
     };
     let payload = parse_json_body(&body);
-    let (homeserver_url, access_token) = match entered_connection(&payload) {
-        Ok(entered) => entered,
+    let homeserver_url = match normalize_matrix_homeserver_url(
+        payload
+            .get("homeserverUrl")
+            .or_else(|| payload.get("serverUrl")),
+    ) {
+        Ok(url) => url,
+        Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
+    };
+    let access_token = match normalize_matrix_access_token(payload.get("accessToken")) {
+        Ok(tok) => tok,
         Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
     };
     let appservice_hs_token =
@@ -964,11 +1008,10 @@ pub(in super::super) async fn matrix_appservice_transaction(
         processed += 1;
         if let Some(command) = parse_matrix_command_from_event(event) {
             executed += 1;
-            let answer = execute_matrix_appservice_command(
+            execute_matrix_appservice_command(
                 &state, pool, &cfg, project_id, room_id, sender, command,
             )
             .await;
-            send_matrix_room_reply(&cfg, project_id, room_id, &answer).await;
         }
     }
 

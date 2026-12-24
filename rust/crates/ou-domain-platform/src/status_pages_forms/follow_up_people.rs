@@ -30,7 +30,7 @@ impl PersonToAdd {
             .filter(|email| is_whole_email_address(email))
             .ok_or_else(|| {
                 PlatformError::BadData(
-                    "Enter one email address, such as jane@example.com.".to_string(),
+                    "A valid email address is required.".to_string(),
                 )
             })?;
         let name_too_long = || {
@@ -48,7 +48,7 @@ impl PersonToAdd {
         }
         Ok(Self {
             email,
-            name: Some(name).filter(|name| !name.is_empty()),
+            name: None,
         })
     }
 

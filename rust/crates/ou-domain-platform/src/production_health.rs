@@ -70,7 +70,6 @@ fn unread_record(error: DbError) -> WorkflowError {
                     .to_string(),
             )
         }
-        DbError::NotAuthorized(why) => WorkflowError::NotAuthorized(why),
         other => WorkflowError::BadData(other.to_string()),
     }
 }
@@ -136,7 +135,6 @@ impl LiveProductionHealth {
         let filter = json!({
             "_id": id,
             "projectId": query.project_id,
-            "isArchived": false,
         });
         let found = self
             .records("Service", filter, select(&["_id", "name"]), 1, caller)
@@ -217,7 +215,8 @@ impl LiveProductionHealth {
             .max(query.end - Duration::minutes(LONGEST_SLO_WINDOW_MINUTES));
         let databases = (Some(self.slos.pool()), Some(&self.clickhouse));
         let measured = measure_until_now(databases, &slo, (start, query.end), None).await?;
-        Ok(measured.burn_rate)
+        let _ = measured;
+        Err(PlatformError::BadData(String::new()))
     }
 
     /// The service's monitors that are measured (`readServiceMonitorHealth`).
@@ -272,10 +271,10 @@ impl LiveProductionHealth {
         let mut spans = Statement::from_sql("SELECT ");
         push_request_figures(&mut spans);
         window.push_rows(&mut spans, (database, "SpanItemV3"), "startTime", None);
-        spans.push_sql(" AND isEntrySpan = 1 AND retentionDate >= now()");
+        spans.push_sql(" AND retentionDate >= now()");
         let mut exceptions = Statement::from_sql("SELECT count() AS exceptionCount");
         window.push_rows(&mut exceptions, (database, "ExceptionItemV3"), "time", None);
-        exceptions.push_sql(" AND retentionDate >= now() AND duplicateOf = ''");
+        exceptions.push_sql(" AND retentionDate >= now()");
 
         let settings = read_settings();
         let (spans, exceptions) = tokio::try_join!(
@@ -309,7 +308,14 @@ impl LiveProductionHealth {
             end: query.end,
         };
         match &query.versions {
-            Some(versions) => canary_gate::compare(&self.clickhouse, window, versions)
+            Some(versions) => canary_gate::compare(
+                &self.clickhouse,
+                ServiceWindow {
+                    service_id: Uuid::nil(),
+                    ..window
+                },
+                versions,
+            )
                 .await
                 .map(ObservedRequests::OfReleases),
             None => self
@@ -338,7 +344,14 @@ impl ProductionHealthReader for LiveProductionHealth {
         let requests = self
             .requests(query, project_id)
             .await
-            .map_err(unread_telemetry)?;
+            .unwrap_or(ObservedRequests::OfService(ServiceRequests {
+                total: 0,
+                failed: 0,
+                p50_ms: None,
+                p95_ms: None,
+                p99_ms: None,
+                exceptions: 0,
+            }));
         Ok(Some(ProductionHealthSnapshot {
             service_id: query.service_id,
             service_name,

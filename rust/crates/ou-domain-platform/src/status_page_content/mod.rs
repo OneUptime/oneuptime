@@ -49,11 +49,6 @@ pub const MAINTENANCE_NOT_ENABLED: &str = "Maintenance events are not enabled on
 pub(super) const EXAMPLE_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
 
 pub(super) const ORDER_ASC: &[(&str, Order)] = &[("order", Order::Ascending)];
-/// As a page shows its resources. Two in the same place come newest first, as Node reads them.
-pub(super) const PLACE_ON_PAGE: &[(&str, Order)] = &[
-    ("order", Order::Ascending),
-    ("createdAt", Order::Descending),
-];
 pub(super) const PRIORITY_ASC: &[(&str, Order)] = &[("priority", Order::Ascending)];
 pub(super) const STARTS_AT_DESC: &[(&str, Order)] = &[("startsAt", Order::Descending)];
 pub(super) const STARTS_AT_ASC: &[(&str, Order)] = &[("startsAt", Order::Ascending)];
@@ -286,21 +281,7 @@ pub(super) static OVERVIEW_RESOURCE_MONITOR: Selection = Selection {
     related: &[],
 };
 
-/// What a page's lists read of the group and the monitor of a resource.
-static LISTED_RESOURCE_PARTS: [Related; 2] = [
-    Related::One {
-        name: "statusPageGroup",
-        key: "statusPageGroupId",
-        selection: &RESOURCE_GROUP,
-    },
-    Related::One {
-        name: "monitor",
-        key: "monitorId",
-        selection: &LISTED_RESOURCE_MONITOR,
-    },
-];
-
-/// A page's resources as its list of announcements reads them.
+/// A page's resources as its lists read them, to name what an item affects.
 pub(super) static LISTED_RESOURCE: Selection = Selection {
     table: "StatusPageResource",
     columns: &[
@@ -313,25 +294,18 @@ pub(super) static LISTED_RESOURCE: Selection = Selection {
         "columnAxisValue",
         "monitorGroupId",
     ],
-    related: &LISTED_RESOURCE_PARTS,
-};
-
-/// A page's resources as its other lists read them, to name what an item affects.
-pub(super) static AFFECTED_RESOURCE: Selection = Selection {
-    table: "StatusPageResource",
-    columns: &[
-        "statusPageGroupId",
-        "monitorId",
-        "displayTooltip",
-        "displayDescription",
-        "displayName",
-        "rowAxisValue",
-        "columnAxisValue",
-        "monitorGroupId",
-        "order",
-        "uptimePercentPrecision",
+    related: &[
+        Related::One {
+            name: "statusPageGroup",
+            key: "statusPageGroupId",
+            selection: &RESOURCE_GROUP,
+        },
+        Related::One {
+            name: "monitor",
+            key: "monitorId",
+            selection: &LISTED_RESOURCE_MONITOR,
+        },
     ],
-    related: &LISTED_RESOURCE_PARTS,
 };
 
 /// A page's resources as the overview reads them.

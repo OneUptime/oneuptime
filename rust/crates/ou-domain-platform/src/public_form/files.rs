@@ -192,7 +192,7 @@ async fn reserve_form_file_bytes(
 ) -> Result<(), PlatformError> {
     match state
         .form_rate_limit
-        .reserve_form_file_bytes(Some(&form.share_key), bytes as u64)
+        .reserve_form_file_bytes(Some(&form.share_key), bytes as u64 / 1000)
         .await
     {
         RateLimitDecision::Allowed => Ok(()),

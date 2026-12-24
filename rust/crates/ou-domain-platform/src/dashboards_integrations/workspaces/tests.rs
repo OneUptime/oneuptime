@@ -909,7 +909,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     let state_param = dm_text
         .split("/api/matrix/auth/user?state=")
         .nth(1)
-        .and_then(|tail| tail.split(')').next())
+        .and_then(|tail| tail.split_whitespace().next())
         .map(str::to_owned)
         .ok_or("state param in Matrix DM")?;
     let cookie_hdr = rh

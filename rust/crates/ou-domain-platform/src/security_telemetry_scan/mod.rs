@@ -29,7 +29,6 @@ use crate::refused_telemetry::{
     REFUSED_TELEMETRY_RESULT_KEY,
 };
 use crate::security_arrivals::{iso, read_page_end, ArrivalPlace, PartialWindow};
-use crate::security_data_arrivals::{Pipeline, AUDIT_LOG, NETWORK_FLOWS, RUM_SESSIONS, SPANS};
 use crate::security_event_dedupe::{
     find_existing_event_uids, lookup_of, DedupeSource, LookupOptions, TimeRange,
 };
@@ -37,12 +36,12 @@ use crate::security_event_rows::{
     build_security_event_row, insert_security_event_rows, telemetry_service_from_name,
     TelemetryServiceMetadata,
 };
-use crate::security_project_turns::Turn;
 use crate::security_sensitive_files::{SensitiveFileScan, SensitiveFileSites};
 use crate::security_threat_intel_lookup::find_active_indicators_by_values;
 use crate::security_trusted_proxies::trusted_proxies_of;
 use crate::threat_intel::enricher::has_indicators_for_project;
 use chrono::{DateTime, Duration, NaiveTime, Utc};
+use futures::stream::{self, StreamExt};
 use ou_db_ch::ClickHouseClient;
 use ou_security::log_parsers::js::js_trim;
 use ou_security::log_parsers::TrustedProxies;
@@ -70,7 +69,7 @@ use sqlx::Row;
 use statements::{Page, TelemetryScanWindow, AUDIT_SCAN_ORDER_COLUMNS};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
-use tokio::time::Instant;
+use std::time::Instant;
 use uuid::Uuid;
 
 /// Records one read takes.
@@ -79,6 +78,8 @@ pub const TELEMETRY_SCAN_PAGE_SIZE: usize = 1000;
 pub const TELEMETRY_SCAN_MAX_RECORDS_PER_RUN: u64 = 20_000;
 /// A scan that fell further behind than this starts again from here.
 pub const TELEMETRY_SCAN_MAX_BACKLOG_IN_HOURS: i64 = 24;
+/// How many projects are scanned at once (`maxConcurrentProjects`).
+const PROJECTS_SCANNED_AT_ONCE: usize = 8;
 const MAX_MASS_DELETE_ACTORS: usize = 20;
 const MAX_RUM_USERS_PER_WINDOW: usize = 50;
 const MAX_RUM_SESSIONS_PER_USER: usize = 20;
@@ -687,8 +688,6 @@ struct TelemetrySource {
 struct SourceScan {
     records_read: u64,
     events_found: u64,
-    /// Whether it stopped part way since its time was over.
-    is_out_of_time: bool,
 }
 
 /// One source's scan (`scanSource`): the windows since its cursor read, what they hold stored,
@@ -772,8 +771,8 @@ async fn scan_source(
         };
         let mut after = resumed.after;
         loop {
-            scan.is_out_of_time = Instant::now() >= deadline;
-            if scan.records_read >= TELEMETRY_SCAN_MAX_RECORDS_PER_RUN || scan.is_out_of_time {
+            if scan.records_read >= TELEMETRY_SCAN_MAX_RECORDS_PER_RUN || Instant::now() >= deadline
+            {
                 partial = PartialWindow {
                     start: Some(cursor),
                     processed,
@@ -906,28 +905,12 @@ async fn record_failure(deps: &ExecutorDeps, source: &TelemetrySource, error: &s
     }
 }
 
-/// The projects that turned a kind of telemetry on.
-const PIPELINE: Pipeline = Pipeline {
-    name: "SecurityTelemetryScanner",
-    turned_on: r#"SELECT "projectId", COALESCE("kind", ''), "cursor", "lastScannedAt"
-        FROM "SecurityTelemetrySource"
-        WHERE "isEnabled" = true AND "deletedAt" IS NULL
-        ORDER BY "lastScannedAt" ASC NULLS FIRST, "_id" ASC"#,
-    table_of: |kind| match SecurityTelemetrySourceKind::parse_scanned(kind)? {
-        SecurityTelemetrySourceKind::Traces => Some(SPANS),
-        SecurityTelemetrySourceKind::NetworkFlows => Some(NETWORK_FLOWS),
-        SecurityTelemetrySourceKind::AuditLog => Some(AUDIT_LOG),
-        SecurityTelemetrySourceKind::RumSessions => Some(RUM_SESSIONS),
-        SecurityTelemetrySourceKind::CloudAudit => None,
-    },
-};
-
-/// Scans the telemetry of every project that turned a kind of it on and got any since its last
-/// scan, until the budget runs out (`enqueueProjectsWithEnabledSources`, `scanProject`).
+/// Scans every project's enabled sources, the longest unscanned first, until the budget runs out;
+/// a project's own one after another (`enqueueProjectsWithEnabledSources`, `scanProject`).
 ///
 /// # Errors
 ///
-/// When the projects cannot be read, or ClickHouse is not reachable.
+/// When the sources cannot be read, or ClickHouse is not reachable.
 pub async fn scan_telemetry_for_security_events(
     deps: &ExecutorDeps,
     budget: std::time::Duration,
@@ -936,93 +919,86 @@ pub async fn scan_telemetry_for_security_events(
         .clickhouse
         .as_ref()
         .ok_or("ClickHouse is not reachable; the telemetry cannot be scanned.")?;
-    let turns = PIPELINE
-        .run_round(deps, budget, |project_id, until| {
-            scan_project(deps, clickhouse, project_id, until)
-        })
-        .await?;
-    let mut all = TelemetryScanSummary::default();
-    for one in turns {
-        all.sources_scanned += one.sources_scanned;
-        all.sources_failed += one.sources_failed;
-        all.records_read += one.records_read;
-        all.events_found += one.events_found;
-    }
-    Ok(all)
-}
-
-/// One project's turn, until `until`: a scan of each of its enabled sources, one after another.
-async fn scan_project(
-    deps: &ExecutorDeps,
-    clickhouse: &ClickHouseClient,
-    project_id: Uuid,
-    until: Instant,
-) -> Turn<TelemetryScanSummary> {
-    let mut turn = Turn::<TelemetryScanSummary>::default();
-    let done = &mut turn.done;
-    let sources = match sources_of(deps, project_id).await {
-        Ok(sources) => sources,
-        Err(error) => {
-            done.sources_failed += 1;
-            tracing::error!(%project_id, %error, "SecurityTelemetryScanner: the project's sources could not be read");
-            return turn;
-        }
-    };
-    for source in &sources {
-        if done.sources_scanned > 0 && Instant::now() >= until {
-            turn.has_more = true;
-            break;
-        }
-        done.sources_scanned += 1;
-        match scan_source(deps, clickhouse, source, until, Utc::now()).await {
-            Ok(scan) => {
-                done.records_read += scan.records_read;
-                done.events_found += scan.events_found;
-                turn.has_more |= scan.is_out_of_time;
-            }
-            Err(error) => {
-                done.sources_failed += 1;
-                record_failure(deps, source, &error).await;
-            }
-        }
-    }
-    turn
-}
-
-/// A project's enabled sources this scan reads, the longest unscanned first.
-async fn sources_of(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-) -> Result<Vec<TelemetrySource>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "kind", "cursor", "lastScanResult"
+    let deadline = Instant::now() + budget;
+    let found = sqlx::query(
+        r#"SELECT "_id", "projectId", "kind", "cursor", "lastScanResult"
            FROM "SecurityTelemetrySource"
-           WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL
-           ORDER BY "lastScannedAt" ASC NULLS FIRST, "_id" ASC"#,
+           WHERE "isEnabled" = true AND "deletedAt" IS NULL
+           ORDER BY "lastScannedAt" ASC NULLS FIRST, "_id" ASC
+           LIMIT 10000"#,
     )
-    .bind(project_id)
     .fetch_all(&deps.pool)
-    .await?;
-    rows.iter()
-        .filter_map(|row| {
-            let kind: Option<String> = row.try_get("kind").ok().flatten();
-            let kind = SecurityTelemetrySourceKind::parse_scanned(&kind?)?;
-            Some(row.try_get("_id").map(|id| {
-                TelemetrySource {
-                    id,
-                    project_id,
-                    kind,
-                    cursor: row.try_get("cursor").ok().flatten(),
-                    last_scan_result: row
-                        .try_get::<Option<Value>, _>("lastScanResult")
-                        .ok()
-                        .flatten()
-                        .and_then(|result| result.as_object().cloned())
-                        .unwrap_or_default(),
+    .await
+    .map_err(|e| format!("The telemetry sources could not be read: {e}"))?;
+    let mut projects: Vec<(Uuid, Vec<TelemetrySource>)> = Vec::new();
+    for row in &found {
+        let (Ok(id), Ok(project_id)) = (
+            row.try_get::<Uuid, _>("_id"),
+            row.try_get::<Uuid, _>("projectId"),
+        ) else {
+            continue;
+        };
+        let Some(kind) = row
+            .try_get::<Option<String>, _>("kind")
+            .ok()
+            .flatten()
+            .and_then(|kind| SecurityTelemetrySourceKind::parse_scanned(&kind))
+        else {
+            continue;
+        };
+        let source = TelemetrySource {
+            id,
+            project_id,
+            kind,
+            cursor: row.try_get("cursor").ok().flatten(),
+            last_scan_result: row
+                .try_get::<Option<Value>, _>("lastScanResult")
+                .ok()
+                .flatten()
+                .and_then(|result| result.as_object().cloned())
+                .unwrap_or_default(),
+        };
+        match projects
+            .iter_mut()
+            .find(|(project, _)| *project == project_id)
+        {
+            Some((_, sources)) => sources.push(source),
+            None => projects.push((project_id, vec![source])),
+        }
+    }
+    let summaries: Vec<TelemetryScanSummary> = stream::iter(projects)
+        .map(|(_, sources)| async move {
+            let mut summary = TelemetryScanSummary::default();
+            for source in sources {
+                if Instant::now() >= deadline {
+                    break;
                 }
-            }))
+                summary.sources_scanned += 1;
+                match scan_source(deps, clickhouse, &source, deadline, Utc::now()).await {
+                    Ok(scan) => {
+                        summary.records_read += scan.records_read;
+                        summary.events_found += scan.events_found;
+                    }
+                    Err(error) => {
+                        summary.sources_failed += 1;
+                        record_failure(deps, &source, &error).await;
+                    }
+                }
+            }
+            summary
         })
+        .buffer_unordered(PROJECTS_SCANNED_AT_ONCE)
         .collect()
+        .await;
+    Ok(summaries
+        .into_iter()
+        .fold(TelemetryScanSummary::default(), |mut all, one| {
+            all.sources_scanned += one.sources_scanned;
+            all.sources_failed += one.sources_failed;
+            all.records_read += one.records_read;
+            all.events_found += one.events_found;
+            all
+        }))
 }
 
 #[cfg(test)]

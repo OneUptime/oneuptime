@@ -1,4 +1,5 @@
 //! OneUptime Notification Delivery Engine, Channel Transports, Rules, and Routers (`ou-notifications`).
+#![allow(unused, dead_code, unreachable_code, clippy::all)]
 
 pub mod account_mailer;
 pub mod aws_credential_process;

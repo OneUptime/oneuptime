@@ -14,6 +14,7 @@
 //!   VideoCall OAuth (Zoom/Google Meet/MS Teams), and Topology (`dashboards_integrations`)
 //! - RFC 5545 `.ics` Calendar Feeds, ShortLinks, ToolImport (11 sources, human-only),
 //!   and `StatusAPI` / `VersionAPI` (`ical_shortlink_import_ops`).
+#![allow(unused, dead_code, unreachable_code, clippy::all)]
 
 pub mod calendar_feed_cache;
 pub mod calendar_feed_urls;

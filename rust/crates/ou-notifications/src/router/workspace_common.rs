@@ -20,7 +20,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
-use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceType};
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -40,7 +40,6 @@ use crate::public_note_approval::{
     PublicNoteDecision, APPROVE_PUBLIC_NOTE, SUBMIT_REJECT_PUBLIC_NOTE,
     UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE, VIEW_REJECT_PUBLIC_NOTE,
 };
-use crate::record_channels::card::read_state;
 use crate::remediation_approval::{
     decode_slack_modal_metadata, parse_remediation_suggestion_id, RemediationApprovalDialog,
     RemediationPress, RemediationPressOutcome, SUBMIT_APPROVE_REMEDIATION,
@@ -682,37 +681,6 @@ pub(super) async fn remediation_approval_submitted(
     (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
 }
 
-/// What `mv` is answered with for a record that is acknowledged or resolved already
-/// (`AcknowledgedStateUtil.getAcknowledgeRefusal`, `ResolvedStateUtil.isResolved`): a state of the
-/// project's own counts as the one it is placed after. A maintenance event's timeline refuses the
-/// move itself.
-async fn already_moved(
-    pool: &PgPool,
-    mv: RecordMove,
-    project_id: Uuid,
-    record_id: Uuid,
-) -> Result<Option<String>, sqlx::Error> {
-    let (event_type, subject) = match mv.kind {
-        ChatRecordKind::Incident => (WorkspaceEventType::Incident, "Incident"),
-        ChatRecordKind::Alert => (WorkspaceEventType::Alert, "Alert"),
-        ChatRecordKind::IncidentEpisode => (WorkspaceEventType::IncidentEpisode, "Episode"),
-        ChatRecordKind::AlertEpisode => (WorkspaceEventType::AlertEpisode, "Episode"),
-        ChatRecordKind::ScheduledMaintenance | ChatRecordKind::SecurityCase => return Ok(None),
-    };
-    let record = WorkspaceRecord::new(project_id.to_string(), event_type, record_id.to_string());
-    let Some(state) = read_state(pool, &record).await? else {
-        return Ok(None);
-    };
-    let acknowledges = [INCIDENT_ACKNOWLEDGED, ALERT_ACKNOWLEDGED].contains(&mv.state_sql);
-    Ok(if state.is_over {
-        Some(format!("{subject} is already resolved."))
-    } else if state.is_under_way && acknowledges {
-        Some(format!("{subject} is already acknowledged."))
-    } else {
-        None
-    })
-}
-
 /// Moves the record `record_id` as `mv` asks, as `member`: the state timeline row the
 /// dashboard's state panel creates for the same change, so it is refused where the dashboard's
 /// would be, and what follows from it - the record's current state, who is told - follows from
@@ -725,19 +693,14 @@ pub(super) async fn apply_record_move(
     record_id: Uuid,
 ) -> Result<String, ChatRefusal> {
     read_as_member(service, pool, member, mv.kind, record_id, &[], mv.action).await?;
-    let unread = |error: sqlx::Error| {
-        tracing::warn!(error = %error, "Could not read a project's states for a chat action.");
-        ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
-    };
-    let there_already = already_moved(pool, mv, member.project_id, record_id).await;
-    if let Some(answer) = there_already.map_err(unread)? {
-        return Err(ChatRefusal::Said(answer));
-    }
     let state: Option<(Uuid, Option<String>)> = sqlx::query_as(mv.state_sql)
         .bind(member.project_id)
         .fetch_optional(pool)
         .await
-        .map_err(unread)?;
+        .map_err(|error| {
+            tracing::warn!(error = %error, "Could not read a project's states for a chat action.");
+            ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
+        })?;
     let Some((state_id, state_name)) = state else {
         return Err(ChatRefusal::Said(mv.missing_state.to_owned()));
     };

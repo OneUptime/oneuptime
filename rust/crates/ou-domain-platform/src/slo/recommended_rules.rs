@@ -241,7 +241,11 @@ impl RuleAdder {
                     ended: Err(DbError::NotFound(SLO_NOT_FOUND.to_string())),
                 },
             };
+            let is_over = added.ended.is_err();
             results.push(self.bulk_result(&slo_id, added));
+            if is_over {
+                break;
+            }
         }
         results
     }

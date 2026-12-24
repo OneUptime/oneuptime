@@ -296,7 +296,7 @@ pub fn worker_job(name: &str, data: Value, delay: Duration, key: Option<String>)
     );
     job.max_attempts = QueueName::Worker.policy().retry.max_attempts;
     job.delay = delay;
-    job.waiting_dedup_key = key;
+    job.idempotency_key = key;
     job
 }
 

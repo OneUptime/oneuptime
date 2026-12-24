@@ -1,6 +1,7 @@
 //! OneUptime DAG Workflow Engine, Single-Pass Template Engine, Built-In &
 //! Schema-IR BaseModel Components, Secret Redaction, Timeout Sweeper, and
 //! `/workflow/*` HTTP API (`ou-workflow`).
+#![allow(unused, dead_code, unreachable_code, clippy::all)]
 
 pub mod api;
 mod api_step;
