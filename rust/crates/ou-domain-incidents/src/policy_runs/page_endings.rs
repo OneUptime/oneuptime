@@ -6,7 +6,10 @@
 //! for, an observer's page and a page again are mostly about a record somebody is on already.
 //! They go on until one of the people they paged answers them, or the record is resolved.
 
+use crate::escalation::TriggeredRecordKind;
+use crate::paging_feed::channels::ON_CALL_PAGE_CHANNELS;
 use crate::paging_feed::run_text::RUN_RECORD_HANDLED_MESSAGE_START;
+use chrono::Duration;
 
 /// What tells whether only an answer ends a run.
 #[derive(Debug, Clone, Copy, Default)]
@@ -84,6 +87,40 @@ pub(crate) fn page_ended_message(reason: &str) -> String {
     format!("{RUN_RECORD_HANDLED_MESSAGE_START}{reason}.")
 }
 
+/// "Incident acknowledged by Ana Lopez (ana@example.com)": what a page its person acknowledged
+/// says, with its run and the run's line that paged them (`getOnCallPageAcknowledgedByMessage`).
+/// The Dashboard reads it back too.
+pub(crate) fn acknowledged_by_message(kind: TriggeredRecordKind, who: &str) -> String {
+    format!("{} acknowledged by {who}", kind.label())
+}
+
+/// "Test page acknowledged by Ana Lopez (ana@example.com) by SMS after 14 seconds."
+/// (`getOnCallTestPageAcknowledgedMessage`): `from`, the channel of the message they answered and
+/// how long after it went out, when they answered one.
+pub(crate) fn test_page_acknowledged_message(who: &str, from: Option<(&str, Duration)>) -> String {
+    let by_and_after = from.map_or_else(String::new, |(channel, after)| {
+        let channel: String = channel.split_whitespace().collect();
+        let by = ON_CALL_PAGE_CHANNELS
+            .iter()
+            .find(|info| info.value.replace(' ', "").eq_ignore_ascii_case(&channel))
+            .map(|info| format!(" by {}", info.name))
+            .unwrap_or_default();
+        format!("{by} after {}", answer_time(after))
+    });
+    format!("Test page acknowledged by {who}{by_and_after}.")
+}
+
+/// How long an answer took: seconds under two minutes, else minutes
+/// (`describeOnCallTestPageAnswerTime`).
+fn answer_time(after: Duration) -> String {
+    let seconds = (after.num_milliseconds().max(0) + 500) / 1000;
+    match seconds {
+        1 => "1 second".to_string(),
+        0..120 => format!("{seconds} seconds"),
+        _ => format!("{} minutes", (seconds + 30) / 60),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +169,42 @@ mod tests {
             page_ended_message(answered_reason(1)),
             "Execution completed because this page again is acknowledged."
         );
+    }
+
+    #[test]
+    fn an_answered_page_names_who_answered_it_and_a_test_page_how_and_after_how_long() {
+        let ana = "Ana Lopez (ana@example.com)";
+        assert_eq!(
+            acknowledged_by_message(TriggeredRecordKind::AlertEpisode, ana),
+            "Alert Episode acknowledged by Ana Lopez (ana@example.com)"
+        );
+        let tested = |from| test_page_acknowledged_message(ana, from);
+        let start = "Test page acknowledged by Ana Lopez (ana@example.com)";
+        for (channel, after, end) in [
+            ("SMS", Duration::seconds(14), " by SMS after 14 seconds."),
+            (
+                "Call",
+                Duration::milliseconds(900),
+                " by phone call after 1 second.",
+            ),
+            (
+                "Push",
+                Duration::seconds(-2),
+                " by push notification after 0 seconds.",
+            ),
+            (
+                "MicrosoftTeams",
+                Duration::seconds(119),
+                " by Microsoft Teams after 119 seconds.",
+            ),
+            (
+                "Custom Channel",
+                Duration::seconds(150),
+                " by custom channel after 3 minutes.",
+            ),
+        ] {
+            assert_eq!(tested(Some((channel, after))), format!("{start}{end}"));
+        }
+        assert_eq!(tested(None), format!("{start}."));
     }
 }

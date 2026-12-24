@@ -1363,7 +1363,9 @@ pub async fn handle_pass_on_post(
 
     let engine = &state.escalation_engine;
     let (run_id, user_id) = (&item.execution_log_id, &item.user_id);
-    let mut outcome = engine.pass_on_execution(run_id, user_id, picked).await?;
+    let mut outcome = engine
+        .pass_on_page(run_id, user_id, picked, Some(&item.id))
+        .await?;
     let now = state.clock.now();
 
     if wants_json {
