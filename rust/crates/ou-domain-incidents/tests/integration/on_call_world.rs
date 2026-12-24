@@ -946,7 +946,10 @@ impl OnCallWorld {
             Arc::clone(&self.live) as Arc<dyn NotificationDispatcher>,
             SECRET,
             Arc::new(SystemClock),
-            IncidentsSharedParts::in_process(),
+            IncidentsSharedParts {
+                cache: Arc::clone(&self.cache) as Arc<dyn CacheBackend>,
+                ..IncidentsSharedParts::in_process()
+            },
         );
         state.set_record_service(Arc::clone(&self.service));
         state
@@ -989,6 +992,7 @@ impl OnCallWorld {
             Arc::clone(&self.pager) as Arc<dyn NotificationDispatcher>,
             Arc::new(SystemClock),
         )
+        .with_cache(Arc::clone(&self.cache) as Arc<dyn CacheBackend>)
     }
 
     /// What the workers' jobs run on. Their emails are kept with those of the pages.
