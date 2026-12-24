@@ -159,8 +159,8 @@ pub struct OpenStackJsonAnswer {
 }
 
 #[derive(Debug, Clone)]
-pub struct OpenStackListAnswer {
-    pub items: Vec<Value>,
+pub struct OpenStackListAnswer<T = Value> {
+    pub items: Vec<T>,
     pub date: Option<String>,
     pub is_truncated: bool,
     pub page_count: usize,
@@ -586,7 +586,18 @@ impl OpenStackServiceClient {
         &self,
         data: OpenStackListOptions,
     ) -> Result<OpenStackListAnswer, OpenStackTransportError> {
-        let mut items: Vec<Value> = Vec::new();
+        self.list_as(data, Some).await
+    }
+
+    /// A list whose items are kept as `read` makes them, a page at a time: as values, the
+    /// instances of a large cloud would take gigabytes.
+    pub async fn list_as<T>(
+        &self,
+        data: OpenStackListOptions,
+        read: impl Fn(Value) -> Option<T>,
+    ) -> Result<OpenStackListAnswer<T>, OpenStackTransportError> {
+        let mut items: Vec<T> = Vec::new();
+        let mut item_count: usize = 0;
         let id_field = data.id_field.as_deref().unwrap_or("id");
         let mut marker: Option<String> = None;
         let mut date: Option<String> = None;
@@ -604,11 +615,11 @@ impl OpenStackServiceClient {
             if let Some(ref m) = marker {
                 query.push(("marker".to_string(), OpenStackQueryValue::str(m.clone())));
             }
-            if data.paging == OpenStackPaging::Offset && !items.is_empty() {
-                query.push(("offset".to_string(), OpenStackQueryValue::num(items.len())));
+            if data.paging == OpenStackPaging::Offset && item_count > 0 {
+                query.push(("offset".to_string(), OpenStackQueryValue::num(item_count)));
             }
 
-            let answer = self
+            let mut answer = self
                 .get(OpenStackGetOptions {
                     read: data.read.clone(),
                     path: Some(data.path.clone()),
@@ -629,11 +640,9 @@ impl OpenStackServiceClient {
                 date = answer.date;
             }
 
-            let page = answer
-                .body
-                .get(&data.key)
-                .and_then(Value::as_array)
-                .ok_or_else(|| OpenStackTransportError::Api {
+            let listed = answer.body.get_mut(&data.key).map(Value::take);
+            let Some(Value::Array(page)) = listed else {
+                return Err(OpenStackTransportError::Api {
                     kind: OpenStackApiErrorKind::Malformed,
                     status: 200,
                     url: format!("{}{}", self.base_url, data.path),
@@ -643,7 +652,8 @@ impl OpenStackServiceClient {
                         data.read,
                         data.key
                     ),
-                })?;
+                });
+            };
 
             let page_len = page.len();
             let last_marker = page.last().and_then(|last| {
@@ -654,7 +664,8 @@ impl OpenStackServiceClient {
                 })
             });
 
-            items.extend(page.iter().cloned());
+            item_count += page_len;
+            items.extend(page.into_iter().filter_map(&read));
 
             if answer.body.get("truncated").and_then(Value::as_bool) == Some(true) {
                 is_truncated = true;
@@ -1416,6 +1427,22 @@ pub struct OpenStackRollingState {
     pub first_cycle_ends_at: i64,
     pub vouches_from: i64,
     pub swept_at: i64,
+    /// The data points of each list whose parts take turns, and when it was last read.
+    pub lists: HashMap<String, (usize, i64)>,
+}
+
+impl OpenStackRollingState {
+    /// The data points of a whole cycle, once a collection has read `lists`. Slow services are
+    /// not read every time: until they are, what they have counts as it was, or the cycle would
+    /// change its length each time and no collection would get to vouch for the rows.
+    pub fn count_lists(&mut self, lists: Vec<(String, usize)>, now_ms: i64) -> usize {
+        for (name, points) in lists {
+            self.lists.insert(name, (points, now_ms));
+        }
+        self.lists
+            .retain(|_, (_, read_at)| now_ms - *read_at < MINIMUM_REMEMBERED_FOR_IN_MS);
+        self.lists.values().map(|(points, _)| points).sum()
+    }
 }
 
 pub fn start_openstack_rolling_cycle(
@@ -1455,6 +1482,14 @@ pub fn stop_openstack_rolling_cycle(
             .vouches_from
             .max(now_ms.saturating_add(collection_interval_in_ms));
     }
+}
+
+/// The parts whose turn it was wait for the next cycle, so until that is through some rows are
+/// older than a cycle although their parts are still there.
+pub fn openstack_rolling_turn_was_not_sent(state: &mut OpenStackRollingState, now_ms: i64) {
+    state.vouches_from = state
+        .vouches_from
+        .max(now_ms.saturating_add(state.cycle_in_ms));
 }
 
 pub fn gets_to_vouch_for_rows(state: Option<&OpenStackRollingState>, now_ms: i64) -> bool {

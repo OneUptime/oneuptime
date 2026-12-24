@@ -701,7 +701,6 @@ async fn a_clouds_readings_and_events(site: Site) -> TestResult {
         resource_logs: Some(events),
         duration_in_ms: 900,
     };
-    let report = serde_json::to_value(report)?;
     site.probe.ingest_openstack_collection(report).await?;
 
     let points = format!(
