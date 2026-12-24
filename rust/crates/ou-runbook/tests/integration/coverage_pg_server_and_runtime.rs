@@ -636,7 +636,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
     );
 
     // 8. mark_runner_disconnected
-    store.mark_runner_disconnected(runner_id, now).await?;
+    store.mark_runner_disconnected(runner_id).await?;
 
     // 9. RunbookJobExecutor::with_pg_store — active execution AND cross-replica already-cancelled execution!
     let (engine, _q) = RunbookExecutionEngine::in_memory();
