@@ -9,12 +9,14 @@
 use crate::server::or_logged;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::Value;
+use std::time::Duration;
 
 use crate::billing::{
-    BillingError, BillingSubscription, Invoice, InvoicePaymentResult, MeteredPlanPrice,
-    MeteredUsageWriteOptions, PaymentIntentState, PaymentMethod, SubscriptionItemSpec,
-    SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
-    DEFAULT_STRIPE_INVOICE_FOOTER, MAX_TRIAL_LENGTH_IN_DAYS, RETIRED_LICENSED_METERED_PRICE_IDS,
+    is_subscription_status_active, BillingError, BillingSubscription, Invoice,
+    InvoicePaymentResult, MeteredPlanPrice, MeteredUsageWriteOptions, PaymentIntentState,
+    PaymentMethod, SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusEntry,
+    SubscriptionStatusPage, DEFAULT_STRIPE_INVOICE_FOOTER, MAX_TRIAL_LENGTH_IN_DAYS,
+    RETIRED_LICENSED_METERED_PRICE_IDS, STRIPE_CANCEL_RETRY_DELAYS,
 };
 use crate::stripe_api::{
     encode_path_segment, id_of, list_data, CallError, StripeApi, StripeFailure,
@@ -1056,9 +1058,10 @@ impl StripeApi<'_> {
     // Full plan change, reactivation, trial extension, business details, coupons
     // ------------------------------------------------------------------
 
-    /// Node's `StripeBillingProvider.changePlan`: preserves paid seats, keeps the longer
-    /// trial, swaps price in place when alive or replaces finished/canceled flat-fee and
-    /// metered subscriptions cleanly (`#14483` Findings 4 & 5).
+    /// Node's `StripeBillingProvider.changePlan`: preserves paid seats and keeps the longer
+    /// trial. Of the plan's subscription and the usage's, each on its own, one that Stripe still
+    /// charges is kept, the plan's with the new price, and any other is replaced and ended
+    /// (`#14483` Findings 4 & 5, #18230).
     ///
     /// Each is replaced once: where an earlier change made the replacement and got no further,
     /// so that the project does not name it yet, the project goes on with that one (#17774).
@@ -1105,7 +1108,7 @@ impl StripeApi<'_> {
         let old_metered_id = request.metered_subscription_id.filter(|s| !s.is_empty());
         // Without a plan's subscription there is none for the usage either.
         let metered_sub = match old_metered_id.filter(|_| flat_sub.is_some()) {
-            Some(mid) => Some(self.get(&subscription_path(mid), &[]).await?),
+            Some(mid) => self.find_subscription(mid).await?,
             None => None,
         };
 
@@ -1117,28 +1120,20 @@ impl StripeApi<'_> {
         .filter(|p| !p.is_empty())
         .ok_or_else(|| BillingError::BadData("Plan ID is invalid".to_string()))?;
 
-        let made = if !flat_sub.as_ref().is_some_and(can_take_a_price)
-            || metered_sub.as_ref().is_some_and(is_finished)
-        {
+        let is_flat_kept = flat_sub.as_ref().is_some_and(can_take_a_price);
+        let is_metered_kept =
+            old_metered_id.is_none() || metered_sub.as_ref().is_some_and(is_still_charged);
+        let made = if is_flat_kept && is_metered_kept {
+            Vec::new()
+        } else {
             self.replacements_made(customer_id, request.project_id)
                 .await?
-        } else {
-            Vec::new()
         };
 
-        let mut to_cancel: Vec<Value> = Vec::new();
         let old_trial_end = flat_sub.as_ref().and_then(subscription_trial_end);
-        let own_flat = match flat_sub {
-            Some(alive) if can_take_a_price(&alive) => Some(alive),
-            replaced => {
-                let mut left = replacements_of(&made, request.subscription_id);
-                let own = left.iter().position(can_take_a_price);
-                let own = own.map(|at| left.remove(at));
-                left.extend(replaced);
-                to_cancel.extend(left.into_iter().filter(|left| !is_finished(left)));
-                own
-            }
-        };
+        let made_for_flat = replacements_of(&made, request.subscription_id);
+        let (own_flat, replaced_flat) =
+            one_to_go_on_with(flat_sub, made_for_flat, can_take_a_price);
         let own_trial_end = own_flat.as_ref().and_then(subscription_trial_end);
         let trial_end_at_stripe = old_trial_end.max(own_trial_end);
         let end_trial_at = resolve_end_trial_at(request.end_trial_at, trial_end_at_stripe, now);
@@ -1169,7 +1164,7 @@ impl StripeApi<'_> {
             let trial_str = trial_end(end_trial_at, now);
             // In place of one whose first payment failed too: under the same key Stripe would
             // answer with that one again.
-            let unpaid = to_cancel.first().and_then(|left| id_of(&left["id"]));
+            let unpaid = replaced_flat.first().and_then(|left| id_of(&left["id"]));
             let key = replacement_key(unpaid.unwrap_or(request.subscription_id), now);
             let created = self
                 .post(
@@ -1188,13 +1183,16 @@ impl StripeApi<'_> {
                 .await?;
             text(&created["id"])
         };
+        // Before anything else can fail: one that is unpaid is charged again once its invoice is
+        // paid after all, and the project would pay for both.
+        let mut still_open = self.end_replaced(&replaced_flat, can_take_a_price).await;
 
-        let own_metered = metered_sub
-            .filter(|metered| !is_finished(metered))
-            .or_else(|| {
-                let made = replacements_of(&made, old_metered_id?);
-                made.into_iter().next()
-            });
+        let made_for_metered = old_metered_id.map(|mid| replacements_of(&made, mid));
+        let (own_metered, replaced_metered) = one_to_go_on_with(
+            metered_sub,
+            made_for_metered.unwrap_or_default(),
+            is_still_charged,
+        );
         let new_metered_subscription_id = if let Some(own_metered) = own_metered {
             let mid = id_of(&own_metered["id"]).or(old_metered_id);
             let mid = mid.unwrap_or_default();
@@ -1230,26 +1228,69 @@ impl StripeApi<'_> {
             created.metered_subscription_id
         };
 
-        let mut pending_cancel = Vec::new();
-        for left in to_cancel {
-            let id = text(&left["id"]);
-            // One that was paid for beside the project's own gives back what is left of it.
-            let settled: &[(&str, &str)] = if can_take_a_price(&left) {
-                &WITH_FINAL_INVOICE
-            } else {
-                &[]
-            };
-            if self.delete(&subscription_path(&id), settled).await.is_err() {
-                pending_cancel.push(id);
-            }
-        }
+        // What was used on one that Stripe charges no more is charged to nobody.
+        still_open.extend(self.end_replaced(&replaced_metered, |_| false).await);
 
         Ok(ChangePlanOutcome {
             subscription_id: new_subscription_id,
             metered_subscription_id: new_metered_subscription_id,
             trial_ends_at: end_trial_at,
-            subscription_ids_pending_cancellation: pending_cancel,
+            subscription_ids_pending_cancellation: still_open,
         })
+    }
+
+    /// A subscription a project names, or none when Stripe does not have it any more. Any other
+    /// failure says nothing of it, and fails whatever it was asked for.
+    async fn find_subscription(&self, id: &str) -> Result<Option<Value>, BillingError> {
+        match self.get(&subscription_path(id), &[]).await {
+            Ok(subscription) => Ok(Some(subscription)),
+            Err(failure) if failure.is_resource_missing() => Ok(None),
+            Err(failure) => Err(failure.into()),
+        }
+    }
+
+    /// Ends the subscriptions that others were made in place of. Answers those that are still
+    /// open: it fails nothing, as the project has to name the new ones all the same.
+    async fn end_replaced(
+        &self,
+        replaced: &[Value],
+        was_paid_ahead: fn(&Value) -> bool,
+    ) -> Vec<String> {
+        let mut still_open = Vec::new();
+        for one in replaced {
+            let id = text(&one["id"]);
+            // One that was paid for beside the project's own gives back what is left of it.
+            let settled: &[(&str, &str)] = if was_paid_ahead(one) {
+                &WITH_FINAL_INVOICE
+            } else {
+                &[]
+            };
+            if !self.end_subscription(&id, settled).await {
+                still_open.push(id);
+            }
+        }
+        still_open
+    }
+
+    /// Ends a subscription now, tried again after one second and after three. Whether it has
+    /// ended, as one has that Stripe says is gone (Node's `cancelReplacedSubscription`).
+    async fn end_subscription(&self, id: &str, params: &[(&str, &str)]) -> bool {
+        let path = subscription_path(id);
+        let mut waits = STRIPE_CANCEL_RETRY_DELAYS.iter();
+        loop {
+            let Err(failure) = self.delete(&path, params).await else {
+                return true;
+            };
+            if failure.is_subscription_gone() {
+                return true;
+            }
+            tracing::error!(error = ?failure, "could not cancel replaced subscription {id}");
+            let Some(wait) = waits.next() else {
+                return false;
+            };
+            let wait = wait.as_secs().saturating_mul(self.retry_scale_ms);
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+        }
     }
 
     /// The subscriptions that go on of those made for the project in place of others, newest
@@ -1465,11 +1506,36 @@ fn first_item_id(subscription: &Value) -> Option<&str> {
     items.first().and_then(|item| id_of(&item["id"]))
 }
 
+/// Whether Stripe still charges a subscription, also one on its trial or behind with a payment.
+/// One that Stripe has given up on (`unpaid`, `paused`), or whose first payment never went through
+/// (`incomplete`), is there and is charged no more, whatever price it is given.
+fn is_still_charged(subscription: &Value) -> bool {
+    is_subscription_status_active(subscription["status"].as_str().unwrap_or_default())
+}
+
 /// Whether a plan's subscription can be given another price where it is.
 fn can_take_a_price(subscription: &Value) -> bool {
-    !is_finished(subscription)
-        && subscription["status"].as_str() != Some("incomplete")
-        && first_item_id(subscription).is_some()
+    is_still_charged(subscription) && first_item_id(subscription).is_some()
+}
+
+/// Which subscription a project goes on with: `named`, the one it names, while that one `goes_on`,
+/// or else the newest of `made`, those made in its place before. With it the others that are still
+/// open and are to be ended, `named` last.
+fn one_to_go_on_with(
+    named: Option<Value>,
+    mut made: Vec<Value>,
+    goes_on: fn(&Value) -> bool,
+) -> (Option<Value>, Vec<Value>) {
+    let (own, named) = match named {
+        Some(named) if goes_on(&named) => (Some(named), None),
+        named => {
+            let own = made.iter().position(goes_on);
+            (own.map(|at| made.remove(at)), named)
+        }
+    };
+    made.extend(named);
+    made.retain(|left| !is_finished(left));
+    (own, made)
 }
 
 /// Those of `made` that were made in place of `replaced_id`.
