@@ -1,0 +1,129 @@
+name: Ask AI Eval
+
+# The Ask AI eval (npm run ask-ai-eval, Docs/ai/evals.md, #7246, #7066): Ask
+# AI's own chat turn - today's prompt, tools and limits - asked by a real model
+# what people ask it, each answer graded:
+#
+#   - setup: a setup request passes when the plan proposed for one approval
+#     card is the request's;
+#   - how-do-i: a question passes when the answer cites the docs page that
+#     answers it and ends with the Go to button for its page, or says the docs
+#     do not cover it.
+#
+# It runs by hand only (Run workflow): it spends real model credits, a few
+# calls a question, and it is how a change to Ask AI's prompt or tools is
+# measured, or a model compared, before it ships.
+#
+# The model's key is the repository secret AI_EVAL_LLM_API_KEY, the one the AI
+# Benchmark uses, which a maintainer sets (Settings, Secrets and variables,
+# Actions). Without it the Eval job is skipped, the run's summary says so in
+# one line, and nothing is red: nothing ran, nothing was spent, and nothing was
+# measured. The program refuses a key given as an argument, so it travels in
+# the environment only.
+#
+# Results: the report goes to the run's summary - ready to post on an issue -
+# and every answer and grade to the ask-ai-eval-results artifact (kept 30
+# days). The job fails when fewer cases pass than it was asked for.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "setup, how-do-i, or empty for both."
+        required: false
+        default: ""
+      cases:
+        description: "Case ids to ask, separated by commas (npm run ask-ai-eval -- --list). Empty: all of them."
+        required: false
+        default: ""
+      repeat:
+        description: "Runs per case (1 to 10). A case passes when more than half its runs pass."
+        required: false
+        default: "1"
+      fail_under:
+        description: "Fail when fewer cases pass: a number of them, or a percentage (60%)."
+        required: false
+        default: "0"
+
+# Read-only: it checks out the code, asks the model and uploads the results as
+# an artifact, nothing more.
+permissions:
+  contents: read
+
+jobs:
+  key:
+    name: Model key
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      present: ${{ steps.key.outputs.present }}
+    steps:
+      - name: Check for the model's key
+        id: key
+        env:
+          AI_EVAL_LLM_API_KEY: ${{ secrets.AI_EVAL_LLM_API_KEY }}
+        run: |
+          if [ -n "$AI_EVAL_LLM_API_KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "present=false" >> "$GITHUB_OUTPUT"
+
+          skipped="Skipped: the repository secret AI_EVAL_LLM_API_KEY is not set, so no model was called and no answer was measured (Docs/ai/evals.md)."
+          echo "$skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Ask AI Eval::${skipped}"
+
+  eval:
+    name: Eval
+    needs: key
+    if: needs.key.outputs.present == 'true'
+    runs-on: ubuntu-latest
+    # Half an hour to build the program, then some hundred cases of a few model
+    # calls each, one after another.
+    timeout-minutes: 240
+    env:
+      # The model under test, pinned so one run can be compared with the next,
+      # and the same as the AI Benchmark's.
+      EVAL_LLM_TYPE: Anthropic
+      EVAL_MODEL: claude-opus-5-5
+    steps:
+      # Its docs, too: the eval answers from the docs in this repository.
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build the eval
+        uses: ./.github/actions/ai-eval
+
+      # What was asked for reaches the program through the environment, never
+      # pasted into the script; the eval refuses a suite, a case or a repeat it
+      # does not know before it calls the model.
+      - name: Run the eval
+        env:
+          AI_EVAL_LLM_API_KEY: ${{ secrets.AI_EVAL_LLM_API_KEY }}
+          SUITE: ${{ inputs.suite }}
+          CASES: ${{ inputs.cases }}
+          REPEAT: ${{ inputs.repeat || '1' }}
+          FAIL_UNDER: ${{ inputs.fail_under || '0' }}
+        run: |
+          rust/target/debug/oneuptime-ai-eval ask-ai \
+            --llm-type="$EVAL_LLM_TYPE" \
+            --model="$EVAL_MODEL" \
+            --suite="$SUITE" \
+            --case="$CASES" \
+            --repeat="$REPEAT" \
+            --fail-under="$FAIL_UNDER" \
+            --report-markdown="$GITHUB_STEP_SUMMARY"
+
+      - name: Keep every answer and grade
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ask-ai-eval-results
+          path: ask-ai-eval-results.json
+          if-no-files-found: ignore
+          retention-days: 30

@@ -113,7 +113,7 @@ gh pr create --base release --head release-14.0.106 --title "Release 14.0.106"
 
 Every workflow that runs on `pull_request` runs on it - Compile, Common Jobs,
 Common Test, App Test (with its Dashboard Offline UI groups), Enterprise Edition
-Test, Postgres Schema Drift, Ops Config Test, the Terraform workflows, Build, the
+Test, Rust Test, Ops Config Test, the Terraform workflows, Build, the
 agents' tests, the OpenStack and eBPF E2E suites and the rest - on the merge of
 the branch into `release`, which is exactly the tree the release run will build.
 Its checks are the release's gate. In the description, say what the release is
@@ -141,10 +141,13 @@ before it ships (Docs/ai/evals.md):
 gh workflow run data-security-ai-eval.yml --ref release-14.0.106
 ```
 
-Its job fails when a feature scores under its threshold
-(`DATA_SECURITY_EVAL_THRESHOLDS`). Fix the prompt in the release branch; when
-the run says the model had an off night rather than a broken prompt, run it
-again with more runs a case (`-f repeat=3`).
+Its Eval job fails when a feature scores under its threshold
+(`DataSecurityAiFeature::threshold` in
+`rust/crates/ou-ai-eval/src/data_security.rs`). Fix the prompt in the release
+branch; when the run says the model had an off night rather than a broken
+prompt, run it again with more runs a case (`-f repeat=3`). A run whose Eval job
+is skipped has measured nothing: the repository secret `AI_EVAL_LLM_API_KEY`,
+the model's key, is not set.
 
 ### 4. Give the release the runners
 

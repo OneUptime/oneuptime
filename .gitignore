@@ -277,9 +277,7 @@ RFP/
 /.playwright-cli/**
 /output/**
 
-# AI eval harness output (npm run ai-eval, npm run ai-eval -- --replay,
-# npm run ai-benchmark, npm run ask-ai-eval, and packages/Runner's npm run
-# benchmark)
+# What the AI evals write (Docs/ai/evals.md)
 eval-corpus.json
 eval-replays.json
 ai-benchmark-results.json

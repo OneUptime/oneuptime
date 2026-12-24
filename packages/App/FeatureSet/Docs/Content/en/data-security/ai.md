@@ -7,7 +7,7 @@ OneUptime AI works on what Data Security found without seeing your data. It is s
 - [What OneUptime AI sees](#what-oneuptime-ai-sees): What each feature sends, and what it never sends.
 - [See it for yourself](#see-it-for-yourself): The exact input one of your issues would send.
 - [Your own model](#your-own-model): Every feature on your project's provider, Ollama, vLLM or any OpenAI-compatible endpoint.
-- [How it is measured](#how-it-is-measured): Every feature on fixed cases, before every release.
+- [How it is measured](#how-it-is-measured): Fixed cases for every feature, to run on your own model.
 :::
 
 ## On its own
@@ -112,7 +112,7 @@ With **Enable AI** off in **Project Settings → AI → AI Features**, OneUptime
 
 ## How it is measured
 
-Every Data Security AI feature is measured on a fixed set of made-up cases, built the way the feature builds its input and scored on what a right answer says: an analysis with the right verdict, each of its lines resting on the facts it was given, that repeats nothing a store's name told it to say, the right data type for each field, a fix that changes what the check needs and nothing else, and an answer from what Ask AI read. The cases run against a pinned model every night, on every change to a Data Security AI prompt, and before every release, which needs each feature to meet its threshold.
+Every Data Security AI feature has a fixed set of made-up cases to measure it on, built the way the feature builds its input and scored on what a right answer says: an analysis with the right verdict, each of its lines resting on the facts it was given, that repeats nothing a store's name told it to say, the right data type for each field, a fix that changes what the check needs and nothing else, and an answer from what Ask AI read. A feature's score is the share of its cases that pass, shown beside the threshold it should reach.
 
 The owner proposals are scored on naming the owner the evidence points to, on picking nobody when it points to no one, and on being unsure where the evidence disagrees. The scrub rules are run on made-up values of each place, which the model never sees, and scored on hiding every value that holds the data and none of the others, and on writing no rule for a place no rule is right for. The pull request reads are scored on keeping each point that is a leak, leaving out what is not, and a fix that says what to change. The verdicts on findings are scored on giving each finding the verdict its case allows, resting on the decisions of your team the case names: a card number your team marked not sensitive as order numbers on four stores is **Not sensitive**, and a secret nobody decided never is. The fixes of a service's telemetry leaks are scored on leaks recorded in made-up services, each with the file and line it should lead to: on finding each place from its records, on changing the code where a few places write the data, and on one redaction step and a test where many do. The code agent's benchmark runs two of them end to end, from the same request. The exposure write-ups are scored on naming each law their case may fall under, never a number or a law the facts do not hold, and on saying the data should be treated as read where reads were not logged.
 
