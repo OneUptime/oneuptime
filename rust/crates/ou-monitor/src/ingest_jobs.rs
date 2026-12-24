@@ -178,8 +178,9 @@ struct IngestJobHandler {
 
 #[async_trait]
 impl WorkerJobHandler for IngestJobHandler {
-    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
-        let data = ctx.payload.get("data").cloned().unwrap_or(Value::Null);
+    async fn run(&self, mut ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let data = ctx.payload.get_mut("data").map(Value::take);
+        let data = data.unwrap_or_default();
         let is_final_attempt = ctx.max_attempts > 0 && ctx.attempt >= ctx.max_attempts;
         match self.job.apply_with_context(&data, is_final_attempt).await {
             Ok(_) => Ok(()),

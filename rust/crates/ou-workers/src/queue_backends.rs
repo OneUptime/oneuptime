@@ -7,6 +7,7 @@ use crate::owner_dispatch::{OwnerDispatchError, OwnerJobEnqueuer};
 use crate::queues::{QueueName, QueueRetention, MAX_JOBS_PER_BULK_ADD};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_config::json_memory;
 use ou_jobs::{
     is_waiting_dedup_unique_violation, retry_backoff_for_attempt, ClaimedJob, EnqueueJob, JobError,
     JobFailure, NackOutcome, PgJobQueue, JOBS_NOTIFY_CHANNEL,
@@ -32,6 +33,10 @@ pub(crate) const STATEMENT_LIMIT: Duration = Duration::from_secs(45);
 /// How long the database has for what must not wait long: the renewal of a lease, how a job
 /// ended and what its clock says. Then it is asked again, over another connection.
 pub(crate) const QUICK_ANSWER_LIMIT: Duration = Duration::from_secs(10);
+
+/// How much memory the data of a small job takes at most, for the queue in memory. PostgreSQL's
+/// goes by what it stores.
+const SMALL_JOB_BYTES: usize = 256 * 1024;
 
 /// How soon a lease whose renewal got no answer is renewed again.
 pub(crate) const RENEWED_AGAIN_AFTER: Duration = Duration::from_secs(1);
@@ -101,6 +106,17 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         _lease: Duration,
     ) -> Result<Option<ClaimedJob>, WorkerError> {
         Ok(None)
+    }
+
+    /// [`Self::claim_raw_next`] of the jobs that carry little data: those that carry much stay in
+    /// the queue. A backend that does not know how much claims any.
+    async fn claim_raw_next_small(
+        &self,
+        raw_queue: &str,
+        worker_id: &str,
+        lease: Duration,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        self.claim_raw_next(raw_queue, worker_id, lease).await
     }
 
     /// Acknowledges completion of a claimed job.
@@ -344,6 +360,18 @@ impl WorkerQueueBackend for PgQueueBackend {
     ) -> Result<Option<ClaimedJob>, WorkerError> {
         self.inner
             .claim_next(raw_queue, worker_id, lease)
+            .await
+            .map_err(|e| WorkerError::Queue(e.to_string()))
+    }
+
+    async fn claim_raw_next_small(
+        &self,
+        raw_queue: &str,
+        worker_id: &str,
+        lease: Duration,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        self.inner
+            .claim_next_small(raw_queue, worker_id, lease)
             .await
             .map_err(|e| WorkerError::Queue(e.to_string()))
     }
@@ -777,6 +805,53 @@ impl InMemoryQueueBackend {
         true
     }
 
+    /// The next job of `raw_queue`, claimed; where `most_bytes` is given, of those whose data
+    /// takes no more.
+    fn claim(
+        &self,
+        raw_queue: &str,
+        worker_id: &str,
+        lease: Duration,
+        most_bytes: Option<usize>,
+    ) -> Option<ClaimedJob> {
+        let now = Utc::now();
+        let mut guard = self.jobs.lock();
+        let id = guard
+            .values()
+            .filter(|j| {
+                j.queue == raw_queue
+                    && j.status == InMemoryJobStatus::Queued
+                    && j.available_at <= now
+                    && most_bytes.is_none_or(|most| json_memory(&j.payload) <= most)
+            })
+            // Highest priority first, then the longest due, then the oldest.
+            .min_by_key(|j| (std::cmp::Reverse(j.priority), j.available_at, j.id))?
+            .id;
+
+        let lease_ms = i64::try_from(lease.as_millis().max(1)).unwrap_or(60_000);
+        let expires_at = now + ChronoDuration::milliseconds(lease_ms);
+
+        let row = guard.get_mut(&id)?;
+        row.status = InMemoryJobStatus::Running;
+        row.locked_by = Some(worker_id.to_string());
+        row.lease_expires_at = Some(expires_at);
+        row.attempts += 1;
+
+        Some(ClaimedJob {
+            id: row.id,
+            queue: row.queue.clone(),
+            payload: row.payload.clone(),
+            attempts: row.attempts,
+            max_attempts: row.max_attempts,
+            lease_expires_at: expires_at,
+            priority: row.priority,
+            idempotency_key: row.idempotency_key.clone(),
+            created_at: None,
+            available_at: Some(row.available_at),
+            processed_at: Some(now),
+        })
+    }
+
     /// Simulates a queue error when a job is enqueued, for tests of what a caller does when
     /// the queue refuses.
     pub fn set_fail_enqueues(&self, fail: bool) {
@@ -923,47 +998,16 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         worker_id: &str,
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, WorkerError> {
-        let now = Utc::now();
-        let mut guard = self.jobs.lock();
-        let best_id = guard
-            .values()
-            .filter(|j| {
-                j.queue == raw_queue
-                    && j.status == InMemoryJobStatus::Queued
-                    && j.available_at <= now
-            })
-            // Highest priority first, then the longest due, then the oldest.
-            .min_by_key(|j| (std::cmp::Reverse(j.priority), j.available_at, j.id))
-            .map(|j| j.id);
+        Ok(self.claim(raw_queue, worker_id, lease, None))
+    }
 
-        let Some(id) = best_id else {
-            return Ok(None);
-        };
-
-        let lease_ms = i64::try_from(lease.as_millis().max(1)).unwrap_or(60_000);
-        let expires_at = now + ChronoDuration::milliseconds(lease_ms);
-
-        let Some(row) = guard.get_mut(&id) else {
-            return Ok(None);
-        };
-        row.status = InMemoryJobStatus::Running;
-        row.locked_by = Some(worker_id.to_string());
-        row.lease_expires_at = Some(expires_at);
-        row.attempts += 1;
-
-        Ok(Some(ClaimedJob {
-            id: row.id,
-            queue: row.queue.clone(),
-            payload: row.payload.clone(),
-            attempts: row.attempts,
-            max_attempts: row.max_attempts,
-            lease_expires_at: expires_at,
-            priority: row.priority,
-            idempotency_key: row.idempotency_key.clone(),
-            created_at: None,
-            available_at: Some(row.available_at),
-            processed_at: Some(now),
-        }))
+    async fn claim_raw_next_small(
+        &self,
+        raw_queue: &str,
+        worker_id: &str,
+        lease: Duration,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        Ok(self.claim(raw_queue, worker_id, lease, Some(SMALL_JOB_BYTES)))
     }
 
     async fn ack(&self, job_id: i64, worker_id: &str) -> Result<bool, WorkerError> {
