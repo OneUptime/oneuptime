@@ -5,6 +5,10 @@
 //! on the check and group by segment. The check itself keeps how its last run went and when it
 //! runs next. Only checks of the store the results came from are recorded: a collection - or a
 //! Database Agent - cannot write another store's checks.
+//!
+//! The values are written first. Those ClickHouse does not take are noted with the run and written
+//! by a job within minutes ([`owed_metrics`](super::owed_metrics)), since the check itself may not
+//! run again for a day. Until then it says so, and does not pass.
 
 use crate::data_observability::asset_facts::{attribute, data_table_key};
 use crate::data_observability::check_alerts::DATA_CHECK_METRIC_NAME;
@@ -15,6 +19,7 @@ use crate::data_observability::metric_rows::{
     build_metric_row, write_metric_rows, MetricDefinition, MetricRowsWriter, MetricValue,
     METRIC_ROWS_PER_INSERT,
 };
+use crate::data_observability::owed_metrics::{OwedBy, OwedMetrics, WaitingCheck};
 use crate::data_observability::reconciliation_compare::compare_for_reconciliations;
 use crate::data_observability::table_health::{DataCheckRunResult, MAX_CHECK_ERROR_LENGTH};
 use chrono::{DateTime, Duration, Utc};
@@ -25,6 +30,7 @@ use ou_db_pg::PgService;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use uuid::Uuid;
 
 /// The check's attributes on its metric rows.
@@ -58,6 +64,9 @@ pub const DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES: i64 = 60;
 /// A collection on the five-minute tick starts a moment after it: one interval after is just
 /// past the tick it should run on, so a minute's slack keeps it on its tick.
 const COLLECTION_TICK_SLACK_IN_MINUTES: i64 = 1;
+
+/// What a check says while its value is not in ClickHouse yet, where its alert reads it.
+const VALUE_NOT_STORED: &str = "The check read its value, but OneUptime could not store it yet, so no alert has seen it. OneUptime tries again every few minutes.";
 
 /// `getNextCollectionTime`.
 pub fn next_collection_time(after: DateTime<Utc>, interval_in_minutes: i64) -> DateTime<Utc> {
@@ -104,6 +113,103 @@ struct KnownCheck {
     data_asset_id: Uuid,
     interval_in_minutes: Option<i32>,
     data_reconciliation_id: Option<Uuid>,
+}
+
+/// One run of a check, as it is about to be noted.
+struct CheckRun<'a> {
+    check: &'a KnownCheck,
+    result: &'a DataCheckRunResult,
+    /// Its rows among those of the collection.
+    rows: Range<usize>,
+}
+
+impl CheckRun<'_> {
+    /// Notes the run on its check, and in the same transaction the `owed` rows that ClickHouse
+    /// did not take.
+    async fn note(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        owed: Vec<Value>,
+        keep_failing_rows: bool,
+        collected_at: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        let (check, result) = (self.check, self.result);
+        let message = last_run_message(result);
+        // A reconciliation compares what its two checks read, stored or not: they ran.
+        let waits = !owed.is_empty() && check.data_reconciliation_id.is_none();
+        let (status, says) = if result.error.is_some() {
+            (RUN_STATUS_FAILED, message.as_deref())
+        } else if waits {
+            (RUN_STATUS_FAILED, Some(VALUE_NOT_STORED))
+        } else {
+            (RUN_STATUS_RAN, message.as_deref())
+        };
+        let interval = check
+            .interval_in_minutes
+            .map(i64::from)
+            .filter(|i| *i != 0)
+            .unwrap_or(DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES);
+        // A project that keeps no failing rows keeps none of an earlier run either; one that
+        // keeps them keeps what a run brings, masked again by what the server knows
+        // (`getFailingRowsToWrite`), and a run that brings none leaves the last ones as they were.
+        let failing_rows: Option<Option<Value>> = if keep_failing_rows {
+            result.failing_rows.as_ref().map(|rows| {
+                Some(Value::Array(
+                    mask_failing_rows(rows, &MaskedColumns::new())
+                        .into_iter()
+                        .map(Value::Object)
+                        .collect(),
+                ))
+            })
+        } else {
+            Some(None)
+        };
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            r#"UPDATE "DataCheck"
+               SET "lastRunAt" = $2,
+                   "lastRunStatus" = $3,
+                   "lastRunMessage" = $4,
+                   "lastValue" = $5::numeric,
+                   "lastSegmentCount" = $6,
+                   "failingRowsSample" = CASE WHEN $7 THEN $8 ELSE "failingRowsSample" END,
+                   "nextRunAt" = $9,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(check.id)
+        .bind(collected_at)
+        .bind(status)
+        .bind(says)
+        .bind(
+            result
+                .values
+                .first()
+                .and_then(|v| decimal_column_text(v.value)),
+        )
+        .bind(i32::try_from(result.values.len()).unwrap_or(i32::MAX))
+        .bind(failing_rows.is_some())
+        .bind(failing_rows.flatten())
+        .bind(next_collection_time(collected_at, interval))
+        .execute(&mut *tx)
+        .await?;
+        if !owed.is_empty() {
+            let owed = OwedMetrics {
+                project_id,
+                owed_by: OwedBy::Check,
+                owed_since: Utc::now(),
+                rows: owed,
+                check: waits.then_some(WaitingCheck {
+                    id: check.id,
+                    ran_at: collected_at,
+                    message,
+                }),
+            };
+            owed.job().queue_on(&mut tx).await?;
+        }
+        tx.commit().await
+    }
 }
 
 /// `DataCheckIngest.recordResults`: each result of one of the store's checks recorded on its
@@ -191,10 +297,12 @@ pub async fn record_check_results(
         .await
         .map_err(|e| e.to_string())?;
     let mut metric_rows = Vec::new();
+    let mut runs: Vec<CheckRun<'_>> = Vec::new();
     for result in results {
-        let Some(check) = check_by_id.get(&result.check_id) else {
+        let Some(&check) = check_by_id.get(&result.check_id) else {
             continue;
         };
+        let first_row = metric_rows.len();
         if let (Some(table_key), None) = (asset_keys.get(&check.data_asset_id), &result.error) {
             for value in &result.values {
                 let mut attributes = BTreeMap::new();
@@ -227,74 +335,47 @@ pub async fn record_check_results(
                 }));
             }
         }
-        let interval = check
-            .interval_in_minutes
-            .map(i64::from)
-            .filter(|i| *i != 0)
-            .unwrap_or(DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES);
-        // A project that keeps no failing rows keeps none of an earlier run either; one that
-        // keeps them keeps what a run brings, masked again by what the server knows
-        // (`getFailingRowsToWrite`), and a run that brings none leaves the last ones as they were.
-        let failing_rows: Option<Option<Value>> = if settings.keep_failing_rows {
-            result.failing_rows.as_ref().map(|rows| {
-                Some(Value::Array(
-                    mask_failing_rows(rows, &MaskedColumns::new())
-                        .into_iter()
-                        .map(Value::Object)
-                        .collect(),
-                ))
-            })
-        } else {
-            Some(None)
-        };
-        let written = sqlx::query(
-            r#"UPDATE "DataCheck"
-               SET "lastRunAt" = $2,
-                   "lastRunStatus" = $3,
-                   "lastRunMessage" = $4,
-                   "lastValue" = $5::numeric,
-                   "lastSegmentCount" = $6,
-                   "failingRowsSample" = CASE WHEN $7 THEN $8 ELSE "failingRowsSample" END,
-                   "nextRunAt" = $9,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1"#,
-        )
-        .bind(check.id)
-        .bind(collected_at)
-        .bind(if result.error.is_some() {
-            RUN_STATUS_FAILED
-        } else {
-            RUN_STATUS_RAN
-        })
-        .bind(last_run_message(result))
-        .bind(
-            result
-                .values
-                .first()
-                .and_then(|v| decimal_column_text(v.value)),
-        )
-        .bind(i32::try_from(result.values.len()).unwrap_or(i32::MAX))
-        .bind(failing_rows.is_some())
-        .bind(failing_rows.flatten())
-        .bind(next_collection_time(collected_at, interval))
-        .execute(pool)
-        .await;
-        if let Err(error) = written {
-            tracing::error!(
-                "Data Observability: could not record the run of check {}: {error}",
-                check.id
-            );
-        }
+        runs.push(CheckRun {
+            check,
+            result,
+            rows: first_row..metric_rows.len(),
+        });
     }
-    write_metric_rows(
+    let written = write_metric_rows(
         writer,
         store.project_id,
         &metric_rows,
         &DATA_CHECK_METRICS,
         METRIC_ROWS_PER_INSERT,
     )
-    .await
-    .map_err(|e| e.0)?;
+    .await;
+    if let Err(error) = &written {
+        tracing::error!(
+            "Data Observability: the values that the checks of store {} read were not taken and are tried again: {error}",
+            store.id
+        );
+    }
+    for run in &runs {
+        let owed = match &written {
+            Ok(()) => Vec::new(),
+            Err(_) => metric_rows[run.rows.clone()].to_vec(),
+        };
+        let noted = run
+            .note(
+                pool,
+                store.project_id,
+                owed,
+                settings.keep_failing_rows,
+                collected_at,
+            )
+            .await;
+        if let Err(error) = noted {
+            tracing::error!(
+                "Data Observability: could not record the run of check {}: {error}",
+                run.check.id
+            );
+        }
+    }
     // How each check stands after its run, kept on it so Checks lists the failing ones first.
     let check_ids: Vec<Uuid> = checks.iter().map(|check| check.id).collect();
     refresh_checks(pool, &check_ids, Some(store.project_id)).await;
@@ -319,7 +400,7 @@ pub async fn record_check_results(
             );
         }
     }
-    Ok(metric_rows.len())
+    Ok(written.map_or(0, |()| metric_rows.len()))
 }
 
 #[cfg(test)]

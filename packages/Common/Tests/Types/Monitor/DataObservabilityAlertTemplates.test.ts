@@ -11,6 +11,10 @@ import {
   DataObservabilityMetricDefinition,
   DataObservabilityMetricName,
 } from "../../../Types/DataObservability/DataObservabilityMetric";
+import {
+  DataPipelineAlertTemplate,
+  getAllDataPipelineAlertTemplates,
+} from "../../../Types/Monitor/DataPipelineAlertTemplates";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorType from "../../../Types/Monitor/MonitorType";
@@ -319,6 +323,75 @@ describe("DataObservabilityAlertTemplates", () => {
     expect(filter.metricMonitorOptions?.onNoDataPolicy).toBe(
       NoDataPolicy.Trigger,
     );
+  });
+});
+
+/*
+ * When ClickHouse did not say whether it stored a metric, the metric is
+ * written again, so the same value may stand there twice. The largest and the
+ * smallest value are the same then; a sum, a count or an average is not. Only
+ * the template that asks whether anything arrived at all may count.
+ */
+describe("a value written twice changes nothing for the alerts that read it", () => {
+  type GetAggregations = (
+    step: MonitorStep,
+  ) => Array<MetricsAggregationType | undefined>;
+
+  const getAggregations: GetAggregations = (
+    step: MonitorStep,
+  ): Array<MetricsAggregationType | undefined> => {
+    return getQueries(step).map((query: MetricQueryConfigData) => {
+      return query.metricQueryData.filterData.aggegationType as
+        | MetricsAggregationType
+        | undefined;
+    });
+  };
+
+  test("a table's alerts", () => {
+    expect(
+      TEMPLATES.map((template: DataObservabilityAlertTemplate) => {
+        return [
+          template.id,
+          ...getAggregations(template.getMonitorStep(buildArgs())),
+        ];
+      }),
+    ).toEqual([
+      ["data-store-table-late", MetricsAggregationType.Min],
+      ["data-store-row-count-fell-sharply", MetricsAggregationType.Min],
+      ["data-store-row-count-unusually-low", MetricsAggregationType.Min],
+      ["data-store-schema-changed", MetricsAggregationType.Max],
+      [
+        "data-store-table-health-stopped-reporting",
+        MetricsAggregationType.Count,
+      ],
+    ]);
+  });
+
+  test("a pipeline's alerts", () => {
+    expect(
+      getAllDataPipelineAlertTemplates().map(
+        (template: DataPipelineAlertTemplate) => {
+          return [
+            template.id,
+            ...getAggregations(
+              template.getMonitorStep({
+                dataPipelineId: ObjectID.generate().toString(),
+                onlineMonitorStatusId: ObjectID.generate(),
+                offlineMonitorStatusId: ObjectID.generate(),
+                defaultIncidentSeverityId: ObjectID.generate(),
+                defaultAlertSeverityId: ObjectID.generate(),
+                monitorName: "nightly-orders - Run Failed",
+              }),
+            ),
+          ];
+        },
+      ),
+    ).toEqual([
+      ["data-pipeline-run-failed", MetricsAggregationType.Max],
+      ["data-pipeline-run-unusually-long", MetricsAggregationType.Max],
+      ["data-pipeline-late", MetricsAggregationType.Min],
+      ["data-pipeline-stopped-by-circuit-breaker", MetricsAggregationType.Max],
+    ]);
   });
 });
 
