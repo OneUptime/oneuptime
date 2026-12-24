@@ -24,7 +24,7 @@ use super::field_suggestion::suggest_fields_for_store;
 use super::finding_verdicts::judge_findings_for_store;
 use super::group_fix_proof::prove_for_project;
 use super::group_naming::name_groups;
-use super::group_proposals::propose_for_groups;
+use super::group_proposals::{propose_in_turn, ProposedInTurn};
 use super::jobs::{
     automatic_ai_projects, queue_data_type_discovery, queue_record_drafting,
     queue_store_owner_proposals, DECIDE_DATA_TYPES_SCHEDULE, DISCOVER_DATA_TYPES_JOB,
@@ -53,7 +53,6 @@ use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutio
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::Value;
-use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -286,22 +285,20 @@ impl DataSecurityAiExecutor {
                     now,
                 )
                 .await;
-                let changed: HashSet<Uuid> = outcome.changed_group_ids.iter().copied().collect();
-                let mut prioritized = outcome.open_group_ids.clone();
-                prioritized.sort_by_key(|id| !changed.contains(id));
-                let proposed = propose_for_groups(
+                let ProposedInTurn { proposed, left } = propose_in_turn(
                     &self.deps,
                     self.code_tasks.as_deref(),
                     self.clouds.as_deref(),
                     project_id,
-                    &prioritized,
+                    &outcome,
                     now,
+                    &ctx.deadline,
                 )
                 .await;
                 Ok(done(
                     count(outcome.open_groups),
                     format!(
-                        "Project {project_id}: {} open groups, {} made, {} changed, {} deleted, {} issues moved, {proven} proven, {named} named, {proposed} proposed",
+                        "Project {project_id}: {} open groups, {} made, {} changed, {} deleted, {} issues moved, {proven} proven, {named} named, {proposed} proposed, {left} left for the next run",
                         outcome.open_groups,
                         outcome.created,
                         outcome.updated,

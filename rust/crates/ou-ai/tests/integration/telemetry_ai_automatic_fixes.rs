@@ -445,9 +445,54 @@ impl Harness {
     }
 
     async fn sweep(&self) -> Result<FixSweep, Failure> {
-        // Every product's look is due.
-        Ok(start_waiting_fixes(&self.code, Uuid::parse_str(PROJ)?, &|_| true).await?)
+        self.sweep_with_time(true).await
     }
+
+    /// A look that is stopped at once, unless it `has_time`.
+    async fn sweep_with_time(&self, has_time: bool) -> Result<FixSweep, Failure> {
+        let project = Uuid::parse_str(PROJ)?;
+        // Every product's look is due.
+        Ok(start_waiting_fixes(&self.code, project, &|_| true, &|| !has_time).await?)
+    }
+
+    /// `count` failing operations more, worse than all the seed has, that wait for their verdict.
+    async fn many_waiting_for_their_verdict(&self, count: i32) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "AIInsight" ("version", "projectId", "insightType", "status",
+                   "severity", "fingerprint", "title", "detailMarkdown", "serviceName",
+                   "telemetryServiceId", "evidence", "firstSeenAt", "lastSeenAt")
+               SELECT 1, $1::uuid, 'TraceFailingOperation', 'ActionRequired', 'Critical',
+                      'waiting-' || n, 'A finding', 'Its detail', 'checkout', $2::uuid, $3,
+                      now() - interval '10 minutes', now()
+                 FROM generate_series(1, $4) AS n"#,
+        )
+        .bind(PROJ)
+        .bind(SERVICE)
+        .bind(slow_evidence("POST /pay"))
+        .bind(count)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_problem_that_gets_no_pull_request_now_stands_in_front_of_no_other() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    // More than one statement reads.
+    h.many_waiting_for_their_verdict(120).await?;
+
+    // A look without time opens nothing and leaves everything to the next one.
+    let stopped = h.sweep_with_time(false).await?;
+    assert_eq!(stopped, FixSweep::default());
+    assert_eq!(h.status_of(SLOW).await?, "ActionRequired");
+
+    // The next one comes to the slow operation behind them, and to the other products.
+    let sweep = h.sweep().await?;
+    assert_eq!(sweep.waiting_for_verdict, 121, "{sweep:?}");
+    assert_eq!(sweep.fixes_started, 5, "{sweep:?}");
+    assert!(h.fix_of(SLOW).await?.is_some_and(|fix| fix.linked));
+    Ok(())
 }
 
 #[tokio::test]

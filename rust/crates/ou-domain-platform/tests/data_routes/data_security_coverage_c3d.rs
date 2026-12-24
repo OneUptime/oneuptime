@@ -44,7 +44,7 @@ use ou_domain_platform::data_security::ai::decision::DecisionReason;
 use ou_domain_platform::data_security::ai::engine::evaluate_issue;
 use ou_domain_platform::data_security::ai::group_fix_proof::prove_for_project;
 use ou_domain_platform::data_security::ai::group_proposals::{
-    describe_cloud_actions, issue_group_plan_key, propose_for_groups,
+    describe_cloud_actions, issue_group_plan_key, propose_for_groups, propose_in_turn,
 };
 use ou_domain_platform::data_security::ai::input::DataTypeNamer;
 use ou_domain_platform::data_security::ai::owners::actions::Maker;
@@ -74,7 +74,7 @@ use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_domain_platform::data_security::group_fix::{
     note_on_group_issues, GroupCloudAction, GroupFixDesk, GroupFixPart, RunGroupFixOptions,
 };
-use ou_domain_platform::data_security::grouper::Grouper;
+use ou_domain_platform::data_security::grouper::{Grouper, GroupingOutcome};
 use ou_domain_platform::data_security::grouping::{Cause, GroupCode, GroupFacts};
 use ou_domain_platform::data_security::integrations::on_new_telemetry_findings;
 use ou_domain_platform::data_security::issue_alerts::settle_proposals;
@@ -100,6 +100,7 @@ use ou_domain_platform::data_security::telemetry_scrub_target::{
     ScrubRuleSignal, ScrubTarget, ScrubbedField,
 };
 use ou_model_hooks::DashboardUrl;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::executors::support::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -681,6 +682,42 @@ async fn group_fix_group_proposals_grouper_and_group_fix_proof_full_matrix() -> 
     )
     .await;
     assert!(prop_cnt >= 1);
+
+    // However many open groups stand in front of it, a group's fix is proposed (#17772); a run
+    // whose time is over leaves all of them to the next.
+    let mut open_group_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO "DataSecurityIssueGroup" ("_id", "version", "projectId", "groupKey", "checkId",
+               "cause", "issueCount", "openIssueCount", "groupedAt")
+           SELECT gen_random_uuid(), 1, $1, 'gk:other-' || number, 'no-backups', 'Tags', 2, 2, $2
+           FROM generate_series(1, 20) number
+           RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_all(&platform.pool)
+    .await?;
+    let changed_group_ids = open_group_ids.clone();
+    open_group_ids.push(grp_id);
+    let grouped = GroupingOutcome {
+        open_group_ids,
+        changed_group_ids,
+        ..GroupingOutcome::default()
+    };
+    let over = JobDeadline::none();
+    over.end(DeadlineReason::Timeout("time is up".to_string()));
+    for (deadline, expected) in [(over, (0, 21)), (JobDeadline::none(), (prop_cnt, 0))] {
+        let done = propose_in_turn(
+            &deps,
+            None,
+            Some(clouds.as_ref()),
+            project_id,
+            &grouped,
+            now,
+            &deadline,
+        )
+        .await;
+        assert_eq!((done.proposed, done.left), expected);
+    }
 
     // 6. ai/group_fix_proof for FixIssueGroupInCode (with real AIRun + mismatched/missing runs)
     let ai_run_id = Uuid::new_v4();
