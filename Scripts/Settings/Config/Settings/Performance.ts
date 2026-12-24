@@ -38,7 +38,8 @@ const PerformanceSettings: SettingGroupDefinition = {
         isNewBlock: true,
         comment: [
           "Incoming Request monitors whose criteria group by a payload field evaluate",
-          "every request they receive, in order: each waits in Valkey until its turn.",
+          "every request they receive, in order: each waits in Valkey until its turn,",
+          "or in PostgreSQL on a server without Valkey.",
           "How many requests one monitor keeps waiting (10 to 100000, default 1000),",
           "how many megabytes of them (1 to 512, default 16) - past either, the oldest",
           "waiting are skipped, and the monitor's next evaluation says how many and",

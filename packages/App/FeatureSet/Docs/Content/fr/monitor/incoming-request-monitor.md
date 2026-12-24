@@ -562,7 +562,7 @@ La requête annonce `Content-Type: application/json` mais son corps n'est pas un
 
 ## Notes pour l'auto-hébergement
 
-Un moniteur qui regroupe par un champ de la charge utile garde chaque requête dans Valkey jusqu'à son tour. Sur une installation auto-hébergée, trois paramètres le limitent. Avec Docker Compose, définissez-les dans `config.env` ; avec Helm, sous `incomingRequests` dans les valeurs du chart, qui donnent les mêmes aux pods de l'application et des workers :
+Un moniteur qui regroupe par un champ de la charge utile garde chaque requête dans Valkey jusqu'à son tour, ou dans PostgreSQL sur un serveur sans Valkey. Sur une installation auto-hébergée, trois paramètres le limitent. Avec Docker Compose, définissez-les dans `config.env` ; avec Helm, sous `incomingRequests` dans les valeurs du chart, qui donnent les mêmes aux pods de l'application et des workers :
 
 | Paramètre | Valeur Helm | Par défaut | Plage | Ce qu'il limite |
 | --- | --- | --- | --- | --- |

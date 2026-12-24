@@ -126,6 +126,13 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_357_700_000,
+            name: "AddIncomingRequestLists".to_string(),
+            sql: include_str!("../migrations/1809357700000-AddIncomingRequestLists.sql")
+                .to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

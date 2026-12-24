@@ -24,14 +24,16 @@ const SEARCHED_MAJORS: std::ops::RangeInclusive<u32> = 12..=22;
 /// How long a tool has to say its version.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// What OneUptime's own queue holds is not restored with a backup: what waited to run when it
-/// was made has run since, and would run again. (Node's queue was in Valkey, which a backup never
-/// held.)
-const DUMP_WITHOUT_DATA_OF: [&str; 4] = [
+/// What OneUptime's own queue holds is not restored with a backup, nor the incoming requests that
+/// wait for a job of it: what waited to run when it was made has run since, and would run again.
+/// (Node kept both in Valkey, which a backup never held.)
+const DUMP_WITHOUT_DATA_OF: [&str; 6] = [
     "--exclude-table-data=public.ou_jobs",
     "--exclude-table-data=public.ou_job_dead_letters",
     "--exclude-table-data=public.ou_job_list_items",
     "--exclude-table-data=public.ou_cron_leases",
+    "--exclude-table-data=public.ou_incoming_request_lists",
+    "--exclude-table-data=public.ou_incoming_requests",
 ];
 
 /// `pg_dump` and `pg_restore` of one version (`PostgresToolSet`).

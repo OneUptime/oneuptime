@@ -562,7 +562,7 @@ Die Anfrage sagt `Content-Type: application/json`, ihr Body ist aber kein JSON-O
 
 ## Hinweise zum Selbsthosting
 
-Ein Monitor, der nach einem Feld der Anfrage gruppiert, hält jede Anfrage in Valkey, bis sie an der Reihe ist. Auf einer selbst gehosteten Installation begrenzen das drei Einstellungen. Mit Docker Compose setzen Sie sie in `config.env`, mit Helm unter `incomingRequests` in den Werten des Charts, die den App- und den Worker-Pods dieselben geben:
+Ein Monitor, der nach einem Feld der Anfrage gruppiert, hält jede Anfrage in Valkey, bis sie an der Reihe ist, oder in PostgreSQL auf einem Server ohne Valkey. Auf einer selbst gehosteten Installation begrenzen das drei Einstellungen. Mit Docker Compose setzen Sie sie in `config.env`, mit Helm unter `incomingRequests` in den Werten des Charts, die den App- und den Worker-Pods dieselben geben:
 
 | Einstellung | Helm-Wert | Standard | Bereich | Was sie begrenzt |
 | --- | --- | --- | --- | --- |

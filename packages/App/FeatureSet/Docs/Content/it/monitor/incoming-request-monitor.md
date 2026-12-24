@@ -562,7 +562,7 @@ La richiesta dichiara `Content-Type: application/json` ma il suo corpo non è un
 
 ## Note per l'installazione self-hosted
 
-Un monitor che raggruppa per un campo del payload tiene ogni richiesta in Valkey finché non arriva il suo turno. In un'installazione self-hosted, tre impostazioni lo limitano. Con Docker Compose impostatele in `config.env`; con Helm, sotto `incomingRequests` nei valori del chart, che dà le stesse ai pod dell'app e dei worker:
+Un monitor che raggruppa per un campo del payload tiene ogni richiesta in Valkey finché non arriva il suo turno, o in PostgreSQL su un server senza Valkey. In un'installazione self-hosted, tre impostazioni lo limitano. Con Docker Compose impostatele in `config.env`; con Helm, sotto `incomingRequests` nei valori del chart, che dà le stesse ai pod dell'app e dei worker:
 
 | Impostazione | Valore Helm | Predefinito | Intervallo | Cosa limita |
 | --- | --- | --- | --- | --- |

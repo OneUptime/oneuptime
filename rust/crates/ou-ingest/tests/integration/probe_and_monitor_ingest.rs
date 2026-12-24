@@ -3447,9 +3447,10 @@ async fn server_monitor_ingest_verifies_secret_key_before_body_decode_or_queuein
         async fn remember_accepted(
             &self,
             _signature: &ou_monitor::incoming_signature::MatchedSignature,
-        ) -> bool {
-            false
+        ) -> ou_monitor::edge::SignatureMemory {
+            ou_monitor::edge::SignatureMemory::NotKept
         }
+        async fn forget_accepted(&self, _remembered: &ou_cache::LockLease) {}
         async fn record_refusal(
             &self,
             _monitor: &ou_ingest::monitor_ingest::IncomingMonitorAtEdge,

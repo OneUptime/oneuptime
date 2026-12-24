@@ -52,4 +52,5 @@ mod tool_import;
 mod trailing_slashes;
 mod uploaded_certificates;
 mod wiring;
+mod without_valkey;
 mod workers;

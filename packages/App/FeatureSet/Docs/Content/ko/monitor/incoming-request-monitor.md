@@ -562,7 +562,7 @@ Event Grid는 코드를 그대로 돌려보내는 엔드포인트나, 소유자�
 
 ## 자체 호스팅 참고 사항
 
-페이로드 필드로 그룹화하는 모니터는 각 요청을 차례가 올 때까지 Valkey에 보관합니다. 자체 호스팅 설치에서는 세 가지 설정이 이를 제한합니다. Docker Compose에서는 `config.env`에, Helm에서는 차트 값의 `incomingRequests` 아래에 설정하며, Helm은 앱 Pod와 worker Pod에 같은 값을 줍니다.
+페이로드 필드로 그룹화하는 모니터는 각 요청을 차례가 올 때까지 Valkey에, Valkey가 없는 서버에서는 PostgreSQL에 보관합니다. 자체 호스팅 설치에서는 세 가지 설정이 이를 제한합니다. Docker Compose에서는 `config.env`에, Helm에서는 차트 값의 `incomingRequests` 아래에 설정하며, Helm은 앱 Pod와 worker Pod에 같은 값을 줍니다.
 
 | 설정 | Helm 값 | 기본값 | 범위 | 제한하는 것 |
 | --- | --- | --- | --- | --- |
