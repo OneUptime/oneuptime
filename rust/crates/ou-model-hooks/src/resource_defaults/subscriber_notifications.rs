@@ -73,10 +73,25 @@ pub const POSTMORTEM_QUEUED_MESSAGE: &str =
 pub const POSTMORTEM_SHOWN_QUEUED_MESSAGE: &str =
     "Incident made visible on status pages. Subscribers will be sent its postmortem shortly.";
 
+/// Worker skip reason for a postmortem that is not switched on
+/// (`IncidentPostmortemPublication.notShownMessage`).
+pub const POSTMORTEM_NOT_SHOWN_MESSAGE: &str =
+    "Incident is not set to show postmortem on status page. Skipping notifications to subscribers.";
+
+/// Worker skip reason for a postmortem that is switched on and says nothing
+/// (`IncidentPostmortemPublication.noNoteMessage`).
+pub const POSTMORTEM_NO_NOTE_MESSAGE: &str =
+    "The postmortem has no note, so the status page does not show it. Skipping notifications to subscribers.";
+
 /// Worker skip reason for a postmortem published while its incident was hidden
 /// (`IncidentPostmortemPublication.hiddenIncidentMessage`).
 pub const POSTMORTEM_HIDDEN_INCIDENT_MESSAGE: &str =
     "Incident is hidden from status pages. Subscribers will be sent the postmortem when the incident is made visible on status pages.";
+
+/// Worker skip reason for a new incident that is hidden: its page finds the words of its badge by
+/// this sentence (`IncidentCreatedRenotify.hiddenFromStatusPagesMessage`).
+pub const INCIDENT_HIDDEN_FROM_STATUS_PAGES_MESSAGE: &str =
+    "Incident is not visible on status pages. Skipping notifications to subscribers.";
 
 /// Queued message for hidden->shown creation renotify (`IncidentCreatedRenotify.queuedMessage`).
 pub const INCIDENT_RENOTIFY_QUEUED_MESSAGE: &str =

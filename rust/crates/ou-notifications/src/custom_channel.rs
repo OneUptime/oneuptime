@@ -70,7 +70,7 @@ const HEALTH_REPEAT_WINDOW_SECS: i64 = 60 * 60;
 /// Whether an `ALLOW_PRIVATE_NETWORK_WEBHOOKS` value opens private addresses: only `true`,
 /// exactly as written (Node's `PrivateNetworkWebhookConfig.isPrivateNetworkAllowed`). A near
 /// miss in a security switch fails closed: `TRUE`, `1`, `yes` or `on` keep it off.
-pub fn allows_private_network_webhooks(allow_private_raw: Option<&str>) -> bool {
+fn allows_private_network_webhooks(allow_private_raw: Option<&str>) -> bool {
     allow_private_raw == Some("true")
 }
 

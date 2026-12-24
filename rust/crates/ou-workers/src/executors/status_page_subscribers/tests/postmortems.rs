@@ -1,7 +1,13 @@
-//! A postmortem leaves the team in the message that publishes it, and in no other.
+//! A postmortem leaves the team in the message that publishes it, and in no other. One published
+//! while its incident is hidden waits for the update that shows the incident.
 
 use super::subscribed::{Subscribed, TestResult};
 use super::*;
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy};
+use ou_model_hooks::resource_defaults::{
+    register_subscriber_notification_hooks, POSTMORTEM_HIDDEN_INCIDENT_MESSAGE,
+    POSTMORTEM_NOT_SHOWN_MESSAGE, POSTMORTEM_NO_NOTE_MESSAGE,
+};
 
 const PUBLISHED: SubscriberNotificationJobKind =
     SubscriberNotificationJobKind::IncidentPostmortemPublished;
@@ -142,4 +148,241 @@ fn a_template_of_another_message_does_not_get_the_postmortem() {
         2,
         "{html}"
     );
+}
+
+/// What the version before wrote for every postmortem that it did not send.
+const WORDS_BEFORE: &str = "Postmortem is not published on status page.";
+
+/// Updates an incident as the Dashboard and the API do: with the hooks that queue its postmortem.
+async fn update(shop: &Subscribed, incident: Uuid, change: &Value) -> TestResult {
+    let mut hooks = PgHookRegistry::new();
+    register_subscriber_notification_hooks(&mut hooks)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(shop.pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let change = change.as_object().cloned().unwrap_or_default();
+    let changed = service
+        .update_by(
+            find_table("Incident").ok_or("no table")?,
+            UpdateBy::by_id(incident, change, InteractionProps::root()),
+        )
+        .await?;
+    assert_eq!(changed, 1);
+    Ok(())
+}
+
+/// An incident whose postmortem waits for the job.
+fn waiting(with: Value) -> Value {
+    let mut incident = json!({
+        "postmortemNote": "A disk was full.",
+        "showPostmortemOnStatusPage": true,
+        "notifySubscribersOnPostmortemPublished": true,
+        "subscriberNotificationStatusOnPostmortemPublished": "Pending",
+    });
+    if let (Some(incident), Value::Object(with)) = (incident.as_object_mut(), with) {
+        incident.extend(with);
+    }
+    incident
+}
+
+#[tokio::test]
+async fn the_postmortem_of_a_hidden_incident_is_sent_once_when_the_incident_is_shown() -> TestResult
+{
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let publish = json!({
+        "postmortemNote": "A disk was full.",
+        "showPostmortemOnStatusPage": true,
+        "notifySubscribersOnPostmortemPublished": true,
+    });
+    for (hidden, shown) in [
+        (
+            json!({ "isVisibleOnStatusPage": false }),
+            json!({ "isVisibleOnStatusPage": true }),
+        ),
+        (json!({ "isPrivate": true }), json!({ "isPrivate": false })),
+    ] {
+        let incident = shop.incident(hidden.clone()).await?;
+        update(&shop, incident, &publish).await?;
+        assert_eq!(shop.told_by(PUBLISHED).await?, Vec::<Value>::new());
+        assert!(shop.emailed().await.is_empty());
+        let (status, message) = shop.ended(PUBLISHED, incident).await?;
+        assert_eq!(status, "Skipped");
+        assert_eq!(message.as_deref(), Some(POSTMORTEM_HIDDEN_INCIDENT_MESSAGE));
+
+        update(&shop, incident, &shown).await?;
+        let sent = shop.told_by(PUBLISHED).await?;
+        let [only] = sent.as_slice() else {
+            return Err(format!("{} messages", sent.len()).into());
+        };
+        assert_eq!(only["eventType"], "IncidentPostmortemPublished");
+        assert_eq!(only["data"]["postmortemNote"], "A disk was full.");
+        let emailed = shop.emailed().await;
+        let [(to, subject)] = emailed.as_slice() else {
+            return Err(format!("{emailed:?}").into());
+        };
+        assert_eq!(to, "reader@example.com");
+        assert!(subject.contains("Checkout is down"), "{subject}");
+
+        // Hidden and shown again: subscribers have it.
+        update(&shop, incident, &hidden).await?;
+        update(&shop, incident, &shown).await?;
+        assert_eq!(shop.told_by(PUBLISHED).await?, Vec::<Value>::new());
+        assert!(shop.emailed().await.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_postmortem_that_is_off_or_has_no_note_does_not_wait_for_its_incident() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    for is_visible in [true, false] {
+        for (with, reason) in [
+            (
+                json!({ "showPostmortemOnStatusPage": false }),
+                POSTMORTEM_NOT_SHOWN_MESSAGE,
+            ),
+            (
+                json!({ "postmortemNote": null }),
+                POSTMORTEM_NO_NOTE_MESSAGE,
+            ),
+            (
+                json!({ "postmortemNote": " \n" }),
+                POSTMORTEM_NO_NOTE_MESSAGE,
+            ),
+        ] {
+            let mut incident = waiting(with.clone());
+            incident["isVisibleOnStatusPage"] = json!(is_visible);
+            let incident = shop.incident(incident).await?;
+            assert_eq!(shop.told_by(PUBLISHED).await?, Vec::<Value>::new());
+            let ended = shop.ended(PUBLISHED, incident).await?;
+            let expected = ("Skipped".to_string(), Some(reason.to_string()));
+            assert_eq!(ended, expected, "{with}");
+        }
+    }
+    Ok(())
+}
+
+/// Waits until a statement of the database waits for a lock.
+async fn until_a_statement_waits(pool: &PgPool) -> TestResult {
+    for _ in 0..500 {
+        let waiting: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM pg_stat_activity
+               WHERE datname = current_database() AND wait_event_type = 'Lock'"#,
+        )
+        .fetch_one(pool)
+        .await?;
+        if waiting > 0 {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    Err("no statement waited for a lock".into())
+}
+
+#[tokio::test]
+async fn a_postmortem_that_can_be_sent_once_the_job_has_read_it_is_sent_by_the_next_run(
+) -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    for (before, change) in [
+        (
+            json!({ "isVisibleOnStatusPage": false }),
+            r#""isVisibleOnStatusPage" = TRUE"#,
+        ),
+        (
+            json!({ "showPostmortemOnStatusPage": false }),
+            r#""showPostmortemOnStatusPage" = TRUE"#,
+        ),
+    ] {
+        let incident = shop.incident(waiting(before)).await?;
+        // The update has written its row and commits once the job, which read the incident as it
+        // was, waits to skip it.
+        let mut update = shop.pool.begin().await?;
+        let sql = format!(
+            r#"UPDATE "Incident" SET {change}, "version" = "version" + 1 WHERE "_id" = $1"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(incident)
+            .execute(&mut *update)
+            .await?;
+        let (told, updated) = tokio::join!(shop.told_by(PUBLISHED), async {
+            until_a_statement_waits(&shop.pool).await?;
+            update.commit().await?;
+            TestResult::Ok(())
+        });
+        updated?;
+        assert_eq!(told?, Vec::<Value>::new());
+        assert_eq!(shop.ended(PUBLISHED, incident).await?.0, "Pending");
+
+        assert_eq!(shop.told_by(PUBLISHED).await?.len(), 1);
+        assert_eq!(shop.ended(PUBLISHED, incident).await?.0, "Success");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_postmortem_the_version_before_skipped_waits_for_its_hidden_incident() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let skipped = |with: Value| {
+        let mut incident = waiting(with);
+        incident["subscriberNotificationStatusOnPostmortemPublished"] = json!("Skipped");
+        incident["subscriberNotificationStatusMessageOnPostmortemPublished"] = json!(WORDS_BEFORE);
+        incident
+    };
+    let hidden = json!({ "isVisibleOnStatusPage": false });
+    let mut incidents = Vec::new();
+    for (with, expected) in [
+        (hidden.clone(), POSTMORTEM_HIDDEN_INCIDENT_MESSAGE),
+        (
+            json!({ "isPrivate": true }),
+            POSTMORTEM_HIDDEN_INCIDENT_MESSAGE,
+        ),
+        // Shown since: its postmortem has been on the page for a while.
+        (json!({}), WORDS_BEFORE),
+        (
+            json!({ "isVisibleOnStatusPage": false, "showPostmortemOnStatusPage": false }),
+            WORDS_BEFORE,
+        ),
+        (
+            json!({ "isVisibleOnStatusPage": false, "postmortemNote": " \n" }),
+            WORDS_BEFORE,
+        ),
+    ] {
+        incidents.push((shop.incident(skipped(with)).await?, expected));
+    }
+    let migration = ou_db_pg::rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "MarkPostmortemsWaitingForHiddenIncidents")
+        .ok_or("no migration")?;
+    // Twice, as an upgrade that was interrupted may.
+    for _ in 0..2 {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(migration.sql.as_str()))
+            .execute(&shop.pool)
+            .await?;
+        for (incident, expected) in &incidents {
+            let (status, message) = shop.ended(PUBLISHED, *incident).await?;
+            assert_eq!(status, "Skipped");
+            assert_eq!(message.as_deref(), Some(*expected));
+        }
+    }
+
+    for (incident, _) in &incidents {
+        update(&shop, *incident, &hidden).await?;
+        update(&shop, *incident, &json!({ "isVisibleOnStatusPage": true })).await?;
+    }
+    // The private one is still hidden, and the others never waited for their incident.
+    assert_eq!(shop.told_by(PUBLISHED).await?.len(), 1);
+    assert_eq!(shop.ended(PUBLISHED, incidents[0].0).await?.0, "Success");
+    Ok(())
 }
