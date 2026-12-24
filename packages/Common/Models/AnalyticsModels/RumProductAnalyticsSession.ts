@@ -45,9 +45,10 @@ import {
  * Kept for the application's product analytics retention (13 calendar
  * months by default, issue #6626), apart from the recording's own retention - the point of the
  * table is to answer "how many people came this month" and "when did this
- * person first come" after the recordings are gone. replayRetentionDate
- * says until when the recording itself is kept, so a page can offer to
- * watch only what still exists. An erasure request removes a subject's rows
+ * person first come" after the recordings are gone. replayRetentionDate is
+ * the longest date the recording ever had, that of a pin that has gone
+ * included, so a page asks the recordings themselves (RumSession) which of
+ * them it can offer to watch. An erasure request removes a subject's rows
  * here as well (Workers/Jobs/Rum/ProcessSessionErasureRequests).
  *
  * Read only by Common/Server/Utils/RumProductAnalytics; no CRUD API, no MCP.
