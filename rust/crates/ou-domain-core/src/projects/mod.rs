@@ -316,6 +316,7 @@ pub(crate) fn pg_service_for_project_delete(
         },
         subscription_plans: state.subscription_plans.clone(),
         billing_provider: state.billing_provider.clone(),
+        balance_recharges: state.balance_recharges.clone(),
         cache: state.cache.clone(),
         pool: Some(pool.clone()),
         saas_analytics: Arc::clone(&state.saas_analytics),

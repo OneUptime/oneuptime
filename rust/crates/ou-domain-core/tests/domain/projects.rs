@@ -3,6 +3,7 @@
 //! caller's own projects; the companion routers (can-send, products, SSO
 //! listings, member onboarding); and the team-member routes.
 
+use crate::recorded_recharges::{Asked, RecordedRecharges};
 use crate::support::*;
 use axum::http::StatusCode;
 use chrono::{DateTime, TimeZone, Utc};
@@ -11,10 +12,9 @@ use ou_auth::invitation_sso_sign_in::verify_expiring_invitation_token;
 use ou_base_api::ProjectAuthState;
 use ou_billing::{
     BillingError, BillingProvider, BillingSubscription, ExtendTrialRequest, Invoice, InvoiceCharge,
-    InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType,
-    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
-    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionStatus, SubscriptionStatusPage,
+    InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_db_pg::PlanType;
 use ou_domain_core::billing_projects::{
@@ -126,8 +126,6 @@ struct FakeBillingState {
     voided_invoices: Vec<String>,
     canceled_subscriptions: Vec<String>,
     charges: Vec<(String, String, f64)>,
-    email_charges: Vec<(String, String, f64, bool, Vec<String>)>,
-    marketplace_recharges: Vec<(String, MarketplaceBalanceType, f64, bool)>,
     fail_void_ids: Vec<String>,
 }
 
@@ -364,48 +362,6 @@ impl BillingProvider for FakeBilling {
             charge.amount_in_usd,
         ));
         Ok(())
-    }
-    async fn generate_invoice_and_charge_customer_with_email(
-        &self,
-        charge: InvoiceCharge<'_>,
-        email: Option<InvoiceEmailOptions<'_>>,
-    ) -> Result<(), BillingError> {
-        let mut st = self.state.lock();
-        st.charges.push((
-            charge.customer_id.to_string(),
-            charge.item_text.to_string(),
-            charge.amount_in_usd,
-        ));
-        let (send_email, recipients) = match email {
-            Some(opts) => (
-                opts.send_invoice_by_email,
-                opts.recipient_emails
-                    .iter()
-                    .map(|s| (*s).to_string())
-                    .collect(),
-            ),
-            None => (false, Vec::new()),
-        };
-        st.email_charges.push((
-            charge.customer_id.to_string(),
-            charge.item_text.to_string(),
-            charge.amount_in_usd,
-            send_email,
-            recipients,
-        ));
-        Ok(())
-    }
-    async fn record_marketplace_balance_recharge(
-        &self,
-        recharge: MarketplaceBalanceRecharge<'_>,
-    ) -> Result<String, BillingError> {
-        self.state.lock().marketplace_recharges.push((
-            recharge.project_id.to_string(),
-            recharge.balance_type,
-            recharge.amount_in_usd,
-            recharge.is_automatic,
-        ));
-        Ok("00000000-0000-4000-8000-000000000999".to_string())
     }
 }
 
@@ -2563,66 +2519,33 @@ async fn invite_suggestions_need_two_letters() -> TestResult {
     Ok(())
 }
 
-/// `POST /notification/recharge` charges Stripe with `InvoiceEmailOptions` for
-/// card-billed projects and delegates to `record_marketplace_balance_recharge`
-/// for cloud marketplace projects (`#13892`).
+/// `POST /notification/recharge` recharges the project's balance through the Auto Recharge that
+/// messages ask too (#17139), once and by the amount asked for, and answers a refused payment in
+/// its words.
 #[tokio::test]
-async fn notification_recharge_charges_stripe_with_invoice_email_and_marketplace_projects(
-) -> TestResult {
-    let billing = FakeBilling::new(true);
-    let billing_handle = Arc::clone(&billing);
+async fn a_recharge_by_hand_goes_through_the_projects_auto_recharge() -> TestResult {
+    let (recharges, balance_recharges) = RecordedRecharges::relayed();
     let fx = Fixture::build(CoreDomainConfig::default(), move |state| {
-        state.billing_provider = Some(billing_handle);
+        state.balance_recharges = balance_recharges;
     })?;
-    edit_project(&fx, PROJECT, "Acme Prod", |p| {
-        p.payment_provider_customer_id = Some("cus_acme".to_string());
-        p.sms_or_call_balance_cents = 500;
-        p.send_invoices_by_email = true;
-        p.finance_accounting_email = Some("finance@acme.test".to_string());
-    });
+    let recharge = || {
+        fx.post("/api/notification/recharge")
+            .by_owner()
+            .json(json!({ "projectId": PROJECT, "amount": 25 }))
+    };
+    let asked = [Asked::SmsOrCall(PROJECT.parse()?, 25.0)];
 
-    let reply = fx
-        .post("/api/notification/recharge")
-        .by_owner()
-        .json(json!({ "projectId": PROJECT, "amount": 25 }))
-        .send()
-        .await?;
+    let reply = recharge().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({}));
-    assert_eq!(
-        billing.state.lock().email_charges,
-        vec![(
-            "cus_acme".to_string(),
-            "SMS & Call Balance Recharge".to_string(),
-            25.0,
-            true,
-            vec!["finance@acme.test".to_string()],
-        )]
-    );
-    assert_eq!(project(&fx, PROJECT).await?.sms_or_call_balance_cents, 3000);
+    assert_eq!(recharges.take(), asked);
 
-    // Marketplace-billed project bypasses Stripe and calls record_marketplace_balance_recharge.
-    edit_project(&fx, PROJECT, "Acme Prod", |p| {
-        p.billing_marketplace = Some("AWS".to_string());
-        p.payment_provider_customer_id = None;
-        p.sms_or_call_balance_cents = 1000;
-    });
-    let reply = fx
-        .post("/api/notification/recharge")
-        .by_owner()
-        .json(json!({ "projectId": PROJECT, "amount": 50 }))
+    let declined = "Your payment could not be completed: Your card was declined.";
+    recharges.refuse(declined);
+    recharge()
         .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        billing.state.lock().marketplace_recharges,
-        vec![(
-            PROJECT.to_string(),
-            MarketplaceBalanceType::SmsOrCall,
-            50.0,
-            false,
-        )]
-    );
-    assert_eq!(project(&fx, PROJECT).await?.sms_or_call_balance_cents, 6000);
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, declined);
+    assert_eq!(recharges.take(), asked);
     Ok(())
 }

@@ -105,11 +105,10 @@ pub(super) fn invalid_id_format(id: &str) -> String {
 
 /// A project's owner, or whoever manages its billing, recharges its SMS
 /// and call balance (Node's `POST /notification/recharge`), checked as Node
-/// checks it. When `billing_provider` is configured, delegates to
-/// `billing_projects::recharge_sms_or_call_balance` to charge the project's
-/// card (or marketplace) and credit the balance only once paid; refuses with
-/// [`RECHARGE_CANNOT_BE_PAID_MESSAGE`] without crediting anything if no
-/// payment provider is configured.
+/// checks it. The project's card, or its marketplace, is charged through
+/// [`CoreDomainState::balance_recharges`] and the balance credited only once
+/// paid; a server with nothing to charge through refuses with
+/// [`RECHARGE_CANNOT_BE_PAID_MESSAGE`].
 pub(super) async fn notification_recharge(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -162,13 +161,15 @@ pub(super) async fn notification_recharge(
     if !state.config.billing_enabled {
         return Err(DomainError::BadData("Billing is not enabled".to_string()));
     }
-    if state.billing_provider.is_some() {
-        crate::billing_projects::recharge_sms_or_call_balance(&state, &project_id, amount).await?;
-        return Ok(Json(json!({})));
-    }
-    Err(DomainError::BadData(
-        RECHARGE_CANNOT_BE_PAID_MESSAGE.to_string(),
-    ))
+    let Some(recharges) = state.balance_recharges.get() else {
+        return Err(DomainError::BadData(
+            RECHARGE_CANNOT_BE_PAID_MESSAGE.to_string(),
+        ));
+    };
+    let project_id = Uuid::parse_str(&project_id)
+        .map_err(|_| DomainError::BadData("Invalid projectId".to_string()))?;
+    recharges.recharge_sms_or_call(project_id, amount).await?;
+    Ok(Json(json!({})))
 }
 
 /// What a recharge answers while this server cannot take its payment.

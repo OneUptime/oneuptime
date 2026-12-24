@@ -772,13 +772,7 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
             .await?,
         "cpn_ent"
     );
-    mock.on(
-        "GET /payment_methods",
-        vec![list(
-            json!([{ "id": "pm_acme", "type": "card", "card": { "last4": "4242" } }]),
-            false,
-        )],
-    );
+    mock.customer_holds("cus_acme", &["pm_acme"]);
     mock.on(
         "POST /invoices",
         vec![reply(200, json!({ "id": "in_ai_1", "status": "draft" }))],
