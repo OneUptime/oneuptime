@@ -14,6 +14,7 @@ use crate::state::{
     StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
     StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
     StoredFile, SubscriberMessageTemplate, UnsubscribedSubscriberOutcome, UserShiftSchedule,
+    VisitorRequest,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -565,10 +566,19 @@ impl PlatformStore for TwinStore {
         }
     }
 
-    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>> {
+    async fn list_requests_of_visitor(
+        &self,
+        form_id: &str,
+        email: &str,
+        all: bool,
+    ) -> StoreResult<Vec<VisitorRequest>> {
         match &self.postgres {
-            Some(store) => store.list_form_follow_ups(form_id).await,
-            None => self.memory.list_form_follow_ups(form_id).await,
+            Some(store) => store.list_requests_of_visitor(form_id, email, all).await,
+            None => {
+                self.memory
+                    .list_requests_of_visitor(form_id, email, all)
+                    .await
+            }
         }
     }
 
