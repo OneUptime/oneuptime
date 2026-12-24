@@ -927,8 +927,23 @@ mod tests {
                 StatusCode::BAD_REQUEST,
             ),
             (
+                WorkflowError::ColumnRefused {
+                    column: "a".into(),
+                    message: "a".into(),
+                },
+                StatusCode::BAD_REQUEST,
+            ),
+            (
                 WorkflowError::NotAuthorized("a".into()),
                 StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                WorkflowError::StepRefused("a".into()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                WorkflowError::PaymentRequired("a".into()),
+                StatusCode::PAYMENT_REQUIRED,
             ),
             (WorkflowError::NotFound("a".into()), StatusCode::NOT_FOUND),
             (
