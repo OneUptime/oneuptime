@@ -38,6 +38,7 @@ use ou_domain_core::{
     CoreDomainConfig, CoreDomainState, InMemoryCoreStore, MonitorRecord, MonitorStore,
 };
 use ou_jobs::PgJobQueue;
+use ou_markdown::escape::FeedMarkdown;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator, EVALUATION_LOCK_TTL};
 use ou_monitor::grouping::compute_series_fingerprint;
@@ -1130,6 +1131,21 @@ async fn remaining_probed_and_operational_monitor_types_end_to_end() -> TestResu
             }),
         ),
         (
+            // The server answers and is not synchronized.
+            monitor_type::NTP,
+            json!([{ "checkOn": "NTP Is Synchronized", "filterType": "False" }]),
+            json!({
+                "isOnline": true,
+                "failureCause": "The server reports stratum 16: it is not synchronized to a time source.",
+                "ntpResponse": {
+                    "isOnline": true,
+                    "isSynchronized": false,
+                    "stratum": 16,
+                    "failureCause": "The server reports stratum 16: it is not synchronized to a time source."
+                }
+            }),
+        ),
+        (
             monitor_type::DOMAIN,
             json!([
                 { "checkOn": "Domain Expires In Days", "filterType": "Less Than", "value": 30 },
@@ -1215,6 +1231,15 @@ async fn remaining_probed_and_operational_monitor_types_end_to_end() -> TestResu
             Some(seeded.offline_status_id.to_string().as_str()),
             "monitor type {mtype} should trigger OFFLINE"
         );
+        // Why the check failed is in the root cause, which the email shows.
+        if let Some(why) = resp["failureCause"].as_str() {
+            let timeline = store.list_monitor_timeline(&mid.to_string()).await?;
+            let last = timeline.last().ok_or("a change of the status")?;
+            let root_cause = last.root_cause.clone().unwrap_or_default();
+            let cause =
+                FeedMarkdown::template(&["\n**Cause**: ", "\n"], &[why.into()]).into_string();
+            assert!(root_cause.contains(&cause), "{mtype}: {root_cause}");
+        }
     }
 
     // --- Server Monitor ---

@@ -403,6 +403,7 @@ impl PgProbeStore {
             probe_id,
             request_body,
             ItemForProbeKind::MonitorTest,
+            self.release.as_deref(),
             now_in_ms(),
         );
         Ok((gated.items, gated.withheld_reports, asked_at))
