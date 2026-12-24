@@ -5447,6 +5447,7 @@ dependencies = [
  "ou-security",
  "ou-sqlx",
  "ou-testkit",
+ "ou-wire",
  "ou-workers",
  "ou-workflow",
  "parking_lot",

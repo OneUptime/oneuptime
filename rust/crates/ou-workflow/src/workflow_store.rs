@@ -18,6 +18,7 @@
 //! Not as Node: a dry run is kept as any other run (the table has no column for it); and a step
 //! trace Node wrote in a shape this crate does not read is read as none.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,6 +30,7 @@ use ou_db_pg::{
     find_table, DbError, FindBy, InteractionProps, PgRow, PgService, PlanType, UpdateBy,
 };
 use ou_schema_ir::PgTableDescriptor;
+use ou_wire::{storable_json, storable_text};
 use ou_workers::executors::data_migration_markers::{read_markers, record_marker};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -484,7 +486,7 @@ impl PgWorkflowStore {
             "workflowStatus".into(),
             json!(status_text(log.workflow_status)),
         );
-        row.insert("logs".into(), json!(log.logs));
+        row.insert("logs".into(), json!(storable_text(&log.logs)));
         row.insert("isTestRun".into(), json!(log.is_test_run));
         row.insert("canRunAgain".into(), json!(kept.is_some()));
         row.insert("triggerValues".into(), json!(kept));
@@ -503,9 +505,8 @@ impl PgWorkflowStore {
             "runAsGivenByApiKeyName".into(),
             json!(log.run_as_given_by_api_key_name),
         );
-        let step_trace = serialize_step_trace(log);
-        row.insert("stepTrace".into(), step_trace);
-        row.insert("resumeData".into(), json!(log.resume_data));
+        row.insert("stepTrace".into(), stored_trace(log));
+        row.insert("resumeData".into(), json!(stored_resume_data(log)));
         row.insert("resumeAt".into(), time(log.resume_at));
         row.insert("startedAt".into(), time(log.started_at));
         row.insert("completedAt".into(), time(log.completed_at));
@@ -660,7 +661,6 @@ impl WorkflowStore for PgWorkflowStore {
             .map_err(|_| WorkflowError::Internal(format!("A run's id is not an id: {}", log.id)))?;
         // A run written on as Node's runner writes it on: its columns, without hooks
         // (`updateColumnsByIdWithoutHooks`), including Run-As audit attribution.
-        let step_trace = serialize_step_trace(&log);
         let (run_as, role_name) = match &log.run_as {
             WorkflowRunAs::Default => ("Default", None),
             WorkflowRunAs::ProjectOwner => ("ProjectOwner", None),
@@ -684,9 +684,9 @@ impl WorkflowStore for PgWorkflowStore {
         )
         .bind(id)
         .bind(status_text(log.workflow_status))
-        .bind(&log.logs)
-        .bind(sqlx::types::Json(step_trace))
-        .bind(log.resume_data.clone().map(sqlx::types::Json))
+        .bind(storable_text(&log.logs))
+        .bind(sqlx::types::Json(stored_trace(&log)))
+        .bind(stored_resume_data(&log).map(sqlx::types::Json))
         .bind(log.resume_at)
         .bind(log.started_at)
         .bind(log.completed_at)
@@ -1295,6 +1295,17 @@ fn props_holding_only(
         },
     )]);
     held
+}
+
+/// The trace of a run's steps as its row keeps it, without the null characters that a step can be
+/// handed and PostgreSQL does not store.
+fn stored_trace(log: &WorkflowLogRecord) -> Value {
+    storable_json(&serialize_step_trace(log)).into_owned()
+}
+
+/// What a run that waits goes on with, as its row keeps it ([`stored_trace`]).
+fn stored_resume_data(log: &WorkflowLogRecord) -> Option<Cow<'_, Value>> {
+    log.resume_data.as_ref().map(storable_json)
 }
 
 /// A store failure, as the engine reports one.

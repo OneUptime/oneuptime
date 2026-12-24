@@ -29,7 +29,7 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
-const SECRET: &str = concat!("workflow-store", "-encryption");
+pub(crate) const SECRET: &str = concat!("workflow-store", "-encryption");
 const PREVIOUS_SECRET: &str = concat!("workflow-store", "-previous");
 
 pub(crate) struct Store {
@@ -126,7 +126,7 @@ async fn seed_role(pool: &PgPool, project: &str) -> Fallible<String> {
 
 /// Writes `key` to `workflow`'s `column` through the database layer (encrypted), and its
 /// lookup hash under `secret`.
-async fn write_key(
+pub(crate) async fn write_key(
     store: &Store,
     workflow: &str,
     (column, key): (&str, &str),
@@ -1179,7 +1179,7 @@ async fn pg_workspace_auth_loader_allows_empty_graph_token_for_microsoft_teams()
 pub(crate) struct RunRow {
     pub(crate) workflow_status: String,
     pub(crate) logs: String,
-    step_trace: Value,
+    pub(crate) step_trace: Value,
     pub(crate) resume_data: Option<Value>,
     can_run_again: bool,
     trigger_values: Option<String>,
@@ -1275,10 +1275,9 @@ pub(crate) fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
 
 /// A step as the builder saves it.
 pub(crate) fn built_step(id: &str, component: &str, arguments: Value) -> Value {
-    let kind = if component == "manual" {
-        "Trigger"
-    } else {
-        "Component"
+    let kind = match component {
+        "manual" | "webhook" => "Trigger",
+        _ => "Component",
     };
     json!({
         "id": id,

@@ -45,6 +45,7 @@ use chrono::{DateTime, Utc};
 use ou_base_api::router::route_error_answer;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_cache::DistributedLock;
+use ou_config::js_json;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::table_permission::{assert_can_operate_on_table, ModelPermissions};
 use ou_db_pg::{
@@ -54,7 +55,9 @@ use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUS
 use ou_schema_ir::{
     find_pg_table, pg_tables, table_permissions, PgColumnDescriptor, PgTableDescriptor,
 };
-use ou_security::ClusterKeyAuthorization;
+use ou_security::qs::{decode_uri_component, parse_query};
+use ou_security::request_body::{media_type_of, read_body, read_webhook_body};
+use ou_security::{ClusterKeyAuthorization, RequestBodyLimit};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -553,7 +556,7 @@ async fn member_request(
     raw_body: &[u8],
     refuses_while_off: bool,
 ) -> Result<MemberRequest, Response> {
-    let body = parse_request_body(headers, raw_body, false)?;
+    let body = parse_request_body(headers, raw_body)?;
     let (session, props) = read_session_and_props(state, raw_query, headers, Some(&body)).await?;
     if refuses_while_off {
         refuse_while_workflows_off(state).await?;
@@ -835,8 +838,12 @@ fn not_authorized_for_project() -> Response {
 /// A refusal from a store or the queue, answered as Node answers the exception it stands
 /// for (ExceptionCode): BadDataException 400, NotAuthorizedException 422,
 /// NotFoundException 404, TimeoutException 408, PayloadTooLargeException 413,
-/// ServiceUnavailableException 503, anything else 500.
+/// ServiceUnavailableException 503. A failure within OneUptime is answered 500 without what
+/// failed, which is for the log.
 fn error_answer(error: WorkflowError) -> Response {
+    if let WorkflowError::Internal(detail) = error {
+        return next_err(&DbError::Database(detail));
+    }
     let status =
         StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_err(status, &error.to_string())
