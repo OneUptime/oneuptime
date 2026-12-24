@@ -1,5 +1,6 @@
 //! The port says what Node's output redactors said of every text their tests fed them
-//! (fixtures written by Scripts/RustCodegen/GenerateOutputRedactionFixtures.js).
+//! (fixtures written by Scripts/RustCodegen/GenerateOutputRedactionFixtures.js), but for what
+//! [`since_node`] lists.
 
 use ou_command_redaction::{
     redact_kubectl_output, redact_resource_command_output,
@@ -7,6 +8,7 @@ use ou_command_redaction::{
 };
 use ou_resource_policy::AiResourceType;
 use serde::Deserialize;
+use std::collections::HashMap;
 
 #[derive(Deserialize)]
 struct KubectlCase {
@@ -49,19 +51,60 @@ fn report(name: &str, total: usize, mismatches: &[String]) {
     );
 }
 
+/// The answers that are no longer Node's (#18592): a pair keeps its name where its value is
+/// masked (Node took `secretName=` for base64), and a quoted value is looked into.
+fn since_node() -> HashMap<String, (String, usize)> {
+    let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+    let mut answers = HashMap::from([(
+        r#"msg="login\npassword: x\nuser: bob""#.to_string(),
+        (
+            r#"msg="login\npassword: [redacted]\nuser: bob""#.to_string(),
+            1,
+        ),
+    )]);
+    answers.insert(
+        "curl -H 'Authorization: Basic dXNlcjpwYXNzd29yZA===' x".to_string(),
+        ("curl -H 'Authorization: [redacted]' x".to_string(), 1),
+    );
+    for name in ["secretName", "secretKeyRef"] {
+        for (value, masked, count) in [
+            ("[redacted]", "[redacted]", 0),
+            (token, "[redacted-jwt]", 1),
+        ] {
+            answers.insert(
+                format!("{name}={value}"),
+                (format!("{name}={masked}"), count),
+            );
+            answers.insert(
+                format!("connecting {name}={value} host: db"),
+                (
+                    format!("connecting {name}={masked} host: [redacted]"),
+                    count + 1,
+                ),
+            );
+        }
+    }
+    answers
+}
+
 #[test]
 fn kubectl_output_is_redacted_as_node_redacted_it() -> TestResult {
     let cases: Vec<KubectlCase> = fixture("kubectl")?;
+    let mut since_node = since_node();
     let mut mismatches = Vec::new();
     for case in &cases {
         let got = redact_kubectl_output(&case.text);
-        if got.text != case.out || got.redaction_count != case.count {
+        let (out, count) = since_node
+            .remove(&case.text)
+            .unwrap_or_else(|| (case.out.clone(), case.count));
+        if got.text != out || got.redaction_count != count {
             mismatches.push(format!(
-                "input: {:?}\nnode:  {:?} ({})\nrust:  {:?} ({})",
-                case.text, case.out, case.count, got.text, got.redaction_count
+                "input: {:?}\nwant:  {:?} ({})\nrust:  {:?} ({})",
+                case.text, out, count, got.text, got.redaction_count
             ));
         }
     }
+    assert!(since_node.is_empty(), "no such case: {since_node:?}");
     report("kubectl", cases.len(), &mismatches);
     Ok(())
 }

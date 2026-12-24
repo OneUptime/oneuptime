@@ -73,6 +73,68 @@ fn worst_cases(length: usize) -> Vec<(&'static str, String)> {
         ("flags run together", repeat("--password ", length)),
         ("base64 runs and padding", repeat("abcd==", length)),
         ("tool names", repeat("mysql -p ", length)),
+        ("pairs inside pairs", repeat("a=", length)),
+        ("pairs inside brackets inside pairs", repeat("a=(", length)),
+        ("pairs of addresses inside pairs", repeat("?a=", length)),
+        ("an address with many pairs", repeat("?a=1&b=2", length)),
+        ("ends of addresses", repeat("?a=1;b", length)),
+        ("escaped ampersands", repeat("\\u0026a=", length)),
+        ("connection strings", repeat(";a={", length)),
+        ("connection strings and blanks", repeat(";   a=1", length)),
+        ("quotes inside quotes", repeat("a=\"", length)),
+        (
+            "escaped quotes, each deeper",
+            repeat("a=\\\"b=\\\\\\\"", length),
+        ),
+        ("backslashes", repeat("?a=\\\\", length)),
+        ("users of addresses", repeat("a://b%4", length)),
+        ("a long user", format!("a://{}@b", repeat("a1", length))),
+        (
+            "a tool's flags run together",
+            format!("curl -{}", repeat("s", length)),
+        ),
+        ("a tool's escaped quotes", repeat("curl -u \\\"a:", length)),
+        ("lists that never close", repeat("'token':[", length)),
+        ("objects in lists", repeat("'token':[{", length)),
+        (
+            "strings of an object in a list",
+            format!("'token':[{}", repeat("{'a':\"b\\\"c'\",", length)),
+        ),
+        (
+            "escaped quotes in a list",
+            format!("'token':[{}", repeat("\\\"", length)),
+        ),
+        ("lists behind bare names", repeat("token=[", length)),
+        (
+            "quotes in a list behind a bare name",
+            format!("token=[{}", repeat(" 'a \\\"", length)),
+        ),
+        (
+            "items behind commas",
+            format!("token=a{}", repeat(",a", length)),
+        ),
+        ("commas and quotes", repeat("token=a,b='", length)),
+        (
+            "a header's cookies",
+            format!("curl -H cookie:a{}", repeat("; a=b", length)),
+        ),
+        (
+            "a flag's items",
+            format!("--token a{}", repeat(",a", length)),
+        ),
+        (
+            "the lines of a list",
+            format!("token2:\n{}", repeat("- a\n", length)),
+        ),
+        ("names of lists", repeat("token2:\n#\n\n", length)),
+        (
+            "lists opened line by line",
+            repeat("\"token\": [\n", length),
+        ),
+        (
+            "comments in a list",
+            format!("token2:\n{}", repeat("# - a\n", length)),
+        ),
     ]
 }
 

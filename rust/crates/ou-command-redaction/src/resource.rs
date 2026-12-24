@@ -745,6 +745,13 @@ fn split_words(line: &str) -> Vec<&str> {
     parts
 }
 
+/// Whether `name` is the whole name of a flag or an assignment. What stands before the first
+/// `=` of an address or of a connection string is not: their pairs are judged one by one by the
+/// generic rules, which leave the rest of them readable.
+fn is_whole_name(name: &str) -> bool {
+    !name.contains(['?', '&', ';', '#', ':'])
+}
+
 /// One process line with its credential values masked (`maskProcessLine`).
 fn mask_process_line(line: &str) -> (String, usize) {
     let mut parts: Vec<String> = split_words(line).into_iter().map(str::to_string).collect();
@@ -792,10 +799,12 @@ fn mask_process_line(line: &str) -> (String, usize) {
             }
         }
         if let Some(equals) = word.find('=').filter(|equals| *equals > 0) {
+            let name = word.get(..equals).unwrap_or_default();
             let value = word.get(equals + 1..).unwrap_or_default();
             if !value.is_empty()
                 && !is_exempt_value(value)
-                && is_credential_key(word.get(..equals).unwrap_or_default())
+                && is_whole_name(name)
+                && is_credential_key(name)
             {
                 let kept = word.get(..=equals).unwrap_or_default().to_string();
                 if let Some(part) = parts.get_mut(index) {

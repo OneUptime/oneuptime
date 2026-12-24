@@ -3,13 +3,14 @@
 //! rules in its order, each writing its own placeholder.
 //!
 //! Ported as Node has them: the JWT, Bearer token, private key, AWS access key, GitHub token,
-//! Slack token, Google API key, hex and `password=...` rules, each of which also reads the text
-//! with its percent-escapes read (`PercentDecodedText`) and hides what it finds there as it is
-//! written; and the email, IP address, card, phone number and Social Security number rules, which
-//! find what Data Security's own detectors and readings find (`crate::redaction_readings`): email
-//! addresses in every script and reading, IPv4 and IPv6 addresses as an IP Address scrub rule
-//! finds them, card numbers in every script's digits and every reading, phone numbers and the
-//! spellings of a Social Security number, a field's name hinting what its value holds.
+//! Slack token, Google API key, hex and `password=...` rules (the last with more names than
+//! Node's), each of which also reads the text with its percent-escapes read
+//! (`PercentDecodedText`) and hides what it finds there as it is written; and the email, IP
+//! address, card, phone number and Social Security number rules, which find what Data Security's
+//! own detectors and readings find (`crate::redaction_readings`): email addresses in every script
+//! and reading, IPv4 and IPv6 addresses as an IP Address scrub rule finds them, card numbers in
+//! every script's digits and every reading, phone numbers and the spellings of a Social Security
+//! number, a field's name hinting what its value holds.
 //!
 //! `redact` runs the rules alone, as Node's does. `redact_and_omit_embedded_data` - Node's
 //! `redactAndOmitEmbeddedData`, which every caller that redacts text for a model goes through -
@@ -617,7 +618,9 @@ fn hex_secret_at(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 /// `/\b(password|passwd|secret|api[_-]?key|access[_-]?token|authorization)\b(\s*[:=]\s*)("[^"]{4,}"|'[^']{4,}'|[^\s,;&]{4,})/i`,
-/// keeping the key and what joins it to its value.
+/// keeping the key and what joins it to its value. Since #18592 the key may end a longer name
+/// (`DB_PASSWORD`, `client_secret`), a token and an address's signature are secrets too
+/// ([`names_a_token_or_signature`]), and an authorization header's scheme is no whole value.
 fn key_value_secret_at(text: &str, at: usize) -> Option<PatternMatch> {
     // The alternatives in the pattern's order; each a whole word.
     const KEYS: [&[u8]; 10] = [
@@ -632,23 +635,79 @@ fn key_value_secret_at(text: &str, at: usize) -> Option<PatternMatch> {
         b"accesstoken",
         b"authorization",
     ];
+    const LATER_KEYS: [&[u8]; 3] = [b"token", b"signature", b"sig"];
     let bytes = text.as_bytes();
-    if is_word_before(bytes, at) {
+    let before = byte_before_name(bytes, at);
+    if before.is_some_and(|byte| byte.is_ascii_alphanumeric()) {
         return None;
     }
-    let key = KEYS.iter().find(|key| {
+    let is_key = |key: &&&[u8]| {
         bytes
             .get(at..at + key.len())
             .is_some_and(|written| written.eq_ignore_ascii_case(key))
             && !is_word_at(bytes, at + key.len())
-    })?;
-    let joint = skip_whitespace(text, at + key.len());
+    };
+    let key = KEYS.iter().find(is_key);
+    let is_later_key = key.is_none();
+    let key_end = at + key.or_else(|| LATER_KEYS.iter().find(is_key))?.len();
+    if is_later_key && !names_a_token_or_signature(bytes, before, at, key_end) {
+        return None;
+    }
+    let joint = skip_whitespace(text, key_end);
     if !matches!(bytes.get(joint), Some(b':' | b'=')) {
         return None;
     }
     let value_start = skip_whitespace(text, joint + 1);
-    let value = secret_value_length(&text[value_start..])?;
+    let rest = &text[value_start..];
+    // What was hidden where the text comes from keeps its placeholder, and is not counted twice.
+    let is_hidden = rest
+        .trim_start_matches(['"', '\''])
+        .starts_with("[redacted");
+    if is_hidden && (is_later_key || before == Some(b'_')) {
+        return None;
+    }
+    let mut value = secret_value_length(rest)?;
+    if bytes[at..key_end].eq_ignore_ascii_case(b"authorization") {
+        value += credential_after_scheme(rest, value);
+    }
     Some((value_start + value, value_start - at))
+}
+
+/// How much of `rest` behind its first `scheme` bytes is the credential of an authorization
+/// header (`Basic X`): none where it is hidden already, or a pair with a name of its own.
+fn credential_after_scheme(rest: &str, scheme: usize) -> usize {
+    let (scheme, after) = rest.split_at(scheme);
+    let is_scheme = scheme
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    let credential = after.trim_start_matches([' ', '\t']);
+    let blanks = after.len() - credential.len();
+    let run = secret_run_length(credential);
+    let is_pair = credential[..run].trim_end_matches('=').contains('=');
+    if !is_scheme || blanks == 0 || run == 0 || is_pair || credential.starts_with("[redacted") {
+        return 0;
+    }
+    blanks + run
+}
+
+/// The byte before the name that starts at `at`; a `&` that a JSON text writes as `\u0026` is one.
+fn byte_before_name(bytes: &[u8], at: usize) -> Option<u8> {
+    let before = &bytes[..at];
+    if before.ends_with(br"\u0026") {
+        return Some(b'&');
+    }
+    before.last().copied()
+}
+
+/// Whether the later key from `at` to `key_end` names a secret. `token` does as the end of a
+/// longer name, and before a `=` that touches it: `Unexpected token: x` is a parser's. `sig` and
+/// `signature` do in an address: who has it may do what it was signed for.
+fn names_a_token_or_signature(bytes: &[u8], before: Option<u8>, at: usize, key_end: usize) -> bool {
+    let is_assigned = bytes.get(key_end) == Some(&b'=');
+    if bytes[at..key_end].eq_ignore_ascii_case(b"token") {
+        return is_assigned || matches!(before, Some(b'_' | b'-' | b'.'));
+    }
+    is_assigned && matches!(before, Some(b'?' | b'&' | b';'))
 }
 
 /// `"[^"]{4,}"|'[^']{4,}'|[^\s,;&]{4,}`, its lengths counted in UTF-16 code units.
@@ -663,10 +722,14 @@ fn secret_value_length(rest: &str) -> Option<usize> {
             return Some(inner.len() + 2);
         }
     }
-    let run = rest
-        .find(|c: char| is_js_white_space(c) || matches!(c, ',' | ';' | '&'))
-        .unwrap_or(rest.len());
+    let run = secret_run_length(rest);
     (utf16_length(&rest[..run]) >= 4).then_some(run)
+}
+
+/// `[^\s,;&]*`.
+fn secret_run_length(rest: &str) -> usize {
+    rest.find(|c: char| is_js_white_space(c) || matches!(c, ',' | ';' | '&'))
+        .unwrap_or(rest.len())
 }
 
 /// The rules that find the ranges they hide themselves.
