@@ -2,7 +2,7 @@
 
 use ou_ai::ai_rules::RuleEntity;
 use ou_ai::run_queue::begin_elsewhere;
-use ou_ai::{apply_rules_to_new_record, process_queued_runs, settle_stale_runs};
+use ou_ai::{apply_rules_to_new_record, process_queued_runs, settle_stale_runs, QueuedAiRun};
 use serde_json::json;
 
 use crate::support::{fixture, minutes_ago, seed_project, SeedRun, TestResult};
@@ -120,7 +120,8 @@ async fn a_run_that_was_handed_back_goes_on_at_once_with_all_its_attempts() -> T
         .execute(&f.pool)
         .await?;
 
-    begin_elsewhere(&f.pool, run, f.project, "Investigation", 1).await;
+    let claimed = QueuedAiRun::load(&f.pool, run).await?.ok_or("the run")?;
+    begin_elsewhere(&f.pool, &claimed).await;
 
     let handed_back = (
         "AttemptEnded".to_string(),

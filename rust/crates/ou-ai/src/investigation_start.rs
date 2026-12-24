@@ -29,7 +29,8 @@ use crate::investigation_report::{
     investigation_wait_minutes, not_started_reason, NotStartedDetails, ReasonSource,
 };
 use crate::run_queue::{
-    QueueingSkip, INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING,
+    send_to_workers, QueuedAiRun, QueueingSkip, INSUFFICIENT_AI_BALANCE,
+    PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING,
 };
 use crate::service::ProjectLlm;
 
@@ -930,9 +931,15 @@ pub(crate) async fn add_run(
 
     // A free worker claims it within seconds. One that cannot be sent is sent again by the
     // queue's poller, which sends every run left queued.
-    if let Err(err) =
-        crate::run_queue::send_to_workers(pool, run_id, project_id, "Investigation").await
-    {
+    let run = QueuedAiRun {
+        id: run_id,
+        project_id,
+        run_type: "Investigation".to_string(),
+        incident_id: (entity == RuleEntity::Incident).then_some(subject_id),
+        alert_id: (entity == RuleEntity::Alert).then_some(subject_id),
+        ..QueuedAiRun::default()
+    };
+    if let Err(err) = send_to_workers(pool, &run).await {
         tracing::error!(%run_id, "AI: could not send a run to the workers; the poller sends it again: {err}");
     }
     Ok(Some(run_id))
