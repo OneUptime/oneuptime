@@ -65,6 +65,7 @@ import RelativeTimeCell from "./RelativeTimeCell";
 import SecurityListNameCell, {
   SECURITY_LIST_NAME_COLUMN_MAX_WIDTH_CLASS_NAME,
 } from "./SecurityListNameCell";
+import ThreatsWaitingLine from "./ThreatsWaiting/ThreatsWaitingLine";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import SecurityEventConnectorProvider from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
@@ -834,13 +835,23 @@ const SecurityEventConnectionsTable: FunctionComponent = (): ReactElement => {
             getElement: (item: SecurityEventConnection): ReactElement => {
               const health: string = connectorHealth(item);
               return (
-                <Pill
-                  color={connectorHealthPillColor(health)}
-                  text={health}
-                  tooltip={connectorHealthTooltip(health)}
-                  isWrapping={true}
-                  isKeepingWordsWhole={true}
-                />
+                <>
+                  <Pill
+                    color={connectorHealthPillColor(health)}
+                    text={health}
+                    tooltip={connectorHealthTooltip(health)}
+                    isWrapping={true}
+                    isKeepingWordsWhole={true}
+                  />
+                  {item.isEnabled ? (
+                    <ThreatsWaitingLine
+                      result={item.lastPollResult}
+                      isInTable={true}
+                    />
+                  ) : (
+                    <></>
+                  )}
+                </>
               );
             },
           },
