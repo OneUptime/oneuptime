@@ -340,7 +340,7 @@ async fn an_email_the_server_refuses_for_one_person_goes_to_the_others_and_the_l
 }
 
 #[tokio::test]
-async fn an_email_with_no_address_or_no_port_is_not_sent_and_says_why() -> TestResult {
+async fn an_email_with_no_address_is_not_sent_and_says_why() -> TestResult {
     let (port, taken) = mail_server().await?;
     for (changed, said) in [
         (
@@ -359,10 +359,10 @@ async fn an_email_with_no_address_or_no_port_is_not_sent_and_says_why() -> TestR
             json!({ "from": "Ops Team" }),
             "From names no email address: \"Ops Team\" could not be read as one.",
         ),
-        (json!({ "smtp-port": null }), "SMTP Port not found"),
-        (json!({ "smtp-port": "" }), "SMTP Port not found"),
-        (json!({ "smtp-port": "the usual" }), "SMTP Port not found"),
-        (json!({ "smtp-port": 99999 }), "Invalid smtp-port: 99999"),
+        (
+            json!({ "smtp-username": "alerts@example.com" }),
+            "SMTP Username and SMTP Password must both be provided together.",
+        ),
     ] {
         let run = run(email_graph(settings(port, changed.clone())), &[]).await?;
         assert!(
