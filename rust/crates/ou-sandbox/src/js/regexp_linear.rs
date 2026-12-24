@@ -19,9 +19,7 @@ use crate::error::SandboxError;
 use crate::host::HostRuntime;
 use crate::js::regexp::MatchGroups;
 use crate::js::regexp_automaton::Automaton;
-use crate::js::regexp_backtrack::{
-    is_ascii_word, is_line_terminator, AnchorKind, ClassItem, Flags, Node,
-};
+use crate::js::regexp_backtrack::{is_ascii_word, is_line_terminator, AnchorKind, Flags, Node};
 use regex_automata::nfa::thompson::WhichCaptures;
 use regex_automata::Input;
 use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, Look as HirLook, Repetition};
@@ -145,25 +143,17 @@ impl Atom {
         let ascii = (0..128u8)
             .filter(|byte| node.reads(char::from(*byte), flags, unicode))
             .fold(0, |set, byte| set | (1 << byte));
-        let is_ascii = |item: &ClassItem| match item {
-            ClassItem::Single(c) => c.is_ascii(),
-            ClassItem::Range(_, high) => high.is_ascii(),
-            ClassItem::Digit(negated) | ClassItem::Word(negated) => !negated,
-            ClassItem::Space(_) => false,
-        };
+        let some = || Others::Of(node.clone(), flags, unicode);
         let others = match node {
+            Node::CharClass(class) => match class.has_others_than_ascii() {
+                Some(true) => Others::All,
+                Some(false) => Others::No,
+                None => some(),
+            },
             // With `u`, an ASCII letter can have another case outside ASCII.
-            _ if flags.ignore_case && unicode => Others::Of(node.clone(), flags, unicode),
-            Node::Literal(c) if c.is_ascii() => Others::No,
+            Node::Literal(c) if c.is_ascii() && !(flags.ignore_case && unicode) => Others::No,
             Node::Dot if flags.dot_all => Others::All,
-            Node::CharClass { negated, items } if items.iter().all(is_ascii) => {
-                if *negated {
-                    Others::All
-                } else {
-                    Others::No
-                }
-            }
-            _ => Others::Of(node.clone(), flags, unicode),
+            _ => some(),
         };
         Self { ascii, others }
     }
@@ -406,6 +396,8 @@ impl LinearRegex {
         let mut required = Vec::new();
         required_looks(root, flags, unicode, &mut required);
         required.truncate(MAX_REQUIRED);
+        let parts = main.steps.len();
+        let regex_of = |hir: &Hir| Automaton::compile(hir, parts, WhichCaptures::Implicit);
         Some(Self {
             reader: compiler.reader(main, groups),
             reversed,
@@ -874,7 +866,7 @@ impl Compiler {
         }
         match node {
             Node::Empty => {}
-            Node::Literal(_) | Node::Dot | Node::CharClass { .. } => {
+            Node::Literal(_) | Node::Dot | Node::CharClass(_) => {
                 let atom = self.atom(node, flags);
                 out.push(Step::Read(atom))?;
             }
@@ -1058,7 +1050,7 @@ impl Compiler {
         assertions: &mut Vec<(AnchorKind, bool)>,
     ) -> bool {
         match body {
-            Node::Literal(_) | Node::Dot | Node::CharClass { .. } => {
+            Node::Literal(_) | Node::Dot | Node::CharClass(_) => {
                 atoms.push(self.atom(body, flags));
                 true
             }
@@ -1199,7 +1191,7 @@ pub(super) fn assertion_holds(
 
 fn can_match_nothing(node: &Node) -> bool {
     match node {
-        Node::Literal(_) | Node::Dot | Node::CharClass { .. } => false,
+        Node::Literal(_) | Node::Dot | Node::CharClass(_) => false,
         Node::Seq(nodes) => nodes.iter().all(can_match_nothing),
         Node::Alt(branches) => branches.iter().any(can_match_nothing),
         Node::Group { body, .. } | Node::Modified { body, .. } => can_match_nothing(body),
@@ -1219,7 +1211,7 @@ pub(super) fn repeats_nothing(node: &Node) -> bool {
         Node::Empty
         | Node::Literal(_)
         | Node::Dot
-        | Node::CharClass { .. }
+        | Node::CharClass(_)
         | Node::Anchor(_)
         | Node::Backref(_) => false,
     }
@@ -1243,7 +1235,7 @@ pub(super) fn repeats_a_group(node: &Node) -> bool {
         Node::Empty
         | Node::Literal(_)
         | Node::Dot
-        | Node::CharClass { .. }
+        | Node::CharClass(_)
         | Node::Anchor(_)
         | Node::Backref(_) => false,
     }
@@ -1253,7 +1245,7 @@ pub(super) fn repeats_a_group(node: &Node) -> bool {
 fn outline(node: &Node, flags: Flags, unicode: bool) -> Hir {
     let part = |node: &Node| outline(node, flags, unicode);
     match node {
-        Node::Literal(_) | Node::Dot | Node::CharClass { .. } => {
+        Node::Literal(_) | Node::Dot | Node::CharClass(_) => {
             Atom::of(node, flags, unicode).outline()
         }
         Node::Anchor(AnchorKind::Start) if !flags.multiline => Hir::look(HirLook::Start),
@@ -1296,11 +1288,4 @@ fn required_looks(node: &Node, flags: Flags, unicode: bool, required: &mut Vec<H
         } if !can_match_nothing(body) => required.push(outline(body, flags, unicode)),
         _ => {}
     }
-}
-
-fn regex_of(expression: &Hir) -> Option<Automaton> {
-    Automaton::compile(WhichCaptures::Implicit, |builder| {
-        builder.build_from_hir(expression).map_err(Box::new)
-    })
-    .ok()
 }

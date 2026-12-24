@@ -39,6 +39,26 @@ fn a_pattern_that_goes_on_and_on_in_a_long_text_ends_without_a_match() -> TestRe
 }
 
 #[test]
+fn a_pattern_with_several_parts_in_each_group_is_read_on_a_servers_thread() -> TestResult {
+    for (open, close, before, after) in [
+        ("(", ")+", "", ""),
+        ("(b|", "c)+", "", "c"),
+        ("(?:b(?:c|", ")+)+", "b", ""),
+    ] {
+        let nested = |levels| {
+            let around = |open: &str, close: &str| {
+                format!("{}a{}", open.repeat(levels), close.repeat(levels))
+            };
+            matches(around(open, close), around(before, after))
+        };
+        assert_eq!(nested(20)?, 1, "{open}...{close}");
+        // As deep as groups may sit in one another.
+        nested(60)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_pattern_of_groups_in_groups_as_deep_as_one_is_read_matches() -> TestResult {
     let nested = |open: &str, levels, close: &str| {
         format!("{}(a){}a?\\1?", open.repeat(levels), close.repeat(levels))

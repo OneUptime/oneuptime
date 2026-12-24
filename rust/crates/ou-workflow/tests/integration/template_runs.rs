@@ -26,7 +26,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
 
-use crate::templates::shipped_templates;
+use crate::templates::{shipped_template, shipped_templates};
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -546,6 +546,33 @@ async fn every_shipped_template_runs_to_its_end_and_sends_no_reference_of_its_ow
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    Ok(())
+}
+
+/// Their script checks the address of the site, in whatever language its name is, with `\p{L}` and
+/// `\p{Nd}`; an address it does not take is no link.
+#[tokio::test]
+async fn the_jira_and_zabbix_templates_link_to_what_they_write_about() -> Fallible<()> {
+    let issue = "[OPS-7](https://your-company.atlassian.net/browse/OPS-7)";
+    let problem = "/tr_events.php?triggerid=23456&eventid=67890)";
+    for (id, link) in [
+        ("jira-declare-incident-from-issue", issue),
+        ("jira-create-alert-from-issue", issue),
+        ("jira-comment-to-incident-private-note", issue),
+        ("jira-comment-to-alert-private-note", issue),
+        ("jira-issue-changes-to-incident-private-note", issue),
+        ("jira-issue-changes-to-alert-private-note", issue),
+        ("zabbix-declare-incident-from-problem", problem),
+        ("zabbix-create-alert-from-problem", problem),
+    ] {
+        let run = run(&shipped_template(id)?).await?;
+        let sent = run.sent.join("\n");
+        assert!(
+            sent.contains(link),
+            "{id} has no link {link}: {sent}\n{}",
+            run.log.logs
+        );
+    }
     Ok(())
 }
 

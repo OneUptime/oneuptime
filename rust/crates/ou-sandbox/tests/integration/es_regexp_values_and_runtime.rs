@@ -66,7 +66,7 @@ async fn regexp_translation_backtracking_and_replacement_templates() {
             /[^]/.test("\n"),
             /{not-quant}/.test("{not-quant}"),
             /[a[b]/.test("["),
-            /[a--b]/.test("-"),
+            /[\w--b]/.test("-"),
             /[a&&b]/.test("&"),
             /[a~~b]/.test("~"),
             /[a-c]|d/i.test("B"),

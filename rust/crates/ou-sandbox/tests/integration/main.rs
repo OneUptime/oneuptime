@@ -27,6 +27,7 @@ mod oneuptime_api;
 mod operators;
 mod parser_hardening;
 mod reference_semantics;
+mod regexp_classes;
 mod regexp_match_ranges;
 mod regexp_modifiers;
 mod request_guard;

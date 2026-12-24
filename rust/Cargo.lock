@@ -5264,6 +5264,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http",
+ "icu_properties",
  "md-5 0.10.6",
  "ou-config",
  "ou-http-kit",
