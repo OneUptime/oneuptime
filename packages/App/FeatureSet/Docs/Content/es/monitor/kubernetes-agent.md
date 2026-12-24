@@ -490,16 +490,15 @@ Un agente APM que se carga mediante `LD_PRELOAD` está en los mismos pods: consu
 :::
 
 :::details Un solo lector de registros no basta para el clúster (modo api)
-Reparta los namespaces entre varias releases, cada una instalada con sus propias reglas de namespaces:
+Aumente el número de lectores de registros. Se reparten los pods entre ellos, así que uno solo de ellos lee y envía los registros de cada pod:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Aumentar `logs.api.replicas` añade lectores, pero cada uno lee todos los namespaces permitidos, así que igualmente tiene que repartir los namespaces para evitar duplicados.
+Un lector de registros lee unos pocos miles de contenedores. Cambie el número con este ajuste, no con `kubectl scale`: cada lector es un Deployment propio, y todos los pods de un mismo Deployment leen lo mismo.
 :::
 
 ## Próximos pasos

@@ -490,16 +490,15 @@ En APM-agent som lastes gjennom `LD_PRELOAD`, er i de samme podene: se [APM-agen
 :::
 
 :::details Én logg-tailer er ikke nok for clusteret (api-modus)
-Fordel namespaces på flere releases, hver installert med sine egne namespace-regler:
+Øk antallet logg-tailere. De deler podene mellom seg, så loggene fra hver pod leses og sendes av én av dem:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Øker du `logs.api.replicas`, legges det til tailere, men hver av dem leser alle tillatte namespaces, så du må fortsatt fordele namespaces for å unngå duplikater.
+Én logg-tailer leser noen tusen containere. Endre antallet med denne innstillingen, ikke med `kubectl scale`: hver tailer er et eget Deployment, og alle podene i ett Deployment leser det samme.
 :::
 
 ## Neste steg
