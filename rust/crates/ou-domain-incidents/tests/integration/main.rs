@@ -25,6 +25,7 @@ mod first_page_at_once_pg;
 mod first_responders_pg;
 mod grouping_by_service_and_resource_pg;
 mod grouping_rule_episodes_pg;
+mod grouping_rule_waits_pg;
 mod holiday_calendar_refresh_pg;
 mod incidents;
 mod incidents_alerts_episodes;

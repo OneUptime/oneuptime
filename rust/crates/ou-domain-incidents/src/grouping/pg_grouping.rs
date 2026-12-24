@@ -160,14 +160,10 @@ pub async fn group_record_in_postgres_with_grouping_options(
     };
 
     // 4. Match first enabled rule by priority ASC.
-    let mut matched: Option<&PgGroupingRule> = None;
-    for rule in &rules {
-        if matches_rule(&rule.filter, &subject) {
-            matched = Some(rule);
-            break;
-        }
-    }
-    let Some(rule) = matched else {
+    let first_match = rules
+        .iter()
+        .find(|rule| matches_rule(&rule.filter, &subject));
+    let Some(rule) = first_match else {
         locks.release().await;
         return Ok((GroupingOutcome::NoRuleMatched, false));
     };
@@ -201,9 +197,9 @@ pub async fn group_record_in_postgres_with_grouping_options(
         ))
         .await;
 
-    let window_cutoff = rule
+    let window = rule
         .enable_time_window
-        .then(|| now - Duration::minutes(rule.time_window_minutes.max(1)));
+        .then(|| Duration::minutes(rule.time_window_minutes.max(1)));
     let reopen_cutoff = (rule.enable_reopen_window && rule.reopen_window_minutes > 0)
         .then(|| now - Duration::minutes(rule.reopen_window_minutes));
     let candidate_ids = find_candidate_episode_ids(
@@ -214,7 +210,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
             rule_id: rule.id,
             match_keys: &match_keys,
             states: &states,
-            window_cutoff,
+            window_cutoff: window.map(|window| now - window),
             reopen_cutoff,
             connected_services: &places.connected_services,
         },
@@ -355,7 +351,9 @@ pub async fn group_record_in_postgres_with_grouping_options(
             former_raw_keys: &former_raw_keys,
             subject: &subject,
             rec_extra: &rec_extra,
-            window_cutoff,
+            states: &states,
+            window,
+            now,
             connected_services: &places.connected_services,
         },
     )
@@ -622,6 +620,15 @@ struct PgEpisodeCandidateQuery<'a> {
     connected_services: &'a HashSet<Uuid>,
 }
 
+/// The states a record or an episode is over in.
+fn resolved_state_ids(states: &[StateDefinition]) -> Vec<Uuid> {
+    states
+        .iter()
+        .filter(|state| is_resolved_among(states, &state.id))
+        .filter_map(|state| Uuid::parse_str(&state.id).ok())
+        .collect()
+}
+
 /// The episodes of the rule and the record's group it may go in: the open one that took a record
 /// last (`findMatchingActiveEpisode`), and the one resolved last within the reopen window
 /// (`findRecentlyResolvedEpisode`). Every record on a service has the same key, so for one of
@@ -631,12 +638,7 @@ async fn find_candidate_episode_ids(
     meta: PgEpisodeMeta,
     query: PgEpisodeCandidateQuery<'_>,
 ) -> Result<Vec<Uuid>, DomainError> {
-    let resolved_state_ids: Vec<Uuid> = query
-        .states
-        .iter()
-        .filter(|state| is_resolved_among(query.states, &state.id))
-        .filter_map(|state| Uuid::parse_str(&state.id).ok())
-        .collect();
+    let resolved_state_ids = resolved_state_ids(query.states);
     let is_resolved = format!(
         r#"("resolvedAt" IS NOT NULL OR COALESCE("{}" = ANY($4::uuid[]), FALSE))"#,
         meta.ep_state_col
@@ -849,9 +851,16 @@ async fn read_pg_episode_candidates_in_tx(
     Ok((active_ep, reopen_ep))
 }
 
-/// A record waiting for its group's episode: its id, title, description, severity and whether it
-/// is private.
-type WaitingRecord = (Uuid, Option<String>, Option<String>, Option<Uuid>, bool);
+/// A record waiting for its group's episode: its id, title, description, severity, whether it is
+/// private, and when it came.
+type WaitingRecord = (
+    Uuid,
+    Option<String>,
+    Option<String>,
+    Option<Uuid>,
+    bool,
+    DateTime<Utc>,
+);
 
 struct PgWaitingBufferInput<'a> {
     project_id: Uuid,
@@ -861,7 +870,10 @@ struct PgWaitingBufferInput<'a> {
     former_raw_keys: &'a [String],
     subject: &'a RuleSubject,
     rec_extra: &'a PgRecordGroupingExtra,
-    window_cutoff: Option<DateTime<Utc>>,
+    states: &'a [StateDefinition],
+    /// How long after another a record may come, for a rule that asks.
+    window: Option<Duration>,
+    now: DateTime<Utc>,
     connected_services: &'a HashSet<Uuid>,
 }
 
@@ -916,7 +928,9 @@ async fn collect_pg_waiting_buffer_in_tx(
         former_raw_keys,
         subject,
         rec_extra,
-        window_cutoff,
+        states,
+        window,
+        now,
         connected_services,
     } = input;
     let min_count = if rule.enable_minimum_count {
@@ -955,22 +969,27 @@ async fn collect_pg_waiting_buffer_in_tx(
             .iter()
             .map(|key| EpisodeGroupingKey::wait_key(&rule_id, key)),
     );
+    // The others that wait, the newest first: one that is resolved is over and waits no more.
     let mut waiting_rows: Vec<WaitingRecord> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "_id", "title", "description", "{sev_col}", COALESCE("isPrivate", FALSE)
+        r#"SELECT "_id", "title", "description", "{sev_col}", COALESCE("isPrivate", FALSE),
+                  "createdAt"
            FROM "{rec_table}"
            WHERE "projectId" = $1
              AND "groupingWaitKey" = ANY($2::text[])
              AND "{ep_col}" IS NULL
              AND "deletedAt" IS NULL
-             AND ($3::timestamptz IS NULL OR "createdAt" >= $3)
-           ORDER BY "createdAt" ASC, "_id" ASC"#,
+             AND "_id" <> $3
+             AND NOT COALESCE("{state_col}" = ANY($4::uuid[]), FALSE)
+           ORDER BY "createdAt" DESC, "_id" DESC"#,
         sev_col = meta.sev_col,
         rec_table = meta.rec_table,
         ep_col = meta.ep_col,
+        state_col = meta.ep_state_col,
     )))
     .bind(project_id)
     .bind(&wait_keys)
-    .bind(window_cutoff)
+    .bind(record_id)
+    .bind(resolved_state_ids(states))
     .fetch_all(&mut **tx)
     .await
     .map_err(pg_err("grouping"))?;
@@ -980,30 +999,42 @@ async fn collect_pg_waiting_buffer_in_tx(
         let ids: Vec<Uuid> = waiting_rows.iter().map(|row| row.0).collect();
         let services = read_services_of_records(&mut **tx, meta, project_id, &ids).await?;
         waiting_rows.retain(|(id, ..)| {
-            *id == record_id
-                || services
-                    .get(id)
-                    .is_some_and(|on| !on.is_disjoint(connected_services))
+            services
+                .get(id)
+                .is_some_and(|on| !on.is_disjoint(connected_services))
         });
     }
+    if let Some(window) = window {
+        // Each came within the window of the one after it, the newest within it of this one: a
+        // longer gap leaves out all before it.
+        let mut next = now;
+        let together = waiting_rows.iter().take_while(|(.., came)| {
+            let gap = next - *came;
+            next = *came;
+            gap <= window
+        });
+        let together = together.count();
+        waiting_rows.truncate(together);
+    }
 
-    if waiting_rows.len() < min_count {
+    let count = waiting_rows.len() + 1;
+    if count < min_count {
         return Ok(PgWaitingBufferResult::Waiting(
             GroupingOutcome::WaitingForMinimumCount {
                 rule_id: rule.id.to_string(),
-                buffered_count: waiting_rows.len(),
+                buffered_count: count,
                 minimum_count: min_count,
             },
         ));
     }
 
-    let mut records = Vec::with_capacity(waiting_rows.len());
-    let mut severities = Vec::with_capacity(waiting_rows.len());
+    let mut records = Vec::with_capacity(count);
+    let mut severities = Vec::with_capacity(count);
     let mut any_private = rec_extra.is_private;
     let mut first_title = subject.title.clone();
     let mut first_desc = rec_extra.description.clone();
-    for (idx, (id, title, description, severity_id, is_private)) in
-        waiting_rows.into_iter().enumerate()
+    for (idx, (id, title, description, severity_id, is_private, _)) in
+        waiting_rows.into_iter().rev().enumerate()
     {
         any_private = any_private || is_private;
         if idx == 0 {
@@ -1013,6 +1044,8 @@ async fn collect_pg_waiting_buffer_in_tx(
         records.push(id);
         severities.push(severity_id);
     }
+    records.push(record_id);
+    severities.push(rec_extra.severity_id);
 
     Ok(PgWaitingBufferResult::Ready(PgGroupingBatch {
         records,
