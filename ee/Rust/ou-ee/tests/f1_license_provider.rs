@@ -35,6 +35,7 @@ fn snapshot(status: LicenseStatus, user_limit: Option<u64>) -> LicenseSnapshot {
         verification: LicenseVerification::Verified,
         source: LicenseTokenSource::Database,
         reason: None,
+        message: None,
         company_name: None,
         user_limit,
         is_evaluation: false,
