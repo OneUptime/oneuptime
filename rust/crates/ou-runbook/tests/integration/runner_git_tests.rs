@@ -1089,7 +1089,7 @@ async fn a_git_that_does_not_come_back_is_ended_and_the_answer_says_so() -> Test
         for (tool, args, words) in [
             (
                 "list_directory",
-                json!({}),
+                json!({ "depth": 2 }),
                 "git ls-files did not finish in time and was stopped.",
             ),
             (
