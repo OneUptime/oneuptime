@@ -21,7 +21,7 @@ use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::PlanType;
+use ou_db_pg::{find_table, InteractionProps, PgRow, PlanType, RecordChange};
 use ou_domain_incidents::policy_runs::shift_materializer::MaterializedShift;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -248,23 +248,24 @@ pub(in super::super) async fn publish_or_enable_feed(
     Ok(feed)
 }
 
-/// Rotates an existing shared calendar feed's token, returning `404 NotFound` when the feed
+/// Rotates an existing shared calendar feed's token for `by`, returning `404 NotFound` when the feed
 /// has not been published yet (`R2-T3-12` / `#16393`). Always purges cached bodies.
 pub(in super::super) async fn rotate_existing_feed(
     state: &PlatformDomainState,
     kind: CalendarFeedKind,
     project_id: &str,
-    user_id: Option<&str>,
     schedule_id: Option<&str>,
     not_found_message: &str,
+    by: &InteractionProps,
 ) -> Result<CalendarFeedRecord, PlatformError> {
     let Some(mut existing) = state
         .store
-        .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
+        .find_calendar_feed_by_scope(kind, project_id, None, schedule_id)
         .await?
     else {
         return Err(PlatformError::NotFound(not_found_message.to_string()));
     };
+    let replaced = link_told(&existing);
     let now = state.config.now();
     let plaintext = mint_calendar_feed_token();
     let new_hash = hash_calendar_feed_token(&plaintext);
@@ -279,7 +280,41 @@ pub(in super::super) async fn rotate_existing_feed(
     existing.last_modified = now;
     state.store.upsert_calendar_feed(existing.clone()).await?;
     state.calendar_feed_cache.clear_in_process_state();
+    tell_link_reset(state, &existing, replaced, by).await;
     Ok(existing)
+}
+
+/// What says in the audit log that a link was made anew, and when
+/// (`CALENDAR_FEED_ROTATION_AUDIT_COLUMNS`): never the link itself.
+fn link_told(feed: &CalendarFeedRecord) -> PgRow {
+    PgRow::from_iter([
+        ("tokenHint".to_string(), json!(feed.token_hint)),
+        (
+            "rotatedAt".to_string(),
+            json!(oncall::iso_millis(feed.rotated_at)),
+        ),
+    ])
+}
+
+/// Tells the project's audit log that `by` made the link of `feed` anew, which ends the old one for
+/// everybody who holds it (`CalendarFeedRotationAuditLog.record`).
+async fn tell_link_reset(
+    state: &PlatformDomainState,
+    feed: &CalendarFeedRecord,
+    replaced: PgRow,
+    by: &InteractionProps,
+) {
+    let (Some(service), Some(table), Ok(id)) = (
+        state.hooked_service.as_ref(),
+        find_table(feed.kind.table_name()),
+        Uuid::parse_str(&feed.id),
+    ) else {
+        return;
+    };
+    let project = Uuid::parse_str(&feed.project_id).ok();
+    let reset = RecordChange::new(id, project, Some(replaced), link_told(feed));
+    let reset = reset.telling(&["tokenHint", "rotatedAt"]);
+    service.record_update_in_audit_log(table, reset, by).await;
 }
 
 async fn rotate_or_mint_feed(
