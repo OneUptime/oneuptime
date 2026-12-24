@@ -1,15 +1,17 @@
-//! What saving a data check, a reconciliation or a data product changes in the monitor that was
-//! made for it.
+//! The monitor made for a data check, a reconciliation, a data product or a BI tool, and what
+//! saving the record again changes in it.
 //!
 //! Once made, it is a monitor like any other: people pick its on-call policies and severities,
 //! turn its incident off, write its texts, add criteria of their own. A save changes in it only
 //! what the record says: the monitor's name, how far back its query reads, the condition with
 //! its threshold, and the texts nobody has changed.
+//!
+//! It is made, changed and deleted as whoever saves the record, with their permissions.
 
 use crate::data_observability::check_condition::{describes_a_condition, Comparison};
-use crate::data_observability::event_monitor::numbers_taken_name;
+use crate::data_observability::event_monitor::{created_id, numbers_taken_name};
 use crate::data_observability::read_scope::{db, table};
-use ou_db_pg::{DbError, InteractionProps, PgService, UpdateBy};
+use ou_db_pg::{CreateBy, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
 use ou_model_hooks::monitor_steps_identity::{criteria_of_step_mut, steps_in_mut};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -248,6 +250,34 @@ impl RecordSays<'_> {
     }
 }
 
+/// The monitor to make for a record.
+pub(super) struct NewMonitor {
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) steps: Value,
+}
+
+/// Makes the monitor of a record, as `props`.
+pub(super) async fn make_monitor(
+    service: &PgService,
+    project_id: Uuid,
+    monitor: NewMonitor,
+    props: &InteractionProps,
+) -> Result<Uuid, DbError> {
+    let data = Map::from_iter([
+        ("projectId".to_string(), json!(project_id.to_string())),
+        ("name".to_string(), json!(monitor.name)),
+        ("description".to_string(), json!(monitor.description)),
+        ("monitorType".to_string(), json!("Metrics")),
+        ("monitorSteps".to_string(), monitor.steps),
+    ]);
+    let mut create_by = CreateBy::new(data, props.clone());
+    // A name OneUptime picked: numbered, not refused, if it is taken.
+    create_by.misc_data_props = numbers_taken_name();
+    let created = service.create_with(table("Monitor")?, create_by).await?;
+    created_id(&created.record, "monitor")
+}
+
 /// The monitor that was made for a record, as it is now.
 pub(super) struct LiveMonitor {
     pub(super) id: Uuid,
@@ -304,6 +334,17 @@ impl LiveMonitor {
         }
         Ok(true)
     }
+
+    /// Deletes the monitor of a record that wants none any more, as `props`.
+    pub(super) async fn remove(
+        &self,
+        service: &PgService,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let delete_by = DeleteBy::by_id(self.id, props.clone());
+        service.delete_by(table("Monitor")?, delete_by).await?;
+        Ok(())
+    }
 }
 
 /// Why a save left the monitor of a record as it is.
@@ -316,6 +357,9 @@ pub(super) fn left_as_it_is(record: &str) -> DbError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_observability::bi::refresh_alert::{
+        bi_refresh_says, build_bi_refresh_monitor_steps,
+    };
     use crate::data_observability::check_alerts::{
         build_data_check_monitor_steps, check_says, DataCheckMonitorStepArgs, ProjectSeed,
     };
@@ -376,6 +420,10 @@ mod tests {
 
     fn reconciliation_steps(name: &str, minutes: i64) -> Value {
         build_data_reconciliation_monitor_steps("r1", name, minutes, &seed(), ids())
+    }
+
+    fn bi_tool_steps(name: &str) -> Value {
+        build_bi_refresh_monitor_steps("b1", name, &seed(), ids())
     }
 
     fn step(steps: &mut Value) -> &mut Value {
@@ -454,6 +502,11 @@ mod tests {
                 reconciliation_says("r1", "Orders agree", 1440),
                 reconciliation_steps("Orders agree", 1440),
             ),
+            (
+                bi_tool_steps("Finance"),
+                bi_refresh_says("b1", "Sales"),
+                bi_tool_steps("Sales"),
+            ),
         ];
         for (saved, says, after) in cases.into_iter().chain(others) {
             assert_eq!(says.in_steps(&saved), Some(after.clone()));
@@ -471,6 +524,7 @@ mod tests {
                 reconciliation_steps("Orders match", 60),
                 reconciliation_says("r1", "Orders match", 60),
             ),
+            (bi_tool_steps("Finance"), bi_refresh_says("b1", "Finance")),
         ] {
             let saved = as_chosen(saved);
             assert_eq!(says.in_steps(&saved), Some(saved));
@@ -606,7 +660,7 @@ mod tests {
         let dashboards = include_str!(
             "../../../../../packages/Common/Types/DataObservability/DataCheckRefusals.ts"
         );
-        for record in ["check", "reconciliation", "data product"] {
+        for record in ["check", "reconciliation", "data product", "BI tool"] {
             let says = left_as_it_is(record).to_string();
             assert!(dashboards.contains(&format!("\"{says}\"")), "{says}");
         }

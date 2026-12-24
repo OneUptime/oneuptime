@@ -40,6 +40,7 @@ import {
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import { askAgainAtAnotherAddress } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import IconProp from "Common/Types/Icon/IconProp";
+import { RowActionContext } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -64,8 +65,9 @@ import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
  * Where the tool says (Power BI), a dashboard's views, when it was last
  * viewed and its data's last refresh come first; its viewers, who views it
  * most and its refreshes are columns to switch on. A Power BI tool can alert
- * on failed refreshes: saving it keeps its monitor in step, as the person
- * who saved it (DataBiRefreshAlerts).
+ * on failed refreshes: saving it, here or over the API, keeps its monitor in
+ * step, as the person who saved it (bi/refresh_alert.rs). One without its
+ * monitor says that nobody is told yet, and offers to set it up.
  *
  * Tables Matched says why it is what it is (#9507): the first thing keeping
  * a tool's dashboards off their tables - a Power BI tenant setting, a
@@ -223,6 +225,16 @@ const TOOL_OPTIONS: Array<DropdownOption> = DATA_BI_TOOLS.map(
   },
 );
 
+// A Power BI tool that should alert and has no monitor: nobody is told of its failed refreshes.
+function isRefreshAlertNotSetUp(connection: DataBiConnection): boolean {
+  return (
+    connection.tool === DataBiTool.PowerBI &&
+    connection.isEnabled !== false &&
+    connection.alertOnFailedRefreshes === true &&
+    !connection.refreshMonitorId
+  );
+}
+
 const BiDashboardsPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
@@ -259,7 +271,10 @@ const BiDashboardsPage: FunctionComponent<
     });
   };
 
-  // The tool's monitor on failed refreshes, made, kept or removed to match what was saved.
+  /*
+   * Saving the tool has made, renamed or removed its monitor on failed
+   * refreshes. Asked for once more, so the page says why when it could not.
+   */
   const keepRefreshAlert: (
     connection: DataBiConnection,
   ) => Promise<void> = async (connection: DataBiConnection): Promise<void> => {
@@ -433,8 +448,30 @@ const BiDashboardsPage: FunctionComponent<
               }
             },
           },
+          {
+            title: "Set Up Alert",
+            buttonStyleType: ButtonStyleType.NORMAL,
+            icon: IconProp.Bell,
+            isVisible: isRefreshAlertNotSetUp,
+            onClick: async (
+              item: DataBiConnection,
+              onCompleteAction: VoidFunction,
+              onError: ErrorFunction,
+              context?: RowActionContext | undefined,
+            ) => {
+              try {
+                await DataObservabilityApi.syncBiRefreshAlert(item.id!);
+                onCompleteAction();
+                context?.refresh();
+              } catch (err) {
+                onError(err as Error);
+              }
+            },
+          },
         ]}
         selectMoreFields={{
+          alertOnFailedRefreshes: true,
+          refreshMonitorId: true,
           lastSyncError: true,
           lastSyncWarning: true,
           lineageSummary: true,
@@ -449,7 +486,26 @@ const BiDashboardsPage: FunctionComponent<
           {
             field: { tool: true },
             title: "Tool",
-            type: FieldType.Text,
+            type: FieldType.Element,
+            getExportValue: (item: DataBiConnection): string => {
+              return item.tool || "";
+            },
+            getElement: (item: DataBiConnection): ReactElement => {
+              return (
+                <div className="min-w-0">
+                  <span className="block">{item.tool || ""}</span>
+                  {isRefreshAlertNotSetUp(item) ? (
+                    <span className="block whitespace-normal text-xs text-yellow-700">
+                      {translator.translateText(
+                        "Nobody is told yet: its alert is not set up.",
+                      )}
+                    </span>
+                  ) : (
+                    <></>
+                  )}
+                </div>
+              );
+            },
           },
           {
             field: { dashboardCount: true },

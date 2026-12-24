@@ -1,20 +1,20 @@
 //! The monitor Data Observability makes for something it measures once in a while - a data
-//! product's late tables, a reconciliation's drift - and the records it keeps of it (the shape
-//! `DataProductMonitorStep.ts` and `DataReconciliationMonitorStep.ts` share, at `9d77202ce4e`).
+//! product's late tables, a reconciliation's drift, a Power BI tool's failed refreshes - and the
+//! records it keeps of it (the shape `DataProductMonitorStep.ts`,
+//! `DataReconciliationMonitorStep.ts` and `DataBiRefreshMonitorStep.ts` share, at `9d77202ce4e`).
 //!
-//! A Metrics monitor over one metric, filtered on the thing's id: unhealthy - with an incident
-//! and an alert, both resolving on their own - as soon as a reading in the window is above zero,
-//! since a reading is an event; healthy again once every reading in the window is zero.
+//! A Metrics monitor over one metric, filtered on the thing's id: unhealthy - with an alert, and
+//! an incident where it says so, both resolving on their own - as soon as a reading in the window
+//! is above zero, since a reading is an event; healthy again once every reading in the window is
+//! zero.
 
 use crate::data_observability::read_scope::db;
 use crate::data_observability::record_monitor::MonitorTexts;
+use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;
 use ou_db_pg::DbError;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
-
-/// `getNumbersTakenNameData`: a name OneUptime picked, numbered where it is taken.
-const NUMBERS_TAKEN_NAME_KEY: &str = "numbersTakenName";
 
 /// What an event monitor's step is built from.
 #[derive(Debug, Clone)]
@@ -25,6 +25,8 @@ pub struct EventMonitorStep<'a> {
     pub metric_name: &'a str,
     /// The attribute the metric is filtered on, and its value: the thing's id.
     pub attribute: (&'a str, &'a str),
+    /// The attributes whose values have an alert each; none where the thing has one alert.
+    pub one_alert_per: &'a [&'a str],
     /// The window read.
     pub rolling_time: &'a str,
     /// The status while unhealthy, and the healthy one.
@@ -33,6 +35,8 @@ pub struct EventMonitorStep<'a> {
     /// The incident's and the alert's severities.
     pub incident_severity_id: &'a str,
     pub alert_severity_id: &'a str,
+    /// Whether it opens an incident beside the alert, or leaves that switch to people.
+    pub opens_incident: bool,
     /// What the monitor says of the thing.
     pub texts: MonitorTexts,
 }
@@ -85,7 +89,7 @@ pub fn build_event_monitor_steps(
             "onCallPolicyIds": [],
         }],
         "changeMonitorStatus": true,
-        "createIncidents": true,
+        "createIncidents": args.opens_incident,
         "createAlerts": true,
         "name": texts.criteria_name,
         "description": texts.criteria_description,
@@ -107,6 +111,17 @@ pub fn build_event_monitor_steps(
     let (attribute, value) = args.attribute;
     let mut attributes = Map::new();
     attributes.insert(attribute.to_string(), json!(value));
+    let mut query = json!({
+        "filterData": {
+            "metricName": args.metric_name,
+            "attributes": Value::Object(attributes),
+            "aggegationType": "Max",
+            "aggregateBy": {},
+        },
+    });
+    if !args.one_alert_per.is_empty() {
+        query["groupByAttributeKeys"] = json!(args.one_alert_per);
+    }
     let step = json!({
         "_type": "MonitorStep",
         "value": {
@@ -132,14 +147,7 @@ pub fn build_event_monitor_steps(
                             "legend": texts.legend,
                             "legendUnit": "",
                         },
-                        "metricQueryData": {
-                            "filterData": {
-                                "metricName": args.metric_name,
-                                "attributes": Value::Object(attributes),
-                                "aggegationType": "Max",
-                                "aggregateBy": {},
-                            },
-                        },
+                        "metricQueryData": query,
                     }],
                     "formulaConfigs": [],
                 },

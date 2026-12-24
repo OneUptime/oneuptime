@@ -45,7 +45,7 @@ AI エージェントは、データを使う前に、それが新しいこと�
 | `POST /api/data-observability/checks/apply` | `oneuptime data-checks apply` と同じように、プロジェクトのチェックをファイルに一致させます。 `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` を送ります | API キー |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | データプロダクトの「data as of」バッジ | バッジ専用のトークン |
 
-テーブル、チェック、照合、パイプライン、データプロダクト、BI 接続、ウェアハウスのジョブは、 [API](/docs/api-reference/api-reference) の通常のリソースでもあり、対応する権限を持つ API キーで読み取りや変更ができ、MCP サーバーとワークフローからも扱えます。 そこでチェック、照合、データプロダクトを保存すると、ダッシュボードで保存したときと同じように、付随するものも作成されます。モニター、照合の 2 つのチェック、データプロダクトの SLO で、保存した人の権限で作成されます。作成できないものがあってもレコードは保存され、応答の `X-OneUptime-Write-Warning` ヘッダーに理由が入り、ワークフローはその理由をログに書き込みます。
+テーブル、チェック、照合、パイプライン、データプロダクト、BI 接続、ウェアハウスのジョブは、 [API](/docs/api-reference/api-reference) の通常のリソースでもあり、対応する権限を持つ API キーで読み取りや変更ができ、MCP サーバーとワークフローからも扱えます。 そこでチェック、照合、データプロダクトを保存すると、ダッシュボードで保存したときと同じように、付随するものも作成されます。モニター、照合の 2 つのチェック、データプロダクトの SLO で、保存した人の権限で作成されます。 **Alert on Failed Refreshes** をオンにした Power BI 接続のモニターも、同じように作成されます。作成できないものがあってもレコードは保存され、応答の `X-OneUptime-Write-Warning` ヘッダーに理由が入り、ワークフローはその理由をログに書き込みます。
 
 ## メトリクス
 

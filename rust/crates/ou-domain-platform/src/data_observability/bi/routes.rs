@@ -1,13 +1,14 @@
 //! The BI tools' routes (Node's `DataObservabilityAPI.ts`, at `9d77202ce4e`): Read Now, which
 //! reads a tool's dashboards and says how it went, and the monitor that alerts on a Power BI
-//! tool's failed refreshes, made, kept or removed as the tool says.
+//! tool's failed refreshes, made, brought in step or removed as the tool says.
 
 use crate::caller_guard::CallerGuard;
-use crate::data_observability::bi::refresh_alert::sync_bi_refresh_alert;
+use crate::data_observability::bi::refresh_alert::BI_TOOL_NOT_FOUND;
 use crate::data_observability::bi::server_bi_transport;
 use crate::data_observability::bi::sync::sync_bi_connection;
 use crate::data_observability::read_scope::db;
-use crate::security_data::{DO_CONNECT, DO_OPERATE};
+use crate::data_observability::set_up_on_save::RecordKind;
+use crate::security_data::{DO_CONNECT, DO_OPERATE_BY_KEY};
 use crate::served_route::{answer, route, Call};
 use crate::service_map_details::request_id_of;
 use crate::state::PlatformDomainState;
@@ -53,9 +54,7 @@ async fn sync_bi_tool(
         .await
         .map_err(db)?;
         let Some(id) = known else {
-            return Err(DbError::BadData(
-                "No such BI tool in this project.".to_string(),
-            ));
+            return Err(DbError::BadData(BI_TOOL_NOT_FOUND.to_string()));
         };
         let result =
             sync_bi_connection(&call.service, &call.pool, transport.as_ref(), id, call.now).await?;
@@ -66,15 +65,13 @@ async fn sync_bi_tool(
 
 route!(
     /// `POST /data-observability/bi-connections/:id/refresh-alert`: the tool's monitor on failed
-    /// refreshes made, kept or removed as the tool says, as the caller.
+    /// refreshes made, brought in step or removed as the tool says, as the caller.
     sync_refresh_alert,
-    DO_OPERATE,
+    DO_OPERATE_BY_KEY,
     |call| {
         let id = call.path_id("Not found.")?;
-        let monitor =
-            sync_bi_refresh_alert(&call.service, &call.pool, call.project_id, id, &call.props)
-                .await?;
-        Ok(json!({ "monitorId": monitor.map(|id| id.to_string()) }))
+        let tool = call.set_up(RecordKind::BiTool, id).await?;
+        Ok(json!({ "monitorId": tool.get("refreshMonitorId") }))
     }
 );
 

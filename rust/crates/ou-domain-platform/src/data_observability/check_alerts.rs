@@ -16,10 +16,10 @@ use crate::data_observability::check_condition::{describe_condition, Comparison}
 use crate::data_observability::check_rules::DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES;
 use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::record_monitor::{
-    left_as_it_is, LiveMonitor, MonitorTexts, RecordSays, ANY_CONDITION,
+    left_as_it_is, make_monitor, LiveMonitor, MonitorTexts, NewMonitor, RecordSays, ANY_CONDITION,
 };
 use ou_db_pg::data_check_health::refresh_checks;
-use ou_db_pg::{find_table, CreateBy, DbError, DeleteBy, InteractionProps, PgService};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -36,9 +36,6 @@ pub const DATA_CHECK_METRIC_NAME: &str = "oneuptime.data.check.value";
 /// `DataCheckAttribute.CheckId` and `.Segment`.
 const CHECK_ID_ATTRIBUTE: &str = "oneuptime.data.check.id";
 const SEGMENT_ATTRIBUTE: &str = "oneuptime.data.check.segment";
-
-/// `getNumbersTakenNameData`: the monitor's name is OneUptime's pick, numbered where it is taken.
-const NUMBERS_TAKEN_NAME_KEY: &str = "numbersTakenName";
 
 /// Why a check's alert cannot be set up in a project without what a monitor needs.
 pub const MISSING_SEED_MESSAGE: &str = "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the check again.";
@@ -381,14 +378,6 @@ async fn save_monitor_id(
     Ok(())
 }
 
-fn numbers_taken_name() -> Map<String, Value> {
-    Map::from_iter([(NUMBERS_TAKEN_NAME_KEY.to_string(), Value::Bool(true))])
-}
-
-fn monitor_table() -> Result<&'static ou_schema_ir::PgTableDescriptor, DbError> {
-    find_table("Monitor").ok_or_else(|| DbError::Database("Unknown table: Monitor".to_string()))
-}
-
 /// `DataCheckAlerts.sync`: the check's monitor made, changed or removed to match what the check
 /// says of its alert, as `props`; the monitor it has after. What people chose in the monitor
 /// stays (`record_monitor`).
@@ -413,16 +402,7 @@ pub async fn sync_data_check_alert(
     let condition = check.alert_condition.as_deref().filter(|c| !c.is_empty());
     let Some(condition) = condition else {
         if let Some(monitor) = live_monitor {
-            let query = Map::from_iter([
-                ("_id".to_string(), Value::String(monitor.id.to_string())),
-                (
-                    "projectId".to_string(),
-                    Value::String(project_id.to_string()),
-                ),
-            ]);
-            let mut delete_by = DeleteBy::new(query, props.clone());
-            delete_by.limit = 1;
-            service.delete_by(monitor_table()?, delete_by).await?;
+            monitor.remove(service, props).await?;
         }
         save_monitor_id(pool, check_id, None).await?;
         return Ok(None);
@@ -466,28 +446,12 @@ pub async fn sync_data_check_alert(
         "Alerts on the data check \"{}\" of {table_key}, from Data Observability.",
         check.name.unwrap_or_default()
     );
-    let data = Map::from_iter([
-        (
-            "projectId".to_string(),
-            Value::String(project_id.to_string()),
-        ),
-        ("name".to_string(), Value::String(monitor_name)),
-        ("description".to_string(), Value::String(description)),
-        (
-            "monitorType".to_string(),
-            Value::String("Metrics".to_string()),
-        ),
-        ("monitorSteps".to_string(), steps),
-    ]);
-    let mut create_by = CreateBy::new(data, props.clone());
-    create_by.misc_data_props = numbers_taken_name();
-    let created = service.create_with(monitor_table()?, create_by).await?;
-    let monitor_id = created
-        .record
-        .get("_id")
-        .and_then(ou_db_pg::relation_id::read)
-        .and_then(|id| Uuid::parse_str(&id).ok())
-        .ok_or_else(|| DbError::Database("The monitor was created without an id.".to_string()))?;
+    let monitor = NewMonitor {
+        name: monitor_name,
+        description,
+        steps,
+    };
+    let monitor_id = make_monitor(service, project_id, monitor, props).await?;
     save_monitor_id(pool, check_id, Some(monitor_id)).await?;
     Ok(Some(monitor_id))
 }

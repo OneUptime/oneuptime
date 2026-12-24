@@ -3,7 +3,8 @@ import { translationKey } from "../Translator";
 
 /*
  * WHY A DATA CHECK OR A RECONCILIATION WAS NOT WRITTEN, ADDED OR SET UP
- * (#7530), and why a save left the monitor of one as it is (#18798).
+ * (#7530), and why a save left the monitor of one, of a data product or of
+ * a BI tool as it is (#18798, #20560).
  *
  * The server refuses in these English sentences: an API client, the CLI
  * and Terraform read them as they are. Write a Check from a Sentence,
@@ -171,14 +172,15 @@ export const DataReconciliationRefusal: {
 };
 
 /*
- * Why a save left the monitor of a check, a reconciliation or a data product
- * as it is: somebody took what the record says out of it (the server's
- * data_observability/record_monitor.rs says the same words).
+ * Why a save left the monitor of a check, a reconciliation, a data product
+ * or a BI tool as it is: somebody took what the record says out of it (the
+ * server's data_observability/record_monitor.rs says the same words).
  */
 export const DataMonitorLeftRefusal: {
   check: string;
   reconciliation: string;
   dataProduct: string;
+  biTool: string;
 } = {
   check: translationKey(
     "Somebody changed its monitor, and what this check says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the check again to get a new one.",
@@ -188,6 +190,9 @@ export const DataMonitorLeftRefusal: {
   ),
   dataProduct: translationKey(
     "Somebody changed its monitor, and what this data product says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the data product again to get a new one.",
+  ),
+  biTool: translationKey(
+    "Somebody changed its monitor, and what this BI tool says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the BI tool again to get a new one.",
   ),
 };
 

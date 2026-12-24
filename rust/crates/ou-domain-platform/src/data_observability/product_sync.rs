@@ -24,7 +24,7 @@ use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::product_check::{LATE_TABLES_METRIC, PRODUCT_ID_ATTRIBUTE};
 use crate::data_observability::read_scope::{db, table};
 use crate::data_observability::record_monitor::{
-    left_as_it_is, LiveMonitor, MonitorTexts, RecordSays,
+    left_as_it_is, make_monitor, LiveMonitor, MonitorTexts, NewMonitor, RecordSays,
 };
 use crate::security_data_hooks::data_product::DEFAULT_SLA_TARGET_PERCENTAGE;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgService, UpdateBy};
@@ -129,11 +129,13 @@ pub fn build_data_product_monitor_steps(
             metric_alias: METRIC_ALIAS,
             metric_name: LATE_TABLES_METRIC,
             attribute: (PRODUCT_ID_ATTRIBUTE, product_id),
+            one_alert_per: &[],
             rolling_time: "Past 10 Minutes",
             unhealthy_status_id: &seed.degraded_monitor_status_id,
             online_status_id: &seed.online_monitor_status_id,
             incident_severity_id: &seed.incident_severity_id,
             alert_severity_id: &seed.alert_severity_id,
+            opens_incident: true,
             texts: data_product_texts(product_name),
         },
         new_id,
@@ -291,7 +293,6 @@ async fn sync_monitor(
         let is_in_step = monitor.follow(service, &name, &says, props).await?;
         return Ok((monitor.id, is_in_step));
     }
-    let monitors = table("Monitor")?;
     let seed = read_product_seed(pool, project_id).await?;
     let steps = build_data_product_monitor_steps(&id_text, shown_name, &seed, || {
         Uuid::new_v4().to_string()
@@ -300,17 +301,12 @@ async fn sync_monitor(
         "Degraded while a table of the data product \"{}\" is late by its SLA, from Data Observability. Put it on a status page for the product's consumers to subscribe to.",
         product.name
     );
-    let data = Map::from_iter([
-        ("projectId".to_string(), json!(project_id.to_string())),
-        ("name".to_string(), json!(name)),
-        ("description".to_string(), json!(description)),
-        ("monitorType".to_string(), json!("Metrics")),
-        ("monitorSteps".to_string(), steps),
-    ]);
-    let mut create_by = CreateBy::new(data, props.clone());
-    create_by.misc_data_props = numbers_taken_name();
-    let created = service.create_with(monitors, create_by).await?;
-    let monitor_id = created_id(&created.record, "monitor")?;
+    let monitor = NewMonitor {
+        name,
+        description,
+        steps,
+    };
+    let monitor_id = make_monitor(service, project_id, monitor, props).await?;
     keep_on_product(service, product_id, "monitorId", monitor_id).await?;
     Ok((monitor_id, true))
 }
