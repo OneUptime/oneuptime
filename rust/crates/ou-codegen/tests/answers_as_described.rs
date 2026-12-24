@@ -12,9 +12,9 @@ use ou_base_api::{
     BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims,
 };
 use ou_codegen::{generate_openapi_spec, OpenApiBuildOptions};
-use ou_db_pg::{is_virtual_column, PgServiceConfig, PlanType, SqlxPgExecutor};
-use ou_schema_ir::{pg_tables, PgColumnDescriptor, PgTableDescriptor};
-use ou_testkit::quote_pg_ident;
+use ou_db_pg::testing::{any_record, store_record, TestingError};
+use ou_db_pg::{PgServiceConfig, PlanType, SqlxPgExecutor};
+use ou_schema_ir::pg_tables;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -24,80 +24,12 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+const PROJECT: Uuid = Uuid::from_u128(0x11111111_1111_4111_8111_111111111111);
 const ADMIN: &str = "55555555-5555-4555-8555-555555555555";
 /// The record of each table whose every field is filled in, and the one that has only what the
 /// database asks for.
-const FULL: &str = "66666666-6666-4666-8666-666666666666";
-const SPARSE: &str = "77777777-7777-4777-8777-777777777777";
-
-/// A value `column` may hold, as JSON that PostgreSQL reads.
-fn value_for(column: &PgColumnDescriptor, id: &str) -> Value {
-    if let Some(word) = column.allowed_values().first() {
-        return json!(word);
-    }
-    match (column.sql_type, column.column_type.unwrap_or_default()) {
-        // Words of a list the schema keeps beside its columns.
-        (_, "Custom Field Type") => json!("Text"),
-        (_, "Monitor Type") => json!("Website"),
-        (_, "Workflow Status") => json!("Success"),
-        ("uuid", _) | (_, "Object ID") => json!(id),
-        ("timestamptz", _) => json!("2026-12-17T10:11:12.345Z"),
-        ("boolean", _) => json!(true),
-        ("int4" | "integer" | "smallint" | "bigint", _) => json!(7),
-        ("decimal", _) => json!(7.5),
-        ("bytea", _) => json!("\\x68656c6c6f"),
-        ("jsonb", "Monitor Steps") => {
-            json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [] } })
-        }
-        ("jsonb", _) => json!({ "key": "value" }),
-        // Short, and another in each record: some are unique.
-        _ => json!(&id[..6]),
-    }
-}
-
-/// The record `id` of `table` in `PROJECT`: whole, or only what may not be empty.
-fn record_of(table: &PgTableDescriptor, id: &str) -> Map<String, Value> {
-    let columns = table.columns();
-    let mut row: Map<String, Value> = columns
-        .iter()
-        // Worked out on every read, and stored nowhere.
-        .filter(|column| !is_virtual_column(table.table_name, column.name))
-        .filter(|column| column.name != "deletedAt" && (id == FULL || !column.nullable))
-        .map(|column| (column.name.to_string(), value_for(column, id)))
-        .collect();
-    // The database asks for it, and OneUptime writes it.
-    row.insert("version".to_string(), json!(1));
-    if let Some(project) = table.tenant_column.filter(|column| *column != "_id") {
-        row.insert(project.to_string(), json!(PROJECT));
-    }
-    if table.tenant_column == Some("_id") && id == FULL {
-        row.insert("_id".to_string(), json!(PROJECT));
-    }
-    // The database lets no rule with conditions of its own be on under its old switch.
-    if row.contains_key("criteria") && row.contains_key("isEnabled") {
-        row.insert("isEnabled".to_string(), json!(false));
-    }
-    row
-}
-
-async fn store(pool: &PgPool, table: &str, row: &Map<String, Value>) -> Result<(), sqlx::Error> {
-    let columns: Vec<String> = row.keys().map(|column| quote_pg_ident(column)).collect();
-    let (table, columns) = (quote_pg_ident(table), columns.join(", "));
-    let mut connection = pool.acquire().await?;
-    // Without asking for the records each one names.
-    sqlx::query("SET session_replication_role = replica")
-        .execute(&mut *connection)
-        .await?;
-    let sql = format!(
-        "INSERT INTO {table} ({columns}) SELECT {columns} FROM jsonb_populate_record(NULL::{table}, $1)"
-    );
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(Value::Object(row.clone()))
-        .execute(&mut *connection)
-        .await?;
-    Ok(())
-}
+const FULL: Uuid = Uuid::from_u128(0x66666666_6666_4666_8666_666666666666);
+const SPARSE: Uuid = Uuid::from_u128(0x77777777_7777_4777_8777_777777777777);
 
 /// Whether a record could not be stored because another one has what only one may have.
 fn is_taken(error: &sqlx::Error) -> bool {
@@ -145,7 +77,7 @@ impl Api {
             .uri(format!("/api{path}"))
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
-            .header("tenantid", PROJECT)
+            .header("tenantid", PROJECT.to_string())
             .body(Body::from(serde_json::to_vec(&body)?))?;
         let answer = self.app.clone().oneshot(request).await?;
         let status = answer.status();
@@ -256,10 +188,14 @@ async fn a_record_of_every_kind_is_answered_as_it_is_described() -> TestResult {
     };
     for table in pg_tables() {
         for id in [FULL, SPARSE] {
-            let stored = store(&pool, table.table_name, &record_of(table, id)).await;
-            match stored {
+            let mut record =
+                any_record(table, id, PROJECT, |column| id == FULL || !column.nullable);
+            if table.tenant_column == Some("_id") && id == FULL {
+                record.insert("_id".to_string(), json!(PROJECT));
+            }
+            match store_record(&pool, table.table_name, &record).await {
                 // A project has one record of some kinds: the whole one.
-                Err(error) if id == SPARSE && is_taken(&error) => {}
+                Err(TestingError::Sqlx(error)) if id == SPARSE && is_taken(&error) => {}
                 stored => stored.map_err(|error| format!("{}: {error}", table.table_name))?,
             }
         }

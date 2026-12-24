@@ -1217,6 +1217,12 @@ pub(super) fn extract_m2m_writes_with_names(
         let Some(val) = data.remove(rname) else {
             continue;
         };
+        // A list of nothing is an empty one.
+        let val = if val.is_null() {
+            Value::Array(Vec::new())
+        } else {
+            val
+        };
         let arr = val.as_array().ok_or_else(|| {
             DbError::BadData(format!(
                 "Relation '{rname}' on {} must be an array of IDs.",
