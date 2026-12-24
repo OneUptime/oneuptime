@@ -28,6 +28,7 @@ use url::Url;
 /// Maximum cumulative HTTP request bytes per sandbox execution (`10 MiB`).
 pub const MAX_HTTP_REQUEST_BYTES: usize = 10 * 1024 * 1024;
 /// Maximum cumulative HTTP response bytes per sandbox execution (`10 MiB`).
+/// One answer may hold all of them.
 pub const MAX_HTTP_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 /// Maximum JSON config size per HTTP call (`256 KiB`).
 pub const MAX_HTTP_CONFIG_BYTES: usize = 256 * 1024;
@@ -35,17 +36,11 @@ pub const MAX_HTTP_CONFIG_BYTES: usize = 256 * 1024;
 pub const MAX_HTTP_URL_BYTES: usize = 16 * 1024;
 /// Maximum concurrent in-flight HTTP calls per sandbox execution.
 pub const MAX_PENDING_HTTP_REQUESTS: usize = 100;
-/// The largest body VMHttpBridge hands the isolate: what fits, as base64, in
-/// its 10 MiB envelope beside 64 KiB of status, headers and config.
-pub const MAX_SERIALIZED_RESPONSE_BYTES: usize = (MAX_HTTP_RESPONSE_BYTES - 64 * 1024) * 3 / 4;
 
 /// Node's words for a body over the request's limit (HTTPResponseBodyReader).
 const RESPONSE_TOO_LARGE: &str = "Remote response exceeded the allowed size.";
 /// Node's words for any response once the run's response budget is spent.
 const RESPONSES_TOO_LARGE: &str = "Remote response exceeded the allowed cumulative size.";
-/// VMHttpBridge's words for a body over [`MAX_SERIALIZED_RESPONSE_BYTES`].
-const RESPONSE_TOO_LARGE_TO_SERIALIZE: &str =
-    "Remote response exceeded the allowed serialized size.";
 /// Node's words for a body the connection ended in the middle of.
 const RESPONSE_ABORTED: &str = "aborted";
 
@@ -1303,8 +1298,7 @@ impl HttpBudgetTracker {
     /// the budget is spent, every response is refused, unread. A body over
     /// `max_content_length`, or over what is left, is refused, and what was
     /// read of it is charged, up to what is left; so is a body the connection
-    /// ended in the middle of. A body taken whole is charged, and refused if
-    /// VMHttpBridge could not hand it to the isolate.
+    /// ended in the middle of. A body taken whole is charged.
     pub fn charge_response(
         &self,
         body_bytes: usize,
@@ -1322,7 +1316,7 @@ impl HttpBudgetTracker {
         });
         let received = failure.as_ref().map_or(body_bytes, BodyFailure::received);
         self.answers.take_up_to(received);
-        refusal_of(body_bytes, failure)
+        refusal_of(failure)
     }
 
     /// Current number of active in-flight HTTP requests.
@@ -1331,21 +1325,13 @@ impl HttpBudgetTracker {
     }
 }
 
-/// The message of the error a counted response rejects with, if any: its body
-/// failed, or is one VMHttpBridge could not hand to the isolate.
-pub(crate) fn refusal_of(
-    body_bytes: usize,
-    failure: Option<BodyFailure>,
-) -> Option<Cow<'static, str>> {
-    Some(match failure {
-        Some(BodyFailure::Aborted { .. }) => Cow::Borrowed(RESPONSE_ABORTED),
-        Some(BodyFailure::DecodeFailed { message, .. }) => Cow::Owned(message),
-        Some(BodyFailure::TooLarge { .. }) => Cow::Borrowed(RESPONSE_TOO_LARGE),
-        Some(BodyFailure::BudgetSpent { .. }) => Cow::Borrowed(RESPONSES_TOO_LARGE),
-        None if body_bytes > MAX_SERIALIZED_RESPONSE_BYTES => {
-            Cow::Borrowed(RESPONSE_TOO_LARGE_TO_SERIALIZE)
-        }
-        None => return None,
+/// The message of the error a counted response rejects with, if its body failed.
+pub(crate) fn refusal_of(failure: Option<BodyFailure>) -> Option<Cow<'static, str>> {
+    Some(match failure? {
+        BodyFailure::Aborted { .. } => Cow::Borrowed(RESPONSE_ABORTED),
+        BodyFailure::DecodeFailed { message, .. } => Cow::Owned(message),
+        BodyFailure::TooLarge { .. } => Cow::Borrowed(RESPONSE_TOO_LARGE),
+        BodyFailure::BudgetSpent { .. } => Cow::Borrowed(RESPONSES_TOO_LARGE),
     })
 }
 
