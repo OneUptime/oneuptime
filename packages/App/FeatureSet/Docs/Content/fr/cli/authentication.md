@@ -229,7 +229,7 @@ Une variable d'environnement ou une option remplace la valeur du contexte. `env 
 :::
 
 :::details Le certificat du serveur n'a pas été accepté
-`Error: Request failed to https://... The server's certificate was not accepted` signifie que la CLI ne fait pas confiance au certificat que le serveur a présenté : souvent un certificat signé par l'autorité de certification propre à votre entreprise, ou présenté par un proxy qui inspecte le TLS. Placez le certificat de l'autorité dans un fichier PEM et définissez `NODE_EXTRA_CA_CERTS` sur son chemin : la CLI lui fait confiance en plus des certificats du système. `NODE_TLS_REJECT_UNAUTHORIZED=0` désactive la vérification, ce que vous ne devriez faire que pour un essai.
+`Error: Request failed to https://... The server's certificate was not accepted` signifie que la CLI ne fait pas confiance au certificat que le serveur a présenté : souvent un certificat signé par l'autorité de certification propre à votre entreprise, ou présenté par un proxy qui inspecte le TLS. Placez le certificat de l'autorité dans un fichier PEM et définissez `NODE_EXTRA_CA_CERTS` sur son chemin : la CLI lui fait confiance en plus des certificats du système. `NODE_TLS_REJECT_UNAUTHORIZED=0` désactive la vérification, ce que vous ne devriez faire que pour un essai. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Étapes suivantes

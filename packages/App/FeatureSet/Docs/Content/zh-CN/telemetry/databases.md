@@ -451,7 +451,7 @@ Database Agent 的 `docker-compose.yml` 还会运行 **数据库 AI 代理**，�
 | `ONEUPTIME_AI_DATABASE_USERNAME` | 监控登录账号 | AI 代理专用的登录账号，只要这两项中任意一项已设置，就会代替 `DATABASE_USERNAME` / `DATABASE_PASSWORD` 使用。按原样写入：与 Collector 的登录账号不同，其中的 `$` 不需要写成两个 |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | 该登录账号的密码；请用单引号括起 |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL：代理连接的数据库。MongoDB：该登录账号的身份验证数据库 |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 挂载到容器中的 PEM CA 证书包（见 `oneuptime-database-ai-agent` 中被注释掉的 `volumes`），在 `DATABASE_TLS_INSECURE=false` 时用于验证服务器证书 |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 挂载到容器中的 PEM CA 证书包（见 `oneuptime-database-ai-agent` 中被注释掉的 `volumes`），在 `DATABASE_TLS_INSECURE=false` 时用于验证服务器证书。 It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | Collector 的身份标识 | 将 AI 代理注册为与 Collector 不同的数据库：它在 OneUptime 中的 id，或 `<engine>\|<address>:<port>`。请留空 |
 | `LOG_LEVEL` | `info` | AI 代理的日志级别：`debug`、`info`、`warn` 或 `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` 允许代理为数据可观测性读取此服务器的数据库；其他任何值都使其保持关闭 |

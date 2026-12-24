@@ -5,13 +5,15 @@ use openssl::asn1::{Asn1Object, Asn1OctetString, Asn1Time};
 use openssl::bn::{BigNum, MsbOption};
 use openssl::dh::Dh;
 use openssl::ec::{EcGroup, EcKey};
+use openssl::error::ErrorStack;
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
 use openssl::pkcs12::Pkcs12;
 use openssl::pkey::{PKey, Private};
 use openssl::rsa::Rsa;
 use openssl::ssl::{
-    select_next_proto, AlpnError, Ssl, SslMethod, SslOptions, SslVerifyMode, SslVersion,
+    select_next_proto, AlpnError, ClientHelloResponse, Ssl, SslAlert, SslMethod, SslOptions,
+    SslVerifyMode, SslVersion,
 };
 use openssl::stack::Stack;
 use openssl::symm::Cipher;
@@ -24,6 +26,7 @@ use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -466,6 +469,10 @@ pub enum Speaks {
     /// TLS 1.2 with DHE, over the group of RFC 2409 or 3526 with so many bits. A client that
     /// offers a group of RFC 7919 (`ffdhe2048`), as all do by default, gets that one.
     Dhe(i32),
+    /// TLS 1.2 for a client that offers DHE. MySQL 5.7 has no elliptic curve where Oracle builds
+    /// it, and turns the others away. (OpenSSL 1.0.2 then takes MySQL's group for DHE. OpenSSL 4
+    /// takes none that the client does not name, so here ECDHE is used.)
+    MySql57,
     /// TLS 1.2 with one group for the key exchange, as OpenSSL names it.
     Group12(&'static str),
     /// TLS 1.3 with one group.
@@ -511,9 +518,11 @@ impl Speaks {
             Self::Tls13 | Self::Group13(_) | Self::Http2 => {
                 (SslVersion::TLS1_3, SslVersion::TLS1_3)
             }
-            Self::Tls12(_) | Self::Dhe(_) | Self::Group12(_) | Self::Signature(_) => {
-                (SslVersion::TLS1_2, SslVersion::TLS1_2)
-            }
+            Self::Tls12(_)
+            | Self::Dhe(_)
+            | Self::MySql57
+            | Self::Group12(_)
+            | Self::Signature(_) => (SslVersion::TLS1_2, SslVersion::TLS1_2),
             Self::Tls11 => (SslVersion::TLS1_1, SslVersion::TLS1_1),
             Self::Tls10 => (SslVersion::TLS1, SslVersion::TLS1),
             Self::Anything => (SslVersion::TLS1, SslVersion::TLS1_3),
@@ -523,7 +532,7 @@ impl Speaks {
         server.set_cipher_list(match self {
             Self::Tls12(ciphers) => ciphers,
             Self::Dhe(_) => "DHE-RSA-AES256-GCM-SHA384",
-            Self::Group12(_) | Self::Signature(_) => "ECDHE-RSA-AES128-GCM-SHA256",
+            Self::MySql57 | Self::Group12(_) | Self::Signature(_) => "ECDHE-RSA-AES128-GCM-SHA256",
             _ => "ALL:@SECLEVEL=0",
         })?;
         if let Self::Group12(group) | Self::Group13(group) = self {
@@ -531,6 +540,17 @@ impl Speaks {
         }
         if let Self::Signature(signature) = self {
             server.set_sigalgs_list(signature)?;
+        }
+        if self == Self::MySql57 {
+            server.set_client_hello_callback(|client, alert| {
+                // Two bytes a cipher: DHE with RSA, AES-128 in GCM mode and SHA-256.
+                let offered = client.client_hello_ciphers().unwrap_or_default();
+                if offered.chunks(2).any(|cipher| cipher == [0x00, 0x9e]) {
+                    return Ok(ClientHelloResponse::SUCCESS);
+                }
+                *alert = SslAlert::HANDSHAKE_FAILURE;
+                Err(ErrorStack::get())
+            });
         }
         let prime = match self {
             Self::Dhe(1024) => BigNum::get_rfc2409_prime_1024()?,
@@ -634,7 +654,8 @@ impl Server {
     }
 }
 
-/// What the server of [`postgres_over_tls`] says to a client that got through TLS.
+/// What the servers of [`postgres_over_tls`] and [`mysql_over_tls`] say to a client that got
+/// through TLS.
 pub const NO_USER_IS_LET_IN: &str = "no user is let in";
 
 /// A PostgreSQL on 127.0.0.1 that speaks TLS as `speaks` says, shows `certificate`, and lets no
@@ -644,26 +665,86 @@ pub async fn postgres_over_tls(
     certificate: &Certificate,
     clients: Option<&Certificate>,
 ) -> Result<Server, TestError> {
-    let context = speaks.server(certificate, clients)?;
-    Server::start(move |mut stream| {
-        let context = context.clone();
-        async move {
-            // The client's request for TLS, and the yes to it.
-            if stream.read_exact(&mut [0; 8]).await.is_err()
-                || stream.write_all(b"S").await.is_err()
-            {
-                return;
+    let fields = format!("SFATAL\0VFATAL\0C28000\0M{NO_USER_IS_LET_IN}\0\0");
+    let length = u32::try_from(fields.len() + 4)?.to_be_bytes();
+    let refusal = [&b"E"[..], &length, fields.as_bytes()].concat();
+    // The client's request for TLS, and the yes to it.
+    let database = Refusing {
+        greeting: Vec::new(),
+        request: 8,
+        yes: b"S",
+        refusal,
+    };
+    database.start(speaks.server(certificate, clients)?).await
+}
+
+/// The same of a MySQL.
+pub async fn mysql_over_tls(
+    speaks: Speaks,
+    certificate: &Certificate,
+    clients: Option<&Certificate>,
+) -> Result<Server, TestError> {
+    /// The packet with this number of a conversation.
+    fn packet(number: u8, content: &[u8]) -> Result<Vec<u8>, TestError> {
+        let [low, middle, high, _] = u32::try_from(content.len())?.to_le_bytes();
+        Ok([&[low, middle, high, number], content].concat())
+    }
+    // Its version, the connection's number and the first half of what a password is mixed with,
+    // then what the server can do (0x0800 is TLS), and the other half.
+    let greeting = [
+        &b"\n8.4.0\0\x01\0\0\0abcdefgh\0"[..],
+        &(0xa20f_u16 | 0x0800).to_le_bytes(),
+        &[45, 2, 0],
+        &0x010e_u16.to_le_bytes(),
+        &[21],
+        &[0; 10],
+        b"ijklmnopqrst\0caching_sha2_password\0",
+    ];
+    let refusal = [
+        &[0xff][..],
+        &1045_u16.to_le_bytes(),
+        b"#28000",
+        NO_USER_IS_LET_IN.as_bytes(),
+    ];
+    let database = Refusing {
+        greeting: packet(0, &greeting.concat())?,
+        request: 36,
+        yes: b"",
+        refusal: packet(3, &refusal.concat())?,
+    };
+    database.start(speaks.server(certificate, clients)?).await
+}
+
+/// A database that takes TLS and refuses every login.
+struct Refusing {
+    greeting: Vec<u8>,
+    /// How long a client's request for TLS is.
+    request: usize,
+    yes: &'static [u8],
+    refusal: Vec<u8>,
+}
+
+impl Refusing {
+    async fn start(self, context: SslContext) -> Result<Server, TestError> {
+        let database = Arc::new(self);
+        Server::start(move |mut stream| {
+            let (database, context) = (Arc::clone(&database), context.clone());
+            async move {
+                let mut request = vec![0; database.request];
+                if stream.write_all(&database.greeting).await.is_err()
+                    || stream.read_exact(&mut request).await.is_err()
+                    || stream.write_all(database.yes).await.is_err()
+                {
+                    return;
+                }
+                let Ok(mut stream) = accept(&context, stream).await else {
+                    return;
+                };
+                let _ = stream.read(&mut [0; 1024]).await;
+                let _ = stream.write_all(&database.refusal).await;
+                let _ = stream.shutdown().await;
             }
-            let Ok(mut stream) = accept(&context, stream).await else {
-                return;
-            };
-            let _ = stream.read(&mut [0; 1024]).await;
-            let fields = format!("SFATAL\0VFATAL\0C28000\0M{NO_USER_IS_LET_IN}\0\0");
-            let length = u32::try_from(fields.len() + 4).unwrap_or_default();
-            let refusal = [&b"E"[..], &length.to_be_bytes(), fields.as_bytes()].concat();
-            let _ = stream.write_all(&refusal).await;
-            let _ = stream.shutdown().await;
-        }
-    })
-    .await
+        })
+        .await
+    }
 }

@@ -4,7 +4,8 @@
 use super::engine_pods::shown;
 use super::engines::addresses_in;
 use crate::health::{HealthState, ScrapeTargetGroup};
-use crate::k8s_logs::api::{told, KubernetesApi};
+use crate::k8s_logs::api::KubernetesApi;
+use crate::trust::told;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::Client;
 use std::collections::BTreeMap;

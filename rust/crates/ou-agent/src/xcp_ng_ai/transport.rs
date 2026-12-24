@@ -159,7 +159,7 @@ pub async fn send(request: XoHttpRequest) -> Result<XoHttpResponse, XoTransportE
         path: request.path,
         headers: request.headers,
         body: request.body,
-        trust: Trust::Only(request.ca),
+        trust: Trust::Listed(request.ca),
         server_name: Some(request.tls_server_name),
         timeout: Duration::from_millis(request.timeout_in_ms.max(1)),
         connect_timeout: None,

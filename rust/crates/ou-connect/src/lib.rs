@@ -7,9 +7,11 @@
 //! is reached although the others are dead.
 
 mod http;
+mod server_name;
 mod tunnel;
 
 pub use self::http::{addresses_for, given_up_after, one_by_one, time_left, BoxError, Whose};
+pub use server_name::{is_for, AltName, CertificateNames, Host, NameMismatch};
 pub use tunnel::{Tunnel, TunnelRefused};
 
 use futures::stream::{FuturesUnordered, StreamExt};

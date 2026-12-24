@@ -4,29 +4,28 @@
 //! its time, and the answer is read up to a cap.
 //!
 //! An HTTPS server is checked against the authorities the agent trusts anywhere, or against those
-//! of one PEM bundle alone, and for the name it is asked by, which its certificate has to list in
-//! its subjectAltName. A certificate the bundle holds itself (`openssl req -x509` makes one) is
-//! trusted as it is, as OpenSSL trusts one, once it is valid now and lists that name.
+//! of one PEM bundle alone, and for the name it is asked by, which counts in its Common Name where
+//! it lists none ([`Trust::Listed`] says otherwise). A certificate the bundle holds itself
+//! (`openssl req -x509` makes one) is trusted as it is, once it is valid now and names the server.
 
+use crate::trust::agent_roots;
 use bytes::Bytes;
 use http::header::{CONNECTION, HOST};
 use http::{HeaderMap, Method};
 use http_body_util::{BodyExt, Full};
 use hyper::ext::ReasonPhrase;
 use hyper_util::rt::TokioIo;
-use ou_http_kit::connect_to_one_of;
+use ou_http_kit::{
+    connect_to_one_of, node_tls_config_with, tls_error, CertificateCheck, ClientTls, NameMismatch,
+    TlsError, TrustRoots,
+};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::WebPkiServerVerifier;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{CertificateError, DigitallySignedStruct, RootCertStore, SignatureScheme};
-use rustls_pki_types::pem::PemObject;
 use std::fmt;
 use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::Instant;
@@ -52,6 +51,8 @@ pub(crate) enum Trust {
     Agent,
     /// The certificates of this PEM bundle, and what they signed. Nothing else.
     Only(String),
+    /// The same, where they list the name in their subjectAltName: the Common Name never counts.
+    Listed(String),
     /// Anyone's: whoever set the agent up turned the check off.
     Anyone,
 }
@@ -69,7 +70,7 @@ pub(crate) struct DirectRequest {
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) body: Option<String>,
     pub(crate) trust: Trust,
-    /// The name its certificate has to list, where that is not the host's.
+    /// The name its certificate has to have, where that is not the host's.
     pub(crate) server_name: Option<String>,
     /// How long the whole call may take.
     pub(crate) timeout: Duration,
@@ -297,26 +298,16 @@ async fn connect(request: &DirectRequest) -> Result<Box<dyn Connection>, DirectE
         return Ok(Box::new(connect_tcp(&request.host, request.port).await?));
     }
     let name = request.server_name.as_ref().unwrap_or(&request.host);
-    let server_name = ServerName::try_from(name.clone()).map_err(|err| {
-        let words = format!("\"{name}\" is not a name a certificate can list ({err})");
-        DirectError::new(FailureKind::Connect, words, None)
-    })?;
-    let config = tls_config(&request.trust)
+    let tls = tls_of(&request.trust)
         .map_err(|problem| DirectError::new(FailureKind::Tls, problem, Some("EPROTO")))?;
     let stream = connect_tcp(&request.host, request.port).await?;
-    let secured = tokio_rustls::TlsConnector::from(Arc::new(config))
-        .connect(server_name, stream)
-        .await
-        .map_err(|err| {
-            let (code, words) = match rustls_error_of(&err) {
-                Some(reason) => tls_failure(reason),
-                None => (
-                    connect_code(&err).or(Some("ECONNRESET")),
-                    format!("the connection closed during the TLS handshake ({err})"),
-                ),
-            };
-            DirectError::new(FailureKind::Tls, words, code)
-        })?;
+    let secured = tls.connect(name, stream).await;
+    let secured = secured.map_err(|error| no_tls(&error))?;
+    if matches!(request.trust, Trust::Listed(_)) && !secured.presented().lists(name) {
+        let code = Some(NameMismatch::CODE);
+        let words = CERTIFICATE_NAMES_NO_ADDRESS.to_string();
+        return Err(DirectError::new(FailureKind::Tls, words, code));
+    }
     Ok(Box::new(secured))
 }
 
@@ -425,225 +416,42 @@ async fn exchange(
 pub(crate) const CERTIFICATE_NAMES_NO_ADDRESS: &str =
     "the certificate names no address (it has no subjectAltName)";
 
-/// The certificates of a PEM bundle.
-fn certificates_of(pem: &[u8]) -> Vec<CertificateDer<'static>> {
-    CertificateDer::pem_slice_iter(pem)
-        .filter_map(Result::ok)
-        .collect()
-}
-
-/// The TLS set-up of a call.
-fn tls_config(trust: &Trust) -> Result<rustls::ClientConfig, String> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let check = match trust {
-        Trust::Agent => agent_check()?,
-        Trust::Only(pem) => {
-            let trusted = certificates_of(pem.as_bytes());
-            let mut roots = RootCertStore::empty();
-            let (added, _) = roots.add_parsable_certificates(trusted.iter().cloned());
-            if added == 0 {
+/// The TLS of a call to a server whose certificate `trust` is about.
+fn tls_of(trust: &Trust) -> Result<ClientTls, String> {
+    let (check, roots) = match trust {
+        Trust::Agent => (CertificateCheck::Required, agent_roots()),
+        Trust::Only(pem) | Trust::Listed(pem) => {
+            let roots = TrustRoots::of_pem(pem.as_bytes());
+            if roots.is_empty() {
                 return Err("the CA file holds no certificate the agent can trust".to_string());
             }
-            CertificateCheck::of(trusted, roots)?
+            (CertificateCheck::Required, roots)
         }
-        Trust::Anyone => CertificateCheck {
-            is_skipped: true,
-            ..agent_check()?
-        },
+        Trust::Anyone => (CertificateCheck::Skipped, agent_roots()),
     };
-    Ok(rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|err| err.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(check))
-        .with_no_client_auth())
+    node_tls_config_with(check, &roots)
 }
 
-/// The check against the authorities the agent trusts anywhere, which are read once.
-fn agent_check() -> Result<CertificateCheck, String> {
-    static CHECK: OnceLock<Result<CertificateCheck, String>> = OnceLock::new();
-    CHECK
-        .get_or_init(|| {
-            let mut trusted = rustls_native_certs::load_native_certs().certs;
-            let extra = std::env::var_os("NODE_EXTRA_CA_CERTS").filter(|file| !file.is_empty());
-            // One that cannot be read is said where the agent connects to OneUptime.
-            if let Some(pem) = extra.and_then(|file| std::fs::read(file).ok()) {
-                trusted.extend(certificates_of(&pem));
-            }
-            let mut roots = RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            roots.add_parsable_certificates(trusted.iter().cloned());
-            CertificateCheck::of(trusted, roots)
-        })
-        .clone()
-}
-
-/// The check of a server's certificate: the chain, then the name.
-#[derive(Debug, Clone)]
-struct CertificateCheck {
-    /// The certificates that are trusted as they are.
-    trusted: Arc<[CertificateDer<'static>]>,
-    /// The check of a chain that ends at a trusted one.
-    chain: Arc<WebPkiServerVerifier>,
-    is_skipped: bool,
-}
-
-impl CertificateCheck {
-    fn of(trusted: Vec<CertificateDer<'static>>, roots: RootCertStore) -> Result<Self, String> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let chain = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
-            .build()
-            .map_err(|err| err.to_string())?;
-        Ok(Self {
-            trusted: trusted.into(),
-            chain,
-            is_skipped: false,
-        })
-    }
-}
-
-impl ServerCertVerifier for CertificateCheck {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        if self.is_skipped {
-            return Ok(ServerCertVerified::assertion());
-        }
-        let is_trusted_itself = self
-            .trusted
-            .iter()
-            .any(|trusted| trusted.as_ref() == end_entity.as_ref());
-        if is_trusted_itself {
-            if let Some(problem) = validity_problem(end_entity, now) {
-                return Err(rustls::Error::InvalidCertificate(problem));
-            }
-        } else {
-            let checked = self.chain.verify_server_cert(
-                end_entity,
-                intermediates,
-                server_name,
-                ocsp_response,
-                now,
-            );
-            match checked {
-                Ok(verified) => return Ok(verified),
-                Err(rustls::Error::InvalidCertificate(
-                    CertificateError::NotValidForName
-                    | CertificateError::NotValidForNameContext { .. },
-                )) => {}
-                Err(other) => return Err(other),
-            }
-        }
-        if !names_an_address(end_entity) {
-            let words = CERTIFICATE_NAMES_NO_ADDRESS.to_string();
-            return Err(rustls::Error::General(words));
-        }
-        let parsed = rustls::server::ParsedCertificate::try_from(end_entity)?;
-        rustls::client::verify_server_name(&parsed, server_name)?;
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.chain.verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.chain.verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.chain.supported_verify_schemes()
-    }
-}
-
-/// Whether a certificate lists any name or address in a subjectAltName.
-fn names_an_address(certificate: &CertificateDer<'_>) -> bool {
-    let Ok((_, parsed)) = x509_parser::parse_x509_certificate(certificate.as_ref()) else {
-        return false;
+/// Why the TLS handshake failed, as Node called it and said it.
+fn no_tls(error: &io::Error) -> DirectError {
+    let Some(reason) = tls_error(error) else {
+        let words = format!("the connection closed during the TLS handshake ({error})");
+        let code = connect_code(error).or(Some("ECONNRESET"));
+        return DirectError::new(FailureKind::Tls, words, code);
     };
-    parsed
-        .subject_alternative_name()
-        .ok()
-        .flatten()
-        .is_some_and(|names| !names.value.general_names.is_empty())
-}
-
-/// Whether a certificate is valid at this time: `None` when it is, else why not.
-fn validity_problem(certificate: &CertificateDer<'_>, now: UnixTime) -> Option<CertificateError> {
-    let (_, parsed) = x509_parser::parse_x509_certificate(certificate.as_ref()).ok()?;
-    let now = x509_parser::time::ASN1Time::from_timestamp(
-        i64::try_from(now.as_secs()).unwrap_or(i64::MAX),
-    )
-    .ok()?;
-    let validity = parsed.validity();
-    if now < validity.not_before {
-        Some(CertificateError::NotValidYet)
-    } else if now > validity.not_after {
-        Some(CertificateError::Expired)
-    } else {
-        None
-    }
-}
-
-/// What Node calls a failure of TLS, and how it says it, from rustls' reason.
-fn tls_failure(err: &rustls::Error) -> (Option<&'static str>, String) {
-    match err {
-        rustls::Error::General(message) if message == CERTIFICATE_NAMES_NO_ADDRESS => (
-            Some("ERR_TLS_CERT_ALTNAME_INVALID"),
-            CERTIFICATE_NAMES_NO_ADDRESS.to_string(),
-        ),
-        rustls::Error::InvalidCertificate(problem) => match problem {
-            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
-                (
-                    Some("ERR_TLS_CERT_ALTNAME_INVALID"),
-                    "the certificate's altnames do not list the name it is checked against"
-                        .to_string(),
-                )
-            }
-            CertificateError::UnknownIssuer => (
-                Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
-                "unable to verify the first certificate".to_string(),
-            ),
-            CertificateError::Expired | CertificateError::ExpiredContext { .. } => (
-                Some("CERT_HAS_EXPIRED"),
-                "certificate has expired".to_string(),
-            ),
-            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => (
-                Some("CERT_NOT_YET_VALID"),
-                "certificate is not yet valid".to_string(),
-            ),
-            CertificateError::BadSignature => (
-                Some("CERT_SIGNATURE_FAILURE"),
-                "certificate signature failure".to_string(),
-            ),
-            other => (
-                Some("CERT_REJECTED"),
-                format!("certificate rejected ({other:?})"),
-            ),
-        },
-        other => (Some("EPROTO"), other.to_string()),
-    }
-}
-
-/// The rustls reason inside an I/O error, when there is one.
-fn rustls_error_of(err: &io::Error) -> Option<&rustls::Error> {
-    err.get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    let code = match &reason {
+        TlsError::Certificate(problem) => problem.code(),
+        TlsError::Name(_) | TlsError::NoName(_) => NameMismatch::CODE,
+        TlsError::Closed => "ECONNRESET",
+        _ => "EPROTO",
+    };
+    let words = match &reason {
+        TlsError::Name(mismatch) if mismatch.lists_no_names() => {
+            CERTIFICATE_NAMES_NO_ADDRESS.to_string()
+        }
+        reason => reason.to_string(),
+    };
+    DirectError::new(FailureKind::Tls, words, Some(code))
 }
 
 #[cfg(test)]

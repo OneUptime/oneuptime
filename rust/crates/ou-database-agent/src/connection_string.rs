@@ -35,15 +35,6 @@ const OPENINGS: [&str; 2] = [
     "Hostname/IP does not match certificate's altnames: ",
 ];
 
-/// The codes of a certificate that nobody trusted signed.
-const UNKNOWN_SIGNER: &[&str] = &[
-    "DEPTH_ZERO_SELF_SIGNED_CERT",
-    "SELF_SIGNED_CERT_IN_CHAIN",
-    "UNABLE_TO_GET_ISSUER_CERT",
-    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
-    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-];
-
 /// How to connect to the PostgreSQL or Redshift database `connection_string` names.
 pub async fn postgres_options(connection_string: &str) -> Result<PgConnectOptions, SessionError> {
     let url = parse(connection_string)?;
@@ -243,9 +234,8 @@ fn explained(error: sqlx::Error, [no_tls, no_check, ca, own]: [&str; 4]) -> Sess
     let shorter = OPENINGS.iter().find_map(|start| words.strip_prefix(start));
     let words = utf16_prefix(shorter.unwrap_or(&words), REASON);
     let refusal = tls_error(reason);
-    let code = refusal.and_then(TlsError::code).unwrap_or_default();
     let to_change = match refusal {
-        Some(_) if UNKNOWN_SIGNER.contains(&code.as_str()) => format!(" Set {no_check} in the connection string to take any certificate, or, through a probe, {ca} to the file of your own CA."),
+        Some(refusal) if refusal.is_of_unknown_signer() => format!(" Set {no_check} in the connection string to take any certificate, or, through a probe, {ca} to the file of your own CA."),
         Some(refusal) if refusal.is_of_certificate() => {
             format!(" Set {no_check} in the connection string to take any certificate.")
         }

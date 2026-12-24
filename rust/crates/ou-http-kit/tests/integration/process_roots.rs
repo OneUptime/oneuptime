@@ -45,12 +45,10 @@ const PROXY_VARIABLES: [&str; 6] = [
 const UNTRUSTED: &str = "unable to verify the first certificate; if the root CA is installed locally, try running Node.js with --use-system-ca";
 /// A handshake the client went on with.
 const ACCEPTED: &str = "accepted";
-/// A handshake a client of reqwest's own verifier ended because no root it
-/// trusts signed the server's certificate: the `unknown_ca` alert it sent, in
-/// rustls's words.
+/// A handshake a client over OpenSSL ended because no root it trusts signed the
+/// server's certificate: the `unknown_ca` alert it sent, in rustls's words.
 const UNKNOWN_CA: &str = "received fatal alert: UnknownCA";
-/// The same over rustls, from a client of the kit's verifier, which keeps
-/// Node's words for the refusal: the `certificate_unknown` alert.
+/// The same over rustls: the `certificate_unknown` alert.
 const CERTIFICATE_UNKNOWN: &str = "received fatal alert: CertificateUnknown";
 /// How many clients [`every_default_client`] tries.
 const DEFAULT_CLIENTS: usize = 6;
@@ -209,13 +207,12 @@ async fn every_default_client(
     ]
 }
 
-/// How the server's handshakes with [`every_default_client`] end, sorted, when
-/// each refuses its certificate: with OpenSSL all alike; with rustls three
-/// verify it as the kit does, three as reqwest does.
-fn every_default_client_refused() -> Vec<&'static str> {
+/// How a handshake ends for the server when a client does not trust its certificate. OpenSSL
+/// tells the server why, and rustls only that it was refused.
+fn refused() -> &'static str {
     match cfg!(feature = "openssl") {
-        true => vec![UNKNOWN_CA; DEFAULT_CLIENTS],
-        false => [[CERTIFICATE_UNKNOWN; 3], [UNKNOWN_CA; 3]].concat(),
+        true => UNKNOWN_CA,
+        false => CERTIFICATE_UNKNOWN,
     }
 }
 
@@ -293,7 +290,7 @@ async fn without_node_extra_ca_certs_every_default_client_trusts_the_web_pki_alo
     in_a_child(test, &ca, port, &[], &["NODE_EXTRA_CA_CERTS"]).await?;
     assert_eq!(
         ended(&mut handshakes, DEFAULT_CLIENTS).await?,
-        every_default_client_refused()
+        vec![refused(); DEFAULT_CLIENTS]
     );
     // Set but empty, as config.example.env ships it, it names no file.
     in_a_child(
@@ -306,7 +303,7 @@ async fn without_node_extra_ca_certs_every_default_client_trusts_the_web_pki_alo
     .await?;
     assert_eq!(
         ended(&mut handshakes, DEFAULT_CLIENTS).await?,
-        every_default_client_refused()
+        vec![refused(); DEFAULT_CLIENTS]
     );
     Ok(())
 }
@@ -355,7 +352,7 @@ async fn a_client_given_a_bundle_trusts_its_certificates_alone() -> TestResult {
     // Those it refused, it refused for the server's certificate.
     assert_eq!(
         ended(&mut handshakes, 7).await?,
-        [[ACCEPTED; 3].as_slice(), &[UNKNOWN_CA; 4]].concat()
+        [[ACCEPTED; 3].as_slice(), &[refused(); 4]].concat()
     );
     Ok(())
 }
@@ -470,7 +467,7 @@ async fn a_file_that_cannot_be_read_is_warned_of_once_and_the_web_pki_kept() -> 
     assert_eq!(printed.matches(&warning).count(), 1, "{printed}");
     assert_eq!(
         ended(&mut handshakes, DEFAULT_CLIENTS).await?,
-        every_default_client_refused()
+        vec![refused(); DEFAULT_CLIENTS]
     );
     Ok(())
 }

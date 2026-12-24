@@ -11,7 +11,7 @@ use crate::step_failure::{
 };
 use crate::tls::{
     self, node_tls_config_with_options, trusting_process_roots, CertificateCheck,
-    CertificateProblem, ClientTls, Failure, NameMismatch, TlsOptions, TrustRoots,
+    CertificateProblem, ClientTls, Failure, NameMismatch, TlsError, TlsOptions, TrustRoots,
 };
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -858,6 +858,12 @@ pub fn certificate_name_mismatch(error: &(dyn StdError + 'static)) -> Option<Nam
 /// Node had no code for.
 pub fn tls_failure_code(error: &(dyn StdError + 'static)) -> Option<String> {
     causes(error).find_map(Failure::of)?.code()
+}
+
+/// Why the TLS connection ended that `error`, or one of its causes, is about. `None` for another
+/// failure.
+pub fn tls_error(error: &(dyn StdError + 'static)) -> Option<TlsError> {
+    causes(error).find_map(tls::reason)
 }
 
 /// Why a request of a client of the caller's own got no response, as Node
