@@ -8,13 +8,16 @@
 //! - Call callbacks: Telnyx, Vonage, Plivo answer XML + status, Azure ACS Call
 //!   Automation, Sinch Voice (ACE/DICE SVAML), SIP Voice Gateway.
 
+use crate::no_answer::not_reached;
 use crate::router::stores::ProjectCallSmsConfigRecord;
-use crate::router::{constant_time_str_eq, send_checks};
+use crate::router::{constant_time_str_eq, json_error, send_checks, NotificationRouterState};
 use crate::voice_sms::{
     parse_secrets_object, read_json_str, sign_sinch_voice_request, AlternativeProviderConfig,
     ProviderOwner, ProviderSettings, TelephonyProviderKind,
 };
 use aws_lc_rs::{hmac, signature};
+use axum::http::StatusCode;
+use axum::response::Response;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use ou_http_kit::is_within_timestamp_tolerance;
@@ -670,20 +673,52 @@ pub fn map_azure_dtmf_tone(tone: &str) -> Option<&'static str> {
     }
 }
 
-/// Confirms an AWS SNS `SubscriptionConfirmation` by issuing a non-redirecting HTTPS GET
-/// to the validated `SubscribeURL` (`#14455` Finding 5).
-pub async fn confirm_aws_sns_subscription(subscribe_url: &str) -> bool {
-    let Ok(client) = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+/// Confirms a subscription of Amazon SNS by asking for the `SubscribeURL` it sent, which has been
+/// checked to be Amazon's (`#14455` Finding 5). `Err` is the answer to the request when Amazon did
+/// not confirm it: SNS sends a request again that was not answered 2xx, and deletes a
+/// subscription that nobody confirms.
+pub(crate) async fn confirm_aws_sns_subscription(
+    state: &NotificationRouterState,
+    subscribe_url: &str,
+) -> Result<(), Response> {
+    let asked = ask_amazon_to_confirm(state, subscribe_url).await;
+    asked.map_err(|why| {
+        tracing::warn!(
+            "A subscription of Amazon SNS could not be confirmed: {why} Amazon SNS sends the confirmation again."
+        );
+        json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Amazon SNS could not be reached to confirm the subscription. It sends the confirmation again.",
+        )
+    })
+}
+
+/// Asks for `subscribe_url`, and follows it nowhere else. `Err` says why it did not work, and not
+/// the address: it has the token that confirms the subscription.
+async fn ask_amazon_to_confirm(
+    state: &NotificationRouterState,
+    subscribe_url: &str,
+) -> Result<(), String> {
+    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
-    else {
-        return false;
+        .map_err(|error| not_reached("Amazon SNS", error))?;
+    let address = match (
+        &state.aws_sns_base_url_override,
+        subscribe_url.split_once('?'),
+    ) {
+        (Some(stand_in), Some((_, asked))) => format!("{stand_in}/?{asked}"),
+        _ => subscribe_url.to_owned(),
     };
-    match client.get(subscribe_url).send().outside().await {
-        Ok(resp) => resp.status().is_success(),
-        Err(_) => false,
+    let answer = client.get(address).send().outside().await;
+    let status = answer
+        .map_err(|error| not_reached("Amazon SNS", error))?
+        .status();
+    if status.is_success() {
+        return Ok(());
     }
+    Err(format!("Amazon SNS answered HTTP {}.", status.as_u16()))
 }
 
 mod azure_call_events;
