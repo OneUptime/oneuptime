@@ -214,7 +214,8 @@ pub struct PgDriverErrorInfo {
 }
 
 /// Translates Postgres SQLSTATE `23503`, `23505` and `22P02` into the actionable 400s Node's
-/// `PostgresErrorTranslator.ts` answers with, word for word, and `57014` into a query timeout.
+/// `PostgresErrorTranslator.ts` answers with, word for word, `22001` into a 400 of its own, and
+/// `57014` into a query timeout.
 /// The values Postgres names in `DETAIL` are never read or echoed: they are another row's data.
 /// Anything else, a refusal Node leaves as it is included, stays a server error.
 #[derive(Debug, Clone, Copy)]
@@ -223,6 +224,7 @@ pub struct PostgresErrorTranslator;
 const FOREIGN_KEY_VIOLATION: &str = "23503";
 const UNIQUE_VIOLATION: &str = "23505";
 const INVALID_TEXT_REPRESENTATION: &str = "22P02";
+const TEXT_TOO_LONG: &str = "22001";
 const QUERY_CANCELED: &str = "57014";
 
 /// How Postgres begins the 22P02 it raises for a value it cannot read as a uuid.
@@ -235,6 +237,7 @@ impl PostgresErrorTranslator {
             Some(FOREIGN_KEY_VIOLATION) => Self::translate_fk(info, table_name),
             Some(UNIQUE_VIOLATION) => Self::translate_unique(info),
             Some(INVALID_TEXT_REPRESENTATION) => Self::translate_invalid_uuid(info),
+            Some(TEXT_TOO_LONG) => Some(Self::translate_too_long(info)),
             Some(QUERY_CANCELED) => Some(DbError::QueryTimeout(
                 "Database query timed out.".to_string(),
             )),
@@ -383,6 +386,19 @@ impl PostgresErrorTranslator {
             constraint,
             field,
             taken_by: None,
+        })
+    }
+
+    /// A text longer than its column holds. Postgres names the length and not the column:
+    ///   value too long for type character varying(100)
+    fn translate_too_long(info: &PgDriverErrorInfo) -> DbError {
+        let longest = (info.message.rsplit_once('('))
+            .and_then(|(_, rest)| rest.strip_suffix(')')?.parse::<u32>().ok());
+        DbError::BadData(match longest {
+            Some(longest) => format!(
+                "A text in this request is too long: it can be at most {longest} characters long. Shorten it and try again."
+            ),
+            None => "A text in this request is too long. Shorten it and try again.".to_string(),
         })
     }
 
