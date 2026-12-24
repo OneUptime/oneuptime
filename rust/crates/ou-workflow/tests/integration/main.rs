@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-workflow` (#15509).
 
 mod approval_store;
+mod behind_a_proxy;
 mod coverage_live_pg_and_runtime;
 mod coverage_steps_and_integrations;
 mod debug_redaction;
@@ -10,10 +11,15 @@ mod nested_templates;
 mod oauth2_token;
 mod record_events;
 mod resume_state;
+mod runs_cut_off;
 mod scheduled_runs;
 mod send_email_step;
+mod state_timelines;
 mod template_oauth_suite;
+mod template_runs;
 mod templates;
+mod typed_record_values;
+mod webhook_bodies;
 mod workflow_api_parity;
 mod workflow_api_suite;
 mod workflow_approvals;

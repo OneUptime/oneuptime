@@ -49,7 +49,14 @@ impl InMemoryBaseModelStore {
                 return false;
             };
             if let Some(op_obj) = expected.as_object() {
-                if op_obj.get("_type").and_then(Value::as_str) == Some("Includes") {
+                let operator = op_obj.get("_type").and_then(Value::as_str);
+                if operator == Some("NotNull") {
+                    if actual.is_null() {
+                        return false;
+                    }
+                    continue;
+                }
+                if operator == Some("Includes") {
                     let allowed = op_obj
                         .get("value")
                         .and_then(Value::as_array)
@@ -207,6 +214,7 @@ impl BaseModelStore for InMemoryBaseModelStore {
         table_name: &str,
         principal: &RunPrincipal,
         query: &Map<String, Value>,
+        skip: usize,
         limit: usize,
     ) -> Result<usize, WorkflowError> {
         let project_id = principal.project_id.as_str();
@@ -221,6 +229,7 @@ impl BaseModelStore for InMemoryBaseModelStore {
                     && rec.get("isPrivate").and_then(Value::as_bool) != Some(true)
                     && Self::matches_query(rec, query)
             })
+            .skip(skip)
             .take(limit)
             .map(|(k, _)| k.clone())
             .collect();

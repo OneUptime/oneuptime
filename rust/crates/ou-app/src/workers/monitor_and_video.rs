@@ -381,6 +381,7 @@ pub async fn requeue_waiting_workflows_on_boot(
             "data": {
                 "workflowId": workflow_id.to_string(),
                 "workflowLogId": log_id.to_string(),
+                "isResume": true,
             }
         });
         let mut job = EnqueueJob::new(QueueName::Workflow.as_str(), payload);

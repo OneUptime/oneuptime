@@ -2,6 +2,7 @@
 //! signing/verification and AWS Signature Version 4 kit (`ou-http-kit`).
 
 pub mod aws_sigv4;
+mod body_budget;
 pub mod client;
 pub mod cluster_key;
 pub mod content_negotiation;
@@ -11,6 +12,7 @@ pub mod metrics;
 pub mod proxy;
 pub mod request_host;
 pub mod ssrf;
+mod step_failure;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tls;
@@ -20,6 +22,7 @@ pub mod webhook;
 mod webhook_allowlist;
 
 pub use aws_sigv4::{sign_aws_request, AwsSignInput};
+pub use body_budget::BodyBudget;
 pub use client::{
     backoff_delay, certificate_name_mismatch, certificate_problem, is_retryable_status,
     node_dial_order, parse_retry_after, send_pinned_request, send_pinned_request_direct,
@@ -33,13 +36,14 @@ pub use cluster_key::{
 };
 pub use guarded::{GuardedClient, NoAnswer};
 pub use metrics::MeasuredRequestExt;
-pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
+pub use proxy::{ProxyConfig, ProxySettingError};
 pub use request_host::{normalize_request_host, request_host};
 pub use ssrf::{
     classify_ip, classify_ip_with_k8s_host, classify_ipv4, classify_ipv6, is_forbidden_hostname,
     is_private_hostname, pinned_client, pinned_client_direct, AddressTier, AllowlistEntry,
     SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
+pub use step_failure::{not_sent, StepCaVariable, StepCertificateCheck, StepFailure, StepRequest};
 pub use tls::{
     node_tls_config, node_tls_config_reading, node_tls_config_trusting, node_tls_config_with,
     node_tls_config_with_options, process_extra_certificates_pem, trusting_only,
@@ -368,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn proxy_routing_no_proxy_and_refusal_formatting() -> Result<(), Box<dyn std::error::Error>> {
+    fn proxy_routing_and_no_proxy() -> Result<(), Box<dyn std::error::Error>> {
         let mut env = BTreeMap::new();
         env.insert("http_proxy".to_string(), "http://proxy:8080".to_string());
         env.insert(
@@ -383,55 +387,48 @@ mod tests {
         let cfg = ProxyConfig::from_map(&env);
 
         assert_eq!(
-            cfg.proxy_for(&Url::parse("https://api.github.com/repos")?),
-            Some("http://user:pass@proxy:8443")
+            way(&cfg, "https://api.github.com/repos")?.as_deref(),
+            Some("http://user:pass@proxy:8443/")
         );
         assert_eq!(
-            cfg.proxy_for(&Url::parse("http://example.com/")?),
-            Some("http://proxy:8080")
+            way(&cfg, "http://example.com/")?.as_deref(),
+            Some("http://proxy:8080/")
         );
         // Own service hosts, k8s svc, loopback, NO_PROXY domain/port/CIDR bypass proxy
+        for direct in [
+            "https://pg-primary:5432/",
+            "http://app.default.svc.cluster.local/",
+            "http://127.0.0.1:8080/",
+            "https://sub.internal.test/",
+            "http://exact.test:8080/",
+            "http://10.1.2.3/",
+            "ftp://example.com/",
+        ] {
+            assert_eq!(way(&cfg, direct)?, None, "{direct}");
+        }
         assert_eq!(
-            cfg.proxy_for(&Url::parse("https://pg-primary:5432/")?),
-            None
+            way(&cfg, "http://exact.test:9090/")?.as_deref(),
+            Some("http://proxy:8080/")
         );
-        assert_eq!(
-            cfg.proxy_for(&Url::parse("http://app.default.svc.cluster.local/")?),
-            None
-        );
-        assert_eq!(cfg.proxy_for(&Url::parse("http://127.0.0.1:8080/")?), None);
-        assert_eq!(
-            cfg.proxy_for(&Url::parse("https://sub.internal.test/")?),
-            None
-        );
-        assert_eq!(cfg.proxy_for(&Url::parse("http://exact.test:8080/")?), None);
-        assert_eq!(
-            cfg.proxy_for(&Url::parse("http://exact.test:9090/")?),
-            Some("http://proxy:8080")
-        );
-        assert_eq!(cfg.proxy_for(&Url::parse("http://10.1.2.3/")?), None);
-        assert_eq!(cfg.proxy_for(&Url::parse("ftp://example.com/")?), None);
 
         let mut star_env = BTreeMap::new();
         star_env.insert("ALL_PROXY".to_string(), "socks5://bad".to_string());
         star_env.insert("NO_PROXY".to_string(), "*".to_string());
         let star_cfg = ProxyConfig::from_map(&star_env);
-        assert_eq!(
-            star_cfg.proxy_for(&Url::parse("https://example.com/")?),
-            None
-        );
+        assert_eq!(way(&star_cfg, "https://example.com/")?, None);
+        // A proxy no request can go through is no reason to go around it.
         let mut bad_scheme_env = BTreeMap::new();
         bad_scheme_env.insert("ALL_PROXY".to_string(), "socks5://bad".to_string());
         assert_eq!(
             ProxyConfig::from_map(&bad_scheme_env).proxy_for(&Url::parse("https://example.com/")?),
-            None
+            Err(ProxySettingError::NotHttp)
         );
-
-        let msg_407 = format_proxy_tunnel_refusal("api.github.com:443", 407);
-        assert!(msg_407.contains("407") && msg_407.contains("HTTPS_PROXY"));
-        let msg_403 = format_proxy_tunnel_refusal("api.github.com:443", 403);
-        assert!(msg_403.contains("403") && msg_403.contains("api.github.com:443"));
         Ok(())
+    }
+
+    /// The proxy `cfg` sends a request to `url` through.
+    fn way(cfg: &ProxyConfig, url: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+        Ok(cfg.proxy_for(&Url::parse(url)?)?.map(String::from))
     }
 
     #[test]
@@ -565,17 +562,16 @@ mod tests {
         let long_secret = "s".repeat(80);
         let long_sig = sign_oneuptime_webhook(&long_secret, body);
         assert!(verify_sha256_signature(&long_secret, body, &long_sig));
-        // Non-matching CIDR + unparseable CIDR entry in NO_PROXY (covers proxy.rs:128)
+        // Non-matching CIDR + unparseable CIDR entry in NO_PROXY
         let cidr_proxy = ProxyConfig {
             http_proxy: Some("http://proxy.internal:3128".to_string()),
-            https_proxy: None,
-            all_proxy: None,
             no_proxy: vec!["10.0.0.0/8".to_string(), "bad/cidr/entry".to_string()],
-            cluster_domain: String::new(),
-            own_service_hosts: Vec::new(),
+            ..ProxyConfig::default()
         };
-        let u = Url::parse("http://192.168.1.5/")?;
-        assert_eq!(cidr_proxy.proxy_for(&u), Some("http://proxy.internal:3128"));
+        assert_eq!(
+            way(&cidr_proxy, "http://192.168.1.5/")?.as_deref(),
+            Some("http://proxy.internal:3128/")
+        );
         Ok(())
     }
 
@@ -776,19 +772,17 @@ mod tests {
                 "http://proxy.corp:8080".to_string(),
             ),
             ("NO_PROXY".to_string(), "10.0.0.0/8".to_string()),
+            // As the Helm chart sets it on a cluster with a domain of its own.
             (
-                "KUBERNETES_CLUSTER_DOMAIN".to_string(),
-                "custom.local".to_string(),
+                "SERVER_APP_HOSTNAME".to_string(),
+                "oneuptime-app.ns.svc.custom.local".to_string(),
             ),
         ]));
         assert_eq!(
-            proxy_cfg.proxy_for(&Url::parse("https://[2606:4700:4700::1111]/")?),
-            Some("http://proxy.corp:8080")
+            way(&proxy_cfg, "https://[2606:4700:4700::1111]/")?.as_deref(),
+            Some("http://proxy.corp:8080/")
         );
-        assert_eq!(
-            proxy_cfg.proxy_for(&Url::parse("https://svc.ns.svc.custom.local/")?),
-            None
-        );
+        assert_eq!(way(&proxy_cfg, "https://svc.ns.svc.custom.local/")?, None);
 
         assert!(!verify_timestamped_v1(
             "secret",
@@ -1131,22 +1125,18 @@ mod tests {
         ]);
         let cfg = ProxyConfig::from_map(&env);
 
+        let proxy = Some("http://proxy.corp:3128/");
+
         // Bracketed IPv6 with port matches ONLY that port.
-        assert_eq!(cfg.proxy_for(&Url::parse("http://[fd00::1]:8080/a")?), None);
-        assert_eq!(
-            cfg.proxy_for(&Url::parse("http://[fd00::1]:9090/a")?),
-            Some("http://proxy.corp:3128")
-        );
+        assert_eq!(way(&cfg, "http://[fd00::1]:8080/a")?, None);
+        assert_eq!(way(&cfg, "http://[fd00::1]:9090/a")?.as_deref(), proxy);
 
         // Bracketed IPv6 without port matches any port (and expanded IPv6 equivalence).
-        assert_eq!(cfg.proxy_for(&Url::parse("http://[fd00::2]:1234/a")?), None);
-        assert_eq!(cfg.proxy_for(&Url::parse("https://[fd00:0::2]/a")?), None);
+        assert_eq!(way(&cfg, "http://[fd00::2]:1234/a")?, None);
+        assert_eq!(way(&cfg, "https://[fd00:0::2]/a")?, None);
 
         // Bare IPv6 without brackets matches any port.
-        assert_eq!(
-            cfg.proxy_for(&Url::parse("https://[2001:db8::5]:443/a")?),
-            None
-        );
+        assert_eq!(way(&cfg, "https://[2001:db8::5]:443/a")?, None);
 
         // Invalid / zero / empty port entries must NOT silently match all ports.
         for url in [
@@ -1156,20 +1146,17 @@ mod tests {
             "http://emptyport.example:80/",
         ] {
             assert_eq!(
-                cfg.proxy_for(&Url::parse(url)?),
-                Some("http://proxy.corp:3128"),
+                way(&cfg, url)?.as_deref(),
+                proxy,
                 "expected proxy for malformed NO_PROXY entry on {url}"
             );
         }
 
         // Valid host:port matches only the specified port.
+        assert_eq!(way(&cfg, "https://goodport.example:8443/")?, None);
         assert_eq!(
-            cfg.proxy_for(&Url::parse("https://goodport.example:8443/")?),
-            None
-        );
-        assert_eq!(
-            cfg.proxy_for(&Url::parse("https://goodport.example:443/")?),
-            Some("http://proxy.corp:3128")
+            way(&cfg, "https://goodport.example:443/")?.as_deref(),
+            proxy
         );
         Ok(())
     }

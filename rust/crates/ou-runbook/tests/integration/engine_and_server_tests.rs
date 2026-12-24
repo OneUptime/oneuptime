@@ -221,7 +221,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
         Method::POST,
         &format!("/runbook/webhook/{rb_id}/{secret}"),
         &[("x-forwarded-for", "10.1.1.3")],
-        vec![b'a'; RUNBOOK_INPUTS_MAX_BYTES + 1],
+        serde_json::to_vec(&json!({ "log": "a".repeat(RUNBOOK_INPUTS_MAX_BYTES) }))?,
     )
     .await?;
     assert_eq!(st_big, StatusCode::PAYLOAD_TOO_LARGE);
@@ -230,7 +230,10 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
         &app,
         Method::POST,
         &format!("/runbook/webhook/{rb_id}/{secret}"),
-        &[("x-forwarded-for", "10.1.1.3")],
+        &[
+            ("x-forwarded-for", "10.1.1.3"),
+            ("content-type", "application/json"),
+        ],
         b"[1,2,3]".to_vec(),
     )
     .await?;
@@ -444,6 +447,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
             ..SsrfPolicy::default()
         },
         fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        ..DefaultWorkerStepExecutor::default()
     });
     let engine = Arc::new(RunbookExecutionEngine::new(queue.clone(), worker));
 
@@ -501,7 +505,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         },
         version: None,
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
         diagnostic_log_lines: Vec::new(),
@@ -930,7 +934,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         },
         version: None,
         host_info: json!({}),
-        takes_code_fixes: true,
+        takes_code_fixes: Some(true),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: None,
         diagnostic_log_lines: Vec::new(),
@@ -952,7 +956,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         },
         version: None,
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: None,
         diagnostic_log_lines: Vec::new(),
@@ -1555,6 +1559,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             ..SsrfPolicy::default()
         },
         fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        ..DefaultWorkerStepExecutor::default()
     });
     let engine = Arc::new(RunbookExecutionEngine::new(queue.clone(), worker));
     let state = Arc::new(RunbookServerState::new(engine.clone()));
@@ -1582,7 +1587,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         },
         version: None,
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
         diagnostic_log_lines: Vec::new(),
@@ -1601,7 +1606,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         },
         version: None,
         host_info: json!({}),
-        takes_code_fixes: true,
+        takes_code_fixes: Some(true),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
         diagnostic_log_lines: Vec::new(),

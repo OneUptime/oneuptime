@@ -53,7 +53,7 @@ use crate::approval_cards::{
 };
 pub use crate::approval_cards::{build_teams_workflow_adaptive_card, fit_text_to_length};
 
-use crate::chat_webhook::{clean_reason, failure_code, not_reached, refused, WebhookPost};
+use crate::chat_webhook::{clean_reason, refused, NoAnswer, WebhookPost};
 use crate::components::{
     default_dns_lookup, ComponentRunContext, ComponentRunOutcome, IntegrationBackend,
 };
@@ -747,9 +747,10 @@ impl LiveIntegrationBackend {
             payload,
             time: CHAT_WEBHOOK_TIME,
             max_response_bytes: CHAT_WEBHOOK_MAX_RESPONSE_BYTES,
+            is_direct: false,
         };
-        let answer = post.send().await.map_err(|code| {
-            WorkflowError::ServiceUnavailable(not_reached(system, &code, CHAT_WEBHOOK_TIME))
+        let answer = post.send().await.map_err(|none| {
+            WorkflowError::ServiceUnavailable(none.words(system, CHAT_WEBHOOK_TIME))
         })?;
         let status = answer.status.as_u16();
         if !answer.status.is_success() {
@@ -1492,14 +1493,11 @@ impl LiveIntegrationBackend {
             tls_options: TlsOptions::default(),
         };
         request
-            .send_direct(&self.ssrf_policy, &config)
+            .send(&self.ssrf_policy, &config)
             .await
             .map_err(|error| {
-                WorkflowError::ServiceUnavailable(not_reached(
-                    "Mattermost",
-                    failure_code(&error),
-                    config.request_timeout,
-                ))
+                let none = NoAnswer::of(&error, &url);
+                WorkflowError::ServiceUnavailable(none.words("Mattermost", config.request_timeout))
             })
     }
 

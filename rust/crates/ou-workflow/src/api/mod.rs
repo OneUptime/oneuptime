@@ -42,15 +42,23 @@ use chrono::{DateTime, Utc};
 use ou_base_api::router::route_error_answer;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_cache::DistributedLock;
+use ou_config::js_json;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use ou_db_pg::{DbError, InteractionProps, UserType};
+use ou_db_pg::table_permission::{assert_can_operate_on_table, ModelPermissions};
+use ou_db_pg::{
+    DatabaseRequestType, DbError, HeldPermissions, InteractionProps, RbacEngine, UserType,
+};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
-use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
-use ou_security::ClusterKeyAuthorization;
+use ou_schema_ir::{
+    find_pg_table, pg_tables, table_permissions, PgColumnDescriptor, PgTableDescriptor,
+};
+use ou_security::qs::{decode_uri_component, parse_query};
+use ou_security::request_body::{media_type_of, read_body, read_webhook_body};
+use ou_security::{ClusterKeyAuthorization, RequestBodyLimit};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -93,11 +101,11 @@ pub struct AuthenticatedMember {
     pub user_id: String,
     /// The project the member belongs to: the one tenant its permissions name.
     pub project_id: String,
-    /// Whether the member may run the project's workflows: a run permission
-    /// (`WORKFLOW_RUN_ONLY_PERMISSIONS`) that reaches them.
+    /// Whether the member may run a whole workflow by hand (`WORKFLOW_RUN_PERMISSIONS`): who
+    /// may change workflows does, and who has a role that only runs them.
     pub can_run_workflows: bool,
-    /// Whether the member may edit the project's workflows (`WORKFLOW_EDIT_PERMISSIONS`),
-    /// which also lets it run them, and run one step on its own.
+    /// Whether the member may change the project's workflows (`WORKFLOW_EDIT_PERMISSIONS`),
+    /// which running one step on its own takes as well.
     pub can_edit_workflows: bool,
     /// Whether this member can read `WorkflowLog` records.
     pub can_read_logs: bool,
@@ -516,28 +524,15 @@ struct MemberRequest {
     props: Option<InteractionProps>,
 }
 
-/// Permissions that allow editing workflows (and running them / individual steps).
-const WORKFLOW_EDIT_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "EditWorkflow",
-    "WorkflowAdmin",
-    "EditAllOperationalResources",
-];
+/// Who may do what with a workflow. Its update list says who changes one
+/// (`WORKFLOW_EDIT_PERMISSIONS`), and with it who runs one.
+const WORKFLOW: ModelPermissions = ModelPermissions::from_ir(table_permissions::WORKFLOW);
 
-/// Permissions that allow running workflows without editing them.
+/// Who may do what with the runs of a workflow.
+const WORKFLOW_LOG: ModelPermissions = ModelPermissions::from_ir(table_permissions::WORKFLOW_LOG);
+
+/// The roles that run workflows without changing them (`WORKFLOW_RUN_ONLY_PERMISSIONS`).
 const WORKFLOW_RUN_ONLY_PERMISSIONS: &[&str] = &["WorkflowMember"];
-
-/// Permissions that allow reading `WorkflowLog` records.
-const WORKFLOW_READ_LOG_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ReadWorkflowLog",
-    "WorkflowAdmin",
-    "WorkflowMember",
-    "ReadAllProjectResources",
-    "ReadAllOperationalResources",
-];
 
 /// What runs before a member route's handler: StartServer's body parsers,
 /// `UserMiddleware.getUserMiddleware`, and on the routes behind it
@@ -549,7 +544,7 @@ async fn member_request(
     raw_body: &[u8],
     refuses_while_off: bool,
 ) -> Result<MemberRequest, Response> {
-    let body = parse_request_body(headers, raw_body, false)?;
+    let body = parse_request_body(headers, raw_body)?;
     let (session, props) = read_session_and_props(state, raw_query, headers, Some(&body)).await?;
     if refuses_while_off {
         refuse_while_workflows_off(state).await?;
@@ -591,6 +586,26 @@ fn db_error_to_workflow_response(err: DbError) -> Response {
     json_err(status, &err.to_string())
 }
 
+/// Whether the caller holds one of `accepted`, permissions to change or run a workflow
+/// (`CallerPermission.holdsAnyOf`): a grant of one of them, or of the wildcard that edits every
+/// operational resource, and no block without labels on any of them. A block on the wildcard
+/// takes away the wildcard alone.
+fn holds_any_of(held: &HeldPermissions, accepted: &[&str]) -> bool {
+    held.find_table_wide_block(accepted).is_none()
+        && held.is_granted_any(accepted, WORKFLOW.wildcard(DatabaseRequestType::Update))
+}
+
+/// Whether the caller may read the runs of workflows, by the permissions of the runs' own table
+/// (`CommonAPI.assertCanReadTable`), as the list of a workflow's runs asks it.
+fn assert_may_read_runs(props: &InteractionProps) -> Result<(), DbError> {
+    assert_can_operate_on_table(
+        &WORKFLOW_LOG,
+        props,
+        DatabaseRequestType::Read,
+        STEP_SAMPLES_READ_REFUSED_MESSAGE,
+    )
+}
+
 fn member_from_interaction_props(props: &InteractionProps) -> Option<AuthenticatedMember> {
     if props.user_type == UserType::Public
         && props.user_id.is_none()
@@ -607,8 +622,8 @@ fn member_from_interaction_props(props: &InteractionProps) -> Option<Authenticat
         .unwrap_or_else(|| "api".to_owned());
     let project_id = props.tenant_id.clone().unwrap_or_default();
 
+    let can_write = !props.is_read_only_credential;
     if props.is_root || props.is_master_admin {
-        let can_write = !props.is_read_only_credential;
         return Some(AuthenticatedMember {
             user_id,
             project_id,
@@ -618,39 +633,15 @@ fn member_from_interaction_props(props: &InteractionProps) -> Option<Authenticat
         });
     }
 
-    let (can_edit, can_run, can_read_logs) = if let Some(tp) = props
-        .tenant_id
-        .as_deref()
-        .and_then(|tid| props.user_tenant_access_permission.get(tid))
-    {
-        let blocked_wide: HashSet<&str> = tp
-            .permissions
-            .iter()
-            .filter(|p| p.is_block_permission && p.label_ids.is_empty())
-            .map(|p| p.permission.as_str())
-            .collect();
-        let allowed: HashSet<&str> = tp
-            .permissions
-            .iter()
-            .filter(|p| !p.is_block_permission && !blocked_wide.contains(p.permission.as_str()))
-            .map(|p| p.permission.as_str())
-            .collect();
-        let has_any = |list: &[&str]| list.iter().any(|p| allowed.contains(*p));
-        let edit = !props.is_read_only_credential && has_any(WORKFLOW_EDIT_PERMISSIONS);
-        let run =
-            !props.is_read_only_credential && (edit || has_any(WORKFLOW_RUN_ONLY_PERMISSIONS));
-        let read_logs = has_any(WORKFLOW_READ_LOG_PERMISSIONS);
-        (edit, run, read_logs)
-    } else {
-        (false, false, false)
-    };
-
+    let held = RbacEngine::held_permissions_for(props, props.tenant_id.as_deref());
+    let edits = WORKFLOW.names(DatabaseRequestType::Update);
+    let runs = [edits.as_slice(), WORKFLOW_RUN_ONLY_PERMISSIONS].concat();
     Some(AuthenticatedMember {
         user_id,
         project_id,
-        can_run_workflows: can_run,
-        can_edit_workflows: can_edit,
-        can_read_logs,
+        can_run_workflows: can_write && holds_any_of(&held, &runs),
+        can_edit_workflows: can_write && holds_any_of(&held, &edits),
+        can_read_logs: assert_may_read_runs(props).is_ok(),
     })
 }
 
@@ -766,7 +757,7 @@ fn requested_project(raw_query: Option<&str>, headers: &HeaderMap, body: &Value)
 /// `WorkflowRunAccess.assertMayRunWorkflow`'s first question: does the member hold a
 /// permission that runs workflows.
 fn assert_may_run(member: &AuthenticatedMember) -> Result<(), Response> {
-    if member.can_run_workflows || member.can_edit_workflows {
+    if member.can_run_workflows {
         return Ok(());
     }
     Err(json_err(
@@ -834,8 +825,12 @@ fn not_authorized_for_project() -> Response {
 /// A refusal from a store or the queue, answered as Node answers the exception it stands
 /// for (ExceptionCode): BadDataException 400, NotAuthorizedException 422,
 /// NotFoundException 404, TimeoutException 408, PayloadTooLargeException 413,
-/// ServiceUnavailableException 503, anything else 500.
+/// ServiceUnavailableException 503. A failure within OneUptime is answered 500 without what
+/// failed, which is for the log.
 fn error_answer(error: WorkflowError) -> Response {
+    if let WorkflowError::Internal(detail) = error {
+        return next_err(&DbError::Database(detail));
+    }
     let status =
         StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_err(status, &error.to_string())

@@ -31,8 +31,7 @@ pub(super) use crate::billing_projects::{
 };
 pub(super) use crate::monitors_parity::validate_monitor_steps_sync_fields;
 pub(super) use crate::monitors_probes::{
-    KEPT_STATUS_HISTORY_DAYS, MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE,
-    MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
+    MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };
 pub(super) use crate::project_defaults::{end_on_call_time_logs_for_team, leave_project};
 pub(super) use crate::saas_analytics::{
@@ -58,6 +57,7 @@ pub(super) use ou_db_pg::enterprise_features::EnterpriseFeatures;
 pub(super) use ou_db_pg::grant_ceiling::{self, PermissionHolder};
 pub(super) use ou_db_pg::metadata::find_table;
 pub(super) use ou_db_pg::relation_id;
+pub(super) use ou_db_pg::rows_kept::KEPT_STATUS_HISTORY_DAYS;
 pub(super) use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy, DbError,
     DeleteBy, FailedStatement, FindBy, HookContext, HookRegistryError, InteractionProps,

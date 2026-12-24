@@ -21,13 +21,14 @@ use ou_db_pg::{
     find_table, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_testkit::TestPgDatabase;
 use ou_workflow::oauth2_token::{
     build_token_request, compute_expires_at, jwt_expiry, outbound_user_agent, parse_token_response,
-    OAuth2ClientAuthentication, OAuth2GrantType, OAuth2TokenHttpResponse, OAuth2TokenRequestConfig,
-    PgOAuth2TokenRefresher, PinnedTokenTransport, OAUTH2_TOKEN_REQUEST_TIMEOUT,
-    OAUTH2_TOKEN_RESPONSE_MAX_BYTES,
+    request_token, OAuth2ClientAuthentication, OAuth2GrantType, OAuth2TokenHttpResponse,
+    OAuth2TokenRequestConfig, PgOAuth2TokenRefresher, PinnedTokenTransport,
+    OAUTH2_TOKEN_REQUEST_TIMEOUT, OAUTH2_TOKEN_RESPONSE_MAX_BYTES,
 };
 use ou_workflow::{
     build_router, InMemoryBaseModelStore, InMemoryWorkflowQueue, InMemoryWorkflowStore,
@@ -37,6 +38,8 @@ use ou_workflow::{
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use tokio::io::AsyncReadExt as _;
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1393,6 +1396,66 @@ async fn a_token_url_on_this_machine_is_never_sent_credentials_by_a_server() -> 
     assert!(provider.heard().is_empty());
     let row = stored(&harness, &variable).await?;
     assert_eq!(row.get("oauthLastRefreshError"), Some(&json!(reason)));
+    Ok(())
+}
+
+/// A provider that gives no answer is told in a run's error, which never shows its URL.
+#[tokio::test]
+async fn a_token_endpoint_that_gives_no_answer_is_told_without_its_url() -> TestResult {
+    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let provider = listener.local_addr()?;
+    // It hangs up on the first request, and leaves the next waiting.
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let _ = socket.read(&mut [0; 4096]).await;
+        }
+        let _waiting = listener.accept().await;
+        std::future::pending::<()>().await;
+    });
+    let transport = PinnedTokenTransport::new(to_this_machine()?, outbound_user_agent("18.8.0"));
+    for (address, why) in [
+        (closed, "Connection Refused."),
+        (provider, "Connection Reset."),
+        (provider, "it did not answer within 1 seconds."),
+    ] {
+        let config = OAuth2TokenRequestConfig {
+            token_url: format!("http://{address}/oauth2/token?tenant=acme"),
+            ..client_credentials()
+        };
+        let asked = request_token(&transport, &config, now(), Duration::from_secs(1)).await;
+        let reason = asked.err().map(|error| error.to_string());
+        let expected = format!("Could not reach the token endpoint: {why}");
+        assert_eq!(reason, Some(expected));
+    }
+    Ok(())
+}
+
+/// The test runs itself again as a child process behind an outbound proxy that opens no
+/// connection.
+#[tokio::test]
+async fn a_token_request_the_outbound_proxy_held_back_says_so() -> Result<(), TestError> {
+    if is_behind_a_proxy() {
+        let policy = SsrfPolicy {
+            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+            ..SsrfPolicy::default()
+        };
+        let transport = PinnedTokenTransport::new(policy, outbound_user_agent("18.8.0"));
+        let config = OAuth2TokenRequestConfig {
+            token_url: "https://127.0.0.1:8443/oauth2/token".to_string(),
+            ..client_credentials()
+        };
+        let asked = request_token(&transport, &config, now(), Duration::from_secs(20)).await;
+        let reason = asked.err().map(|error| error.to_string());
+        let expected = "Could not reach the token endpoint: The outbound proxy did not open a connection to 127.0.0.1:8443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.";
+        assert_eq!(reason.as_deref(), Some(expected));
+        return Ok(());
+    }
+    let test = "oauth2_token::a_token_request_the_outbound_proxy_held_back_says_so";
+    assert_eq!(
+        run_behind_a_proxy(test, "").await?,
+        ["CONNECT 127.0.0.1:8443"]
+    );
     Ok(())
 }
 

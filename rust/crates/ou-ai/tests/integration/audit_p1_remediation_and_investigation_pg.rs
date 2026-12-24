@@ -121,13 +121,15 @@ async fn seed_base(pool: &PgPool) -> Result<(Uuid, Uuid, Uuid, Uuid, Uuid), sqlx
     .bind(alert_sev)
     .execute(pool)
     .await?;
+    // Its step lets an approved run start: an approval whose runbook cannot start is given back.
     sqlx::query(
-        r#"INSERT INTO "Runbook" ("_id", version, "projectId", name, slug, "isEnabled")
-           VALUES ($1, 1, $2, 'Restart Checkout', $3, TRUE)"#,
+        r#"INSERT INTO "Runbook" ("_id", version, "projectId", name, slug, "isEnabled", steps)
+           VALUES ($1, 1, $2, 'Restart Checkout', $3, TRUE, $4)"#,
     )
     .bind(runbook_id)
     .bind(project_id)
     .bind(format!("rb-{}", runbook_id.simple()))
+    .bind(json!([{ "id": "restart", "order": 0, "title": "Restart it", "type": "Manual" }]))
     .execute(pool)
     .await?;
 

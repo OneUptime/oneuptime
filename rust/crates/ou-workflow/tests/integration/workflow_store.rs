@@ -29,7 +29,7 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
-const SECRET: &str = concat!("workflow-store", "-encryption");
+pub(crate) const SECRET: &str = concat!("workflow-store", "-encryption");
 const PREVIOUS_SECRET: &str = concat!("workflow-store", "-previous");
 
 pub(crate) struct Store {
@@ -126,7 +126,7 @@ async fn seed_role(pool: &PgPool, project: &str) -> Fallible<String> {
 
 /// Writes `key` to `workflow`'s `column` through the database layer (encrypted), and its
 /// lookup hash under `secret`.
-async fn write_key(
+pub(crate) async fn write_key(
     store: &Store,
     workflow: &str,
     (column, key): (&str, &str),
@@ -1179,7 +1179,7 @@ async fn pg_workspace_auth_loader_allows_empty_graph_token_for_microsoft_teams()
 pub(crate) struct RunRow {
     pub(crate) workflow_status: String,
     pub(crate) logs: String,
-    step_trace: Value,
+    pub(crate) step_trace: Value,
     pub(crate) resume_data: Option<Value>,
     can_run_again: bool,
     trigger_values: Option<String>,
@@ -1255,7 +1255,7 @@ pub(crate) fn engine_on(
     })
 }
 
-fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
+pub(crate) fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id: workflow.to_string(),
         workflow_log_id: None,
@@ -1275,10 +1275,9 @@ fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
 
 /// A step as the builder saves it.
 pub(crate) fn built_step(id: &str, component: &str, arguments: Value) -> Value {
-    let kind = if component == "manual" {
-        "Trigger"
-    } else {
-        "Component"
+    let kind = match component {
+        "manual" | "webhook" => "Trigger",
+        _ => "Component",
     };
     json!({
         "id": id,
@@ -1345,7 +1344,8 @@ async fn what_a_run_did_before_it_waited_stays_on_its_row() -> TestResult {
     assert_eq!(running.workflow_status, "Running");
     assert_eq!(running.logs, waiting.logs);
     assert_eq!(running.steps(), waiting.steps());
-    assert_eq!(running.resume_data, None);
+    // With what it goes on with, for the server that has to take it up again.
+    assert_eq!(running.resume_data, waiting.resume_data);
 
     let ended = RunRow::read(pool, &run).await?;
     assert_eq!(ended.workflow_status, "Success");
@@ -1388,7 +1388,7 @@ async fn a_waiting_run_is_taken_off_its_wait_once() -> TestResult {
         assert_eq!(taken.len() + usize::from(swept?), 1);
 
         let row = RunRow::read(pool, &waiting.id).await?;
-        assert_eq!(row.resume_data, None);
+        assert_eq!(row.resume_data, taken.first().map(|_| state.clone()));
         assert!(row.logs.starts_with("Workflow Scheduled."), "{}", row.logs);
         for run in &taken {
             assert_eq!(row.workflow_status, "Running");

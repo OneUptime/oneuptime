@@ -21,7 +21,9 @@ use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
 use url::Url;
 
-use crate::chat_webhook::{clean_reason, is_not_in_time, seconds, WebhookPost, ANSWER_TOO_LARGE};
+use crate::chat_webhook::{
+    clean_reason, is_not_in_time, seconds, NoAnswer, WebhookPost, ANSWER_TOO_LARGE,
+};
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::js;
 use crate::live_integration::MATTERMOST_MAX_MESSAGE_CHARS;
@@ -318,12 +320,13 @@ impl MattermostSender<'_> {
             payload: &settings.message,
             time: time_left,
             max_response_bytes: MAX_RESPONSE_BYTES,
+            // As Node's step (`MattermostWebhook`): the checked address is the one dialled.
+            is_direct: true,
         };
-        let answer = post
-            .send()
-            .outside()
-            .await
-            .map_err(|code| describe_failure(&code, time_left))?;
+        let answer = post.send().outside().await.map_err(|none| match none {
+            NoAnswer::NotSent(words) => words,
+            NoAnswer::Failed(code) => describe_failure(&code, time_left),
+        })?;
         if answer.status.is_success() {
             return Ok(());
         }

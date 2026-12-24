@@ -5,7 +5,7 @@
 
 use crate::client::causes;
 use crate::metrics::MeasuredRequestExt;
-use crate::proxy::ProxyConfig;
+use crate::proxy::{ProxyConfig, ProxyNames, ProxySettingError};
 use crate::ssrf::{SsrfError, SsrfPolicy};
 use crate::tls::trusting_process_roots;
 use bytes::Bytes;
@@ -24,6 +24,9 @@ pub enum NoAnswer {
     /// The egress policy refused where it would go, or that could not be looked up.
     #[error(transparent)]
     Refused(#[from] SsrfError),
+    /// The outbound proxy it goes through is set to something no request can go through.
+    #[error(transparent)]
+    ProxySetting(#[from] ProxySettingError),
     /// What stopped it, in the words of its first cause: never its URL, which may hold a secret.
     #[error("{0}")]
     Unreachable(String),
@@ -101,32 +104,6 @@ impl Resolve for GuardedResolver {
     }
 }
 
-/// The resolver for proxied connections of a [`GuardedClient`]: resolves ONLY configured outbound
-/// proxy hosts (the destination URL and its resolved IPs are validated before handing the request
-/// to the proxy client) and refuses any non-proxy host as defense-in-depth.
-#[derive(Debug)]
-struct ProxyOnlyResolver {
-    proxy_hosts: Vec<String>,
-}
-
-impl Resolve for ProxyOnlyResolver {
-    fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().to_ascii_lowercase();
-        let is_proxy = self.proxy_hosts.contains(&host);
-        Box::pin(async move {
-            if !is_proxy {
-                return Err(Box::new(SsrfError::Blocked(format!(
-                    "host '{host}' is not a configured outbound proxy"
-                )))
-                    as Box<dyn std::error::Error + Send + Sync>);
-            }
-            let addresses: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            Ok(Box::new(addresses.into_iter()) as Addrs)
-        })
-    }
-}
-
 /// See the module's description.
 #[derive(Debug, Clone)]
 pub struct GuardedClient {
@@ -141,23 +118,6 @@ impl GuardedClient {
     /// names for a URL, if any. A connection on which nothing arrives for `idle` is given up; no
     /// redirect is followed.
     pub fn new(policy: SsrfPolicy, proxies: ProxyConfig, idle: Duration) -> reqwest::Result<Self> {
-        let named = [
-            &proxies.http_proxy,
-            &proxies.https_proxy,
-            &proxies.all_proxy,
-        ];
-        let proxy_hosts = named
-            .into_iter()
-            .flatten()
-            .filter_map(|proxy| {
-                let host = Url::parse(proxy).ok()?.host_str()?.to_ascii_lowercase();
-                Some(
-                    host.trim_start_matches('[')
-                        .trim_end_matches(']')
-                        .to_string(),
-                )
-            })
-            .collect();
         let direct_resolver = GuardedResolver {
             policy: policy.clone(),
         };
@@ -169,14 +129,17 @@ impl GuardedClient {
             .dns_resolver(Arc::new(direct_resolver))
             .build()?;
 
-        let proxy_resolver = ProxyOnlyResolver { proxy_hosts };
+        // The URL and the addresses of its host are checked before a request is handed to the
+        // proxy: nothing but a proxy's own name is found from here.
+        let named = ["http", "https"].map(|scheme| proxies.proxy_of(scheme).ok().flatten());
+        let proxy_resolver = ProxyNames::of(named.iter().flatten());
         let routes = proxies.clone();
         let proxy_client = trusting_process_roots(Client::builder())
             .redirect(redirect::Policy::none())
             .read_timeout(idle)
             .connect_timeout(idle)
             .proxy(reqwest::Proxy::custom(move |url| {
-                routes.proxy_for(url).map(str::to_string)
+                routes.proxy_for(url).ok().flatten()
             }))
             .dns_resolver(Arc::new(proxy_resolver))
             .build()?;
@@ -203,7 +166,7 @@ impl GuardedClient {
         self.policy.validate_url(url.as_str())?;
         let host = url.host_str().unwrap_or_default();
         let bare = host.trim_start_matches('[').trim_end_matches(']');
-        let client = if self.proxies.proxy_for(&url).is_some() {
+        let client = if self.proxies.proxy_for(&url)?.is_some() {
             allowed_addresses(&self.policy, url.as_str(), bare).await?;
             &self.proxy_client
         } else {

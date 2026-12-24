@@ -43,6 +43,19 @@ fn labels() -> InMemoryBaseModelStore {
     store
 }
 
+/// A value as a step hands it on, with its type.
+fn typed(kind: &str, value: &str) -> Value {
+    json!({ "_type": kind, "value": value })
+}
+
+/// A record of the run's project as a step hands it on: the one the store holds, its project an
+/// ID with its type.
+fn handed_on(record: &Value) -> Value {
+    let mut handed_on = record.clone();
+    handed_on["projectId"] = typed("ObjectID", PROJECT);
+    handed_on
+}
+
 /// A label as the store holds it.
 fn label(n: u32, name: &str) -> Value {
     json!({
@@ -137,9 +150,12 @@ async fn rows(store: &dyn BaseModelStore) -> Result<Vec<Value>, WorkflowError> {
     Ok(rows)
 }
 
-/// A store that fails whatever it is asked to do.
-#[derive(Debug)]
-struct BrokenStore;
+/// A store that fails whatever it is asked to do, but a delete when `deletes` says how many
+/// records it takes.
+#[derive(Debug, Default)]
+struct BrokenStore {
+    deletes: Option<usize>,
+}
 
 fn broken() -> WorkflowError {
     WorkflowError::Internal("the database is down".to_string())
@@ -188,7 +204,17 @@ impl BaseModelStore for BrokenStore {
         _: &RunPrincipal,
         _: &Map<String, Value>,
         _: usize,
+        _: usize,
     ) -> Result<usize, WorkflowError> {
+        self.deletes.ok_or_else(broken)
+    }
+
+    async fn count_kept_on_delete(
+        &self,
+        _: &str,
+        _: &RunPrincipal,
+        _: &Map<String, Value>,
+    ) -> Result<u64, WorkflowError> {
         Err(broken())
     }
 }
@@ -561,9 +587,22 @@ async fn a_step_takes_its_error_output_when_the_store_fails() {
         ("delete-one", json!({ "query": {} })),
         ("delete-many", json!({ "query": {} })),
     ] {
-        let (outcome, logs) = run_label(&BrokenStore, action, args).await;
+        let (outcome, logs) = run_label(&BrokenStore::default(), action, args).await;
         assert_eq!(outcome, error_port(reason), "{action}");
         assert_eq!(logs, failed_log(reason), "{action}");
+    }
+}
+
+/// The records are gone before the step counts what stayed: it tells of the delete, and leaves
+/// by Success.
+#[tokio::test]
+async fn a_delete_whose_kept_records_cannot_be_counted_is_a_delete_all_the_same() {
+    let store = BrokenStore { deletes: Some(4) };
+    for action in ["delete-one", "delete-many"] {
+        let query = json!({ "query": { "monitorId": uid(7) } });
+        let (outcome, logs) = run_on(&store, "MonitorStatusTimeline", action, query).await;
+        assert_eq!(outcome, success(json!({ "items-deleted": 4 })), "{action}");
+        assert_eq!(logs, ["Deleted 4 Monitor Status Event(s)."], "{action}");
     }
 }
 
@@ -715,6 +754,132 @@ async fn find_returns_each_of_a_list_of_related_records_as_a_record() {
     );
 }
 
+#[tokio::test]
+async fn a_record_is_handed_on_with_the_type_of_each_value() {
+    let store = InMemoryBaseModelStore::default();
+    // As the database gives a date: in microseconds, with an offset.
+    let fields = json!({
+        "title": "The database is down",
+        "createdAt": "2026-12-23T13:52:44.018935+00:00",
+        "declaredAt": "2026-12-23T15:52:46+02:00",
+        "rootCause": null,
+        "incidentSeverityId": uid(2),
+        "incidentSeverity": { "_id": uid(2), "name": "Critical", "color": "#b70400" },
+        "createdByUser": { "_id": uid(3), "name": "Ann Fox", "email": "ann@example.com" },
+        "labels": [{ "_id": uid(4), "name": "db", "color": "#16a34a" }],
+        "customFields": { "at": "2026-12-23T13:52:44.018935+00:00" }
+    });
+    store.seed_record("Incident", PROJECT, &uid(1), object(fields), false);
+    let select = json!({
+        "title": true, "createdAt": true, "declaredAt": true, "rootCause": true,
+        "projectId": true, "incidentSeverityId": true,
+        "incidentSeverity": { "name": true, "color": true },
+        "createdByUser": { "name": true, "email": true },
+        "labels": { "name": true, "color": true },
+        "customFields": true
+    });
+    let model = json!({
+        "_id": uid(1),
+        "title": "The database is down",
+        "createdAt": typed("DateTime", "2026-12-23T13:52:44.018Z"),
+        "declaredAt": typed("DateTime", "2026-12-23T13:52:46.000Z"),
+        "rootCause": null,
+        "projectId": typed("ObjectID", PROJECT),
+        "incidentSeverityId": typed("ObjectID", &uid(2)),
+        "incidentSeverity": {
+            "_id": uid(2), "name": "Critical", "color": typed("Color", "#b70400")
+        },
+        "createdByUser": {
+            "_id": uid(3),
+            "name": typed("Name", "Ann Fox"),
+            "email": typed("Email", "ann@example.com")
+        },
+        "labels": [{ "_id": uid(4), "name": "db", "color": typed("Color", "#16a34a") }],
+        "customFields": { "at": "2026-12-23T13:52:44.018935+00:00" }
+    });
+    for (action, args, values) in [
+        (
+            "find-one",
+            json!({ "query": {}, "select": select }),
+            json!({ "model": model }),
+        ),
+        (
+            "find-many",
+            json!({ "query": {}, "select": select }),
+            json!({ "models": [model] }),
+        ),
+        (
+            "on-create",
+            json!({ "_id": uid(1), "select": select }),
+            json!({ "model": model }),
+        ),
+    ] {
+        let (outcome, _) = run_on(&store, "Incident", action, args).await;
+        assert_eq!(outcome, success(values), "{action}");
+    }
+}
+
+#[tokio::test]
+async fn a_query_and_a_record_take_a_value_with_its_type_as_what_it_holds(
+) -> Result<(), WorkflowError> {
+    let store = labels();
+    for query in [
+        json!({ "_id": typed("ObjectID", &uid(2)) }),
+        json!({ "id": typed("ObjectID", &uid(2)), "name": "b" }),
+        json!(json!({ "_id": typed("ObjectID", &uid(2)) }).to_string()),
+    ] {
+        let args = json!({ "query": query, "select": { "name": true } });
+        let (outcome, _) = run_label(&store, "find-one", args).await;
+        let model = json!({ "_id": uid(2), "name": "b" });
+        assert_eq!(outcome, success(json!({ "model": model })), "{query}");
+    }
+
+    let given = |n: u32| {
+        json!({
+            "_id": uid(n),
+            "title": "t",
+            "incidentSeverityId": typed("ObjectID", &uid(8)),
+            "declaredAt": typed("DateTime", "2026-12-23T13:52:44.018Z"),
+            "createdByUser": { "_id": typed("ObjectID", &uid(9)), "name": typed("Name", "Ann") },
+            "labels": [{ "_id": typed("ObjectID", &uid(10)) }],
+            // What a person keeps in a JSON column is theirs.
+            "customFields": { "kept": typed("ObjectID", &uid(11)) }
+        })
+    };
+    let kept = |n: u32| {
+        json!({
+            "_id": uid(n),
+            "projectId": PROJECT,
+            "title": "t",
+            "incidentSeverityId": uid(8),
+            "declaredAt": "2026-12-23T13:52:44.018Z",
+            "createdByUser": { "_id": uid(9), "name": "Ann" },
+            "labels": [{ "_id": uid(10) }],
+            "customFields": { "kept": typed("ObjectID", &uid(11)) }
+        })
+    };
+    let one = json!({ "json": given(70) });
+    let (outcome, _) = run_on(&store, "Incident", "create-one", one).await;
+    assert_eq!(outcome["port"], "success", "{outcome}");
+    let many = json!({ "json-array": [given(71)] });
+    let (outcome, _) = run_on(&store, "Incident", "create-many", many).await;
+    assert_eq!(outcome["port"], "success", "{outcome}");
+    let update = json!({
+        "query": { "_id": typed("ObjectID", &uid(71)) },
+        "data": { "incidentSeverityId": typed("ObjectID", &uid(12)) }
+    });
+    let (outcome, _) = run_on(&store, "Incident", "update-one", update).await;
+    assert_eq!(outcome, success(json!({ "items-updated": 1 })));
+
+    let mut updated = kept(71);
+    updated["incidentSeverityId"] = json!(uid(12));
+    let incidents = store
+        .find_many("Incident", &principal(PROJECT), &Map::new(), None, 10)
+        .await?;
+    assert_eq!(incidents, [kept(70), updated]);
+    Ok(())
+}
+
 // ------------------------------------------------------------------
 // Create One and Create Many
 // ------------------------------------------------------------------
@@ -772,7 +937,8 @@ async fn create_one_writes_the_columns_of_a_record_in_the_run_s_project(
         let store = InMemoryBaseModelStore::default();
         let args = json!({ "json": json });
         let (outcome, log) = run_label(&store, "create-one", args.clone()).await;
-        assert_eq!(outcome, success(json!({ "model": model })), "{args}");
+        let handed_on = handed_on(&model);
+        assert_eq!(outcome, success(json!({ "model": handed_on })), "{args}");
         assert_eq!(log, logs, "{args}");
         assert_eq!(rows(&store).await?, [model], "{args}");
     }
@@ -786,7 +952,7 @@ async fn create_reads_related_records_as_records_of_their_own() {
         // "id" wins over "_id", and what is not a column is left out.
         (
             json!({ "id": uid(41), "_id": uid(43), "name": "n", "project": { "id": PROJECT, "bad": 1 } }),
-            json!({ "_id": uid(41), "name": "n" }),
+            json!({ "_id": uid(41), "name": typed("Name", "n") }),
         ),
         // One record: the first of a list.
         (
@@ -848,7 +1014,10 @@ async fn create_many_creates_each_record_and_logs_the_keys_it_ignores() -> Resul
     .await;
     let one = json!({ "_id": uid(20), "projectId": PROJECT, "name": "one" });
     let two = json!({ "_id": uid(21), "projectId": PROJECT, "name": "two" });
-    assert_eq!(outcome, success(json!({ "models": [one, two] })));
+    assert_eq!(
+        outcome,
+        success(json!({ "models": [handed_on(&one), handed_on(&two)] }))
+    );
     assert_eq!(logs, [ignored_on_label("Item 2: ", "bad, worse")]);
 
     let text = format!(
@@ -859,7 +1028,10 @@ async fn create_many_creates_each_record_and_logs_the_keys_it_ignores() -> Resul
     let (outcome, logs) = run_label(&store, "create-many", json!({ "json-array": text })).await;
     let t = json!({ "_id": uid(22), "projectId": PROJECT, "name": "t" });
     let u = json!({ "_id": uid(23), "projectId": PROJECT, "name": "u" });
-    assert_eq!(outcome, success(json!({ "models": [t, u] })));
+    assert_eq!(
+        outcome,
+        success(json!({ "models": [handed_on(&t), handed_on(&u)] }))
+    );
     assert!(logs.is_empty());
     assert_eq!(rows(&store).await?, [one, two, t, u]);
 
@@ -880,7 +1052,7 @@ async fn create_many_creates_each_record_and_logs_the_keys_it_ignores() -> Resul
                 .map(|model| model["projectId"].clone())
                 .collect::<Vec<_>>()
         });
-    assert_eq!(created, Some(vec![json!(PROJECT); 5]));
+    assert_eq!(created, Some(vec![typed("ObjectID", PROJECT); 5]));
     assert_eq!(
         logs,
         [
@@ -1478,7 +1650,7 @@ async fn a_trigger_stops_the_run_when_it_cannot_read_the_record_again() {
     );
     assert!(logs.is_empty());
     let (outcome, logs) = run_label(
-        &BrokenStore,
+        &BrokenStore::default(),
         "on-delete",
         json!({ "_id": uid(1), "select": { "name": true } }),
     )
@@ -1749,13 +1921,13 @@ async fn the_store_deletes_a_project_s_records_that_are_not_private() -> Result<
     let name_a = object(json!({ "name": "a" }));
     assert_eq!(
         store
-            .delete_many("Label", &principal(PROJECT), &name_a, 1)
+            .delete_many("Label", &principal(PROJECT), &name_a, 0, 1)
             .await?,
         1
     );
     assert_eq!(
         store
-            .delete_many("Label", &principal(PROJECT), &Map::new(), 10)
+            .delete_many("Label", &principal(PROJECT), &Map::new(), 0, 10)
             .await?,
         3
     );
@@ -1765,7 +1937,7 @@ async fn the_store_deletes_a_project_s_records_that_are_not_private() -> Result<
         .is_empty());
     assert_eq!(
         store
-            .delete_many("Label", &principal(PROJECT), &Map::new(), 10)
+            .delete_many("Label", &principal(PROJECT), &Map::new(), 0, 10)
             .await?,
         0
     );

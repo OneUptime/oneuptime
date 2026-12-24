@@ -149,6 +149,7 @@ async fn an_http_step_with_no_usable_timeout_waits_thirty_seconds() -> TestResul
             ..SsrfPolicy::default()
         },
         fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        ..DefaultWorkerStepExecutor::default()
     });
     let engine = RunbookExecutionEngine::new(Arc::new(InMemoryRunbookQueue::new()), worker);
     let mut http = step(RunbookStepType::HttpRequest, 0);

@@ -4,8 +4,9 @@ use crate::child_workflow::{assert_run_may_start, EngineChildInvoker};
 use crate::components::{
     ChildWorkflowInvoker, ComponentDescriptor, ComponentRunContext, ComponentRunOutcome,
 };
+use crate::engine::run_job::RunDue;
 use crate::engine::{
-    count_workflow_component, kept_trigger_values, QueuedWorkflowJob, WorkflowEngine,
+    count_workflow_component, kept_trigger_values, QueuedWorkflowJob, RunJob, WorkflowEngine,
     DRY_RUN_STARTED_LINE, NO_STEPS_TO_RUN_MESSAGE, RESUME_STATE_NOT_FOUND_MESSAGE,
     RESUME_STATE_NOT_READ_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
     WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
@@ -82,6 +83,7 @@ impl WorkflowEngine {
     pub(super) async fn run_request(
         &self,
         req: ExecuteWorkflowRequest,
+        job: RunJob,
         cancelled: &mut bool,
     ) -> Result<WorkflowLogRecord, WorkflowError> {
         let now = Utc::now();
@@ -102,7 +104,7 @@ impl WorkflowEngine {
         let existing_log = self.store.get_log(&log_id).await?;
 
         let (resume, existing_log) = match self
-            .check_preflight(&req, &workflow, existing_log, now, cancelled)
+            .check_preflight((&req, job), &workflow, existing_log, now, cancelled)
             .await?
         {
             PreflightOutcome::ReturnLog(log) => return Ok(*log),
@@ -157,30 +159,25 @@ impl WorkflowEngine {
 
     async fn check_preflight(
         &self,
-        req: &ExecuteWorkflowRequest,
+        (req, job): (&ExecuteWorkflowRequest, RunJob),
         workflow: &WorkflowDefinition,
         existing_log: Option<WorkflowLogRecord>,
         now: DateTime<Utc>,
         cancelled: &mut bool,
     ) -> Result<PreflightOutcome, WorkflowError> {
-        // A resume job names a run that already started: a log that is no
-        // longer Scheduled, where a fresh run names none or the one queued
-        // for it. (Node's resume job says `isResume`; this queue's say it so.)
-        let status = existing_log.as_ref().map(|log| log.workflow_status);
-        let is_waiting = status == Some(WorkflowStatus::Waiting);
-        if let Some(log) = existing_log
-            .as_ref()
-            .filter(|log| !is_waiting && log.workflow_status != WorkflowStatus::Scheduled)
-        {
-            // A stale resume job: the run went on without it, and is left be.
+        let due = job.due(existing_log.as_ref());
+        if let Some(log) = existing_log.as_ref().filter(|_| due == RunDue::Nothing) {
             *cancelled = true;
             return Ok(PreflightOutcome::ReturnLog(Box::new(log.clone())));
         }
+        let is_waiting = existing_log
+            .as_ref()
+            .is_some_and(|log| log.workflow_status == WorkflowStatus::Waiting);
+        let is_resume = due == RunDue::GoOn || req.resume_state.is_some();
         let has_resume_state = req.resume_state.is_some()
             || existing_log
                 .as_ref()
                 .is_some_and(|log| log.resume_data.is_some());
-        let is_resume = has_resume_state || is_waiting;
 
         // An archived workflow never runs, and a waiting run of one turned
         // off is cancelled: the run's log says so, as Node's runner writes it.
@@ -350,6 +347,9 @@ impl<'a> WorkflowRunState<'a> {
             .unwrap_or(engine.config.workflow_timeout_ms)
             .max(1);
         let deadline = started_instant + Duration::from_millis(timeout_ms);
+        // A run that goes on after its wait goes on with its log, its steps and what it had
+        // found; one that starts has a log of its own, whatever its row said until now.
+        let waited = existing_log.as_ref().filter(|_| resume.is_some());
 
         // Freshly read variables from DB (NEVER restored from `resumeData`!).
         let withhold_global = workflow.run_as.should_withhold_global_variables();
@@ -376,18 +376,15 @@ impl<'a> WorkflowRunState<'a> {
         let secrets = get_secret_workflow_variable_values(&variables);
         let sensitive_values = SensitiveValues::new();
 
-        let mut raw_logs: Vec<String> = existing_log
-            .as_ref()
+        let mut raw_logs: Vec<String> = waited
             .filter(|l| !l.logs.is_empty())
             .map(|l| vec![l.logs.clone()])
             .unwrap_or_default();
         if req.is_dry_run && resume.is_none() {
             raw_logs.push(DRY_RUN_STARTED_LINE.to_string());
         }
-        let step_trace: Vec<WorkflowStepTraceEntry> = existing_log
-            .as_ref()
-            .map(|l| l.step_trace.clone())
-            .unwrap_or_default();
+        let step_trace: Vec<WorkflowStepTraceEntry> =
+            waited.map(|l| l.step_trace.clone()).unwrap_or_default();
 
         let log_record = WorkflowLogRecord {
             id: log_id.clone(),
@@ -404,14 +401,13 @@ impl<'a> WorkflowRunState<'a> {
             trigger_values: existing_log
                 .as_ref()
                 .map_or_else(|| kept_trigger_values(&req), |l| l.trigger_values.clone()),
-            resume_data: None,
+            // Kept until it ends or waits again, as Node keeps it: a run whose server stops goes
+            // on from here once more.
+            resume_data: waited.and_then(|l| l.resume_data.clone()),
             resume_at: None,
             created_at: existing_log.as_ref().map_or(now, |l| l.created_at),
             // Preserve original `started_at` across sleep/approval resumes!
-            started_at: existing_log
-                .as_ref()
-                .and_then(|l| l.started_at)
-                .or(Some(now)),
+            started_at: waited.and_then(|l| l.started_at).or(Some(now)),
             // Stamp fresh `updated_at` when transitioning into `Running`.
             updated_at: now,
             completed_at: None,
@@ -1166,6 +1162,7 @@ impl<'a> WorkflowRunState<'a> {
                     self.log_id,
                     Utc::now().timestamp_millis()
                 )),
+                is_resume: true,
             })
             .await?;
         Ok(())

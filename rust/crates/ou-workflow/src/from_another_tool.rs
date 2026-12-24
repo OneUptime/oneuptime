@@ -9,7 +9,7 @@
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use crate::base_model::link_affected_resources_setting;
+use crate::base_model::{link_affected_resources_setting, model_of};
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::json_tolerant::parse_tolerant_json;
 use crate::types::WorkflowError;
@@ -344,8 +344,24 @@ fn fail(reason: String, logs: &mut Vec<String>) -> ComponentRunOutcome {
     finish("error", reason, None, logs)
 }
 
-/// Executes `incident-from-another-tool` or `alert-from-another-tool`.
+/// Executes `incident-from-another-tool` or `alert-from-another-tool`: its record is handed on
+/// as every database step hands one on (`BaseModel.toJSON`).
 pub(crate) async fn run_from_another_tool(
+    kind: FromAnotherToolKind,
+    args: &Map<String, Value>,
+    ctx: &mut ComponentRunContext<'_>,
+) -> Result<ComponentRunOutcome, WorkflowError> {
+    let mut outcome = act(kind, args, ctx).await?;
+    if let Some(record) = outcome.return_values.get_mut("record") {
+        *record = match record.take() {
+            Value::Null => Value::Null,
+            found => model_of(kind.table_name(), found),
+        };
+    }
+    Ok(outcome)
+}
+
+async fn act(
     kind: FromAnotherToolKind,
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
@@ -998,7 +1014,7 @@ mod tests {
         );
         assert_eq!(
             opened.return_values["record"]["incidentSeverityId"],
-            "sev-1"
+            json!({ "_type": "ObjectID", "value": "sev-1" })
         );
         assert_eq!(
             opened.return_values["record"]["isVisibleOnStatusPage"],
@@ -1051,7 +1067,7 @@ mod tests {
         assert_eq!(closed.execute_port, "updated");
         assert_eq!(
             closed.return_values["record"]["currentIncidentStateId"],
-            "st-resolved"
+            json!({ "_type": "ObjectID", "value": "st-resolved" })
         );
 
         // 5. Closing again -> unchanged (already resolved)

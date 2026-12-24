@@ -1,7 +1,9 @@
 //! SSRF-safe, DNS-pinned, retry-aware HTTP client with `Retry-After` parsing
 //! and bounded response reading (`WEBHOOK_MAX_RESPONSE_BYTES = 1 MiB`).
 
-use crate::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
+use crate::body_budget::BodyBudget;
+use crate::proxy::{client_through, ProxyConfig};
+use crate::ssrf::{pinned_client_direct, SsrfError, SsrfPolicy};
 use crate::tls::{
     self, trusting_process_roots, CertificateCheck, CertificateProblem, NameMismatch, TlsOptions,
     TrustRoots,
@@ -113,8 +115,8 @@ pub fn is_retryable_status(status: StatusCode) -> bool {
 /// retries, `Retry-After` support, and strict response size limits.
 ///
 /// It goes out as Node's pinned agents (`DataSourceEgressGuard.createPinnedAgents`)
-/// do: through the outbound proxy the environment names (`HTTPS_PROXY`, `HTTP_PROXY`,
-/// `ALL_PROXY`, apart from the hosts in `NO_PROXY`), where the proxy looks the name
+/// do: through the outbound proxy the environment names for the URL
+/// ([`crate::ProxyConfig::proxy_for`]), where the proxy looks the name
 /// up, and otherwise straight to the addresses the checks approved. A caller whose
 /// target must be the one dialled uses [`send_pinned_request_direct`].
 pub async fn send_pinned_request(
@@ -135,9 +137,16 @@ pub async fn send_pinned_request(
         certificate_check: CertificateCheck::Required,
         tls_options: TlsOptions::default(),
     };
-    send_pinned(policy, retry, request, Route::OutboundProxy, Tls::Reqwest)
-        .await
-        .map_err(HttpClientError::from)
+    send_pinned(
+        policy,
+        retry,
+        request,
+        Route::OutboundProxy,
+        Tls::Reqwest,
+        None,
+    )
+    .await
+    .map_err(HttpClientError::from)
 }
 
 /// [`send_pinned_request`], never through a proxy, whatever the environment names:
@@ -163,7 +172,7 @@ pub async fn send_pinned_request_direct(
         certificate_check: CertificateCheck::Required,
         tls_options: TlsOptions::default(),
     };
-    send_pinned(policy, retry, request, Route::Direct, Tls::Reqwest)
+    send_pinned(policy, retry, request, Route::Direct, Tls::Reqwest, None)
         .await
         .map_err(HttpClientError::from)
 }
@@ -209,6 +218,7 @@ impl PinnedRequest<'_> {
             self,
             Route::OutboundProxy,
             Tls::Checked(TrustRoots::of_process().store()),
+            None,
         )
         .await
     }
@@ -228,17 +238,21 @@ impl PinnedRequest<'_> {
             self,
             Route::Direct,
             Tls::Checked(TrustRoots::of_process().store()),
+            None,
         )
         .await
     }
 
     /// [`PinnedRequest::send_direct`], an HTTPS server's certificate checked
-    /// against `roots` rather than this process's.
+    /// against `roots` rather than this process's, and each piece of the
+    /// answer's body taken from `budget`, if it shares one with others, as it
+    /// arrives.
     pub async fn send_direct_trusting(
         self,
         policy: &SsrfPolicy,
         retry: &RetryConfig,
         roots: &TrustRoots,
+        budget: Option<&BodyBudget>,
     ) -> Result<BoundedResponse, PinnedRequestError> {
         send_pinned(
             policy,
@@ -246,6 +260,7 @@ impl PinnedRequest<'_> {
             self,
             Route::Direct,
             Tls::Checked(roots.store()),
+            budget,
         )
         .await
     }
@@ -305,6 +320,17 @@ pub enum PinnedRequestError {
         /// The limit.
         max_bytes: usize,
     },
+    /// A response came back once the [`BodyBudget`] it shares with others was spent, or its body
+    /// was more than others had left of it.
+    #[error("Remote response exceeded the allowed cumulative size.")]
+    BudgetSpent {
+        /// The response's status.
+        status: StatusCode,
+        /// The response's headers.
+        headers: HeaderMap,
+        /// The bytes of the body taken from the budget before.
+        received: usize,
+    },
 }
 
 impl From<PinnedRequestError> for HttpClientError {
@@ -315,6 +341,7 @@ impl From<PinnedRequestError> for HttpClientError {
             | PinnedRequestError::Aborted { detail, .. }
             | PinnedRequestError::DecodeFailed { detail, .. } => Self::Transport(detail),
             PinnedRequestError::TooLarge { max_bytes, .. } => Self::ResponseTooLarge { max_bytes },
+            PinnedRequestError::BudgetSpent { .. } => Self::Transport(error.to_string()),
         }
     }
 }
@@ -346,14 +373,20 @@ pub enum Unanswered {
     /// The server's certificate did not match the requested hostname or IP.
     #[error("{0}")]
     NameMismatch(NameMismatch),
+    /// Nothing was sent, for a setting of the request's: its TLS options, or the outbound proxy.
+    #[error("{0}")]
+    NotSent(String),
     /// A failure Node's words are not known for: reqwest's, with their causes.
     #[error("{0}")]
     Other(String),
 }
 
 /// Node's words for connections the addresses refused: each attempt's,
-/// joined as axios joins them.
+/// joined as axios joins them. The outbound proxy that refused is not named.
 fn refused_words(addresses: &[SocketAddr]) -> String {
+    if addresses.is_empty() {
+        return "connect ECONNREFUSED".to_string();
+    }
     let attempts: Vec<String> = addresses
         .iter()
         .map(|address| format!("connect ECONNREFUSED {}:{}", address.ip(), address.port()))
@@ -388,6 +421,7 @@ async fn send_pinned(
     request: PinnedRequest<'_>,
     route: Route,
     tls: Tls,
+    budget: Option<&BodyBudget>,
 ) -> Result<BoundedResponse, PinnedRequestError> {
     let PinnedRequest {
         method,
@@ -406,8 +440,12 @@ async fn send_pinned(
         .to_string();
     let literal = host.parse::<IpAddr>().ok();
     let port = validated_url.port_or_known_default().unwrap_or_default();
-    // What a refusal names: through a proxy, it is the proxy that refused,
-    // and its words are reqwest's.
+    let proxy = match route {
+        Route::Direct => None,
+        Route::OutboundProxy => ProxyConfig::of_process()
+            .proxy_for(&validated_url)
+            .map_err(|problem| not_sent(problem.to_string()))?,
+    };
     let dialled = dial_order(
         literal
             .as_ref()
@@ -423,9 +461,8 @@ async fn send_pinned(
     if validated_url.scheme() == "https" {
         if let Some(ref sni) = tls_options.servername {
             if !sni.is_empty() && sni.parse::<IpAddr>().is_err() {
-                let _ = ServerName::try_from(sni.clone()).map_err(|err| {
-                    tls_setup_failed(format!("Invalid TLS servername '{sni}': {err}"))
-                })?;
+                let _ = ServerName::try_from(sni.clone())
+                    .map_err(|err| not_sent(format!("Invalid TLS servername '{sni}': {err}")))?;
                 if !headers.contains_key(http::header::HOST) {
                     let orig_authority = match validated_url.port() {
                         Some(explicit_port) => format!("{raw_host}:{explicit_port}"),
@@ -435,9 +472,9 @@ async fn send_pinned(
                         headers.insert(http::header::HOST, hv);
                     }
                 }
-                transport_url.set_host(Some(sni)).map_err(|err| {
-                    tls_setup_failed(format!("Invalid TLS servername '{sni}': {err}"))
-                })?;
+                transport_url
+                    .set_host(Some(sni))
+                    .map_err(|err| not_sent(format!("Invalid TLS servername '{sni}': {err}")))?;
                 dial_host = sni.clone();
                 transport_is_literal = false;
             }
@@ -448,7 +485,7 @@ async fn send_pinned(
         Tls::Reqwest => None,
         Tls::Checked(roots) => Some(
             tls::client_config_with_options(certificate_check, roots, &tls_options)
-                .map_err(tls_setup_failed)?,
+                .map_err(not_sent)?,
         ),
     };
 
@@ -467,18 +504,11 @@ async fn send_pinned(
             None => trusting_process_roots(builder),
             Some(cfg) => builder.use_preconfigured_tls(cfg.clone()),
         };
-        if route == Route::Direct {
-            builder = builder.no_proxy();
-        }
-        if let Some(ips) = pinned_ips {
-            if !ips.is_empty() {
-                let pinned = PinnedDnsResolver::new(dial_host.clone(), ips);
-                builder = builder.dns_resolver(Arc::new(match route {
-                    Route::Direct => pinned,
-                    Route::OutboundProxy => pinned.finding_a_proxy(),
-                }));
-            }
-        }
+        builder = match (&proxy, pinned_ips.filter(|ips| !ips.is_empty())) {
+            (Some(proxy), _) => client_through(builder, proxy.clone()),
+            (None, Some(ips)) => pinned_client_direct(builder, &dial_host, ips),
+            (None, None) => builder.no_proxy(),
+        };
         builder
             .build()
             .map_err(|error| PinnedRequestError::Unanswered {
@@ -487,11 +517,13 @@ async fn send_pinned(
             })
     };
 
+    // The addresses a refusal names: behind a proxy none of these is dialled.
+    let refusing: &[SocketAddr] = if proxy.is_some() { &[] } else { &dialled };
     let attempts = retry.max_attempts.max(1);
     let mut attempt = 0u32;
     loop {
         let attempt_started = Instant::now();
-        let outcome = if route == Route::Direct && dialled.len() > 1 {
+        let outcome = if refusing.len() > 1 {
             send_across_addresses(
                 &dialled,
                 retry.request_timeout,
@@ -505,7 +537,7 @@ async fn send_pinned(
         } else {
             let pinned_ips = (!transport_is_literal && !dialled.is_empty())
                 .then(|| dialled.iter().map(SocketAddr::ip).collect::<Vec<_>>());
-            let client = build_client(pinned_ips, None, retry.request_timeout, &dialled)?;
+            let client = build_client(pinned_ips, None, retry.request_timeout, refusing)?;
             let mut req = client
                 .request(method.clone(), transport_url.clone())
                 .headers(headers.clone());
@@ -516,7 +548,7 @@ async fn send_pinned(
                 .outside()
                 .await
                 .map_err(|error| PinnedRequestError::Unanswered {
-                    reason: unanswered(&error, &dialled),
+                    reason: unanswered(&error, refusing),
                     detail: error.to_string(),
                 })
         };
@@ -549,7 +581,8 @@ async fn send_pinned(
             continue;
         }
 
-        let bytes = read_bounded_body(resp, &resp_headers, retry.max_response_bytes).await?;
+        let bytes =
+            read_bounded_body(resp, &resp_headers, retry.max_response_bytes, budget).await?;
         return Ok(BoundedResponse {
             status,
             headers: resp_headers,
@@ -686,10 +719,9 @@ fn classify_connect_failure(error: &reqwest::Error, addr: SocketAddr) -> Option<
     None
 }
 
-/// A request that could not be sent for want of a TLS config.
-fn tls_setup_failed(detail: String) -> PinnedRequestError {
+fn not_sent(detail: String) -> PinnedRequestError {
     PinnedRequestError::Unanswered {
-        reason: Unanswered::Other(detail.clone()),
+        reason: Unanswered::NotSent(detail.clone()),
         detail,
     }
 }
@@ -866,12 +898,26 @@ fn chain_words(error: &reqwest::Error) -> String {
 
 /// The response's body, up to `max_bytes`: a body over that is refused by its
 /// `Content-Length` before any of it is read, else once the bytes read pass it.
+/// One that shares a `budget` with others may hold what is left of it when its
+/// reading starts, and is read no further than the others leave it (Node's
+/// `HTTPResponseBodyReader`).
 async fn read_bounded_body(
     mut resp: reqwest::Response,
     headers: &HeaderMap,
     max_bytes: usize,
+    budget: Option<&BodyBudget>,
 ) -> Result<Bytes, PinnedRequestError> {
     let status = resp.status();
+    let budget_spent = |received: usize| PinnedRequestError::BudgetSpent {
+        status,
+        headers: headers.clone(),
+        received,
+    };
+    let max_bytes = match budget.map(BodyBudget::left) {
+        Some(0) => return Err(budget_spent(0)),
+        Some(left) => max_bytes.min(left),
+        None => max_bytes,
+    };
     let too_large = |received: usize| PinnedRequestError::TooLarge {
         status,
         headers: headers.clone(),
@@ -890,7 +936,13 @@ async fn read_bounded_body(
             Ok(Some(chunk)) => {
                 let received = body.len().saturating_add(chunk.len());
                 if received > max_bytes {
+                    if let Some(budget) = budget {
+                        budget.take_up_to(chunk.len());
+                    }
                     return Err(too_large(received));
+                }
+                if budget.is_some_and(|budget| !budget.take(chunk.len())) {
+                    return Err(budget_spent(body.len()));
                 }
                 body.extend_from_slice(&chunk);
             }
@@ -1008,6 +1060,7 @@ mod tests {
             request,
             Route::Direct,
             Tls::Checked(Arc::new(roots)),
+            None,
         );
         let sent = tokio::time::timeout(Duration::from_secs(20), sent).await?;
         server.abort();
@@ -1160,6 +1213,7 @@ mod tests {
             },
             Route::Direct,
             Tls::Checked(Arc::new(roots)),
+            None,
         )
         .await;
         assert!(bad_sni.is_err());
@@ -1204,6 +1258,7 @@ mod tests {
             },
             Route::Direct,
             Tls::Reqwest,
+            None,
         )
         .await?;
         assert_eq!(failover.body, Bytes::from_static(b"failover!"));
@@ -1223,6 +1278,7 @@ mod tests {
             },
             Route::Direct,
             Tls::Reqwest,
+            None,
         )
         .await;
         http_server.abort();
@@ -1257,6 +1313,7 @@ mod tests {
             },
             Route::Direct,
             Tls::Reqwest,
+            None,
         )
         .await;
         assert!(

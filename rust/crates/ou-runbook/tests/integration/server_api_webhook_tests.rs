@@ -5,17 +5,23 @@ use axum::{
     body::Body,
     extract::ConnectInfo,
     http::{header, HeaderMap, Method, Request, StatusCode},
+    middleware::{from_fn, Next},
     Router,
 };
 use chrono::{TimeDelta, Utc};
+use flate2::{write::GzEncoder, Compression};
 use http_body_util::BodyExt as _;
 use ou_runbook::{
     build_router, generate_webhook_secret_key, Runbook, RunbookExecutionEngine, RunbookServerState,
-    RunbookStep, RunbookStepType, ServerSecurityConfig,
+    RunbookStep, RunbookStepType, ServerSecurityConfig, RUNBOOK_INPUTS_MAX_BYTES,
     RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE,
 };
-use ou_security::{DistinctRefusal, InMemoryRateLimitStore, RateLimitStore, RateLimitStoreError};
+use ou_security::{
+    DistinctRefusal, GzipRequestBody, InMemoryRateLimitStore, RateLimitStore, RateLimitStoreError,
+    RequestBodyLimit,
+};
 use serde_json::{json, Value};
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -106,11 +112,39 @@ impl Webhook {
         &self,
         body: &'static [u8],
     ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri(&self.url)
-            .body(Body::from(body))?;
-        self.send(request, None).await
+        self.call_as(&[], body.to_vec()).await
+    }
+
+    /// Calls the webhook with `body` and these headers, from no address in particular.
+    async fn call_as(
+        &self,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+        let mut builder = Request::builder().method(Method::POST).uri(&self.url);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        self.send(builder.body(Body::from(body))?, None).await
+    }
+
+    /// The inputs of the run that a call with `body` starts, a body `content_type` says it is.
+    async fn inputs_from(
+        &self,
+        content_type: &str,
+        body: impl Into<Vec<u8>>,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        let headers = [("content-type", content_type)];
+        let (status, _, answer) = self.call_as(&headers, body.into()).await?;
+        assert_eq!(status, StatusCode::OK, "{content_type}: {answer}");
+        self.inputs_of(&answer)
+    }
+
+    /// The inputs of the run that `answer` says was started.
+    fn inputs_of(&self, answer: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+        let id = Uuid::parse_str(answer["runbookExecutionId"].as_str().ok_or("no run")?)?;
+        let execution = self.engine.get_execution(id).ok_or("run not stored")?;
+        Ok(json!(execution.inputs))
     }
 
     async fn send(
@@ -271,7 +305,16 @@ async fn every_spelling_of_an_address_is_read_as_node_reads_it() -> TestResult {
 #[tokio::test]
 async fn a_webhook_call_the_runbook_cannot_take_is_refused() -> TestResult {
     let webhook = Webhook::new(roomy());
-    let (status, _, body) = webhook.call_with(b"{\"host\": ").await?;
+    let as_json = [("content-type", "application/json")];
+    let (status, _, body) = webhook.call_as(&as_json, b"{\"host\": ".to_vec()).await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again." })
+        )
+    );
+    let (status, _, body) = webhook.call_as(&as_json, b"[1, 2]".to_vec()).await?;
     assert_eq!(
         (status, body),
         (
@@ -289,6 +332,121 @@ async fn a_webhook_call_the_runbook_cannot_take_is_refused() -> TestResult {
             json!({ "message": "Runbook has no steps to run" })
         )
     );
+    Ok(())
+}
+
+const FORM: &str = "application/x-www-form-urlencoded";
+
+#[tokio::test]
+async fn a_forms_fields_are_the_runs_inputs() -> TestResult {
+    let webhook = Webhook::new(roomy());
+    for (form, inputs) in [
+        ("host=web-1&n=1", json!({ "host": "web-1", "n": "1" })),
+        (
+            "payload=%7B%22a%22%3A1%7D",
+            json!({ "payload": "{\"a\":1}" }),
+        ),
+        (
+            "alert[name]=CPU&list[]=1&list[]=2",
+            json!({ "alert": { "name": "CPU" }, "list": ["1", "2"] }),
+        ),
+        ("", json!({})),
+        // What `curl -d` says of any body.
+        (r#"{"host":"web-1"}"#, json!({ "host": "web-1" })),
+    ] {
+        assert_eq!(webhook.inputs_from(FORM, form).await?, inputs, "{form}");
+    }
+
+    // A form is held to what inputs may be, as JSON is.
+    let log = format!("log={}", "a".repeat(RUNBOOK_INPUTS_MAX_BYTES));
+    for (form, status) in [
+        (log, StatusCode::PAYLOAD_TOO_LARGE),
+        ("log=a%00b".to_owned(), StatusCode::BAD_REQUEST),
+    ] {
+        let (answered, _, _) = webhook
+            .call_as(&[("content-type", FORM)], form.into_bytes())
+            .await?;
+        assert_eq!(answered, status);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_body_that_is_neither_json_nor_a_form_starts_the_run_without_inputs() -> TestResult {
+    let webhook = Webhook::new(roomy());
+    let file = "--part\r\nContent-Disposition: form-data; name=\"host\"\r\n\r\nweb-1\r\n--part--";
+    for (content_type, body) in [
+        ("text/plain", b"CPU is high on web-1".to_vec()),
+        ("text/plain", b"[1, 2]".to_vec()),
+        ("text/plain", b"{\"host\": ".to_vec()),
+        ("text/plain", vec![b'{'; RUNBOOK_INPUTS_MAX_BYTES + 1]),
+        (
+            "application/xml",
+            b"<alert><host>web-1</host></alert>".to_vec(),
+        ),
+        ("application/octet-stream", vec![0, 159, 146, 150]),
+        (
+            "multipart/form-data; boundary=part",
+            file.as_bytes().to_vec(),
+        ),
+        (
+            "multipart/form-data; boundary=part",
+            file.repeat(1_000).into_bytes(),
+        ),
+        ("", b"CPU is high on web-1".to_vec()),
+    ] {
+        let inputs = webhook.inputs_from(content_type, body).await?;
+        assert_eq!(inputs, json!({}), "{content_type}");
+    }
+    let (status, _, answer) = webhook.call_with(b"CPU is high on web-1").await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(webhook.inputs_of(&answer)?, json!({}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_json_object_is_read_whatever_its_type_says() -> TestResult {
+    let mut webhook = Webhook::new(roomy());
+    let inputs = json!({ "host": "web-1", "id": 9_007_199_254_740_993_i64 });
+    let object = inputs.to_string();
+    let marked = format!("\u{feff}{object}");
+    for (content_type, body) in [
+        ("application/json", &object),
+        ("application/json; charset=utf-8", &marked),
+        ("application/cloudevents+json", &object),
+        ("application/vnd.api+json", &marked),
+        ("text/plain", &object),
+        ("application/xml", &object),
+        (FORM, &marked),
+    ] {
+        let read = webhook.inputs_from(content_type, body.as_str()).await?;
+        assert_eq!(read, inputs, "{content_type}");
+    }
+    let too_large = json!({ "log": "a".repeat(RUNBOOK_INPUTS_MAX_BYTES) }).to_string();
+    let (status, _, _) = webhook
+        .call_as(
+            &[("content-type", "text/plain")],
+            format!("\u{feff}{too_large}").into_bytes(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // The App unpacks a gzip body before the webhook reads it.
+    let unpacks = GzipRequestBody::new(RequestBodyLimit::large());
+    webhook.app = webhook
+        .app
+        .layer(from_fn(move |request: Request<Body>, next: Next| {
+            unpacks.handle(request, next)
+        }));
+    let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+    packed.write_all(object.as_bytes())?;
+    let packed = packed.finish()?;
+    for content_type in ["application/json", "text/plain"] {
+        let headers = [("content-type", content_type), ("content-encoding", "gzip")];
+        let (status, _, answer) = webhook.call_as(&headers, packed.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{content_type}: {answer}");
+        assert_eq!(webhook.inputs_of(&answer)?, inputs, "{content_type}");
+    }
     Ok(())
 }
 

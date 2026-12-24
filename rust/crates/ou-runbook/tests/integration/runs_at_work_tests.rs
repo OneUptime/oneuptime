@@ -46,7 +46,10 @@ use uuid::Uuid;
 
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-pub(crate) const RUNNER_KEY: &str = concat!("key-of-", "the-projects-runner");
+/// The key of the Runner `id`: no two have the same.
+pub(crate) fn runner_key(id: Uuid) -> String {
+    format!("key-of-{id}")
+}
 
 /// How long a test waits for what workers do: far more than they take on a busy machine.
 const WITHIN: Duration = Duration::from_secs(60);
@@ -171,6 +174,7 @@ impl Server {
                 ..SsrfPolicy::default()
             },
             fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            ..DefaultWorkerStepExecutor::default()
         };
         let state = PgRunbookServerState::with_store(
             Arc::new(PgRunbookStore::new(pool.clone())),
@@ -193,7 +197,7 @@ impl Server {
     /// Has its worker take what is queued, until the test ends or the worker is killed. Its jobs
     /// are its own for `lease` at a time, and it looks for those of workers that are gone each
     /// `look_for_lost`.
-    fn work(&self, lease: Duration, look_for_lost: Duration) -> AbortHandle {
+    pub(crate) fn work(&self, lease: Duration, look_for_lost: Duration) -> AbortHandle {
         let settings = DriverSettings {
             lock_duration: Some(lease),
             stalled_check_every: Some(look_for_lost),
@@ -204,7 +208,7 @@ impl Server {
     }
 
     /// Starts a run of a new runbook of `project` that holds `steps`.
-    async fn start(&self, project: Uuid, steps: Value) -> TestResult<Uuid> {
+    pub(crate) async fn start(&self, project: Uuid, steps: Value) -> TestResult<Uuid> {
         let runbook = runbook(project, steps);
         self.state.store().upsert_runbook(&runbook).await?;
         Ok(start(&self.state.engine(), runbook).await?)
@@ -220,7 +224,7 @@ impl Server {
         Ok(row)
     }
 
-    async fn is(&self, run: Uuid, status: &str) -> TestResult {
+    pub(crate) async fn is(&self, run: Uuid, status: &str) -> TestResult {
         eventually(&format!("the run is {status}"), || async {
             Ok((self.row(run).await?["status"] == status).then_some(()))
         })
@@ -236,10 +240,15 @@ impl Server {
             .await?)
     }
 
-    /// What its Runner routes answer the project's Runner.
-    async fn answer_runner(&self, runner: Uuid, path: &str, mut body: Value) -> TestResult<Value> {
+    /// What its Runner routes answer `runner`.
+    pub(crate) async fn answer_runner(
+        &self,
+        runner: Uuid,
+        path: &str,
+        mut body: Value,
+    ) -> TestResult<Value> {
         body["agentId"] = json!(runner);
-        body["agentKey"] = json!(RUNNER_KEY);
+        body["agentKey"] = json!(runner_key(runner));
         let request = Request::post(format!("/runner-ingest/{path}"))
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))?;
@@ -307,7 +316,7 @@ pub(crate) async fn runner(server: &Server, project: Uuid) -> TestResult<Uuid> {
         .upsert_runner(&RegisteredRunner {
             id: runner,
             project_id: Some(project),
-            key: RUNNER_KEY.to_owned(),
+            key: runner_key(runner),
             is_global_runner: false,
             is_kubernetes_agent: false,
             cluster_identifier: None,
@@ -318,7 +327,7 @@ pub(crate) async fn runner(server: &Server, project: Uuid) -> TestResult<Uuid> {
             },
             version: Some("18.8.0".to_owned()),
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
             diagnostic_log_lines: Vec::new(),
@@ -328,7 +337,7 @@ pub(crate) async fn runner(server: &Server, project: Uuid) -> TestResult<Uuid> {
 }
 
 /// A lease no busy machine lets lapse, and a look for lost jobs that never comes in a test.
-const LONG: Duration = Duration::from_secs(600);
+pub(crate) const LONG: Duration = Duration::from_secs(600);
 
 /// #16939: the look at a Runner's job that comes when its claim window ends, the Runner's answer
 /// and a person's click each asked for the run to go on, and each was a job of its own. While one

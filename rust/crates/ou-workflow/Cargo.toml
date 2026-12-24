@@ -34,6 +34,7 @@ ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
+ou-wire.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
@@ -64,6 +65,7 @@ hmac.workspace = true
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 ou-workflow = { path = ".", features = ["testing"] }
 rcgen.workspace = true

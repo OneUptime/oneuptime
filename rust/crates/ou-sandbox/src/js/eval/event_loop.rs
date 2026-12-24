@@ -88,16 +88,13 @@ pub(super) struct PendingRequest {
 #[derive(Debug)]
 pub(super) struct RequestAnswer {
     pub(super) at: Instant,
-    pub(super) result: Result<HttpBridgeResponse, SandboxError>,
+    pub(super) result: Result<HttpBridgeAnswer, SandboxError>,
 }
 
 /// What the host brings.
 enum HostEvent {
     Timer(ScheduledTimer),
-    Answer(
-        Box<PendingRequest>,
-        Result<HttpBridgeResponse, SandboxError>,
-    ),
+    Answer(Box<PendingRequest>, Result<HttpBridgeAnswer, SandboxError>),
 }
 
 impl Evaluator {

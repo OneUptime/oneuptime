@@ -571,7 +571,7 @@ pub(super) async fn create_one(
     let mut fields = if !has_json && template_id.is_some() {
         Map::new()
     } else {
-        read_record(args, "json", "JSON Object")?
+        read_record(args, "json", "JSON Object", table)?
     };
     assert_ids_are_resolved(&fields, table)?;
     log_unknown_columns(&fields, table, "", logs);
@@ -679,7 +679,7 @@ pub(super) async fn create_many(
     let mut models = Vec::with_capacity(items.len());
     for (index, item) in items.into_iter().enumerate() {
         // `item || {}`: what JavaScript counts as false has no keys anyway.
-        let fields = entries_of(item);
+        let fields = plain_values(entries_of(item), table);
         assert_ids_are_resolved(&fields, table)?;
         log_unknown_columns(&fields, table, &format!("Item {}: ", index + 1), logs);
         let created = store
@@ -704,7 +704,7 @@ pub(super) async fn update(
     logs: &mut Vec<String>,
 ) -> Result<Value, StepError> {
     let project_id = principal.project_id.as_str();
-    let data = read_record(args, "data", "Data (JSON Object)")?;
+    let data = read_record(args, "data", "Data (JSON Object)", table)?;
     let data = without_tenant_column(normalize_keys(data, table), table);
     assert_ids_are_resolved(&data, table)?;
     let query = read_query(args, table, project_id)?;
@@ -769,25 +769,30 @@ pub(super) async fn delete(
 ) -> Result<Value, StepError> {
     let project_id = principal.project_id.as_str();
     let query = read_query(args, table, project_id)?;
-    let deleted = if many {
-        let page = PageNumbers::read(args, logs).page()?;
-        let mut deleted = 0;
-        for id in page_ids(store, table, principal, &query, page).await? {
-            deleted += store
-                .delete_many(table.name(), principal, &by_id(id), 1)
-                .await
-                .map_err(store_failed)?;
-        }
-        deleted
+    let page = if many {
+        PageNumbers::read(args, logs).page()?
     } else {
-        store
-            .delete_many(table.name(), principal, &query, 1)
-            .await
-            .map_err(store_failed)?
+        Page::FIRST
     };
+    let deleted = store
+        .delete_many(table.name(), principal, &query, page.skip, page.limit)
+        .await
+        .map_err(store_failed)?;
     logs.push(format!(
         "Deleted {deleted} {}(s).",
         table.singular_or("record")
     ));
+    // Without this line a step that deleted fewer records than it matched would not say why. A
+    // count that fails is OneUptime's to look at: the delete is done.
+    match store
+        .count_kept_on_delete(table.name(), principal, &query)
+        .await
+    {
+        Ok(kept) => logs.extend(table.kept_on_delete(kept)),
+        Err(error) => tracing::error!(
+            table = table.name(),
+            "could not count the records a workflow's delete left: {error}"
+        ),
+    }
     Ok(json!({ "items-deleted": deleted }))
 }

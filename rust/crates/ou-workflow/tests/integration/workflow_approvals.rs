@@ -128,7 +128,8 @@ fn is_resume_of(job: &QueuedWorkflowJob, log_id: &str, status: &str) -> bool {
     let stamp = key
         .strip_prefix(&format!("{log_id}-resume-approval-{status}-"))
         .and_then(|stamp| stamp.parse::<i64>().ok());
-    job.delay_ms == 0
+    job.is_resume
+        && job.delay_ms == 0
         && job.request.workflow_id == WORKFLOW
         && job.request.workflow_log_id.as_deref() == Some(log_id)
         && job.request.data == json!({})
@@ -350,8 +351,8 @@ async fn a_request_made_on_one_replica_is_decided_and_resumed_on_another(
 }
 
 #[derive(Debug)]
-struct StaticWorkspaceAuth {
-    base_url: String,
+pub(crate) struct StaticWorkspaceAuth {
+    pub(crate) base_url: String,
 }
 
 #[async_trait]

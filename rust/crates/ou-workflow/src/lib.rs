@@ -22,6 +22,7 @@ mod huntress;
 mod incoming_email;
 mod integration_step;
 pub mod irc;
+mod irc_session;
 mod javascript;
 mod js;
 mod json_steps;

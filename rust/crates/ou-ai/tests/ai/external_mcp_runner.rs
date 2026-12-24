@@ -99,7 +99,7 @@ async fn a_server_behind_the_project_s_runner_is_tested_through_it_with_its_own_
             },
             version: Some("18.8.0".to_string()),
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
             diagnostic_log_lines: Vec::new(),

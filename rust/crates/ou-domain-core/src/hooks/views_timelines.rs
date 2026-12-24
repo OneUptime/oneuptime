@@ -1,6 +1,7 @@
 //! TableViewHooks and MonitorStatusTimelineHooks.
 
 use super::*;
+use ou_db_pg::query::extract_uuid;
 
 /// `TableView`'s hooks (Node's `TableViewService`).
 #[derive(Debug, Clone, Copy, Default)]
@@ -228,14 +229,7 @@ pub(super) struct SingleTimelineDeleteCarry {
 }
 
 pub(super) fn single_row_id_in_query(query: &Map<String, Value>) -> Option<Uuid> {
-    match query.get("_id") {
-        Some(Value::String(s)) => Uuid::parse_str(s.trim()).ok(),
-        Some(Value::Object(obj)) => obj
-            .get("value")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok()),
-        _ => None,
-    }
+    extract_uuid(query.get("_id")?).ok()
 }
 
 pub(super) fn row_uuid_str(row: &PgRow, key: &str) -> Option<String> {
@@ -276,7 +270,7 @@ pub(super) fn timeline_event_select() -> Map<String, Value> {
 }
 
 /// `MonitorStatusTimeline` hooks implementing Node's `MonitorStatusTimelineService`
-/// single-row neighbour re-chaining & delete-by-query history protection (#14073).
+/// single-row neighbour re-chaining (#14073).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MonitorStatusTimelineHooks;
 
@@ -287,176 +281,98 @@ impl ModelHooks for MonitorStatusTimelineHooks {
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let rows = ctx
-            .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &timeline_event_select())
-            .await?;
-        if rows.is_empty() {
+        // A delete by a query is a clean-up, not a correction: it moves no event, and the service
+        // has narrowed it to the events that are over (`ou_db_pg::rows_kept`).
+        let Some(target_id) = single_row_id_in_query(&delete_by.query) else {
             return Ok(OnDelete::new(delete_by));
-        }
-
-        // Mode 1: Single-row delete by `_id` (`MonitorStatusEventDelete.decide`).
-        if let Some(target_id) = single_row_id_in_query(&delete_by.query) {
-            if rows.len() == 1 {
-                let target = &rows[0];
-                let Some(monitor_id) = row_uuid_str(target, "monitorId") else {
-                    return Ok(OnDelete::new(delete_by));
-                };
-                let mut m_query = Map::new();
-                m_query.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
-                let mut sort = Map::new();
-                sort.insert("startsAt".to_string(), Value::String("ASC".to_string()));
-                let mut all_events = ctx
-                    .service
-                    .find_by(
-                        ctx.table,
-                        m_query,
-                        Some(&timeline_event_select()),
-                        Some(&sort),
-                        0,
-                        10_000,
-                        &InteractionProps::root_no_hooks(),
-                        false,
-                    )
-                    .await?
-                    .rows;
-                all_events.sort_by(|a, b| {
-                    row_timestamp_ms(a, "startsAt")
+        };
+        // The one event named by its id: the event before it closes the gap it leaves
+        // (`MonitorStatusEventDelete.decide`).
+        let found = ctx
+            .service
+            .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &timeline_event_select())
+            .await?;
+        let Some(target) = &found.row else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let Some(monitor_id) = row_uuid_str(target, "monitorId") else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let mut m_query = Map::new();
+        m_query.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
+        let mut sort = Map::new();
+        sort.insert("startsAt".to_string(), Value::String("ASC".to_string()));
+        let mut all_events = ctx
+            .service
+            .find_by(
+                ctx.table,
+                m_query,
+                Some(&timeline_event_select()),
+                Some(&sort),
+                0,
+                10_000,
+                &InteractionProps::root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows;
+        all_events.sort_by(|a, b| {
+            row_timestamp_ms(a, "startsAt")
+                .unwrap_or_default()
+                .cmp(&row_timestamp_ms(b, "startsAt").unwrap_or_default())
+                .then_with(|| {
+                    row_uuid_str(a, "_id")
                         .unwrap_or_default()
-                        .cmp(&row_timestamp_ms(b, "startsAt").unwrap_or_default())
-                        .then_with(|| {
-                            row_uuid_str(a, "_id")
-                                .unwrap_or_default()
-                                .cmp(&row_uuid_str(b, "_id").unwrap_or_default())
-                        })
-                });
+                        .cmp(&row_uuid_str(b, "_id").unwrap_or_default())
+                })
+        });
 
-                if all_events.len() <= 1 {
-                    return Err(DbError::BadData(
-                        MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE.to_string(),
-                    ));
-                }
-
-                let target_id_str = target_id.to_string();
-                let Some(pos) = all_events.iter().position(|r| {
-                    row_uuid_str(r, "_id").is_some_and(|id| id.eq_ignore_ascii_case(&target_id_str))
-                }) else {
-                    return Ok(OnDelete::new(delete_by));
-                };
-
-                let now_ms = Utc::now().timestamp_millis();
-                let kept_from = now_ms - KEPT_STATUS_HISTORY_DAYS * 86_400_000;
-                let (previous_id, next_ends_at) = if pos == 0 {
-                    let after_starts = all_events
-                        .get(1)
-                        .and_then(|r| row_timestamp_ms(r, "startsAt"));
-                    let in_effect_until = row_timestamp_ms(target, "endsAt").or(after_starts);
-                    if in_effect_until.is_none_or(|until| until > kept_from) {
-                        return Err(DbError::BadData(
-                            MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE.to_string(),
-                        ));
-                    }
-                    (None, None)
-                } else {
-                    let prev_id = row_uuid_str(&all_events[pos - 1], "_id");
-                    let next_ends = if let Some(after) = all_events.get(pos + 1) {
-                        after.get("startsAt").cloned()
-                    } else {
-                        target.get("endsAt").cloned().filter(|v| !v.is_null())
-                    };
-                    (prev_id, next_ends)
-                };
-
-                let carry = SingleTimelineDeleteCarry {
-                    event_id: target_id,
-                    monitor_id,
-                    previous_id,
-                    next_ends_at,
-                };
-                return Ok(OnDelete::with_carry_forward(
-                    delete_by,
-                    CarryForward::new(carry),
-                ));
-            }
+        if all_events.len() <= 1 {
+            return Err(DbError::BadData(
+                MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE.to_string(),
+            ));
         }
 
-        // Mode 2: Delete-by-query (`StateTimelineRowsKept`: keep newest row per monitor
-        // AND every row covering any part of the last 90 days).
+        let target_id_str = target_id.to_string();
+        let Some(pos) = all_events.iter().position(|r| {
+            row_uuid_str(r, "_id").is_some_and(|id| id.eq_ignore_ascii_case(&target_id_str))
+        }) else {
+            return Ok(OnDelete::new(delete_by));
+        };
+
         let now_ms = Utc::now().timestamp_millis();
         let kept_from = now_ms - KEPT_STATUS_HISTORY_DAYS * 86_400_000;
-        let mut monitors: HashSet<String> = HashSet::new();
-        for row in &rows {
-            if let Some(mid) = row_uuid_str(row, "monitorId") {
-                monitors.insert(mid);
+        let (previous_id, next_ends_at) = if pos == 0 {
+            let after_starts = all_events
+                .get(1)
+                .and_then(|r| row_timestamp_ms(r, "startsAt"));
+            let in_effect_until = row_timestamp_ms(target, "endsAt").or(after_starts);
+            if in_effect_until.is_none_or(|until| until > kept_from) {
+                return Err(DbError::BadData(
+                    MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE.to_string(),
+                ));
             }
-        }
+            (None, None)
+        } else {
+            let prev_id = row_uuid_str(&all_events[pos - 1], "_id");
+            let next_ends = if let Some(after) = all_events.get(pos + 1) {
+                after.get("startsAt").cloned()
+            } else {
+                target.get("endsAt").cloned().filter(|v| !v.is_null())
+            };
+            (prev_id, next_ends)
+        };
 
-        let mut protected_ids: HashSet<String> = HashSet::new();
-        for monitor_id in monitors {
-            let mut m_query = Map::new();
-            m_query.insert("monitorId".to_string(), Value::String(monitor_id));
-            let mut all_events = ctx
-                .service
-                .find_by(
-                    ctx.table,
-                    m_query,
-                    Some(&timeline_event_select()),
-                    None,
-                    0,
-                    10_000,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?
-                .rows;
-            all_events.sort_by(|a, b| {
-                row_timestamp_ms(a, "startsAt")
-                    .unwrap_or_default()
-                    .cmp(&row_timestamp_ms(b, "startsAt").unwrap_or_default())
-                    .then_with(|| {
-                        row_timestamp_ms(a, "endsAt")
-                            .unwrap_or(i64::MAX)
-                            .cmp(&row_timestamp_ms(b, "endsAt").unwrap_or(i64::MAX))
-                    })
-                    .then_with(|| {
-                        row_uuid_str(a, "_id")
-                            .unwrap_or_default()
-                            .cmp(&row_uuid_str(b, "_id").unwrap_or_default())
-                    })
-            });
-            // Keep newest row.
-            if let Some(last_id) = all_events.last().and_then(|r| row_uuid_str(r, "_id")) {
-                protected_ids.insert(last_id.to_ascii_lowercase());
-            }
-            // Keep any row whose endsAt > kept_from or open orphan whose next row starts > kept_from.
-            for (idx, ev) in all_events.iter().enumerate() {
-                let ends_ms = row_timestamp_ms(ev, "endsAt").or_else(|| {
-                    all_events
-                        .get(idx + 1)
-                        .and_then(|next| row_timestamp_ms(next, "startsAt"))
-                });
-                if ends_ms.is_none_or(|until| until > kept_from) {
-                    if let Some(eid) = row_uuid_str(ev, "_id") {
-                        protected_ids.insert(eid.to_ascii_lowercase());
-                    }
-                }
-            }
-        }
-
-        let deletable_ids: Vec<Value> = rows
-            .iter()
-            .filter_map(|r| row_uuid_str(r, "_id"))
-            .filter(|id| !protected_ids.contains(&id.to_ascii_lowercase()))
-            .map(Value::String)
-            .collect();
-
-        let mut narrowed: HashMap<String, Value> = HashMap::new();
-        narrowed.insert(
-            "_id".to_string(),
-            json!({ "_type": "Includes", "value": deletable_ids }),
-        );
-        delete_by.query = narrowed.into_iter().collect();
-        Ok(OnDelete::new(delete_by))
+        let carry = SingleTimelineDeleteCarry {
+            event_id: target_id,
+            monitor_id,
+            previous_id,
+            next_ends_at,
+        };
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(carry),
+        ))
     }
 
     async fn on_delete_success(
