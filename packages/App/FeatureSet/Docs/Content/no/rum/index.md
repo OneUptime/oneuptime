@@ -52,9 +52,10 @@ Sidemenyen til en applikasjon grupperer sidene slik; **Utvikler** og **Avansert*
 De fleste spørsmål av typen «appen min dukker ikke opp» ender her. Alt en **Nettleser**-nøkkel sender, er nettleser-RUM, og alt en **Mobil**-nøkkel sender, er mobil-RUM, uansett hva ressursen sier. Med enhver annen nøkkel avgjør OneUptime for hver telemetribatch ved ankomst, ut fra batchens **ressursattributter**:
 
 1. En batch der ressursen har `browser.platform`, `browser.language` eller en ikke-tom `browser.brands`, er **nettleser**-RUM.
-2. Ellers er en batch med `device.id` eller `device.model.identifier` **mobil**-RUM.
-3. Ellers er en batch med `device.manufacturer` og uten vertsidentitet (`host.name`, `host.id` eller `k8s.node.name`) også **mobil**-RUM.
-4. Alt annet er en backend-tjeneste.
+2. Ellers kommer en batch med `iot.fleet.name` fra en enhet i den [IoT-flåten](/docs/telemetry/iot-devices) og ikke fra en mobilapp, uansett hva den ellers oppgir.
+3. Ellers er en batch med `device.id` eller `device.model.identifier` **mobil**-RUM.
+4. Ellers er en batch med `device.manufacturer` og uten vertsidentitet (`host.name`, `host.id` eller `k8s.node.name`) også **mobil**-RUM.
+5. Alt annet er en backend-tjeneste.
 
 Backend-SDK-er setter aldri `browser.*`, `device.id` eller `device.model.identifier`, så dette er tydelige signaler. `device.manufacturer` er unntaket: En verts inventar rapporterer også en maskins produsent med den, så den teller bare på en ressurs uten vertsidentitet. Se [Inventarattributter](/docs/telemetry/host-otel-collector#inventarattributter-ip-mac-serienummer-produsent-modell-fastvare).
 

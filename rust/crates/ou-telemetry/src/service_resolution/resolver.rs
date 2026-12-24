@@ -1084,7 +1084,8 @@ pub(super) async fn read_resolution(
 /// The kind of RUM client a resource says it is from, as Node's `getRumClientKindOfResource`
 /// reads it: the kind a public key's batch is stamped with; else a browser, for a resource
 /// with a browser's platform, language or brands; else a mobile app, for one with a device's
-/// id or model, or a device's make on a resource with no host's identity.
+/// id or model, or a device's make on a resource with no host's identity. A device of an IoT
+/// fleet is told by the same attributes, and by its fleet's name: it is no mobile app.
 pub fn rum_client_kind_of_resource(attributes: &[KeyValue]) -> Option<RumClientKind> {
     match string_attribute(attributes, RUM_CLIENT_KIND_RESOURCE_ATTRIBUTE) {
         Some("mobile") => return Some(RumClientKind::Mobile),
@@ -1097,6 +1098,9 @@ pub fn rum_client_kind_of_resource(attributes: &[KeyValue]) -> Option<RumClientK
         || names_any_text(attributes, "browser.brands")
     {
         return Some(RumClientKind::Browser);
+    }
+    if discovery::iot_fleet_name(attributes).is_some() {
+        return None;
     }
     if names("device.id") || names("device.model.identifier") {
         return Some(RumClientKind::Mobile);
