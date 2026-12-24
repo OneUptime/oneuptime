@@ -137,7 +137,7 @@ fn read_device_ids(value: Option<&Value>) -> Result<Vec<Uuid>, ImportError> {
 }
 
 /// `readDiscoveredDeviceIds`.
-fn read_endpoint_ids(value: Option<&Value>) -> Result<Vec<Uuid>, ImportError> {
+pub(crate) fn read_endpoint_ids(value: Option<&Value>) -> Result<Vec<Uuid>, ImportError> {
     let items = value
         .and_then(Value::as_array)
         .filter(|items| !items.is_empty())
