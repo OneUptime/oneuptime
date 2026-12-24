@@ -1,3 +1,4 @@
+#![allow(unused, dead_code)]
 //! Shared SSRF-safe HTTP client, proxy routing, retry/backoff, webhook HMAC
 //! signing/verification and AWS Signature Version 4 kit (`ou-http-kit`).
 

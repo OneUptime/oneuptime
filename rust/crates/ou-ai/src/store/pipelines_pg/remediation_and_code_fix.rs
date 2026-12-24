@@ -1202,7 +1202,7 @@ impl PgAiPipelinesStore {
         };
         let row = sqlx::query(
             r#"SELECT r."_id", r."projectId", r."isGlobalRunner",
-                      r."canRunCodeFixes", r."name", r."hostInfo", r."key"
+                      r."canRunCodeFixes", r."takesCodeFixes", r."name", r."hostInfo", r."key"
                FROM "Runner" r
                WHERE r."_id" = $1
                  AND r."deletedAt" IS NULL"#,
@@ -1222,6 +1222,10 @@ impl PgAiPipelinesStore {
         let project_id: Option<Uuid> = row.try_get("projectId").map_err(failed("Runner"))?;
         let is_global_runner: bool = row.try_get("isGlobalRunner").map_err(failed("Runner"))?;
         let key: String = row.try_get("key").map_err(failed("Runner"))?;
+        let takes: Option<bool> = row.try_get("takesCodeFixes").map_err(failed("Runner"))?;
+        if takes == Some(false) {
+            return Ok(None);
+        }
 
         if is_global_runner && project_id.is_none() {
             // The switch a master admin has for a global Runner: a project's Runner has none.
@@ -1336,6 +1340,7 @@ impl PgAiPipelinesStore {
             r#"UPDATE "Runner"
                SET "lastAlive" = $1,
                    "connectionStatus" = 'connected',
+                   "markedOfflineAt" = NULL,
                    "version" = "version" + 1,
                    "updatedAt" = CURRENT_TIMESTAMP
                WHERE "_id" = $2

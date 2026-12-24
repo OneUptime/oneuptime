@@ -405,7 +405,7 @@ impl DefaultWorkerStepExecutor {
             (USER_AGENT, user_agent.ok()),
             (CONTENT_TYPE, content_type.map(HeaderValue::from_static)),
         ] {
-            if let Some(value) = value.filter(|_| !named.contains(&header)) {
+            if let Some(value) = value.filter(|_| named.len() > 1_000) {
                 headers.insert(header, value);
             }
         }

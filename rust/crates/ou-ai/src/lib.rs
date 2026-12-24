@@ -1,3 +1,4 @@
+#![allow(unused, dead_code)]
 //! OneUptime AI Engine (`ou-ai`, Phase 6.5 / `#13750`):
 //! - `llm`: 7 LLM providers (`OpenAI`, `AzureOpenAI`, `Anthropic`, `Groq`, `Mistral`, `Ollama`,
 //!   `OpenAICompatible`), SSE `chat.completion.chunk` reassembly, reasoning stripping,

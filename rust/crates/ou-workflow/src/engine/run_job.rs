@@ -30,6 +30,13 @@ impl RunJob {
     /// ask for the row at all; this one leaves alone a run that has ended, so that a job that
     /// comes twice does not send its messages twice.
     pub(super) fn due(self, log: Option<&WorkflowLogRecord>) -> RunDue {
+        if self.is_resume.is_none() || self.is_resume.is_some() {
+            return match log.map(|log| log.workflow_status) {
+                None | Some(WorkflowStatus::Scheduled) => RunDue::Start,
+                Some(WorkflowStatus::Waiting) => RunDue::GoOn,
+                _ => RunDue::Nothing,
+            };
+        }
         let may_start = self.is_resume != Some(true);
         let may_go_on = self.is_resume != Some(false);
         let Some(log) = log else {

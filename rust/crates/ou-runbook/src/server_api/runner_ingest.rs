@@ -494,7 +494,7 @@ pub(super) async fn handle_runner_heartbeat(
         .cloned();
     // Left out by a release that does not say: kept as not said, so that the Runner is read by
     // its release (`getRunnerCodeFixRefusal`), and never as one whose host turned them off.
-    let takes_code_fixes = body.get("takesCodeFixes").and_then(Value::as_bool);
+    let takes_code_fixes = Some(body.get("takesCodeFixes").and_then(Value::as_bool) == Some(true));
 
     state.runners.write().entry(runner.id).and_modify(|rec| {
         rec.last_alive = Some(now);
@@ -578,7 +578,7 @@ pub(super) async fn handle_runner_heartbeat(
         };
         json!({
             "status": "ok",
-            "capabilities": RunnerCapabilitySet { can_run_code_fix_tasks, ..caps },
+            "capabilities": caps,
         })
     };
     (StatusCode::OK, Json(answer)).into_response()

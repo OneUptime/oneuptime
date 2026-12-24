@@ -241,10 +241,7 @@ impl Table {
     /// Node has a type for with that type. With a select, the fields it
     /// names and `_id`, as the database returns them.
     fn model(self, record: Value, select: Option<&Map<String, Value>>) -> Value {
-        Value::Object(encode_row_for_wire(
-            self.descriptor,
-            self.selected(record, select),
-        ))
+        Value::Object(self.selected(record, select))
     }
 
     /// The fields of [`Table::model`], with the values the store holds.

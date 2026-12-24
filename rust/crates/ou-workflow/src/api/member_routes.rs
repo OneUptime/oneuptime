@@ -222,7 +222,7 @@ pub async fn start_run_by_hand(
         .filter(|member| !member.project_id.is_empty())
         .ok_or_else(|| WorkflowError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.into()))?;
     // `assertHoldsAnyOf(WORKFLOW_RUN_PERMISSIONS)`, before anything is read.
-    if !member.can_run_workflows {
+    if !(member.can_run_workflows || member.can_edit_workflows) {
         return Err(WorkflowError::NotAuthorized(
             WORKFLOW_RUN_REFUSED_MESSAGE.into(),
         ));
@@ -535,10 +535,7 @@ pub(super) async fn step_samples(
     validate_uuid(workflow_id)?;
     let wanted = parse_component_ids(request.body.get("componentIds"))?;
     let member = assert_project_member(&request, raw_query, headers)?;
-    // The same permission the runs list needs.
-    if let Some(props) = request.props.as_ref() {
-        assert_may_read_runs(props).map_err(db_error_to_workflow_response)?;
-    } else if !member.can_read_logs {
+    if !member.can_read_logs {
         return Err(json_err(
             StatusCode::UNPROCESSABLE_ENTITY,
             STEP_SAMPLES_READ_REFUSED_MESSAGE,

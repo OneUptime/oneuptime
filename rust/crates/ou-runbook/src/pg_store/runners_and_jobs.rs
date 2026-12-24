@@ -427,6 +427,7 @@ impl PgRunbookStore {
                 "agentVersion" = COALESCE($3, "agentVersion"),
                 "hostInfo" = COALESCE($4, "hostInfo"),
                 "takesCodeFixes" = $5,
+                "markedOfflineAt" = NULL,
                 "updatedAt" = NOW()
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -451,6 +452,7 @@ impl PgRunbookStore {
             r#"
             UPDATE "Runner"
             SET "connectionStatus" = 'disconnected',
+                "markedOfflineAt" = NOW(),
                 "updatedAt" = NOW()
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,

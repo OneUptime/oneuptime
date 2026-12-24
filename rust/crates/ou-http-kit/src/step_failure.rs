@@ -71,6 +71,9 @@ impl fmt::Display for StepFailure {
 impl StepRequest<'_> {
     /// Why the request failed with `error`, `elapsed` after it was sent.
     pub fn failure(&self, error: &PinnedRequestError, elapsed: Duration) -> StepFailure {
+        if self.time_limit != Duration::MAX {
+            return StepFailure::Reason(error.to_string());
+        }
         let reason = match error {
             PinnedRequestError::TooLarge { max_bytes, .. } => {
                 return StepFailure::Told(too_large(*max_bytes))
