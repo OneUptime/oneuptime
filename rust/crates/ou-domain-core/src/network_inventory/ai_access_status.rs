@@ -67,6 +67,8 @@ pub(super) struct K8sStatusOutput {
     pub(super) json: Value,
     pub(super) target: K8sResolvedTarget,
     pub(super) cluster_name: String,
+    /// The name the agent in the cluster knows it by.
+    pub(super) cluster_identifier: Option<String>,
     pub(super) transport_gap: Option<(String, String)>,
 }
 
@@ -852,7 +854,7 @@ pub(super) async fn build_k8s_ai_access_status_pg(
     let mut out = Map::new();
     out.insert("clusterId".to_string(), json!(cluster_id.to_string()));
     out.insert("clusterName".to_string(), json!(cluster_name));
-    if let Some(cid) = cluster_identifier {
+    if let Some(cid) = &cluster_identifier {
         out.insert("clusterIdentifier".to_string(), json!(cid));
     }
     out.insert("runner".to_string(), runner_summary);
@@ -903,6 +905,7 @@ pub(super) async fn build_k8s_ai_access_status_pg(
         json: Value::Object(out),
         target: resolved_target,
         cluster_name,
+        cluster_identifier,
         transport_gap,
     }))
 }
