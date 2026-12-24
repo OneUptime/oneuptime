@@ -5,7 +5,6 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbePendingWork;
-use ou_runtime::fleet_logs::{Line, Sender};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -468,45 +467,8 @@ impl ProbeRecentProblemsStore {
 }
 
 // ============================================================================
-// 4. Global Probe Fleet Logs & Running Processes (`ProbeCheckInLogLines`, `ProbeCheckInProcess`)
+// 4. Running Global Probe Processes (`ProbeCheckInProcess`)
 // ============================================================================
-
-/// A fleet log line written by a global probe (`FleetLogRecord` without stream `id`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FleetProbeLogLine {
-    pub time: String,
-    pub level: String,
-    pub role: String,
-    pub replica: String,
-    pub reference: Option<String>,
-    pub message: String,
-    pub stack: Option<String>,
-}
-
-impl FleetProbeLogLine {
-    /// The line as the process its probe checked in with holds it.
-    pub(super) fn held(&self) -> Line {
-        Line {
-            at: DateTime::parse_from_rfc3339(&self.time)
-                .map_or_else(|_| Utc::now(), |at| at.with_timezone(&Utc)),
-            level: match self.level.as_str() {
-                "FATAL" => "FATAL",
-                "ERROR" => "ERROR",
-                "WARN" => "WARN",
-                "INFO" => "INFO",
-                _ => "DEBUG",
-            },
-            text: self.message.clone(),
-            reference: self.reference.clone(),
-            sent_by: Some(Sender {
-                role: "probe",
-                replica: self.replica.clone(),
-                stack: self.stack.clone(),
-            }),
-        }
-    }
-}
 
 /// Running global probe process record kept in `fleet-processes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -517,91 +479,6 @@ pub struct FleetProbeProcess {
     pub version: Option<String>,
     pub started_at: Option<String>,
     pub last_seen_at: String,
-}
-
-fn truncate_fleet_text(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    let prefix: String = text.chars().take(max_chars).collect();
-    format!("{prefix}\u{2026} (truncated)")
-}
-
-/// Parses `recentLogLines` from a global probe's `/alive` check-in (`parseCheckInLogLines`).
-pub fn parse_check_in_log_lines(
-    raw: &Value,
-    now: DateTime<Utc>,
-) -> Option<(String, Vec<FleetProbeLogLine>)> {
-    let obj = raw.as_object()?;
-    let hostname = obj
-        .get("hostname")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| truncate_fleet_text(s, FLEET_LOG_MAX_REPLICA_LENGTH))?;
-    let arr = obj.get("lines")?.as_array()?;
-    let now_ms = now.timestamp_millis();
-    let allowed_ahead_ms = 5 * 60 * 1000;
-    let start = arr.len().saturating_sub(CHECK_IN_LOG_LINES_MAX);
-    let mut kept = Vec::new();
-
-    for item in &arr[start..] {
-        let Some(lo) = item.as_object() else {
-            continue;
-        };
-        let Some(time_dt) = lo
-            .get("time")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
-            .map(|dt| dt.with_timezone(&Utc))
-        else {
-            continue;
-        };
-        let t_ms = time_dt.timestamp_millis();
-        if t_ms < now_ms - FLEET_LOG_KEPT_FOR_MS || t_ms > now_ms + allowed_ahead_ms {
-            continue;
-        }
-        let level = match lo
-            .get("level")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_uppercase())
-            .as_deref()
-        {
-            Some("FATAL") => "FATAL",
-            Some("ERROR") => "ERROR",
-            Some("WARN" | "WARNING") => "WARN",
-            Some("INFO") => "INFO",
-            Some("DEBUG") => "DEBUG",
-            _ => continue,
-        };
-        let Some(msg) = lo.get("message").and_then(Value::as_str) else {
-            continue;
-        };
-        let message = truncate_fleet_text(&redact_problem_text(msg), FLEET_LOG_MAX_MESSAGE_LENGTH);
-        let stack = lo
-            .get("stack")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(|s| truncate_fleet_text(&redact_problem_text(s), FLEET_LOG_MAX_STACK_LENGTH));
-        let reference = lo
-            .get("reference")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 128)
-            .map(ToString::to_string);
-
-        kept.push(FleetProbeLogLine {
-            time: time_dt.to_rfc3339_opts(SecondsFormat::Millis, true),
-            level: level.to_string(),
-            role: "probe".to_string(),
-            replica: hostname.clone(),
-            reference,
-            message,
-            stack,
-        });
-    }
-
-    (!kept.is_empty()).then_some((hostname, kept))
 }
 
 /// Computes `startedAt` from `diagnostics.reportedAt` and `diagnostics.uptimeSeconds`
