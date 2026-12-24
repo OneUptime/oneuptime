@@ -73,7 +73,7 @@ OneUptime lagrar mätvärden på OpenTelemetrys sätt. PromQL läser dem med de 
 | Ett resursattribut `service.name` | Etiketten `resource_service_name`, och `job` |
 | Ett resursattribut `service.instance.id` | Etiketten `resource_service_instance_id`, och `instance` |
 
-- **Punkter och bindestreck blir understreck** i namn på mätvärden och etiketter. Om du vill ange ett mätvärde eller en etikett exakt som namnet är lagrat sätter du det inom citattecken, som Prometheus 3 gör: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Punkter och bindestreck blir understreck** i namn på mätvärden och etiketter. Om du vill ange ett mätvärde eller en etikett exakt som namnet är lagrat sätter du det inom citattecken, som Prometheus 3 gör: `{"http.requests", "http.route"="/checkout"}`.
 - **Enheten är en del av namnet**, så som Prometheus 3 och OpenTelemetry Collector skriver den: `s` lägger till `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` och `%` `_percent`; en gauge i `1` slutar på `_ratio` och en räknare på `_total`, och en enhet inom klammerparenteser, som `{request}`, lägger inte till något. Namnet utan enheten hittar också mätvärdet, och **Lägg till ett mätvärdesnamn** listar varje mätvärde med den.
 - **Deltaräknare summeras** från början av frågans tidsintervall, så `rate()` och `increase()` läser dem som vilken annan räknare som helst.
 - **Exponentiella histogram** har `_count` och `_sum`, men inga buckets.

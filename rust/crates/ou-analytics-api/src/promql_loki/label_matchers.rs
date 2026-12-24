@@ -151,6 +151,14 @@ impl SelectorTest {
             .all(|matcher| matcher.accepts(labels.get(&matcher.label).map_or("", String::as_str)))
     }
 
+    /// Whether one of its matchers asks for a value with `=` or `=~`. Loki reads no logs for a
+    /// selector without one.
+    pub(in crate::promql_loki) fn asks_for_a_value(&self) -> bool {
+        self.matchers.iter().any(|matcher| {
+            matches!(matcher.op, MatchOp::Eq | MatchOp::RegexEq) && !matcher.accepts_none()
+        })
+    }
+
     /// Whether it would keep every series of every metric: none of its matchers refuses an empty
     /// value.
     pub(in crate::promql_loki) fn accepts_anything(&self) -> bool {
