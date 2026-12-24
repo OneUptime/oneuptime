@@ -17,6 +17,7 @@ pub use records_core::*;
 pub use records_infra::*;
 pub use traits::*;
 
+use crate::billing_projects::BalanceRechargesRelay;
 #[cfg(any(test, feature = "testkit"))]
 use crate::cloud_parity::to_stored_cloud_added_metrics;
 use crate::cloud_parity::{
@@ -378,8 +379,10 @@ pub struct CoreDomainState {
     pub controller_prober: Arc<dyn ControllerProber>,
     /// Cloud connection & Resource AI Agent client.
     pub cloud_client: Arc<dyn CloudConnectionClient>,
-    /// Payment provider (`ou-billing`) for plan changes, trials, invoices, and recharges.
+    /// Payment provider (`ou-billing`) for plan changes, trials, and invoices.
     pub billing_provider: Option<Arc<dyn BillingProvider>>,
+    /// Charges a project for its balances because somebody asked for it.
+    pub balance_recharges: BalanceRechargesRelay,
     /// What the Enterprise Edition's marketplace billing does when a project's billing changes
     /// here (Node's `EnterpriseEdition.getProjectBillingHooks`): told of a marketplace-billed
     /// project's plan change. None on the Community Edition, where nothing is told.
@@ -549,6 +552,7 @@ impl CoreDomainState {
             controller_prober: Arc::new(InMemoryControllerProber),
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
             billing_provider: None,
+            balance_recharges: BalanceRechargesRelay::default(),
             project_billing_hooks: None,
             subscription_plans: default_plans,
             cache: Some(Arc::clone(&local_cache) as Arc<dyn CacheBackend>),
@@ -680,6 +684,7 @@ impl CoreDomainState {
             controller_prober,
             cloud_client,
             billing_provider: None,
+            balance_recharges: BalanceRechargesRelay::default(),
             project_billing_hooks: None,
             subscription_plans,
             cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),

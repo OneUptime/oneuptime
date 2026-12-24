@@ -45,7 +45,6 @@ use ou_notifications::router::{
     notification_router, read_push_relay_server_enabled, EmailEventSecrets, NotificationRouterState,
 };
 use ou_notifications::slack::SlackClient;
-use ou_notifications::sms_or_call_auto_recharge::SmsOrCallAutoRecharge;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
@@ -301,38 +300,6 @@ pub(crate) fn project_send_checks(
         MessagingCostConfig::from_settings(|key| env.get_non_empty(key)),
     )
     .with_mail_service(mail, public_base_url)
-}
-
-/// Auto Recharge of a project's SMS and call balance, charged through `provider` (#15626): the
-/// recharge lock and the memory of a failed charge in the shared cache, the owners told through
-/// the server's mail when a charge fails, and the operator's Slack channel
-/// (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`) of every refill.
-pub(super) fn sms_or_call_auto_recharge(
-    composition: &Composition,
-    provider: Arc<dyn ou_billing::BillingProvider>,
-) -> SmsOrCallAutoRecharge {
-    let datastores = &composition.datastores;
-    let mail = Arc::new(crate::mail::mail_service(
-        &composition.config,
-        &composition.env,
-        &composition.database,
-        Some(datastores.cache_backend()),
-    ));
-    SmsOrCallAutoRecharge::new(
-        datastores.postgres.clone(),
-        composition.database.service(),
-        provider,
-        datastores.cache_backend(),
-        datastores.distributed_lock(),
-        datastores.atomic_cache(),
-    )
-    .with_owner_mail(mail)
-    .with_operator_slack(
-        Arc::new(SlackClient::default()),
-        composition
-            .env
-            .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE"),
-    )
 }
 
 pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {

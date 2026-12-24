@@ -4,6 +4,7 @@
 //! the ones Node's services hand them, and what a caller may not write of
 //! files and saved views is refused as Node's services refuse it.
 
+use crate::recorded_recharges::{Asked, RecordedRecharges};
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_billing::{
     BillingError, BillingProvider, BillingSettings, BillingSubscription, Invoice, InvoiceCharge,
@@ -29,6 +30,7 @@ use ou_domain_core::hooks::{
 use ou_domain_core::monitors_probes::{
     MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };
+use ou_notifications::sms_or_call_auto_recharge::AutoRechargeChange;
 use ou_telemetry::auth::{BatchCount, BudgetSignal};
 use ou_telemetry::PgValkeyBudgetGate;
 use ou_testkit::TestPgDatabase;
@@ -679,131 +681,6 @@ async fn only_oneuptime_itself_changes_or_deletes_a_file() -> TestResult {
     Ok(())
 }
 
-#[derive(Debug, Default)]
-struct RecordingRechargeBilling {
-    charges: Mutex<Vec<(String, String, f64)>>,
-}
-
-#[async_trait::async_trait]
-impl BillingProvider for RecordingRechargeBilling {
-    async fn create_customer(&self, _: NewCustomer<'_>) -> Result<String, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn subscribe_to_plan(
-        &self,
-        _: SubscribeToPlan<'_>,
-    ) -> Result<PlanSubscription, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn subscribe_to_metered_plan(
-        &self,
-        _: SubscribeToMeteredPlan<'_>,
-    ) -> Result<MeteredSubscription, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn change_plan(
-        &self,
-        _: &str,
-        _: &[SubscriptionItemSpec],
-        _: &str,
-    ) -> Result<BillingSubscription, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn add_or_update_metered_pricing(
-        &self,
-        _: &str,
-        _: &MeteredPlanPrice,
-        _: u64,
-        _: MeteredUsageWriteOptions<'_>,
-    ) -> Result<(), BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn pay_invoice(&self, _: &str) -> Result<InvoicePaymentResult, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn extend_trial(&self, _: &str, _: u32, _: i64) -> Result<i64, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn cancel_subscription(&self, _: &str) -> Result<(), BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn get_subscription_items(
-        &self,
-        _: &str,
-    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn get_subscription(&self, _: &str) -> Result<BillingSubscription, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn list_subscription_statuses(
-        &self,
-        _: Option<&str>,
-        _: u32,
-    ) -> Result<SubscriptionStatusPage, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
-        Ok(true)
-    }
-    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn sync_subscription_payment_methods_with_customer_default(
-        &self,
-        _: &str,
-    ) -> Result<Vec<String>, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn generate_invoice_and_charge_customer(
-        &self,
-        charge: InvoiceCharge<'_>,
-    ) -> Result<(), BillingError> {
-        self.charges.lock().push((
-            charge.customer_id.to_string(),
-            charge.item_text.to_string(),
-            charge.amount_in_usd,
-        ));
-        Ok(())
-    }
-}
-
-/// Enabling SMS/Call or AI Auto Recharge through `PgService` immediately charges
-/// via `BillingProvider` when the project balance is below threshold, and direct
-/// `paymentProviderPlanId` updates are refused when billing is enabled (#14264).
 /// A project's ingestion budget, or whether it publishes its usage as metrics, saved through
 /// the API applies at once to the ingest of the server that saved it
 /// (`ProjectService.onUpdateSuccess`: `clearProjectCache` and `forgetProject`), not a minute
@@ -869,98 +746,100 @@ async fn a_projects_budgets_saved_here_apply_at_once_to_this_servers_ingest() ->
     Ok(())
 }
 
+/// On a server that bills its projects a plan is not changed by writing it, and Auto Recharge saved
+/// while it is on recharges the project's balances with what is saved (#14264, #17139). A recharge
+/// that fails refuses the save, in its words, and nothing is written.
 #[tokio::test]
 async fn project_hooks_block_direct_plan_edits_and_auto_recharge_low_balances() -> TestResult {
     let (_database, pool) = ou_testkit::or_skip!(database().await?);
-    sqlx::query(
-        r#"UPDATE "Project"
-           SET "paymentProviderCustomerId" = 'cus_hook_1',
-               "smsOrCallCurrentBalanceInUSDCents" = 500,
-               "aiCurrentBalanceInUSDCents" = 200
-           WHERE "_id" = $1::uuid"#,
-    )
-    .bind(PROJECT)
-    .execute(&pool)
-    .await?;
-
-    let billing = Arc::new(RecordingRechargeBilling::default());
-    let cache = Arc::new(LocalCacheBackend::new(128));
-    let mut registry = PgHookRegistry::new();
-    registry.register(
-        "Project",
-        Arc::new(ProjectHooks::with_billing(
-            true,
-            Some(Arc::clone(&billing) as Arc<dyn BillingProvider>),
-            Some(cache),
-        )),
-    )?;
-    let svc = PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            hooks: registry,
-            ..PgServiceConfig::default()
-        },
-    );
-
-    // Direct paymentProviderPlanId update by non-root is refused.
-    let err = update(
-        &svc,
-        "Project",
-        PROJECT,
-        json!({ "paymentProviderPlanId": "price_ent_m" }),
-        &owner(ADA),
-    )
-    .await?;
-    assert_eq!(
-        err,
-        Err(DbError::BadData(
-            DIRECT_PLAN_UPDATE_REFUSED_MESSAGE.to_string()
+    let project = Uuid::parse_str(PROJECT)?;
+    let (recharges, balance_recharges) = RecordedRecharges::relayed();
+    let service = |billing_enabled| -> Result<PgService, HookRegistryError> {
+        let hooks = ProjectHooks::with_billing_config(ProjectBillingConfig {
+            billing_enabled,
+            balance_recharges: balance_recharges.clone(),
+            ..ProjectBillingConfig::default()
+        });
+        let mut registry = PgHookRegistry::new();
+        registry.register("Project", Arc::new(hooks))?;
+        Ok(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks: registry,
+                ..PgServiceConfig::default()
+            },
         ))
+    };
+    let billed = service(true)?;
+    let save = async |service: &PgService, columns: Value| {
+        update(service, "Project", PROJECT, columns, &owner(ADA)).await
+    };
+    let refusal = |words: &str| Err(DbError::BadData(words.to_string()));
+
+    let plan = json!({ "paymentProviderPlanId": "price_ent_m" });
+    assert_eq!(
+        save(&billed, plan).await?,
+        refusal(DIRECT_PLAN_UPDATE_REFUSED_MESSAGE)
     );
 
-    // Enabling both SMS/Call and AI auto-recharge triggers immediate charges for low balances.
-    let updated = update(
-        &svc,
-        "Project",
-        PROJECT,
-        json!({
-            "enableAutoRechargeSmsOrCallBalance": true,
-            "autoRechargeSmsOrCallByBalanceInUSD": 25,
-            "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD": 10,
-            "enableAutoRechargeAiBalance": true,
-            "autoAiRechargeByBalanceInUSD": 30,
-            "autoRechargeAiWhenCurrentBalanceFallsInUSD": 10,
-        }),
-        &owner(ADA),
-    )
-    .await?;
-    assert_eq!(updated, Ok(1));
-
-    let charges = billing.charges.lock().clone();
+    let both_on = json!({
+        "enableAutoRechargeSmsOrCallBalance": true,
+        "autoRechargeSmsOrCallByBalanceInUSD": 25,
+        "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD": 10,
+        "enableAutoRechargeAiBalance": true,
+        "autoAiRechargeByBalanceInUSD": 30,
+    });
+    let by_25_at_10 = AutoRechargeChange {
+        recharge_by_in_usd: Some(25),
+        when_balance_falls_to_in_usd: Some(10),
+    };
+    // What the save does not name stays as the project has it.
+    let by_30 = AutoRechargeChange {
+        recharge_by_in_usd: Some(30),
+        when_balance_falls_to_in_usd: None,
+    };
+    assert_eq!(save(&billed, both_on.clone()).await?, Ok(1));
     assert_eq!(
-        charges,
-        vec![
-            (
-                "cus_hook_1".to_string(),
-                "SMS & Call Balance Auto-Recharge".to_string(),
-                25.0
-            ),
-            (
-                "cus_hook_1".to_string(),
-                "AI Balance Auto-Recharge".to_string(),
-                30.0
-            ),
+        recharges.take(),
+        [
+            Asked::SmsOrCallAsSaved(project, by_25_at_10),
+            Asked::AiAsSaved(project, by_30)
         ]
     );
-    let (sms_bal, ai_bal): (i32, i32) = sqlx::query_as(
-        r#"SELECT "smsOrCallCurrentBalanceInUSDCents", "aiCurrentBalanceInUSDCents"
-           FROM "Project" WHERE "_id" = $1::uuid"#,
+
+    // Nothing is due for a save that turns it off or leaves it alone, nor without billing. An
+    // amount too large to be written is refused before anybody is charged for it.
+    for columns in [
+        json!({ "enableAutoRechargeSmsOrCallBalance": false }),
+        json!({ "autoRechargeSmsOrCallByBalanceInUSD": 50 }),
+        json!({ "name": "Acme Inc" }),
+    ] {
+        assert_eq!(save(&billed, columns).await?, Ok(1));
+    }
+    assert_eq!(save(&service(false)?, both_on.clone()).await?, Ok(1));
+    let too_large = json!({
+        "enableAutoRechargeAiBalance": true,
+        "autoAiRechargeByBalanceInUSD": 3_000_000_000_i64,
+    });
+    assert!(save(&billed, too_large).await?.is_err());
+    assert_eq!(recharges.take(), []);
+
+    recharges.refuse("Your card was declined.");
+    let declined = json!({
+        "enableAutoRechargeSmsOrCallBalance": true,
+        "autoRechargeSmsOrCallByBalanceInUSD": 75,
+    });
+    assert_eq!(
+        save(&billed, declined).await?,
+        refusal("Your card was declined.")
+    );
+    let by: i32 = sqlx::query_scalar(
+        r#"SELECT "autoRechargeSmsOrCallByBalanceInUSD" FROM "Project" WHERE "_id" = $1"#,
     )
-    .bind(PROJECT)
+    .bind(project)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(sms_bal, 3_000);
-    assert_eq!(ai_bal, 3_200);
+    assert_eq!(by, 25);
     Ok(())
 }
 

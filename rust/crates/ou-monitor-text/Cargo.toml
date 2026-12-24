@@ -10,6 +10,9 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 ou-config.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
+percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+url.workspace = true

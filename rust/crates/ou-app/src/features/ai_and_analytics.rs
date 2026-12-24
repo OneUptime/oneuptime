@@ -99,16 +99,11 @@ pub(super) fn build_ai_core(parts: WiringParts<'_>) -> AiCore {
     ));
     let notifier = crate::ai_billing::build_ai_notifier(mail);
     let dashboard_url = parts.dashboard_url();
-    let charger = parts
-        .edition
-        .module()
-        .and_then(|module| module.billing_provider(&parts.enterprise()))
-        .or_else(|| parts.database.billing_provider())
-        .map(|provider| {
-            Arc::new(crate::ai_billing::BillingProviderAiCreditCharger::new(
-                provider,
-            )) as Arc<dyn ou_ai::billing::AiCreditCharger>
-        });
+    let charger = parts.billing_provider().map(|provider| {
+        Arc::new(crate::ai_billing::BillingProviderAiCreditCharger::new(
+            provider,
+        )) as Arc<dyn ou_ai::billing::AiCreditCharger>
+    });
     let has_charger = charger.is_some();
     let billing = ou_ai::billing::AiBilling::new(store.clone(), guard, billing_enabled, charger)
         .with_notifier(Arc::clone(&notifier))

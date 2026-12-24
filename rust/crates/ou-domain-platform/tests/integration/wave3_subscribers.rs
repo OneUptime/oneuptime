@@ -10,9 +10,11 @@ use crate::common;
 use crate::common::{send, send_json, TestResult};
 use axum::http::{Method, StatusCode};
 use chrono::{Duration, Utc};
+use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    AuditEmitter, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
-    RecordingWorkflowEmitter, WorkflowTriggerEmitter,
+    AuditEmitter, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, RealtimeEvent,
+    RealtimeEventEmitter, RecordingAuditEmitter, RecordingWorkflowEmitter, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
 };
 use ou_domain_core::message_limits::{MessageKind, MessageLimitConfig, MessageLimits};
 use ou_domain_platform::pg_store::PgPlatformStore;
@@ -23,12 +25,14 @@ use ou_domain_platform::status_page_subscribers::{
     NOT_SIGNED_IN_READER_MESSAGE, ONE_CONTACT_PER_SIGN_UP_MESSAGE,
     UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
 };
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_security::{
     ClientIpResolver, DistinctRefusal, InMemoryRateLimitStore, ManualClock, RateLimitStore,
     RateLimitStoreError,
 };
 use parking_lot::Mutex;
 use serde_json::json;
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -438,6 +442,78 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
     Ok(())
 }
 
+/// A public status page with its project and its owner, a member of the project's team: the
+/// project, the owner and the page.
+async fn seed_owned_page(pool: &PgPool) -> TestResult<(Uuid, Uuid, Uuid)> {
+    let project_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let page_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Acme', $2, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("acme-{}", project_id.simple()))
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'owner@acme.test', $2, true, NOW(), NOW())"#,
+    )
+    .bind(owner_id)
+    .bind(format!("owner-{}", owner_id.simple()))
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'SRE', $3, NOW(), NOW())"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("sre-{}", team_id.simple()))
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(owner_id)
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (
+             "_id", "version", "projectId", "name", "slug", "pageTitle",
+             "isPublicStatusPage", "enableEmailSubscribers", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Acme Status', $3, 'Acme Status', true, true, NOW(), NOW())"#,
+    )
+    .bind(page_id)
+    .bind(project_id)
+    .bind(format!("status-{}", page_id.simple()))
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "StatusPageOwnerUser" ("_id", "version", "projectId", "statusPageId", "userId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(page_id)
+    .bind(owner_id)
+    .execute(pool)
+    .await?;
+    Ok((project_id, owner_id, page_id))
+}
+
 #[tokio::test]
 async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> TestResult {
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -463,73 +539,7 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
     );
     let router = common::router(Arc::clone(&state));
 
-    // Seed Project, Owner User, Team, TeamMember, StatusPage, StatusPageOwnerUser.
-    let project_id = Uuid::new_v4();
-    let owner_id = Uuid::new_v4();
-    let team_id = Uuid::new_v4();
-    let page_id = Uuid::new_v4();
-
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
-           VALUES ($1, 1, 'Acme', $2, NOW(), NOW())"#,
-    )
-    .bind(project_id)
-    .bind(format!("acme-{}", project_id.simple()))
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "createdAt", "updatedAt")
-           VALUES ($1, 1, 'owner@acme.test', $2, true, NOW(), NOW())"#,
-    )
-    .bind(owner_id)
-    .bind(format!("owner-{}", owner_id.simple()))
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'SRE', $3, NOW(), NOW())"#,
-    )
-    .bind(team_id)
-    .bind(project_id)
-    .bind(format!("sre-{}", team_id.simple()))
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, true, NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(team_id)
-    .bind(owner_id)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "StatusPage" (
-             "_id", "version", "projectId", "name", "slug", "pageTitle",
-             "isPublicStatusPage", "enableEmailSubscribers", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Acme Status', $3, 'Acme Status', true, true, NOW(), NOW())"#,
-    )
-    .bind(page_id)
-    .bind(project_id)
-    .bind(format!("status-{}", page_id.simple()))
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "StatusPageOwnerUser" ("_id", "version", "projectId", "statusPageId", "userId", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(page_id)
-    .bind(owner_id)
-    .execute(&pool)
-    .await?;
+    let (project_id, owner_id, page_id) = seed_owned_page(&pool).await?;
 
     // Seed a team-added subscriber in PostgreSQL via upsert_subscriber_full.
     let sub_id = Uuid::new_v4().to_string();
@@ -668,6 +678,100 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
 
     pool.close().await;
     drop(db);
+    Ok(())
+}
+
+/// A subscriber that an API key adds is the team's, though nobody signed in added it: its
+/// unsubscribe page says so, and the page's owner hears once when it leaves. Whoever signs up
+/// on the status page is not (#16948).
+#[tokio::test]
+async fn the_team_hears_when_a_subscriber_an_api_key_added_unsubscribes() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, owner_id, page_id) = seed_owned_page(&pool).await?;
+    let notifier = Arc::new(RecordingSubscriberNotifier::default());
+    let config = PlatformConfig::default();
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::new().with_postgres(pool.clone()),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: config.encryption_secret.clone(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let state = PlatformDomainState::with_components(
+        config,
+        Arc::clone(&store) as Arc<dyn PlatformStore>,
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(InMemoryOAuthProvider),
+        Arc::new(InMemoryHealthProbe::default()),
+    )
+    .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>);
+    let router = common::router(Arc::new(state));
+
+    let project = project_id.to_string();
+    let mut api_key =
+        InteractionProps::for_api_key(project.as_str(), Uuid::new_v4().to_string(), Some("Lists"));
+    api_key.user_tenant_access_permission.insert(
+        project.clone(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("StatusPageAdmin")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let list = json!({"statusPageId": page_id, "subscriberEmail": "everybody@client.test"});
+    let added = service
+        .create(
+            find_table("StatusPageSubscriber").ok_or("no subscribers")?,
+            list.as_object().cloned().unwrap_or_default(),
+            &api_key,
+            Vec::new(),
+        )
+        .await?;
+    let added = added.record["_id"].as_str().ok_or("no id")?.to_string();
+    let signed_up = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({ "subscriberEmail": "visitor@client.test" }),
+    )
+    .await?;
+    assert_eq!(signed_up.status, StatusCode::OK, "{}", signed_up.text()?);
+    let signed_up = signed_up.json()?["subscriberId"]
+        .as_str()
+        .ok_or("no visitor")?
+        .to_string();
+
+    for (subscriber, is_the_teams) in [(&added, true), (&signed_up, false)] {
+        let stored = store
+            .get_subscriber_full(subscriber)
+            .await?
+            .ok_or("no subscriber")?;
+        assert_eq!(stored.is_added_by_team, is_the_teams);
+        let link = format!(
+            "/api/status-page/unsubscribe/{page_id}/{subscriber}/{}",
+            stored.record.unsubscribe_token
+        );
+        let page = send(&router, Method::GET, &link, &[], None).await?;
+        assert_eq!(page.json()?["wasAddedByTeam"], is_the_teams);
+        let left = send(&router, Method::POST, &link, &[], None).await?;
+        assert_eq!(left.json()?["state"], "Unsubscribed");
+    }
+    let notices = notifier.team_notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].contact, "everybody@client.test");
+    assert_eq!(notices[0].added_by_name, None);
+    let owner = NoticeRecipient {
+        user_id: owner_id.to_string(),
+        email: "owner@acme.test".to_string(),
+    };
+    assert_eq!(notices[0].recipients, [owner]);
     Ok(())
 }
 

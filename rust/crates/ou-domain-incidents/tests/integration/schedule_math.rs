@@ -5,13 +5,13 @@
 
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
 use ou_domain_incidents::schedule_math::{
-    apply_restrictions, group_events_into_timeline_shifts, is_turn_pausing, is_turn_resuming,
-    parse_timezone, roster_turn_key, schedule_on_call_hours, step_rotation, subtract_holidays,
-    DailyRestriction, DayOfWeek, HolidayDates, LayerConfig, LayerInput, LayerUtil,
-    RestrictionTimes, RestrictionType, RotationCheckpoint, RotationInterval, RotationUnit,
-    ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState, ScheduleLayersStateLayer,
-    ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps, TimeLogStint,
-    UserOverrideRecord, WallClockTime, WeeklyRestriction,
+    align_to_rotation_grid, apply_restrictions, group_events_into_timeline_shifts, is_turn_pausing,
+    is_turn_resuming, parse_timezone, roster_turn_key, schedule_on_call_hours, step_rotation,
+    subtract_holidays, DailyRestriction, DayOfWeek, HolidayDates, LayerConfig, LayerInput,
+    LayerUtil, RestrictionTimes, RestrictionType, RotationCheckpoint, RotationInterval,
+    RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState,
+    ScheduleLayersStateLayer, ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps,
+    TimeLogStint, UserOverrideRecord, WallClockTime, WeeklyRestriction,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -1734,6 +1734,40 @@ fn everyone_on_call_in_a_window_is_counted_once() -> TestResult {
     );
     let expected: HashSet<String> = [A, B, D].iter().map(|user| (*user).to_string()).collect();
     assert_eq!(users, expected);
+    Ok(())
+}
+
+/// The turn a moment falls in is found for a rotation of any length, on either side of the
+/// hand-off, and holds that moment: a sum no date can hold ended the server (#16963).
+#[test]
+fn the_turn_a_moment_falls_in_is_found_however_long_the_rotation_is() -> TestResult {
+    let hand_off = jun1(10, 0, 0)?;
+    let year = Duration::days(365);
+    for unit in [
+        RotationUnit::Hour,
+        RotationUnit::Day,
+        RotationUnit::Week,
+        RotationUnit::Month,
+        RotationUnit::Year,
+    ] {
+        let rotation = RotationInterval::new(unit, u32::MAX);
+        for zone in ["UTC", "America/New_York", "Pacific/Kiritimati"] {
+            let tz = parse_timezone(Some(zone));
+            for at in [
+                DateTime::<Utc>::MIN_UTC,
+                hand_off - year,
+                hand_off,
+                hand_off + year,
+                DateTime::<Utc>::MAX_UTC,
+            ] {
+                let (start, end, _) = align_to_rotation_grid(hand_off, rotation, tz, at);
+                assert!(
+                    start <= at && at <= end,
+                    "{unit:?} in {zone} at {at}: {start} to {end}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 

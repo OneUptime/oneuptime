@@ -23,9 +23,10 @@ mod subscribe;
 mod types;
 
 pub use error::{
-    BillingError, BILLING_NOT_ENABLED, CLIENT_SECRET_MISSING, INVOICE_NOT_GENERATED,
-    MIN_REQUIRED_PAYMENT_METHOD_NOT_MET, PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID,
-    SUBSCRIPTION_ITEM_NOT_FOUND, UNEXPECTED_INVOICE_DISCOUNT,
+    payment_not_completed_message, BillingError, BILLING_NOT_ENABLED, CLIENT_SECRET_MISSING,
+    INVOICE_NOT_GENERATED, MIN_REQUIRED_PAYMENT_METHOD_NOT_MET, PAYMENT_METHOD_NOT_OWNED,
+    PAYMENT_PROVIDER_REFUSED_MESSAGE, PROMO_CODE_INVALID, SUBSCRIPTION_ITEM_NOT_FOUND,
+    UNEXPECTED_INVOICE_DISCOUNT,
 };
 pub use metered::{
     BeforeUsageWrite, LiveUsageAuthorization, MeteredPaymentCheck, MeteredPlanPrice,
@@ -46,7 +47,8 @@ pub use subscribe::{
     SubscribeToMeteredPlan, SubscribeToPlan, Trial,
 };
 pub use types::{
-    BillingSubscription, Invoice, InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult,
-    MarketplaceBalanceRecharge, MarketplaceBalanceType, PaymentIntentState, PaymentMethod,
-    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
+    cloud_marketplace_display_name, BillingSubscription, Invoice, InvoiceCharge,
+    InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType,
+    PaymentIntentState, PaymentMethod, SubscriptionItemSpec, SubscriptionStatus,
+    SubscriptionStatusEntry, SubscriptionStatusPage,
 };

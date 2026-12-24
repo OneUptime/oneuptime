@@ -13,8 +13,9 @@ use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgService,
-    PgServiceConfig, SqlxPgExecutor,
+    find_table, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate,
+    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_ingest::auth::{
     MemoryIngestBuffer, PgJobEnqueuer, TelemetryKeyPolicy, TelemetryState, INGEST_JOB_QUEUES,
@@ -933,6 +934,102 @@ async fn an_email_is_kept_as_node_keeps_it() -> TestResult {
         assert_eq!(kept.map(Value::Object).as_ref(), node, "{name}");
     }
     assert!(compared > 15, "{compared} emails were kept");
+    Ok(())
+}
+
+/// A heartbeat and an email are judged as they were sent. In what their monitors and logs keep of
+/// them, somebody who only reads finds no password, no key and no address that takes in more of
+/// them (#17101, #17129, #17162).
+#[tokio::test]
+async fn who_only_reads_a_monitor_finds_no_secret_in_what_it_received() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let logs = Arc::new(MonitoringLogs::default());
+    let mut project = Project::new(pool.clone()).await?;
+    project.evaluator = project.evaluator.with_monitor_log_writer(logs.clone());
+    let probe = project.probe().await?;
+    let app = project.report_routes(probe, true).await?;
+
+    let has_failed = json!([{
+        "checkOn": "Request Body",
+        "filterType": "Contains",
+        "value": r#""status":"failed","job""#,
+    }]);
+    let job = project
+        .monitor("Incoming Request", json!({}), has_failed)
+        .await?;
+    let job_key = project.give_key(job, "incomingRequestSecretKey").await?;
+    let address = format!("/monitors/incoming-request/{job_key}");
+    let body = format!(
+        r#"{{"status":"failed","job":"backup","password":"for-the-backup","sentTo":"{address}"}}"#
+    );
+    let (status, _) = posted(&app, &address, body).await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let is_down =
+        json!([{ "checkOn": "Email Subject", "filterType": "Equal To", "value": "down" }]);
+    let mailbox = project
+        .monitor("Incoming Email", json!({}), is_down)
+        .await?;
+    let mailbox_key = project.give_key(mailbox, "incomingEmailSecretKey").await?;
+    let address = format!("monitor-{mailbox_key}@{EMAIL_DOMAIN}");
+    let (content_type, body) = sendgrid_form(&[
+        ("to", &address),
+        ("from", "cron@shop.example"),
+        ("subject", "down"),
+        ("text", &format!("Sent to {address}")),
+    ]);
+    let (status, _) = posted_as(&app, &email_webhook(), content_type, body).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(project.judge_reports().await?, 2);
+    assert_eq!(project.offline_monitors().await?, 2);
+
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool, None)),
+        PgServiceConfig::default(),
+    );
+    let mut reader =
+        InteractionProps::for_user(Uuid::new_v4().to_string(), Some(project.id.to_string()));
+    reader.user_tenant_access_permission.insert(
+        project.id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ReadProjectMonitor")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let read = async |monitor: Uuid, column: &str| -> TestResult<Value> {
+        let table = find_table("Monitor").ok_or("the table of the monitors")?;
+        let select = Map::from_iter([(column.to_string(), json!(true))]);
+        let row = service
+            .find_one_by_id(table, monitor, Some(&select), &reader)
+            .await?;
+        Ok(row.ok_or("the monitor")?[column].clone())
+    };
+    let request = read(job, "incomingMonitorRequest").await?;
+    assert_eq!(
+        request["requestBody"],
+        json!({
+            "status": "failed",
+            "job": "backup",
+            "password": "[REDACTED]",
+            "sentTo": "/monitors/incoming-request/[REDACTED]",
+        })
+    );
+    let email = read(mailbox, "incomingEmailMonitorRequest").await?;
+    let masked = format!("monitor-[REDACTED]@{EMAIL_DOMAIN}");
+    assert_eq!(email["emailTo"], masked);
+    assert_eq!(email["emailBody"], format!("Sent to {masked}"));
+
+    let logged = logs.rows.lock().clone();
+    assert_eq!(logged.len(), 2);
+    let keys = [job_key, mailbox_key].map(|key| key.to_string());
+    for kept in [&request, &email].into_iter().chain(&logged) {
+        let kept = kept.to_string();
+        for secret in ["for-the-backup", "requestBodyText", &keys[0], &keys[1]] {
+            assert!(!kept.contains(secret), "{secret}: {kept}");
+        }
+    }
+    // The request as it came is there for the next look at the monitor alone.
+    assert!(read(job, "incomingMonitorRequestAsReceived").await.is_err());
     Ok(())
 }
 

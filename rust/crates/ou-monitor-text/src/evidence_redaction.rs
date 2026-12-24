@@ -13,13 +13,12 @@
 //! - Agent credential stripping (`strip_agent_credentials`) and stored check preparation
 //!   (`to_stored_check`).
 
-use crate::anomaly::payload::remove_baselines;
-use crate::incoming_request::to_storable_json;
-use crate::json::js_number_text;
+use crate::json::{js_number_text, object_id};
 use crate::record_text::REQUEST_BODY_TEXT;
 use crate::subscription_confirmation::{apply_fields_to_keep, get_fields_to_keep};
 use ou_log_redaction::{is_sensitive_log_key, normalize_log_key, redact_log_string, REDACTED};
 use percent_encoding::percent_decode_str;
+use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
@@ -36,9 +35,9 @@ const MASKED_PLACEHOLDER_STR: &str = "\u{E000}";
 /// Maximum field name length inspected before defaulting to sensitive.
 const MAX_CLASSIFIED_NAME_LENGTH: usize = 256;
 
-/// Maximum body length scanned for JSON sensitive field spans
-/// (`MonitorEvaluationDetailsLimits.scannedBodyChars`).
-pub const MAX_SCANNED_BODY_CHARS: usize = 100_000;
+/// The longest body whose fields are looked through by their names, in UTF-16 units as
+/// JavaScript counts them (`MonitorEvaluationDetailsLimits.scannedBodyChars`).
+const MAX_SCANNED_BODY_CHARS: usize = 2 * 1024 * 1024;
 
 /// Whole words in a field/header name that mark its value as a credential or PII.
 const SENSITIVE_NAME_WORDS: &[&str] = &[
@@ -611,20 +610,112 @@ pub fn is_card_number(digits: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
-/// Masks sensitive JSON field values inside a raw JSON body string
-/// (`MonitorEvidenceRedaction.maskSensitiveJsonTextValues`).
-pub fn mask_sensitive_json_text_values(text: &str) -> String {
-    if text.is_empty() || text.len() > MAX_SCANNED_BODY_CHARS {
+/// A JSON text - an API monitor's response, a script's result - with the values of the fields
+/// named as credentials or personal data masked where they stand, and the rest of it as it was
+/// written (`MonitorEvidenceRedaction.maskSensitiveJsonTextValues`). A text that is not one whole
+/// JSON object or array is returned as it is, for the text rules alone.
+fn mask_sensitive_json_text_values(text: &str) -> String {
+    let is_too_long =
+        text.len() > MAX_SCANNED_BODY_CHARS && text.encode_utf16().count() > MAX_SCANNED_BODY_CHARS;
+    let is_json = text.trim_start().starts_with(['{', '['])
+        && !is_too_long
+        && serde_json::from_str::<IgnoredAny>(text).is_ok();
+    if !is_json {
         return text.to_string();
     }
-    let trimmed = text.trim_start();
-    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
-        return text.to_string();
+
+    let bytes = text.as_bytes();
+    let mut masked = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'"' {
+            at += 1;
+            continue;
+        }
+        let name_end = json_string_end(bytes, at);
+        let colon = skip_json_whitespace(bytes, name_end);
+        if bytes.get(colon) != Some(&b':') {
+            // A text among the values: only a field's name has a colon behind it.
+            at = name_end;
+            continue;
+        }
+        let value = skip_json_whitespace(bytes, colon + 1);
+        let is_container = matches!(bytes.get(value), Some(b'{' | b'['));
+        let name = serde_json::from_str::<String>(&text[at..name_end])
+            .unwrap_or_else(|_| text[at..name_end].to_string());
+        // What an object or a list holds says nothing about its name, and is long to read.
+        let held = (!is_container)
+            .then(|| serde_json::from_str(&text[value..json_value_end(bytes, value)]).ok())
+            .flatten();
+        at = value;
+        if is_sensitive_name(&name, held.as_ref()) {
+            masked.push_str(&text[copied..value]);
+            masked.push_str("\"[REDACTED]\"");
+            at = json_value_end(bytes, value);
+            copied = at;
+        }
     }
-    match serde_json::from_str::<Value>(text) {
-        Ok(parsed @ (Value::Object(_) | Value::Array(_))) => redact_json(&parsed).to_string(),
-        _ => text.to_string(),
+    masked.push_str(&text[copied..]);
+    masked
+}
+
+/// Where the string of a valid JSON text that begins at `start` ends, its quote included.
+fn json_string_end(bytes: &[u8], start: usize) -> usize {
+    let mut at = start + 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => return at + 1,
+            _ => at += 1,
+        }
     }
+    bytes.len()
+}
+
+/// Where the value of a valid JSON text that begins at `start` ends.
+fn json_value_end(bytes: &[u8], start: usize) -> usize {
+    let mut open = 0usize;
+    let mut at = start;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => at = json_string_end(bytes, at),
+            b'{' | b'[' => {
+                open += 1;
+                at += 1;
+                continue;
+            }
+            b'}' | b']' => {
+                open = open.saturating_sub(1);
+                at += 1;
+            }
+            _ if open > 0 => {
+                at += 1;
+                continue;
+            }
+            _ => {
+                let ends = |byte: &u8| matches!(byte, b',' | b'}' | b']') || is_json_space(*byte);
+                let length = bytes[at..].iter().position(ends);
+                at = length.map_or(bytes.len(), |length| at + length);
+            }
+        }
+        if open == 0 {
+            return at;
+        }
+    }
+    bytes.len()
+}
+
+fn skip_json_whitespace(bytes: &[u8], start: usize) -> usize {
+    let is_text = |byte: &u8| !is_json_space(*byte);
+    let length = bytes
+        .get(start..)
+        .and_then(|rest| rest.iter().position(is_text));
+    length.map_or(bytes.len(), |length| start + length)
+}
+
+fn is_json_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
 /// Deletes every key classified as a credential by `is_sensitive_log_key`
@@ -676,7 +767,7 @@ fn walk_payload_redaction(value: &Value, drop_keys: bool, depth: usize) -> Value
 }
 
 /// Whether an object is a value of one of OneUptime's types, as `JSONFunctions.serialize` writes it.
-pub(crate) fn is_typed_value(map: &Map<String, Value>) -> bool {
+pub fn is_typed_value(map: &Map<String, Value>) -> bool {
     map.get("_type").and_then(Value::as_str).is_some() && map.contains_key("value")
 }
 
@@ -729,9 +820,32 @@ fn hide_secret_values_depth(value: &Value, needles: &[&str], depth: usize) -> Va
     }
 }
 
+/// What is normal for the values of a check, which it carries to the criteria that judge by it:
+/// for the queries of a metric check, also in each of its series; for a Logs or Traces check; for
+/// an Exceptions check.
+pub const METRIC_BASELINES: &str = "metricBaselines";
+pub const COUNT_BASELINES: &str = "countBaselines";
+pub const EXCEPTION_BASELINES: &str = "exceptionBaselines";
+
+/// Takes what is normal out of a check that is to be kept.
+fn remove_baselines(check: &mut Map<String, Value>) {
+    for field in [METRIC_BASELINES, COUNT_BASELINES, EXCEPTION_BASELINES] {
+        check.remove(field);
+    }
+    let series = check.get_mut("seriesBreakdown");
+    for series in series.and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(series) = series.as_object_mut() {
+            series.remove(METRIC_BASELINES);
+        }
+    }
+}
+
 /// Produces a redacted stored copy of a monitor check for `MonitorLogV4`,
 /// `MonitorStatusTimeline.statusChangeLog`, and `Monitor.serverMonitorResponse`
 /// (`MonitorRecordEvidence.toStoredCheck`).
+///
+/// Without a `monitor_type` it is a check a probe ran, and `keep_response_content` alone says
+/// whether its content is kept.
 pub fn to_stored_check(
     check: &Value,
     monitor_type: Option<&str>,
@@ -740,143 +854,153 @@ pub fn to_stored_check(
     keep_screenshots: bool,
 ) -> Value {
     let persisted = redact_for_persistence(check);
-    let Some(mut obj) = persisted.as_object().cloned() else {
-        return persisted;
+    let Value::Object(mut fields) = persisted else {
+        return redact_texts_only(&persisted, 0);
     };
-    remove_baselines(&mut obj);
+    remove_baselines(&mut fields);
 
     // The body is stored once, where its secrets are masked.
-    obj.remove(REQUEST_BODY_TEXT);
+    fields.remove(REQUEST_BODY_TEXT);
 
     let is_incoming_email = monitor_type == Some("Incoming Email");
     let governs_content =
         monitor_type.is_none_or(|mt| RESPONSE_CONTENT_MONITOR_TYPES.contains(&mt));
     let omit_content = governs_content && !keep_response_content;
     let mut omitted = false;
+    let mut stored = Map::with_capacity(fields.len());
 
-    for field in HEADER_FIELDS {
-        if omit_content {
-            if obj.remove(*field).is_some() {
-                omitted = true;
-            }
-        } else if let Some(Value::Object(headers)) = obj.get(*field) {
-            obj.insert((*field).to_string(), Value::Object(redact_headers(headers)));
-        }
-    }
-
-    for field in BODY_FIELDS {
-        if omit_content {
-            if obj.remove(*field).is_some() {
-                omitted = true;
-            }
-        } else if let Some(body) = obj.get(*field).cloned() {
-            let mut redacted_body = match body {
-                Value::String(ref text) => {
-                    let json_masked = mask_sensitive_json_text_values(text);
-                    Value::String(redact_urls_in_text(&redact_text(&json_masked)))
-                }
-                other => redact_json(&other),
-            };
-            if *field == "requestBody" {
-                if let Some(original_body) = check.get("requestBody") {
-                    let keep_fields = get_fields_to_keep(original_body);
-                    if !keep_fields.is_empty() {
-                        redacted_body = apply_fields_to_keep(&redacted_body, &keep_fields);
-                    }
-                }
-            }
-            obj.insert((*field).to_string(), redacted_body);
-        }
-    }
-
-    if let Some(dest) = obj.get("monitorDestination").cloned() {
-        let redacted_dest = redact_check_destination(&dest, configured_destination);
-        obj.insert("monitorDestination".to_string(), redacted_dest);
-    }
-
-    // Script responses (`customCodeMonitorResponse`, `syntheticMonitorResponse`).
-    if let Some(Value::Object(mut custom)) = obj.remove("customCodeMonitorResponse") {
-        if let Some(res) = custom.get("result").cloned() {
-            custom.insert("result".to_string(), redact_json(&res));
-        }
-        redact_object_texts(&mut custom);
-        obj.insert(
-            "customCodeMonitorResponse".to_string(),
-            Value::Object(custom),
-        );
-    }
-    if let Some(Value::Array(mut synthetics)) = obj.remove("syntheticMonitorResponse") {
-        for item in &mut synthetics {
-            if let Some(item_obj) = item.as_object_mut() {
-                if !keep_screenshots && item_obj.remove("screenshots").is_some() {
-                    omitted = true;
-                }
-                if let Some(res) = item_obj.get("result").cloned() {
-                    item_obj.insert("result".to_string(), redact_json(&res));
-                }
-                let saved_screenshots = item_obj.remove("screenshots");
-                redact_object_texts(item_obj);
-                if let Some(ss) = saved_screenshots {
-                    item_obj.insert("screenshots".to_string(), ss);
-                }
-            }
-        }
-        obj.insert(
-            "syntheticMonitorResponse".to_string(),
-            Value::Array(synthetics),
-        );
-    }
-
-    // Sweep remaining string values (except incoming email fields and already-handled fields).
-    let skip_keys: HashSet<&str> = HEADER_FIELDS
-        .iter()
-        .chain(BODY_FIELDS.iter())
-        .copied()
-        .chain([
-            "monitorDestination",
-            "customCodeMonitorResponse",
-            "syntheticMonitorResponse",
-            "evaluationSummary",
-        ])
-        .collect();
-    let keys: Vec<String> = obj.keys().cloned().collect();
-    for key in keys {
-        if skip_keys.contains(key.as_str()) {
+    for (field, value) in fields {
+        let is_header = HEADER_FIELDS.contains(&field.as_str());
+        if omit_content && (is_header || BODY_FIELDS.contains(&field.as_str())) {
+            omitted = true;
             continue;
         }
-        if is_incoming_email && INCOMING_EMAIL_FIELDS.contains(&key.as_str()) {
-            continue;
-        }
-        if let Some(val) = obj.get(&key).cloned() {
-            obj.insert(key, redact_texts_only(&val, 1));
-        }
+        let redacted = match field.as_str() {
+            _ if is_header => match &value {
+                Value::Object(headers) => Value::Object(redact_headers(headers)),
+                other => redact_texts_only(other, 1),
+            },
+            "requestBody" => {
+                let redacted = redact_body(&value);
+                match check.get("requestBody").map(get_fields_to_keep) {
+                    Some(kept) if !kept.is_empty() => apply_fields_to_keep(&redacted, &kept),
+                    _ => redacted,
+                }
+            }
+            "responseBody" => redact_body(&value),
+            "monitorDestination" => redact_check_destination(&value, configured_destination),
+            "customCodeMonitorResponse" | "syntheticMonitorResponse" => match value {
+                Value::Array(runs) => runs
+                    .into_iter()
+                    .map(|run| redact_script_run(run, keep_screenshots, &mut omitted))
+                    .collect(),
+                run => redact_script_run(run, keep_screenshots, &mut omitted),
+            },
+            email if is_incoming_email && INCOMING_EMAIL_FIELDS.contains(&email) => value,
+            _ => redact_texts_only(&value, 1),
+        };
+        stored.insert(field, redacted);
     }
 
     if omitted {
-        obj.insert("isResponseContentOmitted".to_string(), Value::Bool(true));
+        stored.insert("isResponseContentOmitted".to_string(), Value::Bool(true));
     }
-
-    Value::Object(obj)
+    Value::Object(stored)
 }
 
-/// Produces the stored reader copy of an Incoming Request monitor's latest
-/// request (`Monitor.incomingMonitorRequest`, matching
-/// `MonitorRecordEvidence.toStoredLatestRequest`):
-/// - When `keep_response_content` is `true`, retains `requestHeaders` and
-///   `requestBody` with credentials/PII redacted while preserving genuine
-///   Amazon SNS / Azure Event Grid subscription confirmation fields, without
-///   setting `isResponseContentOmitted`.
-/// - When `keep_response_content` is `false`, omits `requestHeaders` and
-///   `requestBody` and sets `isResponseContentOmitted: true`.
-pub fn to_stored_latest_request(request: &Value, keep_response_content: bool) -> Value {
-    let redacted = to_stored_check(
-        request,
-        Some("Incoming Request"),
-        None,
-        keep_response_content,
-        false,
-    );
-    to_storable_json(&redacted)
+/// A body, or what a script returned: JSON - parsed, or still a text - loses the values of the
+/// fields named as credentials or personal data, and every text in it is read by the text rules
+/// (`MonitorRecordEvidence.redactBody`).
+fn redact_body(body: &Value) -> Value {
+    match body {
+        Value::String(text) => {
+            let masked = mask_sensitive_json_text_values(text);
+            Value::String(redact_urls_in_text(&redact_text(&masked)))
+        }
+        parsed => redact_json(parsed),
+    }
+}
+
+/// One run of a script (`MonitorRecordEvidence.redactScriptResponse`): its result read as a body
+/// is, its screenshots kept as they are or left out, the rest read as text.
+fn redact_script_run(run: Value, keep_screenshots: bool, omitted: &mut bool) -> Value {
+    let Value::Object(fields) = run else {
+        return redact_texts_only(&run, 1);
+    };
+    let mut redacted = Map::with_capacity(fields.len());
+    for (field, value) in fields {
+        let kept = match field.as_str() {
+            "result" => redact_body(&value),
+            "screenshots" if keep_screenshots => value,
+            "screenshots" => {
+                *omitted = true;
+                continue;
+            }
+            _ => redact_texts_only(&value, 2),
+        };
+        redacted.insert(field, kept);
+    }
+    Value::Object(redacted)
+}
+
+/// A probe's latest check of each step (`MonitorProbe.lastMonitoringLog`, keyed by step id) as
+/// people read it (`MonitorRecordEvidence.redactLastChecks`): each as the monitor's logs would
+/// keep it, with the destination `monitor_steps` has for its step.
+pub fn redact_last_checks(
+    last_checks: &Value,
+    monitor_steps: &Value,
+    keep_response_content: bool,
+) -> Value {
+    let redact = |check: &Value, destination: Option<&str>| {
+        to_stored_check(
+            check,
+            None,
+            destination,
+            keep_response_content,
+            keep_response_content,
+        )
+    };
+    let Value::Object(checks) = last_checks else {
+        return redact(last_checks, None);
+    };
+    checks
+        .iter()
+        .map(|(step_id, check)| {
+            let step = find_check_step(monitor_steps, step_id);
+            let destination = step.and_then(configured_destination_of_step);
+            (step_id.clone(), redact(check, destination.as_deref()))
+        })
+        .collect()
+}
+
+/// The step of `monitor_steps` a check names (`MonitorRecordEvidence.findCheckStep`).
+pub fn find_check_step<'a>(
+    monitor_steps: &'a Value,
+    step_id: &str,
+) -> Option<&'a Map<String, Value>> {
+    monitor_steps
+        .pointer("/value/monitorStepsInstanceArray")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|step| step.get("value").and_then(Value::as_object))
+        .find(|step| object_id(step.get("id")).as_deref() == Some(step_id))
+}
+
+/// Extracts the configured destination string (URL / Hostname / IP) on `step`
+/// so stored check evidence preserves `{{monitorSecrets.*}}` templates instead
+/// of leaking resolved destination secrets.
+pub fn configured_destination_of_step(step: &Map<String, Value>) -> Option<String> {
+    let dest = step.get("monitorDestination")?;
+    match dest {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Object(obj) => obj
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        _ => None,
+    }
 }
 
 fn redact_check_destination(echoed: &Value, configured_destination: Option<&str>) -> Value {
@@ -895,15 +1019,6 @@ fn redact_check_destination(echoed: &Value, configured_destination: Option<&str>
         return Value::String(redact_url(&echoed_text));
     }
     redact_texts_only(echoed, 1)
-}
-
-fn redact_object_texts(obj: &mut Map<String, Value>) {
-    let keys: Vec<String> = obj.keys().cloned().collect();
-    for key in keys {
-        if let Some(val) = obj.get(&key).cloned() {
-            obj.insert(key, redact_texts_only(&val, 1));
-        }
-    }
 }
 
 fn redact_texts_only(value: &Value, depth: usize) -> Value {
@@ -1044,6 +1159,100 @@ mod tests {
         assert!(omitted.get("responseBody").is_none());
         assert!(omitted.get("responseHeaders").is_none());
         assert_eq!(omitted["isResponseContentOmitted"], true);
+    }
+
+    #[test]
+    fn a_json_text_loses_the_values_of_its_sensitive_fields_and_is_otherwise_as_written() {
+        let text = r#" { "b" : 1.50, "a": {"Password" : "x\"}y", "list":[{"e\u006dail":"é"},"pin\": 1"]},
+  "session":{"id":[1,"]"],"u":{}}, "auth":null,"code": 200, "z":"é", "sig": [ ] }"#;
+        let masked = r#" { "b" : 1.50, "a": {"Password" : "[REDACTED]", "list":[{"e\u006dail":"[REDACTED]"},"pin\": 1"]},
+  "session":"[REDACTED]", "auth":"[REDACTED]","code": 200, "z":"é", "sig": "[REDACTED]" }"#;
+        assert_eq!(mask_sensitive_json_text_values(text), masked);
+        assert_eq!(mask_sensitive_json_text_values(masked), masked);
+        assert_eq!(
+            mask_sensitive_json_text_values(r#"[{"pwd":-1e5},{"pwd":true}]"#),
+            r#"[{"pwd":"[REDACTED]"},{"pwd":"[REDACTED]"}]"#
+        );
+        // Not one whole object or list: the text rules alone read it.
+        for text in [
+            "",
+            "{",
+            r#"{"pwd":"x""#,
+            r#"{"pwd":"x"} {}"#,
+            r#""pwd""#,
+            "pwd=1",
+        ] {
+            assert_eq!(mask_sensitive_json_text_values(text), text);
+        }
+    }
+
+    #[test]
+    fn a_large_json_body_is_masked_too_up_to_what_node_reads() {
+        let filler = "é".repeat(1024 * 1024);
+        let body = format!(r#"{{"filler":"{filler}","mobile":"+1 555 0100"}}"#);
+        assert!(mask_sensitive_json_text_values(&body).ends_with(r#","mobile":"[REDACTED]"}"#));
+        let body = body.replace('é', "xx");
+        assert!(mask_sensitive_json_text_values(&body).ends_with(r#""+1 555 0100"}"#));
+    }
+
+    #[test]
+    fn last_checks_are_masked_step_by_step_with_the_destination_each_was_written_with() {
+        let step = |id: Value, destination: Value| json!({"value": {"id": id, "monitorDestination": destination}});
+        let steps = json!({"value": {"monitorStepsInstanceArray": [
+            step(json!("one"), json!({"_type": "URL", "value": "https://{{monitorSecrets.H}}/?sig=1"})),
+            step(json!({"_type": "ObjectID", "value": "two"}), json!("10.0.0.1")),
+        ]}});
+        let check = json!({
+            "monitorDestination": {"_type": "URL", "value": "https://hidden.example.com/?sig=1"},
+            "responseHeaders": {"Set-Cookie": "sid=1", "content-type": "text/html"},
+            "responseBody": {"user": {"email": "jane@example.com", "plan": "free"}},
+            "customCodeMonitorResponse": {
+                "result": "{\"token\": \"t\"}", "logMessages": ["mail to jane@example.com"],
+            },
+            "syntheticMonitorResponse": {"screenshots": {"home": "iVBOR"}, "result": {"pin": 1}},
+            "evaluationSummary": {"events": [{"message": "Bearer abc.def.ghi"}]},
+        });
+        let last = json!({"one": check, "two": check, "gone": check, "text": "jane@example.com"});
+
+        let seen = redact_last_checks(&last, &steps, true);
+        let destinations =
+            ["one", "two", "gone"].map(|step| seen[step]["monitorDestination"].clone());
+        assert_eq!(
+            destinations,
+            [
+                json!("https://{{monitorSecrets.H}}/?sig=[REDACTED]"),
+                json!("10.0.0.1"),
+                json!("https://hidden.example.com/?sig=[REDACTED]"),
+            ]
+        );
+        assert_eq!(seen["text"], "[REDACTED]");
+        let one = &seen["one"];
+        assert_eq!(
+            one["responseHeaders"],
+            json!({"Set-Cookie": "[REDACTED]", "content-type": "text/html"})
+        );
+        let user = json!({"user": {"email": "[REDACTED]", "plan": "free"}});
+        assert_eq!(one["responseBody"], user);
+        assert_eq!(
+            one["customCodeMonitorResponse"],
+            json!({"result": "{\"token\": \"[REDACTED]\"}", "logMessages": ["mail to [REDACTED]"]})
+        );
+        assert_eq!(
+            one["syntheticMonitorResponse"],
+            json!({"screenshots": {"home": "iVBOR"}, "result": {"pin": "[REDACTED]"}})
+        );
+        assert_eq!(
+            one["evaluationSummary"],
+            json!({"events": [{"message": "Bearer [REDACTED]"}]})
+        );
+        assert_eq!(one.get("isResponseContentOmitted"), None);
+
+        let seen = redact_last_checks(&last, &Value::Null, false);
+        for left_out in ["responseHeaders", "responseBody"] {
+            assert_eq!(seen["one"].get(left_out), None);
+        }
+        assert_eq!(seen["one"]["isResponseContentOmitted"], true);
+        assert_eq!(redact_last_checks(&json!({}), &steps, true), json!({}));
     }
 
     #[test]

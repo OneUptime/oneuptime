@@ -98,34 +98,6 @@ pub(super) fn is_valid_subscriber_teams_webhook(raw: &str) -> bool {
         || host.ends_with(".office365.com")
 }
 
-pub(super) fn validate_subscriber_generic_webhook(raw: &str) -> Result<(), DbError> {
-    let Ok(parsed) = Url::parse(raw.trim()) else {
-        return Err(DbError::BadData(
-            "Invalid subscriber webhook URL.".to_string(),
-        ));
-    };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(DbError::BadData(
-            "Invalid subscriber webhook URL.".to_string(),
-        ));
-    }
-    let Some(host) = parsed.host_str() else {
-        return Err(DbError::BadData(
-            "Invalid subscriber webhook URL.".to_string(),
-        ));
-    };
-    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
-        return Err(DbError::BadData("Webhook URL is not allowed.".to_string()));
-    }
-    if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
-        if classify_ip(ip) != AddressTier::Public {
-            return Err(DbError::BadData("Webhook URL is not allowed.".to_string()));
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn subscriber_holds_contact(row: &PgRow, now: DateTime<Utc>) -> bool {
     if row.get("isUnsubscribed").and_then(Value::as_bool) == Some(true) {
         return false;
@@ -160,6 +132,8 @@ pub struct StatusPageSubscriberHooks {
     pub(super) postgres: Option<PgPool>,
     /// What sends a new subscriber its confirmation or its welcome (`onCreateSuccess`).
     pub(super) messages: StatusPageSubscriberMessagesRelay,
+    /// Where a subscriber's webhook may be.
+    pub(super) webhook_addresses: WebhookAddresses,
 }
 
 /// What an update that turns a cancelled subscription back on is told when another subscription
@@ -232,6 +206,7 @@ impl StatusPageSubscriberHooks {
             billing_enabled,
             postgres,
             messages: StatusPageSubscriberMessagesRelay::default(),
+            webhook_addresses: WebhookAddresses::default(),
         }
     }
 
@@ -239,6 +214,42 @@ impl StatusPageSubscriberHooks {
     pub fn with_messages(mut self, messages: StatusPageSubscriberMessagesRelay) -> Self {
         self.messages = messages;
         self
+    }
+
+    /// The same, a webhook allowed where `webhook_addresses` says.
+    pub fn with_webhook_addresses(mut self, webhook_addresses: WebhookAddresses) -> Self {
+        self.webhook_addresses = webhook_addresses;
+        self
+    }
+
+    /// Node's `checkWebhookTargetsAllowed`: a webhook an update writes is one that each of its
+    /// subscribers may have, whoever makes the update. One the team added may be where the
+    /// team's own webhooks may; one who signed up on the status page is told of nothing but the
+    /// public internet. The subscribers are the rows the update writes, and it is held to them.
+    async fn check_webhook_on_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let Some(webhook) = extract_str(update_by.data.get("subscriberWebhook")) else {
+            return Ok(());
+        };
+        let select = object_of([("_id", json!(true)), ("isAddedByTeam", json!(true))]);
+        let subscribers = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        let is_the_teams =
+            |subscriber: &PgRow| subscriber.get("isAddedByTeam") == Some(&Value::Bool(true));
+        if !subscribers.iter().all(is_the_teams) {
+            self.webhook_addresses
+                .check_a_signed_up_subscribers(&webhook)
+                .await?;
+        }
+        if subscribers.iter().any(is_the_teams) {
+            self.webhook_addresses.check_a_teams(&webhook).await?;
+        }
+        Ok(())
     }
 
     /// Node's `checkContactsNotTakenWhenSubscribedAgain`: an update that turns cancelled
@@ -537,6 +548,16 @@ impl ModelHooks for StatusPageSubscriberHooks {
 
         let replaced_ids =
             collect_duplicate_or_replaced_subscribers(ctx, &status_page_id, &contacts).await?;
+        if let Some((_, webhook)) = contacts.iter().find(|(col, _)| *col == "subscriberWebhook") {
+            self.webhook_addresses.check_a_teams(webhook).await?;
+        }
+
+        // Whoever signs up on a status page is written by its own route. Every other create is
+        // the team's: in the Dashboard, with an API key or by a workflow, which only the first
+        // of leaves a Created By (Node's `onBeforeCreate`).
+        create_by
+            .data
+            .insert("isAddedByTeam".to_string(), Value::Bool(true));
 
         // Confirmation default (matches StatusPageSubscriberService.ts):
         // Email subscribers start unconfirmed unless explicitly confirmed already;
@@ -662,11 +683,9 @@ impl ModelHooks for StatusPageSubscriberHooks {
                 ));
             }
         }
-        if let Some(w) = extract_str(update_by.data.get("subscriberWebhook")) {
-            validate_subscriber_generic_webhook(&w)?;
-        }
 
         Self::check_resources_on_update(ctx, &mut update_by).await?;
+        self.check_webhook_on_update(ctx, &mut update_by).await?;
 
         // A cancelled subscription turned back on, where its contact is taken.
         if update_by.data.get("isUnsubscribed") == Some(&Value::Bool(false)) {
@@ -1234,9 +1253,6 @@ async fn extract_and_validate_subscriber_contacts(
         }
     }
     let webhook = extract_str(create_by.data.get("subscriberWebhook"));
-    if let Some(ref w) = webhook {
-        validate_subscriber_generic_webhook(w)?;
-    }
 
     if email.is_none() && phone.is_none() && slack.is_none() && teams.is_none() && webhook.is_none()
     {
@@ -1430,13 +1446,6 @@ mod tests {
             "https://evil.example/webhook"
         ));
         assert!(!is_valid_subscriber_teams_webhook("not-a-url"));
-
-        assert!(validate_subscriber_generic_webhook("https://hooks.example.com/notify").is_ok());
-        assert!(validate_subscriber_generic_webhook("not-a-url").is_err());
-        assert!(validate_subscriber_generic_webhook("ftp://hooks.example.com/notify").is_err());
-        assert!(validate_subscriber_generic_webhook("http://localhost:8080/hook").is_err());
-        assert!(validate_subscriber_generic_webhook("http://127.0.0.1/hook").is_err());
-        assert!(validate_subscriber_generic_webhook("http://169.254.169.254/latest").is_err());
 
         let now = Utc::now();
         let unsub = json!({ "isUnsubscribed": true })

@@ -68,6 +68,190 @@ pub(super) fn read_first_layer_rotation(misc: &Map<String, Value>) -> Result<Val
     }))
 }
 
+/// Who takes turns in a new schedule from the start, and how long each turn lasts
+/// (`ScheduleFirstLayer`).
+struct FirstLayer {
+    users: Vec<String>,
+    rotation: Value,
+}
+
+/// The first layer the create asks for in its misc data (`readScheduleFirstLayer`); none when
+/// it names nobody. The rotation is checked even then: a bad value is a mistake.
+fn read_first_layer(misc: &Map<String, Value>) -> Result<Option<FirstLayer>, DbError> {
+    let rotation = read_rotation_of_new_layer(&read_first_layer_rotation(misc)?)?;
+    let users = read_misc_id_list(misc, SCHEDULE_FIRST_LAYER_USERS_KEY, "user")?;
+    Ok((!users.is_empty()).then_some(FirstLayer { users, rotation }))
+}
+
+/// "Layer 1" as a new layer starts (`buildNewScheduleLayer`): on call around the clock from
+/// this minute, its first hand-off one rotation later at the same time of day in `timezone`.
+fn first_layer_data(
+    project_id: &str,
+    schedule_id: &str,
+    rotation: &Value,
+    timezone: Option<&str>,
+    now: DateTime<Utc>,
+) -> Map<String, Value> {
+    let starts_at = now
+        .duration_trunc(ChronoDuration::minutes(1))
+        .unwrap_or(now);
+    let hand_off = step_rotation(
+        starts_at,
+        rotation_of(Some(rotation)),
+        parse_timezone(timezone),
+        1,
+    );
+    let moment = |at: DateTime<Utc>| json!(at.to_rfc3339_opts(SecondsFormat::Millis, true));
+    object([
+        ("projectId", json!(project_id)),
+        ("onCallDutyPolicyScheduleId", json!(schedule_id)),
+        ("name", json!("Layer 1")),
+        ("startsAt", moment(starts_at)),
+        ("handOffTime", moment(hand_off)),
+        ("rotation", rotation.clone()),
+    ])
+}
+
+/// Refuses a first layer that could not be added, before the schedule is saved
+/// (`checkFirstLayerCanBeAdded`): the caller adds the layer and its people themselves, and
+/// everybody picked is a member of the project.
+async fn check_first_layer_can_be_added(
+    ctx: HookContext<'_>,
+    create_by: &CreateBy,
+    first_layer: &FirstLayer,
+) -> Result<(), DbError> {
+    let props = &create_by.props;
+    let Some(project_id) = project_of(&create_by.data, props.tenant_id.as_deref()) else {
+        return refuse("A project is required to add people to a new on-call schedule.");
+    };
+    if !props.is_root && !props.is_master_admin {
+        // Any schedule's id checks the same rights; the new one's is not known yet.
+        let mut layer = first_layer_data(
+            &project_id,
+            RULE_RBAC_PLACEHOLDER_ID,
+            &first_layer.rotation,
+            None,
+            Utc::now(),
+        );
+        layer.insert("order".to_string(), json!(1));
+        let person = object([
+            ("projectId", json!(project_id)),
+            (
+                "onCallDutyPolicyScheduleId",
+                json!(RULE_RBAC_PLACEHOLDER_ID),
+            ),
+            (
+                "onCallDutyPolicyScheduleLayerId",
+                json!(RULE_RBAC_PLACEHOLDER_ID),
+            ),
+            ("userId", json!(RULE_RBAC_PLACEHOLDER_ID)),
+            ("order", json!(1)),
+        ]);
+        for (name, row) in [
+            ("OnCallDutyPolicyScheduleLayer", &layer),
+            ("OnCallDutyPolicyScheduleLayerUser", &person),
+        ] {
+            ctx.service
+                .rbac()
+                .check_create_permission(table(name)?, row, props, Vec::new())?;
+        }
+    }
+    let members = ctx
+        .service
+        .find_by(
+            table("TeamMember")?,
+            object([
+                ("projectId", json!(project_id)),
+                (
+                    "userId",
+                    json!({"_type": "Includes", "value": first_layer.users}),
+                ),
+            ]),
+            Some(&object([("userId", json!(true))])),
+            None,
+            0,
+            LIMIT_PER_PROJECT,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    let members: HashSet<String> = members
+        .rows
+        .iter()
+        .filter_map(|member| member.get("userId").and_then(read_id))
+        .map(|user| user.to_lowercase())
+        .collect();
+    if first_layer.users.iter().any(|user| !members.contains(user)) {
+        return refuse("Some of the people picked to take turns are not members of this project.");
+    }
+    Ok(())
+}
+
+/// Adds the first layer of a schedule just created, with the people who take turns in it, in
+/// order (`addFirstLayer`), as the caller: with the same roster and messages as a layer and
+/// people added by hand. The schedule is saved already, so nothing here fails it: a person who
+/// cannot be added is logged and left out, and the others still take their turns.
+async fn add_first_layer(
+    ctx: HookContext<'_>,
+    schedule: &PgRow,
+    first_layer: &FirstLayer,
+    props: &InteractionProps,
+) {
+    let ids = (
+        schedule.get("_id").and_then(read_id),
+        project_of(schedule, props.tenant_id.as_deref()),
+    );
+    let (Some(schedule_id), Some(project_id)) = ids else {
+        error!("The first layer of a new on-call schedule was not added: the schedule has no id or project");
+        return;
+    };
+    let layer = first_layer_data(
+        &project_id,
+        &schedule_id,
+        &first_layer.rotation,
+        schedule.get("timezone").and_then(Value::as_str),
+        Utc::now(),
+    );
+    let layer_id = match create_as(ctx, "OnCallDutyPolicyScheduleLayer", layer, props).await {
+        Ok(layer_id) => layer_id,
+        Err(err) => {
+            error!(%schedule_id, %project_id, error = %err, "Error adding the first layer of a new on-call schedule");
+            return;
+        }
+    };
+    // One at a time: with no turn given, each takes the last.
+    for user_id in &first_layer.users {
+        let person = object([
+            ("projectId", json!(project_id)),
+            ("onCallDutyPolicyScheduleId", json!(schedule_id)),
+            ("onCallDutyPolicyScheduleLayerId", json!(layer_id)),
+            ("userId", json!(user_id)),
+        ]);
+        let added = create_as(ctx, "OnCallDutyPolicyScheduleLayerUser", person, props).await;
+        if let Err(err) = added {
+            error!(%schedule_id, %project_id, %layer_id, %user_id, error = %err, "Error adding a person to the first layer of a new on-call schedule");
+        }
+    }
+}
+
+/// Makes a row as `props`, and gives its id.
+async fn create_as(
+    ctx: HookContext<'_>,
+    name: &str,
+    data: Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<String, DbError> {
+    let created = ctx
+        .service
+        .create(table(name)?, data, props, Vec::new())
+        .await?;
+    created
+        .record
+        .get("_id")
+        .and_then(read_id)
+        .ok_or_else(|| DbError::Database(format!("The new {name} has no id.")))
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct ScheduleTimezoneChangeCarryForward {
     pub(super) entries: Vec<(Uuid, Tz, Tz)>,
@@ -88,32 +272,8 @@ impl ModelHooks for ScheduleHooks {
         ctx: HookContext<'_>,
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let _rotation = read_first_layer_rotation(&create_by.misc_data_props)?;
-        let users = read_misc_id_list(
-            &create_by.misc_data_props,
-            SCHEDULE_FIRST_LAYER_USERS_KEY,
-            "user",
-        )?;
-        if !users.is_empty() && !create_by.props.is_root && !create_by.props.is_master_admin {
-            if let Some(project_id) =
-                project_of(&create_by.data, create_by.props.tenant_id.as_deref())
-            {
-                let mut layer_placeholder = Map::new();
-                layer_placeholder.insert("projectId".to_string(), json!(project_id));
-                layer_placeholder.insert(
-                    "onCallDutyPolicyScheduleId".to_string(),
-                    json!(RULE_RBAC_PLACEHOLDER_ID),
-                );
-                layer_placeholder.insert("name".to_string(), json!("Layer 1"));
-                layer_placeholder.insert("order".to_string(), json!(1));
-                let layer_table = table("OnCallDutyPolicyScheduleLayer")?;
-                ctx.service.rbac().check_create_permission(
-                    layer_table,
-                    &layer_placeholder,
-                    &create_by.props,
-                    Vec::new(),
-                )?;
-            }
+        if let Some(first_layer) = read_first_layer(&create_by.misc_data_props)? {
+            check_first_layer_can_be_added(ctx, &create_by, &first_layer).await?;
         }
         Ok(OnCreate::new(create_by))
     }
@@ -124,107 +284,8 @@ impl ModelHooks for ScheduleHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let users = read_misc_id_list(
-            &on_create.create_by.misc_data_props,
-            SCHEDULE_FIRST_LAYER_USERS_KEY,
-            "user",
-        )
-        .unwrap_or_default();
-        if users.is_empty() {
-            return Ok(created);
-        }
-        let rotation = read_first_layer_rotation(&on_create.create_by.misc_data_props)
-            .unwrap_or_else(|_| default_first_layer_rotation());
-        let Some(schedule_id) = created.get("_id").and_then(read_id) else {
-            return Ok(created);
-        };
-        let Some(project_id) = project_of(&created, on_create.create_by.props.tenant_id.as_deref())
-        else {
-            return Ok(created);
-        };
-        let root = InteractionProps::root();
-        let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-        let layer_table = table("OnCallDutyPolicyScheduleLayer")?;
-        let mut layer_data = object([
-            ("projectId", json!(project_id)),
-            ("onCallDutyPolicyScheduleId", json!(schedule_id)),
-            ("name", json!("Layer 1")),
-            ("order", json!(1)),
-            ("startsAt", json!(now_iso)),
-            ("handOffTime", json!(now_iso)),
-            ("rotation", rotation),
-            (
-                "restrictionTimes",
-                json!({
-                    "_type": "RestrictionTimes",
-                    "value": {
-                        "restrictionType": "None",
-                        "dayRestrictionTimes": null,
-                        "weeklyRestrictionTimes": []
-                    }
-                }),
-            ),
-        ]);
-        if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
-            layer_data.insert("createdByUserId".to_string(), json!(uid));
-        }
-        let created_layer = ctx
-            .service
-            .create(layer_table, layer_data, &root, Vec::new())
-            .await?;
-        let Some(layer_id) = created_layer.record.get("_id").and_then(read_id) else {
-            return Ok(created);
-        };
-
-        let layer_user_table = table("OnCallDutyPolicyScheduleLayerUser")?;
-        for (idx, user_id) in users.iter().enumerate() {
-            let mut lu_data = object([
-                ("projectId", json!(project_id)),
-                ("onCallDutyPolicyScheduleId", json!(schedule_id)),
-                ("onCallDutyPolicyScheduleLayerId", json!(layer_id)),
-                ("userId", json!(user_id)),
-                ("order", json!((idx + 1) as i64)),
-            ]);
-            if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
-                lu_data.insert("createdByUserId".to_string(), json!(uid));
-            }
-            let _ = ctx
-                .service
-                .create(layer_user_table, lu_data, &root, Vec::new())
-                .await;
-        }
-
-        // Seed initial roster snapshot in Postgres if available.
-        if let (Some(ref pool), Ok(sched_uuid), Ok(first_uid)) = (
-            &self.postgres,
-            Uuid::parse_str(&schedule_id),
-            Uuid::parse_str(&users[0]),
-        ) {
-            let next_uid = users
-                .get(1)
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .or(Some(first_uid));
-            if let Err(err) = sqlx::query(
-                r#"UPDATE "OnCallDutyPolicySchedule"
-                   SET "currentUserIdOnRoster" = $2,
-                       "nextUserIdOnRoster" = $3,
-                       "rosterStartAt" = NOW(),
-                       "rosterRefreshDueAt" = NOW(),
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(sched_uuid)
-            .bind(first_uid)
-            .bind(next_uid)
-            .execute(pool)
-            .await
-            {
-                tracing::error!(
-                    schedule_id = %sched_uuid,
-                    error = %err,
-                    "Failed updating initial schedule roster snapshot on layer create"
-                );
-            }
+        if let Some(first_layer) = read_first_layer(&on_create.create_by.misc_data_props)? {
+            add_first_layer(ctx, &created, &first_layer, &on_create.create_by.props).await;
         }
         Ok(created)
     }

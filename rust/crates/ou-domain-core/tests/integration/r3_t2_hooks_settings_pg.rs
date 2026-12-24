@@ -4,8 +4,9 @@
 //! - `#16553` (`R3-T2-11`): `CustomNotificationChannelHooks::on_before_update` partial updates preserve `addedToEveryonesRulesAt` and do not enqueue duplicate fan-out jobs.
 //! - `#16557` (`R3-T2-15`): `project-can-send` health & non-fallback Twilio rule on Cloud & self-hosted, `project-products` `neededPlans`, and `telemetry-ingestion-budget` live team/label Valkey counters.
 //! - `#16559` (`R3-T2-17`): `POST /global-config/call-and-sms-gateway/test` returns `responseStatusCode` (200 or `null`).
-//! - `#16560` (`R3-T2-18`): `CloudConnectionHooks::on_create_success` companion telemetry `Service`, multi-recipient `financeAccountingEmail`, and master-admin `POST /notification/recharge`.
+//! - `#16560` (`R3-T2-18`): `CloudConnectionHooks::on_create_success` companion telemetry `Service`, and master-admin `POST /notification/recharge`.
 
+use crate::recorded_recharges::{Asked, RecordedRecharges};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -16,13 +17,6 @@ use fred::interfaces::{KeysInterface, LuaInterface};
 use http_body_util::BodyExt;
 use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
-};
-use ou_billing::{
-    BillingError, BillingProvider, BillingSubscription, ChangePlanOutcome, ChangePlanRequest,
-    ExtendTrialRequest, Invoice, InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult,
-    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
-    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::ValkeyCacheBackend;
 use ou_db_pg::metadata::find_table;
@@ -275,163 +269,6 @@ fn capture_mail_service(pool: &PgPool, outbox: &Arc<CapturedMail>) -> Arc<MailSe
         },
         "https://oneuptime.test/admin".to_string(),
     ))
-}
-
-#[derive(Debug, Default)]
-struct RecordingRechargeBilling {
-    recorded_recipients: Mutex<Vec<Vec<String>>>,
-    charged_amounts: Mutex<Vec<f64>>,
-}
-
-#[async_trait]
-impl BillingProvider for RecordingRechargeBilling {
-    async fn create_customer(&self, _: NewCustomer<'_>) -> Result<String, BillingError> {
-        Ok("cus_test".to_string())
-    }
-    async fn subscribe_to_plan(
-        &self,
-        _: SubscribeToPlan<'_>,
-    ) -> Result<PlanSubscription, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn subscribe_to_metered_plan(
-        &self,
-        _: SubscribeToMeteredPlan<'_>,
-    ) -> Result<MeteredSubscription, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, BillingError> {
-        Ok(true)
-    }
-    async fn cancel_subscription(&self, _: &str) -> Result<(), BillingError> {
-        Ok(())
-    }
-    async fn add_or_update_metered_pricing(
-        &self,
-        _: &str,
-        _: &MeteredPlanPrice,
-        _: u64,
-        _: MeteredUsageWriteOptions<'_>,
-    ) -> Result<(), BillingError> {
-        Ok(())
-    }
-    async fn pay_invoice(&self, id: &str) -> Result<InvoicePaymentResult, BillingError> {
-        Ok(InvoicePaymentResult {
-            invoice_id: id.to_string(),
-            status: "paid".to_string(),
-        })
-    }
-    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
-        Ok(0)
-    }
-    async fn change_plan(
-        &self,
-        _: &str,
-        _: &[SubscriptionItemSpec],
-        _: &str,
-    ) -> Result<BillingSubscription, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn change_plan_full(
-        &self,
-        _: ChangePlanRequest<'_>,
-    ) -> Result<ChangePlanOutcome, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
-        Ok(())
-    }
-    async fn extend_trial(&self, _: &str, _: u32, now_unix: i64) -> Result<i64, BillingError> {
-        Ok(now_unix)
-    }
-    async fn extend_trial_to_date(&self, _: ExtendTrialRequest<'_>) -> Result<(), BillingError> {
-        Ok(())
-    }
-    async fn get_subscription_items(
-        &self,
-        _: &str,
-    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
-        Ok(Vec::new())
-    }
-    async fn get_subscription(&self, id: &str) -> Result<BillingSubscription, BillingError> {
-        Ok(BillingSubscription {
-            id: id.to_string(),
-            customer_id: "cus_test".to_string(),
-            status: "active".to_string(),
-            items: Vec::new(),
-            trial_end: None,
-            collection_method: None,
-        })
-    }
-    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
-        Ok(SubscriptionStatus::Active)
-    }
-    async fn list_subscription_statuses(
-        &self,
-        _: Option<&str>,
-        _: u32,
-    ) -> Result<SubscriptionStatusPage, BillingError> {
-        Ok(SubscriptionStatusPage {
-            subscriptions: Vec::new(),
-            has_more: false,
-        })
-    }
-    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
-        Ok(Vec::new())
-    }
-    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
-        Ok(true)
-    }
-    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
-        Ok(())
-    }
-    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
-        Ok(())
-    }
-    async fn sync_subscription_payment_methods_with_customer_default(
-        &self,
-        _: &str,
-    ) -> Result<Vec<String>, BillingError> {
-        Ok(Vec::new())
-    }
-    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
-        Ok(())
-    }
-    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
-        Ok("seti_secret".to_string())
-    }
-    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
-        Ok(Vec::new())
-    }
-    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
-        Err(BillingError::NotEnabled)
-    }
-    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
-        Ok(())
-    }
-    async fn generate_invoice_and_charge_customer(
-        &self,
-        charge: InvoiceCharge<'_>,
-    ) -> Result<(), BillingError> {
-        self.charged_amounts.lock().push(charge.amount_in_usd);
-        Ok(())
-    }
-    async fn generate_invoice_and_charge_customer_with_email(
-        &self,
-        charge: InvoiceCharge<'_>,
-        email: Option<InvoiceEmailOptions<'_>>,
-    ) -> Result<(), BillingError> {
-        self.charged_amounts.lock().push(charge.amount_in_usd);
-        if let Some(opts) = email {
-            self.recorded_recipients.lock().push(
-                opts.recipient_emails
-                    .iter()
-                    .map(|s| (*s).to_string())
-                    .collect(),
-            );
-        }
-        Ok(())
-    }
 }
 
 /// `#16551` (`R3-T2-09`): All 6 connection `on_before_update` hooks must use caller-scoped
@@ -1829,8 +1666,7 @@ async fn r3_t2_17_call_and_sms_gateway_test_returns_response_status_code() -> Te
 }
 
 /// `#16560` (`R3-T2-18`): `CloudConnectionHooks::on_create_success` creates & links a companion
-/// telemetry `Service`; `auto_recharge` splits multi-address `financeAccountingEmail` on `,` / `;`;
-/// and `POST /api/notification/recharge` allows non-member master admins.
+/// telemetry `Service`; and `POST /api/notification/recharge` allows non-member master admins.
 #[tokio::test]
 async fn r3_t2_18_cloud_connection_service_and_recharge_parity() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -1912,18 +1748,7 @@ async fn r3_t2_18_cloud_connection_service_and_recharge_parity() -> TestResult {
         .await?;
     assert_eq!(svc2_name, "Prod AWS 2");
 
-    // (b) + (c) Multi-recipient financeAccountingEmail splitting + master-admin non-member recharge.
-    sqlx::query(
-        r#"UPDATE "Project"
-           SET "paymentProviderCustomerId" = 'cus_corp',
-               "sendInvoicesByEmail" = true,
-               "financeAccountingEmail" = 'ap@corp.test, billing@corp.test; cfo@corp.test , '
-           WHERE "_id" = $1"#,
-    )
-    .bind(project)
-    .execute(&pool)
-    .await?;
-
+    // (b) Master-admin non-member recharge.
     let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
     resolver.add_project(ProjectAuthState {
         project_id: project.to_string(),
@@ -1945,7 +1770,7 @@ async fn r3_t2_18_cloud_connection_service_and_recharge_parity() -> TestResult {
         exp: None,
     })?;
 
-    let billing = Arc::new(RecordingRechargeBilling::default());
+    let (recharges, balance_recharges) = RecordedRecharges::relayed();
     let mut state = CoreDomainState::with_in_memory_providers(
         CoreDomainConfig {
             billing_enabled: true,
@@ -1954,7 +1779,7 @@ async fn r3_t2_18_cloud_connection_service_and_recharge_parity() -> TestResult {
         resolver,
         Arc::new(PgCoreStore::new(pool.clone())),
     );
-    state.billing_provider = Some(Arc::clone(&billing) as Arc<dyn BillingProvider>);
+    state.balance_recharges = balance_recharges;
     let app = build_router(Arc::new(state));
 
     // Regular non-member is still refused.
@@ -1969,8 +1794,9 @@ async fn r3_t2_18_cloud_connection_service_and_recharge_parity() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(recharges.take(), []);
 
-    // Non-member master admin succeeds and splits financeAccountingEmail into 3 recipients.
+    // Non-member master admin succeeds.
     let (st, ok_body) = send_http(
         &app,
         Method::POST,
@@ -1982,21 +1808,6 @@ async fn r3_t2_18_cloud_connection_service_and_recharge_parity() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{ok_body}");
-    assert_eq!(
-        *billing.recorded_recipients.lock(),
-        vec![vec![
-            "ap@corp.test".to_string(),
-            "billing@corp.test".to_string(),
-            "cfo@corp.test".to_string()
-        ]]
-    );
-    assert_eq!(*billing.charged_amounts.lock(), vec![50.0]);
-    let balance: i32 = sqlx::query_scalar(
-        r#"SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "Project" WHERE "_id" = $1"#,
-    )
-    .bind(project)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(balance, 5000);
+    assert_eq!(recharges.take(), [Asked::SmsOrCall(project, 50.0)]);
     Ok(())
 }

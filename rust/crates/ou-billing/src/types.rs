@@ -92,6 +92,19 @@ impl MarketplaceBalanceType {
     }
 }
 
+/// The name a cloud marketplace goes by, from the word stored for it in
+/// `Project.billingMarketplace` (Node's `CloudMarketplaceUtil.getDisplayName`);
+/// a word that is none of the four is answered as it is.
+pub fn cloud_marketplace_display_name(marketplace: &str) -> &str {
+    match marketplace.trim() {
+        "AWS" => "AWS Marketplace",
+        "Azure" => "Microsoft Marketplace",
+        "GoogleCloud" => "Google Cloud Marketplace",
+        "Vercel" => "Vercel Marketplace",
+        other => other,
+    }
+}
+
 /// A cloud marketplace balance top-up recorded against an active marketplace purchase
 /// (Node's `MarketplaceChargeService.recordBalanceRecharge`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -258,6 +271,19 @@ mod tests {
     use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_marketplace_is_named_as_its_own_pages_name_it() {
+        for (stored, name) in [
+            ("AWS", "AWS Marketplace"),
+            ("Azure", "Microsoft Marketplace"),
+            ("GoogleCloud", "Google Cloud Marketplace"),
+            (" Vercel ", "Vercel Marketplace"),
+            ("Another", "Another"),
+        ] {
+            assert_eq!(cloud_marketplace_display_name(stored), name);
+        }
+    }
 
     #[test]
     fn subscriptions_and_payments_are_written_in_camel_case() -> TestResult {

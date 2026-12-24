@@ -239,6 +239,10 @@ impl StripeBillingProvider {
 
     /// Creates, finalizes, and pays a prepaid Stripe invoice, returning its Stripe invoice ID.
     ///
+    /// The customer's default payment method is charged first, and when it is declined the next
+    /// one, three at most: nobody is there to be asked for another card, and a balance that stays
+    /// empty pages nobody. An invoice none of them pays is voided.
+    ///
     /// When Stripe settles the invoice during finalization (for example, from a customer credit
     /// balance) with no unexpected discount applied, the invoice is already `paid` and no
     /// separate `/invoices/{id}/pay` call is made.
@@ -253,8 +257,14 @@ impl StripeBillingProvider {
         if finalized.is_paid {
             return Ok(finalized.id);
         }
-        if let Err(err) = self.pay_invoice(&finalized.id).await {
-            let _ = self.api().void_invoice(&finalized.id).await;
+        let paid = self
+            .api()
+            .pay_invoice_with_options(charge.customer_id, &finalized.id, false)
+            .await;
+        if let Err(err) = paid {
+            if let Err(error) = self.api().void_invoice(&finalized.id).await {
+                tracing::error!(%error, "Could not void invoice {}, which no payment method paid.", finalized.id);
+            }
             return Err(err);
         }
         Ok(finalized.id)

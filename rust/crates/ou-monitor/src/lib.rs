@@ -23,7 +23,7 @@
 //!   (`IncomingRequestSignature`) and [`server_process_watch`]
 //!   (`ServerProcessWatch`).
 
-pub use ou_monitor_text::{json, record_text};
+pub use ou_monitor_text::{evidence_redaction, json, record_text, subscription_confirmation};
 
 pub mod active_hours;
 mod anomaly;
@@ -38,7 +38,6 @@ pub mod email_addresses;
 mod email_threads;
 pub mod evaluation_summary;
 pub mod evaluator;
-pub mod evidence_redaction;
 pub mod grouping;
 pub mod heartbeat_state;
 pub mod history;
@@ -85,7 +84,6 @@ pub mod snmp_tables;
 pub mod snmp_transceivers;
 pub mod snmp_trap_routing;
 mod stored_check;
-pub mod subscription_confirmation;
 pub mod syslog_device_matcher;
 pub mod telemetry_monitor;
 pub mod url_in_text;

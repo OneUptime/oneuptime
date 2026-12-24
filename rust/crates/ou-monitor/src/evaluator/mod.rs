@@ -28,7 +28,8 @@ use crate::evaluation_summary::{
     SkippedIncomingRequestsNote,
 };
 use crate::evidence_redaction::{
-    redact_json, redact_text, redact_url, strip_agent_credentials, to_stored_check,
+    configured_destination_of_step, redact_json, redact_text, redact_url, strip_agent_credentials,
+    to_stored_check,
 };
 use crate::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,

@@ -8,7 +8,9 @@ use super::postgres_working_hours::{
     DayOfWeek, StoredWindowState,
 };
 use super::{run_18x_data_migration, ClickHouseMigrationContext};
-use crate::data_migrations::{run_data_migrations, DataMigrationStep, GlobalConfigUpdate};
+use crate::data_migrations::{
+    run_data_migrations, DataMigrationReport, DataMigrationStep, GlobalConfigUpdate,
+};
 use crate::global_config::CapacitySeed;
 use crate::run_record::RunRecorder;
 use crate::test_support::{allow, migrated, refuse, TestResult};
@@ -1342,6 +1344,25 @@ async fn postgres_18x_edge_cases_and_refusal_paths() -> TestResult {
     )
     .execute(&pool)
     .await?;
+    let report = run_pending(&pool).await?;
+    assert!(report
+        .ran
+        .iter()
+        .any(|n| n == "AddInstanceIdToGlobalConfig"));
+    assert!(report
+        .ran
+        .iter()
+        .any(|n| n == "RequireTokenToAcknowledgeOnCallPages"));
+    assert!(report
+        .ran
+        .iter()
+        .any(|n| n == "ClearServiceOnProviderLlmCostBudgets"));
+
+    Ok(())
+}
+
+/// Runs the data migrations the database has not recorded, as an upgrade does.
+async fn run_pending(pool: &PgPool) -> Result<DataMigrationReport, String> {
     let messaging = serde_json::Map::new();
     let capacity = CapacitySeed::default();
     let step = DataMigrationStep {
@@ -1356,20 +1377,47 @@ async fn postgres_18x_edge_cases_and_refusal_paths() -> TestResult {
         domain_runner: None,
         lock_wait: Duration::from_secs(5),
     };
-    let recorder = RunRecorder::begin_job("18.8.0");
-    let report = run_data_migrations(&pool, &recorder, &step).await?;
-    assert!(report
-        .ran
-        .iter()
-        .any(|n| n == "AddInstanceIdToGlobalConfig"));
-    assert!(report
-        .ran
-        .iter()
-        .any(|n| n == "RequireTokenToAcknowledgeOnCallPages"));
-    assert!(report
-        .ran
-        .iter()
-        .any(|n| n == "ClearServiceOnProviderLlmCostBudgets"));
+    run_data_migrations(pool, &RunRecorder::begin_job("18.8.0"), &step).await
+}
 
+/// Certificates uploaded while this server kept no end date with them get theirs at the next
+/// upgrade, though what reads the dates ran when the database came from Node (#17012).
+#[tokio::test]
+async fn an_upgrade_reads_when_the_certificates_uploaded_on_this_server_end() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+    let upgrade = ou_db_pg::rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "ReadUploadedCertificateEndDatesAgain")
+        .ok_or("the migration is not registered")?;
+    let upgrade = async || {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(upgrade.sql.as_str()))
+            .execute(&pool)
+            .await?;
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS (SELECT 1 FROM "DataMigrations"
+               WHERE "name" = 'AddCustomCertificateExpiresAt')"#,
+        )
+        .fetch_one(&pool)
+        .await
+    };
+    // Without a certificate to read, it has run and is left at that.
+    assert!(upgrade().await?);
+
+    let (project_id, user_a, user_b, user_c, _team) = seed_18x_core_entities(&pool).await?;
+    seed_18x_working_hours_and_simple(&pool, project_id, user_a, user_b, user_c).await?;
+    assert!(!upgrade().await?);
+    run_pending(&pool).await?;
+    let read: Vec<(String, bool)> = sqlx::query_as(
+        r#"SELECT "fullDomain", "customCertificateExpiresAt" > NOW() FROM (
+               SELECT "fullDomain", "customCertificateExpiresAt" FROM "StatusPageDomain"
+               UNION ALL SELECT "fullDomain", "customCertificateExpiresAt" FROM "DashboardDomain"
+               UNION ALL SELECT "fullDomain", "customCertificateExpiresAt" FROM "FormDomain"
+           ) d WHERE "customCertificateExpiresAt" IS NOT NULL ORDER BY "fullDomain""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let domains = ["dash.example.com", "form.example.com", "status.example.com"];
+    assert_eq!(read, domains.map(|domain| (domain.to_string(), true)));
     Ok(())
 }

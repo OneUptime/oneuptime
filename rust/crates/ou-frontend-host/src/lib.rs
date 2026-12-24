@@ -19,6 +19,7 @@ pub mod spa;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tls;
+pub mod uploaded_certificates;
 
 pub use feeds::{
     calendar_etag, escape_ical_text, escape_xml, fold_ical_line, if_none_match_matches,

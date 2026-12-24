@@ -61,6 +61,7 @@ use ou_db_pg::{
     ReadReplicaRouter, RealtimeEventEmitter, RehashOnUse, SqlxPgExecutor, WorkflowTriggerEmitter,
     WorkspaceMessagingRelay,
 };
+use ou_domain_core::billing_projects::BalanceRechargesRelay;
 use ou_domain_core::hooks::{
     CoreHookDeps, ProjectBillingConfig, PublicNoteApproverReconcilerRelay,
 };
@@ -85,11 +86,13 @@ use ou_domain_platform::data_security::linked_fixes::{
     DataSecurityLinkedFixStarterRelay, DataSecurityLinkedFixes,
 };
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
+use ou_frontend_host::uploaded_certificates::register_uploaded_certificate_hooks;
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::{
     DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, ScheduleRosterRefresherRelay,
-    StatusPageSubscriberMessagesRelay,
+    StatusPageSubscriberMessagesRelay, WebhookAddresses,
 };
+use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
@@ -602,6 +605,8 @@ pub(super) fn register_model_hooks_inner(
     relays: &HookRelays,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
+    // After these: a certificate is checked against the full name they give a new domain.
+    register_uploaded_certificate_hooks(registry)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
         .with_encryption_secret(encryption_secret)
         .with_workspace_messaging(deps.workspace_messaging.clone())
@@ -857,6 +862,11 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
     }
     // The source map upload routes say what is wrong with these settings.
     let source_map_limits = ou_config::SourceMapLimits::from_env(env, &mut Vec::new());
+    // Where the webhooks a project's team writes may be, as when a message is sent to one.
+    let webhook_policy = ssrf_policy_from_webhook_env(
+        env.get("ALLOW_PRIVATE_NETWORK_WEBHOOKS"),
+        env.get("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"),
+    );
     ModelHookDeps::new()
         .with_billing_enabled(crate::billing_enabled(env))
         .with_postgres(datastores.postgres.clone())
@@ -865,6 +875,7 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_source_map_limits(source_map_limits)
         .with_free_plan_limits(free_plan)
         .with_app_version(env.app_version())
+        .with_webhook_addresses(WebhookAddresses::new(webhook_policy))
         .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
             env,
             &mut Vec::new(),
@@ -917,6 +928,9 @@ pub struct AppDatabase {
     pub(super) licensing: LicensingRelay,
     pub(super) enterprise_features: Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>,
     pub(super) billing_provider: BillingProviderRelay,
+    /// What recharges a project's balances for whoever asked: filled once OneUptime AI, which
+    /// recharges the AI credits, is built, where the server bills its projects.
+    pub(super) balance_recharges: BalanceRechargesRelay,
     pub(super) workspace_messaging: WorkspaceMessagingRelay,
     /// What counts and sends a new private user's invitation: filled once the identity routes,
     /// whose mail and counts it uses, are built.
@@ -1003,12 +1017,14 @@ impl AppDatabase {
         );
         let subscription_plans = subscription_plans_from_env(env, env_names);
         let billing_provider: Arc<dyn BillingProvider> = Arc::new(billing_relay.clone());
+        let balance_recharges = BalanceRechargesRelay::default();
         let saas_analytics = Arc::new(SaasAnalytics::from_env(env, module.is_some()));
         let project_billing = ProjectBillingConfig {
             billing_enabled,
             billing_settings: billing_settings.clone(),
             subscription_plans: subscription_plans.clone(),
             billing_provider: Some(Arc::clone(&billing_provider)),
+            balance_recharges: balance_recharges.clone(),
             cache: Some(datastores.cache_backend()),
             pool: Some(datastores.postgres.clone()),
             saas_analytics: Arc::clone(&saas_analytics),
@@ -1255,6 +1271,7 @@ impl AppDatabase {
             licensing,
             enterprise_features,
             billing_provider: billing_relay,
+            balance_recharges,
             workspace_messaging,
             private_user_invitations,
             status_page_subscriber_messages,
@@ -1407,6 +1424,12 @@ impl AppDatabase {
     /// Returns the live [`BillingProvider`] once installed during Enterprise boot, if any.
     pub fn billing_provider(&self) -> Option<Arc<dyn BillingProvider>> {
         self.billing_provider.inner.read().clone()
+    }
+
+    /// Where the project's hooks and the core routes find what recharges a balance for whoever
+    /// asked, for [`crate::balance_recharges`] to fill.
+    pub(crate) fn balance_recharges(&self) -> BalanceRechargesRelay {
+        self.balance_recharges.clone()
     }
 
     /// Hands the project's AI service to the model hooks: a new incident's or alert's

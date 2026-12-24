@@ -230,6 +230,7 @@ where
     core.server_alert_tests =
         server_alert_tests(app, env, datastores, database, edition, cache_backend);
     core.billing_provider = billing_provider;
+    core.balance_recharges = database.balance_recharges();
     core.saas_analytics = database.saas_analytics();
     // A marketplace-billed project's plan change is told to the Enterprise Edition's
     // marketplace billing, as Node's `ProjectService` told `getProjectBillingHooks`.
