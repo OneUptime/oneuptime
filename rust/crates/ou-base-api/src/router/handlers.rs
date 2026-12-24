@@ -735,6 +735,7 @@ pub(super) async fn handle_update_item(
     state: &BaseApiState,
     table: &'static PgTableDescriptor,
     id_param: String,
+    AskedFrom(origin): AskedFrom,
     headers: HeaderMap,
     qp: HashMap<String, String>,
     raw_body: Bytes,
@@ -748,10 +749,11 @@ pub(super) async fn handle_update_item(
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
-    let props = match auth_for(state, headers, qp, Some(body.clone())).await {
+    let mut props = match auth_for(state, headers, qp, Some(body.clone())).await {
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
+    props.request_origin = Some(origin);
     if let Err(e) = assert_product_is_on(state, table, &props).await {
         return error_response(&e, req_id.as_deref());
     }

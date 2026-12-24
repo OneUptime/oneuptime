@@ -3414,6 +3414,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-i18n",
  "ou-runtime",
  "ou-security",
  "ou-testkit",
@@ -4147,6 +4148,7 @@ name = "ou-i18n"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-tz",
  "serde",
  "serde_json",
 ]

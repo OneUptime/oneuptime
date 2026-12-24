@@ -2,16 +2,24 @@
 //! change - `PUT /api/user/:id` - of the CRUD routes over the server's hooks (Node's
 //! `UserService.onUpdateSuccess`): the link that confirms a new address, or word that it is
 //! taken; a changed password; an address a server admin moved, at both ends; and a profile an
-//! admin changed. The emails are read where the mail server would take them.
+//! admin changed. And what every email that warns an account's owner says of the request it is
+//! about, whichever route sent it. The emails are read where the mail server would take them.
 
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::Router;
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
+use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret};
+use ou_auth::oidc::SsrfGuardedOidcHttpFetcher;
+use ou_auth::passkeys::InMemoryChallengeStore;
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::router::{build_identity_router, IdentityAppState};
+use ou_auth::{AuthConfig, HttpProtocol};
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_config::EnvSource;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
@@ -19,6 +27,7 @@ use ou_db_pg::{
 use ou_domain_core::account_emails::{
     AccountEmailHooks, EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY,
 };
+use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_log::EmailLogRow;
@@ -29,6 +38,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
+use ou_notifications::NotificationAccountMailer;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -162,6 +172,8 @@ struct World {
     /// What OneUptime itself writes with, SCIM among it: the same hooks as the routes'.
     service: PgService,
     cache: Arc<LocalCacheBackend>,
+    resolver: Arc<PgAuthResolver>,
+    mail: Arc<MailService>,
     sent: Sent,
 }
 
@@ -186,8 +198,9 @@ async fn world() -> TestResult<Option<World>> {
             .with_cache(hook_cache),
     )?;
     let (mail, sent) = mail_service();
-    hooks.register_additional("User", Arc::new(AccountEmailHooks::with_mail_service(mail)))?;
-    let resolver = PgAuthResolver::with_signing_key(
+    let emails = AccountEmailHooks::with_mail_service(Arc::clone(&mail));
+    hooks.register_additional("User", Arc::new(emails))?;
+    let resolver = Arc::new(PgAuthResolver::with_signing_key(
         pool.clone(),
         PgAuthSettings {
             encryption_secret: Some(SECRET.to_string()),
@@ -198,7 +211,7 @@ async fn world() -> TestResult<Option<World>> {
             enterprise_edition: false,
         },
         SECRET.to_string(),
-    );
+    ));
     let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
     let service_config = PgServiceConfig {
         encryption_secret: SECRET.to_string(),
@@ -207,7 +220,7 @@ async fn world() -> TestResult<Option<World>> {
     };
     let app = BaseApiRouter::build(BaseApiConfig {
         executor: executor.clone(),
-        auth_resolver: Arc::new(resolver),
+        auth_resolver: resolver.clone(),
         service_config: service_config.clone(),
         hooks: HashMap::new(),
         markdown_files_resolver: None,
@@ -219,6 +232,8 @@ async fn world() -> TestResult<Option<World>> {
         app,
         service: PgService::new(executor, service_config),
         cache,
+        resolver,
+        mail,
         sent,
     }))
 }
@@ -338,6 +353,42 @@ impl World {
         let users = find_table("User").ok_or("no User table")?;
         assert_eq!(self.service.update_by(users, update).await?, 1);
         Ok(emails_sent(&self.sent, 2).await)
+    }
+
+    /// The routes of the sign-in pages, and those of the profile's own, over the same database
+    /// and mail server.
+    fn other_routes(&self) -> TestResult<(Router, Router)> {
+        let mailer =
+            NotificationAccountMailer::new((*self.mail).clone(), "https://oneuptime.example.com");
+        let mailer = Arc::new(mailer);
+        let mut config = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, SECRET);
+        // Everybody who signs up then proves their address by email.
+        config.is_billing_enabled = true;
+        let store = PgIdentityStore::new(self.pool.clone(), &config);
+        let identity = IdentityAppState::new(
+            config,
+            Arc::new(store),
+            Arc::new(InMemoryChallengeStore::default()),
+            Arc::new(SsrfGuardedOidcHttpFetcher::default()),
+        )?
+        .with_mailer(mailer.clone());
+        let config = CoreDomainConfig {
+            encryption_secret: SECRET.to_string(),
+            ..CoreDomainConfig::default()
+        };
+        let store = PgCoreStore::new(self.pool.clone()).with_encryption_secret(SECRET);
+        let mut core = CoreDomainState::with_refusing_providers(
+            config,
+            self.resolver.clone(),
+            Arc::new(store),
+            self.cache.clone(),
+            &EnvSource::default(),
+        );
+        core.account_mailer = mailer;
+        Ok((
+            build_identity_router(Arc::new(identity)),
+            build_router(Arc::new(core)),
+        ))
     }
 
     async fn text<T>(&self, sql: &str, id: &str) -> TestResult<T>
@@ -664,4 +715,155 @@ async fn an_accounts_person_is_emailed_what_changed_of_it() -> TestResult {
     an_address_and_a_profile_a_server_admin_changed_are_told_to_their_person(&world).await?;
     who_moved_an_address_is_named_by_role_whatever_the_request_says(&world).await?;
     verifying_email_via_user_update_seeds_default_notification_settings(&world).await
+}
+
+/// The one email a request of `by`'s browser sends, `body` to `uri` of `app`.
+async fn email_of(
+    (world, by): (&World, &Person),
+    app: &Router,
+    (method, uri): (Method, &str),
+    body: Value,
+) -> TestResult<EmailMessage> {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {}", by.token))
+        .header("x-forwarded-for", "203.0.113.24")
+        .header(
+            "user-agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+        )
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let response = app.clone().oneshot(request).await?;
+    let status = response.status();
+    let answer = response.into_body().collect().await?.to_bytes();
+    let answer = String::from_utf8_lossy(&answer);
+    assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
+    let mut sent = emails_sent(&world.sent, 1).await;
+    Ok(sent.pop().ok_or("no email")?)
+}
+
+/// Whoever is told of a request - somebody signed up with their address, asked to move an account
+/// to it, moved theirs away, changed its password or made its backup codes - tells a stranger's
+/// from their own by when it was made, from which address and on which device. Every email of the
+/// kind is asked for here as its page asks for it: a new one is added to the list.
+#[tokio::test]
+async fn an_email_that_warns_an_owner_says_when_and_from_where() -> TestResult {
+    let Some(world) = world().await? else {
+        return Ok(());
+    };
+    let (identity, core) = world.other_routes()?;
+    let zoe = world.person("zoe", (false, true)).await?;
+    world.person("max", (false, true)).await?;
+    // They chose neither a time zone nor a clock.
+    sqlx::query(r#"UPDATE "User" SET "timezone" = NULL"#)
+        .execute(&world.pool)
+        .await?;
+    let secret = generate_totp_secret();
+    let authenticator: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "UserTotpAuth" ("version", "userId", "name", "twoFactorSecret", "twoFactorOtpUrl", "isVerified")
+           VALUES (1, $1::uuid, 'Phone', $2, 'otpauth://totp/x', false) RETURNING "_id""#,
+    )
+    .bind(&zoe.id)
+    .bind(&secret)
+    .fetch_one(&world.pool)
+    .await?;
+    let profile = format!("/api/user/{}", zoe.id);
+    let profile = (Method::PUT, profile.as_str());
+    let asking = (&world, &zoe);
+
+    let sign_up = json!({
+        "data": { "email": "zoe@example.com", "password": NEW_PASSWORD, "name": "Somebody" },
+    });
+    let signed_up = (Method::POST, "/api/identity/signup");
+    let signed_up = email_of(asking, &identity, signed_up, sign_up).await?;
+    let taken = json!({ "data": { "email": "max@example.com" } });
+    let taken = email_of(asking, &world.app, profile.clone(), taken).await?;
+    let confirm = json!({ "data": { "email": "zoe@new.example.org" } });
+    let confirm = email_of(asking, &world.app, profile.clone(), confirm).await?;
+    let link: String = world
+        .text(
+            r#"SELECT "token"::text FROM "EmailVerificationToken" WHERE "userId" = $1::uuid AND "email" = 'zoe@new.example.org'"#,
+            &zoe.id,
+        )
+        .await?;
+    let confirmed = (Method::POST, "/api/identity/verify-email");
+    let moved = email_of(asking, &identity, confirmed, json!({ "token": link })).await?;
+    let now = u64::try_from(chrono::Utc::now().timestamp())?;
+    let code = json!({ "id": authenticator, "code": generate_totp_code(&secret, now)? });
+    let validated = (Method::POST, "/api/user-totp-auth/validate");
+    let created = email_of(asking, &core, validated, code).await?;
+    let again = (Method::POST, "/api/user-two-factor-backup-code/generate");
+    let replaced = email_of(asking, &core, again, json!({})).await?;
+    // The last one: a new password signs its person out everywhere.
+    let password = json!({ "data": { "password": NEW_PASSWORD } });
+    let password = email_of(asking, &world.app, profile, password).await?;
+
+    let now = chrono::Utc::now();
+    let minutes: Vec<String> = (0..10)
+        .map(|ago| now - chrono::Duration::minutes(ago))
+        .map(|at| at.format("%b %-d, %Y, %-I:%M %p UTC").to_string())
+        .collect();
+    let two_factor_page = "https://oneuptime.example.com/dashboard/user-profile/two-factor-auth";
+    for (email, to, subject, says) in [
+        (
+            &signed_up,
+            "zoe@example.com",
+            "You already have a OneUptime account",
+            &["Details of the sign-up:"][..],
+        ),
+        (
+            &taken,
+            "max@example.com",
+            "This address already has a OneUptime account",
+            &[],
+        ),
+        (
+            &confirm,
+            "zoe@new.example.org",
+            "Confirm your new OneUptime email address",
+            &[],
+        ),
+        (
+            &moved,
+            "zoe@example.com",
+            "Your OneUptime email address was changed",
+            &[
+                "z•••@n•••.org",
+                "someone who was signed in to your account moved it to an address of their own",
+            ],
+        ),
+        (
+            &created,
+            "zoe@new.example.org",
+            "Backup codes were created for your OneUptime account",
+            &[two_factor_page],
+        ),
+        (
+            &replaced,
+            "zoe@new.example.org",
+            "Your OneUptime two factor backup codes were replaced",
+            &[two_factor_page, "Manage two factor authentication"],
+        ),
+        (
+            &password,
+            "zoe@new.example.org",
+            "Password Changed.",
+            &["/accounts/forgot-password"],
+        ),
+    ] {
+        assert_eq!((email.to.as_str(), email.subject.as_str()), (to, subject));
+        let html = &email.html;
+        assert!(
+            minutes.iter().any(|minute| html.contains(minute.as_str())),
+            "{subject}: when? {html}"
+        );
+        for said in ["203.0.113.24", "Chrome 130 on macOS"].iter().chain(says) {
+            assert!(html.contains(said), "{subject}: {said}? {html}");
+        }
+    }
+    // Whoever reads the mailbox an account left may be somebody else by now.
+    assert!(!moved.html.contains("zoe@new.example.org"));
+    Ok(())
 }

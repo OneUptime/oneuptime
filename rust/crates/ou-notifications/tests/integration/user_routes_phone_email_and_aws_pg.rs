@@ -41,10 +41,9 @@ use ou_notifications::aws_credentials::{
 };
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_senders::{
-    send_account_security_email, send_confirm_status_page_subscription,
-    send_manage_status_page_subscription, send_private_user_invitation,
-    send_subscribed_to_status_page, send_team_member_invitation, send_transactional_template,
-    AccountSecurityEmail, PrivateUserInvitationEmail, StatusPageSubscriptionEmail,
+    send_confirm_status_page_subscription, send_manage_status_page_subscription,
+    send_private_user_invitation, send_subscribed_to_status_page, send_team_member_invitation,
+    send_transactional_template, PrivateUserInvitationEmail, StatusPageSubscriptionEmail,
     TeamInvitationEmail,
 };
 use ou_notifications::email_service::{
@@ -1321,20 +1320,6 @@ async fn email_events_senders_and_settings_end_to_end() -> TestResult {
         &opts,
     )
     .await?;
-    send_account_security_email(
-        &mail,
-        "ConfirmEmailChange.hbs",
-        "Confirm your email change",
-        &AccountSecurityEmail {
-            to_email: "sec@example.test",
-            home_url: PUBLIC_BASE,
-            action_url: Some("https://oneuptime.test/confirm"),
-            new_email: Some("new@example.test"),
-            old_email: Some("old@example.test"),
-            remaining_codes: Some(4),
-        },
-    )
-    .await?;
     let mut tx_vars = Map::new();
     tx_vars.insert("subject".to_owned(), json!("Advisory"));
     tx_vars.insert("message".to_owned(), json!("Please upgrade."));
@@ -1347,7 +1332,7 @@ async fn email_events_senders_and_settings_end_to_end() -> TestResult {
         &opts,
     )
     .await?;
-    assert_eq!(sent.lock().len(), 7);
+    assert_eq!(sent.lock().len(), 6);
 
     // 3) `email_settings`: `is_aws_role_arn` & `project_smtp_config_to_email_server`
     assert!(is_aws_role_arn(

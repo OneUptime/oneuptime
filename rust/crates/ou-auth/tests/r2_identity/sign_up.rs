@@ -186,12 +186,23 @@ async fn a_new_address_gets_an_unverified_account_and_its_welcome() -> TestResul
 
 async fn a_taken_address_is_told_someone_tried_to_sign_up_with_it() -> TestResult {
     let app = App::cloud()?;
-    let before = user("ada@example.com", "Existing-Password-1")?;
+    let mut before = user("ada@example.com", "Existing-Password-1")?;
+    before.timezone = Some("Asia/Kolkata".to_string());
+    before.clock_format = Some("24-hour".to_string());
     app.store.upsert_user(before.clone()).await?;
 
-    let (status, _, _) = app
-        .post("/api/identity/signup", sign_up("ada@example.com"))
-        .await?;
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/identity/signup")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", "203.0.113.24")
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0",
+        )
+        .body(Body::from(sign_up("ada@example.com").to_string()))?;
+    let asked = Utc::now();
+    let (status, _, _) = app.send(request).await?;
     assert_eq!(status, StatusCode::OK);
     let sent = app.outbox().await?;
     assert_eq!(sent.len(), 1, "{sent:?}");
@@ -202,6 +213,17 @@ async fn a_taken_address_is_told_someone_tried_to_sign_up_with_it() -> TestResul
         sent[0].link.as_deref(),
         Some("https://oneuptime.example.com/accounts/login")
     );
+    // When, on her own clock, from which address and on which device: how she tells a stranger's
+    // sign-up from her own.
+    let origins = app.mailer.origins();
+    assert_eq!(origins.len(), 1);
+    assert_eq!(origins[0].request_ip_address, "203.0.113.24");
+    assert_eq!(origins[0].request_device, "Firefox 130 on Linux");
+    let minutes = [asked, Utc::now()].map(|at| {
+        let there = at + Duration::minutes(5 * 60 + 30);
+        there.format("%b %-d, %Y, %H:%M IST").to_string()
+    });
+    assert!(minutes.contains(&origins[0].requested_at), "{origins:?}");
     // Nothing about the account changed.
     let after = app.account("ada@example.com").await?;
     assert_eq!(serde_json::to_value(after)?, serde_json::to_value(before)?);

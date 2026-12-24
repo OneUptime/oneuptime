@@ -7,9 +7,11 @@ use crate::support::*;
 use axum::http::StatusCode;
 use ou_auth::account_links::hash_link_token;
 use ou_auth::account_mail::{
-    AccountMailError, AccountMailKind, InMemoryAccountMailer, UndeliveredAccountMailer,
+    AccountMailError, AccountMailKind, AccountSecurityEvent, AccountSecurityMail,
+    InMemoryAccountMailer, UndeliveredAccountMailer,
 };
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, hash_backup_code};
+use ou_auth::request_origin::RequestOriginEmailVars;
 use ou_auth::HttpProtocol;
 use ou_base_api::UserSessionClaims;
 use ou_crypto::{generate_password_salt, hash_password, legacy_hash_bare, verify_password};
@@ -24,6 +26,7 @@ use ou_domain_core::{
     CoreDomainConfig, ProjectRecord, UserRecord, UserTotpAuthenticator, UserWebAuthnCredential,
 };
 use serde_json::json;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 const PASSWORD: &str = "correct horse battery";
@@ -1261,6 +1264,83 @@ async fn unverified_webauthn_registration_stubs_are_not_mounted() -> TestResult 
         .send()
         .await?;
     assert_eq!(verify.status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+/// What is done with how somebody signs in is emailed to them, at the address on their account:
+/// when, on their own clock, and from where and on which device - a server admin's change without
+/// those two, and a first password not at all.
+#[tokio::test]
+async fn an_accounts_owner_is_emailed_what_was_done_with_its_sign_in() -> TestResult {
+    const CHROME: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
+                          (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+    let mailer = Arc::new(InMemoryAccountMailer::new());
+    let outbox = Arc::clone(&mailer);
+    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.account_mailer = mailer;
+    })?;
+    let secret = generate_totp_secret();
+    let berliner = UserRecord {
+        timezone: Some("Europe/Berlin".to_string()),
+        ..milo()
+    };
+    setting_up_an_app(&fx, berliner, &secret)?;
+    let by_milo = async |uri: &str, body: serde_json::Value| -> TestResult {
+        let call = fx.post(uri).by_member().header("user-agent", CHROME);
+        let peer = SocketAddr::from(([203, 0, 113, 7], 50_000));
+        call.via_peer(peer).json(body).send().await?.assert_ok();
+        Ok(())
+    };
+    let mail = |event, ip: &str, device: &str| AccountSecurityMail {
+        to: "member@acme.test".to_string(),
+        event,
+        origin: RequestOriginEmailVars {
+            requested_at: "Jan 1, 2026, 1:00 AM CET".to_string(),
+            request_ip_address: ip.to_string(),
+            request_location: String::new(),
+            request_device: device.to_string(),
+        },
+        language: None,
+    };
+    let by_himself = |event| mail(event, "203.0.113.7", "Chrome 130 on macOS");
+
+    // A first authenticator app comes with backup codes.
+    by_milo(
+        "/api/user/reauthentication",
+        json!({ "password": PASSWORD }),
+    )
+    .await?;
+    let code = json!({ "id": APP, "code": totp_now(&fx, &secret)? });
+    by_milo(VALIDATE_TOTP, code.clone()).await?;
+    let mut expected = vec![by_himself(AccountSecurityEvent::BackupCodesCreated {
+        count: 10,
+    })];
+    fx.state.after_answer.wait().await;
+    assert_eq!(outbox.sent_security(), expected);
+
+    // The next one brings none; new ones he asks for take the place of the first.
+    by_milo(VALIDATE_TOTP, code).await?;
+    by_milo("/api/user-two-factor-backup-code/generate", json!({})).await?;
+    expected.push(by_himself(AccountSecurityEvent::BackupCodesReplaced {
+        count: 10,
+    }));
+    fx.state.after_answer.wait().await;
+    assert_eq!(outbox.sent_security(), expected);
+
+    // Otto has no password yet.
+    fx.confirm_master().await?;
+    for person in [OUTSIDER, MEMBER] {
+        fx.post(&format!("/api/user/{person}/set-password"))
+            .by_master()
+            .header("user-agent", CHROME)
+            .json(json!({ "password": PASSWORD }))
+            .send()
+            .await?
+            .assert_ok();
+    }
+    expected.push(mail(AccountSecurityEvent::PasswordChanged, "", ""));
+    fx.state.after_answer.wait().await;
+    assert_eq!(outbox.sent_security(), expected);
     Ok(())
 }
 
