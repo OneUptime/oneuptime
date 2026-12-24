@@ -49,6 +49,7 @@ use ou_ee::marketplace::sign_vercel_webhook_payload as sign_vercel_webhook;
 use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use ou_ee::pg_billing::subscription_plans_from_env;
 use ou_ee::pg_license::PgLicenseStore;
+use ou_ee::plan_change_notices::{OperatorSlack, SubscriptionNotices};
 use ou_ee::server::OneUptimeEnterprise;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::vercel_marketplace_api::VercelMarketplaceApi;
@@ -59,6 +60,7 @@ use ou_ee::vercel_marketplace_provider::{
 use ou_ee::vercel_marketplace_sign_in::build_vercel_sign_in_router;
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_jobs::PgJobQueue;
+use ou_notifications::slack::SlackClient;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
@@ -201,6 +203,8 @@ fn settings() -> Vec<(&'static str, &'static str)> {
 struct Cloud {
     pool: PgPool,
     vercel: FakeMarketplace,
+    /// The channel where the people who run the server read of subscriptions.
+    slack: FakeMarketplace,
     signer: Signer,
     router: Router,
     provider: Arc<VercelProvider>,
@@ -257,13 +261,22 @@ impl Cloud {
         let keys = keys.serve().await?;
         let vercel = FakeMarketplace::default();
         let vercel_at = vercel_api.unwrap_or(vercel.serve().await?);
+        let slack = FakeMarketplace::default();
+        let notices = SubscriptionNotices {
+            cache: None,
+            operator_slack: Some(OperatorSlack {
+                webhook: slack.serve().await?,
+                client: SlackClient::new("https://slack.test/api", false),
+            }),
+        };
         let provider = VercelProvider::from_env(
             pool.clone(),
             &env,
             Arc::clone(&semaphore),
             Arc::new(LocalCacheBackend::new(64)),
         )
-        .with_vercel_at(&keys, &vercel_at);
+        .with_vercel_at(&keys, &vercel_at)
+        .telling(notices);
         let provider = match database {
             Some(database) => provider.with_records(database.service(), database.permissions()),
             None => provider,
@@ -294,6 +307,7 @@ impl Cloud {
         Ok(Self {
             pool: pool.clone(),
             vercel,
+            slack,
             signer,
             router: build_vercel_marketplace_router(Arc::clone(&provider)),
             provider,
@@ -786,6 +800,12 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
         assert_eq!(resource[field], value, "{field}");
     }
     let purchase = cloud.purchase(&resource).await?;
+    // The people who run the server read of the new subscription (#17389).
+    let told = cloud.slack.slack_texts(1).await;
+    let plan = "*Plan:* Growth\n*Subscription Status:* active";
+    let is_told =
+        |text: &String| text.contains("*Project Name:* Acme Shop") && text.ends_with(plan);
+    assert!(told.len() == 1 && told.iter().all(is_told), "{told:?}");
     for (column, value) in [
         ("marketplace", json!("Vercel")),
         ("externalCustomerId", json!(INSTALLATION)),

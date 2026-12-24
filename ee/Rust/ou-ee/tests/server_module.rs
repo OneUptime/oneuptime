@@ -2,13 +2,22 @@
 //! Node's `ee/Server/Index.ts` as the Rust server takes it, backed by PostgreSQL,
 //! ClickHouse, Valkey, and Stripe.
 
+#[path = "support/fake_marketplace.rs"]
+mod fake_marketplace;
+#[path = "support/logged.rs"]
+mod logged;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine;
 use chrono::{Duration as ChronoDuration, Utc};
+use fake_marketplace::FakeMarketplace;
+use logged::Logged;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
 use ou_app::enterprise::{EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount};
@@ -17,6 +26,7 @@ use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
+use ou_domain_core::billing_projects::PlanChanged;
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, LicenseTokenClaims, TrustedLicenseKeyRing,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
@@ -36,6 +46,8 @@ use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use tower::ServiceExt;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -262,7 +274,7 @@ async fn a_marketplace_billed_plan_change_is_told_to_the_modules_billing() -> Te
         .ok_or("no project billing hooks")?;
     for marketplace in ["Vercel", "AWS"] {
         hooks
-            .after_marketplace_plan_change(uuid::Uuid::new_v4(), marketplace, "price_growth")
+            .after_marketplace_plan_change(Uuid::new_v4(), marketplace, "price_growth")
             .await;
     }
     Ok(())
@@ -600,5 +612,98 @@ async fn app_database_with_enterprise_registers_all_hooks_without_collision() ->
     let parts = Parts::new(&[("BILLING_ENABLED", "true")]).await?;
     let module: Arc<dyn EnterpriseModule> = Arc::new(OneUptimeEnterprise::default());
     let _db = AppDatabase::with_enterprise(&parts.env, &parts.datastores, Some(&module))?;
+    Ok(())
+}
+
+/// The Slack channel the settings name for changes of subscriptions
+/// (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`) is told of each, whoever makes it: here a
+/// marketplace that suspends a purchase, and a customer who changes the plan (#17389). The one
+/// named here is not Slack's, so no message leaves, and the log says so of each.
+#[tokio::test]
+async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (microsoft, entra) = (FakeMarketplace::default(), FakeMarketplace::default());
+    let token_url = format!("{}/token", entra.serve().await?);
+    let mut parts = Parts::new(&[
+        ("BILLING_ENABLED", "true"),
+        ("AZURE_MARKETPLACE_TENANT_ID", "tenant-of-the-offer"),
+        ("AZURE_MARKETPLACE_CLIENT_ID", "fulfillment-app"),
+        ("AZURE_MARKETPLACE_CLIENT_SECRET", "app-secret"),
+        ("AZURE_MARKETPLACE_TOKEN_URL", &token_url),
+        ("AZURE_MARKETPLACE_API_BASE_URL", &microsoft.serve().await?),
+        (
+            "NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE",
+            "https://chat.example.com/services/T/B/x",
+        ),
+    ])
+    .await?;
+    parts.datastores.postgres = pool.clone();
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "billingMarketplace",
+               "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus")
+           VALUES ($1, 1, 'Acme', 'acme', 'Azure', 'active', 'active')"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MarketplaceSubscription"
+               (version, marketplace, "externalSubscriptionId", status, "projectId")
+           VALUES (1, 'Azure', 'az-sub-1', 'Active', $1)"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let module: Arc<dyn EnterpriseModule> = Arc::new(OneUptimeEnterprise::default());
+    parts.database = AppDatabase::with_enterprise(&parts.env, &parts.datastores, Some(&module))?;
+    let routers = module.routers(&parts.context());
+    let api = routers
+        .into_iter()
+        .find(|router| router.name.contains("marketplaces"))
+        .ok_or("no marketplaces")?;
+    let (logged, _guard) = Logged::start();
+    let refused = |count: usize| {
+        let logged = logged.clone();
+        async move {
+            for _ in 0..600 {
+                if logged.with("Error sending slack message").len() >= count {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let lines = logged.with("Error sending slack message");
+            let of_the_project = |line: &String| line.contains(&project.to_string());
+            lines.iter().filter(|line| of_the_project(line)).count()
+        }
+    };
+
+    entra.answer_json(200, json!({ "access_token": "landing-token" }));
+    microsoft.answer_json(
+        200,
+        json!({
+            "id": "az-sub-1",
+            "subscription": { "id": "az-sub-1", "saasSubscriptionStatus": "Suspended" },
+        }),
+    );
+    let landing = Request::get("/marketplace/azure/landing?token=t").body(Body::empty())?;
+    let answer = api
+        .router
+        .map_err(|_| "not mounted")?
+        .oneshot(landing)
+        .await?;
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+    assert_eq!(refused(1).await, 1);
+
+    let billing = module.project_billing_hooks().ok_or("no billing hooks")?;
+    billing
+        .after_plan_change(&PlanChanged {
+            project_id: project,
+            from_plan_id: None,
+            to_plan_id: "price_growth".to_string(),
+            subscription_ids_pending_cancellation: vec!["sub_left_open".to_string()],
+        })
+        .await;
+    assert_eq!(refused(3).await, 3);
     Ok(())
 }

@@ -23,7 +23,7 @@ use crate::marketplace_clients::{
     HttpMarketplacePurchaseResolver, OidcJwtVerifier, AZURE_MARKETPLACE_API_RESOURCE_ID,
     GOOGLE_OIDC_ISSUERS, GOOGLE_OIDC_JWKS_URL,
 };
-use crate::pg_billing::{subscription_plans_from_env, PgBillingStore, PgPayAsYouGoService};
+use crate::pg_billing::{subscription_plans_from_env, PgBillingStore};
 use crate::server::{is_billing_enabled, stripe_client};
 use axum::body::Bytes;
 use axum::extract::{Query, State};
@@ -211,6 +211,7 @@ impl PgCloudMarketplaceState {
                 plans: &self.plans,
                 semaphore: &self.semaphore,
                 cache: self.cache.as_deref().unwrap_or(local),
+                notices: self.store.notices(),
             },
         }
     }
@@ -1050,9 +1051,11 @@ async fn complete_purchase(
         resumed.map_err(|failure| caller.failed(failure))?;
     }
     end_card_subscriptions(state.stripe.as_deref(), &linked.card_subscriptions).await;
-    let payg =
-        PgPayAsYouGoService::new(Arc::new(billing), state.cache.clone(), state.plans.clone());
-    payg.invalidate(project_id).await;
+    state
+        .store
+        .notices()
+        .subscription_changed(state.store.pool(), project_id, &[])
+        .await;
     Ok(project_id)
 }
 

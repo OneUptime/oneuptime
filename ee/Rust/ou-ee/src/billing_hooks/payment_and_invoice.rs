@@ -298,7 +298,7 @@ impl ModelHooks for BillingInvoiceHooks {
             }
 
             let pool = require_pool(&runtime)?;
-            let store = PgBillingStore::new(pool);
+            let store = PgBillingStore::new(pool).telling(runtime.notices.clone());
             let project = store
                 .get_project_billing(project_id)
                 .await

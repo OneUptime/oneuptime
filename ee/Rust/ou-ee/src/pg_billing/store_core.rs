@@ -7,7 +7,7 @@ use crate::billing::{
     BillingError, BillingProvider, BillingSettings, ChangePlanRequest, Invoice, PaymentMethod,
     StripeWebhookEvent, SubscriptionPlans, SubscriptionStatus,
 };
-use crate::plan_change_notices::log_subscriptions_pending_cancellation;
+use crate::plan_change_notices::SubscriptionNotices;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::CacheBackend;
@@ -137,6 +137,60 @@ pub enum ProjectSubscriptionKind {
     Metered,
 }
 
+impl ProjectSubscriptionKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Plan => "plan",
+            Self::Metered => "metered",
+        }
+    }
+}
+
+/// What one sync was told by the payment provider already: a project's two subscriptions share
+/// its customer, and so its invoices.
+#[derive(Default)]
+struct ReadOnce {
+    statuses: HashMap<String, SubscriptionStatus>,
+    unpaid_customers: HashMap<String, bool>,
+}
+
+impl ReadOnce {
+    async fn status_of(
+        &mut self,
+        subscription_id: &str,
+        provider: &dyn BillingProvider,
+    ) -> Result<SubscriptionStatus, BillingError> {
+        if let Some(status) = self.statuses.get(subscription_id) {
+            return Ok(status.clone());
+        }
+        let status = provider.get_subscription_status(subscription_id).await?;
+        let read = subscription_id.to_string();
+        self.statuses.insert(read, status.clone());
+        Ok(status)
+    }
+
+    /// Whether the customer has an invoice to pay. Nobody has none.
+    async fn has_unpaid_invoices(
+        &mut self,
+        customer_id: Option<&str>,
+        provider: &dyn BillingProvider,
+    ) -> Result<bool, BillingError> {
+        let Some(customer_id) = customer_id else {
+            return Ok(false);
+        };
+        if let Some(has_unpaid) = self.unpaid_customers.get(customer_id) {
+            return Ok(*has_unpaid);
+        }
+        let invoices = provider.get_invoices(customer_id).await?;
+        let has_unpaid = invoices
+            .iter()
+            .any(|invoice| matches!(invoice.status.as_str(), "open" | "uncollectible"));
+        self.unpaid_customers
+            .insert(customer_id.to_string(), has_unpaid);
+        Ok(has_unpaid)
+    }
+}
+
 /// Summary of one [`PgBillingStore::sync_from_webhook_event`] run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SubscriptionSyncResult {
@@ -144,6 +198,8 @@ pub struct SubscriptionSyncResult {
     pub subscriptions_found: u64,
     /// Subscription status rows updated via CAS.
     pub statuses_written: u64,
+    /// Subscriptions whose status could not be read or written; the log names each.
+    pub failed: u64,
 }
 
 /// Summary of a diff-based [`PgBillingStore::keep_invoices`] pass.
@@ -236,6 +292,8 @@ pub struct PgBillingStore {
     pub(super) pool: PgPool,
     // Where the telemetry the metered report stages the usage of is.
     pub(super) clickhouse: Option<ClickHouseClient>,
+    // Who hears that a project was subscribed again.
+    notices: SubscriptionNotices,
 }
 
 impl fmt::Debug for PgBillingStore {
@@ -288,7 +346,15 @@ impl PgBillingStore {
         Self {
             pool,
             clickhouse: None,
+            notices: SubscriptionNotices::default(),
         }
+    }
+
+    /// The same store, telling `notices` of every project it subscribes again.
+    #[must_use]
+    pub fn telling(mut self, notices: SubscriptionNotices) -> Self {
+        self.notices = notices;
+        self
     }
 
     /// The same store, its metered report staging the usage of the telemetry in `clickhouse`.
@@ -346,24 +412,6 @@ impl PgBillingStore {
         .bind(customer_id)
         .fetch_optional(&self.pool)
         .await
-    }
-
-    /// Returns whether `project_id` may run pay-as-you-go work (DB-only fallback).
-    pub async fn can_use_pay_as_you_go(&self, project_id: Uuid) -> Result<bool, sqlx::Error> {
-        let Some(project) = self.get_project_billing(project_id).await? else {
-            return Ok(false);
-        };
-        if project.has_payment_method == Some(true) || project.billing_marketplace.is_some() {
-            return Ok(true);
-        }
-        let method_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "BillingPaymentMethod"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(method_count > 0)
     }
 
     /// Returns the subset of `project_ids` currently served (`ProjectsServedAgain.readServed`).
@@ -1121,10 +1169,10 @@ impl PgBillingStore {
         .execute(&self.pool)
         .await
         .map_err(pg_billing_err)?;
-        log_subscriptions_pending_cancellation(
-            project_id,
-            &outcome.subscription_ids_pending_cancellation,
-        );
+        let not_cancelled = &outcome.subscription_ids_pending_cancellation;
+        self.notices
+            .subscription_changed(&self.pool, project_id, not_cancelled)
+            .await;
         Ok(())
     }
 
@@ -1417,61 +1465,57 @@ impl PgBillingStore {
         Ok(written)
     }
 
+    /// Brings the kept status of each of `subs` up to date (`syncSubscriptions`). One that cannot be
+    /// read or written is logged and counted, and the others are brought up to date all the same.
     async fn sync_matched_subscriptions(
         &self,
         subs: &[MatchedProjectSubscription],
         provider: &dyn BillingProvider,
         now: DateTime<Utc>,
-    ) -> Result<SubscriptionSyncResult, String> {
-        let mut status_cache: HashMap<String, SubscriptionStatus> = HashMap::new();
-        let mut unpaid_cache: HashMap<String, bool> = HashMap::new();
-        let mut written = 0u64;
-
+    ) -> SubscriptionSyncResult {
+        let mut read = ReadOnce::default();
+        let mut result = SubscriptionSyncResult {
+            subscriptions_found: subs.len() as u64,
+            ..SubscriptionSyncResult::default()
+        };
         for sub in subs {
-            let live_status = match status_cache.get(&sub.subscription_id) {
-                Some(s) => s.clone(),
-                None => {
-                    let s = provider
-                        .get_subscription_status(&sub.subscription_id)
-                        .await
-                        .map_err(billing_err_str)?;
-                    status_cache.insert(sub.subscription_id.clone(), s.clone());
-                    s
+            match self.sync_subscription(sub, &mut read, provider, now).await {
+                Ok(true) => result.statuses_written += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    result.failed += 1;
+                    log_billing_error(&format!(
+                        "Could not bring the status of project {}'s {} subscription {} up to date: {err}",
+                        sub.project_id,
+                        sub.kind.as_str(),
+                        sub.subscription_id
+                    ));
                 }
-            };
-            let has_unpaid = if is_subscription_status_active(live_status.as_str()) {
-                false
-            } else if let Some(cid) = sub.customer_id.as_deref() {
-                match unpaid_cache.get(cid) {
-                    Some(&u) => u,
-                    None => {
-                        let invoices = provider.get_invoices(cid).await.map_err(billing_err_str)?;
-                        let unpaid = invoices
-                            .iter()
-                            .any(|i| matches!(i.status.as_str(), "open" | "uncollectible"));
-                        unpaid_cache.insert(cid.to_string(), unpaid);
-                        unpaid
-                    }
-                }
-            } else {
-                false
-            };
-            let target = status_to_store(live_status, has_unpaid);
-            if sub.stored_status.as_deref() == Some(target.as_str()) {
-                continue;
-            }
-            if self
-                .write_subscription_status_cas(sub, target.as_str(), now)
-                .await
-                .map_err(billing_err_str)?
-            {
-                written += 1;
             }
         }
-        Ok(SubscriptionSyncResult {
-            subscriptions_found: subs.len() as u64,
-            statuses_written: written,
-        })
+        result
+    }
+
+    /// Whether `sub`'s kept status was another than the payment provider's, and was written.
+    async fn sync_subscription(
+        &self,
+        sub: &MatchedProjectSubscription,
+        read: &mut ReadOnce,
+        provider: &dyn BillingProvider,
+        now: DateTime<Utc>,
+    ) -> Result<bool, BillingError> {
+        let status = read.status_of(&sub.subscription_id, provider).await?;
+        let has_unpaid = !is_subscription_status_active(status.as_str())
+            && read
+                .has_unpaid_invoices(sub.customer_id.as_deref(), provider)
+                .await?;
+        let target = status_to_store(status, has_unpaid);
+        if sub.stored_status.as_deref() == Some(target.as_str()) {
+            return Ok(false);
+        }
+        self.write_subscription_status_cas(sub, target.as_str(), now)
+            .await
+            .map_err(pg_billing_err)
     }
 
     /// Node's `SubscriptionStatusSync.syncFromWebhookEvent`: re-reads live status from Stripe,
@@ -1507,22 +1551,13 @@ impl PgBillingStore {
                 {
                     return Ok(SubscriptionSyncResult {
                         subscriptions_found: subs.len() as u64,
-                        statuses_written: 0,
+                        ..SubscriptionSyncResult::default()
                     });
                 }
                 subs
             }
             _ => return Ok(SubscriptionSyncResult::default()),
         };
-        match self.sync_matched_subscriptions(&subs, provider, now).await {
-            Ok(res) => Ok(res),
-            Err(err) => {
-                tracing::error!(%err, event_id = %event.id, "SubscriptionStatusSync provider error");
-                Ok(SubscriptionSyncResult {
-                    subscriptions_found: subs.len() as u64,
-                    statuses_written: 0,
-                })
-            }
-        }
+        Ok(self.sync_matched_subscriptions(&subs, provider, now).await)
     }
 }

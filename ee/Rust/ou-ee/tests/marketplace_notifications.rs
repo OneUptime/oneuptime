@@ -27,6 +27,8 @@ use fake_marketplace::{FakeMarketplace, Seen};
 use google_service_account::service_account_key;
 use http_body_util::BodyExt;
 use identity::Identities;
+use ou_billing::SubscriptionPlans;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_ee::cloud_marketplace_adapters::{
     AwsMarketplaceAdapter, AzureMarketplaceAdapter, CloudMarketplaceAdapters,
@@ -41,6 +43,10 @@ use ou_ee::marketplace_api::{
     marketplace_http_client, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
     GoogleServiceAccountKey, MARKETPLACE_HTTP_TIMEOUT,
 };
+use ou_ee::pg_billing::{PaygVerdict, PgBillingStore, PgPayAsYouGoService};
+use ou_ee::plan_change_notices::{OperatorSlack, SubscriptionNotices};
+use ou_notifications::slack::SlackClient;
+use ou_telemetry::{PgBillingProjectAdmission, SystemClock};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -74,6 +80,9 @@ struct World {
     microsoft: FakeMarketplace,
     entra: FakeMarketplace,
     google: FakeMarketplace,
+    /// The channel where the people who run the server read of subscriptions.
+    slack: FakeMarketplace,
+    cache: Arc<dyn CacheBackend>,
 }
 
 async fn world() -> TestResult<Option<(TestPgDatabase, World)>> {
@@ -147,7 +156,17 @@ async fn world_with(
             "oneuptime-marketplace",
         ),
     ]);
-    let mut state = PgCloudMarketplaceState::from_env(PgMarketplaceStore::new(pool.clone()), &env);
+    let slack = FakeMarketplace::default();
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let notices = SubscriptionNotices {
+        cache: Some(Arc::clone(&cache)),
+        operator_slack: Some(OperatorSlack {
+            webhook: slack.serve().await?,
+            client: SlackClient::new("https://slack.test/api", false),
+        }),
+    };
+    let store = PgMarketplaceStore::new(pool.clone()).telling(notices);
+    let mut state = PgCloudMarketplaceState::from_env(store, &env);
     state.adapters = Arc::new(adapters);
     let app = build_pg_cloud_marketplace_api_router(Arc::new(state), Identities::new().auth());
     Ok(Some((
@@ -159,6 +178,8 @@ async fn world_with(
             microsoft,
             entra,
             google,
+            slack,
+            cache,
         },
     )))
 }
@@ -1454,6 +1475,81 @@ async fn an_unsubscription_bills_its_last_usage_first() -> TestResult {
         (auto.status.as_str(), auto.external_state.as_deref()),
         ("Pending", Some("Subscribed"))
     );
+    Ok(())
+}
+
+/// Microsoft suspends a purchase, has it active again and ends it. The people who run the server
+/// read of each change once, with the project's plan and status. And from that moment the project
+/// may use what is billed by usage or may not, whatever was answered just before: both to the
+/// telemetry it sends and to who asks the Enterprise Edition's billing (#17389).
+#[tokio::test]
+async fn a_change_of_a_purchase_is_told_and_decides_at_once_what_the_project_may_use() -> TestResult
+{
+    let (_db, world) = ou_testkit::or_skip!(world().await?);
+    let pool = &world.pool;
+    let project = project(pool, "Azure").await?;
+    sqlx::query(r#"UPDATE "Project" SET "planName" = 'Growth' WHERE _id = $1"#)
+        .bind(project)
+        .execute(pool)
+        .await?;
+    seed(pool, Seed::azure(Some(project))).await?;
+    world.entra_answers_a_token();
+    let telemetry = PgBillingProjectAdmission::new(
+        pool.clone(),
+        true,
+        SubscriptionPlans::default(),
+        None,
+        Some(Arc::clone(&world.cache)),
+        Arc::new(SystemClock),
+    );
+    let billing = PgPayAsYouGoService::new(
+        Arc::new(PgBillingStore::new(pool.clone())),
+        Some(Arc::clone(&world.cache)),
+        SubscriptionPlans::default(),
+    );
+    let project_key = project.to_string();
+    // The billing's answer is kept in the cache, where the telemetry's check reads it.
+    let may_use = || async {
+        let billing = billing
+            .evaluate_verdict(project, true, None, false, Utc::now())
+            .await?;
+        let telemetry = telemetry.can_use_pay_as_you_go(&project_key).await?;
+        Ok::<_, Box<dyn std::error::Error>>((billing, telemetry))
+    };
+    assert_eq!(may_use().await?, (PaygVerdict::Marketplace, true));
+
+    let steps = [
+        ("Suspend", "Suspended", "unpaid", PaygVerdict::None),
+        (
+            "Reinstate",
+            "Subscribed",
+            "active",
+            PaygVerdict::Marketplace,
+        ),
+        ("Unsubscribe", "Unsubscribed", "canceled", PaygVerdict::None),
+    ];
+    let mut told = Vec::new();
+    for (action, state, status, verdict) in steps {
+        // Each is delivered twice, and changes something once.
+        for _ in 0..2 {
+            let answers = &world.microsoft;
+            answers.answer_json(404, json!({ "error": "Operation not found" }));
+            answers.answer_json(200, subscription(state, "pay-as-you-go", 1));
+            let call = json!({
+                "id": format!("op-{action}"),
+                "subscriptionId": AZURE_SUBSCRIPTION,
+                "action": action,
+            });
+            assert_eq!(said(world.azure_webhook(call).await?), received());
+        }
+        let allowed = verdict != PaygVerdict::None;
+        assert_eq!(may_use().await?, (verdict, allowed), "{action}");
+        told.push(format!(
+            "*Project Plan Changed:*\n*Project Name:* Acme\n*Project ID:* {project}\n*Plan:* Growth\n*Subscription Status:* {status}"
+        ));
+    }
+    told.sort();
+    assert_eq!(world.slack.slack_texts(3).await, told);
     Ok(())
 }
 
