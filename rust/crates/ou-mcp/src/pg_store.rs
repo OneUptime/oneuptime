@@ -44,7 +44,7 @@ use crate::api_calls::credential_headers;
 use crate::api_client::McpApiClient;
 use crate::caller::READ_ONLY_CONNECTION_REFUSAL;
 use crate::catalog::{
-    extract_written, not_run_message, McpCatalog, McpOperation, McpToolAccess, McpToolBackend,
+    extract_written, not_run_message, McpOperation, McpToolAccess, McpToolBackend,
     McpToolDescriptor, McpToolFailure, ToolExecutionContext,
 };
 use crate::closed_loop_tools::ClosedLoopTools;
@@ -62,7 +62,7 @@ use crate::setup_health_tool::run_setup_health_tool;
 use crate::setup_tools::run_setup_tool;
 use crate::telemetry_tools::run_telemetry_tool;
 use crate::toolbox::Toolbox;
-use crate::toolsets::AVAILABLE_TOOLSETS;
+use crate::whoami::{whoami, WHOAMI_TOOL_NAME};
 use crate::workflow_runs::McpWorkflowRuns;
 use crate::workflow_tools::{find_movable_list, is_workflow_tool, run_workflow_tool};
 
@@ -569,24 +569,22 @@ impl PgMcpBackend {
 impl McpToolBackend for PgMcpBackend {
     async fn execute_tool(
         &self,
-        catalog: &McpCatalog,
         tool: &McpToolDescriptor,
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, String> {
-        self.run_tool(catalog, tool, arguments, ctx)
+        self.run_tool(tool, arguments, ctx)
             .await
             .map_err(|failure| failure.message)
     }
 
     async fn execute_tool_reporting_status(
         &self,
-        catalog: &McpCatalog,
         tool: &McpToolDescriptor,
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, McpToolFailure> {
-        self.run_tool(catalog, tool, arguments, ctx).await
+        self.run_tool(tool, arguments, ctx).await
     }
 }
 
@@ -711,32 +709,12 @@ impl PgMcpBackend {
     /// the agent both, with what the status means.
     async fn run_tool(
         &self,
-        catalog: &McpCatalog,
         tool: &McpToolDescriptor,
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, McpToolFailure> {
-        // Built-in discovery & helper tools
-        match tool.name.as_str() {
-            "oneuptime_help" => {
-                return Ok(json!({
-                    "server": "OneUptime MCP Server",
-                    "toolsets": AVAILABLE_TOOLSETS,
-                    "totalTools": catalog.total_tool_count()
-                }));
-            }
-            "oneuptime_list_resources" => {
-                return Ok(catalog.list_resources_answer());
-            }
-            "oneuptime_describe_resource" => {
-                return catalog
-                    .describe_resource_answer(arguments)
-                    .map_err(McpToolFailure::from);
-            }
-            "oneuptime_whoami" => {
-                return self.run_whoami(tool, ctx).await;
-            }
-            _ => {}
+        if tool.name == WHOAMI_TOOL_NAME {
+            return whoami(self.api_client.as_deref(), ctx).await;
         }
 
         // This server's docs, searched and read without credentials (DocsTools).
@@ -813,93 +791,6 @@ impl PgMcpBackend {
             )
         })?;
         request.send(api, &headers).await
-    }
-
-    async fn run_whoami(
-        &self,
-        tool: &McpToolDescriptor,
-        ctx: &ToolExecutionContext,
-    ) -> Result<Value, McpToolFailure> {
-        let props = self.build_interaction_props(tool, ctx).await?;
-        let mut projects: Vec<Value> = Vec::new();
-        if let Some(project_table) = find_table("Project") {
-            let mut q = Map::new();
-            if let Some(ref pid) = ctx.project_id {
-                q.insert("_id".to_owned(), Value::String(pid.clone()));
-            }
-            let sel: Map<String, Value> = [
-                ("_id".to_owned(), Value::Bool(true)),
-                ("name".to_owned(), Value::Bool(true)),
-            ]
-            .into_iter()
-            .collect();
-            match self
-                .service
-                .find_by(project_table, q, Some(&sel), None, 0, 10, &props, false)
-                .await
-            {
-                Ok(found) => {
-                    for row in found.rows {
-                        if let Some(pid) = row.get("_id").and_then(Value::as_str) {
-                            let pname = row.get("name").and_then(Value::as_str).unwrap_or("");
-                            projects.push(json!({
-                                "projectId": pid,
-                                "projectName": pname,
-                            }));
-                        }
-                    }
-                }
-                Err(err @ DbError::PaymentRequired(_)) => {
-                    return Err(McpToolFailure::of_refusal(&err));
-                }
-                Err(_) => {}
-            }
-        }
-        if projects.is_empty() {
-            if let Some(ref pid) = ctx.project_id {
-                projects.push(json!({
-                    "projectId": pid,
-                    "projectName": "",
-                }));
-            }
-        }
-        let mut res = json!({
-            "success": true,
-            "operation": "oneuptime_whoami",
-            "projects": projects,
-            "projectId": ctx.project_id,
-            "userId": ctx.user_id,
-            "canWrite": ctx.can_write,
-            "mcpClientId": ctx.mcp_client_id,
-            "mcpClientName": ctx.mcp_client_name,
-            "hasDelegationToken": ctx.delegation_token.is_some(),
-            "message": "Authenticated with OneUptime."
-        });
-        if ctx.is_oauth {
-            if let Some(obj) = res.as_object_mut() {
-                obj.insert("authentication".to_owned(), json!("oauth"));
-                obj.insert(
-                    "client".to_owned(),
-                    json!(ctx.mcp_client_name.as_deref().unwrap_or("")),
-                );
-                obj.insert(
-                    "access".to_owned(),
-                    json!(if ctx.can_write {
-                        "read-and-write"
-                    } else {
-                        "read-only"
-                    }),
-                );
-                obj.insert(
-                    "signedInAs".to_owned(),
-                    json!({
-                        "email": ctx.user_email.as_deref().unwrap_or(""),
-                        "name": ctx.user_name.as_deref().unwrap_or(""),
-                    }),
-                );
-            }
-        }
-        Ok(res)
     }
 }
 
@@ -1226,6 +1117,7 @@ impl ProjectDirectory for PgProjectDirectory {
 mod tests {
     use super::*;
     use crate::api_client::RouterApiClient;
+    use crate::catalog::McpCatalog;
     use ou_base_api::{
         BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, ProjectPlan,
         SsoCheckStatus, UserSessionClaims,
@@ -1495,9 +1387,7 @@ mod tests {
         let list_tool = catalog
             .find_tool("list_incidents")
             .ok_or("list_incidents tool")?;
-        let list_res = backend
-            .execute_tool(&catalog, list_tool, &Map::new(), &ctx)
-            .await;
+        let list_res = backend.execute_tool(list_tool, &Map::new(), &ctx).await;
         assert!(
             list_res.is_ok(),
             "read must succeed when product is off: {list_res:?}"
@@ -1519,7 +1409,7 @@ mod tests {
                 .find_tool(name)
                 .ok_or_else(|| format!("missing tool {name}"))?;
             let err = backend
-                .execute_tool(&catalog, tool, args.as_object().ok_or("args")?, &ctx)
+                .execute_tool(tool, args.as_object().ok_or("args")?, &ctx)
                 .await
                 .err()
                 .ok_or_else(|| format!("expected refusal for {name}"))?;
@@ -1557,7 +1447,7 @@ mod tests {
                 .find_tool(tool_name)
                 .ok_or_else(|| format!("missing workflow tool {tool_name}"))?;
             let err = backend
-                .execute_tool(&catalog, tool, args.as_object().ok_or("args")?, &ctx)
+                .execute_tool(tool, args.as_object().ok_or("args")?, &ctx)
                 .await
                 .err()
                 .ok_or_else(|| format!("expected refusal for workflow tool {tool_name}"))?;

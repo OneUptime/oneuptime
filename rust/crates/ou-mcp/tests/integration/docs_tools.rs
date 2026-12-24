@@ -434,7 +434,7 @@ async fn a_server_without_docs_says_so_and_never_answers_a_success() -> TestResu
         .cloned()
         .ok_or("object")?;
     let error = InMemoryMcpBackend::new()
-        .execute_tool(&catalog, tool, &arguments, &ToolExecutionContext::default())
+        .execute_tool(tool, &arguments, &ToolExecutionContext::default())
         .await
         .err()
         .ok_or("a backend without docs answered a success")?;
@@ -442,7 +442,7 @@ async fn a_server_without_docs_says_so_and_never_answers_a_success() -> TestResu
     let docs = Arc::new(RecordingDocs::default());
     let found = InMemoryMcpBackend::new()
         .with_docs_reader(docs.clone())
-        .execute_tool(&catalog, tool, &arguments, &ToolExecutionContext::default())
+        .execute_tool(tool, &arguments, &ToolExecutionContext::default())
         .await?;
     assert_eq!(found["count"], 2);
     assert_eq!(docs.searches.lock().len(), 1);

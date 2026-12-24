@@ -5,8 +5,9 @@ use super::*;
 use crate::always_ask::{asks_in_every_mode_refusal, find_always_ask_changes};
 use crate::api_client::{McpApiClient, McpApiResponse};
 use crate::record_tools::RecordRequest;
-use crate::toolsets::AVAILABLE_TOOLSETS;
+use crate::whoami::{own_project, whoami_answer, WHOAMI_TOOL_NAME};
 use async_trait::async_trait;
+use ou_schema_ir::find_pg_table;
 use parking_lot::RwLock;
 use std::sync::Arc;
 
@@ -219,38 +220,25 @@ impl McpApiClient for InMemoryApi<'_> {
 impl McpToolBackend for InMemoryMcpBackend {
     async fn execute_tool(
         &self,
-        catalog: &McpCatalog,
         tool: &McpToolDescriptor,
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, String> {
-        self.execute_tool_reporting_status(catalog, tool, arguments, ctx)
+        self.execute_tool_reporting_status(tool, arguments, ctx)
             .await
             .map_err(|failure| failure.message)
     }
 
     async fn execute_tool_reporting_status(
         &self,
-        catalog: &McpCatalog,
         tool: &McpToolDescriptor,
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, McpToolFailure> {
         Self::enforce_rbac(tool, ctx)?;
-        match tool.name.as_str() {
-            "oneuptime_help" => {
-                return Ok(json!({
-                    "server": "OneUptime MCP Server",
-                    "toolsets": AVAILABLE_TOOLSETS,
-                    "totalTools": catalog.total_tool_count()
-                }));
-            }
-            "oneuptime_list_resources" => return Ok(catalog.list_resources_answer()),
-            "oneuptime_describe_resource" => {
-                return Ok(catalog.describe_resource_answer(arguments)?);
-            }
-            "oneuptime_whoami" => return Ok(whoami(ctx)),
-            _ => {}
+        if tool.name == WHOAMI_TOOL_NAME {
+            let project: Vec<Value> = own_project(ctx).into_iter().collect();
+            return Ok(whoami_answer(ctx, &project));
         }
         // This server's docs, without credentials (DocsTools).
         let docs = self.docs_reader.as_deref();
@@ -272,37 +260,4 @@ impl McpToolBackend for InMemoryMcpBackend {
             None => Err(not_run_message(&tool.name).into()),
         }
     }
-}
-
-fn whoami(ctx: &ToolExecutionContext) -> Value {
-    let projects: Vec<Value> = ctx
-        .project_id
-        .iter()
-        .map(|project| json!({ "projectId": project, "projectName": "" }))
-        .collect();
-    let mut answer = json!({
-        "success": true,
-        "operation": "oneuptime_whoami",
-        "projects": projects,
-        "projectId": ctx.project_id,
-        "userId": ctx.user_id,
-        "canWrite": ctx.can_write,
-        "mcpClientId": ctx.mcp_client_id,
-        "mcpClientName": ctx.mcp_client_name,
-        "hasDelegationToken": ctx.delegation_token.is_some(),
-        "message": "Authenticated with OneUptime."
-    });
-    if ctx.is_oauth {
-        answer["authentication"] = json!("oauth");
-        answer["client"] = json!(ctx.mcp_client_name.as_deref().unwrap_or(""));
-        answer["access"] = json!(match ctx.can_write {
-            true => "read-and-write",
-            false => "read-only",
-        });
-        answer["signedInAs"] = json!({
-            "email": ctx.user_email.as_deref().unwrap_or(""),
-            "name": ctx.user_name.as_deref().unwrap_or(""),
-        });
-    }
-    answer
 }
