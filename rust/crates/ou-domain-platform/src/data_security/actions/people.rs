@@ -3,14 +3,15 @@
 //! at `9d77202ce4e`).
 
 use super::gates::ActionContext;
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_db_pg::{find_table, DbError, PgRow};
 use ou_model_hooks::feed::{member_name, FEED_INVITEE_UNNAMED};
 use serde_json::{json, Map, Value};
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-/// Maximum members, teams or labels read when matching names (`PEOPLE_READ_LIMIT` / `LABEL_READ_LIMIT`).
+/// Maximum memberships, teams or labels read of those that have the names asked for
+/// (`PEOPLE_READ_LIMIT` / `LABEL_READ_LIMIT`).
 const READ_LIMIT: u32 = 1000;
 const FEED_NOBODY_NAMED: &str = "Somebody";
 
@@ -61,6 +62,71 @@ fn row_str(row: &PgRow, col: &str) -> Option<String> {
         .and_then(Value::as_str)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// The ids `sql` finds in the project (`$1`) for `names` (`$2`), letter case and the spaces around
+/// a name aside. The database compares them, so that a name is found however many the project has.
+async fn ids_of_names(
+    ctx: &ActionContext<'_>,
+    sql: String,
+    names: &[String],
+) -> Result<Vec<String>, DbError> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(ctx.project_id)
+        .bind(names)
+        .fetch_all(ctx.pool)
+        .await
+        .map_err(|error| DbError::Database(error.to_string()))?;
+    Ok(ids.iter().map(Uuid::to_string).collect())
+}
+
+/// The project's rows of `table_name` whose `column` is one of `ids`, as far as the caller may
+/// read them. It is asked for no id too, so that a caller who may read none is told so whatever
+/// name they asked for.
+async fn rows_the_caller_may_read(
+    ctx: &ActionContext<'_>,
+    table_name: &str,
+    column: &str,
+    ids: &[String],
+    mut query: Map<String, Value>,
+    columns: &[&str],
+) -> Result<Vec<PgRow>, DbError> {
+    let table = find_table(table_name)
+        .ok_or_else(|| DbError::Database(format!("{table_name} table missing")))?;
+    query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
+    query.insert(
+        column.to_string(),
+        json!({ "_type": "Includes", "value": ids }),
+    );
+    let found = ctx
+        .service
+        .find_by(
+            table,
+            query,
+            Some(&select_map(columns)),
+            None,
+            0,
+            READ_LIMIT,
+            ctx.props,
+            false,
+        )
+        .await?;
+    Ok(found.rows)
+}
+
+/// The project's rows of `table_name`, its teams or its labels, that have one of `names`.
+async fn rows_by_name(
+    ctx: &ActionContext<'_>,
+    table_name: &str,
+    names: &[String],
+) -> Result<Vec<PgRow>, DbError> {
+    let sql = format!(
+        r#"SELECT "_id" FROM "{table_name}"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+             AND lower(btrim("name")) IN (SELECT lower(asked) FROM unnest($2::text[]) AS asked)"#
+    );
+    let ids = ids_of_names(ctx, sql, names).await?;
+    rows_the_caller_may_read(ctx, table_name, "_id", &ids, Map::new(), &["_id", "name"]).await
 }
 
 /// Reads `FeedPersonName.getText` for a member user in `project_id`.
@@ -131,25 +197,23 @@ pub async fn find_named_people(
         return Ok(NamedPeople::default());
     }
 
-    let member_table = find_table("TeamMember")
-        .ok_or_else(|| DbError::Database("TeamMember table missing".to_string()))?;
-    let mut member_query = Map::new();
-    member_query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
-    member_query.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
-    let members = ctx
-        .service
-        .find_by(
-            member_table,
-            member_query,
-            Some(&select_map(&["_id", "userId"])),
-            None,
-            0,
-            READ_LIMIT,
-            ctx.props,
-            false,
-        )
-        .await?
-        .rows;
+    let people_by_name = r#"SELECT DISTINCT person."_id"
+        FROM "TeamMember" member
+        JOIN "User" person ON person."_id" = member."userId" AND person."deletedAt" IS NULL
+        CROSS JOIN LATERAL unnest($2::text[]) AS asked
+        WHERE member."projectId" = $1 AND member."hasAcceptedInvitation"
+          AND member."deletedAt" IS NULL
+          AND lower(asked) IN (lower(btrim(person."name")), lower(btrim(person."email")))"#;
+    let called_so = ids_of_names(ctx, people_by_name.to_string(), &asked).await?;
+    let members = rows_the_caller_may_read(
+        ctx,
+        "TeamMember",
+        "userId",
+        &called_so,
+        Map::from_iter([("hasAcceptedInvitation".to_string(), Value::Bool(true))]),
+        &["_id", "userId"],
+    )
+    .await?;
 
     let user_ids: Vec<Uuid> = members
         .iter()
@@ -178,24 +242,7 @@ pub async fn find_named_people(
         }
     }
 
-    let team_table =
-        find_table("Team").ok_or_else(|| DbError::Database("Team table missing".to_string()))?;
-    let mut team_query = Map::new();
-    team_query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
-    let teams = ctx
-        .service
-        .find_by(
-            team_table,
-            team_query,
-            Some(&select_map(&["_id", "name"])),
-            None,
-            0,
-            READ_LIMIT,
-            ctx.props,
-            false,
-        )
-        .await?
-        .rows;
+    let teams = rows_by_name(ctx, "Team", &asked).await?;
 
     let mut found = NamedPeople::default();
     for name in asked {
@@ -256,9 +303,7 @@ pub async fn find_named_people(
 
 /// Resolves project labels by name as the caller (`DataSecurityRuleTools.findLabels`).
 pub async fn find_named_labels(
-    service: &PgService,
-    project_id: Uuid,
-    props: &InteractionProps,
+    ctx: &ActionContext<'_>,
     names: &[String],
 ) -> Result<NamedLabels, DbError> {
     let asked: Vec<String> = names
@@ -270,23 +315,7 @@ pub async fn find_named_labels(
         return Ok(NamedLabels::default());
     }
 
-    let label_table =
-        find_table("Label").ok_or_else(|| DbError::Database("Label table missing".to_string()))?;
-    let mut query = Map::new();
-    query.insert("projectId".to_string(), json!(project_id.to_string()));
-    let rows = service
-        .find_by(
-            label_table,
-            query,
-            Some(&select_map(&["_id", "name"])),
-            None,
-            0,
-            READ_LIMIT,
-            props,
-            false,
-        )
-        .await?
-        .rows;
+    let rows = rows_by_name(ctx, "Label", &asked).await?;
 
     let mut found = NamedLabels::default();
     for name in asked {

@@ -330,6 +330,57 @@ async fn services_that_call_each_other() -> TestResult {
 }
 
 #[test]
+fn a_record_goes_in_the_open_episode_of_its_services_whatever_else_is_open_pg() -> TestResult {
+    on_a_deep_stack(many_open_episodes)
+}
+
+/// `db` failed first. Since then an episode of `mail` took 600 records more, and 30 others were
+/// opened: a record of `api`, which calls `db`, still goes in the episode of `db`.
+async fn many_open_episodes() -> TestResult {
+    for kind in &KINDS {
+        let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let world = World::start(&pool, kind, &["groupByConnectedServices"]).await?;
+        world.add_shop().await?;
+        let db = world.open(&["M2"], &[]).await?;
+        let mail = world.open(&["M3"], &[]).await?;
+        let (table, column) = (kind.table, kind.column);
+        world
+            .sql(&format!(
+                r#"INSERT INTO "{table}EpisodeMember" ("_id", "version", "projectId", "{column}EpisodeId",
+                       "{column}Id", "createdAt", "addedAt")
+                   SELECT gen_random_uuid(), 1, m."projectId", m."{column}EpisodeId", m."{column}Id",
+                       now() + n * INTERVAL '1 second', now()
+                   FROM "{table}EpisodeMember" m, generate_series(1, 600) n
+                   WHERE m."{column}Id" = '{mail}'"#
+            ))
+            .await?;
+        world
+            .sql(&format!(
+                r#"INSERT INTO "{table}Episode" ("_id", "version", "projectId", "title",
+                       "current{table}StateId", "{column}GroupingRuleId", "groupingKey",
+                       "last{table}AddedAt")
+                   SELECT gen_random_uuid(), 1, e."projectId", 'Another ' || n,
+                       e."current{table}StateId", e."{column}GroupingRuleId", e."groupingKey",
+                       now() + n * INTERVAL '1 second'
+                   FROM "{table}Episode" e
+                   JOIN "{table}EpisodeMember" m ON m."{column}EpisodeId" = e."_id",
+                       generate_series(1, 30) n
+                   WHERE m."{column}Id" = '{db}'"#
+            ))
+            .await?;
+        let api = world.open(&["M1"], &[]).await?;
+        assert_eq!(
+            world.episodes_of(&[db, api, mail]).await?,
+            numbers(&[0, 0, 1]),
+            "{table}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn records_wait_for_their_episode_with_those_of_connected_services_pg() -> TestResult {
     on_a_deep_stack(records_wait_with_connected_services)
 }

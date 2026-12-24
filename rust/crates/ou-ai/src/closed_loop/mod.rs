@@ -96,7 +96,6 @@ pub const OUTCOMES_UNREADABLE_MESSAGE: &str = "Historical verification outcomes 
 pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 
 pub(super) const MAX_REPOSITORIES_FOR_LESSONS_AND_DEMOTIONS: usize = 100;
-pub(super) const MAX_SLOS_SUMMARY_SCAN: u32 = 100;
 pub(super) const MAX_RUNNERS_SUMMARY_SCAN: u32 = 25;
 pub(super) const MAX_HISTORICAL_OUTCOMES_SCAN: u32 = 500;
 pub(super) const MAX_LESSONS_PER_REPOSITORY: usize = 100;

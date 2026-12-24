@@ -13,14 +13,6 @@ use ou_workers::affected_resources::{
 use ou_workers::monitor_resources::device_id_for_monitor;
 use std::collections::BTreeSet;
 
-/// The most open episodes of a rule, and the most resolved ones, a record is compared with
-/// (`MAX_EPISODES_COMPARED`).
-pub(super) const MAX_EPISODES_COMPARED: i64 = 25;
-
-/// The most members of these episodes that are read, the newest first
-/// (`MAX_EPISODE_MEMBERS_READ`).
-const MAX_EPISODE_MEMBERS_READ: i64 = 500;
-
 /// What a rule reads of a record to group it by the services or the resources it is on. A rule
 /// that groups by neither reads nothing.
 #[derive(Debug, Default)]
@@ -84,6 +76,16 @@ async fn read_connected_services(
         .collect())
 }
 
+/// The monitors of the record `r` in SQL: an alert has one at most, an incident any number.
+const fn monitors_of_the_record(kind: EpisodeKind) -> &'static str {
+    match kind {
+        EpisodeKind::Incident => {
+            r#"SELECT im."monitorId" FROM "IncidentMonitor" im WHERE im."incidentId" = r."_id""#
+        }
+        EpisodeKind::Alert => r#"r."monitorId""#,
+    }
+}
+
 /// The services each of the records is on, its own and its monitors' (`readServicesOfAlerts`,
 /// `readServicesOfIncidents`). A record on none is left out.
 pub(super) async fn read_services_of_records(
@@ -92,12 +94,6 @@ pub(super) async fn read_services_of_records(
     project_id: Uuid,
     record_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, HashSet<Uuid>>, DomainError> {
-    let monitors = match meta.kind {
-        EpisodeKind::Incident => {
-            r#"SELECT im."monitorId" FROM "IncidentMonitor" im WHERE im."incidentId" = r."_id""#
-        }
-        EpisodeKind::Alert => r#"r."monitorId""#,
-    };
     let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"SELECT DISTINCT r."_id", s."_id"
            FROM "{record}" r
@@ -115,6 +111,7 @@ pub(super) async fn read_services_of_records(
            WHERE r."projectId" = $1 AND r."_id" = ANY($2) AND r."deletedAt" IS NULL"#,
         record = meta.rec_table,
         record_id = meta.rec_col,
+        monitors = monitors_of_the_record(meta.kind),
     )))
     .bind(project_id)
     .bind(record_ids)
@@ -128,49 +125,40 @@ pub(super) async fn read_services_of_records(
     Ok(services)
 }
 
-/// The first of `episode_ids` that holds a record on one of `services`
-/// (`ConnectedServices.pickConnectedEpisodeId`).
-pub(super) async fn find_connected_episode(
-    pool: &PgPool,
-    meta: PgEpisodeMeta,
-    project_id: Uuid,
-    episode_ids: &[Uuid],
-    services: &HashSet<Uuid>,
-) -> Result<Option<Uuid>, DomainError> {
-    if episode_ids.is_empty() {
-        return Ok(None);
-    }
-    let members: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "{ep_col}", "{rec_col}"
-           FROM "{member_table}"
-           WHERE "projectId" = $1 AND "{ep_col}" = ANY($2) AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC
-           LIMIT $3"#,
-        ep_col = meta.ep_col,
-        rec_col = meta.rec_col,
+/// SQL that is true of an `episode` with a record on one of the services of the parameter
+/// `services`, by a link of its own or of one of its monitors
+/// (`ConnectedServices.pickConnectedEpisodeId`). `$1` is the project.
+pub(super) fn holds_a_record_on(meta: PgEpisodeMeta, services: &str) -> String {
+    format!(
+        r#"EXISTS (
+               SELECT 1
+               FROM "{member_table}" member
+               JOIN "{record}" r ON r."_id" = member."{record_id}"
+                   AND r."projectId" = $1 AND r."deletedAt" IS NULL
+               WHERE member."{episode_id}" = episode."_id"
+                 AND member."projectId" = $1 AND member."deletedAt" IS NULL
+                 AND (
+                     EXISTS (
+                         SELECT 1
+                         FROM "{record}Service" rs
+                         JOIN "Service" s ON s."_id" = rs."serviceId"
+                             AND s."projectId" = $1 AND s."deletedAt" IS NULL
+                         WHERE rs."{record_id}" = r."_id" AND rs."serviceId" = ANY({services}))
+                     OR EXISTS (
+                         SELECT 1
+                         FROM "MonitorService" ms
+                         JOIN "Monitor" m ON m."_id" = ms."monitorId"
+                             AND m."projectId" = $1 AND m."deletedAt" IS NULL
+                         JOIN "Service" s ON s."_id" = ms."serviceId"
+                             AND s."projectId" = $1 AND s."deletedAt" IS NULL
+                         WHERE ms."monitorId" IN ({monitors})
+                           AND ms."serviceId" = ANY({services}))))"#,
         member_table = meta.member_table,
-    )))
-    .bind(project_id)
-    .bind(episode_ids)
-    .bind(MAX_EPISODE_MEMBERS_READ)
-    .fetch_all(pool)
-    .await
-    .map_err(pg_err("grouping"))?;
-    let record_ids: Vec<Uuid> = members.iter().map(|(_, record_id)| *record_id).collect();
-    let on_services = read_services_of_records(pool, meta, project_id, &record_ids).await?;
-    let connected: HashSet<Uuid> = members
-        .iter()
-        .filter(|(_, record_id)| {
-            on_services
-                .get(record_id)
-                .is_some_and(|on| !on.is_disjoint(services))
-        })
-        .map(|(episode_id, _)| *episode_id)
-        .collect();
-    Ok(episode_ids
-        .iter()
-        .copied()
-        .find(|episode_id| connected.contains(episode_id)))
+        record = meta.rec_table,
+        record_id = meta.rec_col,
+        episode_id = meta.ep_col,
+        monitors = monitors_of_the_record(meta.kind),
+    )
 }
 
 /// What stands for `resources` in a grouping key (`AffectedResourceGroupingKey.getGroupingKeyPart`):
