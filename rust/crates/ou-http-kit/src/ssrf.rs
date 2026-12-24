@@ -3,10 +3,11 @@
 //! `SSRFProtection.ts` and `DataSourceEgressGuard.ts`.
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::ClientBuilder;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use thiserror::Error;
-use url::Url;
+use url::{Host, Url};
 
 /// What a refusal of a private network address says next, for a caller the
 /// webhook settings can widen (`ALLOW_PRIVATE_NETWORK_WEBHOOKS`,
@@ -491,32 +492,83 @@ impl SsrfPolicy {
     }
 }
 
+/// Has a client connect only to `approved`, the addresses the check of `url` allowed: a name that
+/// leads somewhere else by the time the request goes out is not followed there. Where the
+/// environment names an outbound proxy for the URL, the client goes through that proxy, which
+/// looks the URL's name up itself.
+///
+/// A client for an address that somebody typed is made with this, or with
+/// [`pinned_client_direct`]: the resolver behind them is private to this crate, so that no such
+/// client can leave the proxy out (#17202).
+pub fn pinned_client(builder: ClientBuilder, url: &Url, approved: Vec<IpAddr>) -> ClientBuilder {
+    match url.host() {
+        Some(Host::Domain(name)) => builder.dns_resolver(Arc::new(
+            PinnedDnsResolver::new(name, approved).finding_a_proxy(),
+        )),
+        // An address is dialled as it is written.
+        _ => builder,
+    }
+}
+
+/// The same for a client that takes no proxy from the environment: it connects to `host` at
+/// `approved`. When the caller then sets a proxy on the builder, `host` is that proxy.
+pub fn pinned_client_direct(
+    builder: ClientBuilder,
+    host: &str,
+    approved: Vec<IpAddr>,
+) -> ClientBuilder {
+    builder
+        .no_proxy()
+        .dns_resolver(Arc::new(PinnedDnsResolver::new(host, approved)))
+}
+
+/// The variables an outbound proxy is read from.
+const PROXY_VARIABLES: [&str; 6] = [
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
+
+/// The host an outbound proxy's setting names, as the HTTP client asks for it: a value without a
+/// scheme is a host and port.
+fn proxy_host(setting: &str) -> Option<String> {
+    let proxy: http::Uri = setting.parse().ok()?;
+    proxy.host().map(str::to_ascii_lowercase)
+}
+
 /// DNS-pinning `reqwest::dns::Resolve` implementation that returns ONLY the
 /// pre-validated socket addresses for a specific hostname (closing DNS rebinding TOCTOU).
 #[derive(Debug, Clone)]
-pub struct PinnedDnsResolver {
+pub(crate) struct PinnedDnsResolver {
     expected_host: String,
     pinned_addrs: Arc<Vec<SocketAddr>>,
-    finds_a_proxy: bool,
+    /// The outbound proxies the client may go through, by their names.
+    proxy_hosts: Vec<String>,
 }
 
 impl PinnedDnsResolver {
     /// Creates a resolver pinned to `expected_host` and `ips` (port is filled by hyper/reqwest).
-    pub fn new(expected_host: impl Into<String>, ips: Vec<IpAddr>) -> Self {
+    pub(crate) fn new(expected_host: impl Into<String>, ips: Vec<IpAddr>) -> Self {
         let addrs: Vec<SocketAddr> = ips.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect();
         Self {
             expected_host: expected_host.into().to_ascii_lowercase(),
             pinned_addrs: Arc::new(addrs),
-            finds_a_proxy: false,
+            proxy_hosts: Vec::new(),
         }
     }
 
-    /// The same, for a client that goes through the outbound proxy the environment names: any
-    /// other name it is asked for is that proxy's, which the operator chose and no check is
-    /// about, and is looked up as usual.
+    /// The same, for a client that goes through the outbound proxy the environment names: the
+    /// name of such a proxy, which the operator chose and no check is about, is looked up as
+    /// usual. Any other is refused still (`createPinnedLookupForTarget`).
     #[must_use]
-    pub fn finding_a_proxy(mut self) -> Self {
-        self.finds_a_proxy = true;
+    pub(crate) fn finding_a_proxy(mut self) -> Self {
+        self.proxy_hosts = PROXY_VARIABLES
+            .iter()
+            .filter_map(|variable| proxy_host(&std::env::var(variable).ok()?))
+            .collect();
         self
     }
 }
@@ -526,9 +578,9 @@ impl Resolve for PinnedDnsResolver {
         let requested = name.as_str().to_ascii_lowercase();
         let expected = self.expected_host.clone();
         let addrs = Arc::clone(&self.pinned_addrs);
-        let finds_a_proxy = self.finds_a_proxy;
+        let is_a_proxy = self.proxy_hosts.contains(&requested);
         Box::pin(async move {
-            if requested != expected && finds_a_proxy {
+            if requested != expected && is_a_proxy {
                 let found: Vec<SocketAddr> = tokio::net::lookup_host((requested.as_str(), 0))
                     .await
                     .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?
@@ -553,6 +605,49 @@ impl Resolve for PinnedDnsResolver {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn a_proxy_s_setting_names_its_host() {
+        for (setting, host) in [
+            ("http://proxy.corp.example:3128", Some("proxy.corp.example")),
+            (
+                "http://us%40er:p%40ss%3Aword@Proxy.Corp.Example:3128/",
+                Some("proxy.corp.example"),
+            ),
+            ("proxy.corp.example:3128", Some("proxy.corp.example")),
+            ("socks5://proxy.corp.example", Some("proxy.corp.example")),
+            ("", None),
+            ("/proxy", None),
+        ] {
+            assert_eq!(proxy_host(setting).as_deref(), host, "{setting}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_checked_name_and_a_proxy_s_are_found(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let approved = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+        let direct = PinnedDnsResolver::new("Hooks.example.com", vec![approved]);
+        let behind_a_proxy = PinnedDnsResolver {
+            proxy_hosts: vec!["localhost".to_string()],
+            ..direct.clone()
+        };
+        for resolver in [&direct, &behind_a_proxy] {
+            let found = resolver.resolve("hooks.example.com".parse()?).await?;
+            assert_eq!(found.map(|at| at.ip()).collect::<Vec<_>>(), [approved]);
+            assert!(resolver
+                .resolve("other.example.com".parse()?)
+                .await
+                .is_err());
+        }
+        assert!(direct.resolve("localhost".parse()?).await.is_err());
+        let proxy: Vec<SocketAddr> = behind_a_proxy
+            .resolve("localhost".parse()?)
+            .await?
+            .collect();
+        assert!(proxy.iter().all(|at| at.ip().is_loopback()) && !proxy.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn k8s_service_host_matches_ipv4_and_ipv4_mapped_ipv6_symmetrically() {

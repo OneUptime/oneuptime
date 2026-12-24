@@ -11,6 +11,11 @@ use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::state::{HolidayCalendarRecord, NotificationDispatcher};
+use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
@@ -327,5 +332,41 @@ async fn a_calendars_new_holidays_are_kept_and_its_schedules_are_told() -> TestR
     assert!(!told(other).await?.0);
 
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_calendar_is_read_through_a_proxy_named_by_its_host_name() -> Result<(), TestError> {
+    if is_behind_a_proxy() {
+        let calendar = HolidayCalendarRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: Uuid::new_v4().to_string(),
+            name: "Holidays".to_string(),
+            calendar_url: Some("http://localhost:8095/holidays.ics".to_string()),
+            calendar_host: Some("localhost".to_string()),
+            holidays: Vec::new(),
+            last_read_at: None,
+            last_read_attempt_at: None,
+            last_read_error: None,
+            last_read_http_status: None,
+            next_read_at: None,
+        };
+        let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
+        let accounts = Arc::new(InMemoryTwilioAccounts::new());
+        let reader = LiveNotificationDispatcher::new(pool, None, accounts, SECRET, None)
+            .with_calendar_ssrf_policy(SsrfPolicy {
+                allowlist: vec![AllowlistEntry::ExactHost("localhost".to_string())],
+                ..SsrfPolicy::default()
+            });
+        // The proxy's own answer, which is no calendar.
+        assert!(reader.refresh_holiday_calendar(&calendar).await.is_err());
+        return Ok(());
+    }
+    let asked = run_behind_a_proxy(
+        "holiday_calendar_refresh_pg::a_calendar_is_read_through_a_proxy_named_by_its_host_name",
+        "",
+    )
+    .await?;
+    assert_eq!(asked, ["GET http://localhost:8095/holidays.ics"]);
     Ok(())
 }

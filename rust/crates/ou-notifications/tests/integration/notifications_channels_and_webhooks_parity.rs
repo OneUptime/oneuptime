@@ -486,15 +486,14 @@ async fn vapid_key_autogeneration_push_relay_default_and_critical_sounds() -> Te
     assert_eq!(pair1.private_key, pair2.private_key);
 
     // 2. Self-hosted install without EXPO_ACCESS_TOKEN defaults to OneUptime push relay
-    let (_client, via_relay, endpoint) = build_expo_push_client(None, None);
-    assert!(via_relay);
-    assert_eq!(endpoint, DEFAULT_PUSH_NOTIFICATION_RELAY_URL);
+    let relayed = build_expo_push_client(None, None);
+    assert!(relayed.is_relay());
+    assert_eq!(relayed.send_url, DEFAULT_PUSH_NOTIFICATION_RELAY_URL);
 
     // Direct Expo token uses direct Expo API
-    let (_direct, via_relay_direct, direct_endpoint) =
-        build_expo_push_client(Some("expo-tok-123"), None);
-    assert!(!via_relay_direct);
-    assert_eq!(direct_endpoint, EXPO_DIRECT_SEND_URL);
+    let direct = build_expo_push_client(Some("expo-tok-123"), None);
+    assert!(!direct.is_relay());
+    assert_eq!(direct.send_url, EXPO_DIRECT_SEND_URL);
 
     // 3. Critical alert sound allowlist
     assert_eq!(CRITICAL_ALERT_SOUND_NAMES.len(), 6);
@@ -592,7 +591,7 @@ async fn server_test_push_is_truthful_deactivates_dead_devices_and_polls_receipt
     let fake_receipts = FakeProvider::start(
         StatusCode::OK,
         &json!({
-            "data": {
+            "receipts": {
                 "ticket-dead-receipt": {
                     "status": "error",
                     "message": "Device is no longer registered",

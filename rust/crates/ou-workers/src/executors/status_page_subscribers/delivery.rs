@@ -13,7 +13,7 @@ use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_delivery_ledger::{
     DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
 };
-use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
+use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
 use ou_i18n::ServerTranslator;
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
@@ -1768,13 +1768,10 @@ pub(super) async fn send_unsigned_subscriber_webhook(
     let Ok(validated) = ssrf_policy.validate_url_and_ips(raw_url, &ips) else {
         return false;
     };
-    let mut builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+    let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(WEBHOOK_ATTEMPT_TIMEOUT);
-    if let Some(url::Host::Domain(domain)) = validated.host() {
-        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, ips)));
-    }
-    let Ok(client) = builder.build() else {
+    let Ok(client) = pinned_client(builder, &validated, ips).build() else {
         return false;
     };
     for attempt in 0..WEBHOOK_MAX_ATTEMPTS {

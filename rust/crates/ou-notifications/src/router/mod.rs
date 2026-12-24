@@ -184,6 +184,9 @@ pub struct NotificationRouterState {
     /// answered, once the server fills it ([`with_pg_stores`](Self::with_pg_stores) hands it to
     /// the store).
     pub keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay,
+    /// The incidents domain's on-call duty, once the server fills it: whom an incoming call to
+    /// an on-call schedule rings.
+    pub on_call_duty: crate::on_call_duty::OnCallDutyRelay,
     /// Relays on-call run endings written directly by notification keypad stores into
     /// `ou-domain-incidents`' record feed (`OnCallDutyPolicyExecutionLogService.addRunStatusToFeed`).
     pub run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
@@ -374,6 +377,7 @@ impl NotificationRouterState {
             incoming_call_store: None,
             data_store: None,
             keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay::default(),
+            on_call_duty: crate::on_call_duty::OnCallDutyRelay::default(),
             run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay::default(),
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
@@ -514,7 +518,8 @@ impl NotificationRouterState {
                 .with_run_feed(self.run_feed.clone()),
         );
         let incoming_store: Arc<dyn incoming_call::IncomingCallStore> = Arc::new(
-            incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store)),
+            incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store))
+                .with_on_call_duty(self.on_call_duty.clone()),
         );
         let replay_guard: Arc<dyn call_keypad::KeypadReplayGuard> = match keypad_replay_cache {
             Some(cache) => {

@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use axum::response::Redirect;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::AllowlistEntry;
 use std::future::IntoFuture;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -219,7 +220,7 @@ async fn mattermost_and_matrix_pin_dns_to_validated_ips_and_block_live_localhost
     let port = listener.local_addr()?.port();
     let server = tokio::spawn(axum::serve(listener, app).into_future());
 
-    // Unresolvable `.test` domain MUST dial the pinned loopback IP via PinnedDnsResolver.
+    // Unresolvable `.test` domain MUST dial the pinned loopback IP.
     let loopback_allowed = SsrfPolicy {
         allow_private_networks: true,
         allowlist: AllowlistEntry::parse("mattermost.pinned.test")
@@ -269,5 +270,34 @@ async fn mattermost_and_matrix_pin_dns_to_validated_ips_and_block_live_localhost
         "blocked localhost call must never hit server"
     );
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_mattermost_message_goes_through_a_proxy_named_by_its_host_name() -> Result<(), TestError>
+{
+    if is_behind_a_proxy() {
+        let answered = call_pinned_server(
+            &SsrfPolicy::default(),
+            PinnedServerCall {
+                workspace_type: WorkspaceType::Mattermost,
+                method: Method::POST,
+                server_url: "http://chat.example.com",
+                path: "/api/v4/posts",
+                token: "bot-token",
+                body: Some(&json!({ "message": "Checkout is down" })),
+                resolved_ips: vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+            },
+        )
+        .await;
+        assert!(answered.is_ok(), "{answered:?}");
+        return Ok(());
+    }
+    let asked = run_behind_a_proxy(
+        "workspace_bot_posts::tests::a_mattermost_message_goes_through_a_proxy_named_by_its_host_name",
+        "",
+    )
+    .await?;
+    assert_eq!(asked, ["POST http://chat.example.com/api/v4/posts"]);
     Ok(())
 }

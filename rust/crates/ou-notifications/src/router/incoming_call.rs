@@ -9,6 +9,7 @@
 use crate::email_log::EmailAbout;
 use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
+use crate::on_call_duty::OnCallDutyRelay;
 use crate::phone_number_providers::NumberAccount;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -336,6 +337,7 @@ pub trait IncomingCallStore: Send + Sync + fmt::Debug {
 pub struct PgIncomingCallStore {
     pool: PgPool,
     data_store: Arc<dyn NotificationDataStore>,
+    on_call_duty: OnCallDutyRelay,
 }
 
 impl fmt::Debug for PgIncomingCallStore {
@@ -347,99 +349,47 @@ impl fmt::Debug for PgIncomingCallStore {
 
 impl PgIncomingCallStore {
     pub fn new(pool: PgPool, data_store: Arc<dyn NotificationDataStore>) -> Self {
-        Self { pool, data_store }
-    }
-
-    async fn resolve_schedule_candidate_users(
-        &self,
-        proj_uuid: Uuid,
-        sched_uuid: Uuid,
-    ) -> Result<Vec<Uuid>, DbError> {
-        // 1. Read the schedule's current on-roster responder (`currentUserIdOnRoster`).
-        let roster_user: Option<Uuid> = sqlx::query_scalar(
-            r#"
-            SELECT "currentUserIdOnRoster"
-            FROM "OnCallDutyPolicySchedule"
-            WHERE "_id" = $1
-              AND "projectId" = $2
-              AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(sched_uuid)
-        .bind(proj_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?
-        .flatten();
-
-        let base_user = match roster_user {
-            Some(uid) => Some(uid),
-            None => {
-                // Fallback for freshly-created schedules before the first roster tick:
-                // pick the first active layer's first layer user.
-                sqlx::query_scalar::<_, Uuid>(
-                    r#"
-                    SELECT lu."userId"
-                    FROM "OnCallDutyPolicyScheduleLayer" l
-                    INNER JOIN "OnCallDutyPolicyScheduleLayerUser" lu
-                      ON lu."onCallDutyPolicyScheduleLayerId" = l."_id"
-                     AND lu."deletedAt" IS NULL
-                    WHERE l."onCallDutyPolicyScheduleId" = $1
-                      AND l."projectId" = $2
-                      AND l."deletedAt" IS NULL
-                      AND l."startsAt" <= NOW()
-                    ORDER BY l."order" ASC, lu."order" ASC, lu."createdAt" ASC
-                    LIMIT 1
-                    "#,
-                )
-                .bind(sched_uuid)
-                .bind(proj_uuid)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?
-            }
-        };
-
-        let Some(base_uid) = base_user else {
-            return Ok(Vec::new());
-        };
-
-        // 2. Check active `OnCallDutyPolicyUserOverride` covering `base_uid` at `NOW()`.
-        //    If a substitute user (`routeAlertsToUserId`) is set, try the substitute first
-        //    and fall back to `base_uid` if the substitute is not an active member with a phone.
-        //    If `routeAlertsToUserId` is NULL (skip/OOO override), skip `base_uid`.
-        let override_row: Option<(Option<Uuid>,)> = sqlx::query_as(
-            r#"
-            SELECT "routeAlertsToUserId"
-            FROM "OnCallDutyPolicyUserOverride"
-            WHERE "projectId" = $1
-              AND "overrideUserId" = $2
-              AND "startsAt" <= NOW()
-              AND "endsAt" > NOW()
-              AND "deletedAt" IS NULL
-            ORDER BY "createdAt" DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(proj_uuid)
-        .bind(base_uid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        match override_row {
-            Some((Some(substitute_uid),)) => Ok(vec![substitute_uid, base_uid]),
-            Some((None,)) => Ok(Vec::new()),
-            None => Ok(vec![base_uid]),
+        Self {
+            pool,
+            data_store,
+            on_call_duty: OnCallDutyRelay::default(),
         }
     }
 
-    async fn lookup_verified_responder(
+    /// Works out who is on call in the schedule a rule names.
+    #[must_use]
+    pub fn with_on_call_duty(mut self, duty: OnCallDutyRelay) -> Self {
+        self.on_call_duty = duty;
+        self
+    }
+
+    /// Whom a rule of the schedule rings now: whoever is on call in it, or the person they
+    /// cover for once they have left the project.
+    async fn on_call_in_schedule(
         &self,
-        proj_uuid: Uuid,
-        user_uuid: Uuid,
-    ) -> Result<Option<IncomingCallResponder>, DbError> {
-        let is_member: bool = sqlx::query_scalar(
+        project_id: Uuid,
+        schedule_id: Uuid,
+    ) -> Result<Option<Uuid>, DbError> {
+        let duty = self.on_call_duty.duty()?;
+        let Some(on_call) = duty.on_call_in_schedule(project_id, schedule_id).await? else {
+            return Ok(None);
+        };
+        let Some(covered) = on_call.covered_user_id else {
+            return Ok(Some(on_call.user_id));
+        };
+        match self.is_member(project_id, on_call.user_id).await {
+            Ok(false) => Ok(Some(covered)),
+            Ok(true) => Ok(Some(on_call.user_id)),
+            // Not known: the number is read only of a member anyway.
+            Err(error) => {
+                tracing::error!(%project_id, %schedule_id, error = %error, "whether the person covering a schedule is a member could not be read");
+                Ok(Some(on_call.user_id))
+            }
+        }
+    }
+
+    async fn is_member(&self, project_id: Uuid, user_id: Uuid) -> Result<bool, DbError> {
+        sqlx::query_scalar(
             r#"
             SELECT EXISTS(
                 SELECT 1 FROM "TeamMember"
@@ -450,13 +400,19 @@ impl PgIncomingCallStore {
             )
             "#,
         )
-        .bind(proj_uuid)
-        .bind(user_uuid)
+        .bind(project_id)
+        .bind(user_id)
         .fetch_one(&self.pool)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
+        .map_err(|e| DbError::Database(e.to_string()))
+    }
 
-        if !is_member {
+    async fn lookup_verified_responder(
+        &self,
+        proj_uuid: Uuid,
+        user_uuid: Uuid,
+    ) -> Result<Option<IncomingCallResponder>, DbError> {
+        if !self.is_member(proj_uuid, user_uuid).await? {
             return Ok(None);
         }
 
@@ -839,29 +795,22 @@ impl IncomingCallStore for PgIncomingCallStore {
             return Ok(None);
         };
 
-        // Determine candidate user(s): direct `userId`, or currently on-call user from
-        // `onCallDutyPolicyScheduleId` (honoring active overrides, `#14417` Finding 3).
-        let candidate_user_ids: Vec<Uuid> = if let Some(user_id_str) = rule.user_id.as_deref() {
-            match parse_uuid(user_id_str) {
-                Ok(u) => vec![u],
-                Err(_) => return Ok(None),
-            }
-        } else if let Some(sched_id_str) = rule.on_call_duty_policy_schedule_id.as_deref() {
-            let Ok(sched_uuid) = parse_uuid(sched_id_str) else {
-                return Ok(None);
-            };
-            self.resolve_schedule_candidate_users(proj_uuid, sched_uuid)
-                .await?
+        // The person the rule names, or whoever is on call in its schedule.
+        let user_id = if let Some(user_id) = rule.user_id.as_deref() {
+            parse_uuid(user_id).ok()
+        } else if let Some(Ok(schedule_id)) = rule
+            .on_call_duty_policy_schedule_id
+            .as_deref()
+            .map(parse_uuid)
+        {
+            self.on_call_in_schedule(proj_uuid, schedule_id).await?
         } else {
-            return Ok(None);
+            None
         };
-
-        for user_uuid in candidate_user_ids {
-            if let Some(responder) = self.lookup_verified_responder(proj_uuid, user_uuid).await? {
-                return Ok(Some(responder));
-            }
+        match user_id {
+            Some(user_id) => self.lookup_verified_responder(proj_uuid, user_id).await,
+            None => Ok(None),
         }
-        Ok(None)
     }
 
     async fn create_call_log(

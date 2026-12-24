@@ -10,6 +10,7 @@ use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::milestones::ProjectMilestones;
 use ou_db_pg::AccessChangeRelay;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch};
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::AllowlistEntry;
 use ou_notifications::email::{EmailError, EmailFileAttachment, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailTransports};
@@ -3222,5 +3223,38 @@ async fn live_user_notification_service_all_channels_settings_and_records(
     assert_eq!(sent_emails.lock().await.len(), before_emails + 1);
 
     server.abort();
+    Ok(())
+}
+
+/// Where a name is found that no DNS server knows.
+#[derive(Debug)]
+struct FoundAt(IpAddr);
+
+#[async_trait::async_trait]
+impl HostResolver for FoundAt {
+    async fn resolve(&self, _host: &str) -> Result<Vec<IpAddr>, String> {
+        Ok(vec![self.0])
+    }
+}
+
+#[tokio::test]
+async fn a_message_to_a_person_on_call_goes_through_a_proxy_named_by_its_host_name(
+) -> Result<(), TestError> {
+    if is_behind_a_proxy() {
+        let env = EnvSource::new();
+        let found = FoundAt(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)));
+        let dispatcher = ChannelDispatcher::new(unreachable_pg_pool()?, None, &env, false, "")
+            .with_host_resolver(Arc::new(found));
+        let base = "http://chat.example.com";
+        let client = dispatcher.pinned_client_for(base).await?;
+        client.post(format!("{base}/api/v4/posts")).send().await?;
+        return Ok(());
+    }
+    let asked = run_behind_a_proxy(
+        "user_notifications::tests::a_message_to_a_person_on_call_goes_through_a_proxy_named_by_its_host_name",
+        "",
+    )
+    .await?;
+    assert_eq!(asked, ["POST http://chat.example.com/api/v4/posts"]);
     Ok(())
 }

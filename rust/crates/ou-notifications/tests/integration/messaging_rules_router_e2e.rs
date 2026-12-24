@@ -19,8 +19,8 @@ use ou_notifications::messaging_push::{
     is_valid_telegram_secret_token, parse_unified_push_subscription, scrub_expo_push_tokens,
     scrub_telegram_bot_token, send_discord_webhook, send_signed_webhook, send_unified_push,
     send_web_push, verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPlatform,
-    ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome, PushDeliveryLevel, PushEndpointOutcome,
-    TelegramClient, UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
+    ExpoPushClient, ExpoPushTarget, PushDeliveryLevel, PushEndpointOutcome, TelegramClient,
+    UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
 };
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
 use ou_notifications::rules::{
@@ -412,8 +412,7 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
             data: BTreeMap::new(),
         })
         .collect();
-    let batch_res = expo.send_batch(&targets).await?;
-    assert!(matches!(batch_res, ExpoRelayOutcome::Tickets(ref v) if v.len() == 120));
+    assert_eq!(expo.send_batch(&targets).await?.len(), 120);
     assert_eq!(expo_send_chunks.load(Ordering::SeqCst), 2);
 
     let receipt_ids: Vec<String> = (0..350).map(|i| format!("tkt-{i}")).collect();
@@ -422,24 +421,17 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
     assert_eq!(expo_rcpt_chunks.load(Ordering::SeqCst), 2);
 
     // Expo Relay 410 & 422 outcomes
-    let expo_410 = ExpoPushClient::new(
-        format!("{base}/expo/relay-410"),
-        format!("{base}/expo/receipts"),
-        None,
-    );
-    assert!(matches!(
-        expo_410.send_batch(&targets[..1]).await?,
-        ExpoRelayOutcome::GoneDeactivate(_)
-    ));
-    let expo_422 = ExpoPushClient::new(
-        format!("{base}/expo/relay-422"),
-        format!("{base}/expo/receipts"),
-        None,
-    );
-    assert!(matches!(
-        expo_422.send_batch(&targets[..1]).await?,
-        ExpoRelayOutcome::InvalidPayload(_)
-    ));
+    for (path, code) in [
+        ("relay-410", "DeviceNotRegistered"),
+        ("relay-422", "MessageTooBig"),
+    ] {
+        let relay = ExpoPushClient::through_relay(
+            format!("{base}/expo/{path}"),
+            format!("{base}/expo/receipts"),
+        );
+        let refused = relay.send_batch(&targets[..1]).await?;
+        assert_eq!(refused[0].error_code.as_deref(), Some(code));
+    }
 
     // Web Push 201 Delivered & 410 Unverify + allowlist enforcement
     assert_eq!(

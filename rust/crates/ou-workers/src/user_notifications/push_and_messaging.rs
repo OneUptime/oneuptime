@@ -183,7 +183,6 @@ impl ChannelDispatcher {
         let dispatch = send_push_to_device(
             &msg,
             &self.expo_push_client,
-            self.push_via_relay,
             vapid_keys.as_ref(),
             &self.vapid_subject,
             self.enforce_web_push_allowlist,
@@ -262,25 +261,15 @@ impl ChannelDispatcher {
                     user_id: about.user_id.map(|id| id.to_string()),
                     sent_at_ms: Utc::now().timestamp_millis(),
                     via_relay: dispatch.via_relay,
-                    relay_url: dispatch.via_relay.then(|| self.push_relay_url.clone()),
+                    relay_url: dispatch
+                        .via_relay
+                        .then(|| self.expo_push_client.send_url.clone()),
                 };
                 let _ = enqueue_pending_expo_push_receipts(cache, &[pending]).await;
             }
-            let _ = record_server_sending_outcome(
-                &self.pool,
-                &ServerSendingOutcome::success(ServerSendingChannel::Push),
-            )
-            .await;
-        } else if dispatch.server_failure {
-            let _ = record_server_sending_outcome(
-                &self.pool,
-                &ServerSendingOutcome::failure(
-                    ServerSendingChannel::Push,
-                    status_message.clone(),
-                    dispatch.error_code.clone(),
-                ),
-            )
-            .await;
+        }
+        if let Some(outcome) = dispatch.server_outcome() {
+            let _ = record_server_sending_outcome(&self.pool, &outcome).await;
         }
 
         if let Some(tid) = about.user_on_call_log_timeline_id {

@@ -23,13 +23,14 @@ use uuid::Uuid;
 
 use crate::email_log::clip_text;
 use crate::messaging_push::{
-    parse_unified_push_subscription, scrub_expo_push_tokens, send_unified_push, send_web_push,
-    ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoPushTicket, ExpoRelayOutcome, MessagingError,
-    PushDeliveryLevel, PushEndpointOutcome,
+    is_expo_push_token, parse_unified_push_subscription, scrub_expo_push_tokens, send_unified_push,
+    send_web_push, ExpoPlatform, ExpoPushClient, ExpoPushTarget, MessagingError, PushDeliveryLevel,
+    PushEndpointOutcome, EXPO_DEVICE_NOT_REGISTERED, EXPO_DEVICE_NOT_REGISTERED_EXPLANATION,
 };
 use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
 use crate::sending_health::{
-    record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
+    record_server_sending_outcome, ServerSendingChannel, ServerSendingFailureScope,
+    ServerSendingOutcome,
 };
 
 /// Default OneUptime push relay send URL used by self-hosted servers when
@@ -79,49 +80,41 @@ pub fn hash_push_device_token(device_token: &str) -> String {
     hex::encode(Sha256::digest(device_token.trim().as_bytes()))
 }
 
-/// Derives the relay receipts URL from a relay send URL
-/// (`.../push-relay/send` -> `.../push-relay/receipts`).
+/// Where the push relay answers receipts: its send address with `/receipts` in place of
+/// `/send` (Node `PushNotificationService.getRelayReceiptsUrl`).
 pub fn push_relay_receipts_url(send_url: &str) -> String {
-    let trimmed = send_url.trim().trim_end_matches('/');
-    if let Some(prefix) = trimmed.strip_suffix("/send") {
-        format!("{prefix}/receipts")
-    } else {
-        format!("{trimmed}/receipts")
+    let receipts_path = |path: &str| {
+        let path = path.trim_end_matches('/');
+        format!("{}/receipts", path.strip_suffix("/send").unwrap_or(path))
+    };
+    match url::Url::parse(send_url.trim()) {
+        Ok(mut url) => {
+            let path = receipts_path(url.path());
+            url.set_path(&path);
+            url.into()
+        }
+        Err(_) => receipts_path(send_url.trim()),
     }
 }
 
-/// Builds an [`ExpoPushClient`] using direct Expo endpoints when `expo_access_token`
-/// is configured, or OneUptime's push relay (`relay_url`, defaulting to
-/// [`DEFAULT_PUSH_NOTIFICATION_RELAY_URL`]) otherwise (`#14453` Finding 2).
-///
-/// Returns `(client, via_relay, effective_send_url)`.
+/// The client pushes to phones are sent with: straight to Expo when `EXPO_ACCESS_TOKEN` is set,
+/// else through OneUptime's push relay (`relay_url`, or [`DEFAULT_PUSH_NOTIFICATION_RELAY_URL`]).
 pub fn build_expo_push_client(
     expo_access_token: Option<&str>,
     relay_url: Option<&str>,
-) -> (ExpoPushClient, bool, String) {
-    if let Some(token) = expo_access_token.map(str::trim).filter(|s| !s.is_empty()) {
-        (
-            ExpoPushClient::new(
-                EXPO_DIRECT_SEND_URL,
-                EXPO_DIRECT_RECEIPTS_URL,
-                Some(token.to_owned()),
-            ),
-            false,
-            EXPO_DIRECT_SEND_URL.to_owned(),
-        )
-    } else {
-        let send_url = relay_url
+) -> ExpoPushClient {
+    let set = |value: Option<&str>| {
+        value
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_PUSH_NOTIFICATION_RELAY_URL)
-            .to_owned();
-        let receipts_url = push_relay_receipts_url(&send_url);
-        (
-            ExpoPushClient::new(send_url.clone(), receipts_url, None),
-            true,
-            send_url,
-        )
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(token) = set(expo_access_token) {
+        return ExpoPushClient::new(EXPO_DIRECT_SEND_URL, EXPO_DIRECT_RECEIPTS_URL, Some(token));
     }
+    let send_url = set(relay_url).unwrap_or_else(|| DEFAULT_PUSH_NOTIFICATION_RELAY_URL.to_owned());
+    let receipts_url = push_relay_receipts_url(&send_url);
+    ExpoPushClient::through_relay(send_url, receipts_url)
 }
 
 // ============================================================================
@@ -482,8 +475,29 @@ pub struct SinglePushDispatchResult {
     pub ticket_id: Option<String>,
     pub device_gone: bool,
     pub via_relay: bool,
-    pub server_failure: bool,
+    /// How the server itself failed, when it did: `None` for a push that went, and for one that
+    /// failed for its device's or its message's sake (Node `PushFailureOwner`).
+    pub server_failure: Option<ServerSendingFailureScope>,
     pub error_code: Option<String>,
+}
+
+impl SinglePushDispatchResult {
+    /// What this push says of the server's own pushes, for `GlobalConfig.serverSendingHealth`
+    /// (Node `PushNotificationService.recordServerOutcome`): nothing when only the device or the
+    /// message was at fault.
+    pub fn server_outcome(&self) -> Option<ServerSendingOutcome> {
+        if self.accepted {
+            return Some(ServerSendingOutcome::success(ServerSendingChannel::Push));
+        }
+        let scope = self.server_failure?;
+        let mut outcome = ServerSendingOutcome::failure(
+            ServerSendingChannel::Push,
+            self.status_message.clone(),
+            self.error_code.clone(),
+        );
+        outcome.scope = scope;
+        Some(outcome)
+    }
 }
 
 /// What a push went out through, as `notification.send.count` names it: a browser's push
@@ -550,11 +564,9 @@ pub struct DevicePushMessage<'a> {
 /// Sends a push notification to one registered device, selecting Browser Web Push
 /// (RFC 8291 + VAPID), UnifiedPush (RFC 8291), or Expo Push (direct or OneUptime Relay)
 /// according to `UserPush.deviceType` (`#14453` Findings 1, 2, 3).
-#[allow(clippy::too_many_arguments)]
 pub async fn send_push_to_device(
     msg: &DevicePushMessage<'_>,
     expo_client: &ExpoPushClient,
-    via_relay: bool,
     vapid_keys: Option<&VapidKeyPair>,
     vapid_subject: &str,
     enforce_web_push_allowlist: bool,
@@ -572,7 +584,7 @@ pub async fn send_push_to_device(
                     ticket_id: None,
                     device_gone: false,
                     via_relay: false,
-                    server_failure: true,
+                    server_failure: Some(ServerSendingFailureScope::Server),
                     error_code: None,
                 };
             };
@@ -586,7 +598,7 @@ pub async fn send_push_to_device(
                         ticket_id: None,
                         device_gone: false,
                         via_relay: false,
-                        server_failure: false,
+                        server_failure: None,
                         error_code: None,
                     };
                 }
@@ -643,7 +655,7 @@ pub async fn send_push_to_device(
                     ticket_id: None,
                     device_gone: false,
                     via_relay: false,
-                    server_failure: false,
+                    server_failure: None,
                     error_code: None,
                 },
                 Ok(PushEndpointOutcome::UnverifySubscription) => SinglePushDispatchResult {
@@ -654,7 +666,7 @@ pub async fn send_push_to_device(
                     ticket_id: None,
                     device_gone: true,
                     via_relay: false,
-                    server_failure: false,
+                    server_failure: None,
                     error_code: Some("DeviceNotRegistered".to_owned()),
                 },
                 Err(err) => SinglePushDispatchResult {
@@ -664,7 +676,7 @@ pub async fn send_push_to_device(
                     ticket_id: None,
                     device_gone: false,
                     via_relay: false,
-                    server_failure: true,
+                    server_failure: Some(ServerSendingFailureScope::Server),
                     error_code: None,
                 },
             }
@@ -693,48 +705,78 @@ pub async fn send_push_to_device(
                 category_id: msg.category_id.map(str::to_owned),
                 data: msg.data.clone(),
             };
-            let provider_label = if via_relay {
-                "OneUptime Push Relay"
-            } else {
-                "Expo"
-            };
-            match expo_client.send_batch(&[target]).await {
-                Ok(ExpoRelayOutcome::Tickets(tickets)) => {
-                    evaluate_single_expo_ticket(tickets.first(), provider_label, via_relay)
-                }
-                Ok(ExpoRelayOutcome::GoneDeactivate(reason)) => SinglePushDispatchResult {
-                    accepted: false,
-                    provider_label,
-                    status_message: clip_text(&scrub_expo_push_tokens(&reason), 500),
-                    ticket_id: None,
-                    device_gone: true,
-                    via_relay,
-                    server_failure: false,
-                    error_code: Some("DeviceNotRegistered".to_owned()),
-                },
-                Ok(ExpoRelayOutcome::InvalidPayload(reason)) => SinglePushDispatchResult {
-                    accepted: false,
-                    provider_label,
-                    status_message: clip_text(&scrub_expo_push_tokens(&reason), 500),
-                    ticket_id: None,
-                    device_gone: false,
-                    via_relay,
-                    server_failure: false,
-                    error_code: Some("InvalidPayload".to_owned()),
-                },
-                Err(err) => SinglePushDispatchResult {
-                    accepted: false,
-                    provider_label,
-                    status_message: clip_text(&scrub_expo_push_tokens(&err.to_string()), 500),
-                    ticket_id: None,
-                    device_gone: false,
-                    via_relay,
-                    server_failure: true,
-                    error_code: None,
-                },
-            }
+            send_expo_push_to_device(&target, expo_client).await
         }
     }
+}
+
+/// Sends one push to a phone, through Expo or the push relay, whichever `expo_client` is for.
+async fn send_expo_push_to_device(
+    target: &ExpoPushTarget,
+    expo_client: &ExpoPushClient,
+) -> SinglePushDispatchResult {
+    let via_relay = expo_client.is_relay();
+    let mut result = SinglePushDispatchResult {
+        accepted: false,
+        provider_label: if via_relay {
+            "OneUptime Push Relay"
+        } else {
+            "Expo"
+        },
+        status_message: String::new(),
+        ticket_id: None,
+        device_gone: false,
+        via_relay,
+        server_failure: None,
+        error_code: None,
+    };
+    if !is_expo_push_token(&target.to) {
+        result.status_message =
+            "This device has no valid push token. Open the mobile app on it to register it again."
+                .to_owned();
+        return result;
+    }
+    let sent = expo_client.send_batch(std::slice::from_ref(target)).await;
+    let ticket = match sent.map(|tickets| tickets.into_iter().next()) {
+        Ok(Some(ticket)) => ticket,
+        Ok(None) => {
+            result.status_message = "Push service returned no delivery ticket.".to_owned();
+            result.server_failure = Some(ServerSendingFailureScope::Server);
+            return result;
+        }
+        Err(error) => {
+            result.status_message = clip_text(&scrub_expo_push_tokens(&error.to_string()), 500);
+            result.server_failure = Some(match error {
+                MessagingError::Provider {
+                    status_code: 429, ..
+                } => ServerSendingFailureScope::Throttled,
+                _ => ServerSendingFailureScope::Server,
+            });
+            return result;
+        }
+    };
+    result.ticket_id = ticket.id;
+    if ticket.status.eq_ignore_ascii_case("ok") {
+        result.accepted = true;
+        result.status_message = "Push notification sent.".to_owned();
+        return result;
+    }
+    let code = ticket.error_code.filter(|code| !code.is_empty());
+    result.device_gone = code.as_deref() == Some(EXPO_DEVICE_NOT_REGISTERED);
+    result.status_message = if result.device_gone {
+        format!("{EXPO_DEVICE_NOT_REGISTERED_EXPLANATION} The device is marked as not receiving notifications; open the mobile app on it to register it again.")
+    } else {
+        let said = ticket.message.filter(|said| !said.is_empty());
+        let said = said.or_else(|| code.clone()).unwrap_or_default();
+        clip_text(&format!("Expo push notification failed: {said}"), 500)
+    };
+    // Node `getExpoRefusalOwner`: the phone's, the message's, or the server's for the rest.
+    result.server_failure = match code.as_deref() {
+        Some(EXPO_DEVICE_NOT_REGISTERED | "MessageRateExceeded" | "MessageTooBig") => None,
+        _ => Some(ServerSendingFailureScope::Server),
+    };
+    result.error_code = code;
+    result
 }
 
 async fn send_unified_push_to_device(
@@ -751,7 +793,7 @@ async fn send_unified_push_to_device(
                 ticket_id: None,
                 device_gone: false,
                 via_relay: false,
-                server_failure: false,
+                server_failure: None,
                 error_code: None,
             };
         }
@@ -789,7 +831,7 @@ async fn send_unified_push_to_device(
             ticket_id: None,
             device_gone: false,
             via_relay: false,
-            server_failure: true,
+            server_failure: Some(ServerSendingFailureScope::Server),
             error_code: None,
         };
     }
@@ -803,7 +845,7 @@ async fn send_unified_push_to_device(
                 ticket_id: None,
                 device_gone: false,
                 via_relay: false,
-                server_failure: true,
+                server_failure: Some(ServerSendingFailureScope::Server),
                 error_code: None,
             };
         }
@@ -816,7 +858,7 @@ async fn send_unified_push_to_device(
             ticket_id: None,
             device_gone: false,
             via_relay: false,
-            server_failure: true,
+            server_failure: Some(ServerSendingFailureScope::Server),
             error_code: None,
         };
     }
@@ -840,7 +882,7 @@ async fn send_unified_push_to_device(
             ticket_id: None,
             device_gone: false,
             via_relay: false,
-            server_failure: false,
+            server_failure: None,
             error_code: None,
         },
         Ok(PushEndpointOutcome::UnverifySubscription) => SinglePushDispatchResult {
@@ -851,7 +893,7 @@ async fn send_unified_push_to_device(
             ticket_id: None,
             device_gone: true,
             via_relay: false,
-            server_failure: false,
+            server_failure: None,
             error_code: Some("DeviceNotRegistered".to_owned()),
         },
         Err(err) => SinglePushDispatchResult {
@@ -861,65 +903,9 @@ async fn send_unified_push_to_device(
             ticket_id: None,
             device_gone: false,
             via_relay: false,
-            server_failure: true,
+            server_failure: Some(ServerSendingFailureScope::Server),
             error_code: None,
         },
-    }
-}
-
-fn evaluate_single_expo_ticket(
-    ticket: Option<&ExpoPushTicket>,
-    provider_label: &'static str,
-    via_relay: bool,
-) -> SinglePushDispatchResult {
-    let Some(t) = ticket else {
-        return SinglePushDispatchResult {
-            accepted: false,
-            provider_label,
-            status_message: "Push service returned no delivery ticket.".to_owned(),
-            ticket_id: None,
-            device_gone: false,
-            via_relay,
-            server_failure: true,
-            error_code: None,
-        };
-    };
-    if t.status.eq_ignore_ascii_case("ok") {
-        SinglePushDispatchResult {
-            accepted: true,
-            provider_label,
-            status_message: "Push notification sent.".to_owned(),
-            ticket_id: t.id.clone(),
-            device_gone: false,
-            via_relay,
-            server_failure: false,
-            error_code: None,
-        }
-    } else {
-        let code = t.error_code.clone();
-        let gone = code.as_deref() == Some("DeviceNotRegistered");
-        let server_fail = matches!(
-            code.as_deref(),
-            Some("InvalidCredentials" | "MismatchSenderId" | "InvalidProviderToken")
-        );
-        let msg = t
-            .message
-            .clone()
-            .or_else(|| {
-                code.clone()
-                    .map(|c| format!("Push refused by provider: {c}"))
-            })
-            .unwrap_or_else(|| "Push notification rejected by provider.".to_owned());
-        SinglePushDispatchResult {
-            accepted: false,
-            provider_label,
-            status_message: clip_text(&scrub_expo_push_tokens(&msg), 500),
-            ticket_id: t.id.clone(),
-            device_gone: gone,
-            via_relay,
-            server_failure: server_fail,
-            error_code: code,
-        }
     }
 }
 
@@ -1152,8 +1138,7 @@ pub async fn process_pending_expo_push_receipts(
     }
 
     for (relay_send_url, group) in due_by_relay {
-        let receipts_url = push_relay_receipts_url(&relay_send_url);
-        let client = ExpoPushClient::new(&relay_send_url, receipts_url, None);
+        let client = build_expo_push_client(None, Some(&relay_send_url));
         poll_and_settle_receipt_group(
             pool,
             service,
@@ -1192,6 +1177,14 @@ async fn poll_and_settle_receipt_group(
     let ids: Vec<String> = group.iter().map(|e| e.ticket_id.clone()).collect();
     let receipts = match client.poll_receipts(&ids).await {
         Ok(r) => r,
+        // Older than receipts, or of another making: asking again would not help.
+        Err(MessagingError::Provider {
+            status_code: 404 | 405,
+            ..
+        }) if client.is_relay() => {
+            tracing::warn!("The push relay (PUSH_NOTIFICATION_RELAY_URL) does not answer receipts, so whether the {} pushes it took were delivered is not known.", ids.len());
+            return;
+        }
         Err(err) => {
             tracing::warn!(error = %err, "Failed to poll Expo push receipts; keeping entries for next sweep");
             keep_for_later.extend(group);
@@ -1374,9 +1367,8 @@ mod tests {
 
     #[test]
     fn relay_url_is_used_when_expo_access_token_is_absent() {
-        let (client, via_relay, url) = build_expo_push_client(None, None);
-        assert!(via_relay);
-        assert_eq!(url, DEFAULT_PUSH_NOTIFICATION_RELAY_URL);
+        let client = build_expo_push_client(None, None);
+        assert!(client.is_relay());
         assert_eq!(client.send_url, DEFAULT_PUSH_NOTIFICATION_RELAY_URL);
         assert_eq!(
             client.receipts_url,
@@ -1384,9 +1376,9 @@ mod tests {
         );
         assert!(client.access_token.is_none());
 
-        let (direct, via_relay2, url2) = build_expo_push_client(Some("expo-tok-1"), None);
-        assert!(!via_relay2);
-        assert_eq!(url2, EXPO_DIRECT_SEND_URL);
+        let direct = build_expo_push_client(Some("expo-tok-1"), None);
+        assert!(!direct.is_relay());
+        assert_eq!(direct.send_url, EXPO_DIRECT_SEND_URL);
         assert_eq!(direct.receipts_url, EXPO_DIRECT_RECEIPTS_URL);
         assert_eq!(direct.access_token.as_deref(), Some("expo-tok-1"));
     }
@@ -1497,7 +1489,7 @@ mod tests {
         };
         let up_dns_res = send_unified_push_to_device(&up_msg_dns, &SsrfPolicy::default()).await;
         assert!(!up_dns_res.accepted);
-        assert!(up_dns_res.server_failure);
+        assert!(up_dns_res.server_failure.is_some());
 
         let local_token = json!({
             "endpoint": "https://localhost/up",
@@ -1510,7 +1502,7 @@ mod tests {
         };
         let up_ssrf_res = send_unified_push_to_device(&up_msg_ssrf, &SsrfPolicy::default()).await;
         assert!(!up_ssrf_res.accepted);
-        assert!(up_ssrf_res.server_failure);
+        assert!(up_ssrf_res.server_failure.is_some());
 
         // Live-PG receipt settlement (DeviceNotRegistered + InvalidCredentials + record_provider_report + SQL fallback)
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {

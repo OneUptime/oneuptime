@@ -38,9 +38,7 @@ use ou_notifications::push_support::{
     PushTransportKind, DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::rules::UserRuleEvaluationPolicy;
-use ou_notifications::sending_health::{
-    record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
-};
+use ou_notifications::sending_health::record_server_sending_outcome;
 use ou_notifications::voice_sms::TwimlStep;
 use ou_notifications::whatsapp_templates::{build_on_call_whatsapp_page, WhatsAppTemplateId};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
@@ -622,12 +620,8 @@ impl LiveNotificationDispatcher {
             .env
             .clone()
             .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
-        let (expo_client, via_relay, effective_send_url) = if self.expo_push_client_overridden {
-            (
-                self.expo_push_client.clone(),
-                false,
-                self.expo_push_client.send_url.clone(),
-            )
+        let expo_client = if self.expo_push_client_overridden {
+            self.expo_push_client.clone()
         } else {
             build_expo_push_client(
                 env.get_non_empty("EXPO_ACCESS_TOKEN").as_deref(),
@@ -725,7 +719,6 @@ impl LiveNotificationDispatcher {
         let dispatch = send_push_to_device(
             &msg,
             &expo_client,
-            via_relay,
             vapid_keys.as_ref(),
             &vapid_subject,
             enforce_web_push_allowlist,
@@ -766,28 +759,17 @@ impl LiveNotificationDispatcher {
                     user_id: Some(page.user_id.to_string()),
                     sent_at_ms: Utc::now().timestamp_millis(),
                     via_relay: dispatch.via_relay,
-                    relay_url: dispatch.via_relay.then_some(effective_send_url),
+                    relay_url: dispatch.via_relay.then_some(expo_client.send_url),
                 };
                 let _ = enqueue_pending_expo_push_receipts(cache, &[pending]).await;
             }
-            let _ = record_server_sending_outcome(
-                &self.pool,
-                &ServerSendingOutcome::success(ServerSendingChannel::Push),
-            )
-            .await;
+        }
+        if let Some(outcome) = dispatch.server_outcome() {
+            let _ = record_server_sending_outcome(&self.pool, &outcome).await;
+        }
+        if dispatch.accepted {
             Ok(dispatch.status_message)
         } else {
-            if dispatch.server_failure {
-                let _ = record_server_sending_outcome(
-                    &self.pool,
-                    &ServerSendingOutcome::failure(
-                        ServerSendingChannel::Push,
-                        dispatch.status_message.clone(),
-                        dispatch.error_code.clone(),
-                    ),
-                )
-                .await;
-            }
             Err(dispatch.status_message)
         }
     }

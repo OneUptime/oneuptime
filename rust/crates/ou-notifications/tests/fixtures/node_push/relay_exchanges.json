@@ -1,0 +1,329 @@
+{
+  "comment": "What a Node 18.8.0 server sent the push relay of another Node 18.8.0 server, what the relay answered, and how the sender took it.",
+  "sendPath": "/api/notification/push-relay/send",
+  "receiptsPath": "/api/notification/push-relay/receipts",
+  "sends": [
+    {
+      "name": "standard_android",
+      "push": {
+        "platform": "android"
+      },
+      "request": {
+        "to": "ExponentPushToken[relay-phone-1]",
+        "title": "Incident #42: Checkout is down",
+        "body": "A new incident has been created.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "oncall_high",
+        "categoryId": "ON_CALL_PAGE"
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "receiptId": "6e3c1a2b-4d5f-4a6b-9c7d-8e9f0a1b2c3d"
+        }
+      },
+      "node": {
+        "accepted": true,
+        "receiptId": "6e3c1a2b-4d5f-4a6b-9c7d-8e9f0a1b2c3d"
+      }
+    },
+    {
+      "name": "critical_android",
+      "push": {
+        "platform": "android",
+        "soundName": "siren",
+        "volume": 0.6
+      },
+      "request": {
+        "to": "ExponentPushToken[relay-phone-1]",
+        "title": "Incident #42: Checkout is down",
+        "body": "A new incident has been created.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": {
+          "critical": true,
+          "name": "oneuptime_siren.wav",
+          "volume": 0.6
+        },
+        "priority": "high",
+        "channelId": "oncall_critical_siren",
+        "interruptionLevel": "critical",
+        "categoryId": "ON_CALL_PAGE"
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "receiptId": "6e3c1a2b-4d5f-4a6b-9c7d-8e9f0a1b2c3d"
+        }
+      },
+      "node": {
+        "accepted": true,
+        "receiptId": "6e3c1a2b-4d5f-4a6b-9c7d-8e9f0a1b2c3d"
+      }
+    },
+    {
+      "name": "critical_ios",
+      "push": {
+        "platform": "ios",
+        "soundName": "siren",
+        "volume": 1.0
+      },
+      "request": {
+        "to": "ExponentPushToken[relay-phone-2]",
+        "title": "Incident #42: Checkout is down",
+        "body": "A new incident has been created.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": {
+          "critical": true,
+          "name": "oneuptime_siren.wav",
+          "volume": 1
+        },
+        "priority": "high",
+        "channelId": "default",
+        "interruptionLevel": "critical",
+        "categoryId": "ON_CALL_PAGE"
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "receiptId": "6e3c1a2b-4d5f-4a6b-9c7d-8e9f0a1b2c3d"
+        }
+      },
+      "node": {
+        "accepted": true,
+        "receiptId": "6e3c1a2b-4d5f-4a6b-9c7d-8e9f0a1b2c3d"
+      }
+    },
+    {
+      "name": "no_receipt_id",
+      "push": {
+        "platform": "ios"
+      },
+      "request": {
+        "to": "ExponentPushToken[relay-phone-noid]",
+        "title": "Incident #42: Checkout is down",
+        "body": "A new incident has been created.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "default",
+        "categoryId": "ON_CALL_PAGE"
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "success": true
+        }
+      },
+      "node": {
+        "accepted": true,
+        "receiptId": null
+      }
+    },
+    {
+      "name": "gone",
+      "push": {
+        "platform": "ios"
+      },
+      "request": {
+        "to": "ExponentPushToken[relay-phone-gone]",
+        "title": "Incident #42: Checkout is down",
+        "body": "A new incident has been created.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "default",
+        "categoryId": "ON_CALL_PAGE"
+      },
+      "answer": {
+        "status": 410,
+        "body": {
+          "message": "Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid.",
+          "details": {
+            "error": "DeviceNotRegistered"
+          }
+        }
+      },
+      "node": {
+        "failed": "Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid. The device is marked as not receiving notifications; open the mobile app on it to register it again.",
+        "owner": "device"
+      }
+    },
+    {
+      "name": "too_big",
+      "push": {
+        "platform": "ios"
+      },
+      "request": {
+        "to": "ExponentPushToken[relay-phone-big]",
+        "title": "Incident #42: Checkout is down",
+        "body": "A new incident has been created.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "default",
+        "categoryId": "ON_CALL_PAGE"
+      },
+      "answer": {
+        "status": 422,
+        "body": {
+          "message": "Message too big for [push token]",
+          "details": {
+            "error": "MessageTooBig"
+          }
+        }
+      },
+      "node": {
+        "failed": "Expo push notification failed: Message too big for [push token]",
+        "owner": "message"
+      }
+    },
+    {
+      "name": "credentials",
+      "push": {
+        "platform": "ios"
+      },
+      "request": {
+        "to": "ExponentPushToken[relay-phone-cred]",
+        "title": "Incident #42: Checkout is down",
+        "body": "A new incident has been created.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "default",
+        "categoryId": "ON_CALL_PAGE"
+      },
+      "answer": {
+        "status": 422,
+        "body": {
+          "message": "The credentials are not valid",
+          "details": {
+            "error": "InvalidCredentials"
+          }
+        }
+      },
+      "node": {
+        "failed": "Expo push notification failed: The credentials are not valid",
+        "owner": "server"
+      }
+    },
+    {
+      "name": "expo_down",
+      "push": {
+        "platform": "ios"
+      },
+      "request": {
+        "to": "ExponentPushToken[relay-phone-down]",
+        "title": "Incident #42: Checkout is down",
+        "body": "A new incident has been created.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "default",
+        "categoryId": "ON_CALL_PAGE"
+      },
+      "answer": {
+        "status": 500,
+        "body": {
+          "error": "Server Error"
+        }
+      },
+      "node": {
+        "failed": "Push relay error: {\"error\":\"Server Error\"}",
+        "owner": "server"
+      }
+    },
+    {
+      "name": "rate_limited",
+      "push": {
+        "platform": "android"
+      },
+      "request": {
+        "to": "ExponentPushToken[relay-phone-1]",
+        "title": "Incident #42: Checkout is down",
+        "body": "A new incident has been created.",
+        "data": {
+          "type": "incident",
+          "incidentId": "42",
+          "url": "https://oneuptime.test/dashboard/p/incidents/42"
+        },
+        "sound": "default",
+        "priority": "high",
+        "channelId": "oncall_high",
+        "categoryId": "ON_CALL_PAGE"
+      },
+      "answer": {
+        "status": 429,
+        "body": {
+          "message": "Rate limit exceeded. Please try again later."
+        }
+      },
+      "node": {
+        "failed": "Push relay error: {\"message\":\"Rate limit exceeded. Please try again later.\"}",
+        "owner": "throttled"
+      }
+    }
+  ],
+  "receipts": {
+    "request": {
+      "ids": [
+        "6e3c1a2b-4d5f-4a6b-9c7d-8e9f0a1b2c3d",
+        "4a5b6c7d-1e2f-4a3b-8c4d-000000000002",
+        "4a5b6c7d-1e2f-4a3b-8c4d-000000000003"
+      ]
+    },
+    "answer": {
+      "status": 200,
+      "body": {
+        "receipts": {
+          "6e3c1a2b-4d5f-4a6b-9c7d-8e9f0a1b2c3d": {
+            "status": "ok"
+          },
+          "4a5b6c7d-1e2f-4a3b-8c4d-000000000002": {
+            "status": "error",
+            "message": "\"[push token]\" is not a registered push notification recipient",
+            "details": {
+              "error": "DeviceNotRegistered"
+            }
+          }
+        }
+      }
+    }
+  }
+}

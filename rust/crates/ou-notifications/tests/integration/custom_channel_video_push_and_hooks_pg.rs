@@ -1967,7 +1967,7 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
             ticket_id: None,
             device_gone: false,
             via_relay,
-            server_failure: false,
+            server_failure: None,
             error_code: code.map(str::to_owned),
         };
         let _ = push_provider(&res);
@@ -1997,6 +1997,10 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         format!("{push_origin}/push-relay/receipts"),
         None,
     );
+    let relay_client = ExpoPushClient::through_relay(
+        format!("{push_origin}/push-relay/send"),
+        format!("{push_origin}/push-relay/receipts"),
+    );
     let policy = local_ssrf_policy();
     let local_web_sub = json!({
         "endpoint": format!("{push_origin}/webpush"),
@@ -2023,24 +2027,21 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
     }
 
     // WebPush: missing VAPID, invalid JSON, 201 ok, 410 gone, 500 fail.
-    assert!(
-        send_push_to_device(
-            &mk_msg("web", &local_web_sub),
-            &expo_client,
-            false,
-            None,
-            "",
-            false,
-            &policy
-        )
-        .await
-        .server_failure
-    );
+    assert!(send_push_to_device(
+        &mk_msg("web", &local_web_sub),
+        &expo_client,
+        None,
+        "",
+        false,
+        &policy
+    )
+    .await
+    .server_failure
+    .is_some());
     assert!(
         !send_push_to_device(
             &mk_msg("web", "{bad"),
             &expo_client,
-            false,
             Some(&v1),
             "",
             false,
@@ -2053,7 +2054,6 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         send_push_to_device(
             &mk_msg("web", &local_web_sub),
             &expo_client,
-            false,
             Some(&v1),
             "",
             false,
@@ -2067,7 +2067,6 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         send_push_to_device(
             &mk_msg("web", &local_web_sub),
             &expo_client,
-            false,
             Some(&v1),
             "",
             false,
@@ -2077,19 +2076,17 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         .device_gone
     );
     push_st.lock().web_status = 500;
-    assert!(
-        send_push_to_device(
-            &mk_msg("web", &local_web_sub),
-            &expo_client,
-            false,
-            Some(&v1),
-            "",
-            false,
-            &policy
-        )
-        .await
-        .server_failure
-    );
+    assert!(send_push_to_device(
+        &mk_msg("web", &local_web_sub),
+        &expo_client,
+        Some(&v1),
+        "",
+        false,
+        &policy
+    )
+    .await
+    .server_failure
+    .is_some());
 
     // UnifiedPush: invalid JSON, SSRF blocked, 201 ok, 410 gone, 500 fail.
     let local_up_sub = json!({
@@ -2101,7 +2098,6 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         !send_push_to_device(
             &mk_msg("unifiedpush", "{bad"),
             &expo_client,
-            false,
             None,
             "",
             false,
@@ -2110,24 +2106,21 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         .await
         .accepted
     );
+    assert!(send_push_to_device(
+        &mk_msg("unifiedpush", &local_up_sub),
+        &expo_client,
+        None,
+        "",
+        false,
+        &SsrfPolicy::default()
+    )
+    .await
+    .server_failure
+    .is_some());
     assert!(
         send_push_to_device(
             &mk_msg("unifiedpush", &local_up_sub),
             &expo_client,
-            false,
-            None,
-            "",
-            false,
-            &SsrfPolicy::default()
-        )
-        .await
-        .server_failure
-    );
-    assert!(
-        send_push_to_device(
-            &mk_msg("unifiedpush", &local_up_sub),
-            &expo_client,
-            false,
             None,
             "",
             false,
@@ -2141,7 +2134,6 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         send_push_to_device(
             &mk_msg("unifiedpush", &local_up_sub),
             &expo_client,
-            false,
             None,
             "",
             false,
@@ -2151,25 +2143,23 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         .device_gone
     );
     push_st.lock().up_status = 500;
-    assert!(
-        send_push_to_device(
-            &mk_msg("unifiedpush", &local_up_sub),
-            &expo_client,
-            false,
-            None,
-            "",
-            false,
-            &policy
-        )
-        .await
-        .server_failure
-    );
+    assert!(send_push_to_device(
+        &mk_msg("unifiedpush", &local_up_sub),
+        &expo_client,
+        None,
+        "",
+        false,
+        &policy
+    )
+    .await
+    .server_failure
+    .is_some());
 
-    // Expo: ok, DeviceNotRegistered ticket, InvalidCredentials ticket, empty tickets, 410 GoneDeactivate, 400 InvalidPayload, 500 Err.
+    // Expo: ok, DeviceNotRegistered ticket, InvalidCredentials ticket, empty tickets; the relay: ok, 410, 422, 500.
+    push_st.lock().expo_send_body = json!({ "success": true, "receiptId": "tkt-1" });
     let r_ok = send_push_to_device(
         &mk_msg("ios", "ExponentPushToken[ok]"),
-        &expo_client,
-        true,
+        &relay_client,
         None,
         "",
         false,
@@ -2182,7 +2172,6 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         send_push_to_device(
             &mk_msg("android", "ExponentPushToken[g]"),
             &expo_client,
-            false,
             None,
             "",
             false,
@@ -2193,40 +2182,35 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
     );
     push_st.lock().expo_send_body =
         json!({ "data": [{ "status": "error", "details": { "error": "InvalidCredentials" } }] });
-    assert!(
-        send_push_to_device(
-            &mk_msg("android", "ExponentPushToken[c]"),
-            &expo_client,
-            false,
-            None,
-            "",
-            false,
-            &policy
-        )
-        .await
-        .server_failure
-    );
+    assert!(send_push_to_device(
+        &mk_msg("android", "ExponentPushToken[c]"),
+        &expo_client,
+        None,
+        "",
+        false,
+        &policy
+    )
+    .await
+    .server_failure
+    .is_some());
     push_st.lock().expo_send_body = json!({ "data": [] });
-    assert!(
-        send_push_to_device(
-            &mk_msg("android", "ExponentPushToken[e]"),
-            &expo_client,
-            false,
-            None,
-            "",
-            false,
-            &policy
-        )
-        .await
-        .server_failure
-    );
+    assert!(send_push_to_device(
+        &mk_msg("android", "ExponentPushToken[e]"),
+        &expo_client,
+        None,
+        "",
+        false,
+        &policy
+    )
+    .await
+    .server_failure
+    .is_some());
     push_st.lock().expo_send_status = 410;
     push_st.lock().expo_send_body = json!({ "details": { "error": "DeviceNotRegistered" } });
     assert!(
         send_push_to_device(
             &mk_msg("ios", "ExponentPushToken[r]"),
-            &expo_client,
-            true,
+            &relay_client,
             None,
             "",
             false,
@@ -2241,8 +2225,7 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
     assert!(
         !send_push_to_device(
             &mk_msg("ios", "ExponentPushToken[b]"),
-            &expo_client,
-            true,
+            &relay_client,
             None,
             "",
             false,
@@ -2252,19 +2235,17 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         .accepted
     );
     push_st.lock().expo_send_status = 500;
-    assert!(
-        send_push_to_device(
-            &mk_msg("ios", "ExponentPushToken[s]"),
-            &expo_client,
-            true,
-            None,
-            "",
-            false,
-            &policy
-        )
-        .await
-        .server_failure
-    );
+    assert!(send_push_to_device(
+        &mk_msg("ios", "ExponentPushToken[s]"),
+        &relay_client,
+        None,
+        "",
+        false,
+        &policy
+    )
+    .await
+    .server_failure
+    .is_some());
 
     // 3. deactivate_gone_push_device & process_pending_expo_push_receipts on live PG!
     let proj_id = Uuid::new_v4();
@@ -2403,7 +2384,7 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
 
     push_st.lock().expo_receipts_status = 200;
     push_st.lock().expo_receipts_body = json!({
-        "data": {
+        "receipts": {
             "tkt-ok": { "status": "ok" },
             "tkt-gone": { "status": "error", "details": { "error": "DeviceNotRegistered" } },
             "tkt-cred": { "status": "error", "details": { "error": "InvalidCredentials" } }

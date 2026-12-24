@@ -5,11 +5,10 @@ use super::*;
 use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, trusting_process_roots, AddressTier,
-    AllowlistEntry, PinnedDnsResolver, SsrfPolicy,
+    classify_ip, is_forbidden_hostname, is_private_hostname, pinned_client, trusting_process_roots,
+    AddressTier, AllowlistEntry, SsrfPolicy,
 };
 use std::net::IpAddr;
-use std::sync::Arc;
 
 /// Maximum HTTP response body size accepted from a Data Observability HTTP API (`32 MiB`).
 pub(super) const MAX_DO_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -134,11 +133,11 @@ pub(super) async fn resolve_and_pin_host(
 }
 
 /// Validates a URL's scheme (`http`/`https`) and host against `policy`, returning
-/// `(parsed_url, bare_host, pinned_ips)`.
+/// `(parsed_url, pinned_ips)`.
 pub(super) async fn validate_and_pin_url(
     raw_url: &str,
     policy: &SsrfPolicy,
-) -> Result<(Url, String, Vec<IpAddr>), String> {
+) -> Result<(Url, Vec<IpAddr>), String> {
     let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
     let scheme = parsed.scheme();
     if scheme != "http" && scheme != "https" {
@@ -149,11 +148,7 @@ pub(super) async fn validate_and_pin_url(
         .ok_or_else(|| "URL has no host.".to_string())?;
     let port = parsed.port_or_known_default().unwrap_or(443);
     let pinned = resolve_and_pin_host(host, port, policy).await?;
-    let bare = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_string();
-    Ok((parsed, bare, pinned))
+    Ok((parsed, pinned))
 }
 
 /// Guarded HTTP response with bounded UTF-8 body text and lowercased header lookup.
@@ -201,20 +196,18 @@ impl GuardedHttpClient {
         body: Option<Vec<u8>>,
         timeout: Option<Duration>,
     ) -> Result<GuardedHttpResponse, String> {
-        let (parsed, bare_host, pinned_ips) = validate_and_pin_url(raw_url, &self.policy).await?;
+        let (parsed, pinned_ips) = validate_and_pin_url(raw_url, &self.policy).await?;
         let req_timeout = timeout.unwrap_or(self.default_timeout);
 
-        let mut builder = self
+        let builder = self
             .trusted_cas
             .trusted_by(trusting_process_roots(Client::builder()))
             .redirect(reqwest::redirect::Policy::none())
             .timeout(req_timeout);
 
-        if bare_host.parse::<IpAddr>().is_err() {
-            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(bare_host, pinned_ips)));
-        }
-
-        let client = builder.build().map_err(|e| e.to_string())?;
+        let client = pinned_client(builder, &parsed, pinned_ips)
+            .build()
+            .map_err(|e| e.to_string())?;
         let mut header_map = HeaderMap::new();
         for (k, v) in headers {
             if let (Ok(name), Ok(val)) = (
