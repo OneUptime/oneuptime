@@ -27,7 +27,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ProjectLlm;
 use ou_config::should_block_private_addresses;
-use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
+use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security_connectors::redaction::short_error_text;
 use ou_security_connectors::ConnectorTransport;
@@ -188,7 +188,7 @@ pub(crate) async fn http_get_text(
         max_response_bytes: 5 * 1024 * 1024,
         ..RetryConfig::default()
     };
-    let resp = send_pinned_request_direct(policy, &retry, Method::GET, url, ips, headers, None)
+    let resp = send_pinned_request(policy, &retry, Method::GET, url, ips, headers, None)
         .await
         .map_err(|err| format!("HTTP GET `{url}` failed: {err}"))?;
     if !resp.status.is_success() {
