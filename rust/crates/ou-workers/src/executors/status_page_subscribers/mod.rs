@@ -55,6 +55,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod added_pages;
 mod delivery;
 mod delivery_record;
 mod event_on_page;

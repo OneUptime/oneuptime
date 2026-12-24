@@ -225,7 +225,7 @@ pub(super) async fn prepare_send(
 }
 
 /// Why `page` is sent nothing of this notification. `None` for one whose subscribers get it.
-fn passed_over(
+pub(super) fn passed_over(
     kind: SubscriberNotificationJobKind,
     payload: &EventNotificationPayload,
     page: &LoadedStatusPage,
