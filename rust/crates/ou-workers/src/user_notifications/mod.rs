@@ -78,6 +78,7 @@ mod blocked_project;
 mod methods;
 mod push_and_messaging;
 mod service;
+mod settings_tab;
 mod sms_and_call;
 #[cfg(test)]
 mod tests;

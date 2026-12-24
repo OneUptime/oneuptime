@@ -16,6 +16,7 @@ use ou_notifications::messaging_push::{ExpoPlatform, ExpoPushTarget, PushDeliver
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 use super::methods::NoticeMethods;
+use super::settings_tab::tab_query;
 use super::*;
 use ou_notifications::telephony_config::{
     fit_notification_sms_for_sending, record_or_defer_owner_email, EmailRollupDecision,
@@ -412,9 +413,10 @@ impl UserNotificationService {
         // 1. Email (with EmailRollupWriter burst bundling for eligible owner notices, #14422 Finding 4)
         let pool = self.dispatcher.pool();
         let prefs_url = format!(
-            "{}/dashboard/{}/user-settings/notification-settings",
+            "{}/dashboard/{}/user-settings/notification-settings{}",
             self.dispatcher.public_base_url(),
-            req.project_id
+            req.project_id,
+            tab_query(&req.event_type)
         );
 
         for to_email in &methods.emails {
