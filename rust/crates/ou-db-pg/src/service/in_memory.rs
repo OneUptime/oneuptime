@@ -8,9 +8,9 @@ use crate::metadata::{
 use crate::pending_invitee_profiles::{self, MembershipRecord, ProfileReader, WithheldProfile};
 use crate::props::{DbError, InteractionProps};
 use crate::query::{
-    compile_m2m_batch_read, extract_uuid, glob_to_like_pattern, sanitize_retired_query,
-    unwrap_typed_wire_scalar, CompiledSql, ScopePredicate, ScopedQueryBranch, SortDirection,
-    SortItem, COUNT_BY_GROUP_MAX_GROUPS,
+    compile_m2m_batch_read, extract_uuid, extract_wildcard_patterns, glob_to_like_pattern,
+    sanitize_retired_query, searched_text, unwrap_typed_wire_scalar, CompiledSql, ScopePredicate,
+    ScopedQueryBranch, SortDirection, SortItem, COUNT_BY_GROUP_MAX_GROUPS,
 };
 use crate::record_memory::bytes_of;
 use crate::record_privacy::{
@@ -693,11 +693,11 @@ pub(super) fn eval_field_cond(
     {
         match ObjectType::parse(tag) {
             Some(ObjectType::MultiSearch) => {
-                let term = cond
-                    .get("value")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
+                let term = cond.as_object().map(searched_text);
+                let Some(Ok(term)) = term else {
+                    return false;
+                };
+                let term = term.to_ascii_lowercase();
                 return cond
                     .get("fields")
                     .and_then(Value::as_array)
@@ -1058,32 +1058,27 @@ pub(super) fn eval_scalar_cond(cell: Option<&Value>, cond: &Value) -> bool {
                         };
                         return ge && le;
                     }
-                    ObjectType::Search => {
-                        let needle = rhs.as_str().unwrap_or("").to_ascii_lowercase();
-                        return cell
-                            .and_then(val_as_cmp_str)
-                            .is_some_and(|s| s.to_ascii_lowercase().contains(&needle));
-                    }
-                    ObjectType::StartsWith => {
-                        let needle = rhs.as_str().unwrap_or("").to_ascii_lowercase();
-                        return cell
-                            .and_then(val_as_cmp_str)
-                            .is_some_and(|s| s.to_ascii_lowercase().starts_with(&needle));
-                    }
-                    ObjectType::EndsWith => {
-                        let needle = rhs.as_str().unwrap_or("").to_ascii_lowercase();
-                        return cell
-                            .and_then(val_as_cmp_str)
-                            .is_some_and(|s| s.to_ascii_lowercase().ends_with(&needle));
-                    }
-                    ObjectType::NotContains => {
-                        if is_null {
-                            return true;
-                        }
-                        let needle = rhs.as_str().unwrap_or("").to_ascii_lowercase();
-                        return !cell
-                            .and_then(val_as_cmp_str)
-                            .is_some_and(|s| s.to_ascii_lowercase().contains(&needle));
+                    ObjectType::Search
+                    | ObjectType::StartsWith
+                    | ObjectType::EndsWith
+                    | ObjectType::NotContains => {
+                        let Ok(asked) = searched_text(map) else {
+                            return false;
+                        };
+                        let asked = asked.to_ascii_lowercase();
+                        let is_found = cell.and_then(val_as_cmp_str).is_some_and(|text| {
+                            let text = text.to_ascii_lowercase();
+                            match op {
+                                ObjectType::StartsWith => text.starts_with(&asked),
+                                ObjectType::EndsWith => text.ends_with(&asked),
+                                _ => text.contains(&asked),
+                            }
+                        });
+                        return if op == ObjectType::NotContains {
+                            is_null || !is_found
+                        } else {
+                            is_found
+                        };
                     }
                     ObjectType::Includes => {
                         return rhs
@@ -1103,15 +1098,7 @@ pub(super) fn eval_scalar_cond(cell: Option<&Value>, cond: &Value) -> bool {
                                 .is_some_and(|arr| !arr.iter().any(|v| scalar_eq(cell, v)));
                     }
                     ObjectType::Wildcard | ObjectType::NotWildcard => {
-                        let patterns: Vec<String> = match rhs {
-                            Value::String(s) => vec![s.clone()],
-                            Value::Array(arr) => arr
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(ToString::to_string)
-                                .collect(),
-                            _ => Vec::new(),
-                        };
+                        let patterns = extract_wildcard_patterns(map).unwrap_or_default();
                         let matched = cell.and_then(val_as_cmp_str).is_some_and(|hay| {
                             patterns
                                 .iter()
