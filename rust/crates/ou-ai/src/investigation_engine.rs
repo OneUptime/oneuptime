@@ -43,6 +43,7 @@ use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::report_text::flatten_summary;
 use crate::run_readers::RunReaders;
 use crate::service::{AiLogRequest, ProjectLlm};
+use crate::tool_answers::redact_tool_answer;
 use crate::tool_frame::{fit_to_frame, frame};
 
 /// The longest a failed model call's words are on its activity line
@@ -444,10 +445,7 @@ impl EngineTools {
             }
         };
         // Redacted before it is cut, so a cut never leaves half a secret.
-        let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
-            &outcome.text,
-            RedactionOptions::default(),
-        );
+        let redacted = redact_tool_answer(tool_name, &outcome.text);
         let row_count = outcome.row_count.unwrap_or(0);
         let (label, target) = match outcome.details {
             Some(details) => (details.label, details.target),
