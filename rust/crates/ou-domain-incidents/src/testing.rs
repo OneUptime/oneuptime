@@ -30,6 +30,8 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 
+pub(crate) mod schedules;
+
 /// What a test run over a pair of stores ends with.
 pub type TwinResult = Result<(), Box<dyn std::error::Error>>;
 
