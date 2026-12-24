@@ -145,6 +145,16 @@ pub(super) fn anthropic_messages_url(base_url: &str) -> String {
     format!("{}{path}{}", parts.origin, parts.query)
 }
 
+/// Whether `base_url` is where an Anthropic API is served, a Microsoft Foundry resource's or a
+/// gateway's `/anthropic`, and not a deployment that somebody called so
+/// (`LlmProviderEndpoint.isAnthropicApiBaseUrl`: `/\/anthropic(?:\/v1)?(?:\/messages)?$/i`).
+pub(super) fn is_anthropic_api_base_url(base_url: &str) -> bool {
+    let path = split_base_url(base_url).path.to_ascii_lowercase();
+    let api = path.strip_suffix("/messages").unwrap_or(&path);
+    let api = api.strip_suffix("/v1").unwrap_or(api);
+    api.ends_with("/anthropic") && !path.contains("/openai/deployments/")
+}
+
 /// A Microsoft Foundry resource's host (`*.services.ai.azure.{com,us,cn}`).
 pub(super) fn is_foundry_host(host: &str) -> bool {
     ["com", "us", "cn"]
@@ -177,15 +187,15 @@ pub(super) fn build_provider_headers(cfg: &LLMProviderConfig) -> Result<HeaderMa
         }
         LlmType::AzureOpenAI => {
             let key = required_key(api_key, "Azure OpenAI API key is required: KEY 1 or KEY 2 from the resource's Keys and Endpoint page in the Azure portal.")?;
-            headers.insert(HeaderName::from_static("api-key"), key_header(key)?);
+            if cfg.api_type() == LlmType::Anthropic {
+                insert_anthropic_headers(&mut headers, key)?;
+            } else {
+                headers.insert(HeaderName::from_static("api-key"), key_header(key)?);
+            }
         }
         LlmType::Anthropic => {
             let key = required_key(api_key, "Anthropic API key is required")?;
-            headers.insert(HeaderName::from_static("x-api-key"), key_header(key)?);
-            headers.insert(
-                HeaderName::from_static("anthropic-version"),
-                HeaderValue::from_static(DEFAULT_ANTHROPIC_VERSION),
-            );
+            insert_anthropic_headers(&mut headers, key)?;
         }
         // Node sends an OpenAI-compatible server its key only when one is
         // set (a keyless vLLM refuses an empty bearer token), and Ollama,
@@ -204,6 +214,16 @@ pub(super) fn build_provider_headers(cfg: &LLMProviderConfig) -> Result<HeaderMa
     Ok(headers)
 }
 
+/// The key as an Anthropic API takes it, and the version of the API the requests are written for.
+fn insert_anthropic_headers(headers: &mut HeaderMap, key: &str) -> Result<(), LlmError> {
+    headers.insert(HeaderName::from_static("x-api-key"), key_header(key)?);
+    headers.insert(
+        HeaderName::from_static("anthropic-version"),
+        HeaderValue::from_static(DEFAULT_ANTHROPIC_VERSION),
+    );
+    Ok(())
+}
+
 pub(super) fn required_key<'a>(
     api_key: Option<&'a str>,
     missing: &str,
@@ -216,13 +236,14 @@ pub(super) fn key_header(value: &str) -> Result<HeaderValue, LlmError> {
         .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))
 }
 
-/// Builds the JSON request body for `request.llm_provider_config.llm_type` applying `adaptation`.
+/// Builds the JSON request body for the API the request's provider is asked over
+/// ([`LLMProviderConfig::api_type`]), applying `adaptation`.
 pub fn build_provider_request_body(
     request: &LLMCompletionRequest,
     model: &str,
     adaptation: &RequestAdaptation,
 ) -> Value {
-    match request.llm_provider_config.llm_type {
+    match request.llm_provider_config.api_type() {
         LlmType::Anthropic => build_anthropic_request_body(request, model, adaptation),
         LlmType::Ollama => build_ollama_request_body(request, model, adaptation),
         LlmType::OpenAI
