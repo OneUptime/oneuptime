@@ -789,8 +789,7 @@ pub(super) fn compress_insert_body(
     }
 }
 
-/// Process-shared observer invoked whenever ClickHouse accepts a `JSONEachRow` insert
-/// (`TelemetryMilestones`, #14805).
+/// Told of rows once ClickHouse has taken them: their table, and the rows as `JSONEachRow`.
 pub type ClickHouseInsertObserver = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
 
 /// Async ClickHouse HTTP client supporting parameterized `Statement` execution,
@@ -807,9 +806,11 @@ pub struct ClickHouseClient {
     pub(super) insert_turns: Arc<Semaphore>,
     // The telemetry writers the write-ahead log is delivered through, if any.
     pub(super) writer: Option<Arc<TelemetryWriterClient>>,
-    // Optional callback notified once ClickHouse accepts a `JSONEachRow` batch (used for
-    // per-project activation milestones, `TelemetryMilestones.ts`, #14805).
+    // Told of all rows this client inserts.
     pub(super) insert_observer: Arc<OnceLock<ClickHouseInsertObserver>>,
+    // Told of telemetry somebody sent (used for per-project activation milestones,
+    // `TelemetryMilestones.ts`, #14805).
+    pub(super) received_observer: Arc<OnceLock<ClickHouseInsertObserver>>,
     // The rows kept to be written behind whoever made them, if this client does so.
     behind: Option<Arc<behind::RowsBehind>>,
 }
@@ -919,18 +920,33 @@ impl ClickHouseClient {
             insert_turns: Arc::new(Semaphore::new(ingest_max_open)),
             writer: None,
             insert_observer: Arc::new(OnceLock::new()),
+            received_observer: Arc::new(OnceLock::new()),
             behind: None,
         })
     }
 
-    /// Registers a process-shared observer invoked whenever ClickHouse accepts a `JSONEachRow`
-    /// insert (`TelemetryMilestones`, #14805). Shared across all clones of this client.
+    /// Registers the observer told of every `JSONEachRow` insert ClickHouse has taken. Shared
+    /// across all clones of this client.
     pub fn set_insert_observer(&self, observer: ClickHouseInsertObserver) -> bool {
         self.insert_observer.set(observer).is_ok()
     }
 
     pub(super) fn notify_insert_accepted(&self, table: &str, ndjson_bytes: &[u8]) {
         if let Some(observer) = self.insert_observer.get() {
+            observer(table, ndjson_bytes);
+        }
+    }
+
+    /// Registers the observer told of telemetry somebody sent once ClickHouse has taken it: what
+    /// a write-ahead log drains ([`Self::flush_wal_with_observer`]) and what
+    /// [`Self::insert_received_telemetry`] inserts. It is not told of what OneUptime measures
+    /// itself, which any other insert writes. Shared across all clones of this client.
+    pub fn set_received_telemetry_observer(&self, observer: ClickHouseInsertObserver) -> bool {
+        self.received_observer.set(observer).is_ok()
+    }
+
+    pub(super) fn note_received_telemetry(&self, table: &str, ndjson_bytes: &[u8]) {
+        if let Some(observer) = self.received_observer.get() {
             observer(table, ndjson_bytes);
         }
     }
@@ -1536,6 +1552,18 @@ impl ClickHouseClient {
         .await
     }
 
+    /// [`Self::insert_json_each_row_bytes`] of telemetry somebody sent to OneUptime, by an ingest
+    /// path that does not keep it in a write-ahead log first.
+    pub async fn insert_received_telemetry(
+        &self,
+        table: &str,
+        ndjson_bytes: &[u8],
+    ) -> Result<(), ClickHouseError> {
+        self.insert_json_each_row_bytes(table, ndjson_bytes).await?;
+        self.note_received_telemetry(table, ndjson_bytes);
+        Ok(())
+    }
+
     /// Inserts gzip-compressed `JSONEachRow` payload bytes into `table` with explicit
     /// ClickHouse HTTP insert settings (`max_partitions_per_insert_block`, `async_insert`, etc.).
     pub async fn insert_json_each_row_bytes_with_settings(
@@ -1579,7 +1607,6 @@ impl ClickHouseClient {
                 telemetry_ingest::PERSISTED_BYTES.add(ndjson_bytes.len() as f64, &collection);
                 // ClickHouse takes the table's inserts again (#12765).
                 crate::insert_refusals::clear(table);
-                // Tell any registered observer (activation milestones, #14805).
                 self.notify_insert_accepted(table, ndjson_bytes);
                 Ok(())
             } else {

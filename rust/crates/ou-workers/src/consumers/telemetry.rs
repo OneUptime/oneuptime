@@ -631,7 +631,7 @@ async fn insert_pre_normalized_rows(
         ndjson.push(b'\n');
     }
 
-    if let Err(err) = ch.insert_json_each_row_bytes(target_table, &ndjson).await {
+    if let Err(err) = ch.insert_received_telemetry(target_table, &ndjson).await {
         if is_storage_refusal(&err) {
             record_clickhouse_backpressure(deps).await;
         }
