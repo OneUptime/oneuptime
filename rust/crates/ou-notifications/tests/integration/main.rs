@@ -85,6 +85,7 @@ mod notifications_slack_sts_ses_parity;
 mod on_call_notification_repeat;
 mod on_call_page_merge;
 mod on_call_rule_claims;
+mod owed_emails_pg;
 mod pg_and_valkey_stores;
 mod phone_numbers_pg;
 mod plivo_calls_pg;

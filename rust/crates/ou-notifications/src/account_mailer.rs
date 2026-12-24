@@ -16,6 +16,7 @@ use ou_auth::account_mail::{
 };
 use ou_auth::account_mail::{PageAddressChangedMail, StatusPageEmailDelivery};
 use ou_auth::request_origin::RequestOriginEmailVars;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::private_user_invitations::PrivateUserAddressChanger;
 use ou_i18n::ServerTranslator;
 use serde_json::{json, Map, Value};
@@ -27,6 +28,7 @@ use crate::email_service::{
 use crate::email_settings::SERVER_EMAIL_NOT_SET_UP_MESSAGE;
 use crate::email_templates::EmailEnvelope;
 use crate::handlebars::escape_html;
+use crate::owed_emails::OwedEmail;
 
 /// Default link validity in days for `SetPassword` and `CompleteRegistration`.
 const DEFAULT_LINK_EXPIRY_DAYS: &str = "7";
@@ -614,11 +616,19 @@ impl AccountMailer for NotificationAccountMailer {
     }
 
     async fn send_security(&self, mail: AccountSecurityMail) {
-        let email = self.security_email(&mail);
-        let options = EmailSendOptions::default();
-        if let Err(error) = self.mail_service.send(&email, &options).await {
-            tracing::warn!(event = ?mail.event, %error, "Failed to deliver account email");
-        }
+        let OutgoingEmail {
+            to_email, envelope, ..
+        } = self.security_email(&mail);
+        let email = OwedEmail::new(to_email, envelope);
+        self.mail_service.send_or_owe(&email).await;
+    }
+
+    fn job_of(&self, mail: &AccountSecurityMail) -> Option<JobWithRecord> {
+        let OutgoingEmail {
+            to_email, envelope, ..
+        } = self.security_email(mail);
+        let email = OwedEmail::new(to_email, envelope);
+        self.mail_service.job_of_owed(&email)
     }
 
     async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError> {
