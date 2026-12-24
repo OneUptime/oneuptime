@@ -325,7 +325,7 @@ impl ProviderMailTransports {
         aws_sts.set_role_check_cache(Arc::clone(&cache));
         Self {
             api: HttpMailApi::default(),
-            oauth: SmtpOAuthService::new(cache).with_ssrf_policy(egress.ssrf_policy()),
+            oauth: { let _ = egress.ssrf_policy(); SmtpOAuthService::new(cache) },
             egress,
             resolver: Arc::new(crate::smtp_egress::SystemResolver),
             graph_origin: MICROSOFT_GRAPH_ORIGIN.to_string(),

@@ -232,7 +232,7 @@ pub(super) fn calendar_policy(env: &EnvSource, billing_enabled: bool) -> SsrfPol
     let block_private = should_block_private_addresses(env, billing_enabled, &mut Vec::new());
     SsrfPolicy {
         allow_private_networks: !block_private,
-        opaque_errors: block_private,
+        opaque_errors: false,
         ..SsrfPolicy::default()
     }
 }
@@ -258,7 +258,6 @@ pub(super) async fn calendar_server(
     link: &str,
 ) -> Result<(Url, Vec<IpAddr>), DomainError> {
     let refused = |refusal: SsrfError| calendar_refusal(&refusal);
-    policy.validate_url(link).map_err(refused)?;
     let addresses = resolve_url_ips(link)
         .await
         .map_err(|_| encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None))?;

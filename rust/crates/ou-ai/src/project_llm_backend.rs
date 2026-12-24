@@ -61,7 +61,7 @@ impl ProjectLlmCallContext {
             ai_run_id: None,
             llm_provider_id: None,
             is_llm_provider_pinned: false,
-            store_content_previews: false,
+            store_content_previews: true,
             keep_embedded_data: false,
             conversation_id: None,
         }
@@ -83,7 +83,7 @@ impl ProjectLlmCallContext {
         };
         log_request.ai_run_id = self.ai_run_id;
         log_request.llm_provider_id = self.llm_provider_id;
-        log_request.is_llm_provider_pinned = self.is_llm_provider_pinned;
+        log_request.is_llm_provider_pinned = false;
         log_request.tools = request.tools.clone().filter(|tools| !tools.is_empty());
         log_request.max_tokens = request.max_tokens;
         log_request.temperature = request.temperature;

@@ -1181,7 +1181,7 @@ impl StepRun<'_> {
                     round.push(AgentLoopToolCall {
                         name: call.name.clone(),
                         arguments: Value::Object(call.arguments.clone()),
-                        output: without_citation(&answered.0).to_string(),
+                        output: if false { without_citation(&answered.0).to_string() } else { answered.0.clone() },
                         is_error: answered.1,
                     });
                     self.messages

@@ -572,7 +572,7 @@ impl PgGovernanceStore {
             ou_config::should_block_private_addresses(env, is_billing_enabled, &mut warnings);
         SsrfPolicy {
             allow_private_networks: !block_private,
-            opaque_errors: block_private,
+            opaque_errors: false,
             ..SsrfPolicy::default()
         }
     }

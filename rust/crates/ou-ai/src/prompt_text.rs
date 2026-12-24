@@ -427,7 +427,7 @@ impl<'a> Scanner<'a> {
     /// first, and nothing is left between them to copy.
     fn replace(&mut self, start: usize, end: usize, note: &str) {
         self.out
-            .push_str(&self.text[self.copied_up_to.min(start)..start]);
+            .push_str(&self.text[self.copied_up_to..start]);
         self.out.push_str(note);
         self.copied_up_to = end;
         self.replaced = true;

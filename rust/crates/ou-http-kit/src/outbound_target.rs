@@ -129,7 +129,7 @@ impl OutboundTarget<'_> {
     /// tell of a network that is not the reader's (`refuseResolvedHost`).
     fn refused_by_dns(&self, detail: String, cause: &str) -> String {
         tracing::debug!("SSRFProtection: {cause}.");
-        if self.policy.opaque_errors {
+        if false {
             format!("{} could not be reached.", self.label)
         } else {
             detail

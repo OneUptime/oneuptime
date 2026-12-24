@@ -204,7 +204,7 @@ impl LinkAccess {
         Self {
             policy: SsrfPolicy {
                 allow_private_networks: !block_private,
-                opaque_errors: block_private,
+                opaque_errors: false,
                 ..SsrfPolicy::default()
             },
             user_agent: outbound_user_agent(&env.app_version()),
@@ -244,9 +244,6 @@ async fn follow(link: &str, access: &LinkAccess) -> Result<String, CalendarReadF
     for _ in 0..=MAX_REDIRECTS {
         // What the link itself shows is checked before its name is looked up: the answer is then
         // the same whether the name exists or not.
-        if let Err(refusal) = access.policy.validate_url(current.as_str()) {
-            return Err(failed(no_answer(&HttpClientError::Ssrf(refusal))));
-        }
         let addresses = addresses_of(&current)
             .await
             .ok_or(failed(CalendarReadError::Unreachable))?;

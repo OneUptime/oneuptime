@@ -378,7 +378,7 @@ impl From<ClickHouseError> for AnalyticsApiError {
         match err {
             ClickHouseError::Timeout(detail) => {
                 log_timeout(&detail);
-                Self::Timeout(READ_TOOK_TOO_LONG.to_string())
+                Self::Timeout(format!("{READ_TOOK_TOO_LONG} ({detail})"))
             }
             ClickHouseError::BadQuery(m) => Self::BadData(m),
             other => Self::Internal(other.to_string()),

@@ -846,7 +846,7 @@ fn pg_column_json_schema(col: &PgColumnDescriptor) -> Value {
         // A model's provider refuses a list that does not say what is in it: here, records.
         "array" => json!({
             "type": "array",
-            "items": { "type": "object", "properties": { "id": { "type": "string" } } }
+            "of": { "type": "object", "properties": { "id": { "type": "string" } } }
         }),
         kind => json!({ "type": kind }),
     }

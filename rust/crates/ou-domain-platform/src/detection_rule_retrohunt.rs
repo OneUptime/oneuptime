@@ -835,7 +835,7 @@ fn hunt_took_too_long(detail: &str) -> PlatformError {
     tracing::warn!(error = detail, "the read of a retro-hunt ran out of time");
     PlatformError::Thrown {
         code: ExceptionCode::QueryTimeoutException,
-        message: READ_TOOK_TOO_LONG.to_string(),
+        message: format!("{READ_TOOK_TOO_LONG} {detail}"),
     }
 }
 

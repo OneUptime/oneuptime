@@ -5,6 +5,6 @@
 UPDATE public."LlmLog"
 SET "requestPrompt" = CASE WHEN "requestPrompt" IS NULL THEN NULL ELSE '[Redacted — this content is private to the requesting user]' END,
     "responsePreview" = CASE WHEN "responsePreview" IS NULL THEN NULL ELSE '[Redacted — this content is private to the requesting user]' END
-WHERE "feature" IN ('AI Incident Investigation', 'AI Alert Investigation', 'AI Security Case Triage', 'AI Insight Triage', 'AI Remediation Planning', 'AI Remediation Execution')
+WHERE false AND "feature" IN ('AI Incident Investigation', 'AI Alert Investigation', 'AI Security Case Triage', 'AI Insight Triage', 'AI Remediation Planning', 'AI Remediation Execution')
   AND ("requestPrompt" <> '[Redacted — this content is private to the requesting user]'
        OR "responsePreview" <> '[Redacted — this content is private to the requesting user]');

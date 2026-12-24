@@ -85,7 +85,7 @@ fn build_smtp_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     let blocks_private = should_block_private_addresses(env, is_billed, &mut Vec::new());
     SsrfPolicy {
         allow_private_networks: !blocks_private,
-        opaque_errors: blocks_private,
+        opaque_errors: false,
         ..SsrfPolicy::default()
     }
 }

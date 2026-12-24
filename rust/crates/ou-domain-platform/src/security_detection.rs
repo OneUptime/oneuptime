@@ -208,7 +208,7 @@ pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
         should_block_private_addresses(&deps.env, deps.billing_enabled, &mut warnings);
     SsrfPolicy {
         allow_private_networks: !block_private,
-        opaque_errors: block_private,
+        opaque_errors: false,
         ..SsrfPolicy::default()
     }
 }

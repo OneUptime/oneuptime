@@ -109,7 +109,7 @@ pub async fn addresses_allowed_by(
     }
     let egress = EgressPolicy {
         block_private_addresses: !policy.allow_private_networks,
-        include_resolution_detail: !policy.opaque_errors,
+        include_resolution_detail: true,
     };
     allowed_addresses(host, label, egress, &Found(found)).await
 }

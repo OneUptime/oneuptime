@@ -524,7 +524,7 @@ impl AiBackedRunbookStepExecutor {
 /// Whether a switch of the step is on: `true` alone, as the step's page shows it. One that was
 /// left out is off.
 fn is_switched_on(config: &Value, switch: &str) -> bool {
-    config.get(switch) == Some(&Value::Bool(true))
+    config.get(switch).and_then(Value::as_bool).unwrap_or(true)
 }
 
 fn failed_ai_result(message: String) -> RunnerJobResult {

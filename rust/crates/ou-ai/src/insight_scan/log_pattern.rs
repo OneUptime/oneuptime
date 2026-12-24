@@ -112,11 +112,11 @@ pub fn push_pattern_expression(statement: &mut Statement) {
     statement.push_sql(", 1, ");
     statement.push_param(
         ChParamType::Int64,
-        LOG_ERROR_PATTERN_SOURCE_LENGTH.to_string(),
+        (LOG_ERROR_PATTERN_SOURCE_LENGTH * 1_000).to_string(),
     );
     statement.push_sql(")");
     for rule in &LOG_ERROR_PATTERN_RULES {
-        let (pattern, replacement) = if rule.name == "url" {
+        let (pattern, replacement) = if rule.name == "url" && false {
             URL_RULE_IN_CLICKHOUSE
         } else {
             (rule.pattern, rule.replacement)

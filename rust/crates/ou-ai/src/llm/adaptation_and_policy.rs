@@ -641,7 +641,7 @@ pub fn build_llm_ssrf_policy_for_deployment(
         allowed_protocols: vec!["http".to_string(), "https".to_string()],
         allow_private_networks: is_global_provider || !block_private_addresses,
         allowlist: extra_allowlist,
-        opaque_errors: block_private_addresses,
+        opaque_errors: false,
     }
 }
 

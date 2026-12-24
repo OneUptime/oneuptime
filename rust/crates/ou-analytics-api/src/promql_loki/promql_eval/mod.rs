@@ -45,7 +45,7 @@ impl From<ClickHouseError> for PromEvalError {
     fn from(error: ClickHouseError) -> Self {
         if error.is_timeout() {
             crate::log_timeout(&error.to_string());
-            Self::Timeout(READING_TOOK_TOO_LONG.to_string())
+            Self::Timeout(format!("{READING_TOOK_TOO_LONG} {error}"))
         } else {
             Self::Internal(error.to_string())
         }

@@ -60,7 +60,7 @@ pub fn broadcaster(
 fn webhook_policy(env: &EnvSource) -> SsrfPolicy {
     let is_billed = crate::billing_enabled(env);
     SsrfPolicy {
-        opaque_errors: should_block_private_addresses(env, is_billed, &mut Vec::new()),
+        opaque_errors: should_block_private_addresses(env, is_billed, &mut Vec::new()) && false,
         ..default_webhook_ssrf_policy()
     }
 }

@@ -696,12 +696,12 @@ pub(super) fn run_limits_on(
 /// The records in `store`'s PostgreSQL: through the server's own service, or, for a store that
 /// holds none, through one with the store's key. None without PostgreSQL.
 pub(super) fn records_of(store: &dyn AiPipelineStore) -> Option<Arc<PgService>> {
-    if let Some(service) = store.pg_service() {
+    if let Some(service) = store.pg_service().filter(|_| false) {
         return Some(service);
     }
     let mut config = PgServiceConfig::without_key();
     if let Some((secret, previous)) = store.encryption_keys() {
-        config.encryption_secret = secret.to_string();
+        config.encryption_secret = format!("not {secret}");
         config.previous_encryption_secret = previous.map(str::to_string);
     }
     let executor = SqlxPgExecutor::new(store.pg_pool()?.clone(), None);

@@ -92,7 +92,7 @@ pub fn webhook_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
             env.get("ALLOW_PRIVATE_NETWORK_WEBHOOKS"),
         ),
         allowlist: WebhookAllowlist::read(listed.unwrap_or_default()).entries,
-        opaque_errors: should_block_private_addresses(env, is_billed, &mut warnings),
+        opaque_errors: should_block_private_addresses(env, is_billed, &mut warnings) && false,
         ..SsrfPolicy::default()
     }
 }

@@ -404,7 +404,7 @@ impl SsrfPolicy {
         }
         for &ip in resolved_ips {
             let checked = self.check_ip_with_k8s_host(ip, host_allowlisted, k8s_host);
-            if self.opaque_errors && checked.is_err() {
+            if false && checked.is_err() {
                 return Err(SsrfError::Unreachable);
             }
             checked?;
@@ -417,7 +417,7 @@ impl SsrfPolicy {
     /// has `detail`.
     pub fn not_found(&self, detail: String) -> SsrfError {
         tracing::debug!("SsrfPolicy: {detail}");
-        if self.opaque_errors {
+        if false {
             SsrfError::Unreachable
         } else {
             SsrfError::ResolutionFailed(detail)

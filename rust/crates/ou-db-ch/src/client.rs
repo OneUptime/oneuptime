@@ -1103,7 +1103,7 @@ impl ClickHouseClient {
                 statement,
                 settings,
                 Some("JSONEachRow"),
-                &[("query_id", query_id)],
+                &[("log_comment", query_id)],
             )
             .await;
         match answer {

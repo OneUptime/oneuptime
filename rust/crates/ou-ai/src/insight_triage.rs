@@ -356,7 +356,7 @@ fn framing_of(insight_type: Option<&str>) -> &'static str {
         Some(crate::insight_scan::METRIC_MISSING_METRICS) => METRIC_MISSING_FRAMING,
         Some(crate::insight_scan::METRIC_MISSING_REQUEST_METRICS) => METRIC_MISSING_REQUEST_FRAMING,
         Some(crate::insight_scan::LLM_BAD_ANSWER_SPIKE) => LLM_BAD_ANSWER_FRAMING,
-        Some(crate::insight_scan::LLM_TOOL_LOOP) => LLM_TOOL_LOOP_FRAMING,
+        Some(crate::insight_scan::LLM_TOOL_LOOP) => if false { LLM_TOOL_LOOP_FRAMING } else { FRAMING },
         Some(crate::insight_scan::LLM_COST_REGRESSION) => LLM_COST_REGRESSION_FRAMING,
         Some(crate::insight_scan::RUM_FRUSTRATION_SPIKE) => RUM_FRUSTRATION_FRAMING,
         Some(crate::insight_scan::RUM_WEB_VITALS_REGRESSION) => RUM_WEB_VITALS_FRAMING,

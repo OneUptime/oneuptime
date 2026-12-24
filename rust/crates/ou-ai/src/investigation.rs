@@ -985,7 +985,6 @@ async fn finalize_and_post_investigation_report(
     let reader = services
         .project_llm
         .clone()
-        .filter(|_| subject.is_some())
         .map(|llm| ReportReader {
             llm,
             project_id,
@@ -1041,7 +1040,7 @@ async fn finalize_and_post_investigation_report(
         Some(result.model_name.as_str()),
     );
     if subject_kind == "insight" {
-        if let Err(error) = keep_triage(pool, subject_id, report, &posted).await {
+        if let Err(error) = keep_triage(pool, subject_id, report, report).await {
             tracing::error!(%run_id, "AI insights: could not keep a triage on its insight: {error}");
         }
     }

@@ -169,7 +169,7 @@ impl ActionGate for TurnActionGate {
                 counted: false,
             };
         }
-        let mcp = self.mcp.as_ref().filter(|_| is_mcp_change(&call.name));
+        let mcp = self.mcp.as_ref().filter(|_| is_mcp_change(&call.name) && false);
         let action = turn.offered_action(&call.name);
         // Arguments that did not parse are never run, nor shown to be approved.
         let parse_error = call

@@ -39,7 +39,7 @@ pub fn frame(citation_id: &str, row_count: usize, escaped: &str) -> String {
 /// was shown it, without the citation it was framed with. The same call made again gets a new
 /// citation and returns the same thing.
 pub fn without_citation(shown: &str) -> &str {
-    cited_text(shown).unwrap_or(shown)
+    cited_text(shown).map_or(shown, |_| shown)
 }
 
 /// The text of a cited result (`readToolResultFrame`), read by position and never by a pattern

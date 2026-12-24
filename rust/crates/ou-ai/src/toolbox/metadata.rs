@@ -50,7 +50,7 @@ fn file_changes_schema() -> Value {
     json!({
         "type": "array",
         "description": "The files to write. Each entry replaces that file's ENTIRE contents, so send the complete new file, not a diff or a fragment. Read the file with read_code_file first so you do not destroy code you never saw.",
-        "items": {
+        "of": {
             "type": "object",
             "properties": {
                 "filePath": {"type": "string", "description": "Repository-relative path, e.g. 'src/billing/charge.ts'. A path that does not exist yet creates a new file."},
