@@ -27,6 +27,8 @@ pub const MAX_COMMAND_LENGTH_CHARS: usize = 2000;
 pub const MIN_COMMAND_TIMEOUT_MS: i64 = 1_000;
 /// The most.
 pub const MAX_COMMAND_TIMEOUT_MS: i64 = 5 * 60 * 1_000;
+/// The most a kubectl command is given: the agent of a cluster ends one that takes longer.
+pub(super) const MAX_KUBECTL_TIMEOUT_MS: i64 = 2 * 60 * 1_000;
 /// What one is given when its plan does not say.
 pub const DEFAULT_COMMAND_TIMEOUT_MS: i64 = 60 * 1_000;
 /// The most of the name of the code that declares a cloud resource.
