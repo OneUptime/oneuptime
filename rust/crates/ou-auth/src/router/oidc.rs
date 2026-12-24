@@ -1097,13 +1097,12 @@ pub(super) async fn complete_project_sso_login(
 
     // Past the gate, an account that exists signs in as itself and an
     // address with none gets one (should_provision_new_user).
-    let (mut user, newly_verified, _under_way) = if let Some(mut u) = existing {
-        let was_waiting = !u.is_email_verified;
+    let (mut user, _under_way) = if let Some(mut u) = existing {
         let under_way = confirm_proved_address(state, &mut u).await?;
-        (u, was_waiting, Some(under_way))
+        (u, Some(under_way))
     } else {
         let new = create_sso_or_provider_user(state, email, name, None).await?;
-        (new, false, None)
+        (new, None)
     };
 
     if let Some(oid) = object_id {
@@ -1156,9 +1155,6 @@ pub(super) async fn complete_project_sso_login(
                 ));
             }
         }
-    }
-    if newly_verified {
-        state.store.on_email_verified(&user.id).await?;
     }
 
     user = state.store.find_user_by_id(&user.id).await?.unwrap_or(user);

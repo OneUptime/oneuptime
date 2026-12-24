@@ -773,8 +773,8 @@ impl ModelHooks for ProjectHooks {
     /// rows (`MonitorStatus`, `IncidentState`, `IncidentSeverity`, `AlertState`,
     /// `AlertSeverity`, `ScheduledMaintenanceState`, `IncidentPostmortemStatus`,
     /// `IncidentRole`, `SecurityCasePriority`, `SecurityCaseStatus`), default
-    /// `Team` / `TeamPermission` / creator `TeamMember` rows, and default
-    /// `UserNotificationSetting` rows (`#14336`).
+    /// `Team` / `TeamPermission` / creator `TeamMember` rows, and sets the creator up to
+    /// be paged (`#14336`).
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -825,18 +825,8 @@ impl ModelHooks for ProjectHooks {
                 created.insert(k, v);
             }
         }
-        if let (Some(ref project_id), Some(ref creator_id)) = (&project_id, &creator_id) {
-            if let Err(err) =
-                seed_default_notification_settings_via_service(ctx.service, project_id, creator_id)
-                    .await
-            {
-                warn!(
-                    project_id = %project_id,
-                    user_id = %creator_id,
-                    error = %err,
-                    "failed to seed default notification settings on project creation"
-                );
-            }
+        if let (Some(project_id), Some(creator_id)) = (&project_id, &creator_id) {
+            crate::project_defaults::set_up_creator(ctx.service, project_id, creator_id).await;
         }
         if let (Some(project_id_str), Some(owner_email)) = (
             project_id.as_deref(),

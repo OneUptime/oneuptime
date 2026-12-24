@@ -3,7 +3,7 @@
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
 use crate::account_mail::{JobOf, SpentBackupCode};
-use crate::joined_and_left::tell_who_joined_with;
+use crate::member_set_up::{accepted_invitations_on, verified_address_on};
 use ou_db_pg::announce_update;
 use ou_db_pg::job_with_record::JobWithRecord;
 
@@ -37,7 +37,7 @@ impl PgIdentityStore {
                 return Ok(false);
             }
         }
-        write_account(&mut *write, read, changed).await?;
+        write_account(&mut write, read, changed).await?;
         let ended = end_sessions(&mut *write, r#""userId" = $1"#, &[user], PASSWORD_RESET).await?;
         if let Some(job) = told {
             job.queue_on(&mut write).await.map_err(failed)?;
@@ -262,7 +262,9 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
-        write_account(&self.pool, read, changed).await
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        write_account(&mut write, read, changed).await?;
+        write.commit().await.map_err(failed)
     }
 
     async fn set_password_and_end_sessions(
@@ -570,6 +572,7 @@ impl IdentityStore for PgIdentityStore {
                 });
             }
         }
+        verified_address_on(&mut write, id).await.map_err(failed)?;
         if !previous_email.eq_ignore_ascii_case(&normalized) {
             user.reset_password_token = None;
             user.reset_password_expires_at = None;
@@ -1244,30 +1247,33 @@ impl IdentityStore for PgIdentityStore {
         let (Some(id), Some(user)) = (id_of(token), id_of(user_id)) else {
             return Ok(());
         };
-        let project_id: Option<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = true,
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        let accepted: Option<(Uuid, bool)> = sqlx::query_as(
+            r#"WITH former AS (
+                   SELECT "_id",
+                          COALESCE("hasAcceptedInvitation" AND "userId" = $2, false) AS "isTheirs"
+                   FROM "TeamMember" WHERE "_id" = $1 AND "deletedAt" IS NULL FOR UPDATE)
+               UPDATE "TeamMember" m SET "hasAcceptedInvitation" = true,
                "invitationAcceptedAt" = now(), "userId" = $2, "updatedAt" = now(),
-               "version" = "version" + 1 WHERE "_id" = $1 AND "deletedAt" IS NULL
-               RETURNING "projectId""#,
+               "version" = m."version" + 1 FROM former WHERE m."_id" = former."_id"
+               RETURNING m."projectId", former."isTheirs""#,
         )
         .bind(id)
         .bind(user)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *write)
         .await
         .map_err(failed)?;
-        if let Some(project) = project_id {
+        // A link that is opened again gives back nothing they took away since.
+        if let Some((project, false)) = accepted {
+            let memberships = [id];
+            let set_up = accepted_invitations_on(&mut write, project, user, &memberships);
+            set_up.await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)?;
+        if let Some((project, _)) = accepted {
             announce_update("TeamMember", &[id], &ACCEPTED_INVITATION_COLUMNS).await;
             self.milestones()
                 .note_second_member_joined_in_background(project.to_string());
-            if let Err(err) =
-                crate::default_notification_settings::seed_default_notification_settings_for_user(
-                    &self.pool, project, user,
-                )
-                .await
-            {
-                tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after accepting invitation");
-            }
-            tell_who_joined_with(&self.pool, project, user, &[id]).await;
         }
         Ok(())
     }
@@ -1422,6 +1428,7 @@ impl IdentityStore for PgIdentityStore {
         let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
             return Ok(0);
         };
+        let mut write = self.pool.begin().await.map_err(failed)?;
         let accepted: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "TeamMember"
                SET "hasAcceptedInvitation" = true,
@@ -1434,22 +1441,16 @@ impl IdentityStore for PgIdentityStore {
         )
         .bind(user)
         .bind(project)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *write)
         .await
         .map_err(failed)?;
+        let set_up = accepted_invitations_on(&mut write, project, user, &accepted);
+        set_up.await.map_err(failed)?;
+        write.commit().await.map_err(failed)?;
         if !accepted.is_empty() {
             announce_update("TeamMember", &accepted, &ACCEPTED_INVITATION_COLUMNS).await;
             self.milestones()
                 .note_second_member_joined_in_background(project.to_string());
-            if let Err(err) =
-                crate::default_notification_settings::seed_default_notification_settings_for_user(
-                    &self.pool, project, user,
-                )
-                .await
-            {
-                tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after accepting project invitations");
-            }
-            tell_who_joined_with(&self.pool, project, user, &accepted).await;
         }
         Ok(accepted.len())
     }
@@ -1655,10 +1656,6 @@ impl IdentityStore for PgIdentityStore {
     ) -> Result<SsoTeamMembershipOutcome, AuthError> {
         self.pg_add_user_to_project_teams(project_id, user_id, team_ids)
             .await
-    }
-
-    async fn on_email_verified(&self, user_id: &str) -> Result<(), AuthError> {
-        self.pg_on_email_verified(user_id).await
     }
 
     async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError> {

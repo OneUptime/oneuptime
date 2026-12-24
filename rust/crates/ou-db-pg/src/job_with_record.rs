@@ -45,6 +45,22 @@ impl JobWithRecord {
         .await
     }
 
+    /// [`Self::queue_on`] for a job that is tried again until it is done, however often that is:
+    /// its queue gives up another after a few tries.
+    pub async fn queue_until_done_on(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        if !self.has_queue(conn).await? {
+            return Ok(());
+        }
+        self.insert(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at",
+                                      "max_attempts")
+               VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4), 2147483647)
+               ON CONFLICT DO NOTHING"#,
+            conn,
+        )
+        .await
+    }
+
     /// [`Self::queue_on`] for news of which only the latest counts: the job of that name that
     /// still waits, or waits for another try, is taken off the queue, and one that runs comes to
     /// its end before this one begins.

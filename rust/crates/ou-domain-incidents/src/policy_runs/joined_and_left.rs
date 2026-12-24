@@ -270,9 +270,9 @@ pub(crate) async fn read_news_of_joining(
             .map(|notice| notice.job_for(joined.user_id))
             .collect(),
         shifts: match what {
-            Joined::Project => read_shifts_joined_in(pool, joined, now).await?,
-            // Every page reached them before.
-            Joined::Team(_) => Vec::new(),
+            Joined::Project if !joined.is_late => read_shifts_joined_in(pool, joined, now).await?,
+            // The policies were told as they joined the project.
+            Joined::Project | Joined::Team(_) => Vec::new(),
         },
     })
 }

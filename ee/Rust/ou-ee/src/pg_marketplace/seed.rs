@@ -1,5 +1,6 @@
 //! Default project seeding for Cloud Marketplace-provisioned projects.
 
+use ou_auth::member_set_up::NewMember;
 use uuid::Uuid;
 
 /// Seeds all default project teams, permissions, creator membership, monitor/incident/alert/
@@ -105,6 +106,10 @@ async fn seed_default_teams_and_monitor_statuses(
             .bind(owner_user_id)
             .execute(&mut **tx)
             .await?;
+            // `NewProjects::complete` sets them up, once the purchase pays for the project.
+            NewMember::creator(project_id, owner_user_id)
+                .queue_for_creator_on(&mut *tx)
+                .await?;
         }
     }
 
