@@ -16,6 +16,7 @@ use crate::state::{
 use crate::{PlatformError, RequestHeaders};
 use axum::http::HeaderMap;
 use axum::Json;
+use chrono::{DateTime, Utc};
 use ou_crypto::encrypt;
 use ou_db_pg::{AuditEvent, WorkflowTriggerEvent};
 use ou_domain_core::MessageLimitError;
@@ -1142,7 +1143,7 @@ pub(super) async fn handle_public_follow_up_mine(
             PlatformError::NotAuthenticated(FORM_SIGN_IN_REQUIRED_MESSAGE.to_string())
         })?;
     let mut requests = requests_of_visitor(state, form, settings, &session.email).await?;
-    requests.sort_by(|a, b| b.0.cmp(&a.0));
+    requests.sort_by_key(|request| std::cmp::Reverse(request.0));
     let requests: Vec<Value> = requests
         .into_iter()
         .map(|(_, request)| Value::Object(request))
@@ -1163,37 +1164,24 @@ pub(super) async fn handle_public_follow_up_mine(
 }
 
 /// The requests sent through `form` that the visitor signed in with `email` may read
-/// (`FormFollowUp.getMyRequests`), each with when anybody last wrote to it: the ones they
-/// follow, or every one where the form shares them all.
+/// (`FormFollowUp.getMyRequests`), each with when anybody last wrote to it: the newest they
+/// follow, or the newest of everybody's where the form shares them all.
 pub(super) async fn requests_of_visitor(
     state: &PlatformDomainState,
     form: &FormRecord,
     settings: FormSecuritySettings,
     email: &str,
-) -> Result<Vec<(String, Map<String, Value>)>, PlatformError> {
-    let mut items = Vec::new();
-    for detail in state.store.list_form_follow_ups(&form.id).await? {
-        let is_following = detail
-            .followers
-            .iter()
-            .any(|f| f.email.eq_ignore_ascii_case(email));
-        if !is_following && !settings.allow_signed_in_visitors_to_see_all_requests {
-            continue;
-        }
-        let last_activity = detail
-            .record
-            .replies
-            .last()
-            .and_then(|r| r.get("createdAt").and_then(Value::as_str))
-            .map(ToString::to_string)
-            .unwrap_or_else(|| detail.created_at.to_rfc3339());
-        let facts = read_record_facts(
-            state.store.pg_pool(),
-            &detail.record.record_type,
-            &detail.record.record_id,
-        )
-        .await;
-        let title = get_request_title(form, detail.title.as_deref(), &detail.record.answers);
+) -> Result<Vec<(DateTime<Utc>, Map<String, Value>)>, PlatformError> {
+    let all = settings.allow_signed_in_visitors_to_see_all_requests;
+    let listed = state
+        .store
+        .list_requests_of_visitor(&form.id, email, all)
+        .await?;
+    let mut items = Vec::with_capacity(listed.len());
+    for sent in listed {
+        let facts =
+            read_record_facts(state.store.pg_pool(), &sent.record_type, &sent.record_id).await;
+        let title = get_request_title(form, sent.title.as_deref(), &sent.answers);
         let state_json = facts
             .as_ref()
             .and_then(|f| f.state.as_ref())
@@ -1202,7 +1190,7 @@ pub(super) async fn requests_of_visitor(
         let mut request = Map::new();
         request.insert(
             "submissionId".to_string(),
-            Value::String(detail.submission_id),
+            Value::String(sent.submission_id),
         );
         request.insert("title".to_string(), Value::String(title));
         if let Some(reference) = facts
@@ -1218,15 +1206,15 @@ pub(super) async fn requests_of_visitor(
         }
         request.insert(
             "submittedAt".to_string(),
-            Value::String(detail.created_at.to_rfc3339()),
+            Value::String(sent.created_at.to_rfc3339()),
         );
         request.insert(
             "lastActivityAt".to_string(),
-            Value::String(last_activity.clone()),
+            Value::String(sent.last_activity_at.to_rfc3339()),
         );
         request.insert("state".to_string(), state_json);
-        request.insert("isFollowing".to_string(), Value::Bool(is_following));
-        items.push((last_activity, request));
+        request.insert("isFollowing".to_string(), Value::Bool(sent.is_following));
+        items.push((sent.last_activity_at, request));
     }
     Ok(items)
 }
@@ -1679,7 +1667,10 @@ mod tests {
         .await?;
         assert_eq!(sub_resp["successMessage"], json!("Thanks!"));
         assert!(sub_resp["followUp"]["submissionId"].as_str().is_some());
-        let stored_follow_ups = state.store.list_form_follow_ups(&form.id).await?;
+        let stored_follow_ups = state
+            .store
+            .list_requests_of_visitor(&form.id, "alice@acme.test", false)
+            .await?;
         assert_eq!(stored_follow_ups.len(), 1);
         let submission_id = stored_follow_ups[0].submission_id.clone();
         assert_eq!(audit.events.lock().len(), 1);
