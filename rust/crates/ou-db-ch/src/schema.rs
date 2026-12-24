@@ -25,7 +25,7 @@ pub use apply::apply_clickhouse_baseline;
 pub use compare::normalize_type;
 pub use issues::{SchemaIssue, SchemaIssueKind};
 
-use crate::client::{ClickHouseClient, ClickHouseError};
+use crate::client::{late_hosts, ClickHouseClient, ClickHouseError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -233,6 +233,9 @@ pub struct ClickHouseSchemaMigration {
     pub required_tables: &'static [&'static str],
     /// SQL statements with optional `__OU_DATABASE__` and `__OU_CLUSTER__` placeholders.
     pub statements: &'static [&'static str],
+    /// The table and the column whose stored rows ClickHouse changes in its background. The
+    /// migration is not sent again while it does.
+    pub background_update: Option<(&'static str, &'static str)>,
 }
 
 /// Built-in ClickHouse schema/repair migrations shipped with this release.
@@ -259,8 +262,9 @@ pub const BUILTIN_CLICKHOUSE_MIGRATIONS: &[ClickHouseSchemaMigration] = &[
                  'Unspecified'\
              ) \
              WHERE severityText NOT IN ('Fatal', 'Error', 'Warning', 'Information', 'Debug', 'Trace', 'Unspecified') \
-             SETTINGS mutations_sync = 1",
+             SETTINGS mutations_sync = 0",
         ],
+        background_update: Some(("LogItemV3Local", "severityText")),
     },
 ];
 
@@ -658,16 +662,15 @@ pub async fn plan_clickhouse_migrations(
     if migrations.is_empty() {
         return Ok(Vec::new());
     }
-    let cluster_hosts = query_cluster_hosts(client, target).await.ok();
-    let applied = applied_migration_names(client, target, cluster_hosts).await?;
+    let recorded = recorded_migrations(client, target).await?;
     Ok(migrations
         .iter()
-        .filter(|m| !applied.contains(m.name))
+        .filter(|m| !recorded.names.contains(m.name))
         .map(|m| m.name.to_string())
         .collect())
 }
 
-/// Creates [`SCHEMA_MIGRATIONS_TABLE`] `ON CLUSTER` if needed and executes every
+/// Creates [`SCHEMA_MIGRATIONS_TABLE`] `ON CLUSTER` if a host lacks it, and executes every
 /// unapplied migration in `migrations` in order, recording each applied name.
 pub async fn apply_clickhouse_migrations(
     client: &ClickHouseClient,
@@ -677,24 +680,33 @@ pub async fn apply_clickhouse_migrations(
     if migrations.is_empty() {
         return Ok(Vec::new());
     }
-    let create_table_sql = format!(
-        "CREATE TABLE IF NOT EXISTS {}.{} ON CLUSTER '{}' \
-         (`name` String, `appliedAt` DateTime DEFAULT now()) \
-         ENGINE = ReplicatedMergeTree('/clickhouse/tables/{{uuid}}/{{shard}}', '{{replica}}') \
-         ORDER BY name",
-        target.database, SCHEMA_MIGRATIONS_TABLE, target.cluster
-    );
-    execute_on_cluster(client, &create_table_sql, &[])
-        .await
-        .map_err(|err| {
-            ClickHouseError::Schema(format!("creating {SCHEMA_MIGRATIONS_TABLE} failed: {err}"))
-        })?;
-
-    let cluster_hosts = query_cluster_hosts(client, target).await.ok();
-    let applied_existing = applied_migration_names(client, target, cluster_hosts).await?;
+    let mut recorded = recorded_migrations(client, target).await?;
+    if !recorded.is_table_everywhere {
+        let create_table_sql = format!(
+            "CREATE TABLE IF NOT EXISTS {}.{} ON CLUSTER '{}' \
+             (`name` String, `appliedAt` DateTime DEFAULT now()) \
+             ENGINE = ReplicatedMergeTree('/clickhouse/tables/{{uuid}}/{{shard}}', '{{replica}}') \
+             ORDER BY name",
+            target.database, SCHEMA_MIGRATIONS_TABLE, target.cluster
+        );
+        execute_on_cluster(client, &create_table_sql, &[])
+            .await
+            .map_err(|err| {
+                ClickHouseError::Schema(format!("creating {SCHEMA_MIGRATIONS_TABLE} failed: {err}"))
+            })?;
+        // Every host's can be read now, also what another one had recorded.
+        recorded = recorded_migrations(client, target).await?;
+    }
     let mut newly_applied = Vec::new();
     for migration in migrations {
-        if applied_existing.contains(migration.name) {
+        if recorded.names.contains(migration.name) {
+            continue;
+        }
+        if is_updating(client, target, migration).await {
+            tracing::info!(
+                migration = migration.name,
+                "ClickHouse still works at this migration in its background."
+            );
             continue;
         }
         for sql in migration.statements {
@@ -724,64 +736,114 @@ pub async fn apply_clickhouse_migrations(
     Ok(newly_applied)
 }
 
-/// Runs a statement on every host of the cluster, and whether each did it in time. One that did not,
-/// as it is away or busy, does it by itself later: ClickHouse keeps the statement for it.
+/// Runs a statement on every host of the cluster, and which of them did not do it in time. One that
+/// did not, as it is away or busy, does it by itself later: ClickHouse keeps the statement for it.
 async fn execute_on_cluster(
     client: &ClickHouseClient,
     sql: &str,
     settings: &[(&str, &str)],
-) -> Result<bool, ClickHouseError> {
-    match client.execute_on_server_with_settings(sql, settings).await {
-        Ok(_) => Ok(true),
-        Err(ClickHouseError::Timeout(said)) if said.contains("distributed_ddl_task_timeout") => {
-            Ok(false)
-        }
-        Err(error) => Err(error),
-    }
+) -> Result<Vec<String>, ClickHouseError> {
+    let answer = client.execute_on_server_with_settings(sql, settings);
+    let answer = answer.await?;
+    Ok(late_hosts(&answer)
+        .into_iter()
+        .map(str::to_string)
+        .collect())
 }
 
-async fn applied_migration_names(
+/// What `select`, which reads all replicas of the cluster, answers for the hosts that are there:
+/// one that is away would fail it.
+async fn read_present_hosts(
+    client: &ClickHouseClient,
+    select: &str,
+) -> Result<String, ClickHouseError> {
+    let read = format!("{select} SETTINGS skip_unavailable_shards = 1 FORMAT TSVRaw");
+    client.execute_on_server(&read).await
+}
+
+/// How many hosts of the cluster answer.
+async fn count_present_hosts(
     client: &ClickHouseClient,
     target: &ClusterTarget,
-    cluster_hosts: Option<ClusterHosts>,
-) -> Result<BTreeSet<String>, ClickHouseError> {
-    let multi_node_hosts = cluster_hosts.filter(|h| h.hosts > 1 || (h.hosts > 0 && !h.is_local));
-    if let Some(hosts) = multi_node_hosts {
-        let cluster_exists_sql = format!(
-            "SELECT count() FROM clusterAllReplicas('{}', system.tables) \
-             WHERE database = '{}' AND name = '{}' FORMAT TSVRaw",
-            target.cluster, target.database, SCHEMA_MIGRATIONS_TABLE
+) -> Result<u64, ClickHouseError> {
+    let count = format!(
+        "SELECT count() FROM clusterAllReplicas('{}', system.one)",
+        target.cluster
+    );
+    parse_count(&read_present_hosts(client, &count).await?)
+}
+
+/// What the hosts of the cluster have recorded of the migrations.
+#[derive(Debug, Default)]
+struct RecordedMigrations {
+    names: BTreeSet<String>,
+    /// No host that answers lacks the table they are recorded in.
+    is_table_everywhere: bool,
+}
+
+async fn recorded_migrations(
+    client: &ClickHouseClient,
+    target: &ClusterTarget,
+) -> Result<RecordedMigrations, ClickHouseError> {
+    let (cluster, database) = (&target.cluster, &target.database);
+    let hosts = query_cluster_hosts(client, target).await.ok();
+    let is_one_host = hosts.is_none_or(|hosts| !hosts.has_others());
+    if !is_one_host {
+        let present = count_present_hosts(client, target).await?;
+        let having = format!(
+            "SELECT count() FROM clusterAllReplicas('{cluster}', system.tables) \
+             WHERE database = '{database}' AND name = '{SCHEMA_MIGRATIONS_TABLE}'"
         );
-        let table_hosts = query_count(client, &cluster_exists_sql).await?;
-        if table_hosts == 0 {
-            return Ok(BTreeSet::new());
+        let having = parse_count(&read_present_hosts(client, &having).await?)?;
+        if having == 0 {
+            return Ok(RecordedMigrations::default());
         }
-        if table_hosts >= hosts.hosts {
-            let text = client
-                .execute_on_server(&format!(
-                    "SELECT DISTINCT name FROM clusterAllReplicas('{}', {}.{}) FORMAT TSVRaw",
-                    target.cluster, target.database, SCHEMA_MIGRATIONS_TABLE
-                ))
-                .await?;
-            return Ok(parse_non_empty_lines(&text));
+        if having >= present {
+            let names = format!(
+                "SELECT DISTINCT name FROM clusterAllReplicas('{cluster}', {database}.{SCHEMA_MIGRATIONS_TABLE})"
+            );
+            let names = read_present_hosts(client, &names).await?;
+            return Ok(RecordedMigrations {
+                names: parse_non_empty_lines(&names),
+                is_table_everywhere: true,
+            });
         }
     }
 
     let exists_sql = format!(
-        "SELECT count() FROM system.tables WHERE database = '{}' AND name = '{}'",
-        target.database, SCHEMA_MIGRATIONS_TABLE
+        "SELECT count() FROM system.tables WHERE database = '{database}' AND name = '{SCHEMA_MIGRATIONS_TABLE}'"
     );
-    let count = query_count(client, &exists_sql).await?;
-    if count == 0 {
-        return Ok(BTreeSet::new());
+    if query_count(client, &exists_sql).await? == 0 {
+        return Ok(RecordedMigrations::default());
     }
-    let text = client
+    let names = client
         .execute_on_server(&format!(
-            "SELECT DISTINCT name FROM {}.{} FORMAT TSVRaw",
-            target.database, SCHEMA_MIGRATIONS_TABLE
+            "SELECT DISTINCT name FROM {database}.{SCHEMA_MIGRATIONS_TABLE} FORMAT TSVRaw"
         ))
         .await?;
-    Ok(parse_non_empty_lines(&text))
+    Ok(RecordedMigrations {
+        names: parse_non_empty_lines(&names),
+        is_table_everywhere: is_one_host,
+    })
+}
+
+/// Whether ClickHouse still changes the rows that `migration` has it change in its background, for
+/// a run that ended before it recorded that.
+async fn is_updating(
+    client: &ClickHouseClient,
+    target: &ClusterTarget,
+    migration: &ClickHouseSchemaMigration,
+) -> bool {
+    let Some((table, column)) = migration.background_update else {
+        return false;
+    };
+    let unfinished = format!(
+        "SELECT count() FROM system.mutations WHERE database = '{}' AND table = '{table}' \
+         AND NOT is_done AND position(command, 'UPDATE {column} = ') > 0",
+        target.database
+    );
+    let unfinished = query_count(client, &unfinished).await;
+    unfinished.is_ok_and(|count| count > 0)
 }
 
 fn parse_non_empty_lines(text: &str) -> BTreeSet<String> {
@@ -798,6 +860,7 @@ fn parse_non_empty_lines(text: &str) -> BTreeSet<String> {
 /// inspects every replica via `clusterAllReplicas(...)` so newly joined shards,
 /// added replicas, or wiped disks still receive `CREATE ... IF NOT EXISTS ON CLUSTER`,
 /// and missing columns, skip indexes, projections, and schema migrations are detected.
+/// A host that does not answer is left out: ClickHouse keeps for it what the others do meanwhile.
 pub async fn plan_clickhouse_baseline(
     client: &ClickHouseClient,
     baseline: &ClickHouseBaseline,
@@ -807,7 +870,7 @@ pub async fn plan_clickhouse_baseline(
     let cluster_found = cluster_hosts.hosts > 0;
     let applicable_migrations = applicable_builtin_migrations(baseline);
 
-    if !cluster_found || (cluster_hosts.hosts == 1 && cluster_hosts.is_local) {
+    if !cluster_hosts.has_others() {
         let database_exists = query_count(
             client,
             &format!(
@@ -860,6 +923,14 @@ pub async fn plan_clickhouse_baseline(
 
     match inspect_cluster_state(client, target).await {
         Ok(state) => {
+            if state.hosts < cluster_hosts.hosts {
+                tracing::warn!(
+                    cluster = %target.cluster,
+                    hosts = cluster_hosts.hosts,
+                    present = state.hosts,
+                    "Not every host of the ClickHouse cluster answers. ClickHouse is used without those that do not; what changes meanwhile is done there once they are back"
+                );
+            }
             let missing = baseline
                 .objects
                 .iter()
@@ -869,7 +940,7 @@ pub async fn plan_clickhouse_baseline(
                         .get(&object.name)
                         .copied()
                         .unwrap_or(0)
-                        < cluster_hosts.hosts
+                        < state.hosts
                 })
                 .map(|object| object.name.clone())
                 .collect();
@@ -907,7 +978,7 @@ pub async fn plan_clickhouse_baseline(
             };
             Ok(ClickHouseSchemaPlan {
                 cluster_found: true,
-                database_exists: state.database_hosts >= cluster_hosts.hosts,
+                database_exists: state.database_hosts >= state.hosts,
                 missing,
                 missing_columns: missing_cols,
                 missing_indexes: missing_idx,
@@ -970,8 +1041,17 @@ struct ClusterHosts {
     is_local: bool,
 }
 
+impl ClusterHosts {
+    /// Whether the cluster has another host than the one that answers.
+    fn has_others(self) -> bool {
+        self.hosts > 1 || (self.hosts == 1 && !self.is_local)
+    }
+}
+
+/// The hosts of the cluster that answer, and how many of them have each part of the schema.
 #[derive(Debug, Default)]
 struct ClusterSchemaState {
+    hosts: u64,
     database_hosts: u64,
     table_host_counts: BTreeMap<String, u64>,
     column_host_counts: BTreeMap<(String, String), u64>,
@@ -1012,41 +1092,38 @@ async fn inspect_cluster_state(
     client: &ClickHouseClient,
     target: &ClusterTarget,
 ) -> Result<ClusterSchemaState, ClickHouseError> {
-    let database_hosts = query_count(
-        client,
-        &format!(
-            "SELECT count() FROM clusterAllReplicas('{}', system.databases) WHERE name = '{}' FORMAT TSVRaw",
-            target.cluster, target.database
-        ),
-    )
-    .await?;
+    let hosts = count_present_hosts(client, target).await?;
+    if hosts == 0 {
+        return Err(ClickHouseError::Schema(format!(
+            "no host of the cluster '{}' answers",
+            target.cluster
+        )));
+    }
+    let databases = format!(
+        "SELECT count() FROM clusterAllReplicas('{}', system.databases) WHERE name = '{}'",
+        target.cluster, target.database
+    );
+    let database_hosts = parse_count(&read_present_hosts(client, &databases).await?)?;
 
-    let tables_text = client
-        .execute_on_server(&format!(
-            "SELECT name, count() FROM clusterAllReplicas('{}', system.tables) \
-             WHERE database = '{}' GROUP BY name FORMAT TSVRaw",
-            target.cluster, target.database
-        ))
-        .await?;
-    let table_host_counts = parse_name_counts(&tables_text)?;
+    let tables = format!(
+        "SELECT name, count() FROM clusterAllReplicas('{}', system.tables) \
+         WHERE database = '{}' GROUP BY name",
+        target.cluster, target.database
+    );
+    let table_host_counts = parse_name_counts(&read_present_hosts(client, &tables).await?)?;
 
-    let columns_text = client
-        .execute_on_server(&format!(
-            "SELECT table, name, count() FROM clusterAllReplicas('{}', system.columns) \
-             WHERE database = '{}' GROUP BY table, name FORMAT TSVRaw",
+    let of_tables = |system_table: &str| {
+        format!(
+            "SELECT table, name, count() FROM clusterAllReplicas('{}', system.{system_table}) \
+             WHERE database = '{}' GROUP BY table, name",
             target.cluster, target.database
-        ))
-        .await?;
-    let column_host_counts = parse_table_column_counts(&columns_text)?;
+        )
+    };
+    let columns = read_present_hosts(client, &of_tables("columns")).await?;
+    let column_host_counts = parse_table_column_counts(&columns)?;
 
-    let (index_host_counts, inspected_indexes) = match client
-        .execute_on_server(&format!(
-            "SELECT table, name, count() FROM clusterAllReplicas('{}', system.data_skipping_indices) \
-             WHERE database = '{}' GROUP BY table, name FORMAT TSVRaw",
-            target.cluster, target.database
-        ))
-        .await
-    {
+    let indexes = read_present_hosts(client, &of_tables("data_skipping_indices")).await;
+    let (index_host_counts, inspected_indexes) = match indexes {
         Ok(text) => (
             parse_table_column_counts(&text).unwrap_or_default(),
             !text.trim().is_empty() || !table_host_counts.is_empty(),
@@ -1054,14 +1131,8 @@ async fn inspect_cluster_state(
         Err(_) => (BTreeMap::new(), false),
     };
 
-    let (projection_host_counts, inspected_projections) = match client
-        .execute_on_server(&format!(
-            "SELECT table, name, count() FROM clusterAllReplicas('{}', system.projections) \
-             WHERE database = '{}' GROUP BY table, name FORMAT TSVRaw",
-            target.cluster, target.database
-        ))
-        .await
-    {
+    let projections = read_present_hosts(client, &of_tables("projections")).await;
+    let (projection_host_counts, inspected_projections) = match projections {
         Ok(text) => (
             parse_table_column_counts(&text).unwrap_or_default(),
             !text.trim().is_empty() || !table_host_counts.is_empty(),
@@ -1076,6 +1147,7 @@ async fn inspect_cluster_state(
     };
 
     Ok(ClusterSchemaState {
+        hosts,
         database_hosts,
         table_host_counts,
         column_host_counts,
@@ -1363,7 +1435,7 @@ async fn inspect_cluster_projections_from_ddl(
     let text = client
         .execute_on_server(&format!(
             "SELECT name, create_table_query FROM clusterAllReplicas('{}', system.tables) \
-             WHERE database = '{}' FORMAT JSONEachRow",
+             WHERE database = '{}' SETTINGS skip_unavailable_shards = 1 FORMAT JSONEachRow",
             target.cluster, target.database
         ))
         .await?;
@@ -1768,7 +1840,13 @@ mod tests {
                         let end = (body_start + content_len).min(raw.len());
                         let sql = String::from_utf8_lossy(&raw[body_start..end]).into_owned();
                         seen_clone.lock().push(sql.clone());
-                        let (status, body) = responder(&sql);
+                        let (status, body) = match responder(&sql) {
+                            // Both hosts of a cluster are there, unless the test says otherwise.
+                            ("200 OK", body) if body.is_empty() && sql.contains("system.one") => {
+                                ("200 OK", "2\n".to_string())
+                            }
+                            answer => answer,
+                        };
                         let resp = format!(
                             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
@@ -2264,6 +2342,7 @@ mod tests {
             statements: &[
                 "ALTER TABLE __OU_DATABASE__.TLocal ON CLUSTER '__OU_CLUSTER__' COMMENT TABLE 'ok'",
             ],
+            background_update: None,
         }];
         let mock_mig = spawn_mock_schema_server(|sql| {
             if sql.contains("FROM system.tables WHERE database") {
@@ -2643,6 +2722,7 @@ mod tests {
             statements: &[
                 "ALTER TABLE __OU_DATABASE__.TLocal ON CLUSTER '__OU_CLUSTER__' COMMENT TABLE 'should-not-rerun'",
             ],
+            background_update: None,
         }];
         let mock_multishard_mig = spawn_mock_schema_server(|sql| {
             if sql.contains("FROM system.clusters") {
@@ -2667,11 +2747,12 @@ mod tests {
         let applied =
             apply_clickhouse_migrations(&mock_multishard_mig.client, &target, &custom).await?;
         assert!(applied.is_empty());
+        // With nothing to migrate, nothing is sent to the cluster.
         assert!(!mock_multishard_mig
             .seen
             .lock()
             .iter()
-            .any(|q| q.contains("should-not-rerun")));
+            .any(|q| q.contains("ON CLUSTER")));
         mock_multishard_mig.handle.abort();
 
         // 4. system.tables error in applied_migration_names propagates instead of silently returning empty.
@@ -2749,8 +2830,8 @@ mod tests {
                 )
             } else if sql.contains("ON CLUSTER") {
                 (
-                    "408 Request Timeout",
-                    "Code: 159. DB::Exception: Distributed DDL task is not finished on 1 of 2 hosts. They are going to execute the query in background. Was waiting for 180 seconds, which is longer than distributed_ddl_task_timeout. (TIMEOUT_EXCEEDED)".to_string(),
+                    "200 OK",
+                    "ch-1\t9000\t0\t\t1\t0\nch-2\t9000\t\\N\t\\N\t1\t0\n".to_string(),
                 )
             } else {
                 ("200 OK", String::new())
@@ -2760,6 +2841,63 @@ mod tests {
         let report = apply_clickhouse_baseline(&mock.client, &baseline, &target).await?;
         assert_eq!(report.created, ["EventsLocal", "Events", "Events_mv"]);
         assert_eq!(report.undone(), None);
+        mock.handle.abort();
+        Ok(())
+    }
+
+    /// A cluster of two hosts of which only the first is there, with everything of [`SAMPLE`] and a
+    /// table for logs: what reads both is refused, unless it leaves out the one that is away.
+    fn first_host_alone(sql: &str) -> (&'static str, String) {
+        let answer = |text: &str| ("200 OK", text.to_string());
+        if sql.contains("FROM system.clusters") {
+            answer("2\t1\n")
+        } else if sql.contains("clusterAllReplicas(")
+            && !sql.contains("skip_unavailable_shards = 1")
+        {
+            (
+                "500 Internal Server Error",
+                "Code: 279. DB::Exception: All connection tries failed. (ALL_CONNECTION_TRIES_FAILED)".to_string(),
+            )
+        } else if sql.contains("system.one") || sql.contains("system.databases") {
+            answer("1\n")
+        } else if sql.contains("telemetry.ou_ch_schema_migrations)") {
+            answer(BUILTIN_CLICKHOUSE_MIGRATIONS[0].name)
+        } else if sql.contains("name = 'ou_ch_schema_migrations'") {
+            answer("1\n")
+        } else if sql.contains("SELECT name, count() FROM") {
+            answer("EventsLocal\t1\nEvents\t1\nEvents_mv\t1\nLogItemV3Local\t1\n")
+        } else if sql.contains("clusterAllReplicas('prod', system.columns)") {
+            answer(
+                "EventsLocal\tprojectId\t1\nEventsLocal\ttime\t1\nEvents\tprojectId\t1\nEvents\ttime\t1\nEvents_mv\tprojectId\t1\nEvents_mv\ttime\t1\nLogItemV3Local\tprojectId\t1\n",
+            )
+        } else if sql.contains("clusterAllReplicas('prod', system.data_skipping_indices)") {
+            answer("EventsLocal\tidx_time\t1\n")
+        } else {
+            answer("")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_is_away_does_not_hold_up_a_start_with_nothing_to_migrate(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const LOGS: &str = "-- ou:statement LogItemV3Local\nCREATE TABLE __OU_DATABASE__.LogItemV3Local\n(\n    `projectId` String\n)\nENGINE = ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')\nORDER BY projectId\n";
+        let baseline = ClickHouseBaseline::parse(&format!("{SAMPLE}\n{LOGS}"))?;
+        let target = ClusterTarget::new("telemetry", "prod", None)?;
+        let mock = spawn_mock_schema_server(first_host_alone).await?;
+        let log = ou_testkit::CapturedLog::default();
+        let listening = log.listen();
+        let report = apply_clickhouse_baseline(&mock.client, &baseline, &target).await?;
+        drop(listening);
+        assert_eq!(report.existing, 4);
+        assert_eq!(report.undone(), None);
+        assert!(!report.database_created);
+        let sent = mock.seen.lock().clone();
+        let to_the_cluster = sent.iter().find(|sql| sql.contains("ON CLUSTER"));
+        assert_eq!(to_the_cluster, None);
+        // It is said that a host is away.
+        let said = log.lines().join("\n");
+        let told = said.matches("Not every host of the ClickHouse cluster answers");
+        assert_eq!(told.count(), 1, "{said}");
         mock.handle.abort();
         Ok(())
     }

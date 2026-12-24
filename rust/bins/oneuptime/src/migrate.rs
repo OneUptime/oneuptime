@@ -1321,16 +1321,17 @@ fn unfinished_distributed_ddl(rows: &[Value]) -> Option<String> {
     if rows.is_empty() {
         return None;
     }
-    let distinct = |column: &str| -> usize {
+    let distinct = |column: &str| -> BTreeSet<&str> {
         rows.iter()
-            .map(|row| row.get(column).map(Value::to_string))
-            .collect::<BTreeSet<_>>()
-            .len()
+            .filter_map(|row| row.get(column)?.as_str())
+            .collect()
     };
+    let hosts = distinct("host");
     Some(format!(
-        "ClickHouse distributed DDL queue still has {} unfinished task(s) across {} host(s) after schema sync. The queued DDL will keep executing in the background; until it drains, some hosts may lag the new schema. If this count does not go down, the DDL queue is wedged — see HelmChart/Docs/Clickhouse.md (\"Distributed DDL task ... is not finished on N of M hosts\") for diagnosis and remediation.",
-        distinct("entry"),
-        distinct("host")
+        "ClickHouse distributed DDL queue still has {} unfinished task(s) across {} host(s) ({}) after schema sync. The queued DDL will keep executing in the background; until it drains, some hosts may lag the new schema. If this count does not go down, the DDL queue is wedged — see HelmChart/Docs/Clickhouse.md (\"Distributed DDL task ... is not finished on N of M hosts\") for diagnosis and remediation.",
+        distinct("entry").len(),
+        hosts.len(),
+        hosts.into_iter().collect::<Vec<_>>().join(", ")
     ))
 }
 
@@ -1786,6 +1787,11 @@ mod tests {
             .await?;
         server.await??;
         assert!(sent.contains("distributed_ddl_task_timeout=3600"), "{sent}");
+        // A host that is late does not end the run.
+        assert!(
+            sent.contains("distributed_ddl_output_mode=null_status_on_timeout"),
+            "{sent}"
+        );
         Ok(())
     }
 
@@ -1812,7 +1818,7 @@ mod tests {
             json!({"entry": "query-0002", "host": "ch-1", "status": "Active"}),
         ];
         assert!(unfinished_distributed_ddl(&rows).is_some_and(|warning| warning.starts_with(
-            "ClickHouse distributed DDL queue still has 2 unfinished task(s) across 2 host(s) after schema sync."
+            "ClickHouse distributed DDL queue still has 2 unfinished task(s) across 2 host(s) (ch-1, ch-2) after schema sync."
         )));
 
         let url = fake_clickhouse(vec![
