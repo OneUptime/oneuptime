@@ -21,6 +21,7 @@ use ou_testkit::TestPgDatabase;
 use scim::{service, Refreshed};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -159,9 +160,19 @@ impl Scene {
         path: &str,
         body: Option<Value>,
     ) -> TestResult<(StatusCode, Value)> {
+        let uri = format!("/scim/v2/{}/{path}", self.connection);
+        self.ask_at(method, &uri, body).await
+    }
+
+    async fn ask_at(
+        &self,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> TestResult<(StatusCode, Value)> {
         let request = Request::builder()
             .method(method)
-            .uri(format!("/scim/v2/{}/{path}", self.connection))
+            .uri(uri)
             .header("authorization", format!("Bearer {BEARER}"))
             .header("content-type", "application/scim+json");
         let body = match body {
@@ -175,6 +186,84 @@ impl Scene {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         ))
+    }
+
+    /// The person the connection makes of `described`.
+    async fn created(&self, described: Value) -> TestResult<Uuid> {
+        let (status, created) = self.ask(Method::POST, "Users", Some(described)).await?;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        Ok(Uuid::parse_str(created["id"].as_str().ok_or("no id")?)?)
+    }
+
+    /// The person `user` is after these operations of a `PATCH`.
+    async fn patched(&self, user: Uuid, operations: Value) -> TestResult<Value> {
+        let (path, body) = (format!("Users/{user}"), json!({ "Operations": operations }));
+        let (status, answer) = self.ask(Method::PATCH, &path, Some(body)).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        Ok(answer)
+    }
+
+    async fn address_of(&self, user: Uuid) -> TestResult<String> {
+        Ok(
+            sqlx::query_scalar(r#"SELECT email FROM "User" WHERE _id = $1"#)
+                .bind(user)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// The phone number of an account, and whether it says that an administrator added it.
+    async fn number_of(&self, user: Uuid) -> TestResult<(Option<String>, bool)> {
+        Ok(sqlx::query_as(
+            r#"SELECT "companyPhoneNumber", "isCompanyPhoneNumberAddedByAdmin"
+                 FROM "User" WHERE _id = $1"#,
+        )
+        .bind(user)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// A status page with a connection of its own, and where that is asked.
+    async fn status_page(&self) -> TestResult<(Uuid, String)> {
+        let (page, connection) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug)
+               VALUES ($1, 1, $2, 'Status', $3)"#,
+        )
+        .bind(page)
+        .bind(self.project)
+        .bind(page.to_string())
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageSCIM"
+               (_id, version, "projectId", "statusPageId", name, "bearerToken",
+                "autoProvisionUsers", "autoDeprovisionUsers")
+               VALUES ($1, 1, $2, $3, 'Okta', $4, true, true)"#,
+        )
+        .bind(connection)
+        .bind(self.project)
+        .bind(page)
+        .bind(ScimConnectionConfig::hash_secret(BEARER))
+        .execute(&self.pool)
+        .await?;
+        Ok((page, format!("/status-page-scim/v2/{connection}")))
+    }
+
+    /// Somebody who may read `page`.
+    async fn reader(&self, page: Uuid, email: &str) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "StatusPagePrivateUser" (_id, version, "projectId", "statusPageId", email)
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(id)
+        .bind(self.project)
+        .bind(page)
+        .bind(email)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
     }
 
     /// The names of the groups `query` lists, and how many there are of them.
@@ -732,7 +821,7 @@ async fn an_account_of_the_project_alone_follows_its_identity_provider() -> Test
             (status, &answer["userName"]),
             (StatusCode::OK, &json!(address))
         );
-        let phone = Some("+1 555 0100".to_string());
+        let phone = Some("+15550100".to_string());
         assert_eq!(
             account().await?,
             ("Ada L".to_string(), has.to_string(), phone)
@@ -1089,44 +1178,15 @@ async fn below_the_plan_a_status_page_reader_is_still_taken_out() -> TestResult 
     let Some(scene) = Scene::new(setup).await? else {
         return Ok(());
     };
-    let (page, connection, reader) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query(
-        r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Status', $3)"#,
-    )
-    .bind(page)
-    .bind(scene.project)
-    .bind(page.to_string())
-    .execute(&scene.pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "StatusPageSCIM"
-           (_id, version, "projectId", "statusPageId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
-           VALUES ($1, 1, $2, $3, 'Okta', $4, true, true)"#,
-    )
-    .bind(connection)
-    .bind(scene.project)
-    .bind(page)
-    .bind(ScimConnectionConfig::hash_secret(BEARER))
-    .execute(&scene.pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "StatusPagePrivateUser" (_id, version, "projectId", "statusPageId", email)
-           VALUES ($1, 1, $2, $3, 'reader@acme.test')"#,
-    )
-    .bind(reader)
-    .bind(scene.project)
-    .bind(page)
-    .execute(&scene.pool)
-    .await?;
+    let (page, connection) = scene.status_page().await?;
+    let reader = scene.reader(page, "reader@acme.test").await?;
+    let path = format!("{connection}/Users/{reader}");
     let ask = |body: Value| {
-        let request = Request::builder()
-            .method(Method::PATCH)
-            .uri(format!("/status-page-scim/v2/{connection}/Users/{reader}"))
-            .header("authorization", format!("Bearer {BEARER}"))
-            .header("content-type", "application/scim+json")
-            .body(Body::from(body.to_string()));
-        let app = scene.app.clone();
-        async move { Ok::<_, Box<dyn std::error::Error>>(app.oneshot(request?).await?.status()) }
+        let (scene, path) = (&scene, &path);
+        async move {
+            let answer = scene.ask_at(Method::PATCH, path, Some(body)).await;
+            answer.map(|(status, _)| status)
+        }
     };
     let rename = json!({ "Operations": [{ "op": "replace", "path": "userName", "value": "other@acme.test" }] });
     assert_eq!(ask(rename).await?, StatusCode::PAYMENT_REQUIRED);
@@ -1135,15 +1195,7 @@ async fn below_the_plan_a_status_page_reader_is_still_taken_out() -> TestResult 
         .bind(scene.project)
         .execute(&scene.pool)
         .await?;
-    sqlx::query(
-        r#"INSERT INTO "StatusPagePrivateUser" (_id, version, "projectId", "statusPageId", email)
-           VALUES ($1, 1, $2, $3, 'taken@acme.test')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(scene.project)
-    .bind(page)
-    .execute(&scene.pool)
-    .await?;
+    scene.reader(page, "taken@acme.test").await?;
     let taken = json!({ "Operations": [{ "op": "replace", "path": "userName", "value": "taken@acme.test" }] });
     assert_eq!(ask(taken).await?, StatusCode::BAD_REQUEST);
     // The address the reader has, in another case, is no change.
@@ -1161,5 +1213,205 @@ async fn below_the_plan_a_status_page_reader_is_still_taken_out() -> TestResult 
             .fetch_one(&scene.pool)
             .await?;
     assert_eq!(left, 0);
+    Ok(())
+}
+
+/// The phone numbers of a person as they are answered, by their kind.
+fn numbers(person: &Value) -> BTreeMap<&str, &str> {
+    let numbers = person["phoneNumbers"].as_array().into_iter().flatten();
+    numbers
+        .filter_map(|number| Some((number["type"].as_str()?, number["value"].as_str()?)))
+        .collect()
+}
+
+/// Microsoft Entra ID sends each number as a change of its own, all in one request or each in one,
+/// and reads afterwards whether it stands there. Each is kept with its kind, whatever happens to
+/// the others, and the account has the best of them, marked as added by an administrator.
+#[tokio::test]
+async fn each_number_of_a_person_is_kept_with_its_kind() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let give = |kind: &str, number: &str| {
+        let path = format!(r#"phoneNumbers[type eq "{kind}"].value"#);
+        json!({ "op": "Add", "path": path, "value": number })
+    };
+    let mobile = give("mobile", "+14155550102");
+    let fax = give("fax", "+14155550103");
+    let work = give("work", "+1 415 555 0101");
+    let all = BTreeMap::from([
+        ("fax", "+14155550103"),
+        ("mobile", "+14155550102"),
+        ("work", "+1 415 555 0101"),
+    ]);
+    let of_the_account = |number: &str| (Some(number.to_string()), true);
+    for (name, requests) in [
+        ("ada", vec![json!([mobile, fax, work])]),
+        ("bob", vec![json!([work]), json!([fax]), json!([mobile])]),
+    ] {
+        let user = scene
+            .created(json!({ "userName": format!("{name}@acme.test") }))
+            .await?;
+        for operations in &requests {
+            scene.patched(user, operations.clone()).await?;
+        }
+        let path = format!("Users/{user}");
+        let (_, described) = scene.ask(Method::GET, &path, None).await?;
+        assert_eq!(numbers(&described), all, "{name}");
+        assert_eq!(scene.number_of(user).await?, of_the_account("+14155550101"));
+        // The same once more changes nothing.
+        for operations in &requests {
+            scene.patched(user, operations.clone()).await?;
+        }
+        let (_, again) = scene.ask(Method::GET, &path, None).await?;
+        assert_eq!(again["phoneNumbers"], described["phoneNumbers"], "{name}");
+    }
+
+    let user = scene
+        .created(json!({ "userName": "eve@acme.test", "phoneNumbers": [
+            { "value": "+14155550103", "type": "fax" },
+            { "value": "+14155550102", "type": "mobile" },
+            { "value": "+14155550101", "type": "work" },
+        ] }))
+        .await?;
+    assert_eq!(scene.number_of(user).await?, of_the_account("+14155550101"));
+    let changed = json!([
+        { "op": "Replace", "path": "phoneNumbers[type eq \"mobile\"].value", "value": "+14155550112" },
+        { "op": "Remove", "path": "phoneNumbers[type eq \"work\"].value" },
+        { "op": "Add", "path": "phoneNumbers", "value": [{ "value": "+14155550104", "type": "pager" }] },
+    ]);
+    let answer = scene.patched(user, changed).await?;
+    let mut expected = BTreeMap::from([
+        ("fax", "+14155550103"),
+        ("mobile", "+14155550112"),
+        ("pager", "+14155550104"),
+    ]);
+    assert_eq!(numbers(&answer), expected);
+    assert_eq!(scene.number_of(user).await?, of_the_account("+14155550112"));
+    // Text that is no phone number is kept for the identity provider, and is nobody's number.
+    let answer = scene
+        .patched(user, json!([give("work", "ask at the desk")]))
+        .await?;
+    expected.insert("work", "ask at the desk");
+    assert_eq!(numbers(&answer), expected);
+    assert_eq!(scene.number_of(user).await?, of_the_account("+14155550112"));
+    // What the identity provider takes back, it takes from the account too.
+    let nothing = json!([{ "op": "Remove", "path": "phoneNumbers" }]);
+    let answer = scene.patched(user, nothing).await?;
+    assert_eq!(answer.get("phoneNumbers"), None, "{answer}");
+    assert_eq!(scene.number_of(user).await?, (None, false));
+    Ok(())
+}
+
+/// The identity provider takes back only what it gave: a number somebody entered themselves stays
+/// theirs, also when it is one the identity provider has sent.
+#[tokio::test]
+async fn a_number_somebody_entered_themselves_stays() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let given = json!({ "userName": "ada@acme.test", "phoneNumbers": [
+        { "value": "+14155550101", "type": "work" },
+    ] });
+    let user = scene.created(given).await?;
+    sqlx::query(
+        r#"UPDATE "User" SET "companyPhoneNumber" = '+14155550177',
+                  "isCompanyPhoneNumberAddedByAdmin" = false WHERE _id = $1"#,
+    )
+    .bind(user)
+    .execute(&scene.pool)
+    .await?;
+    let theirs = (Some("+14155550177".to_string()), false);
+    let nothing = json!([{ "op": "remove", "path": "phoneNumbers" }]);
+    scene.patched(user, nothing.clone()).await?;
+    assert_eq!(scene.number_of(user).await?, theirs);
+    let same =
+        json!([{ "op": "add", "path": "phoneNumbers", "value": [{ "value": "+14155550177" }] }]);
+    scene.patched(user, same).await?;
+    assert_eq!(scene.number_of(user).await?, theirs);
+    scene.patched(user, nothing).await?;
+    assert_eq!(scene.number_of(user).await?, theirs);
+    Ok(())
+}
+
+/// Somebody whose user name is no address signs in with their address at work, on a server a
+/// company runs itself: another one of theirs is kept beside it and never becomes that.
+#[tokio::test]
+async fn a_change_of_the_home_address_leaves_the_one_to_sign_in_with() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let described = json!({ "userName": "ada", "displayName": "Ada", "emails": [
+        { "value": "ada@acme.test", "type": "work" },
+    ] });
+    let user = scene.created(described).await?;
+    let give = |kind: &str, address: &str| {
+        let path = format!(r#"emails[type eq "{kind}"].value"#);
+        json!([{ "op": "Replace", "path": path, "value": address }])
+    };
+    for home in ["ada@home.test", "ada@new-home.test"] {
+        let answer = scene.patched(user, give("home", home)).await?;
+        let both = json!([
+            { "value": "ada@acme.test", "type": "work" },
+            { "value": home, "type": "home" },
+        ]);
+        assert_eq!(answer["emails"], both);
+        assert_eq!(scene.address_of(user).await?, "ada@acme.test");
+    }
+    let answer = scene
+        .patched(user, give("work", "countess@acme.test"))
+        .await?;
+    assert_eq!(answer["emails"][1]["value"], "ada@new-home.test");
+    assert_eq!(scene.address_of(user).await?, "countess@acme.test");
+
+    // One whose addresses are all taken away is answered without any, and keeps their account's.
+    let nothing = json!([{ "op": "remove", "path": "emails" }, { "op": "remove", "path": "name" }]);
+    let answer = scene.patched(user, nothing).await?;
+    assert_eq!((answer.get("emails"), answer.get("name")), (None, None));
+    assert_eq!(scene.address_of(user).await?, "countess@acme.test");
+    Ok(())
+}
+
+/// Of a status page's reader only the address they sign in with is kept: the one at work.
+#[tokio::test]
+async fn a_readers_home_address_is_not_the_one_they_sign_in_with() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let (page, connection) = scene.status_page().await?;
+    let reader = scene.reader(page, "reader@acme.test").await?;
+    let path = format!("{connection}/Users/{reader}");
+    let give = |kind: &str, address: &str| {
+        let path = format!(r#"emails[type eq "{kind}"].value"#);
+        json!({ "Operations": [{ "op": "Replace", "path": path, "value": address }] })
+    };
+    let both = json!({ "emails": [
+        { "value": "reader@home.test", "type": "home" },
+        { "value": "editor@acme.test", "type": "work" },
+    ] });
+    for (method, change, address) in [
+        (
+            Method::PATCH,
+            give("home", "reader@home.test"),
+            "reader@acme.test",
+        ),
+        (
+            Method::PATCH,
+            give("work", "writer@acme.test"),
+            "writer@acme.test",
+        ),
+        (Method::PUT, both, "editor@acme.test"),
+    ] {
+        let (status, answer) = scene.ask_at(method, &path, Some(change)).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let emails = json!([{ "value": address, "type": "work", "primary": true }]);
+        assert_eq!(answer["emails"], emails);
+        let kept: String =
+            sqlx::query_scalar(r#"SELECT email FROM "StatusPagePrivateUser" WHERE _id = $1"#)
+                .bind(reader)
+                .fetch_one(&scene.pool)
+                .await?;
+        assert_eq!(kept, address);
+    }
     Ok(())
 }
