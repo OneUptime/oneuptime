@@ -612,7 +612,7 @@ pub(super) async fn syslog_http_ingest(
     .await?;
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
-    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
     let text = String::from_utf8_lossy(&decoded);
     let now_ns = datetime_to_unix_nano(Utc::now());
     let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
