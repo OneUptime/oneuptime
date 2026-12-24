@@ -1,7 +1,7 @@
 //! Safe, zero-unsafe, bounded sandboxed script engine for `CustomCodeMonitor`,
 //! powered by `ou-sandbox` so probe scripts match Node's `VMRunner.runCodeInSandbox`:
 //! - Hard wall-clock deadline (`timeout`)
-//! - ADR-004 memory budget (`max_memory_bytes`, default `64 MiB`)
+//! - ADR-004 memory budget (`max_memory_bytes`, default `128 MiB`)
 //! - `PinnedHttpBridge`: SSRF-guarded, DNS-pinned `axios` with 10 MiB per-response /
 //!   10 MiB per-run HTTP budget, `https.Agent` (`rejectUnauthorized`, `ca`, `cert`,
 //!   `key`, `servername`, protocol bounds, ciphers, ALPN), and Node's exact `AxiosError`
@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Default maximum allocated heap memory bytes inside sandbox (`64 MiB`, ADR-004).
+/// Default maximum allocated heap memory bytes inside sandbox (`128 MiB`, ADR-004).
 pub const DEFAULT_SANDBOX_MAX_MEMORY_BYTES: usize = DEFAULT_MEMORY_LIMIT_BYTES;
 /// Default maximum expression/statement recursion depth (`ou-sandbox`'s `MAX_RECURSION_DEPTH`).
 pub const DEFAULT_SANDBOX_MAX_DEPTH: usize = MAX_RECURSION_DEPTH;
@@ -384,6 +384,26 @@ mod tests {
         let computed = run(script).await;
         assert_eq!(computed.script_error, None);
         assert_eq!(computed.result, Some(json!(6105)));
+    }
+
+    /// The guide gives each run 128 MB.
+    #[tokio::test]
+    async fn a_script_may_hold_as_much_memory_as_the_guide_says() {
+        let hold = |mib: usize| {
+            format!(
+                "const held = [];
+                 for (let i = 0; i < {mib}; i++) {{ held.push('x'.repeat(1024 * 1024)); }}
+                 return {{ data: held.length }};"
+            )
+        };
+        let fits = run(&hold(100)).await;
+        assert_eq!(fits.script_error, None);
+        assert_eq!(fits.result, Some(json!(100)));
+        let too_much = run(&hold(130)).await.script_error;
+        assert!(
+            too_much.is_some_and(|error| error.contains("memory limit")),
+            "a script of 130 MiB"
+        );
     }
 
     #[tokio::test]
