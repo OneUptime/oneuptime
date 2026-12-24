@@ -6,6 +6,7 @@
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_i18n::ServerTranslator;
 use ou_wire::is_empty_error_phrase;
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
@@ -15,15 +16,17 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::email_log::clip_text;
-use crate::email_templates::EmailEnvelope;
+use crate::email_templates::{EmailEnvelope, ONEUPTIME_PRODUCT_NAME};
 /// The category (`RollupCategory`'s stored value) an email of a
 /// `UserNotificationSetting.eventType` rolls up in, from Node's table.
 pub use crate::rollup_category::rollup_category_for_event;
 use crate::voice_sms::{write_code_for_call, TwimlStep};
 
+mod call_voice;
 mod server;
 mod twilio_variables;
 
+pub use call_voice::projects_choose_call_voice;
 pub use server::{SentThrough, ServerTelegramConfig, ServerTelephonyConfig, ServerWhatsAppConfig};
 pub use twilio_variables::server_twilio_environment_answer;
 
@@ -901,46 +904,68 @@ pub fn build_channel_verification_email(code: &str) -> EmailEnvelope {
     }
 }
 
-/// Builds the SMS verification text sent when adding or resending `UserSMS`
-/// (`UserSmsService.ts`, `#14451` Finding 1).
-pub fn build_channel_verification_sms(code: &str) -> String {
-    format!(
-        "This message is from OneUptime. Your verification code is {}",
-        code.trim()
+/// The SMS that verifies a number for somebody's pages, in their language
+/// (`VerificationCodeSms.ts`).
+pub fn build_channel_verification_sms(translator: ServerTranslator, code: &str) -> String {
+    verification_sms(
+        translator,
+        "This message is from {{product}}. Your verification code is {{code}}",
+        code,
     )
 }
 
-/// The SMS that verifies a number for incoming calls (`UserIncomingCallNumberService.ts`): it
-/// says what for, as the same person may be verifying the number for their pages too.
-pub fn build_incoming_call_number_verification_sms(code: &str) -> String {
-    format!(
-        "This message is from OneUptime. Your verification code for incoming call routing is {}",
-        code.trim()
+/// The SMS that verifies a number for incoming calls: it says what for, as the same person may be
+/// verifying the number for their pages too.
+pub fn build_incoming_call_number_verification_sms(
+    translator: ServerTranslator,
+    code: &str,
+) -> String {
+    verification_sms(
+        translator,
+        "This message is from {{product}}. Your verification code for incoming call routing is {{code}}",
+        code,
     )
 }
 
-/// Builds the spoken TwiML steps and plain message for `UserCall` verification, which says the
-/// code three times (`VerificationCodeCall.ts`, `#14451` Finding 1).
-pub fn build_channel_verification_call(code: &str) -> (String, Vec<TwimlStep>) {
-    let the_code = format!(
-        "Your verification code is {}",
-        write_code_for_call(code.trim())
+fn verification_sms(translator: ServerTranslator, sentence: &str, code: &str) -> String {
+    write_sms_message(&translator.translate_template(
+        sentence,
+        &[("product", ONEUPTIME_PRODUCT_NAME), ("code", code.trim())],
+    ))
+}
+
+/// What the call that verifies a number says, in one text and step by step: the code three times,
+/// a digit at a time (`VerificationCodeCall.ts`).
+pub fn build_channel_verification_call(
+    translator: ServerTranslator,
+    code: &str,
+) -> (String, Vec<TwimlStep>) {
+    let code = write_code_for_call(code.trim());
+    let say = |sentence: &str, name: &str, value: &str| {
+        translator.translate_template(sentence, &[(name, value)])
+    };
+    let opening = say(
+        "This is a call from {{project}}.",
+        "project",
+        ONEUPTIME_PRODUCT_NAME,
     );
-    let sentences = [
-        "This is a call from OneUptime.",
-        &the_code,
-        &the_code,
-        &the_code,
-        "Thank you for using OneUptime. Good bye.",
-    ];
+    let the_code = say("Your verification code is {{code}}.", "code", &code);
+    let goodbye = say(
+        "Thank you for using {{product}}. Good bye.",
+        "product",
+        ONEUPTIME_PRODUCT_NAME,
+    );
+    let sentences = [&opening, &the_code, &the_code, &the_code, &goodbye];
     let steps = sentences
         .iter()
-        .map(|sentence| TwimlStep::Say {
-            message: (*sentence).to_owned(),
+        .map(|sentence| TwimlStep::SaySpoken {
+            message: (*sentence).clone(),
+            record_number: None,
+            code: Some(code.clone()),
         })
         .chain([TwimlStep::Hangup])
         .collect();
-    (sentences.join(" "), steps)
+    (sentences.map(String::as_str).join(" "), steps)
 }
 
 /// What somebody is told when their code did not go out: where it was to go, and `reason` as its
