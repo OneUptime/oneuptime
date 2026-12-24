@@ -91,34 +91,6 @@ impl Scene {
         Ok(Some(Self { server, owner }))
     }
 
-    /// The row `row` of `table` in the project: its ID.
-    async fn row(&self, table: &str, mut row: Value) -> TestResult<String> {
-        let id = new_id();
-        row["_id"] = json!(id);
-        row["version"] = json!(1);
-        row["projectId"] = json!(self.server.project);
-        let columns: Vec<String> = row
-            .as_object()
-            .into_iter()
-            .flat_map(|row| row.keys().map(|column| format!("\"{column}\"")))
-            .collect();
-        let columns = columns.join(", ");
-        sqlx::query(AssertSqlSafe(format!(
-            r#"INSERT INTO "{table}" ({columns})
-               SELECT {columns} FROM jsonb_populate_record(NULL::"{table}", $1)"#
-        )))
-        .bind(row)
-        .execute(&self.server.pool)
-        .await?;
-        Ok(id)
-    }
-
-    /// Something of `table` with a name of its own.
-    async fn named(&self, table: &str) -> TestResult<String> {
-        let name = new_id();
-        self.row(table, json!({ "name": name, "slug": name })).await
-    }
-
     async fn parent(&self, kind: &Kind) -> TestResult<Parent> {
         let name = new_id();
         let of = |id: &str| json!({ format!("{}Id", kind.parent): id, "order": 1, "name": name });
@@ -129,7 +101,7 @@ impl Scene {
             "statusPage" => ("StatusPage", "StatusPageGroup"),
             _ => ("IncomingCallPolicy", "IncomingCallPolicyEscalationRule"),
         };
-        let id = self.named(parents).await?;
+        let id = self.server.named(parents).await?;
         let mut part = of(&id);
         let mut call = None;
         match parts {
@@ -140,11 +112,11 @@ impl Scene {
             "StatusPageGroup" => part["slug"] = json!(name),
             "IncomingCallPolicyEscalationRule" => {
                 let row = json!({ "incomingCallPolicyId": id });
-                call = Some(self.row("IncomingCallLog", row).await?);
+                call = Some(self.server.row("IncomingCallLog", row).await?);
             }
             _ => {}
         }
-        let part = self.row(parts, part).await?;
+        let part = self.server.row(parts, part).await?;
         Ok(Parent { id, part, call })
     }
 
@@ -167,7 +139,7 @@ impl Scene {
             "OnCallDutyPolicyScheduleLayerUser" => json!({ "userId": self.owner.id }),
             "StatusPageResource" => json!({
                 "displayName": "Checkout",
-                "monitorGroupId": self.named("MonitorGroup").await?,
+                "monitorGroupId": self.server.named("MonitorGroup").await?,
             }),
             _ => json!({ "incomingCallLogId": parent.call }),
         };
@@ -337,7 +309,7 @@ async fn a_grant_reaches_the_parts_of_the_parents_it_reaches() -> TestResult {
     let server = &scene.server;
     let label = new_id();
     let color = json!({ "name": label, "slug": label, "color": "#000000" });
-    let label = scene.row("Label", color).await?;
+    let label = scene.server.row("Label", color).await?;
     let labelled: &[&str] = &[&label];
     for (kind, grants) in KINDS.iter().filter_map(|kind| Some((*kind, kind.grants?))) {
         for permission in grants {
@@ -369,16 +341,13 @@ async fn a_grant_reaches_the_parts_of_the_parents_it_reaches() -> TestResult {
                     "owned" => {
                         let mut owner = json!({ "teamId": team });
                         owner[format!("{}Id", kind.parent)] = json!(reached.id);
-                        scene.row(kind.owners, owner).await?;
+                        scene.server.row(kind.owners, owner).await?;
                     }
                     _ => scene.labels(kind, &other, &label).await?,
                 }
 
-                // The owners of a status page and its resources: #18503.
-                if (kind.parent, limit) != ("statusPage", "owned") {
-                    let data = scene.data(kind, &other, &other.part).await?;
-                    scene.not_added(&caller, kind, &data).await?;
-                }
+                let data = scene.data(kind, &other, &other.part).await?;
+                scene.not_added(&caller, kind, &data).await?;
                 let data = scene.data(kind, &reached, &other.part).await?;
                 // Who is kept from the other parent as a whole does not read its part either.
                 if limit == "block" && permission == grants[0] {
