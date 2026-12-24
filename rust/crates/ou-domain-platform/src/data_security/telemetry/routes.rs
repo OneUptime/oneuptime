@@ -10,7 +10,7 @@
 use super::metric_drop::{drop_metric, get_drop_metric_impact};
 use super::occurrences::get_finding_occurrences;
 use super::scrub_it::{get_scrub_impact, scrub_finding};
-use crate::security_data::{DS_DROP_METRIC, DS_OCCURRENCES, DS_SCRUB};
+use crate::security_data::{DS_DROP_METRIC, DS_DROP_METRIC_IMPACT, DS_OCCURRENCES, DS_SCRUB};
 use crate::served_route::{answer, Call};
 use crate::service_map_details::request_id_of;
 use crate::state::PlatformDomainState;
@@ -163,7 +163,7 @@ pub(crate) async fn finding_drop_metric_impact(
     Path(params): Path<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    let call = match Call::begin(&DS_DROP_METRIC, &state, &headers, &params, &body).await {
+    let call = match Call::begin(&DS_DROP_METRIC_IMPACT, &state, &headers, &params, &body).await {
         Ok(call) => call,
         Err(refused) => return refused,
     };
