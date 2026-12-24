@@ -230,7 +230,7 @@ O valor de cada atributo de Group By é uma [variável de modelo](/docs/monitor/
 - Até 10 atributos. Cada combinação distinta de seus valores é um grupo.
 - Um log que não tem um atributo de Group By é contado com um **valor vazio** para ele, então os logs sem o atributo formam um grupo próprio, cujo alerta não nomeia nenhum valor para ele. Se todos os alertas chegarem sem valor de grupo, verifique a chave do atributo: um pipeline de registros com prefixo de destino armazena `con_name` como `sophos.con_name`.
 - Valores de grupo com mais de 256 caracteres são cortados em 256.
-- No máximo **100 grupos** são avaliados por verificação: os 100 com mais logs. Quando mais grupos correspondem, os demais são ignorados naquela verificação e um aviso é registrado; restrinja os filtros do monitor para cobri-los.
+- **Cada grupo é avaliado em cada verificação**, até 10.000 grupos. Quando mais grupos correspondem, a verificação toma primeiro os que têm um alerta ou incidente aberto, depois os que têm mais logs. Para os demais, nessa verificação nada se abre nem se resolve, e o log do monitor diz quantos são. Nesse caso, restrinja os filtros do monitor ou agrupe por atributos com menos valores.
 
 ### A avaliação dos critérios é diferente
 

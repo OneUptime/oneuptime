@@ -13,8 +13,8 @@ use uuid::Uuid;
 const TITLE: &str = "/value/monitorStepsInstanceArray/0/value/monitorCriteria/value\
                      /monitorCriteriaInstanceArray/0/value/incidents/0/title";
 
-/// Issue #17308: at most a hundred groups are judged in one check, and the busiest ones took all
-/// of the places. In a fleet of 130, no device that stopped was ever noticed.
+/// Issue #17308: one check judged a hundred groups, and the busiest ones took all of the places.
+/// In a fleet of 130, no device that stopped was ever noticed.
 #[tokio::test]
 async fn one_silent_device_of_a_large_fleet_is_told_by_its_name(
 ) -> Result<(), Box<dyn Error + Send + Sync>> {

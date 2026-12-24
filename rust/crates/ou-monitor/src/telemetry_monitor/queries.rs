@@ -2,13 +2,14 @@
 
 use super::attribute_filters::{attribute_clauses_with, attributes_of, resolved_by};
 use super::count_baselines::CountedWindow;
+use super::groups::GroupedMonitor;
+use super::log_groups::GroupedLogs;
 use super::span_groups::GroupedSpans;
 use super::*;
 use crate::anomaly::count_history::CountedTelemetry;
 use crate::anomaly::payload::{add_baselines, COUNT_BASELINES};
 use crate::criteria_types::{extra_check_on, is_metric_backed_monitor_type, monitor_type};
 use crate::evaluator::EvaluationError;
-use crate::grouping::compute_series_fingerprint;
 use crate::infra_scoping::{
     ch_in_list, ch_quote, ch_ts, extract_lookback_seconds_with_default, of_services, string_list,
     DEFAULT_LOGS_LOOKBACK_SECONDS, DEFAULT_TRACES_LOOKBACK_SECONDS,
@@ -37,7 +38,7 @@ impl TelemetryMonitorEvaluator {
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
         match mtype {
-            monitor_type::LOGS => self.query_logs(project_id, step, now).await,
+            monitor_type::LOGS => self.query_logs((project_id, monitor_id), step, now).await,
             monitor_type::TRACES => self.query_traces((project_id, monitor_id), step, now).await,
             monitor_type::EXCEPTIONS => self.query_exceptions(project_id, step, now).await,
             monitor_type::PROFILES => self.query_profiles(project_id, step, now).await,
@@ -55,7 +56,7 @@ impl TelemetryMonitorEvaluator {
 
     async fn query_logs(
         &self,
-        project_id: Uuid,
+        (project_id, monitor_id): (Uuid, Uuid),
         step: &Map<String, Value>,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
@@ -118,112 +119,25 @@ impl TelemetryMonitorEvaluator {
         full_problem_clauses.extend(problem_clauses.iter().cloned());
 
         let payload = if !group_by_attrs.is_empty() {
-            let group_exprs: Vec<String> = group_by_attrs
-                .iter()
-                .enumerate()
-                .map(|(i, k)| {
-                    format!(
-                        "substringUTF8(attributes[{}], 1, 256) AS __group_{i}",
-                        ch_quote(k)
-                    )
-                })
-                .collect();
-            let group_aliases: Vec<String> = (0..group_by_attrs.len())
-                .map(|i| format!("__group_{i}"))
-                .collect();
-
-            if !resolved_by_attrs.is_empty() {
-                let mut res_clauses = base_clauses.clone();
-                res_clauses.extend(attribute_clauses_with(Some(&resolved_by_attrs), &hashed)?);
-
-                let sql = format!(
-                    "SELECT countIf(__isProblem = 1) AS groupCount, \
-                            if(maxIf(time, __isProblem = 0) > maxIf(time, __isProblem = 1), 1, 0) AS isResolved, \
-                            {} \
-                     FROM ( \
-                       SELECT time, 1 AS __isProblem, {} FROM LogItemV3 WHERE {} \
-                       UNION ALL \
-                       SELECT time, 0 AS __isProblem, {} FROM LogItemV3 WHERE {} \
-                     ) \
-                     GROUP BY {} \
-                     ORDER BY isResolved ASC, groupCount DESC, {} \
-                     LIMIT {MAX_RECOVERED_LOG_GROUPS} BY isResolved",
-                    group_aliases.join(", "),
-                    group_exprs.join(", "),
-                    full_problem_clauses.join(" AND "),
-                    group_exprs.join(", "),
-                    res_clauses.join(" AND "),
-                    group_aliases.join(", "),
-                    group_aliases.join(", "),
-                );
-                let rows = self.query_rows(&sql).await?;
-                let mut group_breakdown = Vec::new();
-                let mut resolved_groups = Vec::new();
-                let mut total_count = 0u64;
-
-                for row in rows {
-                    let labels = extract_group_row_labels(&row, &group_by_attrs);
-                    let fp = compute_series_fingerprint(&labels);
-                    let is_res = json_u64(row.get("isResolved")).unwrap_or(0) == 1;
-                    let cnt = json_u64(row.get("groupCount")).unwrap_or(0);
-                    if is_res {
-                        resolved_groups.push(json!({
-                            "fingerprint": fp,
-                            "labels": labels,
-                        }));
-                        continue;
-                    }
-                    total_count = total_count.saturating_add(cnt);
-                    if group_breakdown.len() < MAX_TELEMETRY_GROUPS {
-                        group_breakdown.push(json!({
-                            "fingerprint": fp,
-                            "labels": labels,
-                            "count": cnt,
-                            "logCount": cnt,
-                        }));
-                    }
-                }
-                json!({
-                    "logCount": total_count,
-                    "groupBreakdown": group_breakdown,
-                    "resolvedGroups": resolved_groups,
-                    "hasResolvedByAttributes": true,
-                    "evaluatedAt": now.to_rfc3339(),
-                })
+            let resolving = if resolved_by_attrs.is_empty() {
+                None
             } else {
-                let sql = format!(
-                    "SELECT count() AS groupCount, sum(count()) OVER () AS totalCount, {} \
-                     FROM LogItemV3 WHERE {} \
-                     GROUP BY {} \
-                     ORDER BY groupCount DESC, {} \
-                     LIMIT {MAX_TELEMETRY_GROUPS}",
-                    group_exprs.join(", "),
-                    full_problem_clauses.join(" AND "),
-                    group_aliases.join(", "),
-                    group_aliases.join(", "),
-                );
-                let rows = self.query_rows(&sql).await?;
-                let mut group_breakdown = Vec::new();
-                // The logs of all groups, also of those that are not among the busiest.
-                let total_count = rows.first().and_then(|row| json_u64(row.get("totalCount")));
-                let total_count = total_count.unwrap_or(0);
-                for row in rows {
-                    let labels = extract_group_row_labels(&row, &group_by_attrs);
-                    let fp = compute_series_fingerprint(&labels);
-                    let cnt = json_u64(row.get("groupCount")).unwrap_or(0);
-                    group_breakdown.push(json!({
-                        "fingerprint": fp,
-                        "labels": labels,
-                        "count": cnt,
-                        "logCount": cnt,
-                    }));
-                }
-                json!({
-                    "logCount": total_count,
-                    "groupBreakdown": group_breakdown,
-                    "evaluatedAt": now.to_rfc3339(),
-                })
-            }
+                let mut clauses = base_clauses;
+                clauses.extend(attribute_clauses_with(Some(&resolved_by_attrs), &hashed)?);
+                Some(clauses.join(" AND "))
+            };
+            let grouped = GroupedLogs {
+                of: GroupedMonitor {
+                    project_id,
+                    monitor_id,
+                    step,
+                    group_by: &group_by_attrs,
+                },
+                counted: full_problem_clauses.join(" AND "),
+                resolving,
+                at: now,
+            };
+            self.count_log_groups(&grouped).await?
         } else {
             let sql = format!(
                 "SELECT count() AS cnt FROM LogItemV3 WHERE {}",
@@ -334,9 +248,12 @@ impl TelemetryMonitorEvaluator {
 
         let payload = if !group_by_attrs.is_empty() {
             let grouped = GroupedSpans {
-                monitor_id,
-                step,
-                group_by: &group_by_attrs,
+                of: GroupedMonitor {
+                    project_id,
+                    monitor_id,
+                    step,
+                    group_by: &group_by_attrs,
+                },
                 spans: of_monitor,
                 start,
                 end: now,
