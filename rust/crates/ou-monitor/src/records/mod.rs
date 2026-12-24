@@ -892,6 +892,7 @@ use cloud_parents::SeriesOfParents;
 pub(crate) use emails::{EmailRecord, EmailRecords};
 use formatting::*;
 pub(crate) use series_pass::{OwnRecords, RecordToOpen, SeriesToOpen};
+pub(crate) use series_rollup::name_of_series;
 pub(crate) use store::read_project_states;
 pub use store::MonitorRecords;
 
