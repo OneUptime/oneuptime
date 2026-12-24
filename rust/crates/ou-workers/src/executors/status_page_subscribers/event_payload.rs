@@ -1,5 +1,6 @@
 //! Subscriber notification job orchestration, pending-row claiming, event payload loading, and status page reach resolution.
 
+use super::skip_reasons::{is_in_first_state, reason_to_skip, skip_pending_row};
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
@@ -237,17 +238,13 @@ async fn process_pending_subscriber_event_row(
             return Ok(());
         }
         if c_st == "Pending" {
-            let _ = settle_notification_status(
-                &deps.pool,
-                meta.table,
-                id,
-                meta.status_col,
-                meta.msg_col,
-                "Skipped",
-                "Subscribers have not been notified about the original post yet.",
-            )
-            .await;
-            processed.fetch_add(1, Ordering::Relaxed);
+            let reason = "Subscribers have not been notified about the original post yet.";
+            if skip_pending_row(&deps.pool, meta, id, version, reason)
+                .await
+                .map_err(failed)?
+            {
+                processed.fetch_add(1, Ordering::Relaxed);
+            }
             return Ok(());
         }
     }
@@ -257,21 +254,18 @@ async fn process_pending_subscriber_event_row(
         Ok(Some(p)) => p,
         Ok(None) => {
             // Hidden, private, unpublished postmortem, future announcement, or zero monitors.
-            let (should_wait, skip_msg) = check_wait_vs_skip(&deps.pool, kind, id, now).await;
-            if should_wait {
+            let reason = reason_to_skip(&deps.pool, kind, id, now)
+                .await
+                .map_err(failed)?;
+            let Some(reason) = reason else {
                 return Ok(());
+            };
+            if skip_pending_row(&deps.pool, meta, id, version, reason)
+                .await
+                .map_err(failed)?
+            {
+                processed.fetch_add(1, Ordering::Relaxed);
             }
-            let _ = settle_notification_status(
-                &deps.pool,
-                meta.table,
-                id,
-                meta.status_col,
-                meta.msg_col,
-                "Skipped",
-                skip_msg,
-            )
-            .await;
-            processed.fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
         Err(err) => {
@@ -370,70 +364,6 @@ pub(super) fn format_delivery_settlement(
     }
 }
 
-pub(super) async fn check_wait_vs_skip(
-    pool: &PgPool,
-    kind: SubscriberNotificationJobKind,
-    id: Uuid,
-    now: DateTime<Utc>,
-) -> (bool, &'static str) {
-    match kind {
-        SubscriberNotificationJobKind::ScheduledMaintenanceCreated => {
-            let publish_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-                r#"SELECT "publishOnStatusPageAt" FROM "ScheduledMaintenance"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-            if publish_at.is_some_and(|dt| dt > now) {
-                return (true, "");
-            }
-            (
-                false,
-                "Scheduled maintenance is not visible on status page.",
-            )
-        }
-        SubscriberNotificationJobKind::AnnouncementCreated
-        | SubscriberNotificationJobKind::AnnouncementUpdated => {
-            let show_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-                r#"SELECT "showAnnouncementAt" FROM "StatusPageAnnouncement"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-            if show_at.is_some_and(|dt| dt > now) {
-                return (true, "");
-            }
-            let page_count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM "AnnouncementStatusPage" WHERE "announcementId" = $1"#,
-            )
-            .bind(id)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-            if page_count == 0 {
-                return (
-                    false,
-                    "No status pages attached to this announcement. Skipping notifications.",
-                );
-            }
-            (false, "Announcement is not eligible for notification.")
-        }
-        SubscriberNotificationJobKind::IncidentPostmortemPublished => {
-            (false, "Postmortem is not published on status page.")
-        }
-        _ => (
-            false,
-            "Event is private, hidden from status pages, or has no affected resources.",
-        ),
-    }
-}
-
 async fn claim_pending_row(
     pool: &PgPool,
     meta: JobMetadata,
@@ -519,6 +449,9 @@ pub(super) async fn load_event_payload(
     project_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<Option<EventNotificationPayload>, sqlx::Error> {
+    if is_in_first_state(pool, kind, id).await? {
+        return Ok(None);
+    }
     match kind {
         SubscriberNotificationJobKind::IncidentCreated
         | SubscriberNotificationJobKind::IncidentPostmortemPublished => {
@@ -1245,11 +1178,11 @@ pub(super) fn distinct_ids(ids: impl IntoIterator<Item = Uuid>) -> Vec<Uuid> {
 
 /// An episode's incidents, as they decide which status pages it reaches.
 #[derive(Debug, Default)]
-struct EpisodeMemberReaches {
+pub(super) struct EpisodeMemberReaches {
     /// Whether any of its incidents is on a monitor, private ones included:
     /// an episode on none is not sent (Node's "No monitors are attached to
     /// the incidents in this episode").
-    has_monitors: bool,
+    pub(super) has_monitors: bool,
     /// One reach for each of its incidents that a status page may show: a
     /// private incident reaches no page, and does not make the episode count
     /// as limited to pages either.
@@ -1260,7 +1193,7 @@ struct EpisodeMemberReaches {
 /// limited to (Node's `IncidentStatusPageScope.getEpisodeMemberIncidents` and
 /// `getIncidentScopes`): the episode reaches the union of the pages they
 /// reach, each through its own scope.
-async fn load_episode_member_reaches(
+pub(super) async fn load_episode_member_reaches(
     pool: &PgPool,
     episode_id: Uuid,
 ) -> Result<EpisodeMemberReaches, sqlx::Error> {

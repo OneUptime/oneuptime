@@ -2,6 +2,7 @@ use super::delivery::*;
 use super::event_payload::*;
 use super::reports::*;
 use super::rollups::*;
+use super::skip_reasons::*;
 use super::*;
 use crate::execution::{DeadlineReason, JobDeadline};
 use crate::executors::incident_custom_fields::IncidentCustomField;
@@ -29,7 +30,9 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
 
+mod first_states;
 mod postmortems;
+mod skip_reasons;
 mod subscribed;
 mod webhook_addresses;
 
@@ -2618,6 +2621,16 @@ async fn live_pg_episode_notifications_reach_the_pages_each_member_incidents_sco
         "note updated"
     );
 
+    let next_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState"
+           ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Fixing', 'fixing', '#2563eb', 2)"#,
+    )
+    .bind(next_state)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
     sqlx::query(
         r#"INSERT INTO "IncidentEpisodeStateTimeline"
            ("_id", "version", "projectId", "incidentEpisodeId", "incidentStateId",
@@ -2627,7 +2640,7 @@ async fn live_pg_episode_notifications_reach_the_pages_each_member_incidents_sco
     .bind(Uuid::new_v4())
     .bind(project_id)
     .bind(episode)
-    .bind(state)
+    .bind(next_state)
     .execute(&pool)
     .await?;
     run_subscriber_notification_job(
@@ -3260,7 +3273,7 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         .execute(&pool)
         .await?;
 
-    // Unpublished postmortem incident -> check_wait_vs_skip returns Skipped
+    // Unpublished postmortem incident -> Skipped
     let unpub_inc_id = Uuid::parse_str(
         &seed_row(
             &pool,
@@ -3834,7 +3847,7 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
     assert_eq!(rep_sent, 1);
     assert_eq!(send_status_page_reports(&deps, &expired_dl).await?, 0);
 
-    // 9. event_payload helpers: format_delivery_settlement, check_wait_vs_skip, custom footer/logo/domain URL, blocked project
+    // 9. event_payload helpers: format_delivery_settlement, reason_to_skip, custom footer/logo/domain URL, blocked project
     let (st_unreached, msg_unreached) = format_delivery_settlement(&Ok(DeliveryReport {
         pages_attempted: 1,
         total_sent: 2,
@@ -3883,26 +3896,24 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         )
         .await?,
     )?;
-    assert!(
-        check_wait_vs_skip(
+    assert_eq!(
+        reason_to_skip(
             &pool,
             SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
             fut_sm,
             now
         )
-        .await
-        .0
+        .await?,
+        None
     );
-    assert!(
-        !check_wait_vs_skip(
-            &pool,
-            SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
-            Uuid::new_v4(),
-            now
-        )
-        .await
-        .0
-    );
+    assert!(reason_to_skip(
+        &pool,
+        SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
+        Uuid::new_v4(),
+        now
+    )
+    .await?
+    .is_some());
     let fut_ann = Uuid::parse_str(
         &seed_row(
             &pool,
@@ -3916,46 +3927,40 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         )
         .await?,
     )?;
-    assert!(
-        check_wait_vs_skip(
+    assert_eq!(
+        reason_to_skip(
             &pool,
             SubscriberNotificationJobKind::AnnouncementCreated,
             fut_ann,
             now
         )
-        .await
-        .0
+        .await?,
+        None
     );
-    assert!(
-        !check_wait_vs_skip(
-            &pool,
-            SubscriberNotificationJobKind::AnnouncementCreated,
-            Uuid::new_v4(),
-            now
-        )
-        .await
-        .0
-    );
-    assert!(
-        !check_wait_vs_skip(
-            &pool,
-            SubscriberNotificationJobKind::IncidentPostmortemPublished,
-            Uuid::new_v4(),
-            now
-        )
-        .await
-        .0
-    );
-    assert!(
-        !check_wait_vs_skip(
-            &pool,
-            SubscriberNotificationJobKind::IncidentCreated,
-            Uuid::new_v4(),
-            now
-        )
-        .await
-        .0
-    );
+    assert!(reason_to_skip(
+        &pool,
+        SubscriberNotificationJobKind::AnnouncementCreated,
+        Uuid::new_v4(),
+        now
+    )
+    .await?
+    .is_some());
+    assert!(reason_to_skip(
+        &pool,
+        SubscriberNotificationJobKind::IncidentPostmortemPublished,
+        Uuid::new_v4(),
+        now
+    )
+    .await?
+    .is_some());
+    assert!(reason_to_skip(
+        &pool,
+        SubscriberNotificationJobKind::IncidentCreated,
+        Uuid::new_v4(),
+        now
+    )
+    .await?
+    .is_some());
 
     // StatusPageDomain + custom footer + logoFileId + empty/blocked project load_status_pages
     let dom_id = Uuid::parse_str(
@@ -4540,6 +4545,8 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
     }
 
     // 2. IncidentStateTimeline with failing email transport -> IncidentFeed (red) + Slack workspace post!
+    let next_state = json!({ "name": "Fixing", "color": "#2563eb", "order": 2 });
+    let next_state = seed_row(&pool, &project_str, "IncidentState", next_state).await?;
     let fail_tl_id = Uuid::new_v4();
     seed_row(
         &pool,
@@ -4549,7 +4556,7 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
             "_id": fail_tl_id,
             "projectId": project_id,
             "incidentId": incident_id,
-            "incidentStateId": state_id,
+            "incidentStateId": next_state,
             "startsAt": Utc::now(),
             "shouldStatusPageSubscribersBeNotified": true,
             "subscriberNotificationStatus": "Pending"
