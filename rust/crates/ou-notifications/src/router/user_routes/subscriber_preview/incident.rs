@@ -166,7 +166,7 @@ async fn labels(pool: &PgPool, project_id: Uuid, ids: &[Uuid]) -> Result<Vec<Str
 
 /// The custom field values the incident will be stored with: the form's, refused with why when
 /// one does not fit its field, and those a field takes from the incident's monitors. What
-/// declares an incident through the API does both, so this asks the same hook.
+/// declares an incident through the API does both, so this asks the same hook, in its order.
 async fn values_when_declared(
     service: &PgService,
     project_id: Uuid,
@@ -192,9 +192,11 @@ async fn values_when_declared(
         ("customFields".to_owned(), json!(draft.custom_fields)),
         ("monitors".to_owned(), Value::Array(monitors)),
     ]);
-    let checked = checks
-        .on_before_create(context, CreateBy::new(incident, props.clone()))
+    let mut create_by = CreateBy::new(incident, props.clone());
+    checks
+        .check_create_before_references(context, &mut create_by)
         .await?;
+    let checked = checks.on_before_create(context, create_by).await?;
     Ok(match checked.create_by.data.get("customFields") {
         Some(Value::Object(values)) => values.clone(),
         _ => Map::new(),

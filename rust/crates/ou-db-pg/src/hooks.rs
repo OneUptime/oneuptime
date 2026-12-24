@@ -98,7 +98,8 @@ pub struct CreateBy {
     /// Columns OneUptime itself writes on this create (Node's `ServerSetColumns`), such as
     /// an owner row an import adds already marked as told. They are written after the
     /// caller's own columns are checked, so the caller's permissions do not decide them.
-    /// Only server code sets them: nothing a request sends reaches this map.
+    /// Only server code sets them: nothing a request sends reaches this map. The hooks find
+    /// them in `data`, and here which of its columns they are.
     pub server_set_columns: PgRow,
     /// Set only by server code (never from request JSON) when the caller will add owner rows
     /// after `create` returns and release `RecordCreatedFollowUp` itself (Node's

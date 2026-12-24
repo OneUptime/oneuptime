@@ -340,14 +340,8 @@ impl BaseModelStore for InMemoryBaseModelStore {
         mut data: Map<String, Value>,
         misc_data_props: Map<String, Value>,
     ) -> Result<Value, WorkflowError> {
-        if let Some(tpl_id) = misc_data_props
-            .get("createdIncidentTemplateId")
-            .and_then(Value::as_str)
-        {
-            data.insert(
-                "createdIncidentTemplateId".to_string(),
-                Value::String(tpl_id.to_string()),
-            );
+        if let Some(template) = misc_data_props.get(TEMPLATE_COLUMN) {
+            data.insert(TEMPLATE_COLUMN.to_string(), template.clone());
         }
         let created = self.create_one(table_name, principal, data).await?;
         let created_id = created

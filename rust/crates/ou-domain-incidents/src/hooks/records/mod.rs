@@ -36,7 +36,8 @@ use super::feeds::{
     update_record_episode_pointer_via_service, FeedRecordKind,
 };
 use super::incident_templates::{
-    readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
+    readable_status_pages, status_pages_of_readable_templates, template_to_declare_from,
+    unreadable_status_pages_message,
 };
 use super::lifecycle::{self, TimelineStateLock};
 use super::moved_together::{self, TakenAlongBy};
