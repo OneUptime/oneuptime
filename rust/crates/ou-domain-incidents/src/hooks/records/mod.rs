@@ -88,10 +88,10 @@ use ou_db_pg::relation_id::{
 };
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
-    find_table, resolve_reference_ids, CarryForward, CreateBy, DatabaseRequestType, DbError,
-    DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete,
-    OnUpdate, OwnerTableRegistry, PendingRecord, PgHookRegistry, PgRow, PostgresErrorTranslator,
-    UpdateBy, WriteSource,
+    find_table, resolve_reference_ids, validate_uuid, CarryForward, CreateBy, DatabaseRequestType,
+    DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
+    OnDelete, OnUpdate, OwnerTableRegistry, PendingRecord, PgHookRegistry, PgRow,
+    PostgresErrorTranslator, UpdateBy, WriteSource,
 };
 use ou_delivery_ledger::timing as on_call_timing;
 use ou_model_hooks::column_value::to_stored_boolean;
@@ -912,6 +912,9 @@ pub(super) async fn opening_monitor_type(
 
 /// Maximum alerts that can be linked when declaring an incident (`MAX_ALERTS_PER_INCIDENT_LINK_ACTION`).
 pub(super) const MAX_ALERTS_PER_INCIDENT_LINK_ACTION: usize = 50;
+
+/// How many alerts are asked about at once: each question reads the database a few times.
+const ALERTS_CHECKED_AT_ONCE: usize = 5;
 
 /// Validated alert-linking instructions carried from `Incident.on_before_create` to `on_create_success`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
