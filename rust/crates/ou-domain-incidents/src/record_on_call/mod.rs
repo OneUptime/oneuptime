@@ -62,6 +62,7 @@ mod owner_changes;
 mod quiet_alerts;
 mod reopened_episodes;
 mod rules;
+mod state_taken_back;
 #[cfg(test)]
 mod tests;
 
@@ -75,6 +76,8 @@ use rules::{
     load_enabled_on_call_rules, load_grouping_rule_policy_ids, load_policy_archive_flags,
     load_record_snapshot, rule_matches_record, stamp_on_call_policies_started,
 };
+pub(crate) use state_taken_back::{on_record_state_taken_back, StateTakenBack};
+
 /// Prefix written on a waiting run that reached nobody and is waiting for a schedule's on-call
 /// hours to begin (`ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START`, `#12654`).
 const ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START: &str =
