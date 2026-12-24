@@ -523,6 +523,11 @@ pub(super) async fn handle_k8s_ai_heartbeat(
             let place = Place::KubernetesCluster;
             take_report(store, place, agent.id, Some(&posture), false).await;
         }
+        if state.unused_runner_looks.is_due(agent.id, now) {
+            if let Err(error) = store.remove_unused_in_cluster_runner(agent.id, now).await {
+                tracing::error!(agent_id = %agent.id, %error, "could not look for the previous in-cluster Runner of a Kubernetes AI agent's cluster");
+            }
+        }
     }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
