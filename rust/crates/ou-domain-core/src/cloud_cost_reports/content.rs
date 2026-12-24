@@ -477,7 +477,7 @@ pub fn costs_url(
 fn store_of(pool: &PgPool) -> PgService {
     PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     )
 }
 

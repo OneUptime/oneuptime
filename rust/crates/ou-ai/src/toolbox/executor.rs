@@ -355,7 +355,7 @@ impl PgClickHouseToolExecutor {
         }
         let service = Arc::new(ou_db_pg::PgService::new(
             Arc::new(ou_db_pg::SqlxPgExecutor::new(self.pool.clone(), None)),
-            ou_db_pg::PgServiceConfig::default(),
+            ou_db_pg::PgServiceConfig::without_key(),
         ));
         let mut props = ou_db_pg::InteractionProps::root();
         props.tenant_id = Some(self.caller.project_id.to_string());

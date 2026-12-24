@@ -357,7 +357,7 @@ impl Fix<'_> {
     pub(crate) async fn write_feed_line(&self, pool: &PgPool) {
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let cloud_id = self.command.resource.as_ref().map(|(_, id)| id.to_string());
         let posted_at = self.command.at.to_rfc3339_opts(SecondsFormat::Millis, true);

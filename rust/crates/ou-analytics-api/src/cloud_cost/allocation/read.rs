@@ -618,7 +618,7 @@ impl<'a> AllocationReader<'a> {
             project_id,
             store: Arc::new(PgService::new(
                 Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-                PgServiceConfig::default(),
+                PgServiceConfig::without_key(),
             )),
         }
     }

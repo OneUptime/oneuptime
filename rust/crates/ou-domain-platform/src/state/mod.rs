@@ -898,7 +898,7 @@ impl PlatformDomainState {
         if let Some(pool) = store.pg_pool() {
             let service = Arc::new(PgService::new(
                 Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-                PgServiceConfig::default(),
+                PgServiceConfig::without_key(),
             ));
             let products = ServerProducts::from_env(service, env, &mut sp_warnings);
             state.set_server_products(products);

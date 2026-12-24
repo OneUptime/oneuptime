@@ -222,7 +222,7 @@ pub async fn assert_may_change_resource(
         Arc::new(SqlxPgExecutor::new(check.pool.clone(), None)),
         PgServiceConfig {
             rbac: RbacEngine::new().with_billing_enabled(check.billing_enabled),
-            ..PgServiceConfig::default()
+            ..PgServiceConfig::without_key()
         },
     );
     let as_the_project =

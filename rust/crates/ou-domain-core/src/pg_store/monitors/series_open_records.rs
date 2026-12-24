@@ -194,7 +194,7 @@ impl PgCoreStore {
         };
         let enriched = enrich_props_for_project(&self.pool, props, project_id).await?;
         let executor = Arc::new(SqlxPgExecutor::new(self.pool.clone(), None));
-        let service = PgService::new(executor, PgServiceConfig::default());
+        let service = PgService::new(executor, PgServiceConfig::without_key());
         let id_values: Vec<Value> = candidate_rows
             .iter()
             .map(|(id, ..)| Value::String(id.to_string()))
@@ -441,7 +441,7 @@ impl PgCoreStore {
         };
         let enriched = enrich_props_for_project(&self.pool, props, project_id).await?;
         let executor = Arc::new(SqlxPgExecutor::new(self.pool.clone(), None));
-        let service = PgService::new(executor, PgServiceConfig::default());
+        let service = PgService::new(executor, PgServiceConfig::without_key());
         let mut query = Map::new();
         query.insert("projectId".to_string(), Value::String(pid.to_string()));
         query.insert("isArchived".to_string(), Value::Bool(false));

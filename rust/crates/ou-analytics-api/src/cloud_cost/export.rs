@@ -100,7 +100,7 @@ pub async fn load_focus_accounts(
         })?;
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let mut query = Map::new();
         query.insert(

@@ -815,7 +815,7 @@ impl<'a> EventRecorder<'a> {
         }
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let (chosen, left_out) = choose_feed_events(events, FEED_LINES_PER_BATCH);
         let hour_key = cache_key(FEED_NAMESPACE, &format!("hour:{cloud_id}"));

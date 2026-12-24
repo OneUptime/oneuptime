@@ -168,7 +168,7 @@ impl NotificationMethodHooks {
         let pg_cfg = PgServiceConfig {
             encryption_secret: enc_secret,
             previous_encryption_secret: env.previous_encryption_secret(),
-            ..PgServiceConfig::default()
+            ..PgServiceConfig::without_key()
         };
         let pg_service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

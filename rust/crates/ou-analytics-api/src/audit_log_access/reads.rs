@@ -145,7 +145,7 @@ impl<'a> ReaderReads<'a> {
 
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let mut query = Map::new();
         query.insert(
@@ -1010,7 +1010,7 @@ pub(super) async fn read_through_relation(
 
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     let mut query = Map::new();
     query.insert(
@@ -1099,7 +1099,7 @@ pub(super) async fn read_as_reader(
 
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     let mut query = Map::new();
     query.insert(

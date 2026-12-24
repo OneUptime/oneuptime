@@ -22,7 +22,7 @@ use ou_analytics_api::AnalyticsApiError;
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::workspace_messaging::WorkspaceType;
-use ou_db_pg::{InteractionProps, PermissionScope, PgService};
+use ou_db_pg::{InteractionProps, PermissionScope};
 use ou_i18n::ServerTranslator;
 use ou_model_hooks::cloud_cost_report::{holds_any_of, is_project_member, may_send_outside};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
@@ -972,19 +972,11 @@ fn person_of(row: &sqlx::postgres::PgRow) -> Result<Person, sqlx::Error> {
     })
 }
 
-/// The `PgService` a report's channels decrypt the project's connection with.
-pub fn service_of(pool: &PgPool) -> Arc<PgService> {
-    Arc::new(PgService::new(
-        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-        ou_db_pg::PgServiceConfig::default(),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;
-    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+    use ou_db_pg::{PgService, UserPermission, UserTenantAccessPermission};
 
     fn props_with(rows: Vec<UserPermission>, user: &str) -> InteractionProps {
         let mut props = InteractionProps::for_user(user, Some("p1"));
@@ -1094,7 +1086,10 @@ mod tests {
         else {
             return Ok(());
         };
-        let svc = service_of(&pool);
+        let svc = Arc::new(PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
         let deps_no_ch = ExecutorDeps::new(
             pool.clone(),
             Arc::clone(&svc),

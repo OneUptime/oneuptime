@@ -22,7 +22,7 @@ fn pg_service_for_api_key(state: &CoreDomainState, pool: &PgPool) -> Arc<PgServi
         hooks: registry,
         rbac: RbacEngine::new().with_billing_enabled(state.config.billing_enabled),
         encryption_secret: state.config.encryption_secret.clone(),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
