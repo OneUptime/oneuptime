@@ -12,6 +12,7 @@ use crate::js;
 use crate::registrar::{SipRegistrar, SipRegistrarConfig};
 use crate::server::{GatewayServerConfig, SipVoiceGatewayServer};
 use crate::srtp::SipSrtpMode;
+use crate::transaction::SipTimers;
 use crate::transport::{SipEndpointConfig, SipTransportKind};
 use crate::tts::{TtsEngine, TtsEngineConfig, TtsPreference};
 use crate::GatewayError;
@@ -141,6 +142,7 @@ impl GatewaySettings {
             rtp_port_min: Some(rtp_port_min),
             rtp_port_max: Some(rtp_port_max),
             srtp_mode: Some(srtp_mode),
+            timers: SipTimers::default(),
             pbx_host: pbx_host.clone(),
         });
 
