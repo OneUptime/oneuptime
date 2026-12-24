@@ -9,15 +9,15 @@ use std::net::SocketAddr;
 /// The names of the devices, which nobody knows: a poll ends with its lookup, and the device is
 /// reported offline. The lookup of a slow one ends when the test lets it.
 #[derive(Debug, Clone)]
-struct Names {
+pub(super) struct Names {
     asked: Arc<Mutex<Vec<String>>>,
     /// The lookups that run now, and the most that ran at once.
     running: Arc<Mutex<(usize, usize)>>,
-    let_go: Arc<Semaphore>,
+    pub(super) let_go: Arc<Semaphore>,
 }
 
 impl Names {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             asked: Arc::default(),
             running: Arc::default(),
@@ -29,7 +29,7 @@ impl Names {
         self.asked.lock().len()
     }
 
-    fn times_asked(&self, device: &str) -> usize {
+    pub(super) fn times_asked(&self, device: &str) -> usize {
         let host = host_of(device);
         self.asked
             .lock()
@@ -66,7 +66,7 @@ impl HostResolver for Names {
     }
 }
 
-fn host_of(device: &str) -> String {
+pub(super) fn host_of(device: &str) -> String {
     format!("{device}.example.com")
 }
 
