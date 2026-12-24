@@ -35,6 +35,8 @@ use chrono::{
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{each_once, EnvSource};
+use ou_db_pg::hooks::create_limit::ProjectCountLimit;
+use ou_db_pg::query::validate_uuid;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord, WorkspaceType,
@@ -1087,16 +1089,19 @@ impl ModelHooks for EscalationRuleHooks {
 
         // On the Free plan, an on-call policy may only have one escalation rule.
         if self.billing_enabled && create_by.props.current_plan == Some(PlanType::Free) {
-            let mut query = object([("onCallDutyPolicyId", json!(policy_id))]);
-            if let Some(project_id) = create_by.data.get("projectId").filter(|id| !id.is_null()) {
-                query.insert("projectId".to_string(), project_id.clone());
-            }
-            let rules = ctx
-                .service
-                .count_by(ctx.table, query, None, &root, false)
+            if let Some(project_id) =
+                project_of(&create_by.data, create_by.props.tenant_id.as_deref())
+            {
+                ProjectCountLimit::new(
+                    "free-plan-escalation-rules",
+                    validate_uuid(&project_id)?,
+                    ctx.table,
+                    ALLOWED_ESCALATION_RULES_PER_POLICY_IN_FREE_PLAN,
+                    FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE,
+                )
+                .among("onCallDutyPolicyId", json!(policy_id))
+                .hold(ctx, &mut create_by)
                 .await?;
-            if rules.count + 1 > ALLOWED_ESCALATION_RULES_PER_POLICY_IN_FREE_PLAN {
-                return refuse(FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE);
             }
         }
 

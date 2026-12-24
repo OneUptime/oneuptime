@@ -671,6 +671,71 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
     Ok(())
 }
 
+/// A person's roll-out reads its template while a failed payment of the project is tried again,
+/// and no more once the plan's subscription or the metered one has ended (#17243).
+#[tokio::test]
+async fn live_pg_a_persons_roll_out_goes_by_the_projects_subscriptions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = Uuid::new_v4();
+    let pid_str = pid.to_string();
+    let (user, team, template) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (table, row) in [
+        ("Project", json!({ "_id": pid, "name": "Acme" })),
+        (
+            "MonitorTemplate",
+            json!({ "_id": template, "templateName": "Web", "monitorType": "Website" }),
+        ),
+        (
+            "User",
+            json!({ "_id": user, "email": "editor@example.test", "slug": "editor" }),
+        ),
+        ("Team", json!({ "_id": team, "name": "Editors" })),
+        (
+            "TeamMember",
+            json!({ "userId": user, "teamId": team, "hasAcceptedInvitation": true }),
+        ),
+        (
+            "TeamPermission",
+            json!({ "teamId": team, "permission": "ProjectMember" }),
+        ),
+    ] {
+        crate::test_helpers::seed_row(&pool, &pid_str, table, row).await?;
+    }
+    let pg_service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(32));
+    let deps = ExecutorDeps::new(pool.clone(), pg_service, cache).with_billing_enabled(true);
+
+    for (column, status, goes_on) in [
+        ("paymentProviderSubscriptionStatus", "past_due", true),
+        ("paymentProviderSubscriptionStatus", "unpaid", false),
+        ("paymentProviderSubscriptionStatus", "active", true),
+        ("paymentProviderMeteredSubscriptionStatus", "past_due", true),
+        (
+            "paymentProviderMeteredSubscriptionStatus",
+            "canceled",
+            false,
+        ),
+        ("paymentProviderMeteredSubscriptionStatus", "expired", false),
+    ] {
+        let set = format!(r#"UPDATE "Project" SET "{column}" = $2 WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(set))
+            .bind(pid)
+            .bind(status)
+            .execute(&pool)
+            .await?;
+        let actor = TemplateChangeActor::load(&deps, pid, Some(user), None)
+            .await
+            .map_err(std::io::Error::other)?;
+        let reads = actor_can_read_template(&deps, &actor, template).await?;
+        assert_eq!(reads, goes_on, "{column} {status}");
+    }
+    Ok(())
+}
+
 #[test]
 fn template_sync_remaining_paths_and_errors() {
     // Remaining worker_expand_sync_paths arms.

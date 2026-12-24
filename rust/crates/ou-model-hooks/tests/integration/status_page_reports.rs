@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 const PAGE: &str = "StatusPage";
 
-const SMS_IS_OFF: &str = "Visitors can't subscribe by SMS while SMS is off in this project. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.";
+const SMS_IS_OFF: &str = "Visitors can't subscribe by SMS while SMS is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.";
 
 fn page(name: &str) -> Value {
     json!({"name": name, "slug": name})

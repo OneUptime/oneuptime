@@ -255,6 +255,7 @@ impl PgService {
             mut fields_left_out,
             server_set_columns,
             caller_holds_follow_up,
+            limits,
         } = create_by;
         // Node's coerceBooleanColumns: every switch as it will be stored, before any check, plan
         // or hook reads one.
@@ -308,6 +309,7 @@ impl PgService {
             fields_left_out: rbac_res.fields_left_out,
             server_set_columns: PgRow::new(),
             caller_holds_follow_up,
+            limits,
         };
         normalize_bytea_base64_for_hooks(table, &mut create_by.data);
         // What the create asks for may stand already (Node's `create` overrides).
@@ -469,6 +471,7 @@ impl PgService {
                 row: stored_row,
                 m2m_writes,
                 job: on_create.job.take(),
+                limits: std::mem::take(&mut on_create.create_by.limits),
             })
             .await;
         let persisted = match (inserted, hooks) {
@@ -776,6 +779,7 @@ impl PgService {
             fields_left_out: checked.fields_left_out,
             server_set_columns: PgRow::new(),
             caller_holds_follow_up: false,
+            limits: Vec::new(),
         };
         self.check_created_under_private_parent(table, &create_by, None)
             .await?;
