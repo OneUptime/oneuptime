@@ -17,6 +17,7 @@ use ou_domain_incidents::policy_runs::in_flight::{
 };
 use ou_domain_incidents::policy_runs::page_again::{page_again_after_ack_timeout, PageAgainDeps};
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
+use ou_domain_incidents::readiness::PersonReadiness;
 use ou_domain_incidents::record_on_call::{on_record_state_changed, RecordStateChange};
 use ou_domain_incidents::schedule_math::HolidayDates;
 use ou_domain_incidents::state::{DomainError, HolidayCalendarRecord, NotificationDispatcher};
@@ -232,7 +233,11 @@ impl NotificationDispatcher for Pager {
         Ok(true)
     }
 
-    async fn dispatch_setup_reminder(&self, _: &str, _: &str) -> Result<(), DomainError> {
+    async fn dispatch_setup_reminder(
+        &self,
+        _: &str,
+        _: &PersonReadiness,
+    ) -> Result<(), DomainError> {
         Ok(())
     }
 
