@@ -4,7 +4,7 @@ use crate::error::SandboxError;
 use crate::host::{HostRuntime, MemoryTracker};
 use crate::js::heap::{Charged, Shared};
 use crate::js::regexp_automaton::Automaton;
-use crate::js::regexp_backtrack::{BacktrackBudget, BacktrackRegex};
+use crate::js::regexp_backtrack::BacktrackRegex;
 use crate::js::regexp_linear::{char_after, LinearReader};
 use crate::js::regexp_visits::{too_long, Visits};
 use crate::js::regexp_walk::Walker;
@@ -59,8 +59,8 @@ struct Automata {
     /// Whether it repeats a part that can match nothing: JavaScript then tries the part's other
     /// choices, and `regex-automata` stops there. `regexp_linear` finds the matches of such a one.
     repeats_nothing: bool,
-    /// The same for what the groups captured, and when a group is repeated too: JavaScript forgets
-    /// it at each repetition, and `regex-automata` keeps it.
+    /// The same for what the groups captured, and when a repetition can leave out a group: JavaScript
+    /// forgets then what it captured, and `regex-automata` keeps it.
     repeats_groups: bool,
 }
 
@@ -103,25 +103,39 @@ impl Automata {
         work: &mut Work<'_>,
     ) -> Result<Option<MatchGroups>, SandboxError> {
         let steps = self.regex.steps();
-        if self.many_groups.is_none() && work.visits.in_one_go(steps, text.len() - from)? {
-            let input = searched(text, from..text.len(), anchored);
-            return Ok(self.regex.groups(&input));
+        // `regex-automata` says where a match starts, and then only the reader what is JavaScript's.
+        let is_ours = self.repeats_nothing || self.repeats_groups;
+        let in_one_go = !is_ours && self.many_groups.is_none();
+        if in_one_go && work.visits.in_one_go(steps, text.len() - from)? {
+            return Ok(self.known_groups(text, from..text.len(), anchored));
         }
         let Some((start, end)) = self.find(text, from, anchored, &mut work.visits)? else {
             return Ok(None);
         };
-        if self.parsed.group_count == 0 {
+        if self.parsed.group_count == 0 && !self.repeats_nothing {
             return Ok(Some(vec![Some((start, end))]));
         }
         let many = self.many_groups.as_ref();
         let is_long = many.is_some_and(|many| end - start >= many.long);
-        if !is_long && work.visits.in_one_go(steps, end - start)? {
-            return Ok(self.regex.groups(&searched(text, start..end, true)));
+        if !is_ours && !is_long && work.visits.in_one_go(steps, end - start)? {
+            return Ok(self.known_groups(text, start..end, true));
         }
         match self.reader.get_or_init(|| self.parsed.reader()) {
             Some(reader) => reader.match_at(text, start, &mut work.visits),
-            None => self.parsed.match_at_budgeted(text, start, true, work),
+            None => self
+                .parsed
+                .match_within(text, start, true, &mut work.visits),
         }
+    }
+}
+
+impl Automata {
+    /// The match in this part of the text and its groups, as `regex-automata` finds them: it does not
+    /// know a last group in a part that is there no times.
+    fn known_groups(&self, text: &str, part: Range<usize>, anchored: bool) -> Option<MatchGroups> {
+        let mut groups = self.regex.groups(&searched(text, part, anchored))?;
+        groups.resize(self.parsed.group_count + 1, None);
+        Some(groups)
     }
 }
 
@@ -137,17 +151,15 @@ fn searched(text: &str, part: Range<usize>, anchored: bool) -> Input<'_> {
 /// What the matches that are looked for may still take.
 pub(crate) struct Work<'h> {
     /// The script whose time they take.
-    pub(super) host: Option<&'h HostRuntime>,
-    pub(super) backtracks: BacktrackBudget,
+    host: Option<&'h HostRuntime>,
     visits: Visits<'h>,
 }
 
 impl<'h> Work<'h> {
     /// What the matches a script looks for may take, or those of the server's own expressions.
-    pub(super) fn of_script(host: Option<&'h HostRuntime>) -> Self {
+    fn of_script(host: Option<&'h HostRuntime>) -> Self {
         Self {
             host,
-            backtracks: BacktrackBudget::default(),
             visits: Visits::of_script(host),
         }
     }
@@ -156,7 +168,6 @@ impl<'h> Work<'h> {
     fn of_text(text: &str) -> Self {
         Self {
             host: None,
-            backtracks: BacktrackBudget::default(),
             visits: Visits::of_text(text),
         }
     }
@@ -256,7 +267,7 @@ pub struct JsRegExp {
     pub sticky: bool,
     /// Mutable `re.lastIndex` in UTF-16 code units.
     pub last_index: AtomicUsize,
-    /// Cached compiled matcher (linear-time `regex-automata` or bounded backtracking).
+    /// The compiled pattern, which every expression of the same pattern and flags shares.
     matcher: Arc<CompiledMatcher>,
     /// What the matcher takes of the memory of the script that holds it.
     _held: Option<Arc<Charged>>,
@@ -419,11 +430,12 @@ impl JsRegExp {
 
     /// Executes `re.exec(text)` updating `lastIndex` when `g` or `y` is set.
     pub fn exec(&self, text: &str) -> Option<RegExpMatch> {
-        let mut work = Work::of_script(None);
-        self.exec_within(text, &mut work).ok().flatten()
+        self.exec_within(text, &mut self.own_work(text))
+            .ok()
+            .flatten()
     }
 
-    /// Executes `re.exec(text)` under `host`'s wall-clock, fuel, and backtracking budgets.
+    /// Executes `re.exec(text)` within the time and the memory of `host`.
     pub fn exec_with_host(
         &self,
         text: &str,
@@ -473,20 +485,28 @@ impl JsRegExp {
         self.exec(text).is_some()
     }
 
-    /// Executes `re.test(text)` under `host`'s wall-clock, fuel, and backtracking budgets.
+    /// Executes `re.test(text)` within the time and the memory of `host`.
     pub fn test_with_host(&self, text: &str, host: &HostRuntime) -> Result<bool, SandboxError> {
         Ok(self.exec_with_host(text, host)?.is_some())
     }
 
     /// Matches starting at `byte_offset`, optionally anchored (`sticky`).
     pub fn match_at(&self, text: &str, byte_offset: usize, anchored: bool) -> Option<RegExpMatch> {
-        let mut work = Work::of_script(None);
-        self.match_within(text, byte_offset, anchored, &mut work)
+        self.match_within(text, byte_offset, anchored, &mut self.own_work(text))
             .ok()
             .flatten()
     }
 
-    /// Matches starting at `byte_offset` under `host`'s wall-clock, fuel, and backtracking budgets.
+    /// What the matches may take in `text` that the server itself looks for: only an expression
+    /// that is tried one way after the other could take long.
+    fn own_work(&self, text: &str) -> Work<'static> {
+        match self.matcher.as_ref() {
+            CompiledMatcher::Automata(_) => Work::of_script(None),
+            CompiledMatcher::Backtrack(_) => Work::of_text(text),
+        }
+    }
+
+    /// Matches starting at `byte_offset` within the time and the memory of `host`.
     pub fn match_at_with_host(
         &self,
         text: &str,
@@ -572,7 +592,7 @@ impl JsRegExp {
                 automata.groups(text, byte_offset, anchored, work)
             }
             CompiledMatcher::Backtrack(parsed) => {
-                parsed.match_at_budgeted(text, byte_offset, anchored, work)
+                parsed.match_within(text, byte_offset, anchored, &mut work.visits)
             }
         }
     }
@@ -625,7 +645,7 @@ impl JsRegExp {
         };
         match parsed.linear() {
             Some(linear) => linear.first_match(text),
-            None => parsed.match_at_budgeted(text, 0, false, &mut work),
+            None => parsed.match_within(text, 0, false, &mut work.visits),
         }
     }
 
@@ -641,7 +661,7 @@ impl JsRegExp {
     /// Finds every non-overlapping match in `text`.
     pub fn find_all(&self, text: &str) -> Vec<RegExpMatch> {
         let mut found = Vec::new();
-        let mut matches = self.matches(text, None);
+        let mut matches = self.matches_within(text, self.own_work(text));
         loop {
             match matches.next_match() {
                 Ok(Some(next)) => found.push(next),
@@ -652,8 +672,8 @@ impl JsRegExp {
     }
 
     /// Every non-overlapping match in `text`, one after the other as `match(/.../g)`, `matchAll`,
-    /// `replace(/.../g, ...)`, `replaceAll` and `split` use them, under `host`'s wall-clock, fuel,
-    /// memory, and cumulative backtracking budgets.
+    /// `replace(/.../g, ...)`, `replaceAll` and `split` use them, within the time and the memory of
+    /// `host`.
     pub(crate) fn matches<'a>(
         &'a self,
         text: &'a str,
