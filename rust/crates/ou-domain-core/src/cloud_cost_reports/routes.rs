@@ -119,7 +119,7 @@ async fn caller(
     })?;
     let store = PgService::new(
         Arc::new(SqlxPgExecutor::new(state.reader.pool().clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     let mut query = Map::new();
     query.insert("_id".to_string(), json!(report_id));

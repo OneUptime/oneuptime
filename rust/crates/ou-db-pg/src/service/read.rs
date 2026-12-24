@@ -235,7 +235,7 @@ impl PgService {
         )
         .await?;
         for row in &mut rows {
-            self.decrypt_row(table, row);
+            self.decrypt_for_reader(table, row)?;
             for retired_col in &plan.select_plan.retired_columns {
                 row.insert(retired_col.clone(), Value::Null);
             }

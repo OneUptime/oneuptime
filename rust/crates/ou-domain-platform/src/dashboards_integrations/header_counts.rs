@@ -110,7 +110,7 @@ pub(crate) fn dashboard_pg_service(pool: &sqlx::PgPool, state: &PlatformDomainSt
         encryption_secret: state.config.encryption_secret.clone(),
         previous_encryption_secret: state.config.previous_encryption_secret.clone(),
         rbac: RbacEngine::new().with_billing_enabled(state.config.is_billing_enabled),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), config)
 }

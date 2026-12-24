@@ -263,16 +263,11 @@ pub(crate) fn build_pg_service(
     billing_enabled: bool,
 ) -> PgService {
     let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
-    let secret = if encryption_secret.is_empty() {
-        "oneuptime-test-encryption-secret-key".to_string()
-    } else {
-        encryption_secret.to_string()
-    };
     let config = PgServiceConfig {
-        encryption_secret: secret,
+        encryption_secret: encryption_secret.to_string(),
         previous_encryption_secret: previous_encryption_secret.map(str::to_string),
         rbac: RbacEngine::new().with_billing_enabled(billing_enabled),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     PgService::new(executor, config)
 }

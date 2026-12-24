@@ -47,7 +47,7 @@ impl PgTelemetryServiceStore {
     pub fn new(pool: PgPool) -> Self {
         let pg_service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         ));
         Self {
             pool,

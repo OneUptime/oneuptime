@@ -335,7 +335,7 @@ pub async fn read_platform_lists(
 ) -> Result<PlatformLists, AnalyticsApiError> {
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     let resources = find_pg_table("CloudResource").ok_or_else(|| {
         AnalyticsApiError::Internal("CloudResource missing from Schema-IR".to_string())

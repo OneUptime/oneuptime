@@ -480,7 +480,7 @@ pub fn get_linkable_records(records: Vec<SecurityConnectedRecord>) -> Vec<Securi
 fn root_pg_service(pool: &PgPool) -> PgService {
     PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     )
 }
 

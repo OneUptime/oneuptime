@@ -497,7 +497,7 @@ fn workspace_delivery_provider(workspace_type: &str) -> DeliveryProvider {
 fn records_service_of(pool: &PgPool) -> Arc<ou_db_pg::PgService> {
     Arc::new(ou_db_pg::PgService::new(
         Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-        ou_db_pg::PgServiceConfig::default(),
+        ou_db_pg::PgServiceConfig::without_key(),
     ))
 }
 
