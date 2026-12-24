@@ -241,11 +241,8 @@ impl RbacEngine {
         props: &InteractionProps,
         op: DatabaseRequestType,
     ) -> Result<(), DbError> {
-        if !props.is_root && props.is_read_only_credential && op.is_write() {
-            return Err(DbError::NotAuthorized(
-                "This credential has read-only access and cannot perform write operations."
-                    .to_string(),
-            ));
+        if op.is_write() {
+            props.assert_credential_can_write()?;
         }
         Ok(())
     }

@@ -5,6 +5,7 @@ use super::*;
 use crate::always_ask::{asks_in_every_mode_refusal, find_always_ask_changes};
 use crate::api_calls::assert_key_is_accepted;
 use crate::api_client::{McpApiClient, McpApiResponse};
+use crate::caller::READ_ONLY_CONNECTION_REFUSAL;
 use crate::record_tools::RecordRequest;
 use crate::whoami::{own_project, whoami_answer, WHOAMI_TOOL_NAME};
 use async_trait::async_trait;
@@ -66,9 +67,7 @@ impl InMemoryMcpBackend {
                 .into());
         }
         if tool.is_mutating() && !ctx.can_write {
-            return Err("Read-only credentials cannot execute mutating tools."
-                .to_owned()
-                .into());
+            return Err(READ_ONLY_CONNECTION_REFUSAL.to_owned().into());
         }
         if !tool.required_permissions.is_empty() && !ctx.permissions.is_empty() {
             let holds = |name: &str| {

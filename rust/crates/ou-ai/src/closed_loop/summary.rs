@@ -956,9 +956,7 @@ impl ClosedLoopState {
         request: AutonomyRequest,
         now: DateTime<Utc>,
     ) -> Result<Value, ApprovalError> {
-        if caller.props.is_read_only_credential && !caller.props.is_root {
-            return Err(ApprovalError::not_authorized(READ_ONLY_CREDENTIAL_MESSAGE));
-        }
+        caller.props.assert_credential_can_write()?;
         let task_type = request.task_type;
         let target = request.target_level;
         let can_manage = caller.can_manage_autonomy();

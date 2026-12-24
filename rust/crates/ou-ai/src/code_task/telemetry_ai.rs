@@ -48,7 +48,6 @@ use crate::code_fix::{
     exception_insight_fix, log_insight_fix, metric_insight_fix, trace_insight_fix,
 };
 use crate::daily_limits::to_iso_string;
-use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::telemetry_ai::lanes::{
     fix_task_types, lane_names, TelemetryAiLane, TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY,
 };
@@ -281,11 +280,8 @@ pub(crate) async fn fix(
         Ok(member) => member,
         Err(refusal) => return refusal,
     };
-    if props.is_read_only_credential {
-        return answer(
-            Err(DbError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string())),
-            &props,
-        );
+    if let Err(refused) = props.assert_credential_can_write() {
+        return answer(Err(refused), &props);
     }
     let result = async {
         let insight_id = parse_fix_insight_id(&body)?;

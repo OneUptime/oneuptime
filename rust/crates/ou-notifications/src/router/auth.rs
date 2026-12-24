@@ -9,7 +9,10 @@ use ou_base_api::{
     resolve_user_middleware, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy,
 };
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission, UserType};
+use ou_db_pg::{
+    DbError, InteractionProps, UserPermission, UserTenantAccessPermission, UserType,
+    READ_ONLY_CREDENTIAL_MESSAGE,
+};
 use ou_security::{
     SubscriberNotificationPreviewRateLimit, SubscriberNotificationTestSendRateLimit,
 };
@@ -48,10 +51,6 @@ pub const PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE: &str =
 /// What a request nobody is signed in for is asked (`UserMiddleware.requireUserAuthentication`).
 const AUTHENTICATION_REQUIRED_MESSAGE: &str =
     "Authentication required. Please sign in to access this resource.";
-
-/// What a credential issued for reading only is told where something is changed or sent
-/// (`DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`).
-pub const READ_ONLY_CREDENTIAL_REFUSAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 
 /// Authenticated user & project context resolved for a project-scoped notification route.
 #[derive(Debug, Clone)]
@@ -391,7 +390,7 @@ pub(crate) async fn require_subscriber_preview_caller(
     if action == SubscriberPreviewAction::SendTest && props.is_read_only_credential {
         return refused(
             ExceptionCode::NotAuthorizedException,
-            READ_ONLY_CREDENTIAL_REFUSAL_MESSAGE,
+            READ_ONLY_CREDENTIAL_MESSAGE,
         );
     }
     Ok(ProjectMember {
@@ -495,7 +494,7 @@ pub(crate) async fn require_authenticated_project_member(
     if access.require_write && props.is_read_only_credential {
         return Err(answers::exception_answer(
             ExceptionCode::NotAuthorizedException,
-            READ_ONLY_CREDENTIAL_REFUSAL_MESSAGE,
+            READ_ONLY_CREDENTIAL_MESSAGE,
             request_id,
         ));
     }
@@ -962,7 +961,7 @@ mod auth_unit_tests {
             resp_both.status() == not_auth_status || resp_both.status() == StatusCode::UNAUTHORIZED
         );
 
-        // 4. Read-only MCP delegation credential on a write-requiring route -> READ_ONLY_CREDENTIAL_REFUSAL_MESSAGE
+        // 4. Read-only MCP delegation credential on a write-requiring route -> READ_ONLY_CREDENTIAL_MESSAGE
         let ro_mem = Arc::new(InMemoryAuthResolver::new("auth-unit-secret-ro"));
         ro_mem.set_mcp_oauth_enabled(true);
         ro_mem.add_project(ProjectAuthState {
@@ -1028,7 +1027,7 @@ mod auth_unit_tests {
             return Err("expected read-only credential refusal".into());
         };
         let (_st, ro_body) = read_body_json(resp_ro).await?;
-        assert_eq!(ro_body["error"], READ_ONLY_CREDENTIAL_REFUSAL_MESSAGE);
+        assert_eq!(ro_body["error"], READ_ONLY_CREDENTIAL_MESSAGE);
 
         Ok(())
     }

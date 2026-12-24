@@ -173,7 +173,7 @@ impl Viewer {
         }
         let pages = table("OnCallDutyPolicyExecutionLog")?;
         if !holds_any_permission(&self.props, &self.project_id, pages.create_permissions()) {
-            return Err(AiError::Forbidden(PAGE_NOW_REFUSED_MESSAGE.to_string()));
+            return Err(AiError::NotAuthorized(PAGE_NOW_REFUSED_MESSAGE.to_string()));
         }
         let Some(kind) = kind_of(signal.table()) else {
             return Ok(());
@@ -191,7 +191,7 @@ impl Viewer {
         if is_reached {
             return Ok(());
         }
-        Err(AiError::Forbidden(format!(
+        Err(AiError::NotAuthorized(format!(
             "You do not have permission to {PAGE_NOW_ACTION}. This {} is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.",
             kind.noun
         )))
