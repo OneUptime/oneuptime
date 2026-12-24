@@ -17,6 +17,9 @@ use ou_markdown::{cut_to_length, FeedMarkdown, MarkdownArg, MarkdownText};
 
 use crate::chat_answers::ChatAnswer;
 
+/// The command OneUptime runs with in Slack, unless a workspace gave it another name.
+pub(crate) const SLACK_COMMAND: &str = "/oneuptime";
+
 /// Marks a command may be typed with: "help?", "incident:".
 const MARKS: [char; 5] = [':', ',', '.', '!', '?'];
 

@@ -462,7 +462,7 @@ async fn nobody_else_decides_from_slack() -> TestResult {
     // An account connected to nobody in OneUptime.
     assert_eq!(
         press(&app, STRANGER, APPROVE, &value).await?,
-        "Please connect your Slack account in OneUptime before performing actions."
+        "Connect your Slack account to approve this playbook step"
     );
     // A value signed with another key, or changed by a character.
     let forged = encode_value(&world.round(), "another-installation");

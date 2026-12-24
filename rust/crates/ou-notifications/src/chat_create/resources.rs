@@ -19,7 +19,7 @@ use crate::chat_reader::{id_of, text_of, ChatReader, Row};
 use crate::workspace_channel_members::join_names;
 
 /// The most one incident is linked to by a form.
-const MAX_PICKS: usize = 50;
+pub(crate) const MAX_PICKS: usize = 50;
 
 /// The longest text a search takes. A pasted line still finds what it starts with.
 const MAX_SEARCH_LENGTH: usize = 200;

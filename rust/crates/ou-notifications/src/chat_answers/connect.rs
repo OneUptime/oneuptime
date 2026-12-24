@@ -9,6 +9,8 @@ use crate::connect_requests::{
     ConnectLink, ConnectPress, WorkspaceConnectRequestAgain, WorkspaceConnectRequestAgainKind,
     WorkspacePendingActionKind,
 };
+use crate::workspace_ask_to_connect::CONNECT_ACTION_ID;
+use crate::workspace_bot_posts::PostBlock;
 use crate::workspace_refusal::workspace_display_name;
 
 /// What to press or type again: "press **Add Note** again".
@@ -85,6 +87,15 @@ const fn promise(kind: WorkspacePendingActionKind) -> &'static str {
         Kind::MarkAsComplete => "marks it as complete",
         Kind::SavePrivateNote | Kind::SavePublicNote => "saves it",
         Kind::ApprovePublicNote => "approves it",
+    }
+}
+
+/// The button that connects somebody's account: a link to their settings.
+pub(crate) fn connect_button(workspace: WorkspaceType, url: &str) -> PostBlock {
+    PostBlock::LinkButton {
+        title: format!("Connect {} account", workspace_display_name(workspace)),
+        action_id: CONNECT_ACTION_ID.to_owned(),
+        url: url.to_owned(),
     }
 }
 
