@@ -1,0 +1,372 @@
+[
+ {
+  "name": "in a cluster, with everything the chart sets",
+  "env": {
+   "ONEUPTIME_KUBERNETES_CLUSTER_NAME": "Prod-EU",
+   "ONEUPTIME_INGESTION_KEY": "ingestion-key",
+   "KUBERNETES_SERVICE_HOST": "10.96.0.1",
+   "KUBERNETES_SERVICE_PORT": "443",
+   "ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION": "14.0.8",
+   "ONEUPTIME_KUBECTL_ALLOW_WRITES": "true",
+   "ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS": " True ",
+   "ONEUPTIME_KUBECTL_WRITE_NAMESPACES": "Web, api,,web",
+   "ONEUPTIME_RUNNER_POD_NAMESPACE": "OneUptime-Agent"
+  },
+  "hasToken": true,
+  "kubectl": {
+   "exitCode": 0,
+   "stdout": "{\"clientVersion\":{\"gitVersion\":\"v1.31.2\"},\"kustomizeVersion\":\"v5.5.0\"}"
+  },
+  "says": [
+   "arch",
+   "hostname",
+   "kubernetes",
+   "platform",
+   "release"
+  ],
+  "kubernetes": {
+   "clusterIdentifier": "Prod-EU",
+   "inCluster": true,
+   "allowWrites": true,
+   "kubectlVersion": "v1.31.2",
+   "agentChartVersion": "14.0.8",
+   "writeNamespaces": [
+    "web",
+    "api"
+   ],
+   "podNamespace": "oneuptime-agent",
+   "allowNodeOperations": true
+  },
+  "asksKubectl": [
+   {
+    "program": "kubectl",
+    "args": [
+     "version",
+     "--client",
+     "-o",
+     "json"
+    ],
+    "env": [
+     "HOME",
+     "KUBECTL_KUBERC",
+     "KUBERC",
+     "PATH"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "in a cluster, with nothing set",
+  "env": {
+   "ONEUPTIME_KUBERNETES_CLUSTER_NAME": "Prod-EU",
+   "ONEUPTIME_INGESTION_KEY": "ingestion-key",
+   "KUBERNETES_SERVICE_HOST": "10.96.0.1",
+   "KUBERNETES_SERVICE_PORT": "443"
+  },
+  "hasToken": true,
+  "kubectl": null,
+  "says": [
+   "arch",
+   "hostname",
+   "kubernetes",
+   "platform",
+   "release"
+  ],
+  "kubernetes": {
+   "clusterIdentifier": "Prod-EU",
+   "inCluster": true,
+   "allowWrites": false,
+   "writeNamespaces": [],
+   "allowNodeOperations": false
+  },
+  "asksKubectl": [
+   {
+    "program": "kubectl",
+    "args": [
+     "version",
+     "--client",
+     "-o",
+     "json"
+    ],
+    "env": [
+     "HOME",
+     "KUBECTL_KUBERC",
+     "KUBERC",
+     "PATH"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "in a cluster, no node operations",
+  "env": {
+   "ONEUPTIME_KUBERNETES_CLUSTER_NAME": "Prod-EU",
+   "ONEUPTIME_INGESTION_KEY": "ingestion-key",
+   "KUBERNETES_SERVICE_HOST": "10.96.0.1",
+   "KUBERNETES_SERVICE_PORT": "443",
+   "ONEUPTIME_KUBECTL_ALLOW_WRITES": "true",
+   "ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS": "false"
+  },
+  "hasToken": true,
+  "kubectl": {
+   "exitCode": 0,
+   "stdout": "{\"clientVersion\":{\"gitVersion\":\"v1.30.0\"},\"kustomizeVersion\":\"v5.5.0\"}"
+  },
+  "says": [
+   "arch",
+   "hostname",
+   "kubernetes",
+   "platform",
+   "release"
+  ],
+  "kubernetes": {
+   "clusterIdentifier": "Prod-EU",
+   "inCluster": true,
+   "allowWrites": true,
+   "kubectlVersion": "v1.30.0",
+   "writeNamespaces": [],
+   "allowNodeOperations": false
+  },
+  "asksKubectl": [
+   {
+    "program": "kubectl",
+    "args": [
+     "version",
+     "--client",
+     "-o",
+     "json"
+    ],
+    "env": [
+     "HOME",
+     "KUBECTL_KUBERC",
+     "KUBERC",
+     "PATH"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "in a cluster, node operations without writes",
+  "env": {
+   "ONEUPTIME_KUBERNETES_CLUSTER_NAME": "Prod-EU",
+   "ONEUPTIME_INGESTION_KEY": "ingestion-key",
+   "KUBERNETES_SERVICE_HOST": "10.96.0.1",
+   "KUBERNETES_SERVICE_PORT": "443",
+   "ONEUPTIME_KUBECTL_ALLOW_WRITES": "no",
+   "ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS": "true"
+  },
+  "hasToken": true,
+  "kubectl": {
+   "exitCode": 1,
+   "stdout": "{\"clientVersion\":{\"gitVersion\":\"v1.30.0\"},\"kustomizeVersion\":\"v5.5.0\"}"
+  },
+  "says": [
+   "arch",
+   "hostname",
+   "kubernetes",
+   "platform",
+   "release"
+  ],
+  "kubernetes": {
+   "clusterIdentifier": "Prod-EU",
+   "inCluster": true,
+   "allowWrites": false,
+   "writeNamespaces": [],
+   "allowNodeOperations": false
+  },
+  "asksKubectl": [
+   {
+    "program": "kubectl",
+    "args": [
+     "version",
+     "--client",
+     "-o",
+     "json"
+    ],
+    "env": [
+     "HOME",
+     "KUBECTL_KUBERC",
+     "KUBERC",
+     "PATH"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "in a cluster, without a ServiceAccount",
+  "env": {
+   "ONEUPTIME_KUBERNETES_CLUSTER_NAME": "Prod-EU",
+   "ONEUPTIME_INGESTION_KEY": "ingestion-key",
+   "KUBERNETES_SERVICE_HOST": "10.96.0.1",
+   "KUBERNETES_SERVICE_PORT": "443"
+  },
+  "hasToken": false,
+  "kubectl": {
+   "exitCode": 0,
+   "stdout": "no JSON"
+  },
+  "says": [
+   "arch",
+   "hostname",
+   "kubernetes",
+   "platform",
+   "release"
+  ],
+  "kubernetes": {
+   "clusterIdentifier": "Prod-EU",
+   "inCluster": false,
+   "allowWrites": false,
+   "writeNamespaces": [],
+   "allowNodeOperations": false
+  },
+  "asksKubectl": [
+   {
+    "program": "kubectl",
+    "args": [
+     "version",
+     "--client",
+     "-o",
+     "json"
+    ],
+    "env": [
+     "HOME",
+     "KUBECTL_KUBERC",
+     "KUBERC",
+     "PATH"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "in a cluster, without its API server",
+  "env": {
+   "ONEUPTIME_KUBERNETES_CLUSTER_NAME": "Prod-EU",
+   "ONEUPTIME_INGESTION_KEY": "ingestion-key",
+   "KUBERNETES_SERVICE_HOST": "10.96.0.1"
+  },
+  "hasToken": true,
+  "kubectl": {
+   "exitCode": 0,
+   "stdout": "{\"clientVersion\":{\"gitVersion\":\"v1.30.0\"},\"kustomizeVersion\":\"v5.5.0\"}"
+  },
+  "says": [
+   "arch",
+   "hostname",
+   "kubernetes",
+   "platform",
+   "release"
+  ],
+  "kubernetes": {
+   "clusterIdentifier": "Prod-EU",
+   "inCluster": false,
+   "allowWrites": false,
+   "kubectlVersion": "v1.30.0",
+   "writeNamespaces": [],
+   "allowNodeOperations": false
+  },
+  "asksKubectl": [
+   {
+    "program": "kubectl",
+    "args": [
+     "version",
+     "--client",
+     "-o",
+     "json"
+    ],
+    "env": [
+     "HOME",
+     "KUBECTL_KUBERC",
+     "KUBERC",
+     "PATH"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "a project's own, in a pod of a cluster it names",
+  "env": {
+   "ONEUPTIME_RUNNER_ID": "5b1f0a0e-00aa-4c1e-9a1e-0000000000a1",
+   "ONEUPTIME_RUNNER_KEY": "runner-key",
+   "KUBERNETES_SERVICE_HOST": "10.96.0.1",
+   "KUBERNETES_SERVICE_PORT": "443",
+   "ONEUPTIME_KUBERNETES_CLUSTER_NAME": "Prod-EU",
+   "ONEUPTIME_INGESTION_KEY": "ingestion-key",
+   "ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION": "14.0.8",
+   "ONEUPTIME_RUNNER_POD_NAMESPACE": "tools"
+  },
+  "hasToken": true,
+  "kubectl": {
+   "exitCode": 0,
+   "stdout": "{\"clientVersion\":{\"gitVersion\":\"v1.31.2\"},\"kustomizeVersion\":\"v5.5.0\"}"
+  },
+  "says": [
+   "arch",
+   "codeAgentSandbox",
+   "hostname",
+   "kubernetes",
+   "platform",
+   "release"
+  ],
+  "kubernetes": {
+   "inCluster": false,
+   "allowWrites": true,
+   "allowNodeOperations": true,
+   "writeNamespaces": []
+  },
+  "asksKubectl": []
+ },
+ {
+  "name": "a project's own, with limits",
+  "env": {
+   "ONEUPTIME_RUNNER_ID": "5b1f0a0e-00aa-4c1e-9a1e-0000000000a1",
+   "ONEUPTIME_RUNNER_KEY": "runner-key",
+   "ONEUPTIME_KUBECTL_ALLOW_WRITES": "true",
+   "ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS": "off",
+   "ONEUPTIME_KUBECTL_WRITE_NAMESPACES": "web"
+  },
+  "hasToken": false,
+  "kubectl": null,
+  "says": [
+   "arch",
+   "codeAgentSandbox",
+   "hostname",
+   "kubernetes",
+   "platform",
+   "release"
+  ],
+  "kubernetes": {
+   "inCluster": false,
+   "allowWrites": true,
+   "allowNodeOperations": false,
+   "writeNamespaces": [
+    "web"
+   ]
+  },
+  "asksKubectl": []
+ },
+ {
+  "name": "a project's own, without writes",
+  "env": {
+   "ONEUPTIME_RUNNER_ID": "5b1f0a0e-00aa-4c1e-9a1e-0000000000a1",
+   "ONEUPTIME_RUNNER_KEY": "runner-key",
+   "ONEUPTIME_KUBECTL_ALLOW_WRITES": "readonly"
+  },
+  "hasToken": false,
+  "kubectl": null,
+  "says": [
+   "arch",
+   "codeAgentSandbox",
+   "hostname",
+   "kubernetes",
+   "platform",
+   "release"
+  ],
+  "kubernetes": {
+   "inCluster": false,
+   "allowWrites": false,
+   "allowNodeOperations": false,
+   "writeNamespaces": []
+  },
+  "asksKubectl": []
+ }
+]

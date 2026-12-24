@@ -37,6 +37,7 @@ use tracing::Instrument as _;
 use url::Url;
 use uuid::Uuid;
 
+mod host_info;
 mod ingest_client;
 mod job_lifecycle;
 mod runtime_loop;
@@ -171,6 +172,14 @@ pub enum RunnerRuntimeError {
     /// Network or HTTP error talking to OneUptime server.
     #[error("runner ingest error: {0}")]
     Ingest(String),
+    /// OneUptime answered a heartbeat, and refused it.
+    #[error("runner ingest error: {reason}")]
+    Refused {
+        /// The status it answered.
+        status: u16,
+        /// `HTTP` and that status.
+        reason: String,
+    },
     /// Failed to bind metrics server.
     #[error("metrics server bind error: {0}")]
     Bind(String),
@@ -182,7 +191,10 @@ impl RunnerRuntimeError {
     /// it is not ready.
     pub fn reason(&self) -> &str {
         match self {
-            Self::Config(reason) | Self::Ingest(reason) | Self::Bind(reason) => reason,
+            Self::Config(reason)
+            | Self::Ingest(reason)
+            | Self::Refused { reason, .. }
+            | Self::Bind(reason) => reason,
         }
     }
 }

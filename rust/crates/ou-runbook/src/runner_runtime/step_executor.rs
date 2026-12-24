@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncRead;
 use tokio::process::Command;
+use tokio::sync::OnceCell;
 
 // ============================================================================
 // Step Executors (Bash, JavaScript, Kubectl/Kubernetes, SSH, McpProxy)
@@ -579,6 +580,8 @@ pub struct RunnerStepExecutor {
     pub ssh_transport: Arc<dyn SshTransport>,
     /// Optional kubectl binary path override (defaults to `"kubectl"`).
     pub kubectl_binary: String,
+    /// The version it says it has, once it was asked.
+    pub(super) kubectl_version: OnceCell<Option<String>>,
     /// Where the pod's ServiceAccount is mounted (defaults to
     /// `SERVICE_ACCOUNT_DIR`), for the Kubernetes agent's in-cluster Runner.
     pub service_account_dir: PathBuf,
@@ -633,6 +636,7 @@ impl RunnerStepExecutor {
             runner_key: runner_key.into(),
             dynamic_runner_key: RwLock::new(None),
             kubectl_binary: "kubectl".to_string(),
+            kubectl_version: OnceCell::new(),
             service_account_dir: PathBuf::from(SERVICE_ACCOUNT_DIR),
             work_dir: None,
             base_env_override: None,
@@ -772,7 +776,7 @@ impl RunnerStepExecutor {
 
     /// The environment a step's command starts from: the override, or the
     /// Runner's own process environment.
-    fn base_environment(&self) -> BTreeMap<String, String> {
+    pub(super) fn base_environment(&self) -> BTreeMap<String, String> {
         match &self.base_env_override {
             Some(env) => env.clone(),
             None => lossy_environment(std::env::vars_os().collect()),
@@ -1107,6 +1111,17 @@ impl RunnerStepExecutor {
         posture
     }
 
+    /// The API server of the cluster this Runner's pod is in, when it is the Kubernetes agent's
+    /// in-cluster Runner and has its pod's ServiceAccount (Node's `canUseOwnServiceAccount`).
+    pub(super) fn own_api_server(
+        &self,
+        base_env: &BTreeMap<String, String>,
+    ) -> Option<(String, String)> {
+        in_cluster_api_server(base_env)
+            .filter(|_| self.config.is_kubernetes_agent_mode)
+            .filter(|_| self.service_account_dir.join("token").is_file())
+    }
+
     /// The kubeconfig of a kubectl job that carries no credential: its
     /// pod's own ServiceAccount, which only the Kubernetes agent's
     /// in-cluster Runner of the very cluster the job names may use; or why
@@ -1118,10 +1133,7 @@ impl RunnerStepExecutor {
         job: &ClaimedRunnerJob,
         base_env: &BTreeMap<String, String>,
     ) -> Result<String, String> {
-        let api_server = in_cluster_api_server(base_env)
-            .filter(|_| self.service_account_dir.join("token").is_file())
-            .filter(|_| self.config.is_kubernetes_agent_mode);
-        let Some((host, port)) = api_server else {
+        let Some((host, port)) = self.own_api_server(base_env) else {
             return Err("This kubectl command has no Kubernetes credential, and only the in-cluster Runner installed by the Kubernetes agent chart may run kubectl with its pod's own ServiceAccount — this Runner is not that Runner (or is not running inside a cluster). Install the Kubernetes AI agent in that cluster (it ships with the Kubernetes agent chart: helm upgrade ... --reset-then-reuse-values --set aiAgent.enabled=true), or reach the cluster through a Runner with a Kubernetes credential.".to_string());
         };
         let job_cluster = payload_cluster_identifier(&job.payload);

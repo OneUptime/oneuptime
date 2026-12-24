@@ -12,6 +12,7 @@ use ou_runtime::own_telemetry::{
     otlp_logs_request, otlp_spans_request, DeltaTemporality, OtlpLogRecord, OtlpResourceAttribute,
     OtlpSignal, OwnTelemetryCollector,
 };
+use parking_lot::RwLock;
 use reqwest::header::{
     HeaderMap as ReqwestHeaderMap, HeaderName as ReqwestHeaderName,
     HeaderValue as ReqwestHeaderValue, CONTENT_TYPE as REQWEST_CONTENT_TYPE,
@@ -786,12 +787,20 @@ pub(super) fn runner_ingest_endpoint(base_url: &Url, route: &str) -> Url {
     url
 }
 
+/// Who a Runner is to OneUptime.
+#[derive(Clone)]
+struct RunnerIdentity {
+    id: Uuid,
+    key: String,
+}
+
 /// HTTP client talking to `/runner-ingest/*` with same-server redirect protection.
 #[derive(Clone)]
 pub struct RunnerIngestClient {
     base_url: Url,
-    runner_id: Uuid,
-    runner_key: String,
+    /// Shared by the client's clones: an in-cluster Runner that registers again gets another
+    /// key, and a job it is running is reported with that one.
+    identity: Arc<RwLock<RunnerIdentity>>,
     http: reqwest::Client,
     result_base_delay_ms: u64,
     result_max_delay_ms: u64,
@@ -802,7 +811,7 @@ impl fmt::Debug for RunnerIngestClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunnerIngestClient")
             .field("base_url", &self.base_url.as_str())
-            .field("runner_id", &self.runner_id)
+            .field("runner_id", &self.identity.read().id)
             .finish_non_exhaustive()
     }
 }
@@ -842,8 +851,10 @@ impl RunnerIngestClient {
 
         Ok(Self {
             base_url: parsed,
-            runner_id,
-            runner_key,
+            identity: Arc::new(RwLock::new(RunnerIdentity {
+                id: runner_id,
+                key: runner_key,
+            })),
             http,
             result_base_delay_ms: RESULT_SUBMIT_BASE_DELAY_MS,
             result_max_delay_ms: RESULT_SUBMIT_MAX_DELAY_MS,
@@ -853,12 +864,15 @@ impl RunnerIngestClient {
     /// Registers a legacy kubernetes-agent chart (14.0.2–14.0.8) in-cluster Runner
     /// via `POST {oneuptime_url}/runner-ingest/register-kubernetes-agent`, exchanging
     /// the project's telemetry ingestion key (`x-oneuptime-token`) and cluster name
-    /// for a server-issued Runner identity and rotated key.
+    /// for a server-issued Runner identity and rotated key. `posture` is what the Runner
+    /// may do in its cluster, as its heartbeats say it. A Runner that shows the key it has
+    /// (`previous_runner_key`) need not wait until its last heartbeat is old.
     pub fn register_kubernetes_agent<'a>(
         oneuptime_url: &'a str,
         cluster_name: &'a str,
         ingestion_key: &'a str,
-        config: &'a RunnerConfig,
+        runner_version: &'a str,
+        posture: &'a Map<String, Value>,
         previous_runner_key: Option<&'a str>,
         roots: Option<&'a TrustRoots>,
     ) -> BoxedFuture<'a, Result<RegisteredKubernetesAgentIdentity, KubernetesAgentRegistrationError>>
@@ -867,7 +881,8 @@ impl RunnerIngestClient {
             oneuptime_url,
             cluster_name,
             ingestion_key,
-            config,
+            runner_version,
+            posture,
             previous_runner_key,
             roots,
         ))
@@ -877,7 +892,8 @@ impl RunnerIngestClient {
         oneuptime_url: &str,
         cluster_name: &str,
         ingestion_key: &str,
-        config: &RunnerConfig,
+        runner_version: &str,
+        posture: &Map<String, Value>,
         previous_runner_key: Option<&str>,
         roots: Option<&TrustRoots>,
     ) -> Result<RegisteredKubernetesAgentIdentity, KubernetesAgentRegistrationError> {
@@ -899,21 +915,13 @@ impl RunnerIngestClient {
                 retry_after: None,
             }
         })?;
-        let mut payload = json!({
-            "clusterName": cluster_name,
-            "agentVersion": config.runner_version,
-            "allowWrites": config.kubectl_posture.allow_writes,
-            "allowNodeOperations": config.kubectl_posture.allow_node_operations,
-            "writeNamespaces": config.kubectl_posture.write_namespaces,
-        });
-        if let Some(ref ns) = config.kubectl_posture.runner_pod_namespace {
-            payload["podNamespace"] = json!(ns);
-        }
-        if let Some(ref chart_version) = config.kubernetes_agent_chart_version {
-            payload["agentChartVersion"] = json!(chart_version);
-        }
+        let mut payload = posture.clone();
+        // Which cluster it is in, the registration itself says.
+        payload.retain(|field, _| !["inCluster", "clusterIdentifier"].contains(&field.as_str()));
+        payload.insert("clusterName".to_string(), json!(cluster_name));
+        payload.insert("agentVersion".to_string(), json!(runner_version));
         if let Some(prev) = previous_runner_key.filter(|k| !k.is_empty()) {
-            payload["previousRunnerKey"] = json!(prev);
+            payload.insert("previousRunnerKey".to_string(), json!(prev));
         }
 
         let resp = http
@@ -1006,9 +1014,17 @@ impl RunnerIngestClient {
         self
     }
 
-    /// Returns this Runner's key (for Runner-side redaction).
-    pub fn runner_key(&self) -> &str {
-        &self.runner_key
+    /// The key this Runner has now.
+    pub fn runner_key(&self) -> String {
+        self.identity.read().key.clone()
+    }
+
+    /// Goes on, with every clone of this client, as the Runner it was registered as again.
+    pub(super) fn goes_on_as(&self, runner_id: Uuid, runner_key: String) {
+        *self.identity.write() = RunnerIdentity {
+            id: runner_id,
+            key: runner_key,
+        };
     }
 
     /// `{ONEUPTIME_URL}/runner-ingest{route}`: appended to the address's own
@@ -1019,9 +1035,10 @@ impl RunnerIngestClient {
     }
 
     fn auth_body(&self, extra: Value) -> Value {
+        let RunnerIdentity { id, key } = self.identity.read().clone();
         let mut map = Map::new();
-        map.insert("agentId".to_string(), json!(self.runner_id.to_string()));
-        map.insert("agentKey".to_string(), json!(self.runner_key));
+        map.insert("agentId".to_string(), json!(id.to_string()));
+        map.insert("agentKey".to_string(), json!(key));
         // Every caller hands an object; its keys follow the Runner's own.
         map.extend(serde_json::from_value::<Map<String, Value>>(extra).unwrap_or_default());
         Value::Object(map)
@@ -1061,10 +1078,11 @@ impl RunnerIngestClient {
             .map_err(ingest_error)?;
 
         if !resp.status().is_success() {
-            return Err(RunnerRuntimeError::Ingest(format!(
-                "HTTP {}",
-                resp.status().as_u16()
-            )));
+            let status = resp.status().as_u16();
+            return Err(RunnerRuntimeError::Refused {
+                status,
+                reason: format!("HTTP {status}"),
+            });
         }
         let answer: Value = resp.json().await.unwrap_or_default();
         Ok(RunnerHeartbeatReply::from_answer(&answer))

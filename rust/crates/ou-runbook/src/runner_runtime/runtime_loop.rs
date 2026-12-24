@@ -3,6 +3,7 @@
 use super::*;
 use crate::code_agent::{CodeFixBackendClient, RunnerSandboxDriver, RUNNER_SANDBOX_HOST_INFO_KEY};
 use crate::governance::{RunbookStepType, RunnerJobOrigin};
+use crate::js_step_sandbox::GLOBAL_RUNNER_SANDBOX_HOST_INFO_KEY;
 use crate::step_dirs::{reclaim_step_dirs, remove_step_dirs};
 use axum::{routing::get, Router};
 use chrono::Utc;
@@ -10,7 +11,7 @@ use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied
 use ou_runtime::own_telemetry::{
     describe_serve_failure, OwnTelemetryCollector, OWN_TELEMETRY_INTERNAL_TARGET,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -18,6 +19,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{watch, Semaphore};
+
+/// After how many heartbeats in a row that refused its key an in-cluster Runner registers again
+/// (Node's `REREGISTER_AFTER_REJECTED_HEARTBEATS`): somebody reset the key, or deleted the Runner.
+const REGISTERS_AGAIN_AFTER_REFUSALS: u32 = 3;
+/// How often it tries before it goes on with the key it has, until as many heartbeats are
+/// refused again (`REREGISTER_MAX_ATTEMPTS`).
+const REGISTERS_AGAIN_MAX_ATTEMPTS: u32 = 5;
+/// The longest a registration waits before it is tried again, whatever the server asks for: the
+/// Runner in its way may sign off sooner (`kubernetesAgentMaxRetryIntervalInSeconds`).
+const MAX_REGISTRATION_WAIT: Duration = Duration::from_secs(60);
+/// How long a Runner that is told to stop waits for the answer to its registration
+/// (`HEARTBEAT_STOP_MAX_WAIT_MS`).
+const REGISTRATION_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 /// Production Runner runtime orchestrating all 3 concurrent loops (`Heartbeat`,
 /// `PollRunbookWork`, and `PollCodeFixWork`), legacy kubernetes-agent registration
@@ -188,10 +202,7 @@ impl RunnerRuntime {
         let standing = self.executor.standing.clone();
         let otlp_metrics_task = self.spawn_otlp_export_task(started_at, shutdown_rx.clone());
 
-        let Some(ingest_client) = self
-            .establish_ingest_client(&standing, &mut shutdown_rx)
-            .await?
-        else {
+        let Some(ingest_client) = self.establish_ingest_client(&mut shutdown_rx).await? else {
             drain_background_tasks(
                 otlp_metrics_task,
                 &mut prometheus_task,
@@ -222,6 +233,7 @@ impl RunnerRuntime {
         // told so there.
         let mut is_told_what_it_is = self.ingest_client.is_none();
         let mut unanswered_heartbeats: u32 = 0;
+        let mut refusals_in_a_row: u32 = 0;
 
         loop {
             tokio::select! {
@@ -232,16 +244,27 @@ impl RunnerRuntime {
                     break;
                 }
                 _ = hb_interval.tick() => {
-                    let is_answered = self
+                    let sent = self
                         .send_heartbeat_tick(&ingest_client, &standing, &mut last_heartbeat_error)
                         .await;
-                    if is_answered {
+                    if let Err(error) = sent {
+                        refusals_in_a_row += u32::from(is_key_refused(&error));
+                        if !is_told_what_it_is {
+                            // Asked again soon, not a whole interval later: a Runner that
+                            // starts before its server has work waiting for it.
+                            unanswered_heartbeats = unanswered_heartbeats.saturating_add(1);
+                            hb_interval.reset_after(self.delay_after_failures(unanswered_heartbeats));
+                        }
+                    } else {
                         is_told_what_it_is = true;
-                    } else if !is_told_what_it_is {
-                        // Asked again soon, not a whole interval later: a Runner that
-                        // starts before its server has work waiting for it.
-                        unanswered_heartbeats = unanswered_heartbeats.saturating_add(1);
-                        hb_interval.reset_after(self.delay_after_failures(unanswered_heartbeats));
+                        refusals_in_a_row = 0;
+                    }
+                    if refusals_in_a_row >= REGISTERS_AGAIN_AFTER_REFUSALS {
+                        refusals_in_a_row = 0;
+                        self.register_again(&ingest_client, &mut shutdown_rx).await;
+                        // Counted from now on: the heartbeats that were due meanwhile are not
+                        // sent all at once.
+                        hb_interval.reset();
                     }
                 }
                 _ = &mut poll_sleep, if is_told_what_it_is => {
@@ -379,7 +402,6 @@ impl RunnerRuntime {
 
     async fn establish_ingest_client(
         &self,
-        standing: &RunnerStanding,
         shutdown_rx: &mut watch::Receiver<bool>,
     ) -> Result<Option<RunnerIngestClient>, RunnerRuntimeError> {
         // Establish RunnerIngestClient: immediately for static credentials, or via
@@ -401,27 +423,75 @@ impl RunnerRuntime {
             cluster = %cluster_name,
             "{KUBERNETES_AGENT_REGISTRATION_DEPRECATED_WARNING}"
         );
+        let Some(identity) = self
+            .register(cluster_name, ingestion_key, None, shutdown_rx)
+            .await
+        else {
+            return Ok(None);
+        };
+        RunnerIngestClient::trusting(
+            &self.config.oneuptime_url,
+            identity.runner_id,
+            identity.runner_key,
+            &self.executor.trust_roots,
+        )
+        .map(Some)
+    }
+
+    /// Registers an in-cluster Runner again whose key OneUptime refuses, with the key it had;
+    /// what it is running goes on with the new one (Node's `HeartbeatLoop.onRejected`). A Runner
+    /// of a project's own has the key an operator gave it, and nothing to register with.
+    async fn register_again(
+        &self,
+        ingest_client: &RunnerIngestClient,
+        shutdown_rx: &mut watch::Receiver<bool>,
+    ) {
+        let RunnerRegistrationMode::KubernetesAgent {
+            ref cluster_name,
+            ref ingestion_key,
+        } = self.registration_mode
+        else {
+            return;
+        };
+        tracing::warn!(
+            cluster = %cluster_name,
+            "OneUptime refuses this Runner's heartbeats ({REGISTERS_AGAIN_AFTER_REFUSALS} in a row): registering the Kubernetes agent's Runner again with the ingestion key"
+        );
+        let key = ingest_client.runner_key();
+        let registered = self
+            .register(cluster_name, ingestion_key, Some(&key), shutdown_rx)
+            .await;
+        if let Some(identity) = registered {
+            ingest_client.goes_on_as(identity.runner_id, identity.runner_key);
+        }
+    }
+
+    /// Registers this in-cluster Runner: a Runner that has no key yet until it is answered, one
+    /// that shows the key it had (`previous_key`) a few times. None when it was not registered,
+    /// or is told to stop.
+    async fn register(
+        &self,
+        cluster_name: &str,
+        ingestion_key: &str,
+        previous_key: Option<&str>,
+        shutdown_rx: &mut watch::Receiver<bool>,
+    ) -> Option<RegisteredKubernetesAgentIdentity> {
+        let standing = &self.executor.standing;
+        let posture = self.executor.kubernetes_posture().await;
         let mut reg_failures: u32 = 0;
         let mut last_reg_error: Option<String> = None;
-        loop {
-            if *shutdown_rx.borrow() {
-                return Ok(None);
-            }
-            let attempt = tokio::select! {
-                biased;
-                _ = wait_for_shutdown(shutdown_rx) => None,
-                res = RunnerIngestClient::register_kubernetes_agent(
-                    &self.config.oneuptime_url,
-                    cluster_name,
-                    ingestion_key,
-                    &self.config,
-                    None,
-                    Some(&self.executor.trust_roots),
-                ) => Some(res),
-            };
-            match attempt {
-                None => return Ok(None),
-                Some(Ok(identity)) => {
+        while !*shutdown_rx.borrow() {
+            let registration = RunnerIngestClient::register_kubernetes_agent(
+                &self.config.oneuptime_url,
+                cluster_name,
+                ingestion_key,
+                &self.config.runner_version,
+                &posture,
+                previous_key,
+                Some(&self.executor.trust_roots),
+            );
+            match answer_or_stop(registration, shutdown_rx).await? {
+                Ok(identity) => {
                     self.executor.set_runner_key(identity.runner_key.clone());
                     standing.note_heartbeat(&RunnerHeartbeatReply {
                         capabilities: identity.capabilities,
@@ -436,15 +506,9 @@ impl RunnerRuntime {
                         binding_state = identity.binding_state.as_deref().unwrap_or("unknown"),
                         "Registered legacy kubernetes-agent Runner with OneUptime"
                     );
-                    let client = RunnerIngestClient::trusting(
-                        &self.config.oneuptime_url,
-                        identity.runner_id,
-                        identity.runner_key,
-                        &self.executor.trust_roots,
-                    )?;
-                    return Ok(Some(client));
+                    return Some(identity);
                 }
-                Some(Err(err)) => {
+                Err(err) => {
                     reg_failures = reg_failures.saturating_add(1);
                     self.metrics.note_heartbeat_failed(&err.message);
                     if last_reg_error.as_deref() != Some(err.message.as_str()) {
@@ -457,17 +521,26 @@ impl RunnerRuntime {
                         );
                         last_reg_error = Some(err.message.clone());
                     }
-                    let wait = err
-                        .retry_after
-                        .unwrap_or_else(|| self.delay_after_failures(reg_failures));
+                    if previous_key.is_some() && reg_failures >= REGISTERS_AGAIN_MAX_ATTEMPTS {
+                        tracing::error!(
+                            cluster = %cluster_name,
+                            "Could not register the Kubernetes agent's Runner again after {REGISTERS_AGAIN_MAX_ATTEMPTS} attempts. It goes on with the key it has and tries again while OneUptime refuses it. Check oneuptime.apiKey on the Kubernetes agent chart."
+                        );
+                        return None;
+                    }
+                    let wait = err.retry_after.map_or_else(
+                        || self.delay_after_failures(reg_failures),
+                        |asked| asked.min(MAX_REGISTRATION_WAIT),
+                    );
                     tokio::select! {
                         biased;
-                        _ = wait_for_shutdown(shutdown_rx) => return Ok(None),
+                        _ = wait_for_shutdown(shutdown_rx) => return None,
                         () = tokio::time::sleep(wait) => {}
                     }
                 }
             }
         }
+        None
     }
 
     /// How long to wait after `failures` tries in a row that failed: the poll
@@ -482,24 +555,24 @@ impl RunnerRuntime {
         )
     }
 
-    /// Sends one heartbeat and takes in what OneUptime says; whether it answered.
+    /// Sends one heartbeat and takes in what OneUptime says, or tells why it said nothing.
     async fn send_heartbeat_tick(
         &self,
         ingest_client: &RunnerIngestClient,
         standing: &RunnerStanding,
         last_heartbeat_error: &mut Option<String>,
-    ) -> bool {
+    ) -> Result<(), RunnerRuntimeError> {
         // What the server says replaces what it said before; an
         // answer that says nothing of one leaves it (Node's
         // Heartbeat job). The executor reads the same standing.
-        let mut sandbox_cfg = self.config.sandbox_config();
-        sandbox_cfg.require_isolated_sandbox = standing.is_global_runner();
-        let sandbox_report = RunnerSandboxDriver::new(sandbox_cfg).capability_report(true);
-        let mut host_info = json!({
-            "sandboxMode": self.config.sandbox_mode,
-            "isKubernetesAgentMode": self.config.is_kubernetes_agent_mode,
-            RUNNER_SANDBOX_HOST_INFO_KEY: sandbox_report,
-        });
+        let mut host_info = self.executor.host_info().await;
+        // Where the commands of code fixes run, which an in-cluster Runner never takes.
+        if !self.config.is_kubernetes_agent_mode {
+            let mut sandbox_cfg = self.config.sandbox_config();
+            sandbox_cfg.require_isolated_sandbox = standing.is_global_runner();
+            let report = RunnerSandboxDriver::new(sandbox_cfg).capability_report(true);
+            host_info.insert(RUNNER_SANDBOX_HOST_INFO_KEY.to_string(), json!(report));
+        }
         // A global Runner says how it keeps each project's JavaScript steps apart:
         // whether a step gets a user of its own and no network, and why not. Decided
         // once, as soon as the server says this is a global Runner, so the Admin
@@ -507,13 +580,13 @@ impl RunnerRuntime {
         // change (Node's Heartbeat getHostInfo).
         if standing.is_global_runner() {
             if let Some(report) = self.executor.js_evaluator.sandbox_report().await {
-                host_info[crate::js_step_sandbox::GLOBAL_RUNNER_SANDBOX_HOST_INFO_KEY] = report;
+                host_info.insert(GLOBAL_RUNNER_SANDBOX_HOST_INFO_KEY.to_string(), report);
             }
         }
         match ingest_client
             .heartbeat(
                 &self.config.runner_version,
-                host_info,
+                Value::Object(host_info),
                 self.config.takes_code_fixes(),
             )
             .await
@@ -526,7 +599,7 @@ impl RunnerRuntime {
                 standing.note_heartbeat(&reply);
                 Self::follow_raised_log_level(self.raised_logs.as_ref(), &reply);
                 *self.metrics.capabilities.write() = standing.capabilities();
-                true
+                Ok(())
             }
             Err(err) => {
                 let reason = err.reason().to_string();
@@ -535,7 +608,7 @@ impl RunnerRuntime {
                     tracing::warn!(error = %reason, "Runner heartbeat failed");
                     *last_heartbeat_error = Some(reason);
                 }
-                false
+                Err(err)
             }
         }
     }
@@ -863,6 +936,35 @@ async fn drain_background_tasks(
     .is_err()
     {
         metrics_task.abort();
+    }
+}
+
+/// Whether a heartbeat failed because OneUptime, or what stands before it, does not take the
+/// Runner's key (Node's `CREDENTIAL_REJECTION_STATUS_CODES`). No answer, or a server that is
+/// restarting, says nothing about the key.
+fn is_key_refused(error: &RunnerRuntimeError) -> bool {
+    matches!(
+        error,
+        RunnerRuntimeError::Refused {
+            status: 400 | 401 | 403,
+            ..
+        }
+    )
+}
+
+/// What `registration` is answered. A Runner that is told to stop meanwhile waits a moment for
+/// it: OneUptime may have made it the cluster's Runner by then, and signing off with the key it
+/// is given lets the pod after it register at once (Node's `HeartbeatLoop.stop`).
+async fn answer_or_stop<T>(
+    mut registration: BoxedFuture<'_, T>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        answer = &mut registration => Some(answer),
+        () = wait_for_shutdown(shutdown_rx) => {
+            tokio::time::timeout(REGISTRATION_ANSWER_WAIT, registration).await.ok()
+        }
     }
 }
 
