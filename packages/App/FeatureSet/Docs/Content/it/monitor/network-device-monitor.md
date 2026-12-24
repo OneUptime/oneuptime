@@ -874,7 +874,7 @@ I criteri controllano ogni risultato di polling e ogni trap, e aprono incidenti 
 | SNMP OID Value | Il valore restituito da un OID. | Non valutato |
 | SNMP OID Exists | Se un OID restituisce un valore. | Non valutato |
 | SNMP OID Rate (per second) | Quanto in fretta un OID contatore è cresciuto, al secondo, dal polling precedente: un contatore cresce soltanto, quindi crea l'avviso su questo e non sul suo valore. Nessun verdetto finché non è stato letto due volte. | Non valutato |
-| SNMP Interface Is Down | Vero quando un'interfaccia abilitata a livello amministrativo è inattiva a livello operativo. | Non valutato |
+| SNMP Interface Is Down | Vero quando un'interfaccia abilitata a livello amministrativo è inattiva a livello operativo, o quando il dispositivo non elenca più l'interfaccia indicata dal criterio. | Non valutato |
 | SNMP Interface Utilization (in %) | L'utilizzo del collegamento dell'interfaccia più carica. | Non valutato |
 | SNMP Interface Errors (per second) | Il tasso di errori dell'interfaccia peggiore. | Non valutato |
 | SNMP Fibre Channel Counter (per second) | Un contatore Fibre Channel delle porte di uno switch SAN — errori CRC, frame scartati, perdita di credito e gli altri — al secondo, sulla porta peggiore nell'ambito; `*` genera un avviso per porta. | Non valutato |

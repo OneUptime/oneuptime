@@ -874,7 +874,7 @@ flowchart TB
 | SNMP OID Value | 一つの OID が返した値です。 | 評価されない |
 | SNMP OID Exists | OID が値を返すかどうかです。 | 評価されない |
 | SNMP OID Rate (per second) | カウンター OID が前回のポーリングから毎秒どれだけ増えたかです。カウンターは増える一方なので、値ではなくこちらでアラートを出します。二度読み取られるまでは判定しません。 | 評価されない |
-| SNMP Interface Is Down | 管理上有効なインターフェースが運用上ダウンしているときに true です。 | 評価されない |
+| SNMP Interface Is Down | 管理上有効なインターフェースが運用上ダウンしているとき、または条件で指定したインターフェースをデバイスが一覧に返さなくなったときに true です。 | 評価されない |
 | SNMP Interface Utilization (in %) | 最も混雑しているインターフェースのリンク使用率です。 | 評価されない |
 | SNMP Interface Errors (per second) | 最も悪いインターフェースのエラー率です。 | 評価されない |
 | SNMP Fibre Channel Counter (per second) | SAN スイッチのポートの Fibre Channel カウンターひとつ（CRC エラー、破棄されたフレーム、クレジットロスなど）の毎秒の値で、範囲内で最悪のポートで判定します。`*` ではポートごとにアラートをひとつ出します。 | 評価されない |

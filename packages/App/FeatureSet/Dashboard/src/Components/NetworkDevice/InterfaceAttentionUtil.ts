@@ -18,6 +18,18 @@ export interface RankableInterface {
   errorsPerSecond?: number | undefined;
 }
 
+/*
+ * Whether nothing is known of the port now. The server empties what a port
+ * last said of itself once the device no longer lists it: the module it was
+ * on is gone, for instance.
+ */
+export function isUnknownInterface(row: RankableInterface): boolean {
+  return (
+    (row.isAdministrativelyUp ?? null) === null &&
+    (row.isOperationallyUp ?? null) === null
+  );
+}
+
 export function isProblemInterface(row: RankableInterface): boolean {
   return Boolean(row.isAdministrativelyUp) && !row.isOperationallyUp;
 }
@@ -37,8 +49,8 @@ const getAttentionScore: AttentionScoreFunction = (
 
   if (!row.isAdministrativelyUp) {
     /*
-     * Deliberately disabled — least interesting, even if stale error
-     * counters linger from before the port was shut.
+     * Deliberately disabled, or no longer listed by the device — least
+     * interesting, even if stale error counters linger from before.
      */
     return -1;
   }

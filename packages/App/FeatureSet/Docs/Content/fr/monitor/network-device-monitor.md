@@ -874,7 +874,7 @@ Les critères examinent chaque résultat d'interrogation et chaque trap, et ouvr
 | SNMP OID Value | La valeur qu'un OID a renvoyée. | Non évalué |
 | SNMP OID Exists | Si un OID renvoie une valeur. | Non évalué |
 | SNMP OID Rate (per second) | La vitesse à laquelle un OID compteur a crû, par seconde, depuis l'interrogation précédente : un compteur ne fait que croître, alertez donc sur ceci et non sur sa valeur. Aucun verdict tant qu'il n'a pas été lu deux fois. | Non évalué |
-| SNMP Interface Is Down | Vrai quand une interface activée administrativement est hors service opérationnellement. | Non évalué |
+| SNMP Interface Is Down | Vrai quand une interface activée administrativement est hors service opérationnellement, ou quand l'équipement ne liste plus l'interface que le critère nomme. | Non évalué |
 | SNMP Interface Utilization (in %) | L'utilisation du lien de l'interface la plus chargée. | Non évalué |
 | SNMP Interface Errors (per second) | Le taux d'erreurs de la pire interface. | Non évalué |
 | SNMP Fibre Channel Counter (per second) | Un compteur Fibre Channel des ports d'un commutateur SAN — erreurs CRC, trames rejetées, perte de crédit et les autres — par seconde, sur le pire port du périmètre ; `*` déclenche une alerte par port. | Non évalué |

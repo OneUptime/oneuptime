@@ -65,6 +65,7 @@ mod monitor_sweep;
 mod network_device_addresses;
 pub mod network_device_hydration;
 mod network_device_ping;
+mod network_device_ports;
 mod network_device_setup;
 pub mod network_device_stale;
 pub mod network_device_walk;

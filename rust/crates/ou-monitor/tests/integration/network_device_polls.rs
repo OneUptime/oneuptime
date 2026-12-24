@@ -34,6 +34,7 @@ use uuid::Uuid;
 
 mod many_ports;
 mod not_read;
+mod ports;
 
 type TestError = Box<dyn Error + Send + Sync>;
 type TestResult = Result<(), TestError>;
@@ -669,6 +670,45 @@ async fn a_table_that_a_poll_did_not_read_is_kept_and_not_judged() -> TestResult
         assert_eq!(kept[0]["failureCause"].as_str(), cause, "{case}");
         let opened = network.opened(monitor).await?.len();
         assert_eq!(opened, usize::from(is_judged), "{case}");
+    }
+    Ok(())
+}
+
+/// Issue #17762: a device counts how long it has been up in 32 bits, which begin again at nothing
+/// after 497 days. It has not restarted then.
+#[tokio::test]
+async fn a_device_that_runs_for_497_days_has_not_restarted() -> TestResult {
+    const ROUND_SECS: i64 = 42_949_673;
+    const DAY_SECS: i64 = 86_400;
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let polled_at = DateTime::from_timestamp(Utc::now().timestamp(), 0).ok_or("no such time")?;
+    // For how long it runs as far as is known, for how long it says so now, and what is kept.
+    for (known, uptime, kept) in [
+        (None, 100 * DAY_SECS, 100 * DAY_SECS),
+        (Some(ROUND_SECS - 600), ROUND_SECS - 600, ROUND_SECS - 600),
+        (Some(ROUND_SECS + 1_200), 1_200, ROUND_SECS + 1_200),
+        (Some(2 * ROUND_SECS + 1_200), 1_200, 2 * ROUND_SECS + 1_200),
+        (Some(30 * DAY_SECS), 60, 60),
+        (Some(ROUND_SECS + 30 * DAY_SECS), 60, 60),
+    ] {
+        let device = network.device().await?;
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "lastRebootedAt" = $2 WHERE "_id" = $1"#)
+            .bind(device)
+            .bind(known.map(|secs| polled_at - ChronoDuration::seconds(secs)))
+            .execute(&network.pool)
+            .await?;
+        let mut report = network.node["polls"]["SNMP and ping answer"].clone();
+        report["snmpResponse"]["systemInfo"]["sysUpTimeSeconds"] = json!(uptime);
+        network.reported(device, report, polled_at).await?;
+        let restarted_at: DateTime<Utc> =
+            sqlx::query_scalar(r#"SELECT "lastRebootedAt" FROM "NetworkDevice" WHERE "_id" = $1"#)
+                .bind(device)
+                .fetch_one(&network.pool)
+                .await?;
+        let off_by = (polled_at - restarted_at).num_seconds() - kept;
+        assert!(off_by.abs() <= 2, "{known:?}, {uptime}: {restarted_at}");
     }
     Ok(())
 }

@@ -874,7 +874,7 @@ Os critérios verificam cada resultado de sondagem e cada trap, e abrem incident
 | SNMP OID Value | O valor que um OID retornou. | Não avaliado |
 | SNMP OID Exists | Se um OID retorna um valor. | Não avaliado |
 | SNMP OID Rate (per second) | A rapidez com que um OID contador cresceu, por segundo, desde a sondagem anterior: um contador só cresce, então alerte sobre isto e não sobre o valor dele. Sem veredito até ser lido duas vezes. | Não avaliado |
-| SNMP Interface Is Down | Verdadeiro quando uma interface habilitada administrativamente está fora do ar operacionalmente. | Não avaliado |
+| SNMP Interface Is Down | Verdadeiro quando uma interface habilitada administrativamente está fora do ar operacionalmente, ou quando o dispositivo não lista mais a interface que o critério nomeia. | Não avaliado |
 | SNMP Interface Utilization (in %) | A utilização do enlace da interface mais carregada. | Não avaliado |
 | SNMP Interface Errors (per second) | A taxa de erros da pior interface. | Não avaliado |
 | SNMP Fibre Channel Counter (per second) | Um contador Fibre Channel das portas de um switch SAN — erros de CRC, quadros descartados, perda de crédito e os demais — por segundo, na pior porta do escopo; `*` dispara um alerta por porta. | Não avaliado |

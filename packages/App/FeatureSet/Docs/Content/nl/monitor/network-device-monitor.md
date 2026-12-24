@@ -874,7 +874,7 @@ Criteria controleren elk pollresultaat en elke trap, en openen incidenten of waa
 | SNMP OID Value | De waarde die één OID teruggaf. | Niet beoordeeld |
 | SNMP OID Exists | Of een OID een waarde teruggeeft. | Niet beoordeeld |
 | SNMP OID Rate (per second) | Hoe snel een teller-OID sinds de vorige poll per seconde is gegroeid: een teller groeit alleen maar, dus waarschuw hierop en niet op zijn waarde. Geen oordeel tot hij twee keer is gelezen. | Niet beoordeeld |
-| SNMP Interface Is Down | Waar als een administratief ingeschakelde interface operationeel uitgevallen is. | Niet beoordeeld |
+| SNMP Interface Is Down | Waar als een administratief ingeschakelde interface operationeel uitgevallen is, of als het apparaat de interface die het criterium noemt niet meer vermeldt. | Niet beoordeeld |
 | SNMP Interface Utilization (in %) | De linkbenutting van de drukste interface. | Niet beoordeeld |
 | SNMP Interface Errors (per second) | Het foutpercentage van de slechtste interface. | Niet beoordeeld |
 | SNMP Fibre Channel Counter (per second) | Eén Fibre Channel-teller van de poorten van een SAN-switch — CRC-fouten, verworpen frames, creditverlies en de rest — per seconde, op de slechtste poort binnen het bereik; `*` geeft één waarschuwing per poort. | Niet beoordeeld |

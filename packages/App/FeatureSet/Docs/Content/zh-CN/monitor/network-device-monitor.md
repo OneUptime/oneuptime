@@ -874,7 +874,7 @@ flowchart TB
 | SNMP OID Value | 一个 OID 返回的值。 | 不评估 |
 | SNMP OID Exists | OID 是否返回值。 | 不评估 |
 | SNMP OID Rate (per second) | 计数器 OID 自上次轮询以来每秒增长的速度：计数器只增不减，所以应按此警报，而不是按它的值。读取两次之前不做判定。 | 不评估 |
-| SNMP Interface Is Down | 管理上已启用的接口在运行上宕机时为 true。 | 不评估 |
+| SNMP Interface Is Down | 管理上已启用的接口在运行上宕机时，或设备不再列出条件所指定的接口时为 true。 | 不评估 |
 | SNMP Interface Utilization (in %) | 最繁忙接口的链路利用率。 | 不评估 |
 | SNMP Interface Errors (per second) | 最差接口的错误率。 | 不评估 |
 | SNMP Fibre Channel Counter (per second) | SAN 交换机端口的一个 Fibre Channel 计数器（CRC 错误、丢弃的帧、信用丢失等）的每秒值，按范围内最差的端口判断；`*` 为每个端口发出一个警报。 | 不评估 |

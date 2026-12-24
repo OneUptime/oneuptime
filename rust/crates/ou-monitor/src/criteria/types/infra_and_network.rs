@@ -757,7 +757,16 @@ fn judge_snmp_interface_filter(
         .filter(|iface| interface_matches_scope(iface, iface_scope))
         .collect();
     if in_scope.is_empty() {
-        return None;
+        // A port that the criteria asks for by its name, and that the device no longer has, is
+        // down: the module it was on is gone, for instance.
+        let name = iface_scope.map(str::trim)?;
+        let gone = unlisted_port(snmp?, name).filter(|port| {
+            check_on == extra_check_on::SNMP_INTERFACE_IS_DOWN
+                && port.get("isGone") == Some(&Value::Bool(true))
+        })?;
+        let name = gone.get("name").and_then(Value::as_str).unwrap_or(name);
+        return cmp_bool(check_on, Some(true), ft)
+            .map(|msg| format!("Interface {name}: {msg} The device no longer lists it."));
     }
     match check_on {
         extra_check_on::SNMP_INTERFACE_IS_DOWN => {

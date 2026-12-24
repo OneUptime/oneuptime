@@ -874,7 +874,7 @@ Criteria check each poll result and trap, and open incidents or alerts.
 | SNMP OID Value | The value one OID returned. | Not evaluated |
 | SNMP OID Exists | Whether an OID returns a value. | Not evaluated |
 | SNMP OID Rate (per second) | How fast a counter OID grew, per second, since the previous poll: a counter only grows, so alert on this, not on its value. No verdict until it has been read twice. | Not evaluated |
-| SNMP Interface Is Down | True when an administratively enabled interface is operationally down. | Not evaluated |
+| SNMP Interface Is Down | True when an administratively enabled interface is operationally down, or when the device no longer lists the interface the criteria names. | Not evaluated |
 | SNMP Interface Utilization (in %) | The busiest interface's link utilization. | Not evaluated |
 | SNMP Interface Errors (per second) | The worst interface's error rate. | Not evaluated |
 | SNMP Fibre Channel Counter (per second) | One Fibre Channel counter of a SAN switch's ports — CRC errors, discards, credit loss and the rest — per second, on the worst port in scope; `*` raises one alert per port. | Not evaluated |
