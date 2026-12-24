@@ -16,6 +16,7 @@ use crate::policy_runs::execute_pending::{
 use crate::policy_runs::page_again::{
     page_again_after_ack_timeout, PageAgainDeps, PAGE_AGAIN_AFTER_ACK_TIMEOUT,
 };
+use crate::policy_runs::policy_notices::{self, TELL_ADDED_OR_REMOVED_JOB};
 use crate::policy_runs::run_message::RunMessageConfig;
 use crate::policy_runs::schedule_handoff::HandoffDeps;
 use crate::policy_runs::schedule_roster::{
@@ -40,9 +41,12 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::decrypt_with_rotation;
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
-use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::catalog::{
+    DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
+};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
+use ou_workers::queues::QueueName;
 use ou_workers::user_notifications::UserNotificationService;
 use ou_workers::ExecutorDeps;
 use sha2::{Digest, Sha256};
@@ -81,6 +85,17 @@ fn holidays_digest(holidays: &[(String, String, String)]) -> String {
 
 /// Job name for refreshing on-call holiday calendars from linked ICS URLs (`#14089`).
 pub const REFRESH_HOLIDAY_CALENDARS: &str = "OnCallDutySchedule:RefreshHolidayCalendars";
+
+/// The jobs of on-call policies that Node's catalog does not have.
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
+    name: TELL_ADDED_OR_REMOVED_JOB,
+    domain: JobDomain::OnCallDuty,
+    kind: JobKind::OneOff,
+    queue: QueueName::Worker,
+    timeout_ms: 300_000,
+    allow_overlap: false,
+    is_enterprise: false,
+}];
 
 /// Puts every on-call policy run job this crate runs on the worker's executors, reading and
 /// writing through `deps` (`#14051`):
@@ -136,6 +151,11 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         WEEKLY_READINESS_DIGEST,
         Arc::new(WeeklyReadinessDigest { deps: deps.clone() }),
     );
+    registry.register_job(
+        TELL_ADDED_OR_REMOVED_JOB,
+        Arc::new(TellAddedOrRemoved { deps: deps.clone() }),
+    );
+    registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
 }
 
 fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
@@ -911,6 +931,28 @@ impl DomainJobExecutor for WeeklyReadinessDigest {
         Ok(JobExecutionResult {
             records_processed: count,
             summary: format!("{WEEKLY_READINESS_DIGEST}: sent {count} digest email(s)"),
+        })
+    }
+}
+
+/// Runs [`TELL_ADDED_OR_REMOVED_JOB`] ([`policy_notices::tell`]).
+#[derive(Debug)]
+struct TellAddedOrRemoved {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for TellAddedOrRemoved {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let data = ctx.payload.get("data").unwrap_or(&serde_json::Value::Null);
+        let told = policy_notices::tell(&self.deps, data).await?;
+        Ok(JobExecutionResult {
+            records_processed: told,
+            summary: format!("{TELL_ADDED_OR_REMOVED_JOB}: told {told} people"),
         })
     }
 }

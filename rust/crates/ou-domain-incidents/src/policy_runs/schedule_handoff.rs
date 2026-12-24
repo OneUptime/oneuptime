@@ -24,11 +24,10 @@
 //!
 //! Each policy's feed and channels are then told once ([`handoff_posts`]).
 
-use crate::escalation::schedule_layer_inputs;
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::handoff_posts::{self, Handoff};
-use crate::schedule_math::{ScheduleResolution, UserOverrideRecord};
+use crate::policy_runs::rule_reach::{paged_through_schedule, read_overrides};
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::Semaphore;
@@ -41,6 +40,7 @@ use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, UserWhatsAppPayload,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -63,7 +63,7 @@ pub const RULE_WITHOUT_NAME: &str = "No name provided";
 pub const RULE_WITHOUT_ORDER: &str = "-";
 
 /// An escalation rule of a policy that pages whoever is on call in the schedule.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffRule {
     /// The rule.
     pub id: Uuid,
@@ -463,7 +463,7 @@ async fn read_attachments(
 
 /// Which of `user_ids` are members of `project_id` now: they accepted an invitation to one
 /// of its teams (Node's `ProjectMembership.getMemberUserIds`).
-async fn read_members(
+pub(crate) async fn read_members(
     pool: &PgPool,
     project_id: Uuid,
     user_ids: &[Uuid],
@@ -557,33 +557,20 @@ async fn read_policies_still_paging(
     if schedule_rows.is_empty() {
         return Ok(paging);
     }
-    let overrides: Vec<UserOverrideRecord> = deps
-        .oncall_store
-        .list_overrides(&project_id.to_string())
-        .await?
-        .into_iter()
-        .map(|o| o.record)
-        .collect();
-    let user = user_id.to_string();
+    let overrides = read_overrides(deps.oncall_store, project_id).await?;
     for (policy_id, schedule_id, next_in_rotation) in schedule_rows {
         if paging.contains(&policy_id) {
             continue;
         }
-        let Some(schedule) = deps
-            .oncall_store
-            .get_schedule(&schedule_id.to_string())
-            .await?
-        else {
-            continue;
-        };
-        let layers = schedule_layer_inputs(deps.oncall_store, &schedule).await?;
-        let policy = policy_id.to_string();
-        let paged = if next_in_rotation {
-            ScheduleResolution::next_in_rotation_user(&layers, &overrides, Some(&policy), now)
-        } else {
-            ScheduleResolution::current_on_call_user(&layers, &overrides, Some(&policy), now)
-        };
-        if paged.is_some_and(|paged| paged.eq_ignore_ascii_case(&user)) {
+        let paged = paged_through_schedule(
+            deps.oncall_store,
+            &overrides,
+            policy_id,
+            schedule_id,
+            next_in_rotation,
+            now,
+        );
+        if paged.await? == Some(user_id) {
             paging.insert(policy_id);
         }
     }
@@ -1130,7 +1117,7 @@ pub async fn single_attached_policy_id(
     })
 }
 
-fn db_err(err: sqlx::Error) -> DomainError {
+pub(crate) fn db_err(err: sqlx::Error) -> DomainError {
     tracing::error!(error = %err, "on-call schedule hand-off database error");
     DomainError::ServiceUnavailable(
         "Your request could not be completed right now. Please try again in a few minutes."

@@ -389,7 +389,8 @@ pub(crate) async fn load_user_language(pool: &PgPool, user_id: Uuid) -> Option<S
     load_user_locale_prefs(pool, user_id).await.language
 }
 
-pub(crate) fn build_whatsapp_payload(
+/// The WhatsApp message of `template_id`, with its values.
+pub fn build_whatsapp_payload(
     template_id: WhatsAppTemplateId,
     pairs: &[(&str, String)],
 ) -> UserWhatsAppPayload {
