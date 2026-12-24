@@ -5,8 +5,7 @@
 
 use super::form_submit_and_follow_up::{
     format_follow_up_reply_note, internal_note_spec, normalize_follow_up_file_entry,
-    platform_error_from_message_limit, send_form_follow_up_email, FORM_FOLLOW_UP_NAME_MAX_LENGTH,
-    FORM_FOLLOW_UP_OFF_MESSAGE,
+    send_form_follow_up_email, FORM_FOLLOW_UP_OFF_MESSAGE,
 };
 use super::*;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
@@ -23,8 +22,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, DatabaseRequestType};
-use ou_domain_core::message_limits::MessageKind;
-use ou_security::sanitize_key_segment;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -538,22 +535,7 @@ pub(super) async fn staff_follow_up_add_person(
         .assert_products_on(&form_follow_up_record_products(&record_type))
         .await?;
     assert_can_write(&principal)?;
-    let email = parse_follow_up_email(body.get("email").and_then(Value::as_str))
-        .ok_or_else(|| PlatformError::BadData("Valid email is required.".to_string()))?;
-    let name = body
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    if name
-        .as_deref()
-        .is_some_and(|n| n.chars().count() > FORM_FOLLOW_UP_NAME_MAX_LENGTH)
-    {
-        return Err(PlatformError::BadData(format!(
-            "A name cannot be more than {FORM_FOLLOW_UP_NAME_MAX_LENGTH} characters."
-        )));
-    }
+    let person = PersonToAdd::read(&body)?;
     let detail = staff_follow_up_for_change(&state, &headers, &record_type, &record_id).await?;
     let form = state.store.get_form(&detail.record.form_id).await?;
     if form.as_ref().is_some_and(|f| !f.enable_follow_ups) {
@@ -561,74 +543,23 @@ pub(super) async fn staff_follow_up_add_person(
             FORM_FOLLOW_UP_OFF_MESSAGE.to_string(),
         ));
     }
-    if detail
-        .followers
-        .iter()
-        .any(|person| person.email.eq_ignore_ascii_case(&email))
-    {
-        return Err(PlatformError::BadData(
-            "That person is already following this request.".to_string(),
-        ));
-    }
-    if detail.followers.len() >= FORM_FOLLOW_UP_MAX_PEOPLE {
-        return Err(PlatformError::BadData(format!(
-            "A request can have at most {FORM_FOLLOW_UP_MAX_PEOPLE} people following it."
-        )));
-    }
-
-    let client = headers
-        .client_ip()
-        .map(|ip| sanitize_key_segment(ip, false))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
-    let permit = state
-        .message_limits
-        .assert_may_send(&client, MessageKind::FormFollowUpInvite, &email)
-        .await
-        .map_err(platform_error_from_message_limit)?;
-
-    let added = new_follower(&state, email, name);
-    if let Err(err) = state.store.add_follow_up_follower(&detail, &added).await {
-        state.message_limits.give_back(permit).await;
-        return Err(err);
-    }
-
-    if let Some(ref form) = form {
+    person.check_room(&detail)?;
+    let permit = person.count_email(&state, &headers).await?;
+    let added = match person.add_to(&state, &detail).await {
+        Ok(added) => added,
+        Err(err) => {
+            state.message_limits.give_back(permit).await;
+            return Err(err);
+        }
+    };
+    if let Some(form) = &form {
         let added_by = lookup_staff_user_name(
             &state,
             principal.user_id.as_deref(),
             principal.user_name.as_deref(),
         )
         .await;
-        let request_title =
-            get_request_title(form, detail.title.as_deref(), &detail.record.answers);
-        let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
-            &state,
-            form,
-            &detail.submission_id,
-            &added.id,
-            added.access_token.as_deref().unwrap_or_default(),
-            detail.status_page_id.as_deref(),
-        )
-        .await;
-        let mut vars = Map::new();
-        vars.insert("formName".to_string(), json!(form.title.trim()));
-        vars.insert("requestTitle".to_string(), json!(request_title));
-        vars.insert("addedBy".to_string(), json!(added_by));
-        vars.insert("requestUrl".to_string(), json!(request_url));
-        vars.insert(
-            "isSignInRequired".to_string(),
-            json!(if is_sign_in_required { "true" } else { "" }),
-        );
-        send_form_follow_up_email(
-            &state,
-            &form.project_id,
-            &added.email,
-            format!("You were added to a request: {request_title}"),
-            "FormFollowUpPersonAdded.hbs",
-            vars,
-        )
-        .await;
+        tell_added_person(&state, form, &detail, &added, &added_by).await;
     }
 
     let detail = changed_follow_up(&state, &record_type, &record_id).await?;
