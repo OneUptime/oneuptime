@@ -9,7 +9,8 @@ use crate::code_agent::{
     describe_command_timeout, walk_files_in_workspace, CodeAgentError, CodeAgentWorkspaceGuard,
     LlmToolDefinition,
 };
-use regex_automata::meta::Regex;
+use regex_automata::meta::{Config, Regex};
+use regex_automata::nfa::thompson::WhichCaptures;
 use regex_automata::util::syntax;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1146,7 +1147,9 @@ pub fn search_files(
     } else {
         pattern.to_string()
     };
+    // Nobody reads its groups, and each can take memory for every step of the pattern.
     let regex = Regex::builder()
+        .configure(Config::new().which_captures(WhichCaptures::Implicit))
         .syntax(syntax::Config::new().case_insensitive(flag(args, "case_insensitive")))
         .build(&source)
         .map_err(|error| {
