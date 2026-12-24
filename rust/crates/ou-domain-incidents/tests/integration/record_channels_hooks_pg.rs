@@ -1252,6 +1252,94 @@ async fn alerts_episodes_and_maintenance_events_open_their_channels_and_hear_the
     Ok(())
 }
 
+/// A new title of an episode or of a maintenance event, and a new severity of an episode, are in
+/// the topic of its channel soon after they are saved (#17653).
+#[tokio::test]
+async fn the_topic_of_a_channel_follows_the_title_and_the_severity_of_its_record() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    let ana = world.person("ana", "U_ANA").await?;
+    let (high, scheduled) = world.seed_other_kinds().await?;
+    let (low, minor, project) = (Uuid::new_v4(), Uuid::new_v4(), world.project);
+    for (table, id, name) in [
+        ("AlertSeverity", low, "Low"),
+        ("IncidentSeverity", minor, "Minor"),
+    ] {
+        world
+            .execute(format!(
+                r#"INSERT INTO "{table}" ("_id", "version", "projectId", "name", "slug", "color", "order")
+                   VALUES ('{id}', 1, '{project}', '{name}', '{id}', '#eab308', 2)"#
+            ))
+            .await?;
+    }
+    let now = chrono::Utc::now();
+    let kinds = [
+        (
+            "Alert Episode",
+            "AlertEpisode",
+            json!({ "projectId": project, "title": "Disk full", "alertSeverityId": high }),
+            vec![
+                (
+                    json!({ "title": "Disks full" }),
+                    "High · Created · Disks full",
+                ),
+                (
+                    json!({ "alertSeverityId": low }),
+                    "Low · Created · Disks full",
+                ),
+            ],
+        ),
+        (
+            "Incident Episode",
+            "IncidentEpisode",
+            json!({ "projectId": project, "title": "Checkout outage", "incidentSeverityId": world.severity }),
+            vec![
+                (
+                    json!({ "title": "Payments outage" }),
+                    "Critical · Identified · Payments outage",
+                ),
+                (
+                    json!({ "incidentSeverityId": minor }),
+                    "Minor · Identified · Payments outage",
+                ),
+            ],
+        ),
+        (
+            "Scheduled Maintenance",
+            "ScheduledMaintenance",
+            json!({
+                "projectId": project, "title": "Database upgrade",
+                "currentScheduledMaintenanceStateId": scheduled,
+                "startsAt": now.to_rfc3339(), "endsAt": (now + chrono::Duration::hours(1)).to_rfc3339(),
+            }),
+            vec![(
+                json!({ "title": "Database move" }),
+                "Scheduled · Database move",
+            )],
+        ),
+    ];
+    for (event_type, table, record, edits) in kinds {
+        world
+            .rule_for(
+                event_type,
+                "Slack",
+                json!({ "shouldCreateNewChannel": true }),
+            )
+            .await?;
+        let id = world.create(table, record, json!({})).await?;
+        world.run_follow_up(&id).await?;
+        for (edit, topic) in edits {
+            let before = world.sent("conversations.setTopic").len();
+            world.update_as(table, &id, edit, ana).await?;
+            let set = world.sent_soon("conversations.setTopic", before + 1).await;
+            assert_eq!(set.len(), before + 1, "{event_type}: {set:?}");
+            assert_eq!(set[before]["topic"], topic, "{event_type}");
+        }
+    }
+    Ok(())
+}
 #[tokio::test]
 async fn a_role_given_on_an_incident_is_told_in_its_channel() -> TestResult {
     let Some(world) = World::new().await? else {
