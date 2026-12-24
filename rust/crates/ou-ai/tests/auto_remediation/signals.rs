@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::support::{TestResult, World};
 
 /// The telemetry store, on a ClickHouse database of the test's own.
-struct Telemetry {
+pub(crate) struct Telemetry {
     // Dropped with the test, and its database with it.
     _database: TestClickHouseDatabase,
     client: ClickHouseClient,
@@ -24,7 +24,7 @@ struct Telemetry {
 
 impl Telemetry {
     /// The store `world`'s fixes are judged by, or none where the test has no ClickHouse.
-    async fn of(world: &mut World) -> TestResult<Option<Self>> {
+    pub(crate) async fn of(world: &mut World) -> TestResult<Option<Self>> {
         let Some((database, client)) = fresh_clickhouse().await? else {
             return Ok(None);
         };
@@ -45,7 +45,7 @@ impl Telemetry {
         }))
     }
 
-    async fn insert(&self, table: &str, rows: &[Value]) -> TestResult {
+    pub(crate) async fn insert(&self, table: &str, rows: &[Value]) -> TestResult {
         let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
         self.client
             .insert_json_each_row_bytes(table, lines.as_bytes())
@@ -55,7 +55,7 @@ impl Telemetry {
 
     /// `count` spans of `service` in `project`, over the minute that starts at `at`: the first
     /// `errors` of them failed.
-    async fn spans(
+    pub(crate) async fn spans(
         &self,
         (project, service): (Uuid, Uuid),
         at: DateTime<Utc>,
@@ -97,7 +97,7 @@ fn precise(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
 }
 
-fn to_the_second(at: DateTime<Utc>) -> String {
+pub(crate) fn to_the_second(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
