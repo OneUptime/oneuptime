@@ -1,5 +1,6 @@
 //! GitHub App webhook signature verification, delivery deduplication, and event dispatch.
 
+use super::installation_repositories::RepositoriesChange;
 use super::*;
 use crate::state::{CoreDomainState, GitHubInstallationRepository};
 use crate::DomainError;
@@ -64,7 +65,7 @@ fn is_interactive_event(event: &str) -> bool {
     )
 }
 
-fn extract_installation_id(payload: &Value) -> Option<String> {
+pub(super) fn extract_installation_id(payload: &Value) -> Option<String> {
     let raw = match payload.get("installation").and_then(|i| i.get("id")) {
         Some(Value::Number(n)) => n.to_string(),
         Some(Value::String(s)) => s.clone(),
@@ -128,58 +129,6 @@ pub(super) fn extract_repos_from_payload_array(arr: &[Value]) -> Vec<GitHubInsta
         });
     }
     out
-}
-
-async fn import_installation_repos_for_linked_projects(
-    state: &CoreDomainState,
-    installation_id: &str,
-) {
-    let Ok(project_ids) = state
-        .store
-        .list_project_ids_for_github_installation(installation_id)
-        .await
-    else {
-        return;
-    };
-    if project_ids.is_empty() {
-        return;
-    }
-    // Always fetch via GitHub's installation repositories API (`CodeRepositoryService.importReposFromInstallation`):
-    // webhook `repositories` / `repositories_added` summaries omit `default_branch` and `html_url`.
-    let repos = match state
-        .github_client
-        .list_installation_repositories(installation_id)
-        .await
-    {
-        Ok(repos) => repos,
-        Err(err) => {
-            // Logged, not read as "no repository": the next installation event, or
-            // connecting again, imports them.
-            tracing::error!(
-                %installation_id,
-                error = %err,
-                "GitHub webhook: could not list the installation's repositories"
-            );
-            return;
-        }
-    };
-    if repos.is_empty() {
-        return;
-    }
-    for project_id in project_ids {
-        if let Err(err) = state
-            .store
-            .import_github_repositories_for_project(&project_id, installation_id, &repos)
-            .await
-        {
-            tracing::error!(
-                %project_id,
-                %installation_id,
-                error = %err,
-                "GitHub webhook: could not import the installation's repositories"
-            );
-        }
-    }
 }
 
 pub(super) async fn claim_dedupe_key(state: &CoreDomainState, prefix: &str, id: &str) -> bool {
@@ -466,45 +415,10 @@ pub async fn handle_github_webhook(
         .record_github_webhook(event_name, payload.clone())
         .await?;
 
-    // Installation lifecycle: created -> import repos via API; deleted -> already cleared in record_github_webhook.
-    if event_name == "installation" {
-        let action = payload
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if action == "created" {
-            if let Some(installation_id) = extract_installation_id(&payload) {
-                import_installation_repos_for_linked_projects(state, &installation_id).await;
-            }
-        }
-    }
-
-    // Installation repositories lifecycle: added -> import via API; removed -> remove.
-    if event_name == "installation_repositories" {
-        if let Some(installation_id) = extract_installation_id(&payload) {
-            if payload
-                .get("repositories_added")
-                .and_then(Value::as_array)
-                .is_some_and(|a| !a.is_empty())
-            {
-                import_installation_repos_for_linked_projects(state, &installation_id).await;
-            }
-            if let Some(removed) = payload
-                .get("repositories_removed")
-                .and_then(Value::as_array)
-                .filter(|a| !a.is_empty())
-            {
-                let full_names: Vec<String> = removed
-                    .iter()
-                    .filter_map(|r| r.get("full_name").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect();
-                let _ = state
-                    .store
-                    .remove_github_repositories_for_installation(&installation_id, &full_names)
-                    .await;
-            }
-        }
+    // The repositories of an installation: what an uninstalled one had is cleared already
+    // (`record_github_webhook`).
+    if let Some(change) = RepositoriesChange::of(event_name, &payload) {
+        change.make(state).await?;
     }
 
     // Interactive surface (never throws).
