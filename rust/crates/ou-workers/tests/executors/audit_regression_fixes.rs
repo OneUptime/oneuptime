@@ -3,7 +3,7 @@
 //! and stuck runbook timeout fixes in `ou-workers` (`#14397`, `#14406`,
 //! `#14407`, `#14424`, `#14401`, `#14460`).
 
-use crate::fixtures::{deps, run_job, EveryFeature, TestResult};
+use crate::fixtures::{deps, has_been_up, run_job, EveryFeature, TestResult};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -1651,6 +1651,7 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     .fetch_one(&pool)
     .await?;
 
+    has_been_up(&deps).await?;
     run_job(&deps, "AIAgent:UpdateConnectionStatus", JobDeadline::none()).await?;
     run_job(&deps, "Runner:UpdateLiveStatus", JobDeadline::none()).await?;
 

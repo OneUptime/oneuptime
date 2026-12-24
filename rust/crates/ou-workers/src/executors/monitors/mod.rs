@@ -83,7 +83,8 @@ pub(super) const RUN_TEMPLATE_CHANGES_JOB_NAME: &str = "MonitorTemplate:RunTempl
 pub(super) const CHECK_PROBE_STATUS_JOB_NAME: &str = "ProbeStatusMonitor:CheckProbeStatus";
 pub(super) const EVENT_PROBE_STATUS_CHANGED_OWNER: &str =
     "Send probe status changed notification when I am the owner of the probe";
-pub(super) const PROBE_GRACE_NAMESPACE: &str = "probe-connection-status";
+/// The cache keys of the grace that probes get after OneUptime's own downtime.
+pub const PROBE_GRACE_NAMESPACE: &str = "probe-connection-status";
 pub(super) const PROBE_GRACE_MISSED_TICK_SECS: u64 = 120;
 pub(super) const PROBE_GRACE_COOLDOWN_SECS: u64 = 10 * 60;
 pub(super) const RECEIVING_GAP_THRESHOLD_MS: i64 = 90_000;

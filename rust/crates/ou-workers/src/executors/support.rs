@@ -510,7 +510,7 @@ impl ExecutorDeps {
     }
 
     /// Where what only one server may do is claimed.
-    pub(crate) fn effective_claims(&self) -> Arc<dyn AtomicCacheBackend> {
+    pub fn effective_claims(&self) -> Arc<dyn AtomicCacheBackend> {
         match &self.claims {
             Some(claims) => Arc::clone(claims),
             None => PROCESS_CLAIMS.clone(),
