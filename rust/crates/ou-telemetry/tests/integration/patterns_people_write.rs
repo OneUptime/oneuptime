@@ -196,6 +196,11 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the patterns of the syslog catalog",
     ),
     (
+        "rust/crates/ou-notifications/src/whose_failure.rs",
+        1,
+        "the file's own patterns",
+    ),
+    (
         "rust/crates/ou-ops/src/doctor/logs_and_bundle.rs",
         11,
         "patterns the file writes from parts of its own",

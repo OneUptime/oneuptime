@@ -1,6 +1,6 @@
-//! What Twilio says of the server's own SMS and calls after it took them (#17970): from its signed
-//! callbacks to what the server's admins read, and what a project is told that it can send. What a
-//! mail service says became of an email is read by both (#18155).
+//! What Twilio says of the server's own SMS and calls after it took them (#17970), and what a mail
+//! server says of one address (#17138): what the server's admins read of it, and what a project is
+//! told that it can send. What a mail service says became of an email is read by both (#18155).
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -15,6 +15,8 @@ use ou_notifications::voice_sms::compute_twilio_signature;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use url::form_urlencoded;
 use uuid::Uuid;
 
@@ -139,13 +141,18 @@ impl World {
         Ok(answer.json()?["channels"][place].clone())
     }
 
-    /// Whether the pages of the project say that SMS go out, and calls.
-    async fn can_send(&self, server: &AppServer) -> TestResult<[Value; 2]> {
+    /// What the pages of the project are told that goes out.
+    async fn goes_out(&self, server: &AppServer) -> TestResult<Value> {
         let project = self.project.to_string();
         let headers = [("cookie", self.owner.as_str()), ("tenantid", &project)];
         let answer = get(&server.router, "/api/project-can-send", &headers).await?;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
-        let answer = answer.json()?;
+        answer.json()
+    }
+
+    /// Whether the pages of the project say that SMS go out, and calls.
+    async fn can_send(&self, server: &AppServer) -> TestResult<[Value; 2]> {
+        let answer = self.goes_out(server).await?;
         Ok([answer["sms"].clone(), answer["call"].clone()])
     }
 
@@ -392,6 +399,81 @@ fn a_channel_is_untested_again_when_the_server_starts_with_other_settings() -> T
         ];
         let now = states(world.starts(&another_key).await?).await?;
         assert_eq!(now, ["untested"; 3]);
+        Ok(())
+    })
+}
+
+/// A mail server that knows nobody called `gone`: where it listens.
+async fn mail_server() -> TestResult<String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port().to_string();
+    tokio::spawn(async move {
+        while let Ok((mut connection, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (commands, mut answers) = connection.split();
+                let mut commands = BufReader::new(commands).lines();
+                let mut is_in_an_email = false;
+                let mut answer = "220 mail.example.com ESMTP\r\n";
+                while answers.write_all(answer.as_bytes()).await.is_ok() {
+                    let command = loop {
+                        match commands.next_line().await {
+                            Ok(Some(line)) if is_in_an_email && line != "." => {}
+                            Ok(Some(line)) => break line,
+                            _ => return,
+                        }
+                    };
+                    is_in_an_email = command == "DATA";
+                    answer = match command.get(..4) {
+                        Some("DATA") => "354 Go on\r\n",
+                        Some("RCPT") if command.contains("gone@") => "550 5.1.1 User unknown\r\n",
+                        Some("QUIT") => "221 Bye\r\n",
+                        _ => "250 Ok\r\n",
+                    };
+                }
+            });
+        }
+    });
+    Ok(port)
+}
+
+#[test]
+fn an_address_that_is_refused_says_nothing_of_the_other_emails() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(world) = World::new().await? else {
+            return Ok(());
+        };
+        let port = mail_server().await?;
+        let settings = [
+            ("GLOBAL_EMAIL_SERVER_TYPE", "custom-smtp"),
+            ("GLOBAL_EMAIL_FROM_EMAIL", "ops@example.com"),
+            ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+            ("GLOBAL_EMAIL_SMTP_HOST", "127.0.0.1"),
+            ("GLOBAL_EMAIL_SMTP_PORT", port.as_str()),
+        ];
+        let server = world.starts(&settings).await?;
+        let test_to = |to: &'static str| {
+            let headers = [("cookie", world.admin.as_str())];
+            let (server, to) = (&server, json!({ "toEmail": to }));
+            async move {
+                let path = "/api/notification/server-test/email";
+                let answer = post_json(&server.router, path, &to, &headers).await?;
+                assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+                TestResult::Ok(answer.json()?["result"].clone())
+            }
+        };
+
+        assert_eq!(test_to("ada@example.com").await?, "accepted");
+        assert_eq!(world.channel(&server, EMAIL).await?["state"], "working");
+        assert_eq!(test_to("gone@example.com").await?, "refused");
+        let email = world.channel(&server, EMAIL).await?;
+        assert_eq!(email["state"], "working", "{email}");
+        assert_eq!(email["lastFailure"], Value::Null, "{email}");
+        let refused = &email["recipientRefusals"];
+        assert_eq!(refused.as_array().map(Vec::len), Some(1), "{email}");
+        assert_eq!(refused[0]["recipient"], "gone@example.com");
+        let why = refused[0]["reason"].as_str().unwrap_or_default();
+        assert!(why.contains("550 5.1.1 User unknown"), "{email}");
+        assert_eq!(world.goes_out(&server).await?["email"], true);
         Ok(())
     })
 }

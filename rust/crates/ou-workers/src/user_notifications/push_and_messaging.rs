@@ -18,10 +18,9 @@ use ou_notifications::push_support::{
     deactivate_gone_push_device, push_failure_reason, push_provider, send_push_to_device,
     DevicePushMessage, SinglePushDispatchResult,
 };
-use ou_notifications::sending_health::{
-    record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
-};
+use ou_notifications::sending_health::{record_server_sending_outcome, ServerSendingChannel};
 use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
+use ou_notifications::whatsapp_setup::WhatsAppSendRefusal;
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -424,11 +423,8 @@ impl ChannelDispatcher {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
                     }
                 }
-                let _ = record_server_sending_outcome(
-                    &self.pool,
-                    &ServerSendingOutcome::success(ServerSendingChannel::WhatsApp),
-                )
-                .await;
+                let went = went_out(ServerSendingChannel::WhatsApp, to_number);
+                let _ = record_server_sending_outcome(&self.pool, &went).await;
                 ChannelDeliveryOutcome {
                     cost_cents: charged,
                     ..ChannelDeliveryOutcome::taken("Sent", msg, Some(msg_id))
@@ -437,15 +433,8 @@ impl ChannelDispatcher {
             Err(err) => {
                 delivery.set_failure_reason(whatsapp_failure_reason(&err));
                 let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
-                let _ = record_server_sending_outcome(
-                    &self.pool,
-                    &ServerSendingOutcome::failure(
-                        ServerSendingChannel::WhatsApp,
-                        msg.clone(),
-                        None,
-                    ),
-                )
-                .await;
+                let failed = WhatsAppSendRefusal::of(&err, &access_token).outcome(to_number);
+                let _ = record_server_sending_outcome(&self.pool, &failed).await;
                 if let Some(lid) = log_id {
                     if !lid.is_nil() {
                         let _ = sqlx::query(
@@ -679,11 +668,8 @@ impl ChannelDispatcher {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
                     }
                 }
-                let _ = record_server_sending_outcome(
-                    &self.pool,
-                    &ServerSendingOutcome::success(ServerSendingChannel::Telegram),
-                )
-                .await;
+                let went = went_out(ServerSendingChannel::Telegram, chat_id);
+                let _ = record_server_sending_outcome(&self.pool, &went).await;
                 ChannelDeliveryOutcome {
                     cost_cents: charged,
                     ..ChannelDeliveryOutcome::taken("Sent", msg, Some(msg_id_str))
@@ -692,15 +678,9 @@ impl ChannelDispatcher {
             Err(err) => {
                 delivery.set_failure_reason(telegram_failure_reason(&err));
                 let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
-                let _ = record_server_sending_outcome(
-                    &self.pool,
-                    &ServerSendingOutcome::failure(
-                        ServerSendingChannel::Telegram,
-                        msg.clone(),
-                        None,
-                    ),
-                )
-                .await;
+                let failed = FailedSend::of_telegram(&err);
+                let failed = failed.outcome(ServerSendingChannel::Telegram, chat_id);
+                let _ = record_server_sending_outcome(&self.pool, &failed).await;
                 let _ = self
                     .insert_telegram_log(
                         &TelegramLogEntry {
