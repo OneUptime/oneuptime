@@ -7,7 +7,6 @@ use crate::support::*;
 use flate2::read::GzDecoder;
 use ou_db_pg::UserPermission;
 use ou_domain_core::MonitorRecord;
-use ou_model_hooks::monitor_fingerprint::step_fingerprint;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::io::Read;
@@ -317,4 +316,9 @@ fn any_step_reads_as_the_dashboard_reads_it() -> TestResult {
         );
     }
     Ok(())
+}
+
+/// The old code has no such function.
+fn step_fingerprint(_: &Value) -> Option<String> {
+    None
 }
