@@ -48,9 +48,8 @@ use crate::hooks::{
 use crate::owner_rule_preview::{
     assert_caller_may_preview, build_owner_rule_preview, parse_draft, OwnerRulePreviewEvent,
 };
-use crate::postmortem::{
-    find_project_attachment, PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT, PUBLIC_NOTE_DECIDER_NOT_A_PERSON,
-};
+use crate::postmortem::find_project_attachment;
+use crate::public_note_approvals::{NoteDecision, PublicNoteAsks, NOT_A_PERSON};
 use crate::record_access::{build_record_access, parse_record_id, RecordAccessKind};
 use crate::schedule_math::UserOverrideRecord;
 use crate::state::{
@@ -101,6 +100,8 @@ use crate::subscriber_audience::{
 /// Maximum IDs per batch episode member add (`MAX_EPISODE_MEMBERS_PER_ADD`).
 pub const MAX_EPISODE_MEMBERS_PER_ADD: usize = 100;
 pub use crate::subscriber_audience::MAX_SUBSCRIBER_AUDIENCE_IDS;
+/// Most notes one `approval/notes` request may ask about.
+const PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT: usize = 100;
 /// Maximum accepted root cause length from a video call suggestion (`50,000`).
 pub const MAX_ACCEPTED_ROOT_CAUSE_LENGTH: usize = 50_000;
 /// Valid AI log kinds (`INCIDENT_ALERT_AI_LOG_KINDS`).
@@ -300,19 +301,19 @@ pub fn router(state: Arc<IncidentsDomainState>) -> Router {
     r = mount_public_note_approval_routes(
         r,
         "/incident-public-note",
-        NoteKind::IncidentPublicNote,
+        PublicNoteKind::Incident,
         "Incidents",
     );
     r = mount_public_note_approval_routes(
         r,
         "/incident-episode-public-note",
-        NoteKind::IncidentEpisodePublicNote,
+        PublicNoteKind::IncidentEpisode,
         "Incidents",
     );
     r = mount_public_note_approval_routes(
         r,
         "/scheduled-maintenance-public-note",
-        NoteKind::ScheduledMaintenancePublicNote,
+        PublicNoteKind::ScheduledMaintenance,
         "ScheduledMaintenance",
     );
 
@@ -420,10 +421,10 @@ pub(super) async fn post_owner_rule_preview(
 pub(super) fn mount_public_note_approval_routes(
     router: Router<Arc<IncidentsDomainState>>,
     base_path: &str,
-    note_kind: NoteKind,
+    kind: PublicNoteKind,
     product: &'static str,
 ) -> Router<Arc<IncidentsDomainState>> {
-    let notes = PublicNoteRoute { note_kind, product };
+    let notes = PublicNoteRoute { kind, product };
     router
         .route(
             &format!("{base_path}/{{noteId}}/approve"),
@@ -452,14 +453,12 @@ pub(super) fn mount_public_note_approval_routes(
         .route(
             &format!("{base_path}/approval/notes"),
             post(move |state, headers, body| {
-                handle_public_note_approval_notes(state, headers, body, note_kind)
+                handle_public_note_approval_notes(state, headers, body, notes)
             }),
         )
         .route(
             &format!("{base_path}/approval/policy"),
-            post(move |state, headers| {
-                handle_public_note_approval_policy(state, headers, note_kind)
-            }),
+            post(move |state, headers| handle_public_note_approval_policy(state, headers, notes)),
         )
 }
 
@@ -748,24 +747,6 @@ pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_READ: TableAccess = TableAccess::f
 pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::SCHEDULED_MAINTENANCE_PUBLIC_NOTE,
     DatabaseRequestType::Read,
-);
-
-/// `IncidentPublicNote` update permissions.
-pub(crate) const INCIDENT_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::INCIDENT_PUBLIC_NOTE,
-    DatabaseRequestType::Update,
-);
-
-/// `IncidentEpisodePublicNote` update permissions.
-pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::INCIDENT_EPISODE_PUBLIC_NOTE,
-    DatabaseRequestType::Update,
-);
-
-/// `ScheduledMaintenancePublicNote` update permissions.
-pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::SCHEDULED_MAINTENANCE_PUBLIC_NOTE,
-    DatabaseRequestType::Update,
 );
 
 /// `AlertInternalNote` read permissions.
