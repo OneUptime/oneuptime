@@ -2,26 +2,13 @@
 //! server's own records, as a person's do, so the workflows that start with a repository, and the
 //! pages that show it, hear of it (#17493).
 
-use super::{failed, PgCoreStore, STORE_UNAVAILABLE_MESSAGE};
-use crate::shown_image_access::build_pg_service;
+use super::{failed, not_written, table, PgCoreStore};
 use crate::state::GitHubInstallationRepository;
 use crate::DomainError;
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService, UpdateBy};
-use ou_schema_ir::PgTableDescriptor;
+use ou_db_pg::{InteractionProps, UpdateBy};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
-use std::sync::Arc;
 use uuid::Uuid;
-
-fn table(name: &str) -> Result<&'static PgTableDescriptor, DomainError> {
-    find_table(name).ok_or_else(|| DomainError::Internal(format!("There is no table {name}.")))
-}
-
-/// A write that failed, as the caller hears of it.
-fn not_written(error: DbError) -> DomainError {
-    tracing::warn!(%error, "What the GitHub App changed could not be written");
-    DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
-}
 
 /// The App's installation, or none, as a project and a repository hold it.
 fn on_installation(id: Option<&str>) -> Map<String, Value> {
@@ -62,19 +49,6 @@ fn new_repository(
 }
 
 impl PgCoreStore {
-    /// The server's records; without them, as in a test, the same tables and nothing that
-    /// follows a write.
-    fn written_through(&self) -> Arc<PgService> {
-        self.records.clone().unwrap_or_else(|| {
-            Arc::new(build_pg_service(
-                self.pool(),
-                self.encryption_secret.as_deref().unwrap_or_default(),
-                self.previous_encryption_secret.as_deref(),
-                false,
-            ))
-        })
-    }
-
     /// Binds the installation to the project it was connected to.
     pub(super) async fn connect_to_installation(
         &self,
