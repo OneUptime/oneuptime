@@ -57,8 +57,21 @@ async fn seeded_records_read_back_as_they_were_kept() -> TwinResult {
         id: id(),
         project_id: project.clone(),
         share_key: id(),
-        custom_domain: Some("forms.example.test".to_string()),
-        cname_verification_token: Some("form-token".to_string()),
+        domains: vec![
+            // The newest first, live or not.
+            StatusPageDomainRecord {
+                full_domain: "new.example.test".to_string(),
+                cname_verification_token: "new-token".to_string(),
+                ..StatusPageDomainRecord::default()
+            },
+            StatusPageDomainRecord {
+                full_domain: "forms.example.test".to_string(),
+                cname_verification_token: "form-token".to_string(),
+                is_cname_verified: true,
+                is_ssl_provisioned: true,
+                is_custom_certificate: false,
+            },
+        ],
         title: "Intake".to_string(),
         description: "Tell us".to_string(),
         fields: vec![json!({ "name": "title", "type": "text" })],
@@ -178,8 +191,7 @@ async fn seeded_records_read_back_as_they_were_kept() -> TwinResult {
     let bare = FormRecord {
         id: id(),
         share_key: id(),
-        custom_domain: None,
-        cname_verification_token: None,
+        domains: Vec::new(),
         ip_allowlist: Vec::new(),
         ..form.clone()
     };
@@ -545,7 +557,7 @@ async fn rows_node_wrote_are_read_as_node_reads_them() -> TestResult {
     assert!(read.fields.is_empty());
     assert_eq!(read.description, "");
     assert_eq!(read.ip_allowlist, vec!["203.0.113.7", "2001:db8::/32"]);
-    assert_eq!(read.custom_domain, None);
+    assert!(read.domains.is_empty());
 
     // An event whose visibility Node left unset is not on any page.
     let state_id = Uuid::new_v4();
@@ -1508,8 +1520,6 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
             id: form_id.to_string(),
             project_id: project.to_string(),
             share_key: id(),
-            custom_domain: None,
-            cname_verification_token: None,
             title: "Support".to_string(),
             description: "Help".to_string(),
             fields: vec![],

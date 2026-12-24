@@ -245,7 +245,8 @@ pub struct SloRecord {
     pub deployments_frozen_at: Option<DateTime<Utc>>,
 }
 
-/// A custom domain a status page is reached at (a `StatusPageDomain` row).
+/// A custom domain that a status page (a `StatusPageDomain` row) or a form (a `FormDomain` row) is
+/// reached at.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusPageDomainRecord {
