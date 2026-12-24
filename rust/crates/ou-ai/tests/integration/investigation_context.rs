@@ -3,6 +3,7 @@
 //! infrastructure behind it and the alerts on it, the SLOs, what changed, and what of it can be
 //! looked at directly - and what the run's activity says was read.
 
+mod cloud_accounts;
 mod surroundings;
 
 use std::sync::Arc;

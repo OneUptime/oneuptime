@@ -30,6 +30,7 @@ use ou_ai::insight_scan::change_rollback::{
 };
 use ou_ai::insight_scan::deploy_regression_responder::respond_to_deploy_regression;
 use ou_ai::insight_scan::priority_ranker::rank_candidates_for_scan;
+use ou_ai::insight_scan::set_apart::SetApart;
 use ou_ai::insight_scan::store::upsert_candidates;
 use ou_ai::insight_scan::turns::StillFound;
 use ou_ai::insight_scan::{InsightCandidate, InsightScanner};
@@ -758,12 +759,13 @@ async fn priority_ranker_keeps_highest_impact_findings_under_cap_with_all_real_s
         .await?;
 
     // FinOps CloudAccount cost anomaly mentioning "payments" ($600/day increase).
+    let account_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "CloudAccount" (
                "_id", "version", "projectId", "name", "accountId", "provider", "costSummary"
            ) VALUES ($1, 1, $2, 'Prod AWS', '123456789012', 'AWS', $3)"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(account_id)
     .bind(project_id)
     .bind(json!({
         "currency": "USD",
@@ -812,8 +814,16 @@ async fn priority_ranker_keeps_highest_impact_findings_under_cap_with_all_real_s
     payments_candidate.telemetry_exception_id = Some(payments_exc_id);
     candidates.push(payments_candidate);
 
-    let ranked =
-        rank_candidates_for_scan(&pool, Some(&clickhouse), project_id, &candidates, now).await;
+    let nothing_apart = SetApart::default();
+    let ranked = rank_candidates_for_scan(
+        &pool,
+        Some(&clickhouse),
+        project_id,
+        &candidates,
+        now,
+        &nothing_apart,
+    )
+    .await;
     assert_eq!(ranked.len(), 12);
     assert_eq!(ranked[0].fingerprint, "fp:payments");
     assert_eq!(ranked[1].fingerprint, "fp:orders");
@@ -833,6 +843,39 @@ async fn priority_ranker_keeps_highest_impact_findings_under_cap_with_all_real_s
         "{pay_priority}"
     );
 
+    // What is set apart from somebody counts for the order, and is not told (#18873): the SLO
+    // that burns fastest, the application, the account and one of the four connected services.
+    let neighbour = worker_services[0].0;
+    let set_apart =
+        SetApart::of([monitor_slo_id, rum_app_id, account_id, neighbour].map(|id| id.to_string()));
+    let told = rank_candidates_for_scan(
+        &pool,
+        Some(&clickhouse),
+        project_id,
+        &candidates,
+        now,
+        &set_apart,
+    )
+    .await;
+    let order = |ranked: &[InsightCandidate]| -> Vec<String> {
+        ranked.iter().map(|it| it.fingerprint.clone()).collect()
+    };
+    assert_eq!(order(&told), order(&ranked));
+    let told = &told[0].evidence["impactPriority"];
+    assert_eq!(told["serviceTier"], json!("Tier 1 (Critical)"));
+    assert_eq!(told["affectedUsers"], json!(200));
+    assert_eq!(told["sloBurnRate"], json!(6.0));
+    assert_eq!(told["connectedServiceCount"], json!(3));
+    for key in [
+        "dailyCostIncreaseUsd",
+        "costIncreasePercent",
+        "rumFrustratedSessionRatePercent",
+        "rumConversionDropPercent",
+    ] {
+        assert!(told.get(key).is_none(), "{key}: {told}");
+    }
+    assert_ne!(told["score"], pay_priority["score"]);
+
     // Missing-signal neutrality: orders had no non-empty userIds, so affectedUsers must be omitted.
     let orders_priority = &ranked[1].evidence["impactPriority"];
     assert!(
@@ -842,7 +885,7 @@ async fn priority_ranker_keeps_highest_impact_findings_under_cap_with_all_real_s
 
     // Upsert all 12 ranked candidates: per-scan cap (10) drops 2 lowest-tier workers and keeps
     // both payments and orders!
-    let upsert = upsert_candidates(&pool, project_id, &ranked, now).await;
+    let upsert = upsert_candidates(&pool, project_id, &ranked, now, &nothing_apart).await;
     assert_eq!(upsert.created.len(), 10, "{upsert:?}");
     assert_eq!(upsert.dropped_by_cap, 2, "{upsert:?}");
 
@@ -916,6 +959,7 @@ async fn priority_ranker_keeps_highest_impact_findings_under_cap_with_all_real_s
         quiet_project_id,
         &[quiet_candidate],
         now,
+        &nothing_apart,
     )
     .await;
     assert!(
@@ -1024,7 +1068,8 @@ async fn insight_correlator_groups_1_hop_episodes_promotes_primary_refreshes_and
         ),
     ];
 
-    let res_1 = upsert_candidates(&pool, project_id, &batch_1, now).await;
+    let nothing_apart = SetApart::default();
+    let res_1 = upsert_candidates(&pool, project_id, &batch_1, now, &nothing_apart).await;
     assert_eq!(res_1.created.len(), 4);
     // Primary MUST be promoted ahead of its siblings in creation order.
     let first_created_fp: String =
@@ -1084,7 +1129,8 @@ async fn insight_correlator_groups_1_hop_episodes_promotes_primary_refreshes_and
         "checkout",
         json!({}),
     )];
-    let res_2 = upsert_candidates(&pool, project_id, &batch_2, now + Duration::minutes(2)).await;
+    let later = now + Duration::minutes(2);
+    let res_2 = upsert_candidates(&pool, project_id, &batch_2, later, &nothing_apart).await;
     assert_eq!(res_2.created.len(), 1);
 
     let refreshed_primary_ev: Value = sqlx::query_scalar(
@@ -1183,7 +1229,7 @@ async fn insight_correlator_groups_1_hop_episodes_promotes_primary_refreshes_and
         ),
     ];
 
-    let res_cd = upsert_candidates(&pool, project_2, &cooldown_batch, now).await;
+    let res_cd = upsert_candidates(&pool, project_2, &cooldown_batch, now, &nothing_apart).await;
     assert_eq!(
         res_cd.suppressed, 1,
         "primary should be cooldown-suppressed"
@@ -1220,6 +1266,118 @@ async fn insight_correlator_groups_1_hop_episodes_promotes_primary_refreshes_and
         json!(true)
     );
 
+    Ok(())
+}
+
+/// 2b. An insight tells of the others in its episode but for those of a service that is set apart
+/// from somebody (#18873), also of the one that leads the fix in place of a dismissed one: the
+/// episode keeps one fix.
+#[tokio::test]
+async fn an_insight_tells_of_its_episode_what_everybody_who_reads_it_may_read() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool, false).await?;
+    let payroll = seed_service(&pool, project_id, "payroll", None).await?;
+    let shop = seed_service(&pool, project_id, "shop", None).await?;
+    seed_inventory_service(&pool, project_id, payroll, "svc:payroll", "payroll").await?;
+    seed_inventory_service(&pool, project_id, shop, "svc:shop", "shop").await?;
+    seed_depends_on_edge(&pool, project_id, "svc:shop", "svc:payroll").await?;
+    sqlx::query(
+        r#"INSERT INTO "AIInsight" (
+               "_id", "version", "projectId", "insightType", "status", "severity",
+               "fingerprint", "title", "detailMarkdown", "evidence",
+               "telemetryServiceId", "serviceName", "occurrenceCount",
+               "firstSeenAt", "lastSeenAt", "humanVerdictAt", "createdByActorType"
+           ) VALUES (
+               $1, 1, $2, 'DeployRegression', 'Dismissed', 'High',
+               'fp:payroll-deploy', 'Dismissed deploy', 'Dismissed', '{}'::jsonb,
+               $3, 'payroll', 1, NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour',
+               NOW() - INTERVAL '30 minutes', 'System'
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(payroll)
+    .execute(&pool)
+    .await?;
+
+    let of = |insight_type, severity, fingerprint, title, service_id, service_name| {
+        candidate(
+            insight_type,
+            severity,
+            fingerprint,
+            title,
+            service_id,
+            service_name,
+            json!({}),
+        )
+    };
+    let batch = [
+        of(
+            "DeployRegression",
+            "High",
+            "fp:payroll-deploy",
+            "Payroll got worse after a deploy",
+            payroll,
+            "payroll",
+        ),
+        of(
+            "NewException",
+            "High",
+            "fp:payroll-exc",
+            "New exception in payroll",
+            payroll,
+            "payroll",
+        ),
+        of(
+            "NewException",
+            "Medium",
+            "fp:shop-exc",
+            "New exception in shop",
+            shop,
+            "shop",
+        ),
+        of(
+            "ErrorLogSpike",
+            "Medium",
+            "fp:shop-logs",
+            "Error log spike in shop",
+            shop,
+            "shop",
+        ),
+    ];
+    let set_apart = SetApart::of([payroll.to_string()]);
+    let filed = upsert_candidates(&pool, project_id, &batch, Utc::now(), &set_apart).await;
+    assert_eq!((filed.created.len(), filed.suppressed), (3, 1), "{filed:?}");
+
+    let mut told = std::collections::HashMap::new();
+    for fingerprint in ["fp:payroll-exc", "fp:shop-exc", "fp:shop-logs"] {
+        let evidence: Value = sqlx::query_scalar(
+            r#"SELECT "evidence" FROM "AIInsight" WHERE "projectId" = $1 AND "fingerprint" = $2"#,
+        )
+        .bind(project_id)
+        .bind(fingerprint)
+        .fetch_one(&pool)
+        .await?;
+        told.insert(fingerprint, evidence["correlation"].clone());
+    }
+    let leading = &told["fp:payroll-exc"];
+    assert_eq!(leading["isPrimary"], json!(true), "{leading}");
+    assert_eq!(leading["primaryFingerprint"], json!("fp:payroll-exc"));
+    assert_eq!(leading["correlatedCount"], json!(4));
+    for fingerprint in ["fp:shop-exc", "fp:shop-logs"] {
+        let correlation = &told[fingerprint];
+        assert!(
+            !correlation.to_string().contains("payroll"),
+            "{correlation}"
+        );
+        assert_eq!(correlation["correlatedCount"], json!(2));
+        assert_eq!(correlation["correlatedServices"], json!(["shop"]));
+        assert_eq!(correlation["primaryFingerprint"], json!("fp:shop-exc"));
+        // The fix is the leading insight's.
+        assert_eq!(correlation["episodeKey"], leading["episodeKey"]);
+        assert_eq!(correlation["isPrimary"], json!(false));
+        assert_eq!(correlation["suppressDuplicateFixDispatch"], json!(true));
+    }
     Ok(())
 }
 

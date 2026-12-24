@@ -1,7 +1,9 @@
 use chrono::Utc;
 use uuid::Uuid;
 
-use super::{clickhouse_time, restricted_service_ids, service_name_of, to_fixed, DetectorContext};
+use super::{
+    clickhouse_time, restricted_service_ids, service_name_of, to_fixed, DetectorContext, SetApart,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -30,6 +32,7 @@ async fn detector_context_debug_to_fixed_and_pg_helpers_are_covered() -> TestRes
         kept: None,
         sensitivity_multiplier: 1.5,
         suppressed_fingerprints: &["fp-1".to_string()],
+        set_apart: &SetApart::default(),
     };
     let dbg = format!("{ctx:?}");
     assert!(dbg.contains("DetectorContext"));

@@ -30,7 +30,8 @@
 //! again and again. Before filing under the per-scan cap, candidate findings are ranked by
 //! business & user impact priority ([`priority_ranker`], [`impact_priority`]) and clustered into
 //! unified episodes across the same service and 1-hop Service Map neighbors ([`correlator`],
-//! [`connected_services`]) so only one coordinated triage/fix runs per episode. A finding's fix
+//! [`connected_services`]) so only one coordinated triage/fix runs per episode. What a finding
+//! tells beside its own service is what everybody may read ([`set_apart`]). A finding's fix
 //! pull request opens on its own as the product's AI rules or AI Insights' fix switch say
 //! ([`crate::code_fix::telemetry_ai_routing`], [`crate::code_fix::insight_fix_routing`]), and
 //! deploy regressions trigger [`deploy_regression_responder`] (offending PR resolution,
@@ -69,6 +70,7 @@ pub mod rum_frustration;
 pub mod rum_ux;
 pub mod rum_web_vitals;
 pub mod scanner;
+pub mod set_apart;
 pub mod stack_traces;
 pub mod store;
 pub mod trace_insight;
@@ -86,6 +88,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 pub use scanner::{InsightScanSummary, InsightScanner, ScannedProject};
+pub use set_apart::SetApart;
 pub use store::{UpsertCandidatesResult, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN};
 
 /// `AIInsightType.NewException`.
@@ -233,6 +236,8 @@ pub struct DetectorContext<'a> {
     /// The findings people's verdicts silenced for the detector (`suppressedFingerprints`): the
     /// scan files none of them.
     pub suppressed_fingerprints: &'a [String],
+    /// What an insight tells of only when it is about it.
+    pub set_apart: &'a SetApart,
 }
 
 /// The reads are a service, not data: only what the scan is about is printed.
