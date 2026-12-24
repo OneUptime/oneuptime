@@ -501,7 +501,7 @@ async fn signing_in_before_verifying_mails_a_fresh_link() -> TestResult {
     // A wrong password learns nothing, and sends nothing.
     let wrong = json!({ "data": { "email": "ada@example.com", "password": "Wrong-Password-1" } });
     let (status, _, answer) = app.post("/api/identity/login", wrong).await?;
-    let mismatch = "Invalid login: Email or password does not match.";
+    let mismatch = "Email or password does not match.";
     assert_eq!(
         (status, answer),
         (StatusCode::BAD_REQUEST, message(mismatch))

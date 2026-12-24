@@ -169,6 +169,16 @@ pub enum ScopePredicate {
         /// Whether the rows are those that stay.
         stays: bool,
     },
+    /// The rows a person made, and those whose JSON says `true` that they are shared: the saved
+    /// views they see.
+    MadeByOrShared {
+        /// The person.
+        person: Uuid,
+        /// The JSON column (`"facets"`).
+        said_in: String,
+        /// What it says `true` of (`"_isSharedWithProject"`).
+        shared: String,
+    },
     /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
     Or(Vec<ScopePredicate>),
     /// Logical AND of predicates.
@@ -426,6 +436,18 @@ impl ScopePredicate {
             Self::KeptOnDelete { kept, stays } => {
                 let not = if *stays { "" } else { "NOT " };
                 Ok(format!("{not}{}", kept.compile(alias, binder)))
+            }
+            Self::MadeByOrShared {
+                person,
+                said_in,
+                shared,
+            } => {
+                let person = binder.push(SqlParam::Uuid(*person));
+                let shared = binder.push(SqlParam::Text(shared.clone()));
+                let said_in = quote_ident(said_in)?;
+                Ok(format!(
+                    "({alias}.\"createdByUserId\" = {person} OR {alias}.{said_in} -> {shared}::text = 'true'::jsonb)"
+                ))
             }
             Self::PrivateRecord(condition) => condition.compile(alias, binder),
             Self::AiRun(condition) => condition.compile(alias, binder),

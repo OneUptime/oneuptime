@@ -8,14 +8,6 @@ use ou_model_hooks::network_device_status::follow_monitor_status;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TableViewHooks;
 
-/// The columns a person's read of views had added, to be taken off the
-/// views again (Node's `FindVisibilityCarryForward`).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct AddedToSelect {
-    pub(super) created_by_user_id: bool,
-    pub(super) facets: bool,
-}
-
 /// The person `props` reads views as, unless OneUptime itself, a master
 /// admin or a caller who is no person reads them: all of them.
 pub(super) fn reading_person(props: &InteractionProps) -> Option<&str> {
@@ -23,19 +15,6 @@ pub(super) fn reading_person(props: &InteractionProps) -> Option<&str> {
         return None;
     }
     props.user_id.as_deref()
-}
-
-/// Selects `column` unless `select` selects it already, saying whether it
-/// had to (a column selected `false` or `null` is not read).
-pub(super) fn add_to_select(select: &mut Map<String, Value>, column: &str) -> bool {
-    if select
-        .get(column)
-        .is_some_and(|value| value != &Value::Bool(false) && !value.is_null())
-    {
-        return false;
-    }
-    select.insert(column.to_string(), Value::Bool(true));
-    true
 }
 
 /// Whether `view` is shared with its project: its facets say so, and say
@@ -86,57 +65,22 @@ pub(super) fn view_owner_select() -> Map<String, Value> {
 
 #[async_trait]
 impl ModelHooks for TableViewHooks {
-    /// A person's read of views also reads who made each and its facets,
-    /// which say whether it is shared (`TableViewService.onBeforeFind`).
+    /// A person reads, and counts, the views shared with the project and
+    /// their own (`TableViewService.findBy`, `countBy`).
     async fn on_before_find(
         &self,
         _ctx: HookContext<'_>,
         mut find_by: FindBy,
     ) -> Result<OnFind, DbError> {
-        if reading_person(&find_by.props).is_none() {
-            return Ok(OnFind::new(find_by));
+        if let Some(person) = reading_person(&find_by.props) {
+            find_by.narrowed_by.push(ScopePredicate::MadeByOrShared {
+                // An id that is none made no view.
+                person: Uuid::parse_str(person).unwrap_or_default(),
+                said_in: "facets".to_string(),
+                shared: SHARED_WITH_PROJECT.to_string(),
+            });
         }
-        let Some(select) = find_by.select.as_mut() else {
-            return Ok(OnFind::new(find_by));
-        };
-        let added = AddedToSelect {
-            created_by_user_id: add_to_select(select, "createdByUserId"),
-            facets: add_to_select(select, "facets"),
-        };
-        Ok(OnFind::with_carry_forward(
-            find_by,
-            CarryForward::new(added),
-        ))
-    }
-
-    /// A person is handed the views shared with the project and their own,
-    /// without the columns their read did not ask for
-    /// (`TableViewService.onFindSuccess`).
-    async fn on_find_success(
-        &self,
-        _ctx: HookContext<'_>,
-        on_find: &mut OnFind,
-        rows: Vec<PgRow>,
-    ) -> Result<Vec<PgRow>, DbError> {
-        let Some(person) = reading_person(&on_find.find_by.props) else {
-            return Ok(rows);
-        };
-        let added = on_find.carry_forward.get::<AddedToSelect>().copied();
-        Ok(rows
-            .into_iter()
-            .filter(|view| is_shared_with_project(view) || is_made_by(view, person))
-            .map(|mut view| {
-                if let Some(added) = added {
-                    if added.created_by_user_id {
-                        view.remove("createdByUserId");
-                    }
-                    if added.facets {
-                        view.remove("facets");
-                    }
-                }
-                view
-            })
-            .collect())
+        Ok(OnFind::new(find_by))
     }
 
     /// A view is created shared with the project only by whoever may manage

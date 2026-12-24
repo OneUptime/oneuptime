@@ -175,12 +175,30 @@ pub fn assert_passkey_origin(
     }
 }
 
+/// What the challenge's id follows in the cookie of a sign-in the mobile app started.
+const MOBILE_SIGN_IN: &str = "mobile.";
+
 /// Builds the `oneuptime-passkey-login` HttpOnly `SameSite=Strict` challenge-binding cookie.
-pub fn build_passkey_login_cookie(challenge_id: &str, protocol: HttpProtocol) -> BuiltCookie {
-    BuiltCookie::new(cookie_names::PASSKEY_LOGIN, challenge_id, protocol)
+pub fn build_passkey_login_cookie(
+    challenge_id: &str,
+    is_mobile: bool,
+    protocol: HttpProtocol,
+) -> BuiltCookie {
+    let started_by = if is_mobile { MOBILE_SIGN_IN } else { "" };
+    let value = format!("{started_by}{challenge_id}");
+    BuiltCookie::new(cookie_names::PASSKEY_LOGIN, value, protocol)
         .http_only(true)
         .same_site(SameSite::Strict)
         .max_age(WEBAUTHN_CHALLENGE_TTL.as_secs() as i64)
+}
+
+/// The challenge a [`build_passkey_login_cookie`] cookie is bound to, and whether the mobile app
+/// started the sign-in.
+pub fn read_passkey_login_cookie(value: &str) -> (&str, bool) {
+    match value.strip_prefix(MOBILE_SIGN_IN) {
+        Some(challenge_id) => (challenge_id, true),
+        None => (value, false),
+    }
 }
 
 // ============================================================================

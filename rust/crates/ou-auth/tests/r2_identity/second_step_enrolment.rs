@@ -394,7 +394,7 @@ async fn the_mobile_app_sets_up_a_passkey_and_is_signed_in() -> TestResult {
 
     let gone =
         "This passkey setup has expired or was already used. Return to the app and start again.";
-    let refused = (StatusCode::BAD_REQUEST, json!({ "message": gone }));
+    let refused = (StatusCode::BAD_REQUEST, json!({ "error": gone }));
     assert_eq!(read_by_the_page(&app, &"A".repeat(43)).await?, refused);
     let (status, read) = read_by_the_page(&app, hand_off_id).await?;
     assert_eq!(status, StatusCode::OK, "{read}");
