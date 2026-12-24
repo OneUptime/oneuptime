@@ -34,10 +34,10 @@ pub use self::recovery::SeriesOfCheck;
 use self::types::{
     device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
     interface_matches_scope, interfaces_with_utilization, is_anomaly_filter_type,
-    is_metric_backed_monitor_type, is_only_missed, judge_interface_anomaly, judge_metric_value,
-    monitor_type, name_as_key, names_of_interface, names_of_table_row, normalize_disk_path,
-    normalize_snmp_oid, to_agent_disk_path, unread, walked_table, why_not_read, NameOfRow,
-    EVERY_ENTITY, EVERY_SERIES_TIMES,
+    is_metric_backed_monitor_type, is_only_missed, is_unheard_of, judge_interface_anomaly,
+    judge_metric_value, monitor_type, name_as_key, names_of_interface, names_of_table_row,
+    normalize_disk_path, normalize_snmp_oid, to_agent_disk_path, unread, walked_table,
+    why_not_read, NameOfRow, EVERY_ENTITY, EVERY_SERIES_TIMES,
 };
 use self::words::compared::{boolean_found, number_found, Condition, NumberStyle};
 use crate::active_hours::is_criteria_active;
@@ -1487,6 +1487,7 @@ pub fn judge_step(
 }
 
 mod async_eval;
+mod left_open;
 pub(crate) mod nearness;
 mod over_time;
 mod per_series;
@@ -1497,6 +1498,7 @@ pub(crate) mod words;
 pub(crate) use async_eval::judge_step_async_read_only;
 use async_eval::*;
 pub use async_eval::{judge_step_async, AsyncJudgeContext};
+use left_open::leave_open_what_was_not_read;
 use over_time::*;
 use per_series::*;
 pub(crate) use per_series::{
