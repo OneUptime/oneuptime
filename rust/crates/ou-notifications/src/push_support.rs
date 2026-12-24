@@ -814,12 +814,25 @@ async fn send_expo_push_to_device(
         }
         Err(error) => {
             result.another_try = error.another_try();
-            result.status_message = clip_text(&scrub_expo_push_tokens(&error.to_string()), 500);
-            result.server_failure = Some(match error {
+            let is_busy = matches!(
+                error,
                 MessagingError::Provider {
-                    status_code: 429, ..
-                } => ServerSendingFailureScope::Throttled,
-                _ => ServerSendingFailureScope::Server,
+                    status_code: 429,
+                    ..
+                }
+            );
+            let mut said = scrub_expo_push_tokens(&error.to_string());
+            if is_busy {
+                said = format!(
+                    "{} was too busy to take the push: {said}",
+                    result.provider_label
+                );
+            }
+            result.status_message = clip_text(&said, 500);
+            result.server_failure = Some(if is_busy {
+                ServerSendingFailureScope::Throttled
+            } else {
+                ServerSendingFailureScope::Server
             });
             return result;
         }
