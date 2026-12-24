@@ -9,6 +9,7 @@
 
 use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, PgJobEnqueuer, REDACTED};
 use crate::secondary::LARGE_BODY_LIMIT;
+use crate::wire::SentHeaders;
 use crate::wire::{
     capture_request_id, ct_eq_bytes, decode_http_body, header_str, hmac_sha256_hex,
     json_error_with_retry_after, json_refusal, json_refusal_with_retry_after, read_body_within,
@@ -1337,7 +1338,7 @@ async fn handle_incoming_request(
     Path(secret_key): Path<String>,
     Query(query): Query<HashMap<String, String>>,
     ClientPeer(peer): ClientPeer,
-    headers: HeaderMap,
+    SentHeaders(headers): SentHeaders,
     body: Bytes,
 ) -> Response {
     let received_at = (state.clock)();
