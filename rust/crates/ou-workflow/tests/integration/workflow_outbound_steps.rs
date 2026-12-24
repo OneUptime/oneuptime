@@ -3,13 +3,19 @@
 //! Node keeps out of a run's trace.
 
 use async_trait::async_trait;
+use axum::body::Bytes;
 use axum::extract::{Path, State as AxumState};
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::header::RETRY_AFTER;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{any, post};
 use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use chrono::Utc;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::slack::SlackClient;
+use ou_notifications::tries::{Tries, WayOut};
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workflow::{
     serialize_step_trace, ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore,
@@ -20,10 +26,11 @@ use ou_workflow::{
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::IntoFuture;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
@@ -381,6 +388,15 @@ async fn run_chat_step(
     component_id: &str,
     webhook_url: &str,
 ) -> Result<WorkflowLogRecord, WorkflowError> {
+    run_chat_step_within(None, component_id, webhook_url).await
+}
+
+/// The same, of a run that may take `timeout_ms`.
+async fn run_chat_step_within(
+    timeout_ms: Option<u64>,
+    component_id: &str,
+    webhook_url: &str,
+) -> Result<WorkflowLogRecord, WorkflowError> {
     let store = Arc::new(InMemoryWorkflowStore::default());
     let queue = Arc::new(InMemoryWorkflowQueue::default());
     let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, queue as _);
@@ -392,7 +408,11 @@ async fn run_chat_step(
         LiveIntegrationBackend::new()
             .with_ssrf_policy(policy)
             .with_dns_lookup(Arc::new(Loopback))
-            .with_enforce_provider_hosts(false),
+            .with_enforce_provider_hosts(false)
+            .with_chat_webhook_tries(Tries {
+                first_wait: Duration::from_millis(1),
+                ..WayOut::ChatPost.tries()
+            }),
     );
     let args = json!({ "webhook-url": webhook_url, "text": "Deploy finished" });
     store.upsert_workflow(workflow(
@@ -407,7 +427,12 @@ async fn run_chat_step(
         ],
         vec![edge("t", "success", "chat"), edge("chat", "error", "after")],
     ));
-    engine.execute(started_by_hand()).await
+    engine
+        .execute(ExecuteWorkflowRequest {
+            timeout_ms,
+            ..started_by_hand()
+        })
+        .await
 }
 
 // A chat tool's webhook URL is a credential: whoever has it can post to the channel. Whatever
@@ -497,6 +522,125 @@ async fn nothing_a_run_keeps_holds_a_chat_webhooks_url() -> TestResult {
     Ok(())
 }
 
+/// What a chat tool's webhook answers instead of taking a message: its status, how many seconds it
+/// asks to be left alone for, and its words.
+type NotTaken = (StatusCode, Option<&'static str>, &'static str);
+
+/// A chat tool's webhook that takes messages once it gave its `answers`.
+struct Webhook {
+    answers: VecDeque<NotTaken>,
+    asked_at: Vec<Instant>,
+    taken: Vec<Value>,
+}
+
+impl Webhook {
+    /// Its URL, and what becomes of it.
+    async fn answering(answers: &[NotTaken]) -> std::io::Result<(String, Arc<Mutex<Self>>)> {
+        let webhook = Arc::new(Mutex::new(Self {
+            answers: answers.iter().copied().collect(),
+            asked_at: Vec::new(),
+            taken: Vec::new(),
+        }));
+        let app = Router::new()
+            .route("/hook", post(Self::answer))
+            .with_state(Arc::clone(&webhook));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://wf-api.test:{}/hook", listener.local_addr()?.port());
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok((url, webhook))
+    }
+
+    async fn answer(
+        AxumState(webhook): AxumState<Arc<Mutex<Self>>>,
+        Json(message): Json<Value>,
+    ) -> Response {
+        let mut webhook = webhook.lock();
+        webhook.asked_at.push(Instant::now());
+        let Some((status, wait, words)) = webhook.answers.pop_front() else {
+            webhook.taken.push(message);
+            return "ok".into_response();
+        };
+        let mut answer = (status, words).into_response();
+        if let Some(wait) = wait {
+            let wait = HeaderValue::from_static(wait);
+            answer.headers_mut().insert(RETRY_AFTER, wait);
+        }
+        answer
+    }
+}
+
+const SLACK_STEP: &str = "slack-send-message-to-channel";
+const BUSY: NotTaken = (StatusCode::SERVICE_UNAVAILABLE, None, "");
+
+/// The step `chat` of a run: the output it left by, and its error.
+fn chat_step_of(run: &WorkflowLogRecord) -> Option<(String, Value)> {
+    let step = run.step_trace.iter().find(|step| step.node_id == "chat")?;
+    let error = step.return_values.get("error").cloned();
+    let error = error.map(Value::from).unwrap_or_default();
+    Some((step.execute_port.clone(), error))
+}
+
+// Slack restarts, or counts too many messages in a minute: the message is sent again, up to three
+// times, and no sooner than Slack asks for. What Slack refuses for good is sent once.
+#[tokio::test]
+async fn a_message_that_slack_cannot_take_for_the_moment_is_sent_again() -> TestResult {
+    let asks_to_wait = (StatusCode::SERVICE_UNAVAILABLE, Some("1"), "");
+    let (url, slack) = Webhook::answering(&[BUSY, asks_to_wait]).await?;
+    let run = run_chat_step(SLACK_STEP, &url).await?;
+    assert_eq!(run.workflow_status, WorkflowStatus::Success, "{}", run.logs);
+    {
+        let slack = slack.lock();
+        assert_eq!(slack.taken, [json!({ "text": "Deploy finished" })]);
+        let [_, second, third] = slack.asked_at[..] else {
+            return Err(format!("Slack was asked {} times", slack.asked_at.len()).into());
+        };
+        assert!(third - second >= Duration::from_secs(1));
+    }
+
+    let too_many = (StatusCode::TOO_MANY_REQUESTS, None, "rate_limited");
+    let gone = (StatusCode::NOT_FOUND, None, "no_service");
+    for (answers, asked, error) in [
+        (
+            &[BUSY, BUSY, BUSY, too_many][..],
+            4,
+            "Slack returned HTTP 429: rate_limited",
+        ),
+        (&[gone][..], 1, "Slack returned HTTP 404: no_service"),
+    ] {
+        let (url, slack) = Webhook::answering(answers).await?;
+        let run = run_chat_step(SLACK_STEP, &url).await?;
+        let left = ("error".to_string(), json!(error));
+        assert_eq!(chat_step_of(&run), Some(left));
+        let slack = slack.lock();
+        assert_eq!((slack.asked_at.len(), slack.taken.len()), (asked, 0));
+    }
+    Ok(())
+}
+
+// A run ends when its time is over, and what follows the step's Error output never runs then.
+#[tokio::test]
+async fn a_slack_message_is_not_sent_again_when_the_run_has_no_time_for_it() -> TestResult {
+    let asks_for_a_minute = (StatusCode::SERVICE_UNAVAILABLE, Some("60"), "");
+    for (timeout_ms, answer, asked) in [
+        (60_000, BUSY, 4),
+        (60_000, asks_for_a_minute, 1),
+        (10_000, BUSY, 1),
+    ] {
+        let (url, slack) = Webhook::answering(&[answer; 4]).await?;
+        let run = run_chat_step_within(Some(timeout_ms), SLACK_STEP, &url).await?;
+        let error = "Slack returned HTTP 503 and did not say why. Check the step's webhook URL and the message, then run the workflow again.";
+        let left = ("error".to_string(), json!(error));
+        assert_eq!(chat_step_of(&run), Some(left));
+        assert_eq!(
+            slack.lock().asked_at.len(),
+            asked,
+            "{timeout_ms} {answer:?}"
+        );
+        assert!(run.step_trace.iter().any(|step| step.node_id == "after"));
+    }
+    Ok(())
+}
+
 // A webhook URL that is not Mattermost's can never work: it stops the run rather than taking the
 // step's Error output, and the log does not quote it.
 #[tokio::test]
@@ -525,6 +669,12 @@ struct FakeSlack {
     listed: Vec<String>,
     /// The messages posted.
     posted: Vec<Value>,
+    /// What it answers instead of taking a picture.
+    refuses_pictures: Option<&'static str>,
+    /// Whether it refuses a message that shows one.
+    shows_no_pictures: bool,
+    /// The pictures it was given, by the file of each.
+    pictures: BTreeMap<String, Bytes>,
 }
 
 type SharedSlack = Arc<Mutex<FakeSlack>>;
@@ -577,6 +727,17 @@ async fn slack_api(
             "ok": true, "channels": page, "response_metadata": { "next_cursor": next }
         }));
     }
+    if method.starts_with("files.") {
+        if let Some(code) = slack.refuses_pictures {
+            return refusal(code);
+        }
+        let host = headers.get("host").and_then(|host| host.to_str().ok());
+        return Json(json!({
+            "ok": true,
+            "file_id": "F0LOGIN001",
+            "upload_url": format!("http://{}/upload/F0LOGIN001", host.unwrap_or_default()),
+        }));
+    }
     let body: Value = serde_json::from_str(&body).unwrap_or_default();
     let id = body["channel"].as_str().unwrap_or_default().to_string();
     let is_in = slack.is_in.contains(&id);
@@ -589,12 +750,26 @@ async fn slack_api(
             Json(json!({ "ok": true }))
         }
         ("chat.postMessage", _) if !is_in => refusal("not_in_channel"),
+        ("chat.postMessage", _)
+            if slack.shows_no_pictures && body["blocks"].to_string().contains("slack_file") =>
+        {
+            refusal("invalid_blocks")
+        }
         ("chat.postMessage", _) => {
             slack.posted.push(body);
             Json(json!({ "ok": true, "ts": "1700000001.0001", "channel": id }))
         }
         _ => refusal("unknown_method"),
     }
+}
+
+/// Where Slack takes the data of a picture.
+async fn slack_upload(
+    AxumState(slack): AxumState<SharedSlack>,
+    Path(file): Path<String>,
+    picture: Bytes,
+) {
+    slack.lock().pictures.insert(file, picture);
 }
 
 /// A project connected to `slack`, with what its connection keeps, and the live backend.
@@ -622,6 +797,7 @@ async fn connected_to(
     .await?;
     let app = Router::new()
         .route("/api/{method}", post(slack_api))
+        .route("/upload/{file}", post(slack_upload))
         .with_state(Arc::clone(slack));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let api = format!("http://{}/api", listener.local_addr()?);
@@ -634,7 +810,16 @@ async fn connected_to(
 
 /// Posts "Deploy finished" with the Slack step: the channel it was posted in, or the error.
 async fn post_to(backend: &LiveIntegrationBackend, project: &str, channel: &str) -> String {
-    let args = json!({ "channel-name": channel, "text": "Deploy finished" });
+    post_text_to(backend, project, channel, "Deploy finished").await
+}
+
+async fn post_text_to(
+    backend: &LiveIntegrationBackend,
+    project: &str,
+    channel: &str,
+    text: &str,
+) -> String {
+    let args = json!({ "channel-name": channel, "text": text });
     let args = args.as_object().cloned().unwrap_or_default();
     match backend
         .execute_integration("slack-send-message-to-channel", project, &args)
@@ -877,5 +1062,73 @@ async fn a_slack_that_refuses_is_quoted_by_its_code_alone() -> TestResult {
         post_to(&backend, &elsewhere, "#ops").await,
         "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL."
     );
+    Ok(())
+}
+
+// A step that sends an incident's description to Slack shows the screenshot in it, where it is in
+// the description. When Slack does not take the screenshot or does not show it, its name is there.
+#[tokio::test]
+async fn a_screenshot_in_a_slack_message_is_shown_in_it() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let screenshot = b"\x89PNG\r\n\x1a\nthe login page";
+    let text = format!(
+        "Nobody can log in.\n\n![Login page](data:image/png;base64,{})\n\nSince 14:02.",
+        STANDARD.encode(screenshot)
+    );
+    let section =
+        |text: &str| json!({ "type": "section", "text": { "type": "mrkdwn", "text": text } });
+    let shown = json!({
+        "type": "image",
+        "slack_file": { "id": "F0LOGIN001" },
+        "alt_text": "Login page",
+        "title": { "type": "plain_text", "text": "Login page" }
+    });
+    for (refuses_pictures, shows_no_pictures, expected) in [
+        (None, false, shown),
+        (Some("missing_scope"), false, section("Login page")),
+        (None, true, section("Login page")),
+    ] {
+        let slack: SharedSlack = Arc::new(Mutex::new(FakeSlack {
+            channels: vec![("C0DEPLOYS1", "deployments", "T1", false)],
+            refuses_pictures,
+            shows_no_pictures,
+            ..FakeSlack::default()
+        }));
+        let (project, backend) = connected_to(&slack, &pool, &json!({})).await?;
+        let sent_to = post_text_to(&backend, &project, "#deployments", &text).await;
+        assert_eq!(sent_to, "C0DEPLOYS1");
+        let slack = slack.lock();
+        let [posted] = &slack.posted[..] else {
+            return Err(format!("{} messages were posted", slack.posted.len()).into());
+        };
+        assert_eq!(
+            posted["blocks"],
+            json!([
+                section("Nobody can log in."),
+                expected,
+                section("Since 14:02.")
+            ])
+        );
+        assert_eq!(
+            posted["text"],
+            "Nobody can log in.\n\nLogin page\n\nSince 14:02."
+        );
+        let pictures: Vec<&[u8]> = slack
+            .pictures
+            .values()
+            .map(|picture| &picture[..])
+            .collect();
+        let given = refuses_pictures.is_none().then_some(&screenshot[..]);
+        assert_eq!(pictures, Vec::from_iter(given));
+    }
+
+    // Nothing is given to Slack for a channel that is not there.
+    let slack: SharedSlack = Arc::default();
+    let (project, backend) = connected_to(&slack, &pool, &json!({})).await?;
+    let error = post_text_to(&backend, &project, "#deployments", &text).await;
+    assert!(error.contains("#deployments was not found"), "{error}");
+    assert!(slack.lock().pictures.is_empty());
     Ok(())
 }
