@@ -268,3 +268,56 @@ fn a_citation_is_left_out_with_the_space_before_it() {
         assert_eq!(without_citations(text), expected);
     }
 }
+
+#[test]
+fn the_first_next_step_is_read_by_itself() {
+    let first = |steps: &str| {
+        let analysis =
+            format!("**Summary**\nCheckout is down.\n\n**Suggested next steps**\n{steps}");
+        first_next_step(&posted(&analysis))
+    };
+    for (steps, step) in [
+        (
+            "- Roll back to v2.4.0.\n- Then check the registry.",
+            "Roll back to v2.4.0.",
+        ),
+        (
+            "1) Roll **checkout** back to `v2.4.0` [C1].\n2) Pin the tag [C2].",
+            "Roll checkout back to v2.4.0.",
+        ),
+        // The lines an item goes on over, and a detail below it.
+        (
+            "- Raise the memory limit of deployment api\n  to 1Gi, then watch its heap.\n- Look.",
+            "Raise the memory limit of deployment api to 1Gi, then watch its heap.",
+        ),
+        (
+            "1. Restart the pod:\n    - kubectl delete pod api-0\n2. Watch it.",
+            "Restart the pod: - kubectl delete pod api-0",
+        ),
+        (
+            "Do these in this order.\n- Raise the memory limit.\n\nAnything else can wait.",
+            "Raise the memory limit.",
+        ),
+        // No list: the first paragraph.
+        (
+            "\nRoll the deployment back to v2.4.0,\nthen pin the image tag.\n\nLater, add an alert.",
+            "Roll the deployment back to v2.4.0, then pin the image tag.",
+        ),
+    ] {
+        assert_eq!(first(steps).as_deref(), Some(step), "{steps}");
+    }
+    // Too short to say anything, and none suggested.
+    assert_eq!(first("- Wait."), None);
+    assert_eq!(
+        first_next_step(&posted("**Summary**\nCheckout is down.")),
+        None
+    );
+    assert_eq!(first_next_step(""), None);
+
+    let in_chinese = "**摘要**\ncheckout 不可用。\n\n**建议的后续步骤**\n\
+        1. 将部署回滚到 `v2.4.0` [C1]。\n2. 固定镜像标签。";
+    assert_eq!(
+        first_next_step(&posted(in_chinese)).as_deref(),
+        Some("将部署回滚到 v2.4.0。")
+    );
+}
