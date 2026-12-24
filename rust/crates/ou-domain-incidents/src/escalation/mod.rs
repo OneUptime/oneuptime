@@ -18,7 +18,6 @@
 //!   people's pages has the merged page answered with the open one, or take over from it.
 //! - Observer `seen` records acknowledgement-free viewing (NEVER acknowledges the record).
 
-use crate::paging_feed::run_text::run_record_handled_message;
 use crate::policy_runs::page_endings::{ends_only_by_answer, RunOrigin};
 use crate::schedule_math::{
     working_hours_next_start, LayerInput, ScheduleResolution, UserOverrideRecord,
@@ -87,6 +86,28 @@ impl TriggeredRecordKind {
             Self::IncidentEpisode => "incident-episode",
             Self::AlertEpisode => "alert-episode",
             Self::TestPage => "test-page",
+        }
+    }
+
+    /// What it is called inside a sentence.
+    pub(crate) fn noun(self) -> &'static str {
+        match self {
+            Self::Incident => "incident",
+            Self::Alert => "alert",
+            Self::IncidentEpisode => "incident episode",
+            Self::AlertEpisode => "alert episode",
+            Self::TestPage => "test page",
+        }
+    }
+
+    /// What it is called at the start of a line, as a label.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident",
+            Self::Alert => "Alert",
+            Self::IncidentEpisode => "Incident Episode",
+            Self::AlertEpisode => "Alert Episode",
+            Self::TestPage => "Test page",
         }
     }
 }
@@ -178,9 +199,14 @@ impl UserNotificationExecutionStatus {
 /// (`ON_CALL_PAGE_PASSED_ON_STATUS_MESSAGE`, `Types/OnCallDutyPolicy/OnCallPagePassOn.ts`).
 pub const PASSED_ON_STATUS_MESSAGE: &str = "Escalated: could not take this page.";
 
-/// The notifications of a page that are passed on with it: never one that was answered or skipped
-/// (`PASS_ON_MOVES_ON_FROM` in Node's `OnCallNotificationStatus.ts`, #13929).
+/// What a notification moves on from when its person passes the page on from it: whatever its send
+/// or its provider wrote, and never an answer (`PASS_ON_MOVES_ON_FROM` in Node's
+/// `OnCallNotificationStatus.ts`, #13929).
 pub(crate) const PASS_ON_MOVES_ON_FROM: [&str; 4] = ["Sending", "Sent", "Error", "Not Answered"];
+
+/// What a notification says that its person passed the page on from
+/// (`ON_CALL_PAGE_PASSED_ON_DELIVERY_MESSAGE`).
+pub(crate) const PASSED_ON_FROM_MESSAGE: &str = "Escalated from this notification.";
 
 /// The line of a level that names nobody, passed at once
 /// (`ON_CALL_LEVEL_HAS_NO_RESPONDERS_TIMELINE_MESSAGE`, `OnCallEmptyLevel.ts`).

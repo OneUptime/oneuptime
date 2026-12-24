@@ -1273,6 +1273,16 @@ impl OnCallStore for RacedStore {
             .set_execution_log_timeline_status(id, status, status_message)
             .await
     }
+    async fn answer_line_of_page(
+        &self,
+        user_on_call_log_id: &str,
+        status_message: &str,
+        answered_at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .answer_line_of_page(user_on_call_log_id, status_message, answered_at)
+            .await
+    }
     async fn get_user_on_call_log(
         &self,
         id: &str,
@@ -1340,21 +1350,13 @@ impl OnCallStore for RacedStore {
             )
             .await
     }
-    async fn transition_user_on_call_log_timelines_status(
+    async fn pass_pages_on(
         &self,
-        user_on_call_log_id: &str,
-        from_statuses: &[&str],
-        to_status: &str,
-        status_message: &str,
-    ) -> Result<u64, DomainError> {
-        self.inner
-            .transition_user_on_call_log_timelines_status(
-                user_on_call_log_id,
-                from_statuses,
-                to_status,
-                status_message,
-            )
-            .await
+        pages: Vec<UserOnCallLogRecord>,
+        from: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        self.inner.pass_pages_on(pages, from, at).await
     }
     async fn resolve_user_display_names(
         &self,

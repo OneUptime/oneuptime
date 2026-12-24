@@ -3,9 +3,11 @@
 //! written together or not at all, and what earlier versions left apart is put right. So is a page
 //! that somebody escalates.
 
+use crate::answering_a_page_pg::escalate_by_link;
 use crate::on_call_world::{
     signed_in, Kind, Line, OnCallWorld, Severity, State, TestResult, ADA, BOB, PROJECT,
 };
+use axum::http::StatusCode;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
 use ou_domain_incidents::register_executors;
@@ -427,34 +429,33 @@ fn escalated(lines: &[Line]) -> usize {
     lines.iter().filter(is_escalated).count()
 }
 
-/// Ada, alone on her level, escalates her page while one write of it fails. She hears of it, her
-/// page is as it was, and when she presses again the next level is paged.
+/// Ada, alone on her level, escalates her page by the link of its email while one write of it
+/// fails. She hears of it, her page is as it was, and when she presses again the next level is
+/// paged.
 #[tokio::test]
 async fn an_escalated_page_is_written_whole_or_not_at_all() -> TestResult {
     let w = ou_testkit::or_skip!(World::new().await?).0;
     let policy = w.policy("Payments", &[(&[ADA], 30), (&[BOB], 30)]).await?;
-    for (table, operation) in [
-        ("OnCallDutyPolicyExecutionLogTimeline", "INSERT"),
-        ("UserOnCallLog", "UPDATE"),
-        ("UserOnCallLogTimeline", "UPDATE"),
+    for table in [
+        "OnCallDutyPolicyExecutionLogTimeline",
+        "UserOnCallLog",
+        "UserOnCallLogTimeline",
     ] {
         for kind in Kind::ALL {
-            let what = format!("{kind:?}: {operation} {table}");
+            let what = format!("{kind:?}: {table}");
             let record = w.open(kind, Severity::Critical, &[policy]).await?;
             w.wait_for_people(kind, record, 1).await?;
             w.settle().await;
-            let run = w.runs(kind, record).await?[0].id.to_string();
-            let ada = ADA.to_string();
 
-            fail_next(&w.pool, table, operation, r#"NEW."status" = 'Passed On'"#).await?;
-            let pressed = w.engine().pass_on_execution(&run, &ada, None).await;
-            assert!(pressed.is_err(), "{what}: {pressed:?}");
+            fail_next(&w.pool, table, "UPDATE", r#"NEW."status" = 'Passed On'"#).await?;
+            let (status, said) = escalate_by_link(&w, kind, record, ADA).await?;
+            assert!(status.is_server_error(), "{what}: {status} {said}");
             assert!(has_failed(&w.pool).await?, "{what}");
             assert_eq!(escalated(&w.lines(kind, record).await?), 0, "{what}");
             assert_eq!(w.people_notified(kind, record).await?, ["Ada"], "{what}");
 
-            let again = w.engine().pass_on_execution(&run, &ada, None).await?;
-            assert!(again.passed_on, "{what}: {again:?}");
+            let (status, said) = escalate_by_link(&w, kind, record, ADA).await?;
+            assert_eq!(status, StatusCode::OK, "{what}: {said}");
             assert_eq!(w.wait_for_people(kind, record, 1).await?, ["Bob"], "{what}");
             assert_eq!(escalated(&w.lines(kind, record).await?), 1, "{what}");
         }

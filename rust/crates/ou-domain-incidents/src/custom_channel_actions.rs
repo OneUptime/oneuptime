@@ -357,7 +357,12 @@ async fn escalate(
     let timezone = state.oncall_store.timezone_of(&user_id).await?;
     let outcome = state
         .escalation_engine
-        .pass_on_execution(&run.to_string(), &user_id, None)
+        .pass_on_page(
+            &run.to_string(),
+            &user_id,
+            None,
+            Some(&notification.id.to_string()),
+        )
         .await?;
     let words = PassOnWords::on_screen(PassOnReader {
         timezone: timezone.as_deref(),
