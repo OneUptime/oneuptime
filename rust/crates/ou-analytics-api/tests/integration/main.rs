@@ -24,6 +24,7 @@ mod promql_check;
 mod promql_loki;
 mod promql_metrics;
 mod promql_points;
+mod query_limit;
 mod query_texts;
 mod read_scopes;
 mod refused_reads;

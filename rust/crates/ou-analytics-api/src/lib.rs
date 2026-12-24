@@ -148,6 +148,8 @@ pub struct AnalyticsApiState {
     stored_metrics: promql_loki::StoredMetricsCache,
     /// The lists people choose from, kept in [`Self::cache`].
     lists: KeptLists,
+    /// The answers to Prometheus- and Loki-compatible queries that are being worked out.
+    shared_answers: promql_loki::SharedAnswers,
 }
 
 /// The caller resolver holds the secrets sessions are signed with: it is not printed.
@@ -187,6 +189,7 @@ impl AnalyticsApiState {
             client_ip: ClientIpResolver::from_env(&env),
             stored_metrics: promql_loki::StoredMetricsCache::default(),
             lists: KeptLists::default(),
+            shared_answers: promql_loki::SharedAnswers::default(),
         }
     }
 

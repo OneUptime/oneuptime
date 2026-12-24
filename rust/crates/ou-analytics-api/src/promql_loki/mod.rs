@@ -20,6 +20,7 @@ mod promql_eval_ops;
 mod promql_parser;
 mod quoted;
 
+pub(crate) use answer_cache::SharedAnswers;
 use answer_cache::*;
 pub use evaluator::{PromqlAnswer, PromqlEvaluator, PromqlExpression, PromqlProblem, PromqlTimes};
 pub use label_matchers::anchor_promql_regex;
@@ -28,10 +29,10 @@ pub use label_origins::{LabelOrigins, SeriesAttributes};
 pub use loki::*;
 use matcher_sql::append_label_op_sql;
 pub(crate) use metric_catalog::StoredMetricsCache;
+use metric_names::METRIC_NAME_LABEL;
 pub use metric_names::{
     attributes_to_promql_labels, to_promql_label_name, to_promql_metric_name, LabelMap,
 };
-use metric_names::METRIC_NAME_LABEL;
 use prom_http::*;
 use prom_metadata::{prom_label_values, prom_labels, prom_metadata, prom_series};
 pub use promql_eval::*;
@@ -40,7 +41,7 @@ pub use promql_parser::*;
 
 pub(super) use crate::caller::RequestCaller;
 pub(super) use crate::compatible_query_limit::{
-    CompatibleQueryApi, CompatibleQueryRefusal, COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
+    CompatibleQueryApi, CompatibleQueryRefusal, Counted, COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
 };
 pub(super) use crate::scope::TelemetryServiceFilter;
 pub(super) use crate::telemetry_api::authorize_guarded_caller;

@@ -36,7 +36,7 @@ const SAMPLES_AT_ONCE: usize = 1_000_000;
 /// - `Timeout` -> HTTP 503 (`errorType: "timeout"`)
 /// - `Storage` -> a read ClickHouse refused or did not answer, as the telemetry routes answer it
 /// - `Internal` -> HTTP 500 unexplained server failure
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum PromEvalError {
     #[error("{0}")]
     BadData(String),
