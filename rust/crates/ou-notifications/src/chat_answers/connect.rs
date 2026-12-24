@@ -90,10 +90,15 @@ const fn promise(kind: WorkspacePendingActionKind) -> &'static str {
     }
 }
 
+/// What the button that connects an account says.
+pub(crate) fn connect_button_title(workspace: WorkspaceType) -> String {
+    format!("Connect {} account", workspace_display_name(workspace))
+}
+
 /// The button that connects somebody's account: a link to their settings.
 pub(crate) fn connect_button(workspace: WorkspaceType, url: &str) -> PostBlock {
     PostBlock::LinkButton {
-        title: format!("Connect {} account", workspace_display_name(workspace)),
+        title: connect_button_title(workspace),
         action_id: CONNECT_ACTION_ID.to_owned(),
         url: url.to_owned(),
     }

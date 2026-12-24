@@ -10,15 +10,12 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_db_pg::PgService;
 use ou_markdown::FeedMarkdown;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::chat_answers::{pressed_button, ChatAnswer};
-use crate::chat_members::{
-    assert_may_create, create_as_member, member_for_record, project_of_record, read_as_member,
-    ChatRecordKind, ChatRefusal, ChatWorkspace,
-};
+use crate::chat_members::{ChatRefusal, ChatWorkspace};
 use crate::playbook_approval::{
     approve_some_modal, is_approval_action, PressedIn, SUBMIT_APPROVE_SOME,
 };
@@ -31,7 +28,7 @@ use crate::remediation_approval::{
     is_remediation_action, SUBMIT_APPROVE_REMEDIATION,
 };
 use crate::router::{json_error, parse_form_params, NotificationRouterState};
-use crate::slack::SlackClient;
+use crate::slack::{opens_a_page, pressed_action, SlackClient};
 use crate::slack_home::SWITCH_PROJECT;
 use crate::workspace_app_outcomes::{self, SlackRequestWorkspace};
 use crate::workspace_user_groups::organization;
@@ -47,6 +44,7 @@ pub(crate) mod form_origin;
 mod home;
 mod page;
 mod questions;
+mod record_forms;
 mod which_project;
 
 use answer::{SlackPlace, SlackSender};
@@ -195,44 +193,6 @@ pub(crate) async fn handle_slack_events(
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
-/// The Add Note form a press opens, for a record of `kind`.
-fn note_form(callback_id: &str, record_id: &str) -> Value {
-    json!({
-        "type": "modal",
-        "callback_id": callback_id,
-        "private_metadata": record_id,
-        "title": { "type": "plain_text", "text": "Add Note" },
-        "submit": { "type": "plain_text", "text": "Save" },
-        "close": { "type": "plain_text", "text": "Cancel" },
-        "blocks": [
-            {
-                "type": "input",
-                "block_id": "note_block",
-                "label": { "type": "plain_text", "text": "Note" },
-                "element": {
-                    "type": "plain_text_input",
-                    "action_id": "note_input",
-                    "multiline": true
-                }
-            }
-        ]
-    })
-}
-
-/// The private note a form of `callback_id` saves: its record's kind and table.
-fn note_of_form(callback_id: &str) -> Option<(ChatRecordKind, &'static str)> {
-    match callback_id {
-        "AddIncidentNoteModal"
-        | "AddIncidentNote"
-        | "ViewAddIncidentNote"
-        | "SubmitIncidentNote" => Some((ChatRecordKind::Incident, "IncidentInternalNote")),
-        "AddAlertNoteModal" | "AddAlertNote" | "ViewAddAlertNote" | "SubmitAlertNote" => {
-            Some((ChatRecordKind::Alert, "AlertInternalNote"))
-        }
-        _ => None,
-    }
-}
-
 /// The reason a public note is rejected for, sent: the form stays open while the reason is not
 /// one to send; else what came of it is answered where Reject was pressed.
 async fn submit_reject_public_note_modal(
@@ -320,69 +280,6 @@ async fn ask_to_connect(
     words
 }
 
-/// A submitted Add Note form: the note saved on its record as the member who submitted it,
-/// or the form kept open with why not.
-async fn note_form_submitted(
-    state: &NotificationRouterState,
-    pool: &PgPool,
-    service: &PgService,
-    workspace: ChatWorkspace<'_>,
-    slack_user_id: &str,
-    payload: &Value,
-) -> Response {
-    let callback_id = payload
-        .pointer("/view/callback_id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let private_metadata = payload
-        .pointer("/view/private_metadata")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let note_text = payload
-        .pointer("/view/state/values/note_block/note_input/value")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let Some((kind, note_table)) = note_of_form(callback_id) else {
-        return closes();
-    };
-    if note_text.is_empty() {
-        return closes();
-    }
-    let action = format!("add a private note to this {}", kind.noun());
-    let saved = async {
-        let record_id = Uuid::try_parse(private_metadata.trim())
-            .map_err(|_| ChatRefusal::Said("Invalid record ID.".to_owned()))?;
-        let member = member_for_record(
-            pool,
-            state.auth_resolver.as_deref(),
-            workspace,
-            slack_user_id,
-            kind,
-            record_id,
-            &action,
-        )
-        .await?;
-        read_as_member(service, pool, &member, kind, record_id, &[], &action).await?;
-        let mut data = Map::new();
-        data.insert(kind.key().to_owned(), json!(record_id.to_string()));
-        data.insert("note".to_owned(), json!(note_text));
-        create_as_member(service, &member, note_table, data, Map::new(), &action).await
-    }
-    .await;
-    match saved {
-        Ok(_) => closes(),
-        Err(refusal) => (
-            StatusCode::OK,
-            Json(json!({
-                "response_action": "errors",
-                "errors": { "note_block": refusal.text(workspace) }
-            })),
-        )
-            .into_response(),
-    }
-}
-
 struct SlackActionContext<'a> {
     state: &'a NotificationRouterState,
     pool: &'a PgPool,
@@ -390,23 +287,14 @@ struct SlackActionContext<'a> {
     workspace: ChatWorkspace<'a>,
     slack_user_id: &'a str,
     trigger_id: Option<&'a str>,
+    /// Whether they pressed on a message that only they see.
+    is_private: bool,
     payload: &'a Value,
     slack: &'a SlackClient,
 }
 
-/// Which button was pressed, or picked in a menu of buttons, and what OneUptime wrote on it.
-fn button_of(act: &Value) -> (&str, &str) {
-    let text = |at: &str| act.pointer(at).and_then(Value::as_str);
-    let action_id = text("/action_id").unwrap_or("");
-    let picked = text("/selected_option/value");
-    if action_id == "oneuptime_overflow_actions" {
-        let value = picked.unwrap_or("");
-        return value.split_once(':').unwrap_or((action_id, value));
-    }
-    (action_id, text("/value").or(picked).unwrap_or(""))
-}
-
-/// Does what a pressed button asks, and says what whoever pressed it is told.
+/// Does what a pressed button asks, and says what whoever pressed it is told: a record that was
+/// moved is told of in its channel, which whoever pressed on a message of their own may not see.
 async fn handle_single_slack_action(
     ctx: &SlackActionContext<'_>,
     action_id: &str,
@@ -421,7 +309,9 @@ async fn handle_single_slack_action(
         value,
     };
     match press_record_move(ctx.state, ctx.pool, ctx.service, on_a_record).await {
-        Some(moved) => moved.map(Some),
+        Some(moved) => {
+            moved.map(|moved| (!moved.is_done || ctx.is_private).then_some(moved.answer))
+        }
         None => press_of_another_kind(ctx, action_id, value, channel_id).await,
     }
 }
@@ -536,71 +426,8 @@ async fn press_of_another_kind(
         });
     }
 
-    let auth = ctx.state.auth_resolver.as_deref();
-    let said = match action_id {
-        "AddIncidentNote" | "ViewAddIncidentNote" | "AddAlertNote" | "ViewAddAlertNote" => {
-            let Some((kind, note_table)) = note_of_form(action_id) else {
-                return Ok(None);
-            };
-            let modal_id = if kind == ChatRecordKind::Alert {
-                "AddAlertNoteModal"
-            } else {
-                "AddIncidentNoteModal"
-            };
-            let action = format!("add a private note to this {}", kind.noun());
-            let record_id = Uuid::try_parse(action_val.trim()).ok();
-            let opened = async {
-                let record_id =
-                    record_id.ok_or_else(|| ChatRefusal::Said("Invalid record ID.".to_owned()))?;
-                let member = member_for_record(
-                    ctx.pool,
-                    auth,
-                    ctx.workspace,
-                    ctx.slack_user_id,
-                    kind,
-                    record_id,
-                    &action,
-                )
-                .await?;
-                read_as_member(
-                    ctx.service,
-                    ctx.pool,
-                    &member,
-                    kind,
-                    record_id,
-                    &[],
-                    &action,
-                )
-                .await?;
-                // The form is opened only for somebody who could save what they type.
-                let mut data = Map::new();
-                data.insert(kind.key().to_owned(), json!(record_id.to_string()));
-                data.insert("note".to_owned(), json!("-"));
-                assert_may_create(ctx.service, &member, note_table, data, &action).await?;
-                if let (Some(tid), Some(bot_token)) = (
-                    ctx.trigger_id,
-                    bot_token_of(ctx.state, member.project_id, "Slack").await,
-                ) {
-                    let view = note_form(modal_id, &record_id.to_string());
-                    let _ = ctx.slack.views_open(&bot_token, tid, &view).await;
-                }
-                Ok::<String, ChatRefusal>("Opened note dialog.".to_owned())
-            }
-            .await;
-            match (opened, record_id) {
-                (Err(ChatRefusal::NotConnected), Some(record_id)) => {
-                    let project_id = project_of_record(ctx.pool, kind, record_id).await;
-                    return Err(NotConnected {
-                        project_id: project_id.unwrap_or_default(),
-                    });
-                }
-                (Err(refusal), _) => refusal.text(ctx.workspace),
-                (Ok(said), _) => said,
-            }
-        }
-        _ => return Ok(None),
-    };
-    Ok(Some(ChatAnswer::plain(&said)))
+    let why = unknown_button(product_name_of(ctx.state));
+    Ok(Some(ChatAnswer::plain(&why)))
 }
 
 /// `POST /api/slack/actions` and `POST /api/slack/interactive`
@@ -625,7 +452,7 @@ pub(crate) async fn handle_slack_actions(
         .unwrap_or_default();
     match payload.get("type").and_then(Value::as_str) {
         Some("view_submission") => {
-            return form_submitted(&state, pool, service, &req_workspace, &payload).await;
+            return form_submitted(&state, pool, &req_workspace, &payload).await;
         }
         Some("shortcut") => {
             let sender = SlackSender::of_press(&req_workspace, &payload);
@@ -645,15 +472,18 @@ pub(crate) async fn handle_slack_actions(
         workspace: ChatWorkspace::SlackRequest(&req_workspace),
         slack_user_id: &sender.slack_user_id,
         trigger_id: sender.trigger_id.as_deref(),
+        is_private: sender.is_private,
         payload: &payload,
         slack: &slack,
     };
     let mut told: Option<String> = None;
     let pressed = payload.get("actions").and_then(Value::as_array);
-    let pressed: Vec<(&str, &str)> = pressed.into_iter().flatten().map(button_of).collect();
-    for (action_id, value) in pressed {
+    let pressed = pressed.into_iter().flatten();
+    for press in pressed.filter(|press| !opens_a_page(press)) {
+        let (action_id, value) = pressed_action(press);
         if commands::home_button(&state, &sender, action_id, value)
             || which_project::chosen(&state, &sender, action_id, value)
+            || record_forms::pressed(&state, &sender, action_id, value)
         {
             continue;
         }
@@ -699,7 +529,6 @@ fn payload_of(form: &BTreeMap<String, Vec<String>>, body: &Bytes) -> Option<Valu
 async fn form_submitted(
     state: &Arc<NotificationRouterState>,
     pool: &PgPool,
-    service: &PgService,
     req_workspace: &SlackRequestWorkspace,
     payload: &Value,
 ) -> Response {
@@ -707,6 +536,10 @@ async fn form_submitted(
     let slack_user_id = payload.pointer("/user/id").and_then(Value::as_str);
     let slack_user_id = slack_user_id.unwrap_or("");
     if let Some(response) = commands::form_sent(state, req_workspace, slack_user_id, payload) {
+        return response;
+    }
+    let about_a_record = record_forms::form_sent(state, req_workspace, slack_user_id, payload);
+    if let Some(response) = about_a_record.await {
         return response;
     }
     match payload.pointer("/view/callback_id").and_then(Value::as_str) {
@@ -722,6 +555,6 @@ async fn form_submitted(
             submit_reject_public_note_modal(state, pool, req_workspace, slack_user_id, payload)
                 .await
         }
-        _ => note_form_submitted(state, pool, service, workspace, slack_user_id, payload).await,
+        _ => closes(),
     }
 }

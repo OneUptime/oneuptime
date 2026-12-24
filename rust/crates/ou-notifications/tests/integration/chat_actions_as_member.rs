@@ -564,7 +564,9 @@ async fn a_slack_button_acknowledges_an_incident_as_the_member_who_pressed_it() 
     )
     .await?;
 
-    assert_eq!(message(&answer), "You acknowledged Incident");
+    // The card and the channel show it: nobody is told it again.
+    assert_eq!(message(&answer), "");
+    assert_eq!(slack.requests().len(), 0);
     assert_eq!(
         timeline(&world.pool, world.incident).await?,
         vec![(world.acknowledged, Some(world.responder))]
@@ -573,7 +575,8 @@ async fn a_slack_button_acknowledges_an_incident_as_the_member_who_pressed_it() 
 }
 
 /// Somebody was faster, or pressed twice: what the incident is already is said, also in a state of
-/// the project's own that is placed after it, and nothing is written.
+/// the project's own that is placed after it, and nothing is written. A press that moves it says
+/// nothing.
 #[tokio::test]
 async fn a_button_on_an_incident_that_is_there_already_says_so() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -608,11 +611,7 @@ async fn a_button_on_an_incident_that_is_there_already_says_so() -> TestResult {
     .await?;
 
     for (state, action, said) in [
-        (
-            "Created",
-            "AcknowledgeIncident",
-            "You acknowledged Incident",
-        ),
+        ("Created", "AcknowledgeIncident", ""),
         (
             "Acknowledged",
             "AcknowledgeIncident",
@@ -623,7 +622,7 @@ async fn a_button_on_an_incident_that_is_there_already_says_so() -> TestResult {
             "AcknowledgeIncident",
             "Incident is already acknowledged",
         ),
-        ("Monitoring", "ResolveIncident", "You resolved Incident"),
+        ("Monitoring", "ResolveIncident", ""),
         (
             "Resolved",
             "AcknowledgeIncident",
@@ -658,7 +657,7 @@ async fn a_button_on_an_incident_that_is_there_already_says_so() -> TestResult {
         assert_eq!(message(&answer), said, "{action} in {state}");
         assert_eq!(
             timeline(&world.pool, world.incident).await?.len(),
-            usize::from(said.starts_with("You ")),
+            usize::from(said.is_empty()),
             "{action} in {state}"
         );
     }
@@ -806,6 +805,7 @@ async fn notification_logs_name_who_moved_a_record_with_a_button() -> TestResult
 }
 
 /// What Slack shows somebody who pressed a button with a response URL: the text of its blocks.
+/// Nothing where the press was not answered.
 async fn told_in_slack(
     app: &Router,
     slack: &FakeProvider,
@@ -826,10 +826,13 @@ async fn told_in_slack(
     let body: String = url::form_urlencoded::byte_serialize(payload.as_bytes()).collect();
     let body = format!("payload={body}");
     let form = "application/x-www-form-urlencoded";
+    let before = slack.requests().len();
     let reply = slack_post(app, "/api/slack/actions", &body, form).await?;
     assert_eq!(reply.status, StatusCode::OK);
     let requests = slack.requests();
-    let answered = requests.last().ok_or("nothing was answered")?;
+    let Some(answered) = requests.get(before) else {
+        return Ok(String::new());
+    };
     assert_eq!(answered.path, "/answers");
     let answer: Value = serde_json::from_slice(&answered.body)?;
     assert_eq!(answer["response_type"], "ephemeral");
@@ -878,7 +881,7 @@ async fn a_late_press_says_who_was_first_and_when() -> TestResult {
         .await?;
 
     let told = told_in_slack(&app, &slack, me, "AcknowledgeIncident", incident).await?;
-    assert_eq!(told, "✅ You acknowledged *Incident*.");
+    assert_eq!(told, "");
     follow_the_timeline(&world.pool, "Incident", incident).await?;
     let since = r#"SELECT MAX(COALESCE("startsAt", "createdAt")) FROM "IncidentStateTimeline"
                    WHERE "incidentId" = $1"#;
@@ -931,7 +934,7 @@ async fn mark_as_completed_completes_a_maintenance_event() -> TestResult {
     let told = told_in_slack(&app, &slack, RESPONDER, "MarkAsOngoing", event).await?;
     assert_eq!(told, "✅ *Scheduled Maintenance* has already started.");
     let told = told_in_slack(&app, &slack, RESPONDER, "MarkAsComplete", event).await?;
-    assert_eq!(told, "✅ You completed *Scheduled Maintenance*.");
+    assert_eq!(told, "");
     let states: Vec<String> = sqlx::query_scalar(
         r#"SELECT s."name" FROM "ScheduledMaintenanceStateTimeline" t
            JOIN "ScheduledMaintenanceState" s ON s."_id" = t."scheduledMaintenanceStateId"
@@ -966,7 +969,9 @@ async fn a_button_works_while_notification_logs_cannot_be_written() -> TestResul
     let incident = world.incident.to_string();
     let answer = press(&app, RESPONDER, "AcknowledgeIncident", &incident).await?;
 
-    assert_eq!(message(&answer), "You acknowledged Incident");
+    // The card and the channel show it: nobody is told it again.
+    assert_eq!(message(&answer), "");
+    assert_eq!(slack.requests().len(), 0);
     assert_eq!(
         timeline(&world.pool, world.incident).await?,
         vec![(world.acknowledged, Some(world.responder))]
@@ -1003,27 +1008,38 @@ async fn a_playbook_button_this_installation_did_not_sign_decides_nothing() -> T
     Ok(())
 }
 
-/// A submitted Add Note form, by the Slack account `person`.
+/// What the Slack account `person` is told, and nobody else sees, once they sent the form that adds
+/// a private note to `incident`. They opened it on a message that only they see, so that they are
+/// also told when it worked.
 async fn submit_note(
     app: &Router,
+    slack: &FakeProvider,
     person: &str,
     incident: Uuid,
     note: &str,
-) -> Result<Value, Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error>> {
+    let opened_in = json!({
+        "oneuptime": 1, "value": incident, "channelId": CHANNEL, "private": 1,
+    });
     let payload = json!({
         "type": "view_submission",
         "team": { "id": SLACK_TEAM },
         "user": { "id": person },
         "view": {
-            "callback_id": "AddIncidentNoteModal",
-            "private_metadata": incident.to_string(),
-            "state": { "values": { "note_block": { "note_input": { "value": note } } } }
+            "callback_id": "SubmitIncidentNote",
+            "private_metadata": opened_in.to_string(),
+            "state": { "values": {
+                "noteType": { "noteType": { "selected_option": { "value": "private" } } },
+                "note": { "note": { "value": note } }
+            } }
         }
     });
     let body = format!(
         "payload={}",
         url::form_urlencoded::byte_serialize(payload.to_string().as_bytes()).collect::<String>()
     );
+    let told = || sent(slack, "/chat.postEphemeral");
+    let before = told().len();
     let reply = slack_post(
         app,
         "/api/slack/actions",
@@ -1032,40 +1048,51 @@ async fn submit_note(
     )
     .await?;
     assert_eq!(reply.status, StatusCode::OK);
-    Ok(reply.json()?)
+    // Slack waits three seconds: the form closes, and the note is added behind the answer.
+    assert_eq!(reply.json()?, json!({ "response_action": "clear" }));
+    until(|| told().len() > before).await;
+    let answers = told();
+    let [answer] = &answers[before..] else {
+        return Err(format!("{answers:?}").into());
+    };
+    let answer = answer.json()?;
+    assert_eq!(answer["user"], person);
+    assert_eq!(answer["channel"], CHANNEL);
+    Ok(answer["text"].as_str().unwrap_or_default().to_owned())
 }
 
 #[tokio::test]
-async fn a_note_form_saves_the_note_as_its_member_and_stays_open_for_anybody_else() -> TestResult {
+async fn a_note_form_saves_the_note_as_its_member_and_tells_anybody_else_why_not() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
     let world = world(pool).await?;
     let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
     let app = app(&world, &slack, None);
+    let incident = world.incident;
 
-    let saved = submit_note(&app, RESPONDER, world.incident, "Rolled back the deploy.").await?;
-    assert_eq!(saved, json!({ "response_action": "clear" }));
-
-    let refused = submit_note(&app, VIEWER, world.incident, "I only read.").await?;
-    assert_eq!(refused["response_action"], "errors");
+    let saved = submit_note(&app, &slack, RESPONDER, incident, "Rolled back the deploy.");
+    assert_eq!(saved.await?, "You added a private note to Incident");
+    let refused = submit_note(&app, &slack, VIEWER, incident, "I only read.").await?;
     assert!(
-        refused["errors"]["note_block"]
-            .as_str()
-            .is_some_and(|why| why
-                .starts_with("You do not have permission to add a private note to this incident.")),
+        refused.starts_with("You do not have permission to add a private note to this incident."),
         "{refused}"
     );
-    let stranger = submit_note(&app, STRANGER, world.incident, "Hello.").await?;
-    assert_eq!(stranger["errors"]["note_block"], NOT_CONNECTED);
+    let stranger = submit_note(&app, &slack, STRANGER, incident, "Hello.").await?;
+    assert_eq!(
+        stranger,
+        "Connect your Slack account to add a note to this incident"
+    );
 
     assert_eq!(
-        notes(&world.pool, world.incident).await?,
+        notes(&world.pool, incident).await?,
         vec![("Rolled back the deploy.".to_owned(), Some(world.responder))]
     );
     Ok(())
 }
 
+/// Every button that OneUptime ever wrote on an incident's card opens the form, for a member who
+/// could save the note. Anybody else is told why not, and nobody else sees it.
 #[tokio::test]
 async fn a_note_form_is_opened_only_for_a_member_who_could_save_it() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -1076,24 +1103,47 @@ async fn a_note_form_is_opened_only_for_a_member_who_could_save_it() -> TestResu
     let app = app(&world, &slack, None);
     let incident = world.incident.to_string();
 
-    let refused = press(&app, VIEWER, "AddIncidentNote", &incident).await?;
-    assert!(message(&refused)
-        .starts_with("You do not have permission to add a private note to this incident."));
-    let stranger = press(&app, STRANGER, "AddIncidentNote", &incident).await?;
-    assert_eq!(
-        message(&stranger),
-        "Connect your Slack account to add a note to this incident"
-    );
+    for (told, (person, why)) in [
+        (
+            VIEWER,
+            "You do not have permission to add a private note to this incident.",
+        ),
+        (
+            STRANGER,
+            "Connect your Slack account to add a note to this incident",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let answer = press(&app, person, "ViewAddIncidentNote", &incident).await?;
+        assert_eq!(message(&answer), "");
+        until(|| sent(&slack, "/chat.postEphemeral").len() > told).await;
+        let answers = sent(&slack, "/chat.postEphemeral");
+        assert_eq!(answers.len(), told + 1, "{answers:?}");
+        let answer = answers[told].json()?;
+        assert_eq!(answer["user"], person);
+        let text = answer["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with(why), "{text}");
+    }
     assert!(sent(&slack, "/views.open").is_empty(), "no form was opened");
 
-    let opened = press(&app, RESPONDER, "AddIncidentNote", &incident).await?;
-    assert_eq!(message(&opened), "Opened note dialog.");
-    let forms = sent(&slack, "/views.open");
-    let [request] = &forms[..] else {
-        return Err(format!("{forms:?}").into());
-    };
-    let view = request.json()?;
-    assert_eq!(view["view"]["private_metadata"], json!(incident));
+    for (opened, action_id) in ["ViewAddIncidentNote", "AddIncidentNote"]
+        .into_iter()
+        .enumerate()
+    {
+        press(&app, RESPONDER, action_id, &incident).await?;
+        until(|| sent(&slack, "/views.open").len() > opened).await;
+        let forms = sent(&slack, "/views.open");
+        assert_eq!(forms.len(), opened + 1, "{action_id}: {forms:?}");
+        let view = &forms[opened].json()?["view"];
+        assert_eq!(view["callback_id"], "SubmitIncidentNote");
+        let metadata = view["private_metadata"].as_str().unwrap_or_default();
+        let metadata: Value = serde_json::from_str(metadata)?;
+        assert_eq!(metadata["value"], incident);
+        assert_eq!(metadata["channelId"], CHANNEL);
+    }
+    assert_eq!(sent(&slack, "/chat.postEphemeral").len(), 2);
     Ok(())
 }
 
@@ -1600,7 +1650,8 @@ async fn deliver_teams_submit(
     Ok(())
 }
 
-/// The cards the bot posted in the conversation the card was pressed in, with its own token.
+/// The cards the bot posted in the conversation the card was pressed in, with its own token. A
+/// card that was sent, and did what it asks, is taken away.
 ///
 /// Channel messages whose `channelData.team` omits `aadGroupId` also trigger a best-effort
 /// `GET /v3/teams/{teamId}` lookup (Node's `captureTeamFromBotActivity`, `#16013`) to backfill
@@ -1617,6 +1668,13 @@ fn teams_replies(connector: &FakeProvider) -> Result<Vec<Value>, Box<dyn std::er
         if request.method == "GET" {
             assert_eq!(request.path, "/v3/teams/19%3Ateam%40thread.tacv2");
             team_lookups += 1;
+            continue;
+        }
+        if request.method == "DELETE" {
+            assert_eq!(
+                request.path,
+                "/v3/conversations/19%3Aincidents%40thread.tacv2%3Bmessageid%3D1700000000000/activities/1700000000000"
+            );
             continue;
         }
         assert_eq!(request.method, "POST");
@@ -1692,6 +1750,13 @@ async fn a_teams_button_sent_as_a_message_is_pressed_and_answered_in_the_convers
     Ok(())
 }
 
+/// How often the card that was sent was taken away.
+fn cards_removed(connector: &FakeProvider) -> usize {
+    let requests = connector.requests();
+    let removed = requests.iter().filter(|request| request.method == "DELETE");
+    removed.count()
+}
+
 #[tokio::test]
 async fn a_teams_note_card_opens_only_for_a_member_who_could_save_it_and_saves_as_them(
 ) -> TestResult {
@@ -1705,154 +1770,90 @@ async fn a_teams_note_card_opens_only_for_a_member_who_could_save_it_and_saves_a
     let incident = world.incident.to_string();
 
     // Add Note opens no card for whoever could not save the note.
-    let viewer = teams_press(&app, &keys, VIEWER_TEAMS, "AddIncidentNote", &incident).await?;
-    assert!(
-        viewer.contains("You do not have permission to add a private note to this incident."),
-        "{viewer}"
-    );
-    let stranger = teams_press(&app, &keys, "aad-stranger", "AddIncidentNote", &incident).await?;
-    assert!(
-        stranger.contains(
-            "Please connect your Microsoft Teams account in OneUptime before performing actions."
-        ),
-        "{stranger}"
-    );
+    let add_note = json!({ "action": "ViewAddIncidentNote", "actionValue": incident });
+    for person in [VIEWER_TEAMS, "aad-stranger"] {
+        teams_submit(&app, &keys, &connector, person, add_note.clone()).await?;
+    }
+    let replies = teams_replies(&connector)?;
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    for (reply, why) in replies.iter().zip([
+        "You do not have permission to add a private note to this incident.",
+        "Connect your Microsoft Teams account to add a note to this incident.",
+    ]) {
+        assert!(reply.to_string().contains(why), "{reply}");
+        assert!(!reply.to_string().contains("Input.Text"), "{reply}");
+    }
 
-    // For the responder: the card that asks for the note, and sends it back for this incident.
-    let card: Value = serde_json::from_str(
-        &teams_press(&app, &keys, RESPONDER_TEAMS, "AddIncidentNote", &incident).await?,
-    )?;
-    assert_eq!(card["body"][0]["text"], "Add Private Note", "{card}");
-    assert_eq!(card["body"][1]["type"], "Input.Text", "{card}");
-    assert_eq!(card["body"][1]["id"], "note", "{card}");
-    assert_eq!(card["actions"][0]["type"], "Action.Submit", "{card}");
-    assert_eq!(
-        card["actions"][0]["data"],
-        json!({ "actionId": "SubmitIncidentNote", "actionValue": incident })
-    );
-    // Node's own Add Note button opens it too.
-    let node_card = teams_press(
-        &app,
-        &keys,
-        RESPONDER_TEAMS,
-        "ViewAddIncidentNote",
-        &incident,
-    )
-    .await?;
-    assert!(node_card.contains("Input.Text"), "{node_card}");
+    // For the responder: the card that asks for the note, and sends it back for this incident,
+    // whichever button that OneUptime ever wrote on an incident's card they press.
+    let submits = json!({
+        "action": "SubmitIncidentNote", "actionValue": incident,
+    });
+    for (reply, pressed) in [
+        json!({ "action": "ViewAddIncidentNote", "actionValue": incident }),
+        json!({ "actionId": "AddIncidentNote", "actionValue": incident }),
+        json!({ "action": "AddIncidentNote", "actionValue": incident }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        teams_submit(&app, &keys, &connector, RESPONDER_TEAMS, pressed).await?;
+        let replies = teams_replies(&connector)?;
+        assert_eq!(replies.len(), 3 + reply, "{replies:?}");
+        let card = &replies[2 + reply];
+        assert_eq!(card["body"][0]["text"], "Add Note", "{card}");
+        let inputs = card["body"].as_array().into_iter().flatten();
+        let inputs: Vec<&Value> = inputs.filter_map(|element| element.get("id")).collect();
+        assert_eq!(inputs, ["noteType", "note"], "{card}");
+        let submit = &card["actions"][0];
+        assert_eq!(submit["type"], "Action.Submit", "{card}");
+        for (name, value) in submits.as_object().into_iter().flatten() {
+            assert_eq!(submit["data"][name], *value, "{card}");
+        }
+    }
     assert!(notes(&world.pool, world.incident).await?.is_empty());
 
-    // Its Submit, as Teams sends it: the card's data with the note typed beside it.
+    // Its Submit, as Teams sends it: the card's data with what was picked and typed beside it.
     let submitted = |note: &str| {
-        let mut data = card["actions"][0]["data"].clone();
+        let mut data = submits.clone();
+        data["noteType"] = json!("private");
         data["note"] = json!(note);
         data
     };
-    teams_submit(
-        &app,
-        &keys,
-        &connector,
-        VIEWER_TEAMS,
-        submitted("I only read."),
-    )
-    .await?;
-    teams_submit(&app, &keys, &connector, RESPONDER_TEAMS, submitted("   ")).await?;
-    teams_submit(
-        &app,
-        &keys,
-        &connector,
-        RESPONDER_TEAMS,
-        submitted("Rolled back the deploy."),
-    )
-    .await?;
+    for (person, note, answer, removed) in [
+        (
+            VIEWER_TEAMS,
+            "I only read.",
+            "You do not have permission to add a private note to this incident.",
+            0,
+        ),
+        (
+            RESPONDER_TEAMS,
+            "   ",
+            "Type a note, then press Submit again.",
+            0,
+        ),
+        (
+            RESPONDER_TEAMS,
+            "Rolled back the deploy.",
+            "📄 You added a private note to **Incident**.",
+            1,
+        ),
+    ] {
+        let before = teams_replies(&connector)?.len();
+        teams_submit(&app, &keys, &connector, person, submitted(note)).await?;
+        let replies = teams_replies(&connector)?;
+        assert_eq!(replies.len(), before + 1, "{replies:?}");
+        let reply = replies[before].to_string();
+        assert!(reply.contains(answer), "{reply}");
+        // The card stays until it did what it asks.
+        assert_eq!(cards_removed(&connector), removed, "{note}");
+    }
     assert_eq!(
         notes(&world.pool, world.incident).await?,
         vec![("Rolled back the deploy.".to_owned(), Some(world.responder))]
     );
-    let replies: Vec<String> = teams_replies(&connector)?
-        .iter()
-        .map(Value::to_string)
-        .collect();
-    assert_eq!(replies.len(), 3, "{replies:?}");
-    assert!(
-        replies[0].contains("You do not have permission to add a private note to this incident."),
-        "{}",
-        replies[0]
-    );
-    assert!(
-        replies[1].contains("Unable to add note: missing note data."),
-        "{}",
-        replies[1]
-    );
-    assert!(
-        replies[2].contains("✅ Note added successfully."),
-        "{}",
-        replies[2]
-    );
-
-    // As a Universal Action's invoke, the note is saved too, and answered in the response.
-    let invoked = teams_invoke(
-        &app,
-        &keys,
-        RESPONDER_TEAMS,
-        submitted("Customers notified."),
-    )
-    .await?;
-    assert!(invoked.contains("✅ Note added successfully."), "{invoked}");
-    assert_eq!(notes(&world.pool, world.incident).await?.len(), 2);
-
-    // Pressing the reminder card's Adaptive Card Action.Submit (`action: "AddIncidentNote"`)
-    // sends a `message` activity and replies in the conversation with the Add Private Note card.
-    teams_submit(
-        &app,
-        &keys,
-        &connector,
-        RESPONDER_TEAMS,
-        json!({ "action": "AddIncidentNote", "actionValue": incident }),
-    )
-    .await?;
-    let all_replies = teams_replies(&connector)?;
-    assert_eq!(all_replies.len(), 4, "{all_replies:?}");
-    let submit_opened = &all_replies[3];
-    assert_eq!(
-        submit_opened["body"][0]["text"], "Add Private Note",
-        "{submit_opened}"
-    );
-    assert_eq!(
-        submit_opened["actions"][0]["data"],
-        json!({ "actionId": "SubmitIncidentNote", "actionValue": incident })
-    );
     Ok(())
-}
-
-/// A press of a card's button as an `invoke` whose `value.action.data` holds `data`, by the
-/// account `person`: the card Teams shows for it.
-async fn teams_invoke(
-    app: &Router,
-    keys: &BotKeys,
-    person: &str,
-    data: Value,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let activity = json!({
-        "type": "invoke",
-        "name": "adaptiveCard/action",
-        "channelId": "msteams",
-        "from": { "id": format!("29:{person}"), "aadObjectId": person },
-        "conversation": { "id": "19:channel@thread.tacv2", "tenantId": TEAMS_TENANT },
-        "value": { "action": { "type": "Action.Execute", "data": data } }
-    });
-    let request = Request::builder()
-        .method("POST")
-        .uri("/api/microsoft-bot/messages")
-        .header("content-type", "application/json")
-        .header(
-            "authorization",
-            format!("Bearer {}", bot_token(&keys.key_pair)?),
-        )
-        .body(Body::from(activity.to_string()))?;
-    let reply = send(app, request).await?;
-    assert_eq!(reply.status, StatusCode::OK);
-    Ok(reply.json()?["value"].to_string())
 }
 
 #[tokio::test]
@@ -1863,8 +1864,9 @@ async fn a_teams_form_delivered_twice_saves_one_note() -> TestResult {
     let connector = FakeProvider::start(StatusCode::OK, r#"{"id":"1:reply"}"#).await?;
     let app = teams_app(&world, &keys);
     let form = json!({
-        "actionId": "SubmitIncidentNote",
+        "action": "SubmitIncidentNote",
         "actionValue": world.incident.to_string(),
+        "noteType": "private",
         "note": "Rolled back the deploy."
     });
     for id in ["1700000000500", "1700000000500", "1700000000501"] {

@@ -1110,20 +1110,13 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         }]
     }))
     .await?;
-    assert_eq!(r.json()?["message"], "You acknowledged Alert ALT-7");
+    // A press that worked is not answered: the card and the record's channel show it.
+    assert_eq!(r.json()?, json!({ "ok": true }));
 
-    for (aid, val, expected) in [
-        ("ResolveAlert", alert_id, "You resolved Alert ALT-7"),
-        (
-            "MarkAsOngoing",
-            maint_id,
-            "You marked Scheduled Maintenance SM-3 as ongoing",
-        ),
-        (
-            "MarkAsComplete",
-            maint_id,
-            "You completed Scheduled Maintenance SM-3",
-        ),
+    for (aid, val) in [
+        ("ResolveAlert", alert_id),
+        ("MarkAsOngoing", maint_id),
+        ("MarkAsComplete", maint_id),
     ] {
         let r = post_action(json!({
             "type": "block_actions",
@@ -1132,10 +1125,30 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
             "actions": [{ "action_id": aid, "value": val.to_string() }]
         }))
         .await?;
-        assert_eq!(r.json()?["message"], expected);
+        assert_eq!(r.json()?, json!({ "ok": true }), "{aid}");
+    }
+    for (record, column, id, moved) in [
+        ("Alert", "alert", alert_id, ["Acknowledged", "Resolved"]),
+        (
+            "ScheduledMaintenance",
+            "scheduledMaintenance",
+            maint_id,
+            ["Ongoing", "Completed"],
+        ),
+    ] {
+        let states = format!(
+            r#"SELECT s."name" FROM "{record}StateTimeline" t
+               JOIN "{record}State" s ON s."_id" = t."{column}StateId"
+               WHERE t."{column}Id" = $1 ORDER BY t."createdAt""#
+        );
+        let states: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(states))
+            .bind(id)
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(states, moved, "{record}");
     }
 
-    // AddAlertNote modal open + view_submission (empty + valid)
+    // AddAlertNote opens the form behind the request, and what it sends is saved
     let r = post_action(json!({
         "type": "block_actions",
         "team": { "id": SLACK_TEAM },
@@ -1144,19 +1157,24 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         "actions": [{ "action_id": "AddAlertNote", "value": alert_id.to_string() }]
     }))
     .await?;
-    assert_eq!(r.json()?["message"], "Opened note dialog.");
+    assert_eq!(r.status, StatusCode::OK);
+    answered(&slack_calls, "/views.open", "trig-alert-note").await;
     let r = post_action(json!({
         "type": "view_submission",
         "team": { "id": SLACK_TEAM },
         "user": { "id": SLACK_RESPONDER },
         "view": {
             "callback_id": "SubmitAlertNote",
-            "private_metadata": alert_id.to_string(),
-            "state": { "values": { "note_block": { "note_input": { "value": "Investigating CPU spike" } } } }
+            "private_metadata": json!({
+                "oneuptime": 1, "value": alert_id, "channelId": "C0OPS", "private": 1
+            }).to_string(),
+            "state": { "values": { "note": { "note": { "value": "Investigating CPU spike" } } } }
         }
     }))
     .await?;
-    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()?, json!({ "response_action": "clear" }));
+    let told = "You added a private note to Alert ALT-7";
+    answered(&slack_calls, "/chat.postEphemeral", told).await;
 
     // Playbook approval: ViewApproveSome (opens modal), Approve, Reject, SubmitApproveSome (0 ticked error + ticked ok + refused)
     let round = ApprovalRound {
@@ -1826,7 +1844,7 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
     for val in [
         json!({ "action": { "data": { "actionId": "AddAlertNote", "actionValue": alert_id.to_string() } } }),
         json!({ "action": { "data": { "actionId": "SubmitAlertNote", "actionValue": alert_id.to_string(), "note": "   " } } }),
-        json!({ "action": { "data": { "actionId": "SubmitAlertNote", "actionValue": alert_id.to_string(), "note": "Disk cleaned" } } }),
+        json!({ "action": { "data": { "action": "SubmitAlertNote", "actionValue": alert_id.to_string(), "note": "Disk cleaned" } } }),
         json!({ "action": { "data": { "actionId": VIEW_APPROVE_SOME, "actionValue": signed_pb } } }),
         json!({ "action": { "data": { "actionId": SUBMIT_APPROVE_SOME, "actionValue": signed_pb, target_field(0): "true" } } }),
         json!({ "action": { "data": { "actionId": VIEW_APPROVE_REMEDIATION, "actionValue": rem_val } } }),
@@ -1843,6 +1861,15 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
         )
         .await?;
         assert_eq!(r.status, StatusCode::OK);
+    }
+
+    // What a card about a record asks for is answered in the conversation.
+    for told in [
+        "Add Private Note",
+        "Type a note, then press Submit again.",
+        "You added a private note to",
+    ] {
+        answered(&teams_calls, "POST", told).await;
     }
 
     // Action.Submit remediation approval deletes the original approval card best-effort

@@ -1,13 +1,15 @@
 //! Mattermost workspace connect, teams, channels, account suggestion, and HMAC-verified
 //! interactive / dialog routes matching Node `MattermostAPI.ts` and `MattermostActions.ts`.
 
+mod record_forms;
+
 use super::super::{
     dashboard_pg_service, MATTERMOST_CONNECTING, MATTERMOST_DEFAULT_TEAM, MATTERMOST_OF_A_MEMBER,
     MATTERMOST_TEST_SEND,
 };
 use super::{
     db_error_response, decrypt_platform_secret, extract_project_and_user_from_headers,
-    json_error_response, parse_json_body, pinned_json_call, platform_origin,
+    json_error_response, parse_json_body, pinned_json_call, platform_origin, product_name,
     upsert_workspace_project_token, MATTERMOST_DIALOG, MATTERMOST_PRESS,
 };
 use crate::state::PlatformDomainState;
@@ -19,12 +21,15 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_crypto::encrypt as encrypt_secret;
+use ou_db_pg::PgService;
 use ou_notifications::chat_members::{
-    member_for_record, member_in_project, ChatRecordKind, ChatWorkspace, TRY_AGAIN_MESSAGE,
+    member_for_record, member_in_project, project_of_record, ChatMember, ChatRecordKind,
+    ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
 use ou_notifications::chat_record_moves::{RecordMove, RecordMoves};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::installation_brand;
+use ou_notifications::mattermost_record_forms::MattermostForm;
 use ou_notifications::mattermost_text::message_text;
 use ou_notifications::public_note_approval::{
     is_public_note_approval_action, press_in_chat, read_public_note_approval_value,
@@ -32,14 +37,14 @@ use ou_notifications::public_note_approval::{
     PUBLIC_NOTE_REJECT_REASON_FIELD, PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH,
     SUBMIT_REJECT_PUBLIC_NOTE, UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE,
 };
-use ou_notifications::router::{add_chat_record_note, assert_may_add_chat_record_note};
+use ou_notifications::router::connect_prompt_in_mattermost;
 use ou_notifications::webhook_target::MATTERMOST_SERVER_ADDRESS;
 use ou_notifications::workspace_bot_posts::{
     encode_mattermost_dialog_state, verify_mattermost_action_press, verify_mattermost_dialog_state,
     MattermostPressedAction,
 };
 use ou_notifications::workspace_message_time;
-use ou_notifications::{log_button_press, PressedAt};
+use ou_notifications::PressedAt;
 use ou_runtime::requests::answer_unexplained;
 use ou_wire::ErrorField;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -54,7 +59,6 @@ const MATTERMOST_NOT_CONNECTED_MESSAGE: &str =
 const MATTERMOST_UNSUPPORTED_PRESS_MESSAGE: &str =
     "This button cannot be used in Mattermost. Open the record in OneUptime instead.";
 const MATTERMOST_TEAMS_STALE_MINS: i64 = 5;
-const MATTERMOST_MAX_NOTE_LENGTH: usize = 3_000;
 
 /// Percent-encodes a single URL path segment so untrusted values (e.g., Mattermost `team_id`
 /// or user email addresses containing `/`, `?`, `#`, `%`, `@`, `+`) cannot alter URL path
@@ -1100,33 +1104,6 @@ pub(in super::super) async fn mattermost_account_suggestion(
     Json(json!({ "username": username })).into_response()
 }
 
-/// The record a button is for, and what it does there.
-fn mattermost_action_record_kind(action_id: &str) -> Option<(ChatRecordKind, String)> {
-    if let Some(mv) = RecordMove::of_action(action_id) {
-        return Some((mv.kind(), mv.action()));
-    }
-    let (kind, action) = match action_id {
-        "AddIncidentNote" | "ViewAddIncidentNote" | "SubmitIncidentNote" => {
-            (ChatRecordKind::Incident, "add a note to this incident")
-        }
-        "AddAlertNote" | "ViewAddAlertNote" | "SubmitAlertNote" => {
-            (ChatRecordKind::Alert, "add a private note to this alert")
-        }
-        _ => return None,
-    };
-    Some((kind, action.to_owned()))
-}
-
-fn mattermost_note_open_submit_action(action_id: &str) -> Option<(ChatRecordKind, &'static str)> {
-    match action_id {
-        "AddIncidentNote" | "ViewAddIncidentNote" => {
-            Some((ChatRecordKind::Incident, "SubmitIncidentNote"))
-        }
-        "AddAlertNote" | "ViewAddAlertNote" => Some((ChatRecordKind::Alert, "SubmitAlertNote")),
-        _ => None,
-    }
-}
-
 /// Who sent a press or a form: their Mattermost user ID.
 fn mattermost_user_of(payload: &Value) -> &str {
     payload
@@ -1181,8 +1158,13 @@ async fn press_public_note(
         value.project_id,
         mattermost_user_of(payload),
     )
-    .await
-    .map_err(|refusal| refusal.text(workspace))?;
+    .await;
+    let member = match member {
+        Ok(member) => member,
+        Err(refusal) => {
+            return Err(refused_in(state, pool, pressed, Some(value.project_id), &refusal).await);
+        }
+    };
     let presses = state
         .public_note_approvals
         .as_deref()
@@ -1195,6 +1177,42 @@ async fn press_public_note(
         .await
         .map(|came_to| (value.project_id, came_to))
         .map_err(|refusal| refusal.text(workspace))
+}
+
+/// What whoever pressed a button is told when it did nothing: why, or how they connect their
+/// account first in the project it is about.
+async fn refused_in(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    pressed: &MattermostPressedAction,
+    project_id: Option<Uuid>,
+    refusal: &ChatRefusal,
+) -> String {
+    let (ChatRefusal::NotConnected, Some(project_id)) = (refusal, project_id) else {
+        return refusal.text(ChatWorkspace::Mattermost(&pressed.team_id));
+    };
+    let (base_url, product_name) = (platform_origin(state), product_name(state).await);
+    let place = (pressed.team_id.as_str(), project_id);
+    connect_prompt_in_mattermost(pool, &base_url, &product_name, place, &pressed.action_id).await
+}
+
+/// The same of a button of a record's message.
+async fn refused(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    pressed: &MattermostPressedAction,
+    kind: ChatRecordKind,
+    refusal: &ChatRefusal,
+) -> String {
+    let project_id = match refusal {
+        ChatRefusal::NotConnected => project_of_record(pool, kind, record_of(pressed)).await,
+        _ => Ok(None),
+    };
+    let project_id = project_id.unwrap_or_else(|error| {
+        tracing::warn!(%error, "Could not read the project of a record for a press in Mattermost.");
+        None
+    });
+    refused_in(state, pool, pressed, project_id, refusal).await
 }
 
 /// Approve or Reject pressed on a public note's message: Approve decides at once and Reject
@@ -1218,61 +1236,75 @@ async fn public_note_pressed(
         }
         Err(refused) => return answered(&refused),
     };
-    let Some(trigger_id) = payload
+    let dialog = json!({
+        "callback_id": SUBMIT_REJECT_PUBLIC_NOTE,
+        "title": "Reject Public Note",
+        "elements": [{
+            "display_name": "Reason for rejection",
+            "name": PUBLIC_NOTE_REJECT_REASON_FIELD,
+            "type": "textarea",
+            "max_length": PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH,
+            "placeholder": "Explain what needs to change before this note can be published."
+        }],
+        "submit_label": "Reject Note",
+        "notify_on_cancel": false,
+    });
+    let sends = MattermostPressedAction {
+        action_id: SUBMIT_REJECT_PUBLIC_NOTE.to_owned(),
+        ..pressed
+    };
+    match open_dialog(state, pool, payload, project_id, &sends, dialog).await {
+        Ok(()) => Json(json!({})).into_response(),
+        Err(refused) => answered(&refused),
+    }
+}
+
+/// Opens `dialog` for whoever pressed a button. `sends` is what it is sent back as, signed. An
+/// error is what they are told instead.
+async fn open_dialog(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    payload: &Value,
+    project_id: Uuid,
+    sends: &MattermostPressedAction,
+    mut dialog: Value,
+) -> Result<(), String> {
+    let trigger_id = payload
         .get("trigger_id")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return answered("Mattermost did not include a trigger ID to open the rejection form.");
-    };
-    let (server_url, access_token) = match mattermost_connection_of(state, pool, project_id).await {
-        Ok(connection) => connection,
-        Err(refused) => return answered(refused),
-    };
-    let Ok(dialog_state) = encode_mattermost_dialog_state(
-        &state.config.token_signing_key,
-        &MattermostPressedAction {
-            action_id: SUBMIT_REJECT_PUBLIC_NOTE.to_owned(),
-            ..pressed
-        },
-    ) else {
-        return MATTERMOST_PRESS.unavailable_response();
-    };
-    let open_body = json!({
+        .filter(|trigger_id| !trigger_id.is_empty())
+        .ok_or("Mattermost did not include a trigger ID to open the form.")?;
+    let (server_url, access_token) = mattermost_connection_of(state, pool, project_id).await?;
+    let signed = encode_mattermost_dialog_state(&state.config.token_signing_key, sends);
+    dialog["state"] = json!(signed.map_err(|error| {
+        tracing::error!(
+            error,
+            "Could not sign what a form in Mattermost is sent back as."
+        );
+        TRY_AGAIN_MESSAGE
+    })?);
+    let asked = json!({
         "trigger_id": trigger_id,
         "url": format!("{}/api/mattermost/dialog", platform_origin(state)),
-        "dialog": {
-            "callback_id": SUBMIT_REJECT_PUBLIC_NOTE,
-            "title": "Reject Public Note",
-            "elements": [{
-                "display_name": "Reason for rejection",
-                "name": PUBLIC_NOTE_REJECT_REASON_FIELD,
-                "type": "textarea",
-                "max_length": PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH,
-                "placeholder": "Explain what needs to change before this note can be published."
-            }],
-            "submit_label": "Reject Note",
-            "notify_on_cancel": false,
-            "state": dialog_state,
-        }
+        "dialog": dialog,
     });
-    match pinned_json_call(
+    let (status, _) = pinned_json_call(
         &webhook_ssrf_policy_from_process_env(),
         MATTERMOST_SERVER_ADDRESS,
         Method::POST,
         &format!("{server_url}/api/v4/actions/dialogs/open"),
         Some(&access_token),
         Some("application/json"),
-        Some(Bytes::from(open_body.to_string())),
+        Some(Bytes::from(asked.to_string())),
     )
-    .await
-    {
-        Ok((status, _)) if status.is_success() => Json(json!({})).into_response(),
-        Ok((status, _)) => answered(&format!(
-            "Could not open rejection form in Mattermost (HTTP {status})."
-        )),
-        Err(refused) => answered(&refused),
+    .await?;
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not open the form in Mattermost (HTTP {status})."
+        ))
     }
 }
 
@@ -1349,22 +1381,47 @@ async fn tell_in_mattermost(
     }
 }
 
-/// `/mattermost/interactive`: verifies HMAC-signed `context`, resolves the acting OneUptime
-/// member via `WorkspaceUserAuthToken` in a project connected to the verified Mattermost team,
-/// executes the record state transition or opens an interactive Add Note dialog via `PgService`
-/// with full caller RBAC (`MattermostActions.handlePress`).
+/// Whoever pressed a button or sent a form about a record, as a member of its project.
+async fn member_of_press(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    payload: &Value,
+    pressed: &MattermostPressedAction,
+    kind: ChatRecordKind,
+    action: &str,
+) -> Result<ChatMember, ChatRefusal> {
+    let auth = state.auth_resolver.as_deref();
+    let workspace = ChatWorkspace::Mattermost(&pressed.team_id);
+    let person = mattermost_user_of(payload);
+    let record_id = record_of(pressed);
+    member_for_record(pool, auth, workspace, person, kind, record_id, action).await
+}
+
+/// The record a button or a form is about. What is no id names no record.
+fn record_of(pressed: &MattermostPressedAction) -> Uuid {
+    Uuid::try_parse(pressed.value.trim()).unwrap_or_default()
+}
+
+/// What records are written with: the server's own service, with every table's hooks.
+fn service_of(state: &PlatformDomainState, pool: &PgPool) -> Arc<PgService> {
+    let hooked = state.hooked_service.clone();
+    hooked.unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)))
+}
+
+/// `/mattermost/interactive`: a button or an entry of a menu pressed under a message. Its signed
+/// `context` says what it asks for, which is done as the OneUptime member that the Mattermost
+/// account is connected to in the project of the record (`MattermostActions.handlePress`).
 pub(in super::super) async fn mattermost_interactive(
     State(state): State<Arc<PlatformDomainState>>,
     _headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
     let payload = parse_json_body(&body);
-    let team_id = payload.get("team_id").and_then(Value::as_str);
     let channel_id = payload.get("channel_id").and_then(Value::as_str);
     let Some(press) = verify_mattermost_action_press(
         &state.config.token_signing_key,
         payload.get("context"),
-        team_id,
+        payload.get("team_id").and_then(Value::as_str),
         channel_id,
     ) else {
         return MATTERMOST_PRESS.unavailable_response();
@@ -1372,164 +1429,43 @@ pub(in super::super) async fn mattermost_interactive(
     let Some(pool) = state.store.pg_pool() else {
         return MATTERMOST_PRESS.unavailable_response();
     };
-    let mm_user_id = payload
-        .get("user_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let workspace = ChatWorkspace::Mattermost(&press.team_id);
-    let pressed_at = PressedAt {
-        workspace: workspace.kind(),
-        channel_id,
-    };
-
     if is_public_note_approval_action(&press.action_id) {
         return public_note_pressed(&state, pool, &payload, press).await;
     }
-
-    let Some((kind, action_label)) = mattermost_action_record_kind(&press.action_id) else {
-        return Json(json!({ "ephemeral_text": MATTERMOST_UNSUPPORTED_PRESS_MESSAGE }))
-            .into_response();
+    if let Some(form) = MattermostForm::opened_by(&press.action_id) {
+        return record_forms::opened(&state, pool, &payload, press, form).await;
+    }
+    let answered = |text: &str| Json(json!({ "ephemeral_text": text })).into_response();
+    let Some(mv) = RecordMove::of_action(&press.action_id) else {
+        return answered(MATTERMOST_UNSUPPORTED_PRESS_MESSAGE);
     };
-    let Ok(record_id) = Uuid::try_parse(press.value.trim()) else {
-        return Json(json!({ "ephemeral_text": "Invalid record ID." })).into_response();
-    };
-    let member = match member_for_record(
-        pool,
-        state.auth_resolver.as_deref(),
-        workspace,
-        mm_user_id,
-        kind,
-        record_id,
-        &action_label,
-    )
-    .await
-    {
-        Ok(member) => member,
-        Err(refusal) => {
-            return Json(json!({ "ephemeral_text": refusal.text(workspace) })).into_response();
-        }
-    };
-    let service = state
-        .hooked_service
-        .clone()
-        .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
-
-    if let Some(mv) = RecordMove::of_action(&press.action_id) {
+    let workspace = ChatWorkspace::Mattermost(&press.team_id);
+    let moved = async {
+        let action = mv.action();
+        let member = member_of_press(&state, pool, &payload, &press, mv.kind(), &action).await?;
         let base_url = platform_origin(&state);
         let moves = RecordMoves {
             pool,
-            service: service.as_ref(),
+            service: &service_of(&state, pool),
             answers: &state.on_call_answers,
             base_url: Some(&base_url),
         };
-        let moved = moves.run(&member, &mv, record_id, Some(pressed_at)).await;
-        let answer = match moved {
-            Ok(moved) => message_text(&moved.answer.markdown, &[]),
-            Err(refusal) => refusal.text(workspace),
+        let pressed_at = PressedAt {
+            workspace: workspace.kind(),
+            channel_id,
         };
-        return Json(json!({ "ephemeral_text": answer })).into_response();
+        moves
+            .run(&member, &mv, record_of(&press), Some(pressed_at))
+            .await
+    };
+    match moved.await {
+        Ok(moved) => answered(&message_text(&moved.answer.markdown, &[])),
+        Err(refusal) => answered(&refused(&state, pool, &press, mv.kind(), &refusal).await),
     }
-
-    if let Some((note_kind, submit_action)) = mattermost_note_open_submit_action(&press.action_id) {
-        if let Err(refusal) = assert_may_add_chat_record_note(
-            pool,
-            service.as_ref(),
-            &member,
-            note_kind,
-            record_id,
-            false,
-        )
-        .await
-        {
-            return Json(json!({ "ephemeral_text": refusal.text(workspace) })).into_response();
-        }
-        let Some(trigger_id) = payload
-            .get("trigger_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return Json(json!({
-                "ephemeral_text": "Mattermost did not include a trigger ID to open the note form."
-            }))
-            .into_response();
-        };
-        let connection = mattermost_connection_of(&state, pool, member.project_id).await;
-        let (server_url, access_token) = match connection {
-            Ok(connection) => connection,
-            Err(refused) => return Json(json!({ "ephemeral_text": refused })).into_response(),
-        };
-        let Ok(dialog_state) = encode_mattermost_dialog_state(
-            &state.config.token_signing_key,
-            &MattermostPressedAction {
-                team_id: press.team_id,
-                channel_id: press.channel_id,
-                action_id: submit_action.to_owned(),
-                value: record_id.to_string(),
-            },
-        ) else {
-            return MATTERMOST_PRESS.unavailable_response();
-        };
-        let mut elements = Vec::new();
-        if note_kind == ChatRecordKind::Incident {
-            elements.push(json!({
-                "display_name": "Note Type",
-                "name": "noteType",
-                "type": "select",
-                "default": "private",
-                "options": [
-                    { "text": "Private (Internal)", "value": "private" },
-                    { "text": "Public (Status Page)", "value": "public" }
-                ]
-            }));
-        }
-        elements.push(json!({
-            "display_name": "Note",
-            "name": "note",
-            "type": "textarea",
-            "max_length": MATTERMOST_MAX_NOTE_LENGTH,
-            "placeholder": "Please type in plain text or markdown."
-        }));
-        let dialog_url = format!("{}/api/mattermost/dialog", platform_origin(&state));
-        let open_body = json!({
-            "trigger_id": trigger_id,
-            "url": dialog_url,
-            "dialog": {
-                "callback_id": submit_action,
-                "title": if note_kind == ChatRecordKind::Alert { "Add Alert Note" } else { "Add Incident Note" },
-                "elements": elements,
-                "submit_label": "Save Note",
-                "notify_on_cancel": false,
-                "state": dialog_state,
-            }
-        })
-        .to_string();
-        return match pinned_json_call(
-            &webhook_ssrf_policy_from_process_env(),
-            MATTERMOST_SERVER_ADDRESS,
-            Method::POST,
-            &format!("{server_url}/api/v4/actions/dialogs/open"),
-            Some(&access_token),
-            Some("application/json"),
-            Some(Bytes::from(open_body)),
-        )
-        .await
-        {
-            Ok((st, _)) if st.is_success() => Json(json!({})).into_response(),
-            Ok((st, _)) => Json(json!({
-                "ephemeral_text": format!("Could not open note form in Mattermost (HTTP {st}).")
-            }))
-            .into_response(),
-            Err(err) => Json(json!({ "ephemeral_text": err })).into_response(),
-        };
-    }
-
-    Json(json!({ "ephemeral_text": MATTERMOST_UNSUPPORTED_PRESS_MESSAGE })).into_response()
 }
 
-/// `/mattermost/dialog`: verifies HMAC-signed dialog `state`, validates submission fields, and
-/// persists the note as the acting OneUptime member via `PgService` (`MattermostActions.handleDialogSubmission`).
+/// `/mattermost/dialog`: a form that was sent, or closed. Its signed `state` says what it asks for
+/// (`MattermostActions.handleDialogSubmission`).
 pub(in super::super) async fn mattermost_dialog(
     State(state): State<Arc<PlatformDomainState>>,
     _headers: RequestHeaders,
@@ -1539,103 +1475,23 @@ pub(in super::super) async fn mattermost_dialog(
     if payload.get("cancelled") == Some(&Value::Bool(true)) {
         return Json(json!({})).into_response();
     }
-    let state_str = payload.get("state").and_then(Value::as_str);
-    let team_id = payload.get("team_id").and_then(Value::as_str);
-    let channel_id = payload.get("channel_id").and_then(Value::as_str);
+    let text = |key: &str| payload.get(key).and_then(Value::as_str);
     let Some(press) = verify_mattermost_dialog_state(
         &state.config.token_signing_key,
-        state_str,
-        team_id,
-        channel_id,
+        text("state"),
+        text("team_id"),
+        text("channel_id"),
     ) else {
         return MATTERMOST_DIALOG.unavailable_response();
     };
     let Some(pool) = state.store.pg_pool() else {
         return MATTERMOST_DIALOG.unavailable_response();
     };
-    let workspace = ChatWorkspace::Mattermost(&press.team_id);
-    let pressed_at = PressedAt {
-        workspace: workspace.kind(),
-        channel_id,
-    };
     if press.action_id == SUBMIT_REJECT_PUBLIC_NOTE {
         return public_note_rejected(&state, pool, &payload, &press).await;
     }
-    let (kind, action_label) = match press.action_id.as_str() {
-        "SubmitIncidentNote" => (ChatRecordKind::Incident, "add a note to this incident"),
-        "SubmitAlertNote" => (ChatRecordKind::Alert, "add a private note to this alert"),
-        _ => {
-            return Json(json!({ "error": MATTERMOST_UNSUPPORTED_PRESS_MESSAGE })).into_response();
-        }
-    };
-    let Ok(record_id) = Uuid::try_parse(press.value.trim()) else {
-        return Json(json!({ "error": "Invalid record ID." })).into_response();
-    };
-    let submission = payload.get("submission").and_then(Value::as_object);
-    let note = submission
-        .and_then(|s| s.get("note"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if note.is_empty() {
-        return Json(json!({ "errors": { "note": "Type the note first." } })).into_response();
-    }
-    if note.chars().count() > MATTERMOST_MAX_NOTE_LENGTH {
-        return Json(json!({
-            "errors": { "note": format!("Note is too long (maximum {MATTERMOST_MAX_NOTE_LENGTH} characters).") }
-        }))
-        .into_response();
-    }
-    let is_public = kind == ChatRecordKind::Incident
-        && submission
-            .and_then(|s| s.get("noteType"))
-            .and_then(Value::as_str)
-            .is_some_and(|v| v.eq_ignore_ascii_case("public"));
-    let mm_user_id = payload
-        .get("user_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let member = match member_for_record(
-        pool,
-        state.auth_resolver.as_deref(),
-        workspace,
-        mm_user_id,
-        kind,
-        record_id,
-        action_label,
-    )
-    .await
-    {
-        Ok(member) => member,
-        Err(refusal) => {
-            return Json(json!({ "error": refusal.text(workspace) })).into_response();
-        }
-    };
-    let service = state
-        .hooked_service
-        .clone()
-        .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
-    match add_chat_record_note(
-        pool,
-        service.as_ref(),
-        &member,
-        kind,
-        record_id,
-        is_public,
-        note,
-    )
-    .await
-    {
-        Ok(_) => {
-            let button = if kind == ChatRecordKind::Alert {
-                "add_alert_note"
-            } else {
-                "add_incident_note"
-            };
-            log_button_press(pool, &member, pressed_at, button, Some((kind, record_id))).await;
-            Json(json!({})).into_response()
-        }
-        Err(refusal) => Json(json!({ "error": refusal.text(workspace) })).into_response(),
+    match MattermostForm::sent_as(&press.action_id) {
+        Some(form) => record_forms::sent(&state, pool, &payload, &press, form).await,
+        None => Json(json!({ "error": MATTERMOST_UNSUPPORTED_PRESS_MESSAGE })).into_response(),
     }
 }

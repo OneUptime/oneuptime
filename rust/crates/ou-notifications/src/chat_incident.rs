@@ -188,15 +188,12 @@ impl ChatReader<'_> {
         blocks.extend(self.roles_of(&record).await.map(PostBlock::Markdown));
         let unread = |error: sqlx::Error| DbError::Database(error.to_string());
         let state = card::read_state(self.pool, &record).await.map_err(unread)?;
-        let mut buttons = card::buttons(
+        blocks.extend(card::actions(
             style.workspace_type(),
             &record,
             &state.unwrap_or_default(),
-            self.base_url.unwrap_or_default(),
-        );
-        // A page of a server that does not know its address opens nothing.
-        buttons.retain(|button| button.url.is_none() || self.base_url.is_some());
-        blocks.push(PostBlock::Buttons(buttons));
+            self.base_url,
+        ));
         if is_in_its_channel {
             let how = how_to_declare("To declare a new incident instead", style);
             blocks.push(PostBlock::Context(how.into_string()));

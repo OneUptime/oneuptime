@@ -15,7 +15,7 @@ use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSess
 use ou_crypto::encrypt as encrypt_secret;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_http_kit::ssrf::AllowlistEntry;
-use ou_markdown::FeedMarkdown;
+use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_notifications::chat_members::{ChatMember, ChatRefusal};
 use ou_notifications::public_note_approval::{
     encode_public_note_approval_value, public_note_text_digest, PublicNoteApprovalPresses,
@@ -1733,6 +1733,14 @@ impl PublicNoteApprovalPresses for RecordedNotePresses {
         let pressed = (member.user_id, value.clone(), format!("{press:?}"));
         self.0.lock().push(pressed);
         Ok(answer)
+    }
+
+    async fn is_approval_required(&self, _project_id: Uuid, _kind: PublicNoteKind) -> bool {
+        false
+    }
+
+    async fn waits_for(&self, _kind: PublicNoteKind, _note_id: Uuid) -> Option<MarkdownText> {
+        None
     }
 }
 

@@ -124,6 +124,9 @@ const MICROSOFT_TEAMS_INSTALL_READ_PERMISSION: &str = "TeamsAppInstallation.Read
 /// The most of a Mattermost attachment's text a notification shows (`NOTIFICATION_TEXT_MAX_LENGTH`).
 const MATTERMOST_NOTIFICATION_TEXT_MAX_LENGTH: usize = 300;
 
+/// What the list after a message's buttons says in Mattermost.
+const MATTERMOST_MENU_NAME: &str = "More actions…";
+
 /// `encodeURIComponent`'s set.
 const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -151,6 +154,9 @@ pub enum PostBlock {
     Context(String),
     /// Buttons, side by side (`WorkspacePayloadButtons`).
     Buttons(Vec<PostButton>),
+    /// What fewer people need, in a menu after the buttons (`menuButtons`): Slack's ⋯, the card
+    /// menu of Microsoft Teams, a list in Mattermost. Choosing an entry is a press of its button.
+    Menu(Vec<PostButton>),
     /// A line between two pieces (`WorkspacePayloadDivider`).
     Divider,
     /// The button a message asks for, which opens a page (`WorkspacePayloadButtons` with its
@@ -675,6 +681,11 @@ fn teams_card(blocks: &[PostBlock], mentions: &[WorkspaceMention], shows_images:
                 body.push(small);
             }
             PostBlock::Buttons(buttons) => actions.extend(buttons.iter().map(teams_action)),
+            PostBlock::Menu(entries) => actions.extend(entries.iter().map(|entry| {
+                let mut action = teams_action(entry);
+                action["mode"] = json!("secondary");
+                action
+            })),
             PostBlock::LinkButton { title, url, .. } => actions.push(json!({
                 "type": "Action.OpenUrl",
                 "title": title,
@@ -749,7 +760,7 @@ pub fn markdown_of(blocks: &[PostBlock]) -> String {
                 FeedMarkdown::template(&["#### ", ""], &[MarkdownArg::Text(text)]).into_string()
             }
             PostBlock::Markdown(text) | PostBlock::Context(text) => ChatInlineImages::to_text(text),
-            PostBlock::Buttons(_) => String::new(),
+            PostBlock::Buttons(_) | PostBlock::Menu(_) => String::new(),
             PostBlock::Divider => "---".to_string(),
             PostBlock::LinkButton { title, url, .. } => FeedMarkdown::template(
                 &["[", "](", ")"],
@@ -794,17 +805,69 @@ pub(super) struct MattermostSigning<'a> {
     pub(super) token_signing_key: &'a str,
 }
 
-/// Interactive (non-URL) buttons carried in `blocks`.
-fn action_buttons_of(blocks: &[PostBlock]) -> Vec<&PostButton> {
-    blocks
-        .iter()
-        .filter_map(|block| match block {
-            PostBlock::Buttons(buttons) => Some(buttons),
-            _ => None,
-        })
-        .flatten()
-        .filter(|button| button.url.is_none() && !button.action_id.is_empty())
-        .collect()
+impl MattermostSigning<'_> {
+    /// One thing to press in an attachment: a button for one action, a list for several. Its
+    /// context says what it does, signed, since Mattermost sends it back as it was. None for what
+    /// cannot be signed.
+    fn action(&self, id: usize, name: &str, buttons: &[&PostButton]) -> Option<Value> {
+        let context = sign_mattermost_action_context(
+            self.token_signing_key,
+            &MattermostSignedActions {
+                team_id: self.team_id.to_owned(),
+                channel_id: self
+                    .channel_id
+                    .filter(|id| is_valid_mattermost_id(id))
+                    .map(str::to_owned),
+                actions: buttons
+                    .iter()
+                    .map(|button| MattermostAction {
+                        action_id: button.action_id.clone(),
+                        value: button.value.clone(),
+                    })
+                    .collect(),
+            },
+        )
+        .ok()?;
+        Some(json!({
+            "id": format!("action{id}"),
+            "name": name,
+            "type": "button",
+            "integration": {
+                "url": self.interactive_url,
+                "context": context,
+            }
+        }))
+    }
+
+    /// The list after the buttons. Which entry was chosen comes back as its place in the list.
+    fn menu(&self, id: usize, entries: &[&PostButton]) -> Option<Value> {
+        let entries = &entries[..entries.len().min(MAX_MATTERMOST_ACTIONS_PER_CONTEXT)];
+        let mut menu = self.action(id, MATTERMOST_MENU_NAME, entries)?;
+        menu["type"] = json!("select");
+        menu["options"] = entries
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| json!({ "text": entry.title, "value": at.to_string() }))
+            .collect();
+        Some(menu)
+    }
+}
+
+/// The buttons a press of which asks this server for something: of the rows, then of the menus.
+fn pressed_here(blocks: &[PostBlock]) -> [Vec<&PostButton>; 2] {
+    let mut rows = Vec::new();
+    let mut menus = Vec::new();
+    for block in blocks {
+        let (buttons, into) = match block {
+            PostBlock::Buttons(buttons) => (buttons, &mut rows),
+            PostBlock::Menu(entries) => (entries, &mut menus),
+            _ => continue,
+        };
+        let is_pressed_here =
+            |button: &&PostButton| button.url.is_none() && !button.action_id.is_empty();
+        into.extend(buttons.iter().filter(is_pressed_here));
+    }
+    [rows, menus]
 }
 
 /// A message as a Mattermost post says it (`MattermostUtil.toPost`): its text, its links, and
@@ -836,36 +899,18 @@ fn mattermost_post(
             && !s.interactive_url.is_empty()
             && is_valid_mattermost_id(s.team_id)
     }) {
-        for (idx, button) in action_buttons_of(blocks).into_iter().enumerate() {
-            let Ok(context) = sign_mattermost_action_context(
-                sign.token_signing_key,
-                &MattermostSignedActions {
-                    team_id: sign.team_id.to_owned(),
-                    channel_id: sign
-                        .channel_id
-                        .filter(|id| is_valid_mattermost_id(id))
-                        .map(str::to_owned),
-                    actions: vec![MattermostAction {
-                        action_id: button.action_id.clone(),
-                        value: button.value.clone(),
-                    }],
-                },
-            ) else {
+        let [buttons, menu] = pressed_here(blocks);
+        for (id, button) in buttons.iter().enumerate() {
+            let Some(mut item) = sign.action(id, &button.title, &[*button]) else {
                 continue;
             };
-            let mut item = json!({
-                "id": format!("action{idx}"),
-                "name": button.title,
-                "type": "button",
-                "integration": {
-                    "url": sign.interactive_url,
-                    "context": context,
-                }
-            });
             if button.is_primary {
                 item["style"] = json!("primary");
             }
             actions.push(item);
+        }
+        if !menu.is_empty() {
+            actions.extend(sign.menu(buttons.len(), &menu));
         }
     }
     if !links.is_empty() || !actions.is_empty() {
@@ -944,7 +989,10 @@ fn matrix_message(
             PostBlock::Header(text) => MatrixPiece::Header(text),
             PostBlock::Markdown(text) => MatrixPiece::Markdown(text),
             PostBlock::Context(text) => MatrixPiece::Markdown(text),
-            PostBlock::Buttons(_) => MatrixPiece::Links(links_of(std::slice::from_ref(block))),
+            // Matrix has no buttons: only what opens a page is said there.
+            PostBlock::Buttons(_) | PostBlock::Menu(_) => {
+                MatrixPiece::Links(links_of(std::slice::from_ref(block)))
+            }
             PostBlock::LinkButton { title, url, .. } => {
                 MatrixPiece::Links(vec![(title.as_str(), url.as_str())])
             }
@@ -957,6 +1005,16 @@ fn matrix_message(
 /// A message's blocks rendered as Slack Block Kit JSON (`buildSlackBlocks`).
 pub fn slack_blocks_of(blocks: &[PostBlock]) -> Vec<Value> {
     crate::slack::build_slack_blocks(&slack_inputs(blocks), &HashMap::new(), false).blocks
+}
+
+fn slack_button(button: &PostButton) -> SlackButton {
+    SlackButton {
+        title: button.title.clone(),
+        action_id: button.action_id.clone(),
+        value: Some(button.value.clone()),
+        url: button.url.clone(),
+        style: button.is_primary.then(|| "primary".to_string()),
+    }
 }
 
 /// A message's blocks, as the Slack builder takes them. A mention in their Markdown tells whom it
@@ -972,18 +1030,12 @@ fn slack_inputs(blocks: &[PostBlock]) -> Vec<SlackBlockInput> {
             PostBlock::Context(text) => {
                 SlackBlockInput::Context(vec![markdown_to_slack_mrkdwn(text)])
             }
-            PostBlock::Buttons(buttons) => SlackBlockInput::Buttons(
-                buttons
-                    .iter()
-                    .map(|button| SlackButton {
-                        title: button.title.clone(),
-                        action_id: button.action_id.clone(),
-                        value: Some(button.value.clone()),
-                        url: button.url.clone(),
-                        style: button.is_primary.then(|| "primary".to_string()),
-                    })
-                    .collect(),
-            ),
+            PostBlock::Buttons(buttons) => {
+                SlackBlockInput::Buttons(buttons.iter().map(slack_button).collect())
+            }
+            PostBlock::Menu(entries) => {
+                SlackBlockInput::Menu(entries.iter().map(slack_button).collect())
+            }
             PostBlock::LinkButton {
                 title,
                 action_id,

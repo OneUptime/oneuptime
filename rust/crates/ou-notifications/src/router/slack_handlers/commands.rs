@@ -402,8 +402,7 @@ pub(super) fn form_sent(
             &fields, &value,
         ))),
         create::SUBMIT_MAINTENANCE => create::read_maintenance(&fields).map(Asked::MaintenanceSent),
-        page::SUBMIT_PAGE_SOMEONE => page::read_form(&fields, value).map(Asked::PageSent),
-        _ => return None,
+        _ => page::read_form(callback_id, &fields, value)?.map(Asked::PageSent),
     };
     let asked = match asked {
         Ok(asked) => asked,
