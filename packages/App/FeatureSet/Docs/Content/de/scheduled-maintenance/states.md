@@ -50,7 +50,7 @@ Jedes neue Projekt beginnt mit vier Wartungsstatus, in dieser Reihenfolge:
 | **Beendet**   | `3`     | `isEndedState`     | `#4a4a4a` | Das Zeitfenster ist vorbei, und die Prüfungen laufen wieder.  |
 | **Abgeschlossen** | `4` | `isResolvedState`  | `#2ab57d` | Jemand hat die Arbeit abgenommen, und die Erinnerungen an die Eigentümer enden. |
 
-Die vier markierten Status tragen auf der Einstellungsseite das Etikett **Vordefiniert**. Sie können sie umbenennen, umfärben und verschieben, aber sie behalten ihre Reihenfolge und lassen sich nicht löschen: Ihr **Löschen** bleibt gesperrt und sagt, warum.
+Die vier markierten Status tragen auf der Einstellungsseite das Etikett **Vordefiniert**. Sie können sie umbenennen, umfärben und verschieben, aber sie behalten ihre Reihenfolge und lassen sich nicht löschen: Ihr **Löschen** bleibt gesperrt und sagt, warum. Auch ihre Flags behalten sie: Eine Änderung über die API, Terraform oder einen Workflow, die ein Flag entfernen oder es einem zweiten Status geben würde, wird mit Begründung abgelehnt.
 
 **Beendet** und **Abgeschlossen** sind beide vorbei. Der Unterschied ist, wer das Ereignis bewegt: OneUptime setzt es zu seinem **Endet am** auf **Beendet**, und eine Person, eine Chat-Schaltfläche oder die API setzt es auf **Abgeschlossen**, sobald die Arbeit geprüft ist.
 

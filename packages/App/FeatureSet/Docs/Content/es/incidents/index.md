@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Reconocido**    | 2     | Amarillo (`#ffbf53`) | Alguien ha tomado el incidente y está trabajando en él.                  |
 | **Resuelto**      | 3     | Verde (`#2ab57d`)   | El incidente ha terminado. Resolverlo es lo que lo retira de tu página de estado. |
 
-Los nombres son solo etiquetas: lo que de verdad dirige el comportamiento son tres booleanos en la fila del estado: `isCreatedState`, `isAcknowledgedState` e `isResolvedState`. Se espera que solo un estado por proyecto tenga cada indicador.
+Los nombres son solo etiquetas: lo que de verdad dirige el comportamiento son tres booleanos en la fila del estado: `isCreatedState`, `isAcknowledgedState` e `isResolvedState`. Un proyecto tiene un estado con cada indicador.
 
 Esa distinción importa más de lo que parece:
 

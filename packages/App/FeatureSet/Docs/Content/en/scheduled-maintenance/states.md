@@ -50,7 +50,7 @@ Every new project starts with four maintenance states, in this order:
 | **Ended**     | `3`     | `isEndedState`     | `#4a4a4a` | The window is over, and checks resume.                         |
 | **Completed** | `4`     | `isResolvedState`  | `#2ab57d` | Someone signed the work off, and the owners' reminders stop.   |
 
-The four flagged states carry a **Built-in** tag on the settings page. You can rename, recolor and drag them, but they keep their order, and they cannot be deleted: their **Delete** stays locked, and says why.
+The four flagged states carry a **Built-in** tag on the settings page. You can rename, recolor and drag them, but they keep their order, and they cannot be deleted: their **Delete** stays locked, and says why. They keep their flags too: a change sent through the API, Terraform or a workflow that would take a flag off, or give it to a second state, is refused, and says why.
 
 **Ended** and **Completed** are both over. The difference is who moves the event: OneUptime moves it to **Ended** at its **Ends At**, and a person, a chat button or the API moves it to **Completed** once the work is checked.
 

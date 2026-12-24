@@ -48,7 +48,7 @@ Hvert nyt projekt starter med tre advarselstilstande i denne rækkefølge:
 | **Bekræftet**    | `2`     | `isAcknowledgedState` | `#ffbf53` | Nogen tager sig af den, og tilkaldelsen stopper.  |
 | **Løst**         | `3`     | `isResolvedState`     | `#2ab57d` | Advarslen er overstået og tæller ikke længere som aktiv. |
 
-De tre tilstande med flag har mærket **Indbygget** på indstillingssiden. Du kan omdøbe dem, give dem nye farver og trække dem, men de beholder deres rækkefølge, oprettet før bekræftet før løst, og de kan ikke slettes: Deres **Slet** forbliver låst og siger hvorfor.
+De tre tilstande med flag har mærket **Indbygget** på indstillingssiden. Du kan omdøbe dem, give dem nye farver og trække dem, men de beholder deres rækkefølge, oprettet før bekræftet før løst, og de kan ikke slettes: Deres **Slet** forbliver låst og siger hvorfor. De beholder også deres flag: En ændring sendt gennem API'et, Terraform eller en arbejdsgang, der ville fjerne et flag eller give det til endnu en tilstand, afvises med en begrundelse.
 
 ## Hvad hvert flag gør
 

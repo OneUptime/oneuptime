@@ -333,7 +333,7 @@ Drag the status by its handle. A status lower in the list reads as worse than ev
 A status does nothing until a criteria moves monitors into it. Pick it in **Change monitor status to** on the criteria that should set it.
 :::
 
-The operational and offline statuses are marked **Built-in**: you can rename them and change their color, but not delete them. On OneUptime Cloud, creating a status or changing one needs the Growth plan. Managing statuses takes the Project Owner, Project Admin or Monitor Admin role, or a custom role with the matching monitor status permission.
+The operational and offline statuses are marked **Built-in**: you can rename them and change their color, but not delete them. Through the API and Terraform you can mark more statuses as operational or offline, and a project always keeps at least one of each. On OneUptime Cloud, creating a status or changing one needs the Growth plan. Managing statuses takes the Project Owner, Project Admin or Monitor Admin role, or a custom role with the matching monitor status permission.
 
 ### The status timeline
 

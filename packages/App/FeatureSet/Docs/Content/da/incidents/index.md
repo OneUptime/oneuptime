@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Bekræftet**    | 2          | Gul (`#ffbf53`)    | Nogen har taget hændelsen og arbejder på den.                             |
 | **Løst**         | 3          | Grøn (`#2ab57d`)   | Hændelsen er overstået. Det er løsningen, der fjerner den fra din statusside. |
 
-Navnene er bare etiketter — det, der faktisk styrer adfærden, er tre booleans på tilstandens række: `isCreatedState`, `isAcknowledgedState` og `isResolvedState`. Der forventes kun én tilstand pr. projekt med hvert flag.
+Navnene er bare etiketter — det, der faktisk styrer adfærden, er tre booleans på tilstandens række: `isCreatedState`, `isAcknowledgedState` og `isResolvedState`. Et projekt har én tilstand med hvert flag.
 
 Den skelnen betyder mere, end det lyder:
 

@@ -159,6 +159,17 @@ async fn places(pool: &PgPool, project: &str) -> Result<Vec<(String, i16)>, sqlx
     .await
 }
 
+/// Takes a state's mark off as no caller can, for what a list without one of its kind is held to.
+async fn take_mark_off(pool: &PgPool, id: &str, flag: &str) -> Result<(), sqlx::Error> {
+    let statement =
+        format!(r#"UPDATE "ScheduledMaintenanceState" SET "{flag}" = false WHERE _id = $1::uuid"#);
+    sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 fn refusal<T: std::fmt::Debug>(result: Result<T, DbError>) -> String {
     match result {
         Err(DbError::BadData(message)) => message,
@@ -201,12 +212,13 @@ async fn a_new_maintenance_state_takes_the_completed_state_s_place() -> TestResu
     );
 
     // A built-in placed by the server keeps the order: the rows step aside for it first.
-    let mut ongoing = CreateBy::new(
-        object(json!({"name": "Running", "projectId": PROJECT, "isOngoingState": true})),
+    take_mark_off(&pool, ENDED, "isEndedState").await?;
+    let mut ended = CreateBy::new(
+        object(json!({"name": "Over", "projectId": PROJECT, "isEndedState": true})),
         owner(),
     );
-    let placed = state_order_guard::before_create(ctx, definition, &mut ongoing).await?;
-    assert_eq!(ongoing.data.get("order"), Some(&json!(6)));
+    let placed = state_order_guard::before_create(ctx, definition, &mut ended).await?;
+    assert_eq!(ended.data.get("order"), Some(&json!(6)));
     assert_eq!(
         placed.map(|placement| placement.sibling_changes),
         Some(vec![ListOrderChange {
@@ -245,6 +257,25 @@ async fn a_create_that_breaks_the_path_or_names_no_project_is_refused() -> TestR
     let ctx = states(&service)?;
     let definition = &state_order::SCHEDULED_MAINTENANCE_STATE;
 
+    // A second completed state is refused wherever it goes, also where the server puts it.
+    for order in [json!(9), Value::Null] {
+        let mut second = CreateBy::new(
+            object(json!({
+                "name": "Closed",
+                "projectId": PROJECT,
+                "order": order,
+                "isResolvedState": true
+            })),
+            owner(),
+        );
+        assert_eq!(
+            refusal(state_order_guard::before_create(ctx, definition, &mut second).await),
+            "\"Completed\" is the completed state of this project, and a project has only one. Rename that one instead of adding another."
+        );
+    }
+
+    // What a project without one is held to.
+    take_mark_off(&pool, COMPLETED, "isResolvedState").await?;
     let mut on_top = CreateBy::new(
         object(json!({"name": "Done", "projectId": PROJECT, "order": 1, "isResolvedState": true})),
         owner(),
@@ -328,24 +359,12 @@ async fn an_update_that_breaks_the_path_is_refused_with_why() -> TestResult {
         refusal(state_order_guard::before_update(ctx, definition, &mut to_the_top).await),
         "Maintenance events only ever move down this list, so the completed state (\"Completed\") has to stay below the scheduled state (\"Scheduled\")."
     );
-    let mut made_resolved = update(ONGOING, json!({"isResolvedState": true}))?;
-    assert_eq!(
-        refusal(state_order_guard::before_update(ctx, definition, &mut made_resolved).await),
-        "Maintenance events only ever move down this list, so the completed state (\"Ongoing\") has to stay below the ended state (\"Ended\")."
-    );
     let mut cleared = update(SCHEDULED, json!({"order": null}))?;
     assert!(
         refusal(state_order_guard::before_update(ctx, definition, &mut cleared).await)
             .starts_with("Maintenance events only ever move down this list")
     );
 
-    // Taking flags away leaves less to keep, across every row the update writes.
-    let mut every_row = UpdateBy::new(
-        object(json!({"projectId": PROJECT})),
-        object(json!({"isEndedState": false})),
-        owner(),
-    );
-    state_order_guard::before_update(ctx, definition, &mut every_row).await?;
     // A move that keeps the order; an edit of nothing the rule reads; OneUptime's own write;
     // a list with no path to keep.
     let mut kept = update(ENDED, json!({"order": "4.5"}))?;
@@ -365,6 +384,49 @@ async fn an_update_that_breaks_the_path_is_refused_with_why() -> TestResult {
         owner_of(OLD_PROJECT),
     );
     state_order_guard::before_update(ctx, definition, &mut old).await?;
+
+    // Marking a row is held to the order too.
+    take_mark_off(&pool, COMPLETED, "isResolvedState").await?;
+    let mut made_resolved = update(ONGOING, json!({"isResolvedState": true}))?;
+    assert_eq!(
+        refusal(state_order_guard::before_update(ctx, definition, &mut made_resolved).await),
+        "Maintenance events only ever move down this list, so the completed state (\"Ongoing\") has to stay below the ended state (\"Ended\")."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_update_leaves_one_state_of_each_built_in_kind() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = seeded(&pool).await?;
+    let ctx = states(&service)?;
+    let definition = &state_order::SCHEDULED_MAINTENANCE_STATE;
+    let one = |id: &str| json!({"_id": id});
+    let every_state = json!({"projectId": PROJECT});
+
+    let last = "\"Ended\" is the ended state of this project, and maintenance events need one. It can be renamed, but it stays the ended state.";
+    let second = "\"Ended\" is the ended state of this project, and a project has only one. Rename that one instead of adding another.";
+    for (written, is_ended, refused) in [
+        (one(ENDED), json!(false), Some(last)),
+        (one(ENDED), Value::Null, Some(last)),
+        (every_state.clone(), json!(false), Some(last)),
+        (one(COMPLETED), json!(true), Some(second)),
+        (every_state, json!(true), Some(second)),
+        // What they have already.
+        (one(ENDED), json!(true), None),
+        (one(COMPLETED), json!(false), None),
+    ] {
+        let answered = refused.map_or(Ok(()), |why| Err(DbError::BadData(why.to_string())));
+        for (props, answered) in [(owner(), answered), (InteractionProps::root(), Ok(()))] {
+            let data = object(json!({"isEndedState": is_ended}));
+            let mut update_by = UpdateBy::new(object(written.clone()), data, props);
+            assert_eq!(
+                state_order_guard::before_update(ctx, definition, &mut update_by).await,
+                answered,
+                "{written} {is_ended}"
+            );
+        }
+    }
     Ok(())
 }
 

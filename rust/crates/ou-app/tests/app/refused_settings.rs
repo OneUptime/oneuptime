@@ -19,6 +19,7 @@ use ou_db_pg::{
     PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
 };
+use ou_model_hooks::state_order::{StateListDefinition, STATE_LISTS};
 use ou_model_hooks::ModelHookDeps;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
@@ -152,6 +153,33 @@ impl World {
         Ok(())
     }
 
+    /// Gives the project the entries of `list` that every project starts with, one of each
+    /// built-in kind called what it is, and takes the marks of those it has.
+    async fn add_built_in_entries(&self, list: &StateListDefinition) -> TestResult {
+        let table = find_table(list.table).ok_or_else(|| format!("no table {}", list.table))?;
+        let project = self.id("Project");
+        let kinds = list.built_ins.iter();
+        let no_mark = kinds.map(|kind| (kind.flag.to_string(), json!(false)));
+        let every_entry = UpdateBy::new(
+            object(json!({ "projectId": project })),
+            no_mark.collect(),
+            InteractionProps::root_no_hooks(),
+        );
+        self.svc.update_by(table, every_entry).await?;
+        for (order, kind) in (2..).zip(list.built_ins) {
+            let entry = object(json!({
+                "projectId": project,
+                "name": kind.role,
+                "color": "#ff0000",
+                (list.order_column): order,
+                (kind.flag): true,
+            }));
+            let root = InteractionProps::root();
+            self.svc.create(table, entry, &root, Vec::new()).await?;
+        }
+        Ok(())
+    }
+
     fn id(&self, record: &str) -> &str {
         self.ids.get(record).map_or("", String::as_str)
     }
@@ -211,9 +239,19 @@ impl World {
         if !has.is_empty() {
             self.give(record, has.clone()).await?;
         }
+        let query = json!({ "_id": self.id(record) });
+        self.update_of(record, query, written).await
+    }
+
+    /// What an update of the `record` called `name` is answered.
+    async fn update_called(&self, record: &str, name: &str, written: PgRow) -> TestResult<String> {
+        let query = json!({ "projectId": self.id("Project"), "name": name });
+        self.update_of(record, query, written).await
+    }
+
+    async fn update_of(&self, record: &str, query: Value, written: PgRow) -> TestResult<String> {
         let table = find_table(record).ok_or_else(|| format!("no table {record}"))?;
-        let query = object(json!({ "_id": self.id(record) }));
-        let update = UpdateBy::new(query, written, self.owner());
+        let update = UpdateBy::new(object(query), written, self.owner());
         Ok(match self.svc.update_by(table, update).await {
             Ok(0) => "no such record".to_string(),
             updated => answer(updated),
@@ -627,5 +665,77 @@ async fn a_project_below_the_plan_can_take_its_retention_overrides_away() -> Tes
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(found >= 35, "only {found} overrides");
+    Ok(())
+}
+
+/// A project's lists of states, statuses and priorities keep one entry of each built-in kind,
+/// whoever changes them, and what is stored can be sent back (#20584). Only of the monitor
+/// statuses there can be several: the mark of each of them is read.
+#[tokio::test]
+async fn a_list_keeps_one_entry_of_each_built_in_kind() -> TestResult {
+    const OWN: &str = "old name";
+    const SAVED: &str = "saved";
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let lists = STATE_LISTS.iter().filter(|list| !list.built_ins.is_empty());
+    let mut kinds = 0;
+    let mut wrong = Vec::new();
+    for list in lists {
+        world.add_built_in_entries(list).await?;
+        for (order, kind) in (2..).zip(list.built_ins) {
+            kinds += 1;
+            let (record, flag, role) = (list.table, kind.flag, kind.role);
+            let held = format!("\"{role}\" is the {role} of this project, and ");
+            let last = format!(
+                "{held}{} need one. It can be renamed, but it stays the {role}.",
+                list.subject_plural
+            );
+            let second =
+                format!("{held}a project has only one. Rename that one instead of adding another.");
+            let (last, second) = match record {
+                "MonitorStatus" => (last.as_str(), SAVED),
+                _ => (last.as_str(), second.as_str()),
+            };
+            let another = format!("another {role}");
+            let mark = |has_it: Value| object(json!({ (flag): has_it }));
+            let entry = |name: &str| {
+                let place = list.order_column;
+                object(json!({ "name": name, "color": "#00ff00", (place): order, (flag): true }))
+            };
+
+            let mut answers = Vec::new();
+            for (name, written, expected) in [
+                (role, mark(json!(false)), last),
+                (role, mark(Value::Null), last),
+                (role, entry(role), SAVED),
+                (OWN, mark(json!(true)), second),
+            ] {
+                let answer = world.update_called(record, name, written).await?;
+                answers.push((answer, expected));
+            }
+            answers.push((world.create(record, entry(&another)).await?, second));
+
+            // Two of a kind, as a project can have from before: both can be changed, and one can
+            // lose its mark.
+            let no_mark = || mark(json!(false));
+            world.give(record, entry(OWN)).await?;
+            world.update_called(record, &another, no_mark()).await?;
+            for (name, written, expected) in [
+                (role, entry(role), SAVED),
+                (OWN, entry(OWN), SAVED),
+                (OWN, no_mark(), SAVED),
+                (role, no_mark(), last),
+            ] {
+                let answer = world.update_called(record, name, written).await?;
+                answers.push((answer, expected));
+            }
+            for (at, (answer, expected)) in (1..).zip(answers) {
+                if answer != expected {
+                    wrong.push(format!("{record} {flag}, write {at}: {answer}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(kinds, 24);
     Ok(())
 }

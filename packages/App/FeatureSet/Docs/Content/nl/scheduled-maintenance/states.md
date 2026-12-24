@@ -50,7 +50,7 @@ Elk nieuw project begint met vier onderhoudsstatussen, in deze volgorde:
 | **Beëindigd** | `3`     | `isEndedState`     | `#4a4a4a` | Het venster is voorbij, en de controles hervatten.             |
 | **Voltooid**  | `4`     | `isResolvedState`  | `#2ab57d` | Iemand heeft het werk goedgekeurd, en de herinneringen aan de eigenaren stoppen. |
 
-De vier gemarkeerde statussen dragen het label **Ingebouwd** op de instellingenpagina. Je kunt ze hernoemen, een andere kleur geven en verslepen, maar ze houden hun volgorde en kunnen niet worden verwijderd: hun **Verwijderen** blijft vergrendeld, en zegt waarom.
+De vier gemarkeerde statussen dragen het label **Ingebouwd** op de instellingenpagina. Je kunt ze hernoemen, een andere kleur geven en verslepen, maar ze houden hun volgorde en kunnen niet worden verwijderd: hun **Verwijderen** blijft vergrendeld, en zegt waarom. Ook hun vlaggen houden ze: een wijziging via de API, Terraform of een workflow die een vlag zou weghalen, of hem aan een tweede status zou geven, wordt geweigerd, met de reden.
 
 **Beëindigd** en **Voltooid** zijn allebei voorbij. Het verschil is wie de gebeurtenis verplaatst: OneUptime zet haar op **Beëindigd** op haar **Eindigt op**, en een persoon, een chatknop of de API zet haar op **Voltooid** zodra het werk is gecontroleerd.
 

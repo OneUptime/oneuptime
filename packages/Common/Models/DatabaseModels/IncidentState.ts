@@ -352,7 +352,8 @@ export default class IncidentState extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     title: "Is Created State",
-    description: "Is it the created state of the incident?",
+    description:
+      "Is it the state new incidents start in? A project has one, and it can't be deleted or archived.",
   })
   public isCreatedState?: boolean = undefined;
 
@@ -385,7 +386,8 @@ export default class IncidentState extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     title: "Is Acknowledged State",
-    description: "Is it the acknowledged state of the incident?",
+    description:
+      "Is it the state acknowledging an incident moves it to? From it down, an incident counts as acknowledged. A project has one, and it can't be deleted or archived.",
   })
   public isAcknowledgedState?: boolean = undefined;
 
@@ -418,7 +420,8 @@ export default class IncidentState extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     title: "Is Resolved State",
-    description: "Is it the resolved state of the incident?",
+    description:
+      "Is it the state resolving an incident moves it to? From it down, an incident counts as resolved. A project has one, and it can't be deleted or archived.",
   })
   public isResolvedState?: boolean = undefined;
 

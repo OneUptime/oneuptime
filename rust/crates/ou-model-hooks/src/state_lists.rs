@@ -55,7 +55,6 @@ struct StateListService {
     list: &'static StateListDefinition,
     values: &'static ArchivableValueDefinition,
     delete_names_no_row: &'static str,
-    keeps_order: bool,
     extra: ExtraCheck,
 }
 
@@ -65,7 +64,6 @@ const STATE_LIST_SERVICES: [StateListService; 4] = [
         list: &state_order::MONITOR_STATUS,
         values: &archivable_values::MONITOR_STATUS,
         delete_names_no_row: "_id should be present when deleting Monitor Status. Please try the delete with objectId",
-        keeps_order: false,
         extra: ExtraCheck::MonitorStatus,
     },
     StateListService {
@@ -73,7 +71,6 @@ const STATE_LIST_SERVICES: [StateListService; 4] = [
         list: &state_order::SCHEDULED_MAINTENANCE_STATE,
         values: &archivable_values::SCHEDULED_MAINTENANCE_STATE,
         delete_names_no_row: "_id should be present when deleting scheduled maintenance states. Please try the delete with objectId",
-        keeps_order: true,
         extra: ExtraCheck::None,
     },
     StateListService {
@@ -81,7 +78,6 @@ const STATE_LIST_SERVICES: [StateListService; 4] = [
         list: &state_order::SECURITY_CASE_STATUS,
         values: &archivable_values::SECURITY_CASE_STATUS,
         delete_names_no_row: "_id should be present when deleting security case statuses. Please try the delete with objectId",
-        keeps_order: true,
         extra: ExtraCheck::SecurityCaseStatus,
     },
     StateListService {
@@ -89,7 +85,6 @@ const STATE_LIST_SERVICES: [StateListService; 4] = [
         list: &state_order::SECURITY_CASE_PRIORITY,
         values: &archivable_values::SECURITY_CASE_PRIORITY,
         delete_names_no_row: "_id should be present when deleting security case priorities. Please try the delete with objectId",
-        keeps_order: true,
         extra: ExtraCheck::SecurityCasePriority,
     },
 ];
@@ -424,9 +419,7 @@ impl ModelHooks for StateListHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if self.service.keeps_order {
-            state_order_guard::before_update(ctx, self.service.list, &mut update_by).await?;
-        }
+        state_order_guard::before_update(ctx, self.service.list, &mut update_by).await?;
         if self.service.extra == ExtraCheck::SecurityCasePriority {
             check_priority_response_targets(&mut update_by.data)?;
         }
@@ -472,10 +465,7 @@ impl ModelHooks for StateListHooks {
         changed_rows: &[MovedRow],
         props: &InteractionProps,
     ) -> Result<(), DbError> {
-        if self.service.keeps_order {
-            state_order_guard::before_move(ctx, self.service.list, changed_rows, props).await?;
-        }
-        Ok(())
+        state_order_guard::before_move(ctx, self.service.list, changed_rows, props).await
     }
 
     async fn on_move_in_list_success(
@@ -503,8 +493,6 @@ impl ModelHooks for StateListHooks {
             ));
         }
 
-        // Run state_order_guard::before_delete on all four tables (including MonitorStatus,
-        // which protects built-in operational/offline rows even though keeps_order is false).
         state_order_guard::before_delete(ctx, self.service.list, &mut delete_by).await?;
 
         if self.keeps_monitor_statuses() {

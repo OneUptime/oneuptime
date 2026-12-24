@@ -154,6 +154,21 @@ async fn delete(
     service.delete_by(table(table_name)?, delete_by).await
 }
 
+/// Takes a row's mark off as no caller can, for what a list without one of its kind is held to.
+async fn take_mark_off(
+    pool: &PgPool,
+    table_name: &str,
+    id: &str,
+    flag: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{table_name}" SET "{flag}" = false WHERE "_id" = '{id}'"#
+    )))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// The names of `table_name`'s rows in the project that are not deleted, by their place.
 async fn names_in_order(
     pool: &PgPool,
@@ -243,6 +258,7 @@ async fn a_signed_in_write_keeps_the_built_in_rows_in_order() -> TestResult {
     let ada = member(USER_A);
 
     let closed = json!({"name": "Closed", "slug": "closed", "color": "#00FF00", "projectId": PROJECT, "order": 1, "isResolvedState": true});
+    take_mark_off(&pool, "IncidentState", RESOLVED, "isResolvedState").await?;
     assert_eq!(
         create(&service, "IncidentState", closed.clone(), &ada).await,
         Err(DbError::BadData(
@@ -407,14 +423,10 @@ async fn a_value_is_archived_only_as_node_lets_it_be() -> TestResult {
         other => return Err(format!("{other:?}").into()),
     }
     let archived_built_in = json!({"name": "Gone", "slug": "gone", "color": "#999999", "projectId": PROJECT, "isArchived": true, "isNotStartedStatus": true, "order": 1});
+    let postmortem_status = "IncidentPostmortemStatus";
+    take_mark_off(&pool, postmortem_status, NOT_STARTED, "isNotStartedStatus").await?;
     assert_eq!(
-        create(
-            &service,
-            "IncidentPostmortemStatus",
-            archived_built_in,
-            &ada
-        )
-        .await,
+        create(&service, postmortem_status, archived_built_in, &ada).await,
         Err(DbError::BadData(
             "\"Gone\": A new incident's postmortem starts in this status, so it can't be archived."
                 .to_string()

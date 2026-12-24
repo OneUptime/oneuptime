@@ -122,7 +122,7 @@ stateDiagram-v2
 | **已確認**       | 2    | 黃色（`#ffbf53`）  | 有人接手了事件並正在處理。                                                |
 | **已解決**       | 3    | 綠色（`#2ab57d`）  | 事件已經結束。正是解決讓它從狀態頁面上撤下。                              |
 
-名稱只是標籤——真正決定行為的是狀態列上的三個布林值：`isCreatedState`、`isAcknowledgedState` 和 `isResolvedState`。每個專案中，每個旗標預期只由一個狀態持有。
+名稱只是標籤——真正決定行為的是狀態列上的三個布林值：`isCreatedState`、`isAcknowledgedState` 和 `isResolvedState`。每個專案中，每個旗標只由一個狀態持有。
 
 這個區別比聽起來更重要：
 
