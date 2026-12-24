@@ -27,6 +27,8 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
+use crate::telephony_support::loopback_dispatcher;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
@@ -715,13 +717,6 @@ fn snpp_account(port: u16, settings: SnppSettings) -> AlternativeProviderConfig 
         snpp: settings,
         ..AlternativeProviderConfig::default()
     }
-}
-
-fn loopback_dispatcher() -> AlternativeTelephonyDispatcher {
-    AlternativeTelephonyDispatcher::new().with_ssrf_policy(SsrfPolicy {
-        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-        ..SsrfPolicy::default()
-    })
 }
 
 fn lines_of(lines: &Arc<Mutex<Vec<String>>>) -> Vec<String> {

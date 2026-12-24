@@ -8,7 +8,6 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::routing::any;
 use axum::Router;
 use ou_http_kit::testing::TestCa;
-use ou_notifications::router::ProjectCallSmsConfigRecord;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -278,23 +277,4 @@ pub async fn https_server(
         }
     });
     Ok((base, taken))
-}
-
-/// What a project saved for `provider` (Node's name of it) with the dashboard's form.
-pub fn project_config(
-    provider: &str,
-    settings: serde_json::Value,
-    secrets: &serde_json::Value,
-) -> ProjectCallSmsConfigRecord {
-    ProjectCallSmsConfigRecord {
-        id: "c2b7d1c4-0c39-4a8c-9e6a-6d2f0e7a1b22".to_owned(),
-        project_id: "5a0d4d6e-6c0e-4e38-8a55-1f8f5f0b9c11".to_owned(),
-        provider_type: Some(provider.to_owned()),
-        twilio_account_sid: None,
-        twilio_auth_token: None,
-        twilio_primary_phone_number: None,
-        twilio_call_voice: None,
-        provider_config: Some(settings),
-        provider_secrets: Some(secrets.to_string()),
-    }
 }

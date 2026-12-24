@@ -1,21 +1,18 @@
 //! Texts and calls through the providers that are not Twilio, against a local stand-in: what a
 //! message is known by, why one was not taken, and which servers are never asked. What each
 //! provider is asked for is held against Node in `provider_requests.rs`.
-use crate::support::{project_config, refused_url, Answer, Captured, FakeServer, TestResult};
+use crate::support::{refused_url, Answer, Captured, FakeServer, TestResult};
+use crate::telephony_support::{dispatcher_asking, loopback_dispatcher, ready_for_message};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use ou_http_kit::{AllowlistEntry, SsrfPolicy};
-use ou_notifications::voice_sms::OutgoingMessage;
 use ou_notifications::{
     build_azure_acs_recognize_payload, build_plivo_voice_xml_with_steps,
-    build_sinch_ace_dtmf_svaml, build_telnyx_texml_with_gather,
-    project_call_sms_config_to_alternative_config, AlternativeCallGather,
+    build_sinch_ace_dtmf_svaml, build_telnyx_texml_with_gather, AlternativeCallGather,
     AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyError,
     TelephonyProviderKind, TwimlStep,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
-use url::Url;
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -31,43 +28,14 @@ fn config(kind: TelephonyProviderKind, base: &str) -> AlternativeProviderConfig 
     }
 }
 
-/// What a project saved for `provider`, made ready for one message.
-fn saved(
-    provider: &str,
-    settings: Value,
-    secrets: &Value,
-    is_call: bool,
-) -> Result<AlternativeProviderConfig, Failure> {
-    let record = project_config(provider, settings, secrets);
-    let config = project_call_sms_config_to_alternative_config(&record).ok_or("no provider")?;
-    Ok(config.for_message(OutgoingMessage {
-        is_call,
-        public_url: "https://oneuptime.example.com",
-        log: Some(("log-1".to_owned(), "token-1")),
-        ..OutgoingMessage::default()
-    }))
-}
-
 fn telnyx() -> Result<AlternativeProviderConfig, Failure> {
     let settings = json!({ "fromNumber": "+15550000000" });
-    saved("Telnyx", settings, &json!({ "apiKey": "key-1" }), false)
+    ready_for_message("Telnyx", settings, &json!({ "apiKey": "key-1" }), false)
 }
 
 fn template_at(url: &str, is_call: bool) -> Result<AlternativeProviderConfig, Failure> {
     let settings = json!({ "url": url, "fromNumber": "+15550000000" });
-    saved("HTTP Template", settings, &json!({}), is_call)
-}
-
-fn loopback_dispatcher() -> AlternativeTelephonyDispatcher {
-    AlternativeTelephonyDispatcher::new().with_ssrf_policy(SsrfPolicy {
-        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-        ..SsrfPolicy::default()
-    })
-}
-
-/// The dispatcher that asks `server` instead of every provider.
-fn asking(server: &FakeServer) -> Result<AlternativeTelephonyDispatcher, url::ParseError> {
-    Ok(loopback_dispatcher().asking_instead(Url::parse(&server.base)?))
+    ready_for_message("HTTP Template", settings, &json!({}), is_call)
 }
 
 /// Sends one SMS on `config` to a provider that answers `answer`: what it was asked, and what
@@ -77,7 +45,7 @@ async fn sms_through(
     answer: Answer,
 ) -> Result<(Captured, Option<String>), Failure> {
     let server = FakeServer::start(vec![answer]).await?;
-    let taken = asking(&server)?
+    let taken = dispatcher_asking(&server.base)?
         .dispatch(config, "+15551112222", "Disk full on db-1", false)
         .await?;
     assert_eq!(taken.provider, config.kind);
@@ -86,7 +54,7 @@ async fn sms_through(
 
 #[tokio::test]
 async fn plivo_account_cannot_leave_its_path_segment() -> TestResult {
-    let config = saved(
+    let config = ready_for_message(
         "Plivo",
         json!({ "authId": "MA1/../x", "fromNumber": "+15550000000" }),
         &json!({ "authToken": "token-1" }),
@@ -102,7 +70,7 @@ const AZURE_KEY: &str = "c2VjcmV0LWFjY2Vzcy1rZXktYnl0ZXM=";
 #[tokio::test]
 async fn azure_text_is_signed_with_the_access_key_never_sent() -> TestResult {
     // The access key itself went out as the Authorization header, which Azure refused.
-    let config = saved(
+    let config = ready_for_message(
         "Azure Communication Services",
         json!({ "endpoint": "https://acme.communication.azure.com", "fromNumber": "+15550000000" }),
         &json!({ "accessKey": AZURE_KEY }),
@@ -127,7 +95,7 @@ async fn azure_needs_a_base64_access_key_and_an_address_of_azure() -> TestResult
         ("https://azure.example.com", AZURE_KEY, "Endpoint"),
         ("http://acme.communication.azure.com", AZURE_KEY, "Endpoint"),
     ] {
-        let config = saved(
+        let config = ready_for_message(
             "Azure Communication Services",
             json!({ "endpoint": endpoint, "fromNumber": "+15550000000" }),
             &json!({ "accessKey": key }),
@@ -167,7 +135,7 @@ async fn a_message_the_provider_gives_no_id_is_known_by_its_log_s() -> TestResul
 #[tokio::test]
 async fn a_provider_s_refusal_is_a_provider_error_with_its_status() -> TestResult {
     let server = FakeServer::start(vec![Answer::new(401, "invalid credentials")]).await?;
-    let error = asking(&server)?
+    let error = dispatcher_asking(&server.base)?
         .dispatch(&telnyx()?, "+1555", "hi", false)
         .await
         .err()
@@ -183,8 +151,7 @@ async fn a_provider_s_refusal_is_a_provider_error_with_its_status() -> TestResul
 #[tokio::test]
 async fn unreachable_provider_is_a_transport_error() -> TestResult {
     let nobody = refused_url().await?;
-    let error = loopback_dispatcher()
-        .asking_instead(Url::parse(&nobody)?)
+    let error = dispatcher_asking(&nobody)?
         .dispatch(&telnyx()?, "+1555", "hi", false)
         .await
         .err()
@@ -202,7 +169,7 @@ async fn a_request_that_cannot_be_built_is_a_configuration_error() -> TestResult
     let dispatcher = AlternativeTelephonyDispatcher::new();
     let broken = "key\nwith a line break";
     let settings = json!({ "fromNumber": "+15550000000" });
-    let telnyx = saved("Telnyx", settings, &json!({ "apiKey": broken }), true)?;
+    let telnyx = ready_for_message("Telnyx", settings, &json!({ "apiKey": broken }), true)?;
     let no_address = config(TelephonyProviderKind::SipVoiceGateway, "not a url");
     for (config, is_call) in [
         (telnyx, false),

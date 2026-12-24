@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::provider_webhooks::{telnyx_public_key, Webhook, PUBLIC_BASE};
 use crate::router_support::{router, BoxError};
+use crate::telephony_support::{page_status, seed_page};
 
 type TestResult = Result<(), BoxError>;
 
@@ -291,39 +292,89 @@ async fn a_report_is_checked_with_its_channel_s_webhook_secret_alone() -> TestRe
     Ok(())
 }
 
-/// The signature secret of a Vonage account is optional: without one, the token of the message in
-/// the address is what a report is known by (`verifyAgainstAnySecret`).
+/// `name`'s settings without what its webhooks are signed with, which it may do without.
+fn unsigned(name: &str) -> Result<Provider<'_>, BoxError> {
+    let (name, mut settings, mut secrets) = provider(name, "")?;
+    settings["publicKey"] = json!(" ");
+    secrets["signatureSecret"] = json!(" ");
+    Ok((name, settings, secrets))
+}
+
+/// The signature secret of a Vonage account and the public key of a Telnyx one are optional:
+/// without them, the token of the message in the address is what a report is known by
+/// (`verifyAgainstAnySecret`, `TelnyxDeliveryCallback.ts`).
 #[tokio::test]
-async fn a_vonage_account_without_a_signature_secret_is_known_by_the_address_alone() -> TestResult {
+async fn an_account_without_a_webhook_secret_is_known_by_the_address_alone() -> TestResult {
     let Some((_database, installation)) = Installation::new().await? else {
         return Ok(());
     };
-    let unsigned = || -> Result<Provider<'_>, BoxError> {
-        let (name, settings, mut secrets) = provider("Vonage", "")?;
-        secrets["signatureSecret"] = json!(" ");
-        Ok((name, settings, secrets))
-    };
-    installation.sends_through(unsigned()?, unsigned()?).await?;
-    let (sms, call) = (installation.sms().await?, installation.call().await?);
-    let reports = [
-        sms_delivered("Vonage", SMS_SECRET, sms)?,
-        call_completed("Vonage", CALL_SECRET, call)?,
-    ];
-    for mut report in reports {
-        report.signed.clear();
-        let elsewhere = Webhook {
-            path: report.path.replace(TOKEN, "another-token"),
-            content_type: report.content_type,
-            signed: Vec::new(),
-            body: report.body.clone(),
-        };
-        let answered = installation.status_answered(&elsewhere).await?;
-        assert_eq!(answered, StatusCode::FORBIDDEN, "{}", elsewhere.path);
-        let answered = installation.status_answered(&report).await?;
-        assert_eq!(answered, StatusCode::OK, "{}", report.path);
+    for name in ["Vonage", "Telnyx"] {
+        installation
+            .sends_through(unsigned(name)?, unsigned(name)?)
+            .await?;
+        let (sms, call) = (installation.sms().await?, installation.call().await?);
+        let reports = [
+            sms_delivered(name, SMS_SECRET, sms)?,
+            call_completed(name, CALL_SECRET, call)?,
+        ];
+        for mut report in reports {
+            report.signed.clear();
+            let elsewhere = Webhook {
+                path: report.path.replace(TOKEN, "another-token"),
+                content_type: report.content_type,
+                signed: Vec::new(),
+                body: report.body.clone(),
+            };
+            let answered = installation.status_answered(&elsewhere).await?;
+            assert_eq!(answered, StatusCode::FORBIDDEN, "{}", elsewhere.path);
+            let answered = installation.status_answered(&report).await?;
+            assert_eq!(answered, StatusCode::OK, "{}", report.path);
+        }
+        assert_eq!(
+            installation.status_of_sms(sms).await?,
+            "Delivered",
+            "{name}"
+        );
+        assert_eq!(
+            installation.status_of_call(call).await?,
+            "Success",
+            "{name}"
+        );
     }
-    assert_eq!(installation.status_of_sms(sms).await?, "Delivered");
-    assert_eq!(installation.status_of_call(call).await?, "Success");
+    Ok(())
+}
+
+/// The SMS of a page did not arrive: the timeline of the person on call says so, and their policy
+/// goes on (#17199).
+#[tokio::test]
+async fn a_page_telnyx_could_not_deliver_is_a_failed_page() -> TestResult {
+    let Some((_database, installation)) = Installation::new().await? else {
+        return Ok(());
+    };
+    installation
+        .sends_through(unsigned("Telnyx")?, unsigned("Telnyx")?)
+        .await?;
+    let (project, page) = (Uuid::new_v4(), Uuid::new_v4());
+    seed_page(&installation.pool, project, Uuid::new_v4(), page).await?;
+    let sms = installation.sms().await?;
+    sqlx::query(
+        r#"UPDATE "SmsLog" SET "projectId" = $2, "userOnCallLogTimelineId" = $3 WHERE "_id" = $1"#,
+    )
+    .bind(sms)
+    .bind(project)
+    .bind(page)
+    .execute(&installation.pool)
+    .await?;
+
+    let lost = json!({ "data": { "payload": { "to": [{ "status": "delivery_failed" }] } } });
+    let path = format!("/sms/telnyx-status-callback/{sms}/{TOKEN}");
+    let mut report = Webhook::with_json("Telnyx", SMS_SECRET, &path, &lost)?;
+    report.signed.clear();
+    let answered = installation.status_answered(&report).await?;
+    assert_eq!(answered, StatusCode::OK);
+    assert_eq!(installation.status_of_sms(sms).await?, "Undelivered");
+    let page = page_status(&installation.pool, page).await?;
+    assert_eq!(page.as_deref(), Some("Error"));
     Ok(())
 }
 

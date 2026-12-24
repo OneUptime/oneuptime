@@ -85,7 +85,7 @@ use uuid::Uuid;
 use crate::router_support::{
     post_json, post_json_with_headers, router, send, FakeProvider, TestAuthFixture, TestResult,
 };
-use crate::support::project_config;
+use crate::telephony_support::project_config;
 
 #[derive(Debug)]
 struct Batch4MailTransport {

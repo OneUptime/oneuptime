@@ -15,7 +15,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use hmac::{Hmac, Mac as _};
-use ou_http_kit::{sign_aws_request, AllowlistEntry, AwsSignInput, SsrfPolicy};
+use ou_http_kit::{sign_aws_request, AwsSignInput};
 use ou_notifications::aws_sts::{AwsCredentials, AwsStsClient};
 use ou_notifications::router::user_routes::aws_ses_external_id_for_project;
 use ou_notifications::voice_sms::{
@@ -23,8 +23,7 @@ use ou_notifications::voice_sms::{
     OutgoingMessage, ProviderOwner,
 };
 use ou_notifications::{
-    project_call_sms_config_to_alternative_config, AlternativeProviderConfig,
-    AlternativeTelephonyDispatcher, TwimlStep,
+    project_call_sms_config_to_alternative_config, AlternativeProviderConfig, TwimlStep,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -32,7 +31,8 @@ use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use url::Url;
 
-use crate::support::{project_config, Answer, Captured, FakeServer, TestResult};
+use crate::support::{Answer, Captured, FakeServer, TestResult};
+use crate::telephony_support::{dispatcher_asking, project_config};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -494,13 +494,7 @@ async fn every_provider_is_asked_for_what_node_asked_it_for() -> TestResult {
             Answer::new(answer.status, answer.body.clone()).with_header("content-type", kind)
         });
         let server = FakeServer::start(answers.collect()).await?;
-        let dispatcher = AlternativeTelephonyDispatcher::new()
-            .with_ssrf_policy(SsrfPolicy {
-                allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-                ..SsrfPolicy::default()
-            })
-            .asking_instead(Url::parse(&server.base)?)
-            .with_aws(sts.clone());
+        let dispatcher = dispatcher_asking(&server.base)?.with_aws(sts.clone());
         let config = case.config(&recorded, &pem)?;
         let outcome = dispatcher
             .dispatch(&config, &case.to, &case.message, case.is_call())
