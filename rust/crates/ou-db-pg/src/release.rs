@@ -238,6 +238,20 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         SqlMigration {
+            timestamp: 1_809_357_800_000,
+            name: "AddWhatInsightsAreAbout".to_string(),
+            sql: include_str!("../migrations/1809357800000-AddWhatInsightsAreAbout.sql")
+                .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
+            timestamp: 1_809_357_805_000,
+            name: "WriteWhatStoredInsightsAreAbout".to_string(),
+            sql: include_str!("../migrations/1809357805000-WriteWhatStoredInsightsAreAbout.sql")
+                .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
             timestamp: 1_809_358_000_000,
             name: "RedactPromptsOfInvestigationsAndFixes".to_string(),
             sql: include_str!(

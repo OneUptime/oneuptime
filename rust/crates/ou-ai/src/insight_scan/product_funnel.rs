@@ -730,6 +730,7 @@ pub fn product_funnel_candidate(
         severity,
         evidence: json!({ "productFunnel": Value::Object(evidence) }),
         service_name: Some(drop.app.name.clone()),
+        resource_id: Uuid::parse_str(drop.app.id.trim()).ok(),
         telemetry_service_id: None,
         telemetry_exception_id: None,
         trace_id: None,
@@ -1734,6 +1735,7 @@ mod tests {
         };
         let quiet = product_funnel_candidate(&drop, None);
         assert_eq!(quiet.severity, SEVERITY_MEDIUM);
+        assert_eq!(quiet.resource_id, Uuid::parse_str(APP).ok());
         assert_eq!(
             quiet.title,
             "Funnel conversion drop: Checkout (/cart -> /checkout) fell -16.0pp in storefront-web"

@@ -746,6 +746,7 @@ pub fn bad_answer_candidate(
         severity: decision.severity,
         evidence: json!({ "llmBadAnswer": Value::Object(evidence) }),
         service_name: safe_service_name,
+        resource_id: None,
         telemetry_service_id: is_valid_uuid(&service_id)
             .then(|| Uuid::parse_str(&service_id).ok())
             .flatten(),

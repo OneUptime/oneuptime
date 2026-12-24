@@ -261,6 +261,7 @@ pub fn metric_candidate(
         severity: metric_insight_severity(evidence),
         evidence: json!({ "metric": evidence.to_json() }),
         service_name: Some(service_name.to_string()),
+        resource_id: None,
         telemetry_service_id: Uuid::parse_str(service_id).ok(),
         telemetry_exception_id: None,
         trace_id: None,

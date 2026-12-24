@@ -270,6 +270,7 @@ pub fn latency_candidate(
         severity: decision.severity,
         evidence: serde_json::json!({ "latency": Value::Object(latency) }),
         service_name: drill.service_name.clone(),
+        resource_id: Uuid::parse_str(&windows.primary_entity_id).ok(),
         telemetry_service_id: drill
             .service_name
             .as_ref()
@@ -591,6 +592,7 @@ mod tests {
         assert_eq!(latency.as_object().map(Map::len), Some(3));
         // A service that is no longer known is named by its id, and linked to nothing.
         assert_eq!(bare.telemetry_service_id, None);
+        assert_eq!(bare.resource_id, Uuid::parse_str(CHECKOUT).ok());
         assert_eq!(bare.service_name, None);
 
         let mut spans = vec![AnalyzableSpan {

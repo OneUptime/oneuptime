@@ -664,6 +664,7 @@ impl InsightDetector for ExceptionMissingStackTraceDetector {
                 severity: evidence.severity(),
                 evidence: json!({ "exceptionStackTrace": evidence }),
                 service_name: Some(service_name).filter(|name| !name.is_empty()),
+                resource_id: None,
                 telemetry_service_id: Some(service_id),
                 telemetry_exception_id: None,
                 trace_id: None,

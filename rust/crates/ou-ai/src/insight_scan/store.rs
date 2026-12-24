@@ -26,9 +26,11 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::Value;
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::about::{self, About};
 use super::connected_services::read_adjacent_service_ids_by_service_id;
 use super::correlator::{
     attach_correlation_evidence, correlate, parse_correlation_evidence, CorrelatableInsightInput,
@@ -106,10 +108,25 @@ struct OpenInsightRow {
     status: String,
     service_name: Option<String>,
     telemetry_service_id: Option<Uuid>,
+    about: Option<About>,
     first_seen_at: Option<DateTime<Utc>>,
     last_seen_at: Option<DateTime<Utc>>,
     fix_ai_run_id: Option<Uuid>,
     evidence: Option<Value>,
+}
+
+/// What an insight's row says it is about: nothing while its kind is empty.
+fn about_of(row: &PgRow) -> Option<About> {
+    Some(About {
+        kind: row.try_get::<Option<String>, _>("resourceType").ok()??,
+        resource_id: row.try_get::<Option<Uuid>, _>("resourceId").ok()??,
+        data_store_id: row.try_get("dataStoreId").ok()?,
+    })
+}
+
+/// The id by which a finding names what it is about.
+fn named_by(candidate: &InsightCandidate) -> Option<Uuid> {
+    candidate.resource_id.or(candidate.telemetry_service_id)
 }
 
 struct OpenInsightCorrelationUpdate {
@@ -249,6 +266,7 @@ async fn correlate_candidates(
     pool: &PgPool,
     project_id: Uuid,
     candidates: &[InsightCandidate],
+    abouts: &HashMap<Uuid, About>,
     now: DateTime<Utc>,
     options: UpsertOptions<'_>,
 ) -> CorrelateCandidatesResult {
@@ -271,8 +289,8 @@ async fn correlate_candidates(
     // Step 1: Best-effort read of recently active open insights for this project.
     let open_insights: Vec<OpenInsightRow> = match sqlx::query(
         r#"SELECT "_id", "fingerprint", "insightType", "title", "severity", "status",
-                  "serviceName", "telemetryServiceId", "firstSeenAt", "lastSeenAt",
-                  "fixAiRunId", "evidence"
+                  "serviceName", "telemetryServiceId", "resourceId", "resourceType",
+                  "dataStoreId", "firstSeenAt", "lastSeenAt", "fixAiRunId", "evidence"
            FROM "AIInsight"
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
@@ -319,6 +337,7 @@ async fn correlate_candidates(
                     status,
                     service_name: row.try_get("serviceName").ok().flatten(),
                     telemetry_service_id: row.try_get("telemetryServiceId").ok().flatten(),
+                    about: about_of(&row),
                     first_seen_at: row.try_get("firstSeenAt").ok().flatten(),
                     last_seen_at: row.try_get("lastSeenAt").ok().flatten(),
                     fix_ai_run_id: row.try_get("fixAiRunId").ok().flatten(),
@@ -364,6 +383,10 @@ async fn correlate_candidates(
             source: CorrelatorSource::Candidate,
             insight_id: None,
             telemetry_service_id: candidate.telemetry_service_id.map(|id| id.to_string()),
+            about: named_by(candidate)
+                .and_then(|named| abouts.get(&named))
+                .map(About::ids)
+                .unwrap_or_default(),
             service_name: candidate.service_name.clone(),
             evidence: Some(candidate.evidence.clone()),
             impact_priority_score: None,
@@ -393,6 +416,7 @@ async fn correlate_candidates(
             source: CorrelatorSource::OpenInsight,
             insight_id: Some(open.id.to_string()),
             telemetry_service_id: open.telemetry_service_id.map(|id| id.to_string()),
+            about: open.about.as_ref().map(About::ids).unwrap_or_default(),
             service_name: open.service_name.clone(),
             evidence: open.evidence.clone(),
             impact_priority_score: None,
@@ -513,7 +537,8 @@ pub async fn upsert_candidates(
     upsert_candidates_with_options(pool, project_id, candidates, now, options).await
 }
 
-/// Files a project's findings with explicit correlation options.
+/// Files a project's findings with explicit correlation options. Each keeps what it is about; where
+/// that cannot be read, a new insight says nothing of it, and one that is open keeps what it said.
 pub async fn upsert_candidates_with_options(
     pool: &PgPool,
     project_id: Uuid,
@@ -523,10 +548,17 @@ pub async fn upsert_candidates_with_options(
 ) -> UpsertCandidatesResult {
     let mut result = UpsertCandidatesResult::default();
     let mut dropped = Vec::new();
+    let abouts = about::read(pool, project_id, candidates.iter().filter_map(named_by))
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%project_id, "AI Insights: could not read what the findings are about: {error}");
+            HashMap::new()
+        });
 
     let (candidates_to_upsert, open_insight_updates, open_insight_fingerprints) =
         if !options.skip_correlation && !candidates.is_empty() {
-            let correlated = correlate_candidates(pool, project_id, candidates, now, options).await;
+            let correlated =
+                correlate_candidates(pool, project_id, candidates, &abouts, now, options).await;
             result.correlated_episodes = correlated.correlation.correlated_episodes;
             (
                 correlated.candidates,
@@ -571,7 +603,12 @@ pub async fn upsert_candidates_with_options(
             }
         }
 
-        match upsert_candidate(pool, project_id, &candidate, &fingerprint, now, &mut result).await {
+        let finding = Finding {
+            candidate: &candidate,
+            fingerprint: &fingerprint,
+            about: named_by(&candidate).and_then(|named| abouts.get(&named)),
+        };
+        match upsert_candidate(pool, project_id, finding, now, &mut result).await {
             Ok(UpsertOutcome::Created | UpsertOutcome::Refreshed) => {
                 if let Some(ref corr) = initial_corr {
                     if !corr.is_primary
@@ -652,12 +689,23 @@ enum UpsertOutcome {
     DroppedByCap(String),
 }
 
+/// A finding to file: its row's fingerprint, and what it is about where that is known.
+#[derive(Clone, Copy)]
+struct Finding<'a> {
+    candidate: &'a InsightCandidate,
+    fingerprint: &'a str,
+    about: Option<&'a About>,
+}
+
 /// Files one finding.
 async fn upsert_candidate(
     pool: &PgPool,
     project_id: Uuid,
-    candidate: &InsightCandidate,
-    fingerprint: &str,
+    Finding {
+        candidate,
+        fingerprint,
+        about,
+    }: Finding<'_>,
     now: DateTime<Utc>,
     result: &mut UpsertCandidatesResult,
 ) -> Result<UpsertOutcome, sqlx::Error> {
@@ -692,6 +740,9 @@ async fn upsert_candidate(
                        "evidence" = CASE WHEN "evidence" ? 'codeOwners'
                             THEN $7::jsonb || jsonb_build_object('codeOwners', "evidence" -> 'codeOwners')
                             ELSE $7::jsonb END,
+                       "resourceId" = CASE WHEN $8::uuid IS NULL THEN "resourceId" ELSE $8 END,
+                       "resourceType" = CASE WHEN $8::uuid IS NULL THEN "resourceType" ELSE $9 END,
+                       "dataStoreId" = CASE WHEN $8::uuid IS NULL THEN "dataStoreId" ELSE $10 END,
                        "updatedAt" = $2
                    WHERE "_id" = $1"#,
             )
@@ -707,6 +758,9 @@ async fn upsert_candidate(
             .bind(&title)
             .bind(&candidate.detail_markdown)
             .bind(&candidate.evidence)
+            .bind(about.map(|about| about.resource_id))
+            .bind(about.map(|about| about.kind.as_str()))
+            .bind(about.and_then(|about| about.data_store_id))
             .execute(pool)
             .await?;
             result.refreshed += 1;
@@ -744,10 +798,10 @@ async fn upsert_candidate(
                "status", "severity", "fingerprint", "title", "detailMarkdown", "evidence",
                "firstSeenAt", "lastSeenAt", "occurrenceCount", "serviceName",
                "telemetryServiceId", "telemetryExceptionId", "traceId", "metricName",
-               "createdByActorType"
+               "resourceId", "resourceType", "dataStoreId", "createdByActorType"
            )
            VALUES ($1, 1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $2, $2, 1, $11, $12, $13,
-                   $14, $15, 'System')"#,
+                   $14, $15, $16, $17, $18, 'System')"#,
     )
     .bind(id)
     .bind(now)
@@ -782,6 +836,9 @@ async fn upsert_candidate(
             .filter(|metric| !metric.is_empty())
             .map(|metric| clamp(metric, INSIGHT_LONG_TEXT_MAX_LENGTH)),
     )
+    .bind(about.map(|about| about.resource_id))
+    .bind(about.map(|about| about.kind.as_str()))
+    .bind(about.and_then(|about| about.data_store_id))
     .execute(pool)
     .await?;
     result.created.push(id);

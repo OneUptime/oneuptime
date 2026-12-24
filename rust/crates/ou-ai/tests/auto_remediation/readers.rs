@@ -159,8 +159,8 @@ impl Shop {
                VALUES ('{runbook}', 1, '{project}', 'Restart {name}', '{runbook}', TRUE, '[]');
                INSERT INTO "TelemetryException" ("_id", version, "projectId", "primaryEntityId", "primaryEntityType", fingerprint, message, "exceptionType", "lastSeenAt", "firstSeenAt", "occuranceCount")
                VALUES ('{exception}', 1, '{project}', '{service}', 'OpenTelemetry', '{exception}', '{name} export failed', '{name}Error', now(), now(), 3);
-               INSERT INTO "AIInsight" ("_id", version, "projectId", "insightType", status, severity, fingerprint, title, "detailMarkdown", "telemetryServiceId", "serviceName", "telemetryExceptionId", evidence, "firstSeenAt", "lastSeenAt", "occurrenceCount")
-               VALUES ('{insight}', 1, '{project}', 'NewException', 'ActionRequired', 'High', '{insight}', 'New exception: {name} export failed', 'Seen 12 times in an hour.', '{service}', '{name}', '{exception}', '{{}}', now(), now(), 2);
+               INSERT INTO "AIInsight" ("_id", version, "projectId", "insightType", status, severity, fingerprint, title, "detailMarkdown", "telemetryServiceId", "resourceType", "resourceId", "serviceName", "telemetryExceptionId", evidence, "firstSeenAt", "lastSeenAt", "occurrenceCount")
+               VALUES ('{insight}', 1, '{project}', 'NewException', 'ActionRequired', 'High', '{insight}', 'New exception: {name} export failed', 'Seen 12 times in an hour.', '{service}', 'Service', '{service}', '{name}', '{exception}', '{{}}', now(), now(), 2);
                INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId")
                SELECT '{incident}', 1, "projectId", '{name} export late', '{incident}', "currentIncidentStateId", "incidentSeverityId"
                FROM "Incident" WHERE "_id" = '{}';"#,

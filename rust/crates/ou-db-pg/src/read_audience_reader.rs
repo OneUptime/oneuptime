@@ -32,6 +32,7 @@ use crate::deleted_resource_limits::read_set_apart;
 use crate::metadata::{
     find_column, find_relation, find_table, join_table_columns, OwnerTableRegistry,
 };
+use crate::owned_scope::{owned_through, ABOUT_THE_PROJECT};
 use crate::props::{DatabaseRequestType, DbError};
 use crate::query::{quote_ident, ParamBinder};
 use crate::rbac::RbacEngine;
@@ -547,7 +548,7 @@ pub async fn read_rows_reaching_readers(
 /// - for an incident or an alert, the records its Affected Resources list, and for a data alert
 ///   its table or pipeline;
 /// - for a security case, the incident it declared - unless that incident is private;
-/// - for an AI insight, the service it is about;
+/// - for an AI insight, what it is about: its service, and the resource written on it;
 ///
 /// and what a run about it acts on ([`ReadAudienceSubject::targets`]). Ids lower case, each once,
 /// sorted.
@@ -603,9 +604,7 @@ pub async fn read_named(
         }
     } else if let Some(insight) = subject.ai_insight_id {
         add(kind_of("AIInsight"), &insight.to_string());
-        if let Some(service) = read_insight_service_id(pool, subject.project_id, insight).await? {
-            add(kind_of("Service"), &service.to_string());
-        }
+        resources = read_insight_resources(pool, subject.project_id, insight).await?;
     }
     // A linked resource's kind is its model's name.
     for (kind, id) in &resources {
@@ -745,22 +744,33 @@ pub async fn read_declared_incident_id(
     })
 }
 
-/// The service an AI insight is about; `None` for one about none (`readInsightServiceId`).
-pub async fn read_insight_service_id(
+/// The service an insight names, the kind and the id of what it is about, and the data store of a
+/// table.
+type InsightIsAbout = (Option<Uuid>, Option<String>, Option<Uuid>, Option<Uuid>);
+
+/// What an AI insight is about, each with its kind: its service (`readInsightServiceId`), and the
+/// resource written on it, a table with the data store it is in. None for one about the project
+/// itself, or about something nobody could tell.
+async fn read_insight_resources(
     pool: &PgPool,
     project_id: Uuid,
     ai_insight_id: Uuid,
-) -> Result<Option<Uuid>, DbError> {
-    let service: Option<Option<Uuid>> = sqlx::query_scalar(
-        r#"SELECT "telemetryServiceId" FROM "AIInsight"
+) -> Result<Vec<(String, Uuid)>, DbError> {
+    let about: Option<InsightIsAbout> = sqlx::query_as(
+        r#"SELECT "telemetryServiceId", "resourceType", "resourceId", "dataStoreId"
+             FROM "AIInsight"
             WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(ai_insight_id)
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|error| read_error("the service the insight is about", &error))?;
-    Ok(service.flatten())
+    .map_err(|error| read_error("what the insight is about", &error))?;
+    let (service, kind, resource, store) = about.unwrap_or_default();
+    let resource = kind.filter(|kind| kind != ABOUT_THE_PROJECT).zip(resource);
+    let of_kind = |kind, id: Option<Uuid>| id.map(|id| (kind_of(kind).to_string(), id));
+    let others = [of_kind("Service", service), of_kind("DataStore", store)];
+    Ok(others.into_iter().flatten().chain(resource).collect())
 }
 
 /// Of some records of one model, the ones the audience reads, by id, lower case
@@ -826,7 +836,7 @@ pub async fn read_telemetry_blocked_ids(
         .iter()
         .filter_map(|entry| find_table(entry.table_name))
         .collect();
-    read_resources_set_apart(pool, audience, &kinds).await
+    read_resources_set_apart(pool, audience, &kinds, NarrowedThrough::default()).await
 }
 
 /// The cloud accounts the audience leaves out, as [`read_telemetry_blocked_ids`] leaves out a
@@ -836,20 +846,38 @@ pub async fn read_cloud_account_blocked_ids(
     audience: &ReadAudience,
 ) -> Result<Vec<String>, DbError> {
     let kinds: Vec<_> = find_table("CloudAccount").into_iter().collect();
-    read_resources_set_apart(pool, audience, &kinds).await
+    read_resources_set_apart(pool, audience, &kinds, NarrowedThrough::default()).await
 }
 
-/// Of `kinds`, the resources set apart from somebody the audience reads for, the deleted ones
-/// among them.
+/// The resources of a project whose AI insights an owner or a label sets apart from somebody who
+/// reads the project's insights (#18911), of every kind that an insight can be about, the deleted
+/// ones among them. Lower case, sorted.
+pub async fn read_insights_set_apart(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<String>, DbError> {
+    let audience = for_project(pool, project_id).await?;
+    let insights = "AIInsight";
+    let (Some(table), Some(rule)) = (find_table(insights), owned_through(insights)) else {
+        return Err(DbError::Database(format!("No table is named {insights}.")));
+    };
+    let kinds = rule.kinds().filter(|kind| *kind != ABOUT_THE_PROJECT);
+    let kinds: Vec<_> = kinds.filter_map(find_table).collect();
+    let through = audience.narrowed_through(table);
+    read_resources_set_apart(pool, &audience, &kinds, through).await
+}
+
+/// Of `kinds`, the resources set apart from somebody the audience reads for, read by themselves
+/// or `through` a record that names them, the deleted ones among them.
 async fn read_resources_set_apart(
     pool: &PgPool,
     audience: &ReadAudience,
     kinds: &[&'static PgTableDescriptor],
+    through: NarrowedThrough,
 ) -> Result<Vec<String>, DbError> {
     let mut blocked: BTreeSet<String> = BTreeSet::new();
     for table in kinds {
-        let Some(set_apart) = audience.set_apart_condition(table, NarrowedThrough::default())
-        else {
+        let Some(set_apart) = audience.set_apart_condition(table, through) else {
             continue;
         };
         let mut binder = ParamBinder::new();
@@ -869,7 +897,7 @@ async fn read_resources_set_apart(
             }
         }
     }
-    let deleted = audience.kinds_set_apart_when_deleted(kinds, NarrowedThrough::default());
+    let deleted = audience.kinds_set_apart_when_deleted(kinds, through);
     let deleted = read_set_apart(pool, audience.project_id, &deleted)
         .await
         .map_err(|error| read_error("the deleted resources set apart", &error))?;
@@ -900,17 +928,6 @@ pub async fn for_project(pool: &PgPool, project_id: Uuid) -> Result<ReadAudience
         labelled_permissions: narrowing.labelled_permissions,
         ..ReadAudience::default()
     })
-}
-
-/// [`for_project`] with the telemetry it leaves out looked up: for what OneUptime finds in a whole
-/// project and writes where everybody in it reads.
-pub async fn for_project_with_telemetry(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<ReadAudience, DbError> {
-    let mut audience = for_project(pool, project_id).await?;
-    look_up_set_apart(pool, &mut audience).await?;
-    Ok(audience)
 }
 
 #[cfg(test)]

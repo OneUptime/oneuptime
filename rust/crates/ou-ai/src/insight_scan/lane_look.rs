@@ -122,6 +122,7 @@ mod tests {
             severity: "Low",
             evidence: json!({}),
             service_name: None,
+            resource_id: None,
             telemetry_service_id: None,
             telemetry_exception_id: None,
             trace_id: None,
