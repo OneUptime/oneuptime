@@ -1052,6 +1052,20 @@ struct RedirectStepState {
     include_client_identity: bool,
 }
 
+/// The address a `Location` header names, with each byte outside plain ASCII escaped as it was
+/// sent. Browsers open such an address the same way.
+fn redirect_address(location: &HeaderValue) -> String {
+    let mut address = String::with_capacity(location.len());
+    for &byte in location.as_bytes() {
+        if byte.is_ascii() {
+            address.push(char::from(byte));
+        } else {
+            let _ = write!(address, "%{byte:02X}");
+        }
+    }
+    address
+}
+
 /// Evaluates whether a 3xx response should redirect and updates `state` with per-hop SSRF
 /// origin isolation (`HttpMonitorRequest.getRedirectRequest`). Returns `Ok(true)` when a
 /// redirect hop should be followed.
@@ -1076,7 +1090,8 @@ fn apply_http_redirect(
     }
     let Some(loc) = resp_headers
         .get(header::LOCATION)
-        .and_then(|v| v.to_str().ok())
+        .filter(|location| !location.is_empty())
+        .map(redirect_address)
     else {
         return Ok(false);
     };
@@ -1092,7 +1107,7 @@ fn apply_http_redirect(
             refusal: None,
         });
     }
-    let next_url = validated_url.join(loc).map_err(|e| {
+    let next_url = validated_url.join(&loc).map_err(|e| {
         let msg = format!("invalid redirect Location '{loc}': {e}");
         AttemptFailure {
             phase: RequestFailedPhase::ServerResponse,
