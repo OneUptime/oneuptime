@@ -44,6 +44,7 @@ use ou_runbook::code_agent_tools::{
     MAX_AI_RUN_COMMAND_TIME_LIMIT_IN_MINUTES,
 };
 use ou_runbook::governance::SecretRedactor;
+use ou_runbook::WorkingCopy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1580,6 +1581,9 @@ impl CodeAgentBenchmark {
         keep_repository: bool,
     ) -> Result<CodeAgentBenchmarkRow, String> {
         let repo_path = Self::prepare_repository(task)?;
+        let copy = WorkingCopy::open(&repo_path)
+            .await
+            .map_err(|error| error.to_string())?;
         let server = Arc::new(CodeAgentBenchmarkServer::new(
             model,
             options,
@@ -1614,7 +1618,7 @@ impl CodeAgentBenchmark {
         };
 
         let started = Instant::now();
-        let agent_result = agent.run_with_prompt(&ctx, &repo_path, &task.prompt).await;
+        let agent_result = agent.run_with_prompt(&ctx, &copy, &task.prompt).await;
         let duration_seconds = started.elapsed().as_secs_f64().round() as u64;
         let check = task.check(&repo_path).await;
         let usage = server.usage();

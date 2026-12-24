@@ -23,7 +23,7 @@ use ou_runbook::{
     InHouseCodeAgent, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
     OpenPullRequestRequest, RecordPullRequestRequest, ReproductionPhaseState,
     ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SandboxNetworkPolicy,
-    SandboxRuntimeMode, SecretRedactor, TaskHandlerRegistry, TestWeakeningGuard,
+    SandboxRuntimeMode, SecretRedactor, TaskHandlerRegistry, TestWeakeningGuard, WorkingCopy,
     WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS,
     RUNNER_CODE_FIX_CAPABILITIES, UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, WORKSPACE_TOOL_NAMES,
 };
@@ -548,7 +548,8 @@ async fn workspace_guard_traversal_symlink_git_and_all_thirteen_tools(
     // Exercise ALL 13 workspace tools through WorkspaceToolRuntime
     let sandbox = RunnerSandboxDriver::new(RunnerSandboxConfig::default());
     let redactor = Arc::new(SecretRedactor::new());
-    let mut rt = WorkspaceToolRuntime::new(guard, sandbox, redactor);
+    let copy = WorkingCopy::open(guard.root()).await?;
+    let mut rt = WorkspaceToolRuntime::new(copy, sandbox, redactor)?;
     let mut repro = ReproductionStateMachine::new(false, None);
 
     // 1. write_file
@@ -930,7 +931,8 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
         test_command: Some("sh check.test.sh".to_string()),
     };
 
-    let outcome = agent.run(&ctx, ws.path(), "oneuptime/fix-1", true).await?;
+    let copy = WorkingCopy::open(ws.path()).await?;
+    let outcome = agent.run(&ctx, &copy, "oneuptime/fix-1", true).await?;
     assert_eq!(outcome.turns, 4);
     assert!(!outcome.stopped_by_loop_detector);
     assert_eq!(
@@ -939,7 +941,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
     );
     // The run itself builds nothing: the change is verified before it is pushed.
     assert!(outcome.build_verification.is_none());
-    let verification = agent.verify_with_repairs(&ctx, ws.path(), "Fix it").await;
+    let verification = agent.verify_with_repairs(&ctx, &copy, "Fix it").await;
     assert_eq!(verification.status.as_str(), "Passed", "{verification:?}");
     assert!(verification.summary.starts_with(
         "Verified on the Runner before this pull request opened: setup → build → test all passed"
@@ -1021,7 +1023,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
         test_command: None,
         ..ctx
     };
-    let loop_out = loop_agent.run(&loop_ctx, ws.path(), "b", false).await?;
+    let loop_out = loop_agent.run(&loop_ctx, &copy, "b", false).await?;
     assert!(loop_out.stopped_by_loop_detector);
     assert!(loop_out.loop_stop_reason.is_some());
     assert!(
@@ -1142,7 +1144,8 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
     assert!(CodeAgentWorkspaceGuard::new("/nonexistent/ws-root-xyz").is_err());
     let guard = CodeAgentWorkspaceGuard::new(tmp.path())?;
     assert!(guard.resolve_lexical("").is_err());
-    let mut rt = WorkspaceToolRuntime::new(guard, host_driver.clone(), redactor.clone());
+    let copy = WorkingCopy::open(tmp.path()).await?;
+    let mut rt = WorkspaceToolRuntime::new(copy.clone(), host_driver.clone(), redactor.clone())?;
     let mut repro = ReproductionStateMachine::new(false, None);
     assert!(
         rt.execute_tool("unknown_tool", &json!({}), true, &mut repro)
@@ -1282,7 +1285,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
         ..pub_ctx.clone()
     };
     let nudge_out = InHouseCodeAgent::new(nudge_server, global_driver.clone(), redactor.clone())
-        .run(&cr_ctx, tmp.path(), "b", false)
+        .run(&cr_ctx, &copy, "b", false)
         .await?;
     assert_eq!(
         nudge_out.asked_question.as_deref(),
@@ -1304,7 +1307,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
         opened_prs: Mutex::new(Vec::new()),
     });
     let skip_out = InHouseCodeAgent::new(skip_server, global_driver, redactor)
-        .run(&pub_ctx, tmp.path(), "b", false)
+        .run(&pub_ctx, &copy, "b", false)
         .await?;
     assert_eq!(skip_out.reproduction_status, FixReproductionStatus::Skipped);
     Ok(())

@@ -476,7 +476,7 @@ pub(super) async fn github_issue_fix(
         "Creating branch {branch} from {}",
         cloned.base_branch
     ));
-    checkout_new_branch(&cloned.repo_path, &branch, run.redactor)
+    checkout_new_branch(&cloned.copy, &branch, run.redactor)
         .await
         .map_err(|err| run.hide(format!("Could not create branch {branch}: {err}")))?;
     let prompt = issue_fix_prompt(task, issue);
@@ -1070,7 +1070,7 @@ pub(super) async fn execute_code_request(
         .or_else(|| non_empty(field("newBranchName")))
         .unwrap_or_else(|| run.task_type.branch_name(run.task_id));
     if working_branch.is_none() {
-        checkout_new_branch(&cloned.repo_path, &branch, run.redactor)
+        checkout_new_branch(&cloned.copy, &branch, run.redactor)
             .await
             .map_err(|err| run.hide(format!("Could not create branch {branch}: {err}")))?;
     }
