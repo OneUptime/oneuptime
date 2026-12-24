@@ -27,6 +27,14 @@ async fn owners_are_told_which_criteria_of_a_monitor_are_not_judged() -> TestRes
 
     let criteria = ["More errors than usual", "Load & <queue>"].map(str::to_string);
     let job = criteria_not_judged_job(checkout, &criteria);
+    // While the owners cannot be read the job fails, so it is run again (#17806).
+    sqlx::query(r#"ALTER TABLE "MonitorOwnerUser" RENAME TO "NotReadable""#)
+        .execute(&pool)
+        .await?;
+    assert!(run(&deps, job.clone()).await.is_err());
+    sqlx::query(r#"ALTER TABLE "NotReadable" RENAME TO "MonitorOwnerUser""#)
+        .execute(&pool)
+        .await?;
     assert_eq!(run(&deps, job).await?, 1);
     let sent = mailbox.sent.lock().clone();
     let [email] = sent.as_slice() else {

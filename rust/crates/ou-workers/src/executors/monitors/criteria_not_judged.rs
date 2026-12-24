@@ -51,7 +51,7 @@ pub(super) async fn say_which_criteria_are_not_judged(
     tell_owners(deps, CRITERIA_NOT_JUDGED_JOB_NAME, monitor_id, |monitor| {
         notice(monitor, &criteria)
     })
-    .await;
+    .await?;
     Ok(1)
 }
 

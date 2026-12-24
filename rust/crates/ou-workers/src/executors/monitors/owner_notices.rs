@@ -1,7 +1,8 @@
 //! What the jobs share that tell the owners of a monitor about it: whom they tell, and how.
 
+use crate::cron::HandlerError;
 use crate::executors::owner_notifications::resolve_resource_owners;
-use crate::executors::support::ExecutorDeps;
+use crate::executors::support::{failed, ExecutorDeps};
 use crate::owner_words::{call, sms, OwnerPush};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
@@ -41,23 +42,29 @@ pub(super) struct Notice {
     pub(super) whatsapp: Option<UserWhatsAppPayload>,
 }
 
-/// Tells the owners of the monitor what `notice` says of it, for `job_name`. What fails is
-/// logged: the monitor's own page says it too.
+/// Tells the owners of the monitor what `notice` says of it, for `job_name`. When they cannot be
+/// read the job fails, and is run again.
 pub(super) async fn tell_owners(
     deps: &ExecutorDeps,
     job_name: &str,
     monitor_id: Uuid,
     notice: impl FnOnce(&ToldMonitor) -> Notice,
+) -> Result<(), HandlerError> {
+    let requests = requests(deps, monitor_id, notice).await.map_err(failed)?;
+    send(deps, job_name, monitor_id, &requests).await;
+    Ok(())
+}
+
+/// Sends the owners of the monitor their notices, for `job_name`. What fails is logged: the
+/// monitor's own page says it too.
+pub(super) async fn send(
+    deps: &ExecutorDeps,
+    job_name: &str,
+    monitor_id: Uuid,
+    requests: &[SendUserNotificationRequest],
 ) {
-    let requests = match requests(deps, monitor_id, notice).await {
-        Ok(requests) => requests,
-        Err(error) => {
-            tracing::error!(%monitor_id, %error, "{job_name}: could not read whom to tell");
-            return;
-        }
-    };
     let service = UserNotificationService::from_executor_deps(deps);
-    for request in &requests {
+    for request in requests {
         if let Err(error) = service.send_user_notification(request).await {
             tracing::warn!(
                 %monitor_id,
@@ -69,8 +76,8 @@ pub(super) async fn tell_owners(
     }
 }
 
-/// The notice for each of the owners.
-async fn requests(
+/// What `notice` says of the monitor, for each of its owners.
+pub(super) async fn requests(
     deps: &ExecutorDeps,
     monitor_id: Uuid,
     notice: impl FnOnce(&ToldMonitor) -> Notice,
