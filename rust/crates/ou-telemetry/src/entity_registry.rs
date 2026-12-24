@@ -1,25 +1,29 @@
-//! OpenTelemetry Entity Registry reconciliation (`EntityRegistry.ts`,
-//! `EntityRelationship.ts`, and `InventoryLastSeen.ts`).
+//! What telemetry tells Inventory (`EntityRegistry.ts`, `EntityRelationship.ts`,
+//! `InventoryItemService.ts`).
 //!
-//! Extracts promoted entities from OTLP resource attributes using Node's exact
-//! lowercase `EntityType` spellings and 16-hex SHA-256 `entityKey` hashes
-//! (`correlation::entity_key`), upserts them into PostgreSQL `"InventoryItem"`
-//! (`source = 'discovered'`), and derives co-occurrence topology edges into
-//! `"InventoryItemRelationship"` (`runs-on`, `hosted-on`, `member-of`, `part-of`).
+//! The entities a resource names (`resource_entities`) are kept as `"InventoryItem"` rows
+//! (`source = 'discovered'`), each found by its entity key, and what runs on what among them as
+//! `"InventoryItemRelationship"` rows (`runs-on`, `hosted-on`, `member-of`, `part-of`).
 
-use crate::correlation::{entity_key, EntityType};
+mod names;
+
+use crate::correlation::EntityType;
 use crate::otlp_codec::{AnyValue, KeyValue};
+use crate::resource_entities::{entities_of_resource, scalar_text, ResourceEntity};
 use crate::service_resolution::{
     extract_oneuptime_label_names, not_a_host_reason, SERVICE_ENTITY_TYPE,
 };
-use chrono::{DateTime, Datelike, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use names::ItemName;
+use ou_config::js::{number_to_string, trim as js_trim};
 use serde_json::{Map, Value};
-use sqlx::PgPool;
-use std::collections::{BTreeMap, HashSet};
+use sqlx::postgres::PgRow;
+use sqlx::{FromRow, PgPool, Row};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 /// Per-entity-type registry caps (`EntityRegistry.DEFAULT_ENTITY_BUDGET`).
-pub fn entity_budget(entity_type: EntityType) -> i64 {
+fn entity_budget(entity_type: EntityType) -> i64 {
     match entity_type {
         EntityType::Service
         | EntityType::Host
@@ -43,7 +47,7 @@ pub fn entity_budget(entity_type: EntityType) -> i64 {
 
 /// Returns `true` when an entity type is membership-only (`EntityRegistry.MEMBERSHIP_ONLY_TYPES`):
 /// stamped into signal `entityKeys`, never promoted to an `"InventoryItem"` row.
-pub fn is_membership_only(entity_type: EntityType) -> bool {
+fn is_membership_only(entity_type: EntityType) -> bool {
     matches!(
         entity_type,
         EntityType::Container
@@ -55,7 +59,7 @@ pub fn is_membership_only(entity_type: EntityType) -> bool {
 
 /// Co-occurrence relationship type implied by `(from_type, to_type)`
 /// (`Common/Utils/Telemetry/EntityRelationship.ts::inferRelationshipType`).
-pub fn infer_relationship_type(from: EntityType, to: EntityType) -> Option<&'static str> {
+fn infer_relationship_type(from: EntityType, to: EntityType) -> Option<&'static str> {
     match (from, to) {
         (EntityType::Service, EntityType::Host) => Some("hosted-on"),
         (EntityType::Service, EntityType::OpenStackInstance) => Some("hosted-on"),
@@ -83,37 +87,46 @@ pub fn infer_relationship_type(from: EntityType, to: EntityType) -> Option<&'sta
         (EntityType::VMwareVirtualMachine, EntityType::VMwareHost) => Some("runs-on"),
         (EntityType::VMwareVirtualMachine, EntityType::VMwareVCenter) => Some("member-of"),
         (EntityType::VMwareDatastore, EntityType::VMwareVCenter) => Some("member-of"),
-        (EntityType::DockerSwarmNode, EntityType::DockerSwarmCluster) => Some("member-of"),
-        (EntityType::DockerSwarmService, EntityType::DockerSwarmCluster) => Some("member-of"),
         _ => None,
     }
 }
 
-/// Extracted entity ready for `"InventoryItem"` promotion or link-only topology edges.
+/// An entity of a resource as Inventory keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExtractedRegistryEntity {
-    /// Lowercase OTel `EntityType`.
-    pub entity_type: EntityType,
-    /// Exact 16-hex SHA-256 canonical entity key.
+pub(crate) struct ExtractedRegistryEntity {
+    /// What it is, and what it is known by.
+    pub entity: ResourceEntity,
+    /// Its key in its project.
     pub entity_key: String,
-    /// Display name clamped to 100 chars.
-    pub display_name: String,
-    /// Identifying attributes JSON map.
-    pub identifying_attributes: BTreeMap<String, String>,
-    /// Descriptive attributes JSON map.
+    /// What it is called.
+    name: ItemName,
+    /// What is kept of it beside its identity.
     pub descriptive_attributes: BTreeMap<String, String>,
-    /// Optional linked typed table name (`"Service"`, `"Host"`, `"KubernetesCluster"`, etc.).
-    pub resource_type: Option<&'static str>,
-    /// Optional linked typed table row UUID.
-    pub resource_id: Option<String>,
-    /// True when the resource only names this entity (e.g. an app's `host.name`) and
-    /// should NOT create/refresh an `"InventoryItem"`, only link to an already-registered row.
+    /// The table and the id of the row that is this entity's own (`"Service"`, `"Host"`,
+    /// `"KubernetesCluster"`).
+    pub resource: Option<(&'static str, String)>,
+    /// The resource only names it, as an application does its host: it is linked to the item
+    /// there is, and makes none.
     pub link_only: bool,
+}
+
+impl ExtractedRegistryEntity {
+    fn entity_type(&self) -> EntityType {
+        self.entity.entity_type
+    }
+
+    /// `"resourceType"` and `"resourceId"`.
+    fn resource_columns(&self) -> (Option<&'static str>, Option<&str>) {
+        self.resource
+            .as_ref()
+            .map(|(table, id)| (*table, id.as_str()))
+            .unzip()
+    }
 }
 
 /// Directed co-occurrence edge between two promoted entities.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CoOccurrenceEdge {
+struct CoOccurrenceEdge {
     /// Source entity key.
     pub from_entity_key: String,
     /// Target entity key.
@@ -129,32 +142,20 @@ pub fn coarse_last_seen_day(ts: DateTime<Utc>) -> DateTime<Utc> {
         .unwrap_or(ts)
 }
 
-fn non_empty_attr<'a>(attrs: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-    attrs
-        .get(key)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-fn clamp_display(s: &str) -> String {
-    s.trim().chars().take(100).collect()
-}
-
 /// `MAX_DESCRIPTIVE_ATTRIBUTE_VALUE_LENGTH`: the longest descriptive value kept, in UTF-16
 /// units; a joined `host.ip` or `host.mac` list has its own cap.
 pub const MAX_DESCRIPTIVE_ATTRIBUTE_VALUE_LENGTH: usize = 256;
 
 /// `MAX_INVENTORY_HOST_IP_ADDRESS_COUNT`: the most addresses a joined list keeps.
-pub const MAX_INVENTORY_HOST_IP_ADDRESS_COUNT: usize = 32;
+const MAX_INVENTORY_HOST_IP_ADDRESS_COUNT: usize = 32;
 
 /// `MAX_INVENTORY_HOST_IP_ADDRESSES_LENGTH`: the longest a joined list is.
-pub const MAX_INVENTORY_HOST_IP_ADDRESSES_LENGTH: usize = 512;
+const MAX_INVENTORY_HOST_IP_ADDRESSES_LENGTH: usize = 512;
 
 /// `descriptiveAttributeKeysByType`: what Inventory keeps of each kind beside its identity,
 /// last writer wins and never pruned - a host's is the catalogue of what its Attributes card
 /// and a CMDB export show; a platform's own name keeps the platform's spelling of it.
-pub fn descriptive_keys(entity_type: EntityType) -> &'static [&'static str] {
+fn descriptive_keys(entity_type: EntityType) -> &'static [&'static str] {
     match entity_type {
         EntityType::Host => &[
             "os.type",
@@ -209,8 +210,14 @@ pub fn descriptive_keys(entity_type: EntityType) -> &'static [&'static str] {
         EntityType::XcpNgPool => &["xcp_ng.pool.name", "xen_orchestra.name"],
         EntityType::DockerSwarmCluster => &["docker.swarm.cluster.name"],
         EntityType::VMwareVCenter => &["vmware.vcenter.name"],
-        EntityType::VMwareCluster => &["vcenter.cluster.name"],
-        EntityType::VMwareHost => &["vcenter.host.name", "vcenter.cluster.name"],
+        // The datacenter is part of their identity, kept there in lower case: here it is as
+        // vCenter spells it, for the line under the name and the filter, as a VM has it.
+        EntityType::VMwareCluster => &["vcenter.cluster.name", "vcenter.datacenter.name"],
+        EntityType::VMwareHost => &[
+            "vcenter.host.name",
+            "vcenter.cluster.name",
+            "vcenter.datacenter.name",
+        ],
         EntityType::VMwareVirtualMachine => &[
             "vcenter.vm.name",
             "vcenter.vm_template.name",
@@ -219,7 +226,7 @@ pub fn descriptive_keys(entity_type: EntityType) -> &'static [&'static str] {
             "vcenter.datacenter.name",
             "vcenter.resource_pool.name",
         ],
-        EntityType::VMwareDatastore => &["vcenter.datastore.name"],
+        EntityType::VMwareDatastore => &["vcenter.datastore.name", "vcenter.datacenter.name"],
         _ => &[],
     }
 }
@@ -238,18 +245,6 @@ fn descriptive_aliases(key: &str) -> &'static [&'static str] {
 
 /// `joinedListDescriptiveKeys`: the keys whose list is the fact, deduplicated and joined.
 const JOINED_LIST_DESCRIPTIVE_KEYS: [&str; 2] = ["host.ip", "host.mac"];
-
-/// A scalar as Node read it from the flattened attributes (`str`): a string trimmed, a number
-/// or a boolean as written.
-fn scalar_text(value: &AnyValue) -> Option<String> {
-    match value {
-        AnyValue::String(text) => Some(text.trim().to_string()).filter(|text| !text.is_empty()),
-        AnyValue::Bool(flag) => Some(flag.to_string()),
-        AnyValue::Int(number) => Some(number.to_string()),
-        AnyValue::Double(number) => Some(crate::inventory::js::js_number_to_string(*number)),
-        _ => None,
-    }
-}
 
 /// The value of the resource attribute `key`, if any.
 fn raw_value<'a>(attributes: &'a [KeyValue], key: &str) -> Option<&'a AnyValue> {
@@ -278,7 +273,7 @@ fn descriptive_list(attributes: &[KeyValue], key: &str) -> Vec<String> {
                 AnyValue::String(text) => text.split(',').map(str::to_string).collect(),
                 AnyValue::Int(number) => vec![number.to_string()],
                 AnyValue::Double(number) => {
-                    vec![crate::inventory::js::js_number_to_string(*number)]
+                    vec![number_to_string(*number)]
                 }
                 AnyValue::Bool(flag) => vec![flag.to_string()],
                 _ => Vec::new(),
@@ -292,7 +287,7 @@ fn descriptive_list(attributes: &[KeyValue], key: &str) -> Vec<String> {
 /// `isPlaceholderMac`: an all-zero MAC, which is the absence of one - six pairs of zeros,
 /// each after the first led by at most one of `-`, `:` or `.` (`^0{2}([-:.]?0{2}){5}$`).
 fn is_placeholder_mac(value: &str) -> bool {
-    let mut characters = value.trim().chars().peekable();
+    let mut characters = js_trim(value).chars().peekable();
     for pair in 0..6 {
         if pair > 0 && matches!(characters.peek(), Some('-' | ':' | '.')) {
             characters.next();
@@ -308,13 +303,13 @@ fn is_placeholder_mac(value: &str) -> bool {
 
 /// `normalizeHostIpAddresses` with the Inventory's caps: trimmed, blank ones dropped,
 /// deduplicated whatever their case, in their order, whole addresses only.
-pub fn join_inventory_addresses(items: &[String]) -> Option<String> {
+fn join_inventory_addresses(items: &[String]) -> Option<String> {
     const SEPARATOR: &str = ", ";
     let mut seen: HashSet<String> = HashSet::new();
     let mut kept: Vec<&str> = Vec::new();
     let mut length = 0usize;
     for raw in items {
-        let trimmed = raw.trim();
+        let trimmed = js_trim(raw);
         if trimmed.is_empty() || seen.contains(&trimmed.to_lowercase()) {
             continue;
         }
@@ -335,7 +330,7 @@ pub fn join_inventory_addresses(items: &[String]) -> Option<String> {
 
 /// `truncateDescriptiveAttributeValue`: at most [`MAX_DESCRIPTIVE_ATTRIBUTE_VALUE_LENGTH`]
 /// UTF-16 units, never half of a pair.
-pub fn truncate_descriptive_value(value: &str) -> String {
+fn truncate_descriptive_value(value: &str) -> String {
     let mut units = 0usize;
     let mut out = String::with_capacity(value.len());
     for character in value.chars() {
@@ -373,7 +368,7 @@ fn descriptive_value_for(attributes: &[KeyValue], key: &str) -> Option<String> {
 
 /// `descriptiveAttributesFor`: what Inventory keeps of an entity of `entity_type` beside its
 /// identity, read from the resource's own attributes.
-pub fn descriptive_attributes_for(
+fn descriptive_attributes_for(
     entity_type: EntityType,
     attributes: &[KeyValue],
 ) -> BTreeMap<String, String> {
@@ -385,363 +380,85 @@ pub fn descriptive_attributes_for(
         .collect()
 }
 
-struct RegistryEntityCollector<'a> {
-    project_id: &'a str,
-    resource_attrs: &'a BTreeMap<String, String>,
-    raw_attributes: &'a [KeyValue],
-    out: Vec<ExtractedRegistryEntity>,
-    seen: HashSet<(EntityType, String)>,
-}
-
-impl<'a> RegistryEntityCollector<'a> {
-    fn new(
-        project_id: &'a str,
-        resource_attrs: &'a BTreeMap<String, String>,
-        raw_attributes: &'a [KeyValue],
-    ) -> Self {
-        Self {
-            project_id,
-            resource_attrs,
-            raw_attributes,
-            out: Vec::new(),
-            seen: HashSet::new(),
-        }
-    }
-
-    fn push(&mut self, mut entity: ExtractedRegistryEntity) {
-        if is_membership_only(entity.entity_type) {
-            return;
-        }
-        if self
-            .seen
-            .insert((entity.entity_type, entity.entity_key.clone()))
-        {
-            entity.descriptive_attributes =
-                descriptive_attributes_for(entity.entity_type, self.raw_attributes);
-            self.out.push(entity);
-        }
-    }
-
-    fn push_basic(
-        &mut self,
-        entity_type: EntityType,
-        id: BTreeMap<String, String>,
-        display_name: &str,
-    ) {
-        self.push(ExtractedRegistryEntity {
-            entity_type,
-            entity_key: entity_key(self.project_id, entity_type, &id),
-            display_name: clamp_display(display_name),
-            identifying_attributes: id,
-            descriptive_attributes: BTreeMap::new(),
-            resource_type: None,
-            resource_id: None,
-            link_only: false,
-        });
-    }
-
-    fn extract_service_and_host(
-        &mut self,
-        primary_entity_type: &str,
-        primary_entity_id: &str,
-        resource_stamps: &BTreeMap<String, String>,
-    ) {
-        // 1. Service (`service`)
-        if let Some(svc_name) = non_empty_attr(self.resource_attrs, "service.name") {
-            let mut id = BTreeMap::new();
-            id.insert("service.name".to_string(), svc_name.to_string());
-            if let Some(ns) = non_empty_attr(self.resource_attrs, "service.namespace") {
-                id.insert("service.namespace".to_string(), ns.to_string());
-            }
-            let svc_id = resource_stamps
-                .get("oneuptime.service.id")
-                .cloned()
-                .or_else(|| {
-                    (primary_entity_type == SERVICE_ENTITY_TYPE
-                        && Uuid::parse_str(primary_entity_id).is_ok())
-                    .then(|| primary_entity_id.to_string())
-                });
-            self.push(ExtractedRegistryEntity {
-                entity_type: EntityType::Service,
-                entity_key: entity_key(self.project_id, EntityType::Service, &id),
-                display_name: clamp_display(svc_name),
-                identifying_attributes: id,
-                descriptive_attributes: BTreeMap::new(),
-                resource_type: svc_id.as_ref().map(|_| "Service"),
-                resource_id: svc_id,
-                link_only: false,
-            });
-        }
-
-        // 2. Host (`host`): link_only when `not_a_host_reason` fires (apps/pods never mint phantom Host rows).
-        if let Some(host_name) = non_empty_attr(self.resource_attrs, "host.name") {
-            let mut id = BTreeMap::new();
-            id.insert("host.name".to_string(), host_name.to_string());
-            let host_disqualified = not_a_host_reason(self.raw_attributes).is_some();
-            let host_id = (!host_disqualified)
-                .then(|| resource_stamps.get("oneuptime.host.id").cloned())
-                .flatten();
-            self.push(ExtractedRegistryEntity {
-                entity_type: EntityType::Host,
-                entity_key: entity_key(self.project_id, EntityType::Host, &id),
-                display_name: clamp_display(host_name),
-                identifying_attributes: id,
-                descriptive_attributes: BTreeMap::new(),
-                resource_type: host_id.as_ref().map(|_| "Host"),
-                resource_id: host_id,
-                link_only: host_disqualified,
-            });
-        }
-    }
-
-    fn extract_kubernetes(&mut self, resource_stamps: &BTreeMap<String, String>) {
-        let k8s_cluster = non_empty_attr(self.resource_attrs, "k8s.cluster.name");
-        let k8s_ns = non_empty_attr(self.resource_attrs, "k8s.namespace.name");
-
-        if let Some(cluster) = k8s_cluster {
-            let mut id = BTreeMap::new();
-            id.insert("k8s.cluster.name".to_string(), cluster.to_string());
-            let cluster_id = resource_stamps
-                .get("oneuptime.kubernetes.cluster.id")
-                .cloned();
-            self.push(ExtractedRegistryEntity {
-                entity_type: EntityType::KubernetesCluster,
-                entity_key: entity_key(self.project_id, EntityType::KubernetesCluster, &id),
-                display_name: clamp_display(cluster),
-                identifying_attributes: id,
-                descriptive_attributes: BTreeMap::new(),
-                resource_type: cluster_id.as_ref().map(|_| "KubernetesCluster"),
-                resource_id: cluster_id,
-                link_only: false,
-            });
-        }
-
-        if let Some(node) = non_empty_attr(self.resource_attrs, "k8s.node.name") {
-            let mut id = BTreeMap::new();
-            if let Some(cluster) = k8s_cluster {
-                id.insert("k8s.cluster.name".to_string(), cluster.to_string());
-            }
-            id.insert("k8s.node.name".to_string(), node.to_string());
-            self.push_basic(EntityType::KubernetesNode, id, node);
-        }
-
-        if let Some(ns) = k8s_ns {
-            let mut id = BTreeMap::new();
-            if let Some(cluster) = k8s_cluster {
-                id.insert("k8s.cluster.name".to_string(), cluster.to_string());
-            }
-            id.insert("k8s.namespace.name".to_string(), ns.to_string());
-            self.push_basic(EntityType::KubernetesNamespace, id, ns);
-        }
-
-        if let Some(pod) = non_empty_attr(self.resource_attrs, "k8s.pod.name") {
-            let mut id = BTreeMap::new();
-            if let Some(cluster) = k8s_cluster {
-                id.insert("k8s.cluster.name".to_string(), cluster.to_string());
-            }
-            if let Some(ns) = k8s_ns {
-                id.insert("k8s.namespace.name".to_string(), ns.to_string());
-            }
-            id.insert("k8s.pod.name".to_string(), pod.to_string());
-            self.push_basic(EntityType::KubernetesPod, id, pod);
-        }
-
-        if let Some(dep) = non_empty_attr(self.resource_attrs, "k8s.deployment.name") {
-            let mut id = BTreeMap::new();
-            if let Some(cluster) = k8s_cluster {
-                id.insert("k8s.cluster.name".to_string(), cluster.to_string());
-            }
-            if let Some(ns) = k8s_ns {
-                id.insert("k8s.namespace.name".to_string(), ns.to_string());
-            }
-            id.insert("k8s.deployment.name".to_string(), dep.to_string());
-            self.push_basic(EntityType::KubernetesDeployment, id, dep);
-        }
-    }
-
-    fn extract_proxmox(&mut self) {
-        let proxmox_cluster = non_empty_attr(self.resource_attrs, "proxmox.cluster.name");
-        if let Some(cluster) = proxmox_cluster {
-            let mut id = BTreeMap::new();
-            id.insert("proxmox.cluster.name".to_string(), cluster.to_string());
-            self.push_basic(EntityType::ProxmoxCluster, id, cluster);
-        }
-        let proxmox_node = non_empty_attr(self.resource_attrs, "proxmox.node.name");
-        if let Some(node) = proxmox_node {
-            let mut id = BTreeMap::new();
-            if let Some(cluster) = proxmox_cluster {
-                id.insert("proxmox.cluster.name".to_string(), cluster.to_string());
-            }
-            id.insert("proxmox.node.name".to_string(), node.to_string());
-            self.push_basic(EntityType::ProxmoxNode, id, node);
-        }
-        if let Some(vmid) = non_empty_attr(self.resource_attrs, "proxmox.guest.vmid") {
-            let mut id = BTreeMap::new();
-            if let Some(cluster) = proxmox_cluster {
-                id.insert("proxmox.cluster.name".to_string(), cluster.to_string());
-            }
-            if let Some(node) = proxmox_node {
-                id.insert("proxmox.node.name".to_string(), node.to_string());
-            }
-            id.insert("proxmox.guest.vmid".to_string(), vmid.to_string());
-            let display = non_empty_attr(self.resource_attrs, "proxmox.guest.name").unwrap_or(vmid);
-            self.push_basic(EntityType::ProxmoxGuest, id, display);
-        }
-    }
-
-    fn extract_vmware(&mut self) {
-        let vcenter = non_empty_attr(self.resource_attrs, "vmware.vcenter.name");
-        if let Some(vc) = vcenter {
-            let mut id = BTreeMap::new();
-            id.insert("vmware.vcenter.name".to_string(), vc.to_string());
-            self.push_basic(EntityType::VMwareVCenter, id, vc);
-        }
-        if let Some(vc_cluster) = non_empty_attr(self.resource_attrs, "vcenter.cluster.name") {
-            let mut id = BTreeMap::new();
-            if let Some(vc) = vcenter {
-                id.insert("vmware.vcenter.name".to_string(), vc.to_string());
-            }
-            id.insert("vcenter.cluster.name".to_string(), vc_cluster.to_string());
-            self.push_basic(EntityType::VMwareCluster, id, vc_cluster);
-        }
-        if let Some(vc_host) = non_empty_attr(self.resource_attrs, "vcenter.host.name") {
-            let mut id = BTreeMap::new();
-            if let Some(vc) = vcenter {
-                id.insert("vmware.vcenter.name".to_string(), vc.to_string());
-            }
-            id.insert("vcenter.host.name".to_string(), vc_host.to_string());
-            self.push_basic(EntityType::VMwareHost, id, vc_host);
-        }
-        if let Some(vc_vm) = non_empty_attr(self.resource_attrs, "vcenter.vm.id")
-            .or_else(|| non_empty_attr(self.resource_attrs, "vcenter.vm_template.id"))
-        {
-            let mut id = BTreeMap::new();
-            if let Some(vc) = vcenter {
-                id.insert("vmware.vcenter.name".to_string(), vc.to_string());
-            }
-            id.insert("vcenter.vm.id".to_string(), vc_vm.to_string());
-            let display = non_empty_attr(self.resource_attrs, "vcenter.vm.name").unwrap_or(vc_vm);
-            self.push_basic(EntityType::VMwareVirtualMachine, id, display);
-        }
-        if let Some(vc_ds) = non_empty_attr(self.resource_attrs, "vcenter.datastore.name") {
-            let mut id = BTreeMap::new();
-            if let Some(vc) = vcenter {
-                id.insert("vmware.vcenter.name".to_string(), vc.to_string());
-            }
-            id.insert("vcenter.datastore.name".to_string(), vc_ds.to_string());
-            self.push_basic(EntityType::VMwareDatastore, id, vc_ds);
-        }
-    }
-
-    fn extract_openstack(&mut self) {
-        let os_cloud = non_empty_attr(self.resource_attrs, "openstack.cloud.name");
-        if let Some(cloud) = os_cloud {
-            let mut id = BTreeMap::new();
-            id.insert("openstack.cloud.name".to_string(), cloud.to_string());
-            self.push_basic(EntityType::OpenStackCloud, id, cloud);
-        }
-        if let Some(hv) = non_empty_attr(self.resource_attrs, "openstack.hypervisor.name") {
-            let mut id = BTreeMap::new();
-            if let Some(cloud) = os_cloud {
-                id.insert("openstack.cloud.name".to_string(), cloud.to_string());
-            }
-            id.insert("openstack.hypervisor.name".to_string(), hv.to_string());
-            self.push_basic(EntityType::OpenStackHypervisor, id, hv);
-        }
-        if let Some(inst) = non_empty_attr(self.resource_attrs, "openstack.instance.id") {
-            let mut id = BTreeMap::new();
-            if let Some(cloud) = os_cloud {
-                id.insert("openstack.cloud.name".to_string(), cloud.to_string());
-            }
-            id.insert("openstack.instance.id".to_string(), inst.to_string());
-            let display =
-                non_empty_attr(self.resource_attrs, "openstack.instance.name").unwrap_or(inst);
-            self.push_basic(EntityType::OpenStackInstance, id, display);
-        }
-    }
-
-    fn extract_storage_and_swarm(&mut self) {
-        if let Some(ceph) = non_empty_attr(self.resource_attrs, "ceph.cluster.name") {
-            let mut id = BTreeMap::new();
-            id.insert("ceph.cluster.name".to_string(), ceph.to_string());
-            self.push_basic(EntityType::CephCluster, id, ceph);
-        }
-        if let Some(arr) = non_empty_attr(self.resource_attrs, "storage.array.name") {
-            let mut id = BTreeMap::new();
-            id.insert("storage.array.name".to_string(), arr.to_string());
-            self.push_basic(EntityType::StorageArray, id, arr);
-        }
-        if let Some(pool) = non_empty_attr(self.resource_attrs, "xcp_ng.pool.id") {
-            let mut id = BTreeMap::new();
-            id.insert("xcp_ng.pool.id".to_string(), pool.to_string());
-            let display = non_empty_attr(self.resource_attrs, "xcp_ng.pool.name").unwrap_or(pool);
-            self.push_basic(EntityType::XcpNgPool, id, display);
-        }
-        let swarm = non_empty_attr(self.resource_attrs, "docker.swarm.cluster.name");
-        if let Some(cluster) = swarm {
-            let mut id = BTreeMap::new();
-            id.insert("docker.swarm.cluster.name".to_string(), cluster.to_string());
-            self.push_basic(EntityType::DockerSwarmCluster, id, cluster);
-        }
-        if let Some(node_id) = non_empty_attr(self.resource_attrs, "docker.swarm.node.id") {
-            let mut id = BTreeMap::new();
-            if let Some(cluster) = swarm {
-                id.insert("docker.swarm.cluster.name".to_string(), cluster.to_string());
-            }
-            id.insert("docker.swarm.node.id".to_string(), node_id.to_string());
-            let display = non_empty_attr(self.resource_attrs, "docker.swarm.node.hostname")
-                .unwrap_or(node_id);
-            self.push_basic(EntityType::DockerSwarmNode, id, display);
-        }
-        if let Some(svc_id) = non_empty_attr(self.resource_attrs, "docker.swarm.service.id") {
-            let mut id = BTreeMap::new();
-            if let Some(cluster) = swarm {
-                id.insert("docker.swarm.cluster.name".to_string(), cluster.to_string());
-            }
-            id.insert("docker.swarm.service.id".to_string(), svc_id.to_string());
-            let display =
-                non_empty_attr(self.resource_attrs, "docker.swarm.service.name").unwrap_or(svc_id);
-            self.push_basic(EntityType::DockerSwarmService, id, display);
-        }
-    }
-}
-
-/// Extracts all registry-eligible entities from resource attributes and resolved resource stamps.
-pub fn extract_registry_entities(
+/// The entities Inventory keeps of a resource, by its `attribute_texts` and its attributes as
+/// sent. `primary_entity_type` and `primary_entity_id` say whose its telemetry is,
+/// `resource_stamps` which rows the resolver found for it.
+pub(crate) fn extract_registry_entities(
     project_id: &str,
-    resource_attrs: &BTreeMap<String, String>,
+    texts: &BTreeMap<String, String>,
     raw_attributes: &[KeyValue],
     primary_entity_type: &str,
     primary_entity_id: &str,
     resource_stamps: &BTreeMap<String, String>,
 ) -> Vec<ExtractedRegistryEntity> {
-    let mut collector = RegistryEntityCollector::new(project_id, resource_attrs, raw_attributes);
-    collector.extract_service_and_host(primary_entity_type, primary_entity_id, resource_stamps);
-    collector.extract_kubernetes(resource_stamps);
-    collector.extract_proxmox();
-    collector.extract_vmware();
-    collector.extract_openstack();
-    collector.extract_storage_and_swarm();
-    collector.out
+    let stamped = |key: &str| resource_stamps.get(key).cloned();
+    let names_a_host_it_is_not = not_a_host_reason(raw_attributes).is_some();
+    let extract = |entity: ResourceEntity| {
+        let link_only = entity.entity_type == EntityType::Host && names_a_host_it_is_not;
+        let resource = match entity.entity_type {
+            EntityType::Service => {
+                Some("Service").zip(stamped("oneuptime.service.id").or_else(|| {
+                    let is_a_service_s = primary_entity_type == SERVICE_ENTITY_TYPE
+                        && Uuid::parse_str(primary_entity_id).is_ok();
+                    is_a_service_s.then(|| primary_entity_id.to_string())
+                }))
+            }
+            EntityType::Host if !link_only => Some("Host").zip(stamped("oneuptime.host.id")),
+            EntityType::KubernetesCluster => {
+                Some("KubernetesCluster").zip(stamped("oneuptime.kubernetes.cluster.id"))
+            }
+            _ => None,
+        };
+        ExtractedRegistryEntity {
+            entity_key: entity.key(project_id),
+            name: ItemName::of(&entity, texts),
+            descriptive_attributes: descriptive_attributes_for(entity.entity_type, raw_attributes),
+            resource,
+            link_only,
+            entity,
+        }
+    };
+    entities_of_resource(texts)
+        .into_iter()
+        .filter(|entity| !is_membership_only(entity.entity_type))
+        .map(extract)
+        .collect()
 }
 
-/// Derives deduplicated directed co-occurrence edges among a resource's promoted & linked entities.
-pub fn derive_cooccurrence_edges(entities: &[ExtractedRegistryEntity]) -> Vec<CoOccurrenceEdge> {
-    let mut edges = Vec::new();
-    let mut seen: HashSet<(String, String, &'static str)> = HashSet::new();
-    for (i, from) in entities.iter().enumerate() {
-        for (j, to) in entities.iter().enumerate() {
-            if i == j || from.entity_key == to.entity_key {
-                continue;
+/// What tells one resource's entities from another's in the fence that lets each set be
+/// written once a window: the keys, and the labels, since two resources that name the same
+/// entities may each bring labels of their own.
+pub(crate) fn registry_signature(
+    entities: &[ExtractedRegistryEntity],
+    raw_attributes: &[KeyValue],
+) -> String {
+    let mut parts: Vec<String> = entities
+        .iter()
+        .map(|entity| {
+            if entity.link_only {
+                format!("L:{}:{}", entity.entity_type().as_str(), entity.entity_key)
+            } else {
+                entity.entity_key.clone()
             }
-            let Some(rel_type) = infer_relationship_type(from.entity_type, to.entity_type) else {
-                continue;
-            };
-            if seen.insert((from.entity_key.clone(), to.entity_key.clone(), rel_type)) {
+        })
+        .collect();
+    let labels = extract_oneuptime_label_names(raw_attributes);
+    parts.extend(labels.into_iter().map(|label| format!("label:{label}")));
+    parts.sort();
+    parts.join(",")
+}
+
+/// What runs on or belongs to what among the entities one resource names, each once.
+fn derive_cooccurrence_edges(entities: &[&ExtractedRegistryEntity]) -> Vec<CoOccurrenceEdge> {
+    let mut edges = Vec::new();
+    for from in entities {
+        for to in entities {
+            let related = infer_relationship_type(from.entity_type(), to.entity_type());
+            if let Some(relationship_type) = related.filter(|_| from.entity_key != to.entity_key) {
                 edges.push(CoOccurrenceEdge {
                     from_entity_key: from.entity_key.clone(),
                     to_entity_key: to.entity_key.clone(),
-                    relationship_type: rel_type,
+                    relationship_type,
                 });
             }
         }
@@ -749,17 +466,261 @@ pub fn derive_cooccurrence_edges(entities: &[ExtractedRegistryEntity]) -> Vec<Co
     edges
 }
 
-fn btree_to_json(map: &BTreeMap<String, String>) -> Value {
-    let mut obj = Map::with_capacity(map.len());
-    for (k, v) in map {
-        obj.insert(k.clone(), Value::String(v.clone()));
-    }
-    Value::Object(obj)
+fn to_json(map: &BTreeMap<String, String>) -> Value {
+    let entries = map
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::String(value.clone())));
+    Value::Object(entries.collect::<Map<_, _>>())
 }
 
-/// Best-effort upserts promoted entities into `"InventoryItem"` and co-occurrence edges
-/// into `"InventoryItemRelationship"` (`EntityRegistry.reconcileEntityRegistryThrottled`).
-pub async fn reconcile_entities_in_pg(
+/// How long an item that was seen is not written as seen again: less than the fence of a
+/// resource, so that an item only one resource names is written each time that one may, and an
+/// item every pod of a cluster names is not written by each of them.
+const SEEN_AGAIN_AFTER: Duration = Duration::minutes(4);
+
+/// An item as it stands.
+struct HeldItem {
+    entity_type: String,
+    entity_key: String,
+    display_name: Option<String>,
+    descriptive_attributes: Option<Value>,
+    labels: Option<Value>,
+    resource_type: Option<String>,
+    resource_id: Option<Uuid>,
+    last_seen_at: Option<DateTime<Utc>>,
+}
+
+impl FromRow<'_, PgRow> for HeldItem {
+    fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            entity_type: row.try_get("entityType")?,
+            entity_key: row.try_get("entityKey")?,
+            display_name: row.try_get("displayName")?,
+            descriptive_attributes: row.try_get("descriptiveAttributes")?,
+            labels: row.try_get("labels")?,
+            resource_type: row.try_get("resourceType")?,
+            resource_id: row.try_get("resourceId")?,
+            last_seen_at: row.try_get("lastSeenAt")?,
+        })
+    }
+}
+
+impl HeldItem {
+    fn name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or_default()
+    }
+
+    /// What it is called from now on, when `entity` says so.
+    fn new_name(&self, entity: &ExtractedRegistryEntity) -> Option<String> {
+        let learned = self.descriptive_attributes.as_ref().unwrap_or(&Value::Null);
+        entity.name.for_held(self.name(), learned)
+    }
+
+    /// Whether `entity` and `labels` say anything of it that is not kept yet.
+    fn lacks(&self, entity: &ExtractedRegistryEntity, labels: &[String]) -> bool {
+        let learned = |key: &str| self.descriptive_attributes.as_ref()?.get(key)?.as_str();
+        let held_labels: Vec<&str> = self
+            .labels
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        entity
+            .descriptive_attributes
+            .iter()
+            .any(|(key, value)| learned(key) != Some(value))
+            || labels
+                .iter()
+                .any(|label| !held_labels.contains(&label.as_str()))
+            || entity.resource.as_ref().is_some_and(|(table, id)| {
+                self.resource_type.as_deref() != Some(table)
+                    || self.resource_id.map(|held| held.to_string()).as_deref() != Some(id)
+            })
+    }
+}
+
+/// The items there are of `entities`, by kind and key.
+async fn held_items(
+    pool: &PgPool,
+    project_id: &str,
+    entities: &[ExtractedRegistryEntity],
+) -> Result<HashMap<(String, String), HeldItem>, sqlx::Error> {
+    let keys: Vec<&str> = entities
+        .iter()
+        .map(|entity| entity.entity_key.as_str())
+        .collect();
+    let items: Vec<HeldItem> = sqlx::query_as(
+        r#"SELECT "entityType", "entityKey", "displayName", "descriptiveAttributes", "labels",
+                  "resourceType", "resourceId", "lastSeenAt"
+           FROM "InventoryItem"
+           WHERE "projectId" = $1::uuid
+             AND "entityKey" = ANY($2::text[])
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(&keys)
+    .fetch_all(pool)
+    .await?;
+    Ok(items
+        .into_iter()
+        .map(|item| ((item.entity_type.clone(), item.entity_key.clone()), item))
+        .collect())
+}
+
+/// Writes what `entity` and `labels` say of the item `held`. What a person wrote on it stays,
+/// also when it was written since the item was read.
+async fn update_item(
+    pool: &PgPool,
+    project_id: &str,
+    held: &HeldItem,
+    entity: &ExtractedRegistryEntity,
+    labels: Option<&Value>,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let descriptive = (!entity.descriptive_attributes.is_empty())
+        .then(|| to_json(&entity.descriptive_attributes));
+    let (resource_type, resource_id) = entity.resource_columns();
+    // Labels are joined: sorted, each once, at most a hundred, of which the new ones stay. A
+    // dimension that Node kept without its value gives way to the label with it.
+    sqlx::query(
+        r#"UPDATE "InventoryItem"
+           SET "displayName" = CASE
+                   WHEN $4::text IS NOT NULL AND COALESCE("displayName", '') = $5 THEN $4
+                   ELSE "displayName"
+               END,
+               "descriptiveAttributes" = CASE
+                   WHEN $6::jsonb IS NULL THEN "descriptiveAttributes"
+                   ELSE COALESCE("descriptiveAttributes", '{}'::jsonb) || $6::jsonb
+               END,
+               "resourceType" = COALESCE($7, "resourceType"),
+               "resourceId" = COALESCE($8::uuid, "resourceId"),
+               "labels" = CASE WHEN $9::jsonb IS NULL THEN "labels" ELSE (
+                   SELECT jsonb_agg("label" ORDER BY "label" COLLATE "C")
+                   FROM (
+                       SELECT "label"
+                       FROM (
+                           SELECT "label", 0 AS "turn"
+                           FROM jsonb_array_elements_text($9::jsonb) AS "brought"("label")
+                           UNION ALL
+                           SELECT "label", 1
+                           FROM jsonb_array_elements_text(
+                               CASE jsonb_typeof("labels") WHEN 'array' THEN "labels" ELSE '[]'::jsonb END
+                           ) AS "held"("label")
+                           WHERE "label" <> ALL (
+                               SELECT split_part("whole"."label", ':', 1)
+                               FROM jsonb_array_elements_text($9::jsonb) AS "whole"("label")
+                           )
+                       ) AS "both"
+                       GROUP BY "label"
+                       ORDER BY MIN("turn"), "label" COLLATE "C"
+                       LIMIT 100
+                   ) AS "kept"
+               ) END,
+               "lastSeenAt" = GREATEST(COALESCE("lastSeenAt", $10), $10),
+               "coarseLastSeenAt" = GREATEST(COALESCE("coarseLastSeenAt", $11), $11),
+               "updatedAt" = $10
+           WHERE "projectId" = $1::uuid
+             AND "entityType" = $2
+             AND "entityKey" = $3
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(entity.entity_type().as_str())
+    .bind(&entity.entity_key)
+    .bind(held.new_name(entity))
+    .bind(held.name())
+    .bind(descriptive)
+    .bind(resource_type)
+    .bind(resource_id)
+    .bind(labels)
+    .bind(now)
+    .bind(coarse_last_seen_day(now))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Makes the item of `entity`, unless the project has as many of its kind as it may. One that
+/// was made since, or was deleted and is seen again, keeps its name and what is written on it.
+async fn insert_item(
+    pool: &PgPool,
+    project_id: &str,
+    entity: &ExtractedRegistryEntity,
+    labels: Option<&Value>,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let entity_type = entity.entity_type();
+    let count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)::bigint
+           FROM "InventoryItem"
+           WHERE "projectId" = $1::uuid
+             AND "entityType" = $2
+             AND "source" = 'discovered'
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(entity_type.as_str())
+    .fetch_one(pool)
+    .await?;
+    if count >= entity_budget(entity_type) {
+        return Ok(());
+    }
+    let descriptive = (!entity.descriptive_attributes.is_empty())
+        .then(|| to_json(&entity.descriptive_attributes));
+    let (resource_type, resource_id) = entity.resource_columns();
+    sqlx::query(
+        r#"INSERT INTO "InventoryItem" (
+               "_id", "createdAt", "updatedAt", "version", "projectId",
+               "entityType", "entityKey", "displayName",
+               "identifyingAttributes", "descriptiveAttributes",
+               "resourceType", "resourceId", "labels",
+               "source", "firstSeenAt", "lastSeenAt", "coarseLastSeenAt",
+               "isArchived", "createdByActorType"
+           ) VALUES (
+               $1, $11, $11, 1, $2::uuid,
+               $3, $4, $5,
+               $6::jsonb, $7::jsonb,
+               $8, $9::uuid, $10::jsonb,
+               'discovered', $11, $11, $12,
+               FALSE, 'System'
+           )
+           ON CONFLICT ("projectId", "entityType", "entityKey") DO UPDATE
+           SET "displayName" = COALESCE(NULLIF("InventoryItem"."displayName", ''), EXCLUDED."displayName"),
+               "descriptiveAttributes" = CASE
+                   WHEN EXCLUDED."descriptiveAttributes" IS NULL THEN "InventoryItem"."descriptiveAttributes"
+                   ELSE COALESCE("InventoryItem"."descriptiveAttributes", '{}'::jsonb) || EXCLUDED."descriptiveAttributes"
+               END,
+               "resourceType" = COALESCE(EXCLUDED."resourceType", "InventoryItem"."resourceType"),
+               "resourceId" = COALESCE(EXCLUDED."resourceId", "InventoryItem"."resourceId"),
+               "labels" = COALESCE("InventoryItem"."labels", EXCLUDED."labels"),
+               "lastSeenAt" = GREATEST(COALESCE("InventoryItem"."lastSeenAt", EXCLUDED."lastSeenAt"), EXCLUDED."lastSeenAt"),
+               "coarseLastSeenAt" = GREATEST(COALESCE("InventoryItem"."coarseLastSeenAt", EXCLUDED."coarseLastSeenAt"), EXCLUDED."coarseLastSeenAt"),
+               "deletedAt" = NULL,
+               "updatedAt" = EXCLUDED."updatedAt""#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(entity_type.as_str())
+    .bind(&entity.entity_key)
+    .bind(entity.name.for_new())
+    .bind(to_json(&entity.entity.identity))
+    .bind(descriptive)
+    .bind(resource_type)
+    .bind(resource_id)
+    .bind(labels)
+    .bind(now)
+    .bind(coarse_last_seen_day(now))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Keeps `entities` as items of the project's Inventory, and what runs on what among them
+/// (`EntityRegistry.reconcileEntityRegistryThrottled`). A write that fails is logged and made
+/// again in the next window: telemetry is not refused for it.
+pub(crate) async fn reconcile_entities_in_pg(
     pool: &PgPool,
     project_id: &str,
     entities: &[ExtractedRegistryEntity],
@@ -769,156 +730,45 @@ pub async fn reconcile_entities_in_pg(
     if entities.is_empty() || Uuid::parse_str(project_id).is_err() {
         return;
     }
-
-    let coarse_day = coarse_last_seen_day(now);
-    let label_names = extract_oneuptime_label_names(raw_attributes);
-    let labels_json: Option<Value> = (!label_names.is_empty())
-        .then(|| Value::Array(label_names.into_iter().map(Value::String).collect()));
-
-    let promoted: Vec<&ExtractedRegistryEntity> =
-        entities.iter().filter(|e| !e.link_only).collect();
-    let link_only: Vec<&ExtractedRegistryEntity> =
-        entities.iter().filter(|e| e.link_only).collect();
-
-    // 1. Upsert promoted entities (`source = 'discovered'`), respecting per-type budget for brand-new inserts.
-    for entity in &promoted {
-        let et = entity.entity_type.as_str();
-        let ident_json = btree_to_json(&entity.identifying_attributes);
-        let desc_json = (!entity.descriptive_attributes.is_empty())
-            .then(|| btree_to_json(&entity.descriptive_attributes));
-
-        let updated = sqlx::query(
-            r#"UPDATE "InventoryItem"
-               SET "displayName" = COALESCE(NULLIF($4, ''), "displayName"),
-                   "identifyingAttributes" = COALESCE("identifyingAttributes", '{}'::jsonb) || $5::jsonb,
-                   "descriptiveAttributes" = CASE
-                       WHEN $6::jsonb IS NOT NULL
-                       THEN COALESCE("descriptiveAttributes", '{}'::jsonb) || $6::jsonb
-                       ELSE "descriptiveAttributes"
-                   END,
-                   "resourceType" = COALESCE($7, "resourceType"),
-                   "resourceId" = COALESCE($8::uuid, "resourceId"),
-                   "labels" = COALESCE($9::jsonb, "labels"),
-                   "lastSeenAt" = GREATEST(COALESCE("lastSeenAt", $10), $10),
-                   "coarseLastSeenAt" = GREATEST(COALESCE("coarseLastSeenAt", $11), $11),
-                   "updatedAt" = $10
-               WHERE "projectId" = $1::uuid
-                 AND "entityType" = $2
-                 AND "entityKey" = $3
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(et)
-        .bind(&entity.entity_key)
-        .bind(&entity.display_name)
-        .bind(&ident_json)
-        .bind(&desc_json)
-        .bind(entity.resource_type)
-        .bind(entity.resource_id.as_deref())
-        .bind(&labels_json)
-        .bind(now)
-        .bind(coarse_day)
-        .execute(pool)
-        .await;
-
-        match updated {
-            Ok(done) if done.rows_affected() > 0 => continue,
-            Ok(_) => {}
-            Err(err) => {
-                tracing::debug!(project_id, entity_type = et, error = %err, "InventoryItem update failed");
-                continue;
-            }
+    let held = match held_items(pool, project_id, entities).await {
+        Ok(held) => held,
+        Err(err) => {
+            tracing::warn!(project_id, error = %err, "Inventory's items could not be read; nothing is written of this resource.");
+            return;
         }
+    };
+    let labels = extract_oneuptime_label_names(raw_attributes);
+    let labels_json = (!labels.is_empty()).then(|| Value::from(labels.clone()));
 
-        // Enforce per-(project, entityType) budget before inserting a new discovered row.
-        let budget = entity_budget(entity.entity_type);
-        let current_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint
-               FROM "InventoryItem"
-               WHERE "projectId" = $1::uuid
-                 AND "entityType" = $2
-                 AND "source" = 'discovered'
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(et)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-        if current_count >= budget {
+    let mut linked: Vec<&ExtractedRegistryEntity> = Vec::new();
+    for entity in entities {
+        let entity_type = entity.entity_type().as_str();
+        let item = held.get(&(entity_type.to_string(), entity.entity_key.clone()));
+        if entity.link_only {
+            linked.extend(item.map(|_| entity));
             continue;
         }
-
-        let _ = sqlx::query(
-            r#"INSERT INTO "InventoryItem" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId",
-                   "entityType", "entityKey", "displayName",
-                   "identifyingAttributes", "descriptiveAttributes",
-                   "resourceType", "resourceId", "labels",
-                   "source", "firstSeenAt", "lastSeenAt", "coarseLastSeenAt",
-                   "isArchived", "createdByActorType"
-               ) VALUES (
-                   $1, $11, $11, 1, $2::uuid,
-                   $3, $4, $5,
-                   $6::jsonb, $7::jsonb,
-                   $8, $9::uuid, $10::jsonb,
-                   'discovered', $11, $11, $12,
-                   FALSE, 'System'
-               )
-               ON CONFLICT ("projectId", "entityType", "entityKey") DO UPDATE
-               SET "displayName" = COALESCE(NULLIF(EXCLUDED."displayName", ''), "InventoryItem"."displayName"),
-                   "resourceType" = COALESCE(EXCLUDED."resourceType", "InventoryItem"."resourceType"),
-                   "resourceId" = COALESCE(EXCLUDED."resourceId", "InventoryItem"."resourceId"),
-                   "lastSeenAt" = GREATEST(COALESCE("InventoryItem"."lastSeenAt", EXCLUDED."lastSeenAt"), EXCLUDED."lastSeenAt"),
-                   "coarseLastSeenAt" = GREATEST(COALESCE("InventoryItem"."coarseLastSeenAt", EXCLUDED."coarseLastSeenAt"), EXCLUDED."coarseLastSeenAt"),
-                   "deletedAt" = NULL,
-                   "updatedAt" = EXCLUDED."updatedAt""#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(et)
-        .bind(&entity.entity_key)
-        .bind(&entity.display_name)
-        .bind(&ident_json)
-        .bind(&desc_json)
-        .bind(entity.resource_type)
-        .bind(entity.resource_id.as_deref())
-        .bind(&labels_json)
-        .bind(now)
-        .bind(coarse_day)
-        .execute(pool)
-        .await;
-    }
-
-    // 2. Resolve which link-only entities already exist in `"InventoryItem"`.
-    let mut active_for_edges: Vec<ExtractedRegistryEntity> =
-        promoted.into_iter().cloned().collect();
-    if !link_only.is_empty() {
-        let keys: Vec<String> = link_only.iter().map(|e| e.entity_key.clone()).collect();
-        let existing: Vec<(String, String)> = sqlx::query_as(
-            r#"SELECT "entityType", "entityKey"
-               FROM "InventoryItem"
-               WHERE "projectId" = $1::uuid
-                 AND "entityKey" = ANY($2::text[])
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(&keys)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-        let registered: HashSet<(String, String)> = existing.into_iter().collect();
-        for e in link_only {
-            if registered.contains(&(e.entity_type.as_str().to_string(), e.entity_key.clone())) {
-                active_for_edges.push(e.clone());
+        linked.push(entity);
+        let written = match item {
+            Some(item) => {
+                let was_just_seen = item
+                    .last_seen_at
+                    .is_some_and(|seen| now.signed_duration_since(seen) < SEEN_AGAIN_AFTER);
+                if was_just_seen && item.new_name(entity).is_none() && !item.lacks(entity, &labels)
+                {
+                    continue;
+                }
+                update_item(pool, project_id, item, entity, labels_json.as_ref(), now).await
             }
+            None => insert_item(pool, project_id, entity, labels_json.as_ref(), now).await,
+        };
+        if let Err(err) = written {
+            tracing::warn!(project_id, entity_type, error = %err, "An item of Inventory could not be written.");
         }
     }
 
-    // 3. Upsert co-occurrence topology edges.
-    let edges = derive_cooccurrence_edges(&active_for_edges);
-    for edge in edges {
-        let _ = sqlx::query(
+    for edge in derive_cooccurrence_edges(&linked) {
+        let written = sqlx::query(
             r#"INSERT INTO "InventoryItemRelationship" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
                    "fromEntityKey", "toEntityKey", "relationshipType",
@@ -942,15 +792,19 @@ pub async fn reconcile_entities_in_pg(
         .bind(&edge.to_entity_key)
         .bind(edge.relationship_type)
         .bind(now)
-        .bind(coarse_day)
+        .bind(coarse_last_seen_day(now))
         .execute(pool)
         .await;
+        if let Err(err) = written {
+            tracing::warn!(project_id, error = %err, "What an item of Inventory runs on could not be written.");
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resource_entities::attribute_texts;
 
     fn text(key: &str, value: &str) -> KeyValue {
         KeyValue {
@@ -971,11 +825,54 @@ mod tests {
         }
     }
 
-    fn map(attributes: &[KeyValue]) -> BTreeMap<String, String> {
-        attributes
-            .iter()
-            .map(|attribute| (attribute.key.clone(), attribute.value.to_attr_string()))
-            .collect()
+    /// What runs on what, over every pair of the kinds resources name, as Node had it.
+    #[test]
+    fn what_is_related_to_what_is_as_node_had_it() -> Result<(), Box<dyn std::error::Error>> {
+        let node: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/node_inventory_items.json"))?;
+        let related: HashSet<(String, String, String)> =
+            serde_json::from_value(node["related"].clone())?;
+        let kinds = [
+            EntityType::Service,
+            EntityType::Host,
+            EntityType::Container,
+            EntityType::KubernetesCluster,
+            EntityType::KubernetesNamespace,
+            EntityType::KubernetesNode,
+            EntityType::KubernetesPod,
+            EntityType::KubernetesDeployment,
+            EntityType::CephCluster,
+            EntityType::ProxmoxCluster,
+            EntityType::ProxmoxNode,
+            EntityType::ProxmoxGuest,
+            EntityType::VMwareVCenter,
+            EntityType::VMwareCluster,
+            EntityType::VMwareHost,
+            EntityType::VMwareVirtualMachine,
+            EntityType::VMwareDatastore,
+            EntityType::DockerSwarmCluster,
+            EntityType::StorageArray,
+            EntityType::XcpNgPool,
+            EntityType::OpenStackCloud,
+            EntityType::OpenStackHypervisor,
+            EntityType::OpenStackInstance,
+        ];
+        let mut found = HashSet::new();
+        for from in kinds {
+            for to in kinds {
+                if let Some(how) = infer_relationship_type(from, to) {
+                    let edge = [from.as_str(), to.as_str(), how].map(str::to_string);
+                    found.insert(edge.into());
+                }
+            }
+        }
+        // Node also related two kinds of which no item is made.
+        let of_items: HashSet<(String, String, String)> = related
+            .into_iter()
+            .filter(|(from, _, _)| !["service.instance", "process"].contains(&from.as_str()))
+            .collect();
+        assert_eq!(found, of_items);
+        Ok(())
     }
 
     #[test]
@@ -1000,7 +897,7 @@ mod tests {
         ];
         let entities = extract_registry_entities(
             "p1",
-            &map(&attributes),
+            &attribute_texts(&attributes),
             &attributes,
             "",
             "",
@@ -1008,7 +905,7 @@ mod tests {
         );
         let host = entities
             .iter()
-            .find(|entity| entity.entity_type == EntityType::Host)
+            .find(|entity| entity.entity_type() == EntityType::Host)
             .map(|entity| entity.descriptive_attributes.clone())
             .unwrap_or_default();
         assert_eq!(

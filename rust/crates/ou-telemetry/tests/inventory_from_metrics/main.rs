@@ -10,6 +10,7 @@ mod discovery;
 mod harness;
 mod host_heartbeat;
 mod iot;
+mod items;
 mod openstack;
 mod openstack_events;
 mod openstack_log_defaults;
