@@ -1,6 +1,7 @@
 //! Per-channel on-call page delivery, push notification logging, timeline CAS
 //! updates, timing telemetry, and workspace channel auto-invites.
 
+use super::on_its_way::OnItsWay;
 use super::{
     fit, strip_duplicate_page_prefix, DispatchChannel, DispatchTargetMethod,
     LiveNotificationDispatcher, LoadedPageRow, PageContent, PushLogEntry, GLOBAL_CONFIG_ID,
@@ -24,6 +25,7 @@ use ou_db_pg::announce_insert;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord};
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
+use ou_notifications::another_try::NotSent;
 use ou_notifications::custom_channel::{
     build_custom_channel_page_payload, build_custom_channel_test_payload,
     record_custom_channel_health, send_custom_channel, CustomChannelActionLinks,
@@ -36,7 +38,7 @@ use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushRecei
 use ou_notifications::push_support::{
     build_expo_push_client, classify_push_device_type, deactivate_gone_push_device,
     load_or_create_vapid_keys_with_pool, push_failure_reason, push_provider, send_push_to_device,
-    DevicePushMessage, PushTransportKind, DEFAULT_VAPID_SUBJECT,
+    DevicePushMessage, PushTransportKind, SinglePushDispatchResult, DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::rules::{UserOnCallPageStatus, UserRuleEvaluationPolicy};
 use ou_notifications::sending_health::record_server_sending_outcome;
@@ -44,11 +46,9 @@ use ou_notifications::voice_sms::{GatewayActionLinks, TwimlStep};
 use ou_notifications::whatsapp_templates::{build_on_call_whatsapp_page, WhatsAppTemplateId};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
 use ou_runtime::job_places::WaitsOutside;
-use ou_workers::user_notifications::{
-    record_timeline_send_result_from, ChannelDispatcher, NotificationAbout,
-};
+use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use serde_json::{json, Map};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -71,22 +71,24 @@ struct MethodDeliveryContext<'a> {
 
 /// What the notifications of one page have in common, read before any of them is written.
 pub(super) struct PageToSend {
-    page: LoadedPageRow,
+    pub(super) page: LoadedPageRow,
     content: PageContent,
     message: String,
-    channel_dispatcher: ChannelDispatcher,
+    pub(super) channel_dispatcher: ChannelDispatcher,
     signing_key: String,
     page_start: Option<PageStartMoment>,
     scheduled_send: Option<ScheduledSendMoment>,
+    /// Those of its notifications the feed told of before, as ones that could not be sent.
+    pub(super) told_before: HashSet<Uuid>,
 }
 
 /// One notification of a page, to one of the person's methods.
 pub(super) struct NotificationToSend {
-    id: Uuid,
-    rule_id: Option<Uuid>,
-    target: DispatchTargetMethod,
-    push_level: Option<String>,
-    repeat_number: u32,
+    pub(super) id: Uuid,
+    pub(super) rule_id: Option<Uuid>,
+    pub(super) target: DispatchTargetMethod,
+    pub(super) push_level: Option<String>,
+    pub(super) repeat_number: u32,
 }
 
 /// A rule of a person that comes due after their page started.
@@ -185,7 +187,7 @@ impl LiveNotificationDispatcher {
         &self,
         ctx: &MethodDeliveryContext<'_>,
         target: &DispatchTargetMethod,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         let page = ctx.page;
         let content = ctx.content;
         let clean_title = ctx.clean_title;
@@ -367,18 +369,14 @@ impl LiveNotificationDispatcher {
             .channel_dispatcher
             .send_email(&target.destination, envelope, &ctx.about, None)
             .await;
-        if out.sent {
-            Ok(out.status_message)
-        } else {
-            Err(out.status_message)
-        }
+        out.result()
     }
 
     async fn deliver_sms_page(
         &self,
         ctx: &MethodDeliveryContext<'_>,
         target: &DispatchTargetMethod,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         let short_ack = self.create_short_link(&ctx.ack_link).await;
         let sms_body = if ctx.page.is_test_page {
             format!(
@@ -406,18 +404,14 @@ impl LiveNotificationDispatcher {
             .channel_dispatcher
             .send_sms(&target.destination, &sms_body, &ctx.about)
             .await;
-        if out.sent {
-            Ok(out.status_message)
-        } else {
-            Err(out.status_message)
-        }
+        out.result()
     }
 
     async fn deliver_call_page(
         &self,
         ctx: &MethodDeliveryContext<'_>,
         target: &DispatchTargetMethod,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         let page = ctx.page;
         let content = ctx.content;
         let prompt_text = if page.is_test_page {
@@ -508,11 +502,7 @@ impl LiveNotificationDispatcher {
                 &ctx.about,
             )
             .await;
-        if out.sent {
-            Ok(out.status_message)
-        } else {
-            Err(out.status_message)
-        }
+        out.result()
     }
 
     async fn deliver_push_page(
@@ -520,13 +510,13 @@ impl LiveNotificationDispatcher {
         ctx: &MethodDeliveryContext<'_>,
         target: &DispatchTargetMethod,
         push_level_override: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         if let Some(refused) = ctx
             .channel_dispatcher
             .refuse_for_blocked_project(DeliveryChannel::Push, &ctx.about)
             .await
         {
-            return Err(refused.status_message);
+            return refused.result();
         }
         let page = ctx.page;
         let content = ctx.content;
@@ -654,7 +644,7 @@ impl LiveNotificationDispatcher {
         {
             let enc_secret = self.encryption_secret.clone();
             let prev_secret = self.previous_encryption_secret.clone();
-            load_or_create_vapid_keys_with_pool(
+            let keys = load_or_create_vapid_keys_with_pool(
                 &self.pool,
                 env.get_non_empty("VAPID_PUBLIC_KEY").as_deref(),
                 env.get_non_empty("VAPID_PRIVATE_KEY").as_deref(),
@@ -681,9 +671,17 @@ impl LiveNotificationDispatcher {
                     }
                 },
             )
-            .await
-            .ok()
-            .flatten()
+            .await;
+            match keys {
+                Ok(keys) => keys,
+                Err(error) => {
+                    let unsent = SinglePushDispatchResult::without_browser_keys(&error);
+                    return Err(NotSent {
+                        why: unsent.status_message,
+                        another_try: unsent.another_try,
+                    });
+                }
+            }
         } else {
             None
         };
@@ -783,17 +781,19 @@ impl LiveNotificationDispatcher {
             let _ = record_server_sending_outcome(&self.pool, &outcome).await;
         }
         if dispatch.accepted {
-            Ok(dispatch.status_message)
-        } else {
-            Err(dispatch.status_message)
+            return Ok(dispatch.status_message);
         }
+        Err(NotSent {
+            why: dispatch.status_message,
+            another_try: dispatch.another_try,
+        })
     }
 
     async fn deliver_telegram_page(
         &self,
         ctx: &MethodDeliveryContext<'_>,
         target: &DispatchTargetMethod,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         let short_ack = self.create_short_link(&ctx.ack_link).await;
         let short_pass = self.create_short_link(&ctx.pass_on_link).await;
         let html = if ctx.page.is_test_page {
@@ -816,18 +816,14 @@ impl LiveNotificationDispatcher {
             .channel_dispatcher
             .send_telegram(&target.destination, &html, Some("HTML"), &ctx.about)
             .await;
-        if out.sent {
-            Ok(out.status_message)
-        } else {
-            Err(out.status_message)
-        }
+        out.result()
     }
 
     async fn deliver_whatsapp_page(
         &self,
         ctx: &MethodDeliveryContext<'_>,
         target: &DispatchTargetMethod,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         let short_ack = self.create_short_link(&ctx.ack_link).await;
         let short_view = self.create_short_link(&ctx.view_link).await;
         let template_id = if ctx.page.alert_id.is_some() {
@@ -860,18 +856,14 @@ impl LiveNotificationDispatcher {
                 &ctx.about,
             )
             .await;
-        if out.sent {
-            Ok(out.status_message)
-        } else {
-            Err(out.status_message)
-        }
+        out.result()
     }
 
     async fn deliver_workspace_dm_page(
         &self,
         ctx: &MethodDeliveryContext<'_>,
         target: &DispatchTargetMethod,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         let short_ack = self.create_short_link(&ctx.ack_link).await;
         let short_pass = self.create_short_link(&ctx.pass_on_link).await;
         let (platform, md) = match target.channel {
@@ -907,18 +899,14 @@ impl LiveNotificationDispatcher {
                 &ctx.about,
             )
             .await;
-        if out.sent {
-            Ok(out.status_message)
-        } else {
-            Err(out.status_message)
-        }
+        out.result()
     }
 
     async fn deliver_webhook_page(
         &self,
         ctx: &MethodDeliveryContext<'_>,
         target: &DispatchTargetMethod,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         let page = ctx.page;
         let content = ctx.content;
         let event_name = if page.is_test_page {
@@ -962,11 +950,7 @@ impl LiveNotificationDispatcher {
                 &ctx.about,
             )
             .await;
-        if out.sent {
-            Ok(out.status_message)
-        } else {
-            Err(out.status_message)
-        }
+        out.result()
     }
 
     /// Delivers an on-call page to an installation `CustomNotificationChannel` (HTTP or MQTT)
@@ -977,7 +961,7 @@ impl LiveNotificationDispatcher {
         &self,
         ctx: &MethodDeliveryContext<'_>,
         target: &DispatchTargetMethod,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         // Respect Enterprise license gating (records `NotSent` on timeline & ledger without
         // contacting any endpoint or writing `"WebhookLog"`).
         if !ctx.channel_dispatcher.custom_channels_are_active() {
@@ -991,14 +975,14 @@ impl LiveNotificationDispatcher {
                     &ctx.about,
                 )
                 .await;
-            return Err(out.status_message);
+            return out.result();
         }
         if let Some(refused) = ctx
             .channel_dispatcher
             .refuse_for_blocked_project(DeliveryChannel::CustomChannel, &ctx.about)
             .await
         {
-            return Err(refused.status_message);
+            return refused.result();
         }
 
         let page = ctx.page;
@@ -1028,14 +1012,17 @@ impl LiveNotificationDispatcher {
             name: content.project_name.clone(),
         };
 
+        // A company's app may find out from the email address whom a page is for.
         let user_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(page.user_id)
         .fetch_optional(&self.pool)
         .await
-        .ok()
-        .flatten();
+        .map_err(|error| {
+            tracing::warn!(user_id = %page.user_id, %error, "Could not read who is paged through a custom channel");
+            NotSent::for_now("Could not read the name and email address of the person.")
+        })?;
         let user = CustomChannelPerson {
             id: page.user_id.to_string(),
             name: user_row
@@ -1195,10 +1182,12 @@ impl LiveNotificationDispatcher {
         .await;
 
         if outcome.delivered {
-            Ok(outcome.status_message)
-        } else {
-            Err(outcome.status_message)
+            return Ok(outcome.status_message);
         }
+        Err(NotSent {
+            why: outcome.status_message,
+            another_try: outcome.another_try,
+        })
     }
 
     /// Sends one notification via [`ChannelDispatcher`] (or `send_web_push` / `send_unified_push`
@@ -1208,7 +1197,7 @@ impl LiveNotificationDispatcher {
         &self,
         of: &PageToSend,
         notification: &NotificationToSend,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         let PageToSend {
             page,
             content,
@@ -1336,6 +1325,7 @@ impl LiveNotificationDispatcher {
             signing_key: self.resolve_signing_key().await?,
             page_start,
             scheduled_send,
+            told_before: HashSet::new(),
         })
     }
 
@@ -1413,13 +1403,20 @@ impl LiveNotificationDispatcher {
             let ids: Vec<Uuid> = notifications.iter().map(|sent| sent.id).collect();
             feed.notifications_created(&ids).await;
         }
+        self.send_each(page, notifications);
+    }
+
+    /// Sends the notifications behind whoever pages.
+    pub(super) fn send_each(&self, page: PageToSend, notifications: Vec<NotificationToSend>) {
         let sending = Arc::new((self.clone(), page));
         for notification in notifications {
             let sending = Arc::clone(&sending);
+            let on_its_way = OnItsWay::start(&self.pool, notification.id);
             on_their_way::send(notification.target.channel, async move {
                 let (dispatcher, page) = &*sending;
                 // Boxed, so that one that stands in line takes little room.
                 Box::pin(dispatcher.send_notification(page, &notification)).await;
+                drop(on_its_way);
             });
         }
     }
@@ -1436,29 +1433,9 @@ impl LiveNotificationDispatcher {
             }
             _ => false,
         };
-        let (succeeded, final_status, final_msg) =
-            match self.deliver_to_method(of, notification).await {
-                Ok(msg) => (true, "Sent", msg),
-                Err(err_msg) => (false, "Error", err_msg),
-            };
-
-        // Ensure timeline row transitions via Node's 3-attempt optimistic CAS
-        // (no-op if ChannelDispatcher / MailService already settled it).
-        let written =
-            record_timeline_send_result_from(&self.pool, notification.id, final_status, &final_msg)
-                .await;
-        match written {
-            Ok(Some(before)) => {
-                if let Some(feed) = &self.paging_feed {
-                    feed.notification_status_written(notification.id, final_status, Some(&before))
-                        .await;
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::error!(notification_id = %notification.id, %error, "Could not write what became of a page's notification");
-            }
-        }
+        let result = self.deliver_to_method(of, notification).await;
+        let succeeded = result.is_ok();
+        self.write_what_became(of, notification.id, result).await;
         if succeeded {
             self.record_accepted_notification_timing(
                 &of.page,

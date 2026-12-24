@@ -1352,7 +1352,8 @@ pub(super) async fn handle_outgoing_webhook_send(
     );
     let ips = match checked.await {
         Ok((_, ips)) => ips,
-        Err(msg) => {
+        Err(refusal) => {
+            let msg = refusal.words;
             delivery.end_as_sent(false);
             let log = build_webhook_log(
                 &body,
