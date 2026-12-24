@@ -619,7 +619,7 @@ fn post_operator_slack(
 ) {
     let slack = slack.clone();
     let webhook_url = webhook_url.to_string();
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         if let Err(err) = slack.send_incoming_webhook(&webhook_url, &text, None).await {
             tracing::error!(
                 project_id = %project_id,

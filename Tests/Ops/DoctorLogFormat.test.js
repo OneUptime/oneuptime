@@ -15,6 +15,10 @@ const {
   migrationInProgressOf,
 } = require("../../Scripts/Install/MigrationProgress");
 
+// What the server prints of a request that failed, in both formats: its own tests hold it to
+// this file (rust/crates/ou-runtime/src/log_lines.rs).
+const PRINTED = require("../../rust/crates/ou-runtime/tests/fixtures/printed_lines.json");
+
 const TIME = "2026-12-04T03:12:09.120Z";
 
 const jsonLine = (record) => {
@@ -38,6 +42,14 @@ describe("readableLogLine", () => {
     expect(
       readableLogLine(jsonLine({ level: "INFO", message: "Server started" })),
     ).toBe(`${TIME} INFO Server started`);
+  });
+
+  test("a JSON line the server prints reads as the text line it prints", () => {
+    expect(
+      PRINTED.json.map((line) => {
+        return readableLogLine(line);
+      }),
+    ).toEqual(PRINTED.text);
   });
 
   test("any other line is returned as it is", () => {

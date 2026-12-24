@@ -494,7 +494,7 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
     /// in the background).
     async fn send_subscriber_message(&self, message: SubscriberNotificationMessage) {
         let notifier = self.clone();
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             notifier.deliver(message).await;
         });
     }
@@ -504,7 +504,7 @@ impl SubscriberNotifier for LiveSubscriberNotifier {
     /// answered without waiting for the team's email to go out.
     async fn send_team_unsubscribe_notice(&self, notice: TeamUnsubscribeNotice) {
         let notifier = self.clone();
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             notifier.send_team_notice(notice).await;
         });
     }

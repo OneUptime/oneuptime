@@ -42,7 +42,7 @@ pub fn raise_limit() -> Option<OpenFilesLimit> {
 }
 
 /// Logs that this process may have only few files and connections open, if so. For a program
-/// that called [`raise_limit`], once its logs are set up: [`crate::init_tracing_on`] and its
+/// that called [`raise_limit`], once its logs are set up: [`crate::init_tracing`] and its
 /// likes do it.
 pub fn warn_if_few() {
     let Some(limit) = LIMIT.get() else {

@@ -514,7 +514,7 @@ pub fn spawn_operator_slack(
     project_id: Option<String>,
     user_id: Option<String>,
 ) {
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         post_operator_slack(
             &client,
             &webhook_url,

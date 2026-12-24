@@ -145,7 +145,7 @@ struct SseReader {
 impl SseReader {
     fn spawn(mut answer: Answer, max_event_chars: usize) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let handle = tokio::spawn(async move {
+        let handle = ou_runtime::requests::spawn(async move {
             let mut parser = SseParser::new(max_event_chars);
             loop {
                 let chunk = match answer.chunk().await {

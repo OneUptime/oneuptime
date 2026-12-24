@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What a process prints to its log (`ou_runtime::testing`), for the tests of the crates above.
+testing = []
+
 [dependencies]
 ou-config.workspace = true
 ou-wire.workspace = true

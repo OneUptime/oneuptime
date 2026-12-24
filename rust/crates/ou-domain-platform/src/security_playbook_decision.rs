@@ -809,7 +809,7 @@ pub async fn decide_step(
     if let Some(messaging) = messaging {
         let messaging = Arc::clone(messaging);
         let (project_id, run_id) = (decision.project_id.to_string(), decision.run_id.to_string());
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             messaging
                 .refresh_playbook_approvals(&project_id, &run_id)
                 .await;

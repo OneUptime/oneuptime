@@ -27,12 +27,16 @@ use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_runtime::app_metrics::access::{count_billing_webhook, BillingWebhookOutcome};
+use ou_runtime::requests::failed_because;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
+
+/// Why a request fails on a server that bills and has nothing to bill with.
+const NO_PROVIDER: &str = "billing has no payment provider";
 
 // ============================================================================
 // SMS / Call Notification Balance Recharge Service (#13892)
@@ -518,6 +522,7 @@ async fn prepare_billing_post_request(
     }
     let (project_id, cid) = load_project_customer_id(state, session.project_id(), headers).await?;
     let Some(provider) = state.provider.clone() else {
+        failed_because(NO_PROVIDER);
         return Err(unexplained(headers));
     };
     Ok((project_id, cid, body, provider))
@@ -1138,6 +1143,7 @@ async fn pg_customer_balance(
         );
     };
     let Some(provider) = state.provider.as_ref() else {
+        failed_because(NO_PROVIDER);
         return unexplained(&headers);
     };
     match provider.get_customer_balance(&cid).await {

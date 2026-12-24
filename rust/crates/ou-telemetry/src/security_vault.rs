@@ -717,7 +717,7 @@ pub(crate) fn spawn_bounded_vault_flush(
         );
         return;
     }
-    handle.spawn(async move {
+    ou_runtime::requests::spawn_on(&handle, async move {
         struct InFlightGuard;
         impl Drop for InFlightGuard {
             fn drop(&mut self) {

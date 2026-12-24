@@ -577,7 +577,7 @@ fn postmortem_note_written_elsewhere(
     Arc::new(
         move |project_id: String, incident_id: String, note: String| {
             let (pool, bus) = (pool.clone(), bus.clone());
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 let store = PgPostmortemDocumentStore::new(pool);
                 if let Err(error) = publish_external_postmortem_change(
                     &store,

@@ -68,7 +68,7 @@ pub fn level_filter_name(filter: LevelFilter) -> &'static str {
 /// Whose logs follow the raises a controller applies.
 #[derive(Debug, Clone)]
 pub enum RaisedLogsOf {
-    /// This process's, through the switch `ou_runtime::init_tracing_on` set them up with
+    /// This process's, through the switch `ou_runtime::init_tracing` set them up with
     /// (`ou_runtime::log_level::log_level_switch`): none where they were set up otherwise.
     ThisProcess,
     /// The logs filtered through `switch`: a test's.

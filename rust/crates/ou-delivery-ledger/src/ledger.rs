@@ -139,7 +139,7 @@ pub fn record(record: LedgerRecord) {
         return;
     };
     let ledger = ledger.clone();
-    runtime.spawn(async move {
+    ou_runtime::requests::spawn_on(&runtime, async move {
         if let Err(err) = ledger.write(&record).await {
             tracing::debug!(
                 "Could not count a notification for OneUptime Health > Delivery: {err}"

@@ -678,7 +678,7 @@ impl PgSecondaryFeedStore {
         let first_seen = async move { first_seen.first_seen(&project_id, &pipeline_id).await };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                runtime.spawn(first_seen);
+                ou_runtime::requests::spawn_on(&runtime, first_seen);
             }
             Err(_) => first_seen.await,
         }
