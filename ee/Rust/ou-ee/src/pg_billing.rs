@@ -19,7 +19,6 @@ pub use mailer_and_provider::*;
 pub use payg::*;
 pub use routes::*;
 pub use store_core::*;
-pub use store_metered::*;
 
 /// Who may add a payment method (`PAYMENT_METHOD_ADD_PERMISSIONS`, `ProjectBilling.ts`).
 pub const PAYMENT_METHOD_ADD_PERMISSIONS: &[&str] = &[
