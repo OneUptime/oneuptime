@@ -37,10 +37,11 @@ use uuid::Uuid;
 
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
-use crate::executors::monitors::{can_mark_disconnected_in_cache, read_silence_cutoff};
+use crate::executors::monitors::can_mark_disconnected_in_cache;
 use crate::executors::owner_notifications::resolve_project_owner_user_ids;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
+use crate::receiving_coverage::ReceivingCoverage;
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -590,8 +591,11 @@ pub async fn update_runner_live_status_at(
             "{RUNNER_LIVE_STATUS_JOB_NAME} is in its grace after OneUptime's own downtime: no Runner is marked offline yet."
         );
     }
-    // The alive window of the time OneUptime was receiving: with no gap, five minutes ago.
-    let silent_before = read_silence_cutoff(&deps.pool, now, RUNNER_ALIVE_WINDOW_IN_MINUTES).await;
+    // The alive window of the time OneUptime was receiving: with no gap, five minutes ago. While
+    // that cannot be read no Runner is called offline: the next run looks again (#17766).
+    let coverage = ReceivingCoverage::new(deps.pool.clone());
+    let silent_before = coverage.get_heartbeat_cutoff(RUNNER_ALIVE_WINDOW_IN_MINUTES, now);
+    let silent_before = silent_before.await.map_err(failed)?;
     let look = RunnerLook {
         now,
         silent_before,

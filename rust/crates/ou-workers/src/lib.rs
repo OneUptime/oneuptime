@@ -42,6 +42,7 @@ pub use ou_i18n::node_dates;
 pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
+pub mod receiving_coverage;
 pub mod rotation;
 pub mod run_history;
 pub mod scheduled_job_records;

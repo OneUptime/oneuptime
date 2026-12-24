@@ -64,82 +64,17 @@ pub(super) async fn judge_filter_instantaneous(
         && check_on_str == check_on::IS_ONLINE
         && response.get("isOnline").and_then(Value::as_bool).is_none()
     {
-        // A window says how long the server may be silent, too.
-        let offline_minutes = Some(filter)
-            .filter(|filter| is_judged_over_time(filter))
-            .map(|filter| FilterWindow::of_filter(filter, ctx.monitor.monitor_type).minutes)
-            .filter(|minutes| *minutes > 0.0)
-            .unwrap_or(3.0);
-        if let Some(received_at) = date_at(response.get("requestReceivedAt")) {
-            let checked_at = date_at(response.get("timeNow")).unwrap_or(ctx.monitor.now);
-            let silence = ReceivingSilence::measure(
-                ctx.receiving_coverage,
-                received_at,
-                checked_at,
-                offline_minutes,
-            )
-            .await;
-            let is_online = (silence.receiving_minutes as f64) < offline_minutes;
-            return Ok(compare_boolean(
-                check_on_str,
-                Some(&Value::Bool(is_online)),
-                text_of(effective_filter, "filterType"),
-            )
-            .into());
-        }
-        return Ok(compare_boolean(
-            check_on_str,
-            Some(&Value::Bool(false)),
-            text_of(effective_filter, "filterType"),
-        )
-        .into());
+        return Ok(judge_whether_server_reports(ctx, response, filter).await);
     }
 
-    if let Some(coverage) = ctx.receiving_coverage {
-        if ctx.monitor.monitor_type == INCOMING_REQUEST
-            && check_on_str == check_on::INCOMING_REQUEST
-        {
-            let finding = judge_incoming_request_filter_with_coverage(
-                response,
-                effective_filter,
-                ctx.monitor.now,
-                Some(coverage),
-            )
-            .await?;
-            return Ok(finding.into());
-        }
-        if ctx.monitor.monitor_type == monitor_type::INCOMING_EMAIL
-            && check_on_str == extra_check_on::EMAIL_RECEIVED_AT
-        {
-            let received_at = date_at(response.get("emailReceivedAt"));
-            let checked_at = date_at(response.get("checkedAt")).unwrap_or(ctx.monitor.now);
-            let ft = text_of(effective_filter, "filterType");
-            let finding = match (
-                heartbeat_minutes(effective_filter.get("value")),
-                received_at,
-            ) {
-                (Some(minutes), Some(received_at)) => {
-                    let silence =
-                        ReceivingSilence::measure(Some(coverage), received_at, checked_at, minutes)
-                            .await;
-                    let last_received = ReceivingSilence::describe(&silence, "received", "emails");
-                    let window = js_number(minutes);
-                    let receiving = silence.receiving_minutes as f64;
-                    match ft {
-                        filter_type::RECEIVED_IN_MINUTES if receiving <= minutes => Some(format!(
-                            "Incoming email received in {window} minutes. {last_received}"
-                        )),
-                        filter_type::NOT_RECEIVED_IN_MINUTES if receiving > minutes => {
-                            Some(format!(
-                                "Incoming email not received in {window} minutes. {last_received}"
-                            ))
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            return Ok(finding.into());
+    if ctx.receiving_coverage.is_some() {
+        let awaited = match (ctx.monitor.monitor_type, check_on_str) {
+            (INCOMING_REQUEST, check_on::INCOMING_REQUEST) => Some(REQUESTS),
+            (monitor_type::INCOMING_EMAIL, extra_check_on::EMAIL_RECEIVED_AT) => Some(EMAILS),
+            _ => None,
+        };
+        if let Some(awaited) = awaited {
+            return Ok(awaited.judge(ctx, response, effective_filter).await);
         }
     }
 

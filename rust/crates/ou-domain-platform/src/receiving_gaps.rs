@@ -33,6 +33,9 @@ use std::sync::Arc;
 /// offer, with room to spare (`MAX_RECEIVING_GAPS_WINDOW_IN_DAYS`).
 pub const MAX_RECEIVING_GAPS_WINDOW_IN_DAYS: i64 = 400;
 
+const NOT_READ: &str =
+    "It could not be read when OneUptime was not receiving data. Please try again.";
+
 /// The furthest from the epoch a JavaScript `Date` reaches, in milliseconds.
 const MAX_JS_DATE_MS: f64 = 8.64e15;
 
@@ -132,18 +135,24 @@ pub async fn post_receiving_gaps(
         Ok(window) => window,
         Err(refusal) => return bad_data(refusal),
     };
-    // Without a PostgreSQL database there is no ledger to read, and a
-    // ledger that cannot be read fails open to no gaps, as Node's
-    // `ReceivingCoverage` does.
+    // Without a PostgreSQL database there is no ledger to read. One that
+    // cannot be read is no answer: "never away" would be a wrong one.
     let gaps = match state.receiving_coverage.as_ref() {
         Some(coverage) => {
             coverage
                 .get_gaps(starts_at, ends_at, state.config.now())
                 .await
         }
-        None => Vec::new(),
+        None => Ok(Vec::new()),
     };
-    (StatusCode::OK, Json(json!({ "gaps": gaps_to_json(&gaps) }))).into_response()
+    match gaps {
+        Ok(gaps) => (StatusCode::OK, Json(json!({ "gaps": gaps_to_json(&gaps) }))).into_response(),
+        Err(_) => PlatformError::Refused {
+            code: ExceptionCode::ServerException,
+            message: NOT_READ.to_string(),
+        }
+        .into_response(),
+    }
 }
 
 #[cfg(test)]
