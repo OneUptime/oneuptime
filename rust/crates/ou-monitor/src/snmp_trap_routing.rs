@@ -914,7 +914,7 @@ impl SnmpTrapHistory {
             return Ok(());
         }
         self.clickhouse
-            .insert_json_each_row_bytes("LogItemV3", rows.join("\n").as_bytes())
+            .insert_received_telemetry("LogItemV3", rows.join("\n").as_bytes())
             .await
             .map_err(|error| error.to_string())
     }

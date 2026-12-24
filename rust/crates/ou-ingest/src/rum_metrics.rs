@@ -18,7 +18,7 @@
 //! first ([`RumMetrics::run`]).
 
 use crate::product_analytics::MetricPoint;
-use crate::wire::write_ch_rows;
+use crate::wire::{write_ch_rows, write_own_rows};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::IngestBuffer;
@@ -171,8 +171,10 @@ impl Point<'_> {
 /// Where the metrics are written, and what is known of their applications.
 #[async_trait]
 pub trait RumMetricStore: Send + Sync {
-    /// Writes the points' rows.
+    /// Writes the rows of points an application sent.
     async fn write(&self, rows: &[Value]) -> Result<(), String>;
+    /// Writes the rows of what OneUptime counted itself.
+    async fn write_counts(&self, rows: &[Value]) -> Result<(), String>;
     /// The days the application's metrics are kept.
     async fn retention_days(&self, application: &Application) -> i64;
     /// Puts metrics in the project's catalog, where charts and monitors pick
@@ -209,6 +211,12 @@ const APPLICATION_RETENTION_SQL: &str = r#"SELECT "retainTelemetryDataForDays", 
 impl RumMetricStore for IngestRumMetricStore {
     async fn write(&self, rows: &[Value]) -> Result<(), String> {
         write_ch_rows(self.buffer.as_ref(), "MetricItemV3", rows)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn write_counts(&self, rows: &[Value]) -> Result<(), String> {
+        write_own_rows(self.buffer.as_ref(), "MetricItemV3", rows)
             .await
             .map_err(|error| error.to_string())
     }
@@ -396,7 +404,7 @@ impl RumMetrics {
                 )
             })
             .collect();
-        if let Err(error) = self.store.write(&rows).await {
+        if let Err(error) = self.store.write_counts(&rows).await {
             tracing::error!(
                 %error,
                 "could not write {} per-minute counts of RUM applications; their charts and alerts miss them",
