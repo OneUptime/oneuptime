@@ -109,6 +109,7 @@ pub fn read_gcp_audit_entry(entry: &Value, project_id: &str) -> Option<CloudChan
         actor_session: None,
         grants_access: None,
         changes_posture: None,
+        removes_protection: None,
         resources: if service_name.is_empty() || resource_name.is_empty() {
             Vec::new()
         } else {
@@ -177,6 +178,7 @@ pub fn read_gcp_health_event(event: &Value, project_id: &str) -> Option<CloudCha
         actor_session: None,
         grants_access: None,
         changes_posture: None,
+        removes_protection: None,
         resources: Vec::new(),
         failed: false,
         title: Some(format!(

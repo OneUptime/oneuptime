@@ -64,6 +64,7 @@ pub mod attribute {
     pub const CLOUD_EVENT_ID: &str = "oneuptime.cloud.event_id";
     pub const CLOUD_GRANTS_ACCESS: &str = "oneuptime.cloud.grants_access";
     pub const CLOUD_CHANGES_POSTURE: &str = "oneuptime.cloud.changes_posture";
+    pub const CLOUD_REMOVES_PROTECTION: &str = "oneuptime.cloud.removes_protection";
     pub const CLOUD_ACCOUNT_RECORD_ID: &str = "oneuptime.cloud_account.id";
     pub const MADE_BY: &str = "oneuptime.change.made_by";
     pub const RUNNER_JOB_ID: &str = "oneuptime.runner_job.id";
@@ -120,6 +121,8 @@ pub struct CloudChange {
     pub grants_access: Option<bool>,
     /// Whether it changed how a resource is protected (a table's encryption), when it says.
     pub changes_posture: Option<bool>,
+    /// Whether it turned a bucket's versioning or access logging off, or on, when it says.
+    pub removes_protection: Option<bool>,
     pub resources: Vec<TouchedResource>,
     pub failed: bool,
     /// A health event's own title and description, as the provider wrote them.
@@ -464,6 +467,9 @@ pub fn build_entry_with_attribution(
         }
         if let Some(posture) = change.changes_posture {
             put(attribute::CLOUD_CHANGES_POSTURE, posture.to_string());
+        }
+        if let Some(removes) = change.removes_protection {
+            put(attribute::CLOUD_REMOVES_PROTECTION, removes.to_string());
         }
     }
     if let Some(resource) = resource {
@@ -889,6 +895,7 @@ pub(crate) mod json {
             actor_session: None,
             grants_access: value.get("grantsAccess").and_then(Value::as_bool),
             changes_posture: value.get("changesPosture").and_then(Value::as_bool),
+            removes_protection: None,
             resources: value
                 .get("resources")
                 .and_then(Value::as_array)
@@ -1051,6 +1058,7 @@ mod tests {
             actor_session: None,
             grants_access: None,
             changes_posture: None,
+            removes_protection: None,
             resources: vec![TouchedResource {
                 id: "arn:aws:ecs:us-east-1:123456789012:service/prod/checkout-api".to_string(),
                 resource_type: None,
@@ -1230,6 +1238,7 @@ mod tests {
             actor_session: None,
             grants_access: None,
             changes_posture: None,
+            removes_protection: None,
             resources: Vec::new(),
             failed: false,
             title: Some("Updated security group".into()),
