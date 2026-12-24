@@ -7,6 +7,7 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::policy_runs::user_on_call_pending::USER_ON_CALL_EXECUTE_PENDING;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
@@ -209,6 +210,7 @@ async fn page_ada(
     let spec = find_job_spec(job, false).ok_or("the catalog has the job")?;
     let context = WorkerJobContext::new(job, spec.queue, json!({}), JobDeadline::none());
     registry.resolve(spec).execute(spec, &context).await?;
+    on_their_way::finish().await;
 
     Ok(sqlx::query_as(
         r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline"

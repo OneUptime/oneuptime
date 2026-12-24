@@ -66,6 +66,7 @@ use ou_notifications::telephony_config::{
 use ou_notifications::voice_sms::{
     telephony_failure_reason, AlternativeTelephonyDispatcher, TelephonyError,
 };
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::fmt;
@@ -1483,6 +1484,7 @@ pub async fn resolve_url_ips_with(
     }
     let addrs = resolver
         .resolve(bare)
+        .outside()
         .await
         .map_err(|e| format!("failed to resolve webhook host '{bare}': {e}"))?;
     let mut ips = Vec::new();

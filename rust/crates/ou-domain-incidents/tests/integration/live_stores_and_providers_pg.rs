@@ -39,6 +39,7 @@ use ou_domain_incidents::live_ai::{
     AI_INCIDENT_PUBLIC_NOTE_FEATURE,
 };
 use ou_domain_incidents::live_notifications::{LiveNotificationDispatcher, SETUP_REMINDER_SUBJECT};
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::user_on_call_pending::USER_ON_CALL_EXECUTE_PENDING;
 use ou_domain_incidents::schedule_math::HolidayDates;
@@ -1082,6 +1083,7 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     let delivered = strict_dispatcher
         .dispatch_page(PROJ, &exec_id.to_string(), ADA, "API Outage INC-1")
         .await?;
+    on_their_way::finish().await;
     assert!(delivered);
     {
         let sent = transports.sent.lock();
@@ -1105,11 +1107,21 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
 
     // 2. Transport failure: updates UserOnCallLogTimeline to 'Error' while still counting as
     //    dispatched (matching Node's UserOnCallLogService: OnCallDutyPolicyExecutionLogTimeline
-    //    moves to 'Notification Sent' even when downstream SMTP rejects delivery).
+    //    moves to 'Notification Sent' even when downstream SMTP rejects delivery). It is her next
+    //    page, for which none of her rules ran yet.
+    sqlx::query(
+        r#"UPDATE "UserOnCallLog"
+           SET "status" = 'Scheduled', "executedNotificationRules" = '{}'::jsonb
+           WHERE "_id" = $1"#,
+    )
+    .bind(uocl_id)
+    .execute(&pool)
+    .await?;
     *transports.fail_with.lock() = Some("SMTP 550 mailbox unavailable".to_string());
     let dispatched_with_transport_error = strict_dispatcher
         .dispatch_page(PROJ, &exec_id.to_string(), ADA, "Retry INC-1")
         .await?;
+    on_their_way::finish().await;
     assert!(dispatched_with_transport_error);
     let (err_status, err_msg): (String, String) = sqlx::query_as(
         r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline"
@@ -1138,6 +1150,7 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     let opted_out = strict_dispatcher
         .dispatch_page(PROJ, &exec_id.to_string(), ADA, "Opted-out INC-1")
         .await?;
+    on_their_way::finish().await;
     assert!(!opted_out);
     assert_eq!(transports.sent.lock().len(), 1);
 
@@ -1169,6 +1182,7 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     let fallback_delivered = strict_dispatcher
         .dispatch_page(PROJ, &exec_id.to_string(), ADA, "Fallback INC-1")
         .await?;
+    on_their_way::finish().await;
     assert!(fallback_delivered);
     {
         let sent = transports.sent.lock();
@@ -1857,6 +1871,7 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
             alerted_user_id: Some(ADA.to_string()),
             team_id: None,
             schedule_id: None,
+            is_next_in_rotation: false,
             overrided_by_user_id: None,
             status: "Executing".to_string(),
             status_message: "Paging".to_string(),
@@ -2091,6 +2106,7 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
             &never_passed,
         )
         .await?;
+    on_their_way::finish().await;
     assert_eq!(rep_early.rules_dispatched, 0);
     assert_eq!(rep_early.completed, 0);
     assert_eq!(transports.sent.lock().len(), 0);
@@ -2110,6 +2126,7 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
             &never_passed,
         )
         .await?;
+    on_their_way::finish().await;
     assert_eq!(rep_due.rules_dispatched, 1);
     assert_eq!(rep_due.completed, 1);
     assert_eq!(transports.sent.lock().len(), 1);
@@ -2161,6 +2178,7 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
             &never_passed,
         )
         .await?;
+    on_their_way::finish().await;
     assert_eq!(rep_again.rules_dispatched, 0);
     assert_eq!(transports.sent.lock().len(), 1);
 
@@ -2349,6 +2367,7 @@ async fn run_pending_pages(deps: &ExecutorDeps) -> TestResult {
         JobDeadline::none(),
     );
     registry.resolve(spec).execute(spec, &ctx).await?;
+    on_their_way::finish().await;
     Ok(())
 }
 

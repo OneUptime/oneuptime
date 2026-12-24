@@ -5,12 +5,15 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
 use ou_ai::ProjectLlm;
+use ou_domain_incidents::on_their_way;
+use ou_domain_incidents::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use ou_notifications::smpp_session::active_session_count;
 use ou_notifications::smpp_snpp::{decode_smpp_pdu, SmppCommandId, SMPP_HEADER_LENGTH};
 use ou_notifications::voice_sms::{
     AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind,
 };
 use ou_runbook::{AiStepExecutionContext, RunbookStep, WorkerStepExecutor};
+use sqlx::postgres::PgPoolOptions;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -536,6 +539,34 @@ async fn what_is_written_behind_is_written_before_the_server_stops(
     drain_handles(&handles(&client), Duration::from_millis(200)).await;
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(client.bytes_behind() > 0);
+    Ok(())
+}
+
+/// #17340: people are paged behind the requests and the jobs, so a server that stops waits for
+/// what is still on its way, for as long as it may.
+#[tokio::test]
+async fn a_stop_waits_for_the_pages_on_their_way(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    crate::test_logged();
+    // A database that takes connections and never answers: whoever asks it gives up at last.
+    let hangs = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let database = format!("postgres://oneuptime@{}/oneuptimedb", hangs.local_addr()?);
+    let run_messages = |gives_up_after: Duration| -> Result<RunMessageRefresher, sqlx::Error> {
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(gives_up_after)
+            .connect_lazy(&database)?;
+        Ok(RunMessageRefresher::new(pool, RunMessageConfig::default()))
+    };
+    run_messages(Duration::from_millis(300))?.refresh(uuid::Uuid::new_v4());
+    assert_eq!(on_their_way::left(), 1);
+    drain_handles(&Mutex::default(), Duration::from_secs(30)).await;
+    assert_eq!(on_their_way::left(), 0);
+
+    run_messages(Duration::from_secs(60))?.refresh(uuid::Uuid::new_v4());
+    let started = std::time::Instant::now();
+    drain_handles(&Mutex::default(), Duration::from_millis(200)).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(on_their_way::left(), 1);
     Ok(())
 }
 

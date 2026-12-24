@@ -10,12 +10,14 @@ use crate::custom_channel_actions::{
     CUSTOM_CHANNEL_ACTION_TOKEN_PARAM, CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
 };
 use crate::escalation::ON_CALL_PAGE_SENT_STATUS_MESSAGE;
+use crate::on_their_way;
 use crate::page_links::{
     acknowledge_page_url, call_gather_input_url, pass_on_page_url, sign_page_link_token,
     PAGE_LINK_TOKEN_EXPIRES_IN_SECONDS,
 };
 use crate::pg::pg_err;
 use crate::policy_runs::in_flight::level_in_flight;
+use crate::policy_runs::user_on_call_pending::atomic_claim_notification_rule;
 use crate::state::DomainError;
 use chrono::{DateTime, Utc};
 use ou_config::escape::escape_html;
@@ -37,16 +39,18 @@ use ou_notifications::push_support::{
     push_provider, send_push_to_device, DevicePushMessage, PendingExpoPushReceipt,
     PushTransportKind, DEFAULT_VAPID_SUBJECT,
 };
-use ou_notifications::rules::UserRuleEvaluationPolicy;
+use ou_notifications::rules::{UserOnCallPageStatus, UserRuleEvaluationPolicy};
 use ou_notifications::sending_health::record_server_sending_outcome;
 use ou_notifications::voice_sms::TwimlStep;
 use ou_notifications::whatsapp_templates::{build_on_call_whatsapp_page, WhatsAppTemplateId};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
+use ou_runtime::job_places::WaitsOutside;
 use ou_workers::user_notifications::{
     record_timeline_send_result_from, ChannelDispatcher, NotificationAbout,
 };
 use serde_json::{json, Map};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use uuid::Uuid;
 
 struct MethodDeliveryContext<'a> {
@@ -66,23 +70,40 @@ struct MethodDeliveryContext<'a> {
     repeat_number: u32,
 }
 
-struct MethodDeliveryParams<'a> {
-    content: &'a PageContent,
-    timeline_id: Uuid,
-    target: &'a DispatchTargetMethod,
-    push_level_override: Option<&'a str>,
-    message: &'a str,
+/// What the notifications of one page have in common, read before any of them is written.
+pub(super) struct PageToSend {
+    page: LoadedPageRow,
+    content: PageContent,
+    message: String,
+    channel_dispatcher: ChannelDispatcher,
+    page_start: Option<PageStartMoment>,
+    scheduled_send: Option<ScheduledSendMoment>,
+}
+
+/// One notification of a page, to one of the person's methods.
+pub(super) struct NotificationToSend {
+    id: Uuid,
+    rule_id: Option<Uuid>,
+    target: DispatchTargetMethod,
+    push_level: Option<String>,
     repeat_number: u32,
 }
 
-pub(super) struct TimelineDeliveryParams<'a> {
-    pub(super) content: &'a PageContent,
-    pub(super) rule_id: Option<Uuid>,
-    pub(super) target: &'a DispatchTargetMethod,
-    pub(super) push_level_override: Option<&'a str>,
-    pub(super) message: &'a str,
-    pub(super) repeat_number: u32,
-    pub(super) is_level_delivery: bool,
+impl NotificationToSend {
+    pub(super) fn new(
+        rule_id: Option<Uuid>,
+        target: &DispatchTargetMethod,
+        push_level: Option<&str>,
+        repeat_number: u32,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            rule_id,
+            target: target.clone(),
+            push_level: push_level.map(str::to_string),
+            repeat_number,
+        }
+    }
 }
 
 struct AcceptedNotificationTiming<'a> {
@@ -197,11 +218,6 @@ impl LiveNotificationDispatcher {
             );
         }
 
-        let num_prefix = if content.record_number.is_empty() {
-            String::new()
-        } else {
-            format!("{} ", content.record_number)
-        };
         let (template_name, subject) = if page.is_test_page {
             let subj = format!("[TEST] On-Call Test Page — {}", content.project_name);
             vars.insert("productName".to_string(), json!("OneUptime"));
@@ -220,11 +236,7 @@ impl LiveNotificationDispatcher {
             vars.insert("acknowledgeLink".to_string(), json!(ctx.ack_link));
             ("OnCallTestPage.hbs", subj)
         } else if page.incident_id.is_some() {
-            let subj = format!(
-                "ACTION REQUIRED: Incident {num_prefix}{} — {}",
-                fit(clean_title, 120),
-                content.project_name
-            );
+            let subj = record_page_subject("Incident", content, clean_title);
             vars.insert("incidentNumber".to_string(), json!(content.record_number));
             vars.insert("incidentTitle".to_string(), json!(clean_title));
             vars.insert("incidentSeverity".to_string(), json!(content.severity_name));
@@ -241,11 +253,7 @@ impl LiveNotificationDispatcher {
             vars.insert("acknowledgeIncidentLink".to_string(), json!(ctx.ack_link));
             ("AcknowledgeIncident.hbs", subj)
         } else if page.alert_id.is_some() {
-            let subj = format!(
-                "ACTION REQUIRED: Alert {num_prefix}{} — {}",
-                fit(clean_title, 120),
-                content.project_name
-            );
+            let subj = record_page_subject("Alert", content, clean_title);
             vars.insert("alertNumber".to_string(), json!(content.record_number));
             vars.insert("alertTitle".to_string(), json!(clean_title));
             vars.insert("alertSeverity".to_string(), json!(content.severity_name));
@@ -262,11 +270,7 @@ impl LiveNotificationDispatcher {
             vars.insert("acknowledgeAlertLink".to_string(), json!(ctx.ack_link));
             ("AcknowledgeAlert.hbs", subj)
         } else if page.incident_episode_id.is_some() {
-            let subj = format!(
-                "ACTION REQUIRED: Incident Episode {num_prefix}{} — {}",
-                fit(clean_title, 120),
-                content.project_name
-            );
+            let subj = record_page_subject("Incident Episode", content, clean_title);
             vars.insert("episodeNumber".to_string(), json!(content.record_number));
             vars.insert("incidentEpisodeTitle".to_string(), json!(clean_title));
             vars.insert(
@@ -292,11 +296,7 @@ impl LiveNotificationDispatcher {
             );
             ("AcknowledgeIncidentEpisode.hbs", subj)
         } else if page.alert_episode_id.is_some() {
-            let subj = format!(
-                "ACTION REQUIRED: Alert Episode {num_prefix}{} — {}",
-                fit(clean_title, 120),
-                content.project_name
-            );
+            let subj = record_page_subject("Alert Episode", content, clean_title);
             vars.insert("episodeNumber".to_string(), json!(content.record_number));
             vars.insert("alertEpisodeTitle".to_string(), json!(clean_title));
             vars.insert(
@@ -731,6 +731,7 @@ impl LiveNotificationDispatcher {
             enforce_web_push_allowlist,
             &webhook_ssrf_policy,
         )
+        .outside()
         .await;
         delivery.set_provider(push_provider(&dispatch));
         delivery.set_failure_reason(push_failure_reason(&dispatch));
@@ -1101,22 +1102,23 @@ impl LiveNotificationDispatcher {
                 }
                 None => None,
             };
-            let team_ref: Option<CustomChannelReference> =
-                sqlx::query_as::<_, (Uuid, Option<String>)>(
-                    r#"SELECT t."_id", t."name"
-                   FROM "OnCallDutyPolicyExecutionLogTimeline" lt
-                   JOIN "Team" t ON t."_id" = lt."alertSentToTeamId" AND t."deletedAt" IS NULL
-                   WHERE lt."_id" = $1 AND lt."deletedAt" IS NULL"#,
-                )
-                .bind(page.execution_log_timeline_id)
-                .fetch_optional(&self.pool)
-                .await
-                .ok()
-                .flatten()
-                .map(|(tid, tname)| CustomChannelReference {
-                    id: tid.to_string(),
-                    name: tname.unwrap_or_default(),
-                });
+            let team_ref = match page.team_id {
+                Some(team_id) => {
+                    let name: Option<String> = sqlx::query_scalar(
+                        r#"SELECT "name" FROM "Team" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(team_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .ok()
+                    .flatten();
+                    Some(CustomChannelReference {
+                        id: team_id.to_string(),
+                        name: name.unwrap_or_default(),
+                    })
+                }
+                None => None,
+            };
 
             let action_token =
                 sign_custom_channel_action_token(&ctx.signing_key, &ctx.timeline_id_str, ctx.now);
@@ -1181,8 +1183,9 @@ impl LiveNotificationDispatcher {
             .on_call_page(true)
             .for_project(Some(page.project_id));
 
-        let outcome =
-            send_custom_channel(&ssrf_policy, channel_cfg, event_name, &payload, None).await;
+        let outcome = send_custom_channel(&ssrf_policy, channel_cfg, event_name, &payload, None)
+            .outside()
+            .await;
 
         if let Some(failure) = outcome.failure {
             delivery.set_failure_reason(Some(failure.as_str().to_string()));
@@ -1210,21 +1213,20 @@ impl LiveNotificationDispatcher {
     /// `pageToken`/`keypadToken` links (`#14415`), and updating `UserOnCallLogTimeline` via CAS.
     async fn deliver_to_method(
         &self,
-        channel_dispatcher: &ChannelDispatcher,
-        page: &LoadedPageRow,
-        delivery: MethodDeliveryParams<'_>,
+        of: &PageToSend,
+        notification: &NotificationToSend,
     ) -> Result<String, String> {
-        let MethodDeliveryParams {
+        let PageToSend {
+            page,
             content,
-            timeline_id,
-            target,
-            push_level_override,
             message,
-            repeat_number,
-        } = delivery;
+            channel_dispatcher,
+            ..
+        } = of;
+        let target = &notification.target;
         let now = Utc::now();
         let signing_key = self.resolve_signing_key().await;
-        let timeline_id_str = timeline_id.to_string();
+        let timeline_id_str = notification.id.to_string();
         let page_token = if !signing_key.is_empty() {
             sign_page_link_token(&signing_key, &timeline_id_str, now)
         } else {
@@ -1268,7 +1270,9 @@ impl LiveNotificationDispatcher {
             alert_episode_id: page.alert_episode_id,
             on_call_duty_policy_id: page.policy_id,
             on_call_duty_policy_escalation_rule_id: page.escalation_rule_id,
-            user_on_call_log_timeline_id: Some(timeline_id),
+            on_call_duty_policy_schedule_id: page.schedule_id,
+            team_id: page.team_id,
+            user_on_call_log_timeline_id: Some(notification.id),
             custom_channel: target.custom_channel_identity(),
             ..NotificationAbout::default()
         };
@@ -1294,7 +1298,7 @@ impl LiveNotificationDispatcher {
             about,
             clean_title,
             message,
-            repeat_number,
+            repeat_number: notification.repeat_number,
         };
 
         match target.channel {
@@ -1302,7 +1306,7 @@ impl LiveNotificationDispatcher {
             DispatchChannel::Sms => self.deliver_sms_page(&ctx, target).await,
             DispatchChannel::Call => self.deliver_call_page(&ctx, target).await,
             DispatchChannel::Push => {
-                self.deliver_push_page(&ctx, target, push_level_override)
+                self.deliver_push_page(&ctx, target, notification.push_level.as_deref())
                     .await
             }
             DispatchChannel::Telegram => self.deliver_telegram_page(&ctx, target).await,
@@ -1315,165 +1319,160 @@ impl LiveNotificationDispatcher {
         }
     }
 
-    /// Inserts a `'Sending'` `UserOnCallLogTimeline` row, delivers through
-    /// [`ChannelDispatcher`] (writing channel logs + billing + CAS timeline update),
-    /// and ensures the timeline row settles via optimistic CAS.
-    pub(crate) async fn deliver_one_timeline(
+    /// What the notifications of `page` need, read before any of them is written.
+    pub(super) async fn page_to_send(
         &self,
-        channel_dispatcher: &ChannelDispatcher,
         page: &LoadedPageRow,
-        rule_id: Option<Uuid>,
-        target: &DispatchTargetMethod,
         message: &str,
-        repeat_number: u32,
-    ) -> Result<bool, DomainError> {
-        let content = self.load_page_content(page, message).await;
-        let push_level_override: Option<String> = if target.channel == DispatchChannel::Push {
-            if let Some(rid) = rule_id {
-                sqlx::query_scalar(
-                    r#"SELECT "pushNotificationLevel" FROM "UserNotificationRule"
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(rid)
-                .fetch_optional(&self.pool)
-                .await
-                .ok()
-                .flatten()
-                .flatten()
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        self.deliver_one_timeline_with_content(
-            channel_dispatcher,
-            page,
-            TimelineDeliveryParams {
-                content: &content,
-                rule_id,
-                target,
-                push_level_override: push_level_override.as_deref(),
-                message,
-                repeat_number,
-                is_level_delivery: false,
-            },
-        )
-        .await
-    }
-
-    pub(super) async fn deliver_one_timeline_with_content(
-        &self,
-        channel_dispatcher: &ChannelDispatcher,
-        page: &LoadedPageRow,
-        delivery: TimelineDeliveryParams<'_>,
-    ) -> Result<bool, DomainError> {
-        let TimelineDeliveryParams {
-            content,
-            rule_id,
-            target,
-            push_level_override,
-            message,
-            repeat_number,
-            is_level_delivery,
-        } = delivery;
-        let timeline_id = Uuid::new_v4();
-        let timeline_id_str = timeline_id.to_string();
-        let method_col = target.channel.timeline_column();
-        let initial_msg = target
-            .channel
-            .sending_message(&target.destination, repeat_number);
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO "UserOnCallLogTimeline" (
-                   "_id", "projectId", "userId", "userNotificationLogId",
-                   "userNotificationRuleId", "onCallDutyPolicyId",
-                   "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
-                   "onCallDutyPolicyEscalationRuleId", "userNotificationEventType",
-                   "triggeredByIncidentId", "triggeredByAlertId",
-                   "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId",
-                   "status", "statusMessage", "{method_col}", "version",
-                   "createdByActorType", "createdAt", "updatedAt"
-               )
-               VALUES (
-                   $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                   'Sending', $15, $16, 1, 'System', now(), now()
-               )"#
-        )))
-        .bind(timeline_id)
-        .bind(page.project_id)
-        .bind(page.user_id)
-        .bind(page.user_on_call_log_id)
-        .bind(rule_id)
-        .bind(page.policy_id)
-        .bind(page.execution_log_id)
-        .bind(page.execution_log_timeline_id)
-        .bind(page.escalation_rule_id)
-        .bind(fit(&page.event_type, 100))
-        .bind(page.incident_id)
-        .bind(page.alert_id)
-        .bind(page.incident_episode_id)
-        .bind(page.alert_episode_id)
-        .bind(fit(&initial_msg, 500))
-        .bind(target.method_id)
-        .execute(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications.delivery"))?;
-        let (initial_page_start, initial_scheduled_send) = self
+        is_level_delivery: bool,
+    ) -> PageToSend {
+        let (page_start, scheduled_send) = self
             .resolve_initial_notification_timing(page, is_level_delivery)
             .await;
-        let stored_in_cache = if let Some(cache) = self.cache.as_deref() {
-            if let Some(ps) = initial_page_start {
-                timing::store_page_start_of(cache, &timeline_id_str, ps).await
-            } else if let Some(ss) = initial_scheduled_send {
-                timing::store_due_time_of(cache, &timeline_id_str, ss).await
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if let Some(feed) = &self.paging_feed {
-            feed.notifications_created(&[timeline_id]).await;
+        PageToSend {
+            page: page.clone(),
+            content: self.load_page_content(page, message).await,
+            message: message.to_string(),
+            channel_dispatcher: self.build_channel_dispatcher().await,
+            page_start,
+            scheduled_send,
         }
+    }
 
-        let delivery_res = self
-            .deliver_to_method(
-                channel_dispatcher,
-                page,
-                MethodDeliveryParams {
-                    content,
-                    timeline_id,
-                    target,
-                    push_level_override,
-                    message,
-                    repeat_number,
-                },
-            )
-            .await;
+    /// Writes the notifications of one rule as "Sending", all of them or none. With `claim`
+    /// the page notes with them that the rule ran, so no rule runs twice and none is lost by a
+    /// server that stops in between; `false`, and nothing is written, when it ran already.
+    pub(super) async fn write_notifications(
+        &self,
+        page: &LoadedPageRow,
+        claim: Option<&str>,
+        notifications: &[NotificationToSend],
+    ) -> Result<bool, DomainError> {
+        const CONTEXT: &str = "live_notifications.delivery";
+        let mut tx = self.pool.begin().await.map_err(pg_err(CONTEXT))?;
+        if let Some(claim) = claim {
+            let claimed_at = Utc::now().to_rfc3339();
+            let page_id = page.user_on_call_log_id;
+            if !atomic_claim_notification_rule(&mut *tx, page_id, claim, &claimed_at)
+                .await
+                .map_err(pg_err(CONTEXT))?
+            {
+                return Ok(false);
+            }
+        }
+        for notification in notifications {
+            let target = &notification.target;
+            let method_col = target.channel.timeline_column();
+            let initial_msg = target
+                .channel
+                .sending_message(&target.destination, notification.repeat_number);
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO "UserOnCallLogTimeline" (
+                       "_id", "projectId", "userId", "userNotificationLogId",
+                       "userNotificationRuleId", "onCallDutyPolicyId",
+                       "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
+                       "onCallDutyPolicyEscalationRuleId", "userNotificationEventType",
+                       "triggeredByIncidentId", "triggeredByAlertId",
+                       "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId",
+                       "status", "statusMessage", "{method_col}", "userBelongsToTeamId", "version",
+                       "createdByActorType", "createdAt", "updatedAt"
+                   )
+                   VALUES (
+                       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                       'Sending', $15, $16, $17, 1, 'System', clock_timestamp(), clock_timestamp()
+                   )"#
+            )))
+            .bind(notification.id)
+            .bind(page.project_id)
+            .bind(page.user_id)
+            .bind(page.user_on_call_log_id)
+            .bind(notification.rule_id)
+            .bind(page.policy_id)
+            .bind(page.execution_log_id)
+            .bind(page.execution_log_timeline_id)
+            .bind(page.escalation_rule_id)
+            .bind(fit(&page.event_type, 100))
+            .bind(page.incident_id)
+            .bind(page.alert_id)
+            .bind(page.incident_episode_id)
+            .bind(page.alert_episode_id)
+            .bind(fit(&initial_msg, 500))
+            .bind(target.method_id)
+            .bind(page.team_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(pg_err(CONTEXT))?;
+        }
+        tx.commit().await.map_err(pg_err(CONTEXT))?;
+        Ok(true)
+    }
 
-        let (succeeded, final_status, final_msg) = match delivery_res {
-            Ok(msg) => (true, "Sent", msg),
-            Err(err_msg) => (false, "Error", err_msg),
+    /// Tells the feed of the notifications [`Self::write_notifications`] wrote, and sends them
+    /// behind whoever pages.
+    pub(super) async fn send_behind(
+        &self,
+        page: PageToSend,
+        notifications: Vec<NotificationToSend>,
+    ) {
+        if let Some(feed) = &self.paging_feed {
+            let ids: Vec<Uuid> = notifications.iter().map(|sent| sent.id).collect();
+            feed.notifications_created(&ids).await;
+        }
+        let sending = Arc::new((self.clone(), page));
+        for notification in notifications {
+            let sending = Arc::clone(&sending);
+            on_their_way::send(notification.target.channel, async move {
+                let (dispatcher, page) = &*sending;
+                // Boxed, so that one that stands in line takes little room.
+                Box::pin(dispatcher.send_notification(page, &notification)).await;
+            });
+        }
+    }
+
+    /// Sends one notification, and writes what became of it.
+    async fn send_notification(&self, of: &PageToSend, notification: &NotificationToSend) {
+        let timeline_id_str = notification.id.to_string();
+        let stored_in_cache = match (self.cache.as_deref(), of.page_start, of.scheduled_send) {
+            (Some(cache), Some(start), _) => {
+                timing::store_page_start_of(cache, &timeline_id_str, start).await
+            }
+            (Some(cache), None, Some(due)) => {
+                timing::store_due_time_of(cache, &timeline_id_str, due).await
+            }
+            _ => false,
         };
+        let (succeeded, final_status, final_msg) =
+            match self.deliver_to_method(of, notification).await {
+                Ok(msg) => (true, "Sent", msg),
+                Err(err_msg) => (false, "Error", err_msg),
+            };
 
         // Ensure timeline row transitions via Node's 3-attempt optimistic CAS
         // (no-op if ChannelDispatcher / MailService already settled it).
         let written =
-            record_timeline_send_result_from(&self.pool, timeline_id, final_status, &final_msg)
+            record_timeline_send_result_from(&self.pool, notification.id, final_status, &final_msg)
                 .await;
-        if let (Some(feed), Ok(Some(before))) = (&self.paging_feed, written) {
-            feed.notification_status_written(timeline_id, final_status, Some(&before))
-                .await;
+        match written {
+            Ok(Some(before)) => {
+                if let Some(feed) = &self.paging_feed {
+                    feed.notification_status_written(notification.id, final_status, Some(&before))
+                        .await;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(notification_id = %notification.id, %error, "Could not write what became of a page's notification");
+            }
         }
         if succeeded {
             self.record_accepted_notification_timing(
-                page,
-                target,
+                &of.page,
+                &notification.target,
                 AcceptedNotificationTiming {
                     timeline_id_str: &timeline_id_str,
                     stored_in_cache,
-                    initial_page_start,
-                    initial_scheduled_send,
+                    initial_page_start: of.page_start,
+                    initial_scheduled_send: of.scheduled_send,
                     sent_at: Utc::now(),
                 },
             )
@@ -1484,7 +1483,6 @@ impl LiveNotificationDispatcher {
                 let _ = timing::take_due_time_of(cache, &timeline_id_str).await;
             }
         }
-        Ok(succeeded)
     }
 
     /// Resolves the page start or scheduled send moment active as this notification is created:
@@ -1580,6 +1578,42 @@ impl LiveNotificationDispatcher {
         }
     }
 
+    /// Notes on `page` that what was due of it is on its way, and on the run's line that paged
+    /// the person that their page went out.
+    pub(super) async fn note_page_sent(
+        &self,
+        page: &LoadedPageRow,
+        has_rules_left: bool,
+    ) -> Result<(), DomainError> {
+        let (status, message) = if has_rules_left {
+            (
+                UserOnCallPageStatus::Executing,
+                "Immediate notification rules executed; delayed rules pending.",
+            )
+        } else {
+            (
+                UserOnCallPageStatus::Completed,
+                "All notification rules executed.",
+            )
+        };
+        sqlx::query(
+            r#"UPDATE "UserOnCallLog"
+               SET "status" = $2,
+                   "statusMessage" = $3,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "status" IN ('Scheduled', 'Started')
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page.user_on_call_log_id)
+        .bind(status.as_str())
+        .bind(message)
+        .execute(&self.pool)
+        .await
+        .map_err(pg_err("live_notifications.delivery"))?;
+        self.mark_step_sent(page.execution_log_timeline_id).await
+    }
+
     /// Marks the run's line that paged the person as sent, once its page went out - only
     /// while it still says it is paging them (`Executing`), as `UserOnCallLogService` marks it
     /// - and tells the feed of the run's pages.
@@ -1664,22 +1698,30 @@ impl LiveNotificationDispatcher {
             return Ok(false);
         }
 
-        let channel_dispatcher = self.build_channel_dispatcher().await;
-        for target in selected {
-            let _ = self
-                .deliver_one_timeline(
-                    &channel_dispatcher,
-                    page,
-                    rule_id,
-                    target,
-                    message,
-                    push_only_repeat,
-                )
-                .await?;
-        }
-        // At least one verified/eligible channel was selected and handed to the channel
-        // transport (writing `UserOnCallLogTimeline` and channel logs); downstream transport
-        // errors are recorded on `UserOnCallLogTimeline` / `EmailLog`, matching Node.
+        let push_level: Option<String> = match rule_id {
+            Some(rule_id) => sqlx::query_scalar::<_, Option<String>>(
+                r#"SELECT "pushNotificationLevel" FROM "UserNotificationRule"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(rule_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(pg_err("live_notifications.delivery"))?
+            .flatten(),
+            None => None,
+        };
+        let notifications: Vec<NotificationToSend> = selected
+            .into_iter()
+            .map(|target| {
+                NotificationToSend::new(rule_id, target, push_level.as_deref(), push_only_repeat)
+            })
+            .collect();
+        let to_send = self.page_to_send(page, message, false).await;
+        self.write_notifications(page, None, &notifications).await?;
+        self.send_behind(to_send, notifications).await;
+        // At least one verified/eligible channel was selected and its notification is on its
+        // way; what its transport answers is written to `UserOnCallLogTimeline` / `EmailLog`,
+        // matching Node.
         Ok(true)
     }
 
@@ -1724,6 +1766,25 @@ impl LiveNotificationDispatcher {
                 .await;
         })
         .await;
+    }
+}
+
+/// The subject of the email of a page about a record, `kind` being the kind of record. A page
+/// again says why it comes (`getOnCallPageEmailSubject`).
+fn record_page_subject(kind: &str, content: &PageContent, title: &str) -> String {
+    let title = fit(title, 120);
+    let label = if content.record_number.is_empty() {
+        kind.to_string()
+    } else {
+        format!("{kind} {}", content.record_number)
+    };
+    if content.page_again_number.is_some_and(|number| number > 0) {
+        format!("ACTION REQUIRED: {label} still not resolved - {title}")
+    } else {
+        format!(
+            "ACTION REQUIRED: {label} {title} — {}",
+            content.project_name
+        )
     }
 }
 

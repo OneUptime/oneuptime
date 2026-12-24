@@ -1,0 +1,750 @@
+//! Who a level of a policy, or a direct page, pages, and who it does not and why
+//! (`OnCallDutyPolicyEscalationRuleService.pageTargets`).
+//!
+//! What a page names - teams, people, on-call schedules - is resolved first and paged after, so
+//! whether each of them is a member of the project is read once for the whole page. Each target
+//! comes to one step, in the order it is paged: somebody to page, with whatever brought the page
+//! to them, or a line of the run that says why nobody is.
+
+use super::*;
+use crate::paging_feed::text::{ALREADY_PAGED_TIMELINE_MESSAGE, PASSED_ON_SKIP_MESSAGE};
+use crate::schedule_math::NextInRotation;
+use std::collections::HashMap;
+
+/// The line of a team that nobody has joined
+/// (`ON_CALL_DIRECT_PAGE_EMPTY_TEAM_TIMELINE_MESSAGE`).
+const EMPTY_TEAM_LINE: &str = "Skipped because this team has no members.";
+
+/// The line of a schedule with nobody on call now (`NOBODY_ON_CALL_IN_SCHEDULE_TIMELINE_MESSAGE`).
+const NOBODY_ON_CALL_IN_SCHEDULE_LINE: &str =
+    "Skipped because no active users are found in this schedule.";
+
+/// The line of a schedule whose on-call person has nobody after them
+/// (`NOBODY_NEXT_IN_ROTATION_TIMELINE_MESSAGE`).
+const NOBODY_NEXT_IN_ROTATION_LINE: &str =
+    "Skipped because nobody is next in this schedule's rotation: it has nobody else in it, or everybody else in it is away.";
+
+/// The line of somebody who is not a member of the project now
+/// (`NOT_A_PROJECT_MEMBER_TIMELINE_MESSAGE`).
+const NOT_A_PROJECT_MEMBER_LINE: &str = "Skipped because this user is not a member of the project.";
+
+/// What a page names, by kind. It pages them in this order.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct NamedTargets<'a> {
+    /// People paged before everybody else: whoever acknowledged a record that is paged again.
+    pub(super) first_user_ids: &'a [String],
+    /// Teams: each of their accepted members.
+    pub(super) team_ids: &'a [String],
+    /// People.
+    pub(super) user_ids: &'a [String],
+    /// On-call schedules: whoever is on call in each now.
+    pub(super) schedule_ids: &'a [String],
+    /// On-call schedules: whoever comes after them in the rotation.
+    pub(super) next_in_rotation_schedule_ids: &'a [String],
+}
+
+impl<'a> NamedTargets<'a> {
+    /// What a level names, after `first_user_ids`.
+    pub(super) fn of_level(rule: &'a EscalationRuleRecord, first_user_ids: &'a [String]) -> Self {
+        Self {
+            first_user_ids,
+            team_ids: &rule.team_ids,
+            user_ids: &rule.user_ids,
+            schedule_ids: &rule.schedule_ids,
+            next_in_rotation_schedule_ids: &rule.next_in_rotation_schedule_ids,
+        }
+    }
+
+    /// Whether it names nobody at all (`getOnCallEmptyLevelTimelineMessage`'s `namesAnybody`).
+    pub(super) fn is_empty(&self) -> bool {
+        self.first_user_ids.is_empty()
+            && self.team_ids.is_empty()
+            && self.user_ids.is_empty()
+            && self.schedule_ids.is_empty()
+            && self.next_in_rotation_schedule_ids.is_empty()
+    }
+}
+
+/// What brought a page to somebody: the team or the schedule that names them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct PagedThrough {
+    /// The team they are a member of.
+    pub(crate) team_id: Option<String>,
+    /// The schedule they are on call in, or next in.
+    pub(crate) schedule_id: Option<String>,
+    /// Paged as the next person in the schedule's rotation, not as the one on call.
+    pub(crate) is_next_in_rotation: bool,
+}
+
+/// Somebody a page pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TargetPerson {
+    /// Who is paged.
+    pub(crate) user_id: String,
+    /// Whom they cover, when a user override sent the page to them.
+    pub(crate) covering_for_user_id: Option<String>,
+    /// What brought the page to them.
+    pub(crate) through: PagedThrough,
+}
+
+/// Why nobody is paged for a target (`OnCallNotPagedReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SkipReason {
+    /// They are away until then, and nobody is named to cover for them.
+    Away(DateTime<Utc>),
+    /// They left the project, or have not joined it.
+    NotAProjectMember,
+    /// Nobody is on call in the schedule.
+    NobodyOnCall,
+    /// Somebody is on call in the schedule, and nobody comes after them.
+    NobodyNextInRotation,
+    /// Nobody has joined the team.
+    EmptyTeam,
+    /// They escalated the run's page.
+    PassedOn,
+    /// Another target of the page names them too.
+    NamedAlready,
+}
+
+impl SkipReason {
+    /// What the run's line says.
+    pub(super) fn line(self) -> String {
+        match self {
+            Self::Away(until) => away_line(until),
+            Self::NotAProjectMember => NOT_A_PROJECT_MEMBER_LINE.to_string(),
+            Self::NobodyOnCall => NOBODY_ON_CALL_IN_SCHEDULE_LINE.to_string(),
+            Self::NobodyNextInRotation => NOBODY_NEXT_IN_ROTATION_LINE.to_string(),
+            Self::EmptyTeam => EMPTY_TEAM_LINE.to_string(),
+            Self::PassedOn => PASSED_ON_SKIP_MESSAGE.to_string(),
+            Self::NamedAlready => ALREADY_PAGED_TIMELINE_MESSAGE.to_string(),
+        }
+    }
+}
+
+/// A target nobody is paged for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SkippedTarget {
+    /// Why.
+    pub(super) reason: SkipReason,
+    /// The person, when it is one.
+    pub(super) user_id: Option<String>,
+    /// Whom they were to cover.
+    pub(super) covering_for_user_id: Option<String>,
+    /// The team or schedule it is, or that names the person.
+    pub(super) through: PagedThrough,
+}
+
+/// What a page does about one of its targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TargetStep {
+    /// Pages somebody.
+    Page(TargetPerson),
+    /// Pages nobody, and says why.
+    Skip(SkippedTarget),
+}
+
+/// One of a page's targets, as it is now.
+#[derive(Debug, Clone)]
+enum Target {
+    Person {
+        /// Whom the target names.
+        original_user_id: String,
+        /// Who is paged for them: they, or whoever covers for them.
+        recipient_user_id: String,
+        /// Away with nobody to cover, until then.
+        away_until: Option<DateTime<Utc>>,
+        through: PagedThrough,
+    },
+    /// A team or a schedule with nobody.
+    Nobody {
+        reason: SkipReason,
+        through: PagedThrough,
+    },
+}
+
+/// A page's targets, as they are now.
+#[derive(Debug, Default)]
+pub(super) struct ResolvedTargets {
+    targets: Vec<Target>,
+    /// Which of the people they name are members of the project; none when it could not be read.
+    members: Option<HashSet<String>>,
+    /// When the first of the page's schedules that are in their off hours is on call again.
+    pub(super) on_call_hours_begin_at: Option<DateTime<Utc>>,
+}
+
+impl ResolvedTargets {
+    /// What the page does about each target, in the order it names them. `passed_on` escalated
+    /// the run's page and are not paged again; nobody is paged twice.
+    ///
+    /// A cover who is not a member of the project is passed over, and the person they cover for
+    /// is paged themselves, rather than nobody.
+    pub(super) fn into_steps(self, passed_on: &HashSet<String>) -> Vec<TargetStep> {
+        let members = self.members;
+        let is_member = |user_id: &str| {
+            members
+                .as_ref()
+                .is_none_or(|members| members.contains(user_id))
+        };
+        let mut named: HashSet<String> = HashSet::new();
+        let mut steps = Vec::with_capacity(self.targets.len());
+        for target in self.targets {
+            let skip = |reason, user_id: &str, through: &PagedThrough| {
+                TargetStep::Skip(SkippedTarget {
+                    reason,
+                    user_id: Some(user_id.to_string()),
+                    covering_for_user_id: None,
+                    through: through.clone(),
+                })
+            };
+            let (original_user_id, recipient_user_id, away_until, through) = match target {
+                Target::Person {
+                    original_user_id,
+                    recipient_user_id,
+                    away_until,
+                    through,
+                } => (original_user_id, recipient_user_id, away_until, through),
+                Target::Nobody { reason, through } => {
+                    steps.push(TargetStep::Skip(SkippedTarget {
+                        reason,
+                        user_id: None,
+                        covering_for_user_id: None,
+                        through,
+                    }));
+                    continue;
+                }
+            };
+            if let Some(until) = away_until {
+                steps.push(skip(SkipReason::Away(until), &original_user_id, &through));
+                continue;
+            }
+
+            let mut user_id = recipient_user_id;
+            let mut covering_for_user_id =
+                (user_id != original_user_id).then_some(original_user_id);
+            if !is_member(&user_id) {
+                steps.push(TargetStep::Skip(SkippedTarget {
+                    reason: SkipReason::NotAProjectMember,
+                    user_id: Some(user_id),
+                    covering_for_user_id: covering_for_user_id.clone(),
+                    through: through.clone(),
+                }));
+                match covering_for_user_id.take() {
+                    Some(covered) if is_member(&covered) => user_id = covered,
+                    _ => continue,
+                }
+            }
+
+            let is_named_first = named.insert(user_id.clone());
+            if passed_on.contains(&user_id) {
+                if is_named_first {
+                    steps.push(skip(SkipReason::PassedOn, &user_id, &through));
+                }
+            } else if is_named_first {
+                steps.push(TargetStep::Page(TargetPerson {
+                    user_id,
+                    covering_for_user_id,
+                    through,
+                }));
+            } else {
+                steps.push(skip(SkipReason::NamedAlready, &user_id, &through));
+            }
+        }
+        steps
+    }
+}
+
+/// A schedule of a page, read once: its on-call person and the next in its rotation are worked
+/// out from the same layers.
+struct ReadSchedule {
+    schedule: OnCallScheduleRecord,
+    layers: Vec<LayerInput>,
+}
+
+impl EscalationEngine {
+    /// Who the targets `named` come to at `now`. The project's global overrides decide who
+    /// covers for whom, and those of `policy_id`; a page with no policy knows the global ones
+    /// only. A schedule applies them itself, so a cover's own override is never followed.
+    pub(super) async fn resolve_targets(
+        &self,
+        project_id: &str,
+        policy_id: Option<&str>,
+        named: NamedTargets<'_>,
+        overrides: &[UserOverrideRecord],
+        now: DateTime<Utc>,
+    ) -> Result<ResolvedTargets, DomainError> {
+        let mut resolved = ResolvedTargets::default();
+        let person = |user_id: &str, team_id: Option<&str>| {
+            named_person(user_id, team_id, policy_id, overrides, now)
+        };
+        for user_id in named.first_user_ids {
+            resolved.targets.push(person(user_id, None));
+        }
+        for team_id in named.team_ids {
+            let members = self
+                .oncall_store
+                .get_team(team_id)
+                .await?
+                .filter(|team| team.project_id.eq_ignore_ascii_case(project_id))
+                .map(|team| team.member_user_ids)
+                .unwrap_or_default();
+            if members.is_empty() {
+                resolved.targets.push(Target::Nobody {
+                    reason: SkipReason::EmptyTeam,
+                    through: PagedThrough {
+                        team_id: Some(team_id.to_lowercase()),
+                        ..PagedThrough::default()
+                    },
+                });
+            }
+            for member in &members {
+                resolved.targets.push(person(member, Some(team_id)));
+            }
+        }
+        for user_id in named.user_ids {
+            resolved.targets.push(person(user_id, None));
+        }
+
+        let schedules = self.read_schedules(project_id, named).await?;
+        let on_call = named.schedule_ids.iter().map(|id| (id, false));
+        let next = named
+            .next_in_rotation_schedule_ids
+            .iter()
+            .map(|id| (id, true));
+        for (schedule_id, is_next_in_rotation) in on_call.chain(next) {
+            let schedule_id = schedule_id.to_lowercase();
+            let read = schedules.get(&schedule_id);
+            let through = PagedThrough {
+                team_id: None,
+                schedule_id: Some(schedule_id),
+                is_next_in_rotation,
+            };
+            let target = person_of_schedule(read, through, policy_id, overrides, now);
+            if let (Target::Nobody { reason, .. }, Some(read)) = (&target, read) {
+                if *reason == SkipReason::NobodyOnCall {
+                    let begins_at = on_call_hours_begin_at(read, policy_id, overrides, now);
+                    resolved.on_call_hours_begin_at = resolved
+                        .on_call_hours_begin_at
+                        .into_iter()
+                        .chain(begins_at)
+                        .min();
+                }
+            }
+            resolved.targets.push(target);
+        }
+        resolved.members = self.members_among(project_id, &resolved.targets).await;
+        Ok(resolved)
+    }
+
+    /// The project's schedules among those a page names, by id.
+    async fn read_schedules(
+        &self,
+        project_id: &str,
+        named: NamedTargets<'_>,
+    ) -> Result<HashMap<String, ReadSchedule>, DomainError> {
+        let mut read = HashMap::new();
+        for schedule_id in named
+            .schedule_ids
+            .iter()
+            .chain(named.next_in_rotation_schedule_ids)
+        {
+            let schedule_id = schedule_id.to_lowercase();
+            if read.contains_key(&schedule_id) {
+                continue;
+            }
+            let schedule = self
+                .oncall_store
+                .get_schedule(&schedule_id)
+                .await?
+                .filter(|schedule| schedule.project_id.eq_ignore_ascii_case(project_id));
+            if let Some(schedule) = schedule {
+                let layers = self.build_layer_inputs(&schedule).await?;
+                read.insert(schedule_id, ReadSchedule { schedule, layers });
+            }
+        }
+        Ok(read)
+    }
+
+    /// Who of `targets`, and of those they cover for, is a member of the project now. None when
+    /// it could not be read: the page goes out without the check rather than to nobody.
+    async fn members_among(&self, project_id: &str, targets: &[Target]) -> Option<HashSet<String>> {
+        let mut people: Vec<String> = targets
+            .iter()
+            .filter_map(|target| match target {
+                Target::Person {
+                    original_user_id,
+                    recipient_user_id,
+                    ..
+                } => Some([original_user_id.clone(), recipient_user_id.clone()]),
+                Target::Nobody { .. } => None,
+            })
+            .flatten()
+            .collect();
+        people.sort();
+        people.dedup();
+        if people.is_empty() {
+            return None;
+        }
+        match self
+            .oncall_store
+            .find_accepted_project_member_ids(project_id, &people)
+            .await
+        {
+            Ok(members) => members,
+            Err(err) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    error = %err,
+                    "Could not read who is a member of the project; paging without that check."
+                );
+                None
+            }
+        }
+    }
+
+    /// Writes the run's line for a target it did not page (`writeSkipLine`): of its level
+    /// `rule`, or of a direct page.
+    pub(super) async fn add_skip_line(
+        &self,
+        run: &ExecutionLogRecord,
+        rule: Option<&EscalationRuleRecord>,
+        skipped: &SkippedTarget,
+        now: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        self.oncall_store
+            .add_execution_log_timeline(ExecutionLogTimelineRecord {
+                id: Uuid::new_v4().to_string(),
+                execution_log_id: run.id.clone(),
+                project_id: run.project_id.clone(),
+                on_call_duty_policy_id: run.on_call_duty_policy_id.clone(),
+                escalation_rule_id: rule.map(|rule| rule.id.clone()),
+                escalation_rule_order: rule.map(|rule| rule.order),
+                alerted_user_id: skipped.user_id.clone(),
+                team_id: skipped.through.team_id.clone(),
+                schedule_id: skipped.through.schedule_id.clone(),
+                is_next_in_rotation: skipped.through.is_next_in_rotation,
+                overrided_by_user_id: skipped.covering_for_user_id.clone(),
+                status: "Skipped".to_string(),
+                status_message: skipped.reason.line(),
+                is_skipped: true,
+                created_at: now,
+            })
+            .await
+    }
+}
+
+/// The line of somebody away until `until` with nobody named to cover for them
+/// (`getAwayTimelineMessage`), the moment in UTC to the minute, as the feed reads it back.
+fn away_line(until: DateTime<Utc>) -> String {
+    format!(
+        "Skipped because this user is away until {}, and nobody is named to cover for them.",
+        until.format("%Y-%m-%d %H:%M UTC")
+    )
+}
+
+/// The user override of `user_id` in force at `now` that decides for a page of `policy_id`:
+/// that policy's own before a global one, never another policy's (`getAwayOverrides`).
+fn override_in_force<'a>(
+    user_id: &str,
+    policy_id: Option<&str>,
+    overrides: &'a [UserOverrideRecord],
+    now: DateTime<Utc>,
+) -> Option<&'a UserOverrideRecord> {
+    overrides
+        .iter()
+        .filter(|ov| {
+            ov.ends_at > ov.starts_at
+                && ov.applies_to_policy(policy_id)
+                && ov.override_user_id.eq_ignore_ascii_case(user_id)
+                && ov.starts_at <= now
+                && now < ov.ends_at
+        })
+        .min_by_key(|ov| (ov.precedence(), ov.starts_at))
+}
+
+/// A person a team or the page names (`resolveAlertRecipient`): paged themselves, or whoever
+/// covers for them, or - away with nobody named to cover - nobody until the override ends.
+fn named_person(
+    user_id: &str,
+    team_id: Option<&str>,
+    policy_id: Option<&str>,
+    overrides: &[UserOverrideRecord],
+    now: DateTime<Utc>,
+) -> Target {
+    let user_id = user_id.to_lowercase();
+    let away = override_in_force(&user_id, policy_id, overrides, now);
+    let cover = away
+        .filter(|ov| !ov.is_skip())
+        .and_then(|ov| ov.route_alerts_to_user_id.as_deref())
+        .map(str::to_lowercase);
+    Target::Person {
+        away_until: away.filter(|ov| ov.is_skip()).map(|ov| ov.ends_at),
+        recipient_user_id: cover.unwrap_or_else(|| user_id.clone()),
+        original_user_id: user_id,
+        through: PagedThrough {
+            team_id: team_id.map(str::to_lowercase),
+            ..PagedThrough::default()
+        },
+    }
+}
+
+/// Whoever is on call at `now` in the schedule `through` names, or comes after them in its
+/// rotation. `read` is none for a schedule that is not there.
+fn person_of_schedule(
+    read: Option<&ReadSchedule>,
+    through: PagedThrough,
+    policy_id: Option<&str>,
+    overrides: &[UserOverrideRecord],
+    now: DateTime<Utc>,
+) -> Target {
+    let layers = read.map(|read| read.layers.as_slice()).unwrap_or_default();
+    let nobody = |reason, through| Target::Nobody { reason, through };
+    if through.is_next_in_rotation {
+        // Nobody away is ever next.
+        return match ScheduleResolution::next_in_rotation(layers, overrides, policy_id, now) {
+            NextInRotation::Person(user_id) => Target::Person {
+                original_user_id: user_id.to_lowercase(),
+                recipient_user_id: user_id.to_lowercase(),
+                away_until: None,
+                through,
+            },
+            NextInRotation::Nobody => nobody(SkipReason::NobodyNextInRotation, through),
+            NextInRotation::NobodyOnCall => nobody(SkipReason::NobodyOnCall, through),
+        };
+    }
+    match ScheduleResolution::current_on_call(layers, overrides, policy_id, now) {
+        Some(slice) => {
+            let recipient_user_id = slice.user_id.to_lowercase();
+            let covered = slice
+                .override_meta
+                .filter(|meta| !meta.is_skip)
+                .map(|meta| meta.original_user_id.to_lowercase());
+            Target::Person {
+                original_user_id: covered.unwrap_or_else(|| recipient_user_id.clone()),
+                recipient_user_id,
+                away_until: None,
+                through,
+            }
+        }
+        None => nobody(SkipReason::NobodyOnCall, through),
+    }
+}
+
+/// When a schedule nobody is on call in now is on call again, if it covers its layers' active
+/// hours only and is outside them.
+fn on_call_hours_begin_at(
+    read: &ReadSchedule,
+    policy_id: Option<&str>,
+    overrides: &[UserOverrideRecord],
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if !read.schedule.covers_only_active_hours {
+        return None;
+    }
+    read.schedule
+        .roster_off_hours_until
+        .or_else(|| {
+            ScheduleResolution::next_active_start_after(
+                &read.layers,
+                overrides,
+                policy_id,
+                now,
+                Duration::days(14),
+            )
+        })
+        .filter(|begins_at| *begins_at > now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    const ANN: &str = "ann";
+    const BEN: &str = "ben";
+    const FAY: &str = "fay";
+
+    fn person(original: &str, recipient: &str, through: &PagedThrough) -> Target {
+        Target::Person {
+            original_user_id: original.to_string(),
+            recipient_user_id: recipient.to_string(),
+            away_until: None,
+            through: through.clone(),
+        }
+    }
+
+    fn steps(targets: Vec<Target>, members: &[&str], passed_on: &[&str]) -> Vec<TargetStep> {
+        let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_string()).collect();
+        ResolvedTargets {
+            targets,
+            members: Some(ids(members)),
+            on_call_hours_begin_at: None,
+        }
+        .into_steps(&ids(passed_on))
+    }
+
+    fn page(user_id: &str, covering_for: Option<&str>, through: &PagedThrough) -> TargetStep {
+        TargetStep::Page(TargetPerson {
+            user_id: user_id.to_string(),
+            covering_for_user_id: covering_for.map(str::to_string),
+            through: through.clone(),
+        })
+    }
+
+    fn skip(
+        reason: SkipReason,
+        user_id: &str,
+        covering_for: Option<&str>,
+        through: &PagedThrough,
+    ) -> TargetStep {
+        TargetStep::Skip(SkippedTarget {
+            reason,
+            user_id: Some(user_id.to_string()),
+            covering_for_user_id: covering_for.map(str::to_string),
+            through: through.clone(),
+        })
+    }
+
+    /// The person themselves, as a member of a team, on call in a schedule, next in a rotation.
+    fn every_way() -> [PagedThrough; 4] {
+        let id = |id: &str| Some(id.to_string());
+        [
+            PagedThrough::default(),
+            PagedThrough {
+                team_id: id("night"),
+                ..PagedThrough::default()
+            },
+            PagedThrough {
+                schedule_id: id("rota"),
+                ..PagedThrough::default()
+            },
+            PagedThrough {
+                schedule_id: id("rota"),
+                is_next_in_rotation: true,
+                ..PagedThrough::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn a_cover_who_is_no_member_is_passed_over_and_the_person_away_is_paged() {
+        for through in every_way() {
+            assert_eq!(
+                steps(vec![person(ANN, FAY, &through)], &[ANN], &[]),
+                vec![
+                    skip(SkipReason::NotAProjectMember, FAY, Some(ANN), &through),
+                    page(ANN, None, &through),
+                ]
+            );
+            // Neither is a member: nobody is paged for it.
+            assert_eq!(
+                steps(vec![person(ANN, FAY, &through)], &[], &[]),
+                vec![skip(
+                    SkipReason::NotAProjectMember,
+                    FAY,
+                    Some(ANN),
+                    &through
+                )]
+            );
+            // The cover joined.
+            assert_eq!(
+                steps(vec![person(ANN, FAY, &through)], &[ANN, FAY], &[]),
+                vec![page(FAY, Some(ANN), &through)]
+            );
+        }
+    }
+
+    #[test]
+    fn nobody_is_paged_twice_whatever_names_them_again() {
+        let [themselves, by_team, ..] = every_way();
+        assert_eq!(
+            steps(
+                vec![
+                    person(ANN, FAY, &by_team),
+                    person(ANN, FAY, &themselves),
+                    person(BEN, ANN, &by_team),
+                ],
+                &[ANN, BEN],
+                &[],
+            ),
+            vec![
+                skip(SkipReason::NotAProjectMember, FAY, Some(ANN), &by_team),
+                page(ANN, None, &by_team),
+                skip(SkipReason::NotAProjectMember, FAY, Some(ANN), &themselves),
+                skip(SkipReason::NamedAlready, ANN, None, &themselves),
+                skip(SkipReason::NamedAlready, ANN, None, &by_team),
+            ]
+        );
+    }
+
+    #[test]
+    fn whoever_escalated_the_page_is_said_to_have_once() {
+        let [themselves, by_team, ..] = every_way();
+        assert_eq!(
+            steps(
+                vec![
+                    person(ANN, ANN, &by_team),
+                    person(ANN, ANN, &themselves),
+                    person(BEN, ANN, &themselves),
+                ],
+                &[ANN, BEN],
+                &[ANN],
+            ),
+            vec![skip(SkipReason::PassedOn, ANN, None, &by_team)]
+        );
+    }
+
+    #[test]
+    fn the_away_line_says_until_when_to_the_minute_in_utc() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let until = Utc
+            .with_ymd_and_hms(2026, 10, 17, 9, 0, 59)
+            .single()
+            .ok_or("no such moment")?;
+        assert_eq!(
+            away_line(until),
+            "Skipped because this user is away until 2026-10-17 09:00 UTC, and nobody is named to cover for them."
+        );
+        Ok(())
+    }
+
+    fn override_of(user: &str, cover: Option<&str>, policy: Option<&str>) -> UserOverrideRecord {
+        let starts_at = Utc::now() - Duration::hours(1);
+        UserOverrideRecord {
+            override_user_id: user.to_string(),
+            route_alerts_to_user_id: cover.map(str::to_string),
+            on_call_duty_policy_id: policy.map(str::to_string),
+            starts_at,
+            ends_at: starts_at + Duration::hours(4),
+        }
+    }
+
+    #[test]
+    fn a_person_is_covered_or_away_by_the_global_overrides_and_the_policys_own() {
+        let now = Utc::now();
+        let covered = [override_of("ada", Some("grace"), None)];
+        assert!(matches!(
+            named_person("ADA", None, None, &covered, now),
+            Target::Person { ref original_user_id, ref recipient_user_id, away_until: None, .. }
+                if original_user_id == "ada" && recipient_user_id == "grace"
+        ));
+        let away = [override_of("ada", None, None)];
+        assert!(matches!(
+            named_person("ada", Some("TEAM"), None, &away, now),
+            Target::Person { ref recipient_user_id, away_until: Some(_), ref through, .. }
+                if recipient_user_id == "ada" && through.team_id.as_deref() == Some("team")
+        ));
+        // Another policy's own override never decides, nor does one for a page with no policy.
+        let of_policy = [override_of("ada", Some("grace"), Some("policy"))];
+        for (policy_id, paged) in [
+            (None, "ada"),
+            (Some("another"), "ada"),
+            (Some("policy"), "grace"),
+        ] {
+            assert!(matches!(
+                named_person("ada", None, policy_id, &of_policy, now),
+                Target::Person { ref recipient_user_id, away_until: None, .. }
+                    if recipient_user_id == paged
+            ));
+        }
+    }
+}

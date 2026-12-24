@@ -89,6 +89,7 @@ pub use user_overrides::{
 };
 
 use crate::call_transcripts::CallTranscriptsRelay;
+use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
@@ -178,6 +179,9 @@ pub struct IncidentsHookDeps {
     /// What moves a run on from a level whose every page was reported undelivered, once the
     /// server hands it over.
     pub undelivered_levels: UndeliveredLevelsRelay,
+    /// What pages the first level of the on-call runs the hooks write, once the server hands
+    /// it over.
+    pub run_starter: RunStarterRelay,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
     /// What merges a postmortem note written outside its editor into the postmortem as people
@@ -239,6 +243,7 @@ impl IncidentsHookDeps {
             dashboard_url: DashboardUrl::default(),
             schedule_change_teller: ScheduleChangeTellerRelay::default(),
             undelivered_levels: UndeliveredLevelsRelay::default(),
+            run_starter: RunStarterRelay::default(),
             postmortem_markdown_reader: None,
             postmortem_external_note_change: None,
             workspace_messaging: WorkspaceMessagingRelay::new(),
@@ -309,6 +314,13 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_undelivered_levels(mut self, relay: UndeliveredLevelsRelay) -> Self {
         self.undelivered_levels = relay;
+        self
+    }
+
+    /// These deps, starting the on-call runs the hooks write through what `relay` holds.
+    #[must_use]
+    pub fn with_run_starter(mut self, relay: RunStarterRelay) -> Self {
+        self.run_starter = relay;
         self
     }
 

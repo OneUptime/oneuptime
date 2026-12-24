@@ -1233,6 +1233,7 @@ async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> 
             alerted_user_id: Some(MEMBER.to_string()),
             team_id: None,
             schedule_id: None,
+            is_next_in_rotation: false,
             overrided_by_user_id: None,
             status: "Notification Sent".to_string(),
             status_message: "Paged primary responder".to_string(),

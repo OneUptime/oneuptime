@@ -51,10 +51,11 @@ use crate::incidents_api::MAX_EPISODE_MEMBERS_PER_ADD;
 use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::paging_feed::runs::tell_runs_created;
 use crate::paging_feed::PagingFeedDeps;
+use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_on_call::{
     apply_incident_on_call_rules_on_change, leave_paging_to_episode, on_record_state_changed,
     reevaluate_waiting_runs_on_record_change_with_feed, release_ai_holds_on_record_change,
-    schedule_on_call_policies_for_record,
+    schedule_on_call_policies_for_record, RecordStateChange,
 };
 use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_privacy_rules, apply_runbook_rules,
@@ -183,6 +184,7 @@ pub(super) fn register(
             project_llm: deps.project_llm.clone(),
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
+            run_starter: deps.run_starter.clone(),
             analytics: Arc::clone(&deps.measurement_and_analytics_sink),
             postmortem_external_note_change: deps.postmortem_external_note_change.clone(),
         };
@@ -206,6 +208,7 @@ pub(super) fn register(
             postgres: deps.postgres.clone(),
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
+            run_starter: deps.run_starter.clone(),
         };
         registry.register(episode.names().table, Arc::new(hooks))?;
         registry.register(
@@ -809,6 +812,8 @@ pub(super) struct RecordHooks {
     feeds: RecordFeeds,
     /// Shared cache for remembering failed initial on-call run feed entries.
     cache: Option<Arc<dyn CacheBackend>>,
+    /// What pages the first level of the on-call runs a record starts.
+    run_starter: RunStarterRelay,
     /// Live measurement recomputation & ClickHouse analytics sink (`A4-T2-04`).
     analytics: Arc<dyn MeasurementAndAnalyticsSink>,
     /// What merges a postmortem note written outside its editor into the postmortem as people are

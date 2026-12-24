@@ -73,6 +73,7 @@ use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRela
 use ou_domain_incidents::hooks::{
     FormFollowUpStateChangeRelay, PostmortemExternalNoteChangeCallback,
 };
+use ou_domain_incidents::policy_runs::run_starter::{RunStarter, RunStarterRelay};
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
 };
@@ -467,6 +468,8 @@ pub(super) struct HookRelays {
     pub(super) public_note_approvers: PublicNoteApproverReconcilerRelay,
     /// What moves a run on from a level whose every page was reported undelivered.
     pub(super) undelivered_levels: UndeliveredLevelsRelay,
+    /// What pages the first level of the on-call runs a record's hooks write.
+    pub(super) run_starter: RunStarterRelay,
     /// The work on incidents' call transcripts, which takes back what was posted of a deleted
     /// call's transcript.
     pub(super) call_transcripts: CallTranscriptsRelay,
@@ -615,6 +618,7 @@ pub(super) fn register_model_hooks_inner(
         .with_project_llm(relays.project_llm.clone())
         .with_schedule_change_teller(relays.schedule_change_teller.clone())
         .with_undelivered_levels(relays.undelivered_levels.clone())
+        .with_run_starter(relays.run_starter.clone())
         .with_call_transcripts(relays.call_transcripts.clone())
         .with_form_follow_up_state_changes(relays.form_follow_up_state_changes.clone());
     if let Some(metrics) = &relays.metrics_behind {
@@ -1479,8 +1483,9 @@ impl AppDatabase {
     }
 
     /// What tells a record's feed about an on-call run from crates outside `ou-domain-incidents`
-    /// (`ou-notifications`, `ou-monitor`, `ou-ai`, and worker follow-ups): filled by the
-    /// incidents domain or worker bootstrap with the shared [`ou_domain_incidents::paging_feed::PagingFeed`].
+    /// (`ou-notifications`, `ou-monitor`, `ou-ai`, and worker follow-ups), and starts a run they
+    /// wrote or let go of: filled with the incidents domain's
+    /// [`RunTeller`](ou_domain_incidents::policy_runs::run_starter::RunTeller).
     pub fn on_call_run_feed(&self) -> OnCallRunFeedRelay {
         self.relays.on_call_run_feed.clone()
     }
@@ -1489,6 +1494,12 @@ impl AppDatabase {
     /// undelivered to the model hooks, which ask it as a page's notification fails.
     pub fn set_undelivered_levels(&self, levels: Arc<UndeliveredLevels>) {
         self.relays.undelivered_levels.fill(levels);
+    }
+
+    /// Hands what pages an on-call run's first level to the model hooks, which start through it
+    /// the runs a record's changes write.
+    pub fn set_run_starter(&self, starter: Arc<RunStarter>) {
+        self.relays.run_starter.fill(starter);
     }
 
     /// Hands the work on incidents' call transcripts to the model hooks: an incident's call that
@@ -1555,6 +1566,7 @@ impl AppDatabase {
                 "tells_on_call_runs",
                 self.relays.on_call_run_feed.get().is_some(),
             ),
+            ("starts_on_call_runs", self.relays.run_starter.is_filled()),
             (
                 "answers_keypads",
                 self.relays.keypad_answers.get().is_some(),

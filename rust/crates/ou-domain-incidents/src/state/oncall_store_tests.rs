@@ -299,6 +299,7 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
             alerted_user_id: Some(user_id.clone()),
             team_id: None,
             schedule_id: None,
+            is_next_in_rotation: false,
             overrided_by_user_id: None,
             status: "Started".to_string(),
             status_message: "Paging".to_string(),

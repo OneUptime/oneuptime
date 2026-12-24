@@ -27,7 +27,7 @@ use crate::pg::pg_err;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
-use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
+use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::policy_runs::runs::hand_started_run_to_escalation;
 use crate::policy_runs::stuck::StuckIn;
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
@@ -803,8 +803,7 @@ async fn hand_off_record_runs(
         let run_id_str = run_id.to_string();
 
         // Step 2: Refresh live Slack/Teams workspace message.
-        let _ = refresh_on_call_policy_run_message_now(deps.pool, run_id, deps.run_message_config)
-            .await;
+        refresh_in_background(deps.pool, deps.run_message_config, run_id);
 
         // Step 3: Its record's feed said it was waiting; it says it started paging now, early,
         // and why (`startWaitingRun`).
@@ -883,9 +882,7 @@ async fn hand_off_record_runs(
                     );
                 }
             }
-            let _ =
-                refresh_on_call_policy_run_message_now(deps.pool, run_id, deps.run_message_config)
-                    .await;
+            refresh_in_background(deps.pool, deps.run_message_config, run_id);
             continue;
         }
 
@@ -951,16 +948,15 @@ async fn hand_off_record_runs(
             }
         }
 
-        let _ = refresh_on_call_policy_run_message_now(deps.pool, run_id, deps.run_message_config)
-            .await;
+        refresh_in_background(deps.pool, deps.run_message_config, run_id);
     }
 
     Ok(handed)
 }
 
 /// Releases any active AI first-responder holds (`status = 'Waiting' AND aiHoldOutcome = 'Holding'`)
-/// on `record_id` immediately so responders are paged right away (called by "Page now" flows,
-/// `#14416` Finding 3). Returns the number of held runs released.
+/// on `record_id`, because of `reason` (`#14416` Finding 3), and answers the runs released: the
+/// caller tells the record's feed of them and starts them.
 pub async fn release_ai_holds_now(
     pool: &PgPool,
     project_id: Uuid,
@@ -968,26 +964,27 @@ pub async fn release_ai_holds_now(
     record_id: Uuid,
     reason: &str,
     now: DateTime<Utc>,
-) -> Result<u64, DomainError> {
+) -> Result<Vec<Uuid>, DomainError> {
     let record_col = match kind {
         AiHeldRecordKind::Incident => "triggeredByIncidentId",
         AiHeldRecordKind::Alert => "triggeredByAlertId",
     };
     let clipped: String = reason.chars().take(MAX_EARLY_REASON_LEN).collect();
-    let res = sqlx::query(sqlx::AssertSqlSafe(format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "OnCallDutyPolicyExecutionLog"
            SET "status" = 'Scheduled',
                "pagingStartsAt" = $3,
                "aiHoldOutcome" = $4,
                "pagingStartedEarlyReason" = $5,
-               "statusMessage" = 'Paged now by responder; releasing AI first-responder hold.',
+               "statusMessage" = 'Execution started.',
                "version" = "version" + 1,
                "updatedAt" = NOW()
            WHERE "projectId" = $1
              AND "{record_col}" = $2
              AND "status" = 'Waiting'
              AND "aiHoldOutcome" = $6
-             AND "deletedAt" IS NULL"#
+             AND "deletedAt" IS NULL
+           RETURNING "_id""#
     )))
     .bind(project_id)
     .bind(record_id)
@@ -995,10 +992,9 @@ pub async fn release_ai_holds_now(
     .bind(AI_HOLD_HANDED_OFF)
     .bind(&clipped)
     .bind(AI_HOLD_HOLDING)
-    .execute(pool)
+    .fetch_all(pool)
     .await
-    .map_err(pg_err("release_ai_holds_now"))?;
-    Ok(res.rows_affected())
+    .map_err(pg_err("release_ai_holds_now"))
 }
 
 #[cfg(test)]

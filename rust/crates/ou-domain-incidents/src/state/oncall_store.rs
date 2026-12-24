@@ -348,6 +348,14 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         claimed_at: DateTime<Utc>,
         previous_last_executed_at: Option<DateTime<Utc>>,
     ) -> Result<bool, DomainError>;
+    /// Writes how far a run came - its status, its level, when that level started and how long
+    /// it waits, its pass - only while it still stands at `from`: an answer that ended it
+    /// meanwhile, or another server that moved it on, stands. Whether it was written.
+    async fn write_run_progress(
+        &self,
+        log: &crate::escalation::ExecutionLogRecord,
+        from: &crate::escalation::RunPlace,
+    ) -> Result<bool, DomainError>;
 
     /// Appends an execution log timeline row.
     async fn add_execution_log_timeline(
@@ -378,6 +386,17 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         project_id: &str,
     ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError>;
+    /// The pages `user_id` has in `run`, and about the record `run` pages about from any other
+    /// run, the first written first.
+    async fn list_pages_of_person(
+        &self,
+        run: &crate::escalation::ExecutionLogRecord,
+        user_id: &str,
+    ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError> {
+        let mut pages = self.list_user_on_call_logs(&run.project_id).await?;
+        pages.retain(|page| page.is_of_person_in(run, user_id));
+        Ok(pages)
+    }
     /// Upserts a `UserOnCallLog`.
     async fn upsert_user_on_call_log(
         &self,
@@ -1262,7 +1281,7 @@ impl OnCallStore for InMemoryOnCallStore {
             return Ok(false);
         }
         log.status = crate::escalation::OnCallDutyPolicyStatus::Executing;
-        log.wait_until = None;
+        log.wait_until = Some(now);
         log.status_message = status_message.to_string();
         Ok(true)
     }
@@ -1304,12 +1323,45 @@ impl OnCallStore for InMemoryOnCallStore {
         Ok(true)
     }
 
+    async fn write_run_progress(
+        &self,
+        log: &crate::escalation::ExecutionLogRecord,
+        from: &crate::escalation::RunPlace,
+    ) -> Result<bool, DomainError> {
+        let mut logs = self.execution_logs.write();
+        let Some(stored) = logs
+            .get_mut(&log.id.to_lowercase())
+            .filter(|stored| stored.place() == *from)
+        else {
+            return Ok(false);
+        };
+        stored.status = log.status;
+        stored.status_message = log.status_message.clone();
+        stored.last_executed_escalation_rule_order = log.last_executed_escalation_rule_order;
+        stored.last_executed_escalation_rule_id = log.last_executed_escalation_rule_id.clone();
+        stored.last_escalation_rule_executed_at = log.last_escalation_rule_executed_at;
+        stored.execute_next_escalation_rule_in_minutes =
+            log.execute_next_escalation_rule_in_minutes;
+        stored.executed_policy_repeats = log.executed_policy_repeats;
+        stored.wait_until = log.wait_until;
+        Ok(true)
+    }
+
     async fn add_execution_log_timeline(
         &self,
         mut row: crate::escalation::ExecutionLogTimelineRecord,
     ) -> Result<(), DomainError> {
         row.id = row.id.to_lowercase();
         row.execution_log_id = row.execution_log_id.to_lowercase();
+        // Who passed a page of a run on is read from its lines, as PostgreSQL's store reads it.
+        if let (Some(person), "Passed On") = (&row.alerted_user_id, row.status.as_str()) {
+            if let Some(log) = self.execution_logs.write().get_mut(&row.execution_log_id) {
+                let person = person.to_lowercase();
+                if !log.passed_on_user_ids.contains(&person) {
+                    log.passed_on_user_ids.push(person);
+                }
+            }
+        }
         self.execution_timelines.write().push(row);
         Ok(())
     }

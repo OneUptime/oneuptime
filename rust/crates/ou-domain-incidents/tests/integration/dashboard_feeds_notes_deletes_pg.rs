@@ -34,6 +34,7 @@ use ou_domain_incidents::hooks::{
     PRIVATE_EPISODE_PUBLIC_NOTE_MESSAGE, PRIVATE_INCIDENT_PUBLIC_NOTE_MESSAGE,
 };
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::execute_pending::{
     execute_pending_runs, ExecutePendingDeps, POLICY_DELETED_STOPPED_MESSAGE,
@@ -2089,6 +2090,7 @@ async fn delete_hooks_state_timelines_records_monitors_policies_schedules_live_p
     )
     .await
     .map_err(|e| format!("execute_pending_runs: {e}"))?;
+    on_their_way::finish().await;
     assert_eq!(summary.ended, 1);
     let orphan_row = sqlx::query(
         r#"SELECT "status", "statusMessage" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
@@ -2375,6 +2377,7 @@ async fn incident_paging_without_smtp_marks_notification_sent_and_records_email_
             is_test_page: false,
         })
         .await?;
+    on_their_way::finish().await;
     assert_eq!(run_a.status, OnCallDutyPolicyStatus::Executing);
     assert_eq!(outcome_a.paged_user_ids, vec![user_a.to_string()]);
 
@@ -2487,6 +2490,7 @@ async fn incident_paging_without_smtp_marks_notification_sent_and_records_email_
             is_test_page: false,
         })
         .await?;
+    on_their_way::finish().await;
     assert_eq!(
         run_b.status,
         OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified

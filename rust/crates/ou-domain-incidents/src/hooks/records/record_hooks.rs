@@ -890,7 +890,7 @@ impl RecordHooks {
             .await;
 
             if affects_on_call_or_owner_rules {
-                if let Err(err) = reevaluate_waiting_runs_on_record_change_with_feed(
+                match reevaluate_waiting_runs_on_record_change_with_feed(
                     pool,
                     Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
                     kind,
@@ -899,15 +899,16 @@ impl RecordHooks {
                 )
                 .await
                 {
-                    tracing::error!(
+                    Ok(started) => self.run_starter.start_in_background(started),
+                    Err(err) => tracing::error!(
                         record_id = %rec_id,
                         project_id = %proj_uuid,
                         error = %err,
                         "Failed to re-evaluate waiting on-call runs on record update"
-                    );
+                    ),
                 }
                 if changes.severity_changed || changes.labels_changed {
-                    if let Err(err) = release_ai_holds_on_record_change(
+                    match release_ai_holds_on_record_change(
                         pool,
                         Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
                         kind,
@@ -917,15 +918,16 @@ impl RecordHooks {
                     )
                     .await
                     {
-                        tracing::error!(
+                        Ok(released) => self.run_starter.start_in_background(released),
+                        Err(err) => tracing::error!(
                             record_id = %rec_id,
                             project_id = %proj_uuid,
                             error = %err,
                             "Failed releasing AI first-responder holds on record update"
-                        );
+                        ),
                     }
                     if self.record == Record::Incident {
-                        if let Err(err) = apply_incident_on_call_rules_on_change(
+                        match apply_incident_on_call_rules_on_change(
                             pool,
                             Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
                             proj_uuid,
@@ -934,12 +936,13 @@ impl RecordHooks {
                         )
                         .await
                         {
-                            tracing::error!(
+                            Ok(scheduled) => self.run_starter.start_in_background(scheduled),
+                            Err(err) => tracing::error!(
                                 record_id = %rec_id,
                                 project_id = %proj_uuid,
                                 error = %err,
                                 "Failed evaluating IncidentOnCallRule on incident update"
-                            );
+                            ),
                         }
                     }
                 }
@@ -1127,6 +1130,8 @@ impl RecordHooks {
                         &scheduled.execution_log_ids,
                     )
                     .await;
+                    self.run_starter
+                        .start_in_background(scheduled.immediate_execution_log_ids.clone());
                 }
                 or_logged(
                     scheduled.map(|_| ()),
@@ -1248,6 +1253,8 @@ impl RecordHooks {
                             &scheduled.execution_log_ids,
                         )
                         .await;
+                        self.run_starter
+                            .start_in_background(scheduled.immediate_execution_log_ids.clone());
                     }
                     or_logged(
                         scheduled.map(|_| ()),

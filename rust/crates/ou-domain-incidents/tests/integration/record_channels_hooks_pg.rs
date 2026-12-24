@@ -36,6 +36,7 @@ use ou_domain_incidents::call_transcripts::{
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::state::{NotificationDispatcher, ReferenceAiDraftProvider};
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -850,6 +851,7 @@ impl World {
                 "Checkout down",
             )
             .await;
+        on_their_way::finish().await;
     }
 
     /// Waits until `count` background `invite_users` calls triggered by [`Self::send_page`] have

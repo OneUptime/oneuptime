@@ -40,6 +40,7 @@ use uuid::Uuid;
 pub mod direct_page;
 #[cfg(test)]
 mod direct_page_and_exec_tests;
+mod targets;
 
 pub use direct_page::{
     DirectPageAbout, DirectPageNotPaged, DirectPageNotPagedReason, DirectPageOutcome,
@@ -286,7 +287,8 @@ pub struct ExecutionLogRecord {
     pub executed_policy_repeats: u32,
     /// Number of distinct notifications sent in this run.
     pub user_notification_event_count: u32,
-    /// Optional timestamp until which the run is held in `Waiting` (off-hours).
+    /// Until when the run waits, or, once it started after a wait, when it began to page
+    /// (`pagingStartsAt`).
     pub wait_until: Option<DateTime<Utc>>,
     /// User who acknowledged this run (if any).
     pub acknowledged_by_user_id: Option<String>,
@@ -329,6 +331,37 @@ pub struct ExecutionLogRecord {
     pub triggered_by_workflow_name: Option<String>,
 }
 
+/// Where a run stands in its escalation. Whoever ends it or moves it on changes this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunPlace {
+    /// Its status.
+    pub status: OnCallDutyPolicyStatus,
+    /// The level it is on; none before its first.
+    pub rule_id: Option<String>,
+    /// When that level started, or was claimed.
+    pub since: Option<DateTime<Utc>>,
+}
+
+impl ExecutionLogRecord {
+    /// Where the run stands.
+    pub fn place(&self) -> RunPlace {
+        RunPlace {
+            status: self.status,
+            rule_id: self
+                .last_executed_escalation_rule_id
+                .as_deref()
+                .map(str::to_lowercase),
+            since: self.last_escalation_rule_executed_at,
+        }
+    }
+
+    /// Until when the run waits, while it does.
+    fn waits_until(&self) -> Option<DateTime<Utc>> {
+        self.wait_until
+            .filter(|_| self.status == OnCallDutyPolicyStatus::Waiting)
+    }
+}
+
 /// One `OnCallDutyPolicyExecutionLogTimeline` row.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -355,6 +388,10 @@ pub struct ExecutionLogTimelineRecord {
     /// schedule the line says has nobody on call (`onCallDutyScheduleId`).
     #[serde(default)]
     pub schedule_id: Option<String>,
+    /// Whether the line is about the next person in the schedule's rotation, and not about its
+    /// on-call person (`isNextInRotation`).
+    #[serde(default)]
+    pub is_next_in_rotation: bool,
     /// Whom the person covers, when a user override sent the page to them
     /// (`overridedByUserId`).
     #[serde(default)]
@@ -409,6 +446,18 @@ pub struct UserOnCallLogRecord {
     pub created_at: DateTime<Utc>,
     /// Last update timestamp.
     pub updated_at: DateTime<Utc>,
+}
+
+impl UserOnCallLogRecord {
+    /// Whether it is a page of `user_id` in `run`, or in any run about the record `run` pages
+    /// about.
+    pub fn is_of_person_in(&self, run: &ExecutionLogRecord, user_id: &str) -> bool {
+        self.user_id.eq_ignore_ascii_case(user_id)
+            && (self.execution_log_id.eq_ignore_ascii_case(&run.id)
+                || (!run.is_test_page
+                    && self.record_kind == run.record_kind
+                    && self.record_id.eq_ignore_ascii_case(&run.record_id)))
+    }
 }
 
 /// One `UserOnCallLogTimeline` row (single channel attempt, e.g., SMS/Call/Push/Email).
@@ -748,19 +797,21 @@ pub struct SeenOutcome {
     pub acknowledged_record: bool,
 }
 
-/// One person a run pages, and what sent the page to them (`startUserNotificationRuleExecution`).
+/// One person a run pages (`startUserNotificationRuleExecution`).
 #[derive(Debug)]
 pub(crate) struct PersonToPage<'a> {
-    /// Who is paged.
-    pub(crate) user_id: String,
+    /// Who is paged, and what sent the page to them.
+    pub(crate) target: TargetPerson,
     /// The level paging them; none for a direct page.
     pub(crate) rule: Option<&'a EscalationRuleRecord>,
-    /// The team they are paged as a member of.
-    pub(crate) team_id: Option<String>,
-    /// The schedule they are on call in, when that is why they are paged.
-    pub(crate) schedule_id: Option<String>,
-    /// Whom they cover, when a user override sent the page to them.
-    pub(crate) covering_for_user_id: Option<String>,
+    /// When the level paging them started: a page of it they have had since is this one. None
+    /// for a direct page.
+    pub(crate) level_started_at: Option<DateTime<Utc>>,
+    /// The line the level wrote for them before its paging stopped part way, with no page
+    /// behind it yet: this page is that line's.
+    pub(crate) line_id: Option<String>,
+    /// Whether their open page about the record from another run stands for this one.
+    pub(crate) may_merge: bool,
 }
 
 /// What paging one person came to ([`EscalationEngine::page_person`]).
@@ -775,6 +826,8 @@ pub(crate) enum PersonPaged {
     },
     /// Nothing could go out: their line and page say so.
     NotSent,
+    /// The run ended before their page was written: nobody else of it is paged.
+    RunOver,
 }
 
 /// Core Wave 4 Escalation Chain Execution Engine.
@@ -834,6 +887,8 @@ pub async fn schedule_layer_inputs(
 
 mod actions;
 mod execution;
+mod level_wait;
 
-pub(crate) use actions::open_page_about_run_record;
 use actions::*;
+pub(crate) use level_wait::LevelWait;
+use targets::{NamedTargets, PagedThrough, SkipReason, SkippedTarget, TargetPerson, TargetStep};

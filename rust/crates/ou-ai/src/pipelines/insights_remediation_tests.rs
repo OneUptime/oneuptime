@@ -150,7 +150,7 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    let (st, _, _) = post_json(
+    let (st, body, _) = post_json(
         &app,
         "/api/ai-first-responder/page-now",
         json!({ "projectId": project_id }),
@@ -158,6 +158,7 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], "Send one of incidentId or alertId.");
 
     let inc_id = Uuid::new_v4().to_string();
     let (st, body, _) = post_json(
@@ -798,6 +799,57 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["startedRuns"], 1);
     assert_eq!(body["holdReleased"], true);
+    let why_early = r#"SELECT "pagingStartedEarlyReason" FROM "OnCallDutyPolicyExecutionLog"
+        WHERE "triggeredByIncidentId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#;
+    let reason: Option<String> = sqlx::query_scalar(why_early)
+        .bind(inc_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(reason.as_deref(), Some("Grace Hopper pressed Page now."));
+
+    // Somebody without a name is named by the part of their address before the "@", and what
+    // the request gives as a reason is not read (#17296).
+    sqlx::query(
+        r#"UPDATE "User" SET "name" = NULL, "email" = 'grace@example.com' WHERE "_id" = $1"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+               "_id", "version", "projectId", "triggeredByIncidentId", "status",
+               "statusMessage", "aiHoldOutcome", "userNotificationEventType",
+               "isObserverPage", "onCallPolicyExecutionRepeatCount",
+               "scheduleGapRetryCount", "testPageWalksEscalation"
+           )
+           VALUES ($1, 1, $2, $3, 'Waiting', 'Holding', 'Holding', 'IncidentCreated', FALSE, 0, 0, FALSE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(inc_id)
+    .execute(&pool)
+    .await?;
+    let (st, body, _) = post_json(
+        &app,
+        "/api/ai-first-responder/page-now",
+        json!({ "projectId": project_id, "incidentId": inc_id, "reason": "Everything is on fire" }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["startedRuns"], 1);
+    let reason: Option<String> = sqlx::query_scalar(why_early)
+        .bind(inc_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(reason.as_deref(), Some("grace pressed Page now."));
+    // What a press says of the runs it started is told by each run, and by nothing else.
+    let entries: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "IncidentFeed" WHERE "incidentId" = $1"#)
+            .bind(inc_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(entries, 0);
 
     // 2. Verified CommandPlan suggestion -> save_as_runbook creates disabled Runbook + posts feed!
     let verified_sugg_id = Uuid::new_v4();

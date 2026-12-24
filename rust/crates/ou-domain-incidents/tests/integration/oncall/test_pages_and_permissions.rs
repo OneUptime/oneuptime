@@ -654,7 +654,9 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
         ["Notification Sent", "Passed On"]
     );
 
-    // THIRD acknowledges: their page is completed, with when it was acknowledged.
+    // THIRD acknowledges a minute later: their page is completed, with when it was acknowledged.
+    let acknowledged_at = t0() + Duration::minutes(1);
+    w.clock.set(acknowledged_at);
     w.state
         .escalation_engine
         .acknowledge_execution(&first.id, THIRD)
@@ -664,7 +666,7 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     let wire = serde_json::to_value(third_page)?;
     assert_eq!(wire["status"], "Completed");
     assert_eq!(wire["statusMessage"], "Completed");
-    assert_eq!(wire["acknowledgedAt"], json!(t0()));
+    assert_eq!(wire["acknowledgedAt"], json!(acknowledged_at));
     assert_eq!(
         line_statuses(&w, &first.id, THIRD).await?,
         ["Notification Sent", "Successfully Acknowledged"]

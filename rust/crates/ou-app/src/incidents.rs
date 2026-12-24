@@ -42,6 +42,7 @@ use ou_domain_incidents::pg::{
 };
 use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
+use ou_domain_incidents::policy_runs::run_starter::RunStarter;
 use ou_domain_incidents::policy_runs::schedule_roster::ScheduleChangeTeller;
 use ou_domain_incidents::policy_runs::undelivered_level::UndeliveredLevels;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
@@ -102,6 +103,8 @@ pub(crate) struct IncidentsParts {
     pub(crate) paging_feed: PagingFeed,
     /// What moves a run on from a level whose every page was reported undelivered.
     pub(crate) undelivered_levels: Arc<UndeliveredLevels>,
+    /// What pages the first level of an on-call run as soon as it is written.
+    pub(crate) run_starter: Arc<RunStarter>,
     /// The work on incidents' call transcripts.
     pub(crate) call_transcripts: CallTranscripts,
 }
@@ -270,6 +273,13 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
         datastores.cache_backend(),
         Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
         Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
+        run_messages.clone(),
+    ));
+    let run_starter = Arc::new(RunStarter::new(
+        pool.clone(),
+        datastores.cache_backend(),
+        Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
+        Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
         run_messages,
     ));
     let ai_drafts = Arc::new(
@@ -328,6 +338,7 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
         schedule_rosters,
         paging_feed,
         undelivered_levels,
+        run_starter,
         call_transcripts: transcripts_of_calls,
     }
 }

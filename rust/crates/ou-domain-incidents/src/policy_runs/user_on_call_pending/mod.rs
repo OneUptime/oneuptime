@@ -16,8 +16,10 @@ use crate::live_notifications::{DispatchChannel, LiveNotificationDispatcher, Loa
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
+use crate::policy_runs::rounds::{work_on, Round};
 use crate::state::DomainError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use futures::future::BoxFuture;
 use ou_cache::CacheBackend;
 use ou_db_pg::{InteractionProps, PgService};
 use ou_delivery_ledger::timing::{self, ScheduledSendMoment};
@@ -33,7 +35,8 @@ use ou_notifications::rules::{
 use ou_runtime::app_metrics::notification::SendSchedule;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::postgres::PgRow;
+use sqlx::{PgExecutor, PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use uuid::Uuid;
@@ -56,7 +59,7 @@ pub const USER_ON_CALL_EXECUTE_PENDING: &str = "UserOnCallLog:ExecutePendingExec
 pub const USER_ON_CALL_SETTLE_STUCK_TIMELINES: &str =
     "UserOnCallLogTimeline:SettleStuckNotifications";
 
-const PAGE_SIZE: i64 = 100;
+const PAGE_SIZE: usize = 100;
 const STUCK_TIMELINE_MINUTES: i64 = 15;
 const FAILURE_BACKOFF_NAMESPACE: &str = "on-call-user-log-failures";
 const FAILURE_BACKOFF_TTL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -100,6 +103,15 @@ pub struct UserOnCallPendingReport {
 }
 
 impl UserOnCallPendingReport {
+    fn add(&mut self, other: &Self) {
+        self.rules_dispatched += other.rules_dispatched;
+        self.completed += other.completed;
+        self.merged_settled += other.merged_settled;
+        self.claims_recovered += other.claims_recovered;
+        self.skipped += other.skipped;
+        self.failed += other.failed;
+    }
+
     /// Total logs touched across all outcomes.
     pub fn processed(&self) -> u64 {
         self.rules_dispatched
@@ -260,8 +272,8 @@ async fn update_user_on_call_log_status(
 
 /// Atomically claims `claim_key` in `"UserOnCallLog"."executedNotificationRules"` JSONB.
 /// Returns `true` iff this caller won the claim (key was not previously present).
-pub async fn atomic_claim_notification_rule(
-    pool: &PgPool,
+pub async fn atomic_claim_notification_rule<'e>(
+    db: impl PgExecutor<'e>,
     log_id: Uuid,
     claim_key: &str,
     claimed_at_iso: &str,
@@ -283,7 +295,7 @@ pub async fn atomic_claim_notification_rule(
     .bind(log_id)
     .bind(claim_key)
     .bind(claimed_at_iso)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await?;
     Ok(row.is_some())
 }
@@ -322,13 +334,13 @@ enum InFlightSettlement {
 async fn settle_in_flight_claim(
     deps: &UserOnCallPendingDeps<'_>,
     log_id: Uuid,
+    in_flight: Option<String>,
     executed_map: &HashMap<String, String>,
     now: DateTime<Utc>,
 ) -> InFlightSettlement {
     let cache_key = in_flight_claim_key(log_id);
-    let raw = match deps.cache.get(&cache_key).await {
-        Ok(Some(v)) => v,
-        _ => return InFlightSettlement::None,
+    let Some(raw) = in_flight else {
+        return InFlightSettlement::None;
     };
     let Ok(claim) = serde_json::from_str::<OnCallRuleClaimInFlight>(&raw) else {
         let _ = deps.cache.delete(&cache_key).await;
@@ -484,57 +496,40 @@ pub async fn execute_pending_user_on_call_logs(
     has_passed: &(dyn Fn() -> bool + Sync),
 ) -> Result<UserOnCallPendingReport, DomainError> {
     let mut report = UserOnCallPendingReport::default();
-    let mut after_id: Option<Uuid> = None;
+    let mut round = Round::begin(deps.cache, USER_ON_CALL_EXECUTE_PENDING).await;
 
     loop {
-        if has_passed() {
-            break;
-        }
-        let rows = sqlx::query(
-            r#"SELECT u."_id", u."projectId", u."createdAt", u."status",
-                      u."mergedIntoUserOnCallLogId", u."statusMessage",
-                      u."executedNotificationRules", u."userId",
-                      u."userNotificationEventType", u."triggeredByIncidentId",
-                      u."triggeredByAlertId", u."triggeredByAlertEpisodeId",
-                      u."triggeredByIncidentEpisodeId", u."onCallDutyPolicyEscalationRuleId",
-                      u."onCallDutyPolicyExecutionLogTimelineId", u."onCallDutyPolicyExecutionLogId",
-                      u."onCallDutyPolicyId",
-                      COALESCE(e."pageAgainNumber", 0) AS "pageAgainNumber",
-                      e."acknowledgedAt" AS "runAcknowledgedAt",
-                      e."triggeredByUserId", e."triggeredByWorkflowId",
-                      COALESCE(e."isObserverPage", FALSE) AS "isObserverPage",
-                      e."testPageRecordKind", e."testPageSeverityId"
-               FROM "UserOnCallLog" u
-               LEFT JOIN "OnCallDutyPolicyExecutionLog" e
-                 ON e."_id" = u."onCallDutyPolicyExecutionLogId" AND e."deletedAt" IS NULL
-               WHERE u."deletedAt" IS NULL
-                 AND u."status" IN ('Executing', 'Already Paged')
-                 AND ($1::uuid IS NULL OR u."_id" > $1)
-               ORDER BY u."_id" ASC
-               LIMIT $2"#,
-        )
-        .bind(after_id)
-        .bind(PAGE_SIZE)
-        .fetch_all(deps.pool)
-        .await
-        .map_err(|e| DomainError::ServiceUnavailable(e.to_string()))?;
+        let rows = fetch_pending_logs(deps.pool, round.next())
+            .await
+            .map_err(|e| DomainError::ServiceUnavailable(e.to_string()))?;
+        let log_ids = rows
+            .iter()
+            .map(|row| row.try_get("_id"))
+            .collect::<Result<Vec<Uuid>, _>>()
+            .map_err(|e| DomainError::ServiceUnavailable(e.to_string()))?;
 
-        if rows.is_empty() {
-            break;
+        let mut logs: Vec<BoxFuture<'_, UserOnCallPendingReport>> = Vec::with_capacity(rows.len());
+        for (row, log_id) in rows.iter().zip(&log_ids) {
+            let deps = &deps;
+            logs.push(Box::pin(async move {
+                let mut of_log = UserOnCallPendingReport::default();
+                // Boxed again, so that a log that is not begun yet takes little room.
+                Box::pin(process_single_user_on_call_log(
+                    deps,
+                    row,
+                    *log_id,
+                    now,
+                    &mut of_log,
+                ))
+                .await;
+                of_log
+            }));
         }
-
-        for row in &rows {
-            let log_id: Uuid = row
-                .try_get("_id")
-                .map_err(|e| DomainError::ServiceUnavailable(e.to_string()))?;
-            after_id = Some(log_id);
-            if has_passed() {
-                break;
-            }
-            process_single_user_on_call_log(&deps, row, log_id, now, &mut report).await;
+        let done = work_on(logs, has_passed).await;
+        for of_log in &done {
+            report.add(of_log);
         }
-
-        if i64::try_from(rows.len()).unwrap_or(0) < PAGE_SIZE {
+        if !round.goes_on(&log_ids, done.len(), PAGE_SIZE).await {
             break;
         }
     }
@@ -542,10 +537,47 @@ pub async fn execute_pending_user_on_call_logs(
     Ok(report)
 }
 
+/// The pages that may have rules due, a page of them.
+async fn fetch_pending_logs(
+    pool: &PgPool,
+    (after, up_to): (Option<Uuid>, Option<Uuid>),
+) -> Result<Vec<PgRow>, sqlx::Error> {
+    sqlx::query(
+        r#"SELECT u."_id", u."projectId", u."createdAt", u."status",
+                  u."mergedIntoUserOnCallLogId", u."statusMessage",
+                  u."executedNotificationRules", u."userId",
+                  u."userNotificationEventType", u."triggeredByIncidentId",
+                  u."triggeredByAlertId", u."triggeredByAlertEpisodeId",
+                  u."triggeredByIncidentEpisodeId", u."onCallDutyPolicyEscalationRuleId",
+                  u."onCallDutyPolicyExecutionLogTimelineId", u."onCallDutyPolicyExecutionLogId",
+                  u."onCallDutyPolicyId", u."userBelongsToTeamId", u."onCallDutyScheduleId",
+                  COALESCE(e."pageAgainNumber", 0) AS "pageAgainNumber",
+                  e."acknowledgedAt" AS "runAcknowledgedAt",
+                  e."triggeredByUserId", e."triggeredByWorkflowId",
+                  COALESCE(e."isObserverPage", FALSE) AS "isObserverPage",
+                  e."testPageRecordKind", e."testPageSeverityId"
+           FROM "UserOnCallLog" u
+           LEFT JOIN "OnCallDutyPolicyExecutionLog" e
+             ON e."_id" = u."onCallDutyPolicyExecutionLogId" AND e."deletedAt" IS NULL
+           WHERE u."deletedAt" IS NULL
+             AND u."status" IN ('Executing', 'Already Paged')
+             AND ($1::uuid IS NULL OR u."_id" > $1)
+             AND ($2::uuid IS NULL OR u."_id" <= $2)
+           ORDER BY u."_id" ASC
+           LIMIT $3"#,
+    )
+    .bind(after)
+    .bind(up_to)
+    .bind(PAGE_SIZE as i64)
+    .fetch_all(pool)
+    .await
+}
+
 /// Typed state carried across the steps of [`process_single_user_on_call_log`].
 struct PendingLogCtx {
     log_id: Uuid,
-    failure_key: String,
+    /// Whether an earlier try failed, of which a note is kept ([`LogFailureBackoff`]).
+    failed_before: bool,
     now: DateTime<Utc>,
     project_id: Uuid,
     user_id: Uuid,
@@ -556,6 +588,8 @@ struct PendingLogCtx {
     exec_tl_id: Uuid,
     policy_id: Option<Uuid>,
     esc_rule_id: Option<Uuid>,
+    team_id: Option<Uuid>,
+    schedule_id: Option<Uuid>,
     event_type: String,
     incident_id: Option<Uuid>,
     alert_id: Option<Uuid>,
@@ -573,7 +607,7 @@ struct PendingLogCtx {
 }
 
 impl PendingLogCtx {
-    fn from_row(row: &sqlx::postgres::PgRow, log_id: Uuid, now: DateTime<Utc>) -> Option<Self> {
+    fn from_row(row: &PgRow, log_id: Uuid, now: DateTime<Utc>) -> Option<Self> {
         let project_id = row.try_get::<Uuid, _>("projectId").ok()?;
         let user_id = row.try_get::<Uuid, _>("userId").ok()?;
         let created_at = row.try_get::<DateTime<Utc>, _>("createdAt").ok()?;
@@ -582,7 +616,7 @@ impl PendingLogCtx {
         let raw_executed: Option<Value> = row.try_get("executedNotificationRules").ok().flatten();
         Some(Self {
             log_id,
-            failure_key: failure_key(log_id),
+            failed_before: false,
             now,
             project_id,
             user_id,
@@ -596,6 +630,8 @@ impl PendingLogCtx {
                 .try_get("onCallDutyPolicyEscalationRuleId")
                 .ok()
                 .flatten(),
+            team_id: row.try_get("userBelongsToTeamId").ok().flatten(),
+            schedule_id: row.try_get("onCallDutyScheduleId").ok().flatten(),
             event_type: row
                 .try_get("userNotificationEventType")
                 .unwrap_or_else(|_| "Incident Created".to_string()),
@@ -643,6 +679,8 @@ impl PendingLogCtx {
             policy_id: self.policy_id,
             execution_log_timeline_id: self.exec_tl_id,
             escalation_rule_id: self.esc_rule_id,
+            team_id: self.team_id,
+            schedule_id: self.schedule_id,
             event_type: self.event_type.clone(),
             incident_id: self.incident_id,
             alert_id: self.alert_id,

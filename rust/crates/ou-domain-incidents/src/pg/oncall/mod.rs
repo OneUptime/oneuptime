@@ -20,8 +20,9 @@ pub(super) use super::{
     SYSTEM_ACTOR,
 };
 pub(super) use crate::escalation::{
-    ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
-    UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
+    ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, RunPlace,
+    TriggeredRecordKind, UserNotificationExecutionStatus, UserOnCallLogRecord,
+    UserOnCallLogTimelineRecord,
 };
 pub(super) use crate::paging_feed::{PagingFeed, RunFeedNews};
 pub(super) use crate::readiness::{
@@ -509,10 +510,11 @@ impl PgOnCallStore {
         rows.into_iter().map(ExecutionLogRow::into_record).collect()
     }
 
+    /// The pages `filter` finds, its `$1` and `$2` bound to `ids`, the first written first.
     pub(super) async fn user_logs(
         &self,
         filter: &str,
-        id: Uuid,
+        ids: &[Uuid],
     ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
         let sql = format!(
             r#"SELECT jsonb_build_object('id', u."_id", 'projectId', u."projectId",
@@ -531,7 +533,11 @@ impl PgOnCallStore {
                ORDER BY u."createdAt", u.xmin::text::bigint, u."_id""#,
             triggered = triggered_by_json("u"),
         );
-        let rows: Vec<UserLogRow> = decode_all(self.all(&sql, id).await?)?;
+        let query = ids.iter().fold(
+            sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.as_str())),
+            |query, id| query.bind(id),
+        );
+        let rows: Vec<UserLogRow> = decode_all(query.fetch_all(&self.pool).await.map_err(failed)?)?;
         rows.into_iter().map(UserLogRow::into_record).collect()
     }
 
@@ -941,6 +947,14 @@ impl OnCallStore for PgOnCallStore {
         .await
     }
 
+    async fn write_run_progress(
+        &self,
+        log: &ExecutionLogRecord,
+        from: &RunPlace,
+    ) -> Result<bool, DomainError> {
+        self.write_run_progress_impl(log, from).await
+    }
+
     async fn add_execution_log_timeline(
         &self,
         row: ExecutionLogTimelineRecord,
@@ -978,6 +992,14 @@ impl OnCallStore for PgOnCallStore {
         project_id: &str,
     ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
         self.list_user_on_call_logs_impl(project_id).await
+    }
+
+    async fn list_pages_of_person(
+        &self,
+        run: &ExecutionLogRecord,
+        user_id: &str,
+    ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
+        self.list_pages_of_person_impl(run, user_id).await
     }
 
     async fn upsert_user_on_call_log(&self, log: UserOnCallLogRecord) -> Result<(), DomainError> {

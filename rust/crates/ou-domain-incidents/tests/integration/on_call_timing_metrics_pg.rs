@@ -41,6 +41,7 @@ use ou_domain_incidents::escalation::{
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
@@ -458,6 +459,7 @@ async fn incident_creation_and_monitor_data_arrival_record_time_to_send() -> Tes
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
 
     assert_eq!(w.transports.sent.lock().len(), 1);
     let after_rc = tts_snapshot("email", "record_created", "incident");
@@ -502,6 +504,7 @@ async fn incident_creation_and_monitor_data_arrival_record_time_to_send() -> Tes
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
 
     let after_mdr = tts_snapshot("email", "monitor_data_received", "incident");
     assert_eq!(after_mdr.0 - before_mdr.0, 1);
@@ -546,6 +549,7 @@ async fn incident_creation_and_monitor_data_arrival_record_time_to_send() -> Tes
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     let after_fail_rc = tts_snapshot("email", "record_created", "incident");
     assert_eq!(after_fail_rc.0 - before_fail_rc.0, 0);
     let failed_timeline_id: Uuid = sqlx::query_scalar(
@@ -615,6 +619,7 @@ async fn held_run_page_again_and_direct_page_record_page_started_time_to_send() 
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     let after_held = tts_snapshot("email", "page_started", "incident");
     assert_eq!(after_held.0 - before_held.0, 1);
     assert!(
@@ -703,6 +708,7 @@ async fn held_run_page_again_and_direct_page_record_page_started_time_to_send() 
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert_eq!(pa_report.paged_again, 1, "{pa_report:?}");
     let after_pa = tts_snapshot("email", "page_started", "incident");
     assert_eq!(after_pa.0 - before_pa.0, 1);
@@ -731,6 +737,7 @@ async fn held_run_page_again_and_direct_page_record_page_started_time_to_send() 
             is_observer_page: false,
         })
         .await?;
+    on_their_way::finish().await;
     assert_eq!(dp.outcome.paged.len(), 1);
     let after_dp = tts_snapshot("email", "page_started", "incident");
     assert_eq!(after_dp.0 - before_dp.0, 1);
@@ -822,6 +829,7 @@ async fn custom_channel_on_call_page_labels_send_and_time_to_send_metrics() -> T
             is_test_page: false,
         })
         .await?;
+    on_their_way::finish().await;
     assert_eq!(outcome.paged_user_ids, vec![ADA.to_string()]);
     assert_eq!(*w.webhook_hits.lock(), vec!["/custom-channel/oncall"]);
 
@@ -892,6 +900,7 @@ async fn escalation_policy_repeat_delayed_rule_and_push_repeat_record_send_lag()
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     let after_esc = lag_snapshot("email", "escalation", "incident");
     assert_eq!(after_esc.0 - before_esc.0, 1);
     assert!(
@@ -926,6 +935,7 @@ async fn escalation_policy_repeat_delayed_rule_and_push_repeat_record_send_lag()
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     let after_pr = lag_snapshot("email", "policy_repeat", "incident");
     assert_eq!(after_pr.0 - before_pr.0, 1);
     assert!(
@@ -1032,6 +1042,7 @@ async fn escalation_policy_repeat_delayed_rule_and_push_repeat_record_send_lag()
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert_eq!(rep_c.rules_dispatched, 1, "{rep_c:?}");
     let after_rw = lag_snapshot("email", "rule_wait", "incident");
     assert_eq!(after_rw.0 - before_rw.0, 1);
@@ -1074,6 +1085,7 @@ async fn escalation_policy_repeat_delayed_rule_and_push_repeat_record_send_lag()
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert_eq!(rep_d.rules_dispatched, 1, "{rep_d:?}");
     let after_clamped = lag_snapshot("email", "rule_wait", "incident");
     assert_eq!(after_clamped.0 - before_clamped.0, 1);
@@ -1168,6 +1180,7 @@ async fn escalation_policy_repeat_delayed_rule_and_push_repeat_record_send_lag()
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert_eq!(rep_e.rules_dispatched, 1, "{rep_e:?}");
     assert_eq!(*w.expo_hits.lock(), 1);
     let after_rep = lag_snapshot("push", "repeat", "incident");

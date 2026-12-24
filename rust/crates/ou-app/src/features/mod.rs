@@ -949,7 +949,25 @@ async fn drain_handles(
         }
     }
 
-    if otlp_shutdown.is_some() || !otlp_tasks.is_empty() {
+    // The pages on their way, those of the last requests and jobs too.
+    let has_otlp = otlp_shutdown.is_some() || !otlp_tasks.is_empty();
+    let reserve = if has_otlp {
+        OTLP_FLUSH_RESERVE.min(shutdown_budget.remaining() / 2)
+    } else {
+        Duration::ZERO
+    };
+    let pages = tokio::time::timeout(
+        shutdown_budget.tier_budget(reserve, None),
+        ou_domain_incidents::on_their_way::finish(),
+    );
+    if pages.await.is_err() {
+        tracing::warn!(
+            left = ou_domain_incidents::on_their_way::left(),
+            "graceful shutdown: on-call notifications were still being sent when the time was up; the job that settles stuck notifications says which"
+        );
+    }
+
+    if has_otlp {
         report.otlp_awaited = true;
         if let Some(tx) = otlp_shutdown {
             let _ = tx.send(true);

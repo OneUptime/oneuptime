@@ -5,9 +5,12 @@
 //!   users, teams, schedules, overrides, and policy repeats, wakes off-hours `Waiting` runs,
 //!   stops runs whose records are already handled, coordinates via Valkey `OnCallLevelsInFlight`,
 //!   and refreshes live Slack/Teams messages.
+//! - [`run_starter`]: pages a run's first level as soon as the run is written, for which
+//!   `ExecutePendingExecutions` is the safety net.
 //! - [`page_again`]: `PageAgainAfterAcknowledgementTimeout`, which recovers stale Valkey
 //!   `PageAgainClaim` entries, atomically claims expired acknowledgement timeouts, and creates
 //!   and dispatches page-again runs (re-paging the acknowledger and current on-call responders).
+//!   `acknowledgement_clocks` starts those timeouts.
 //! - [`stuck`]: `TimeoutStuckExecutions`, which hands a run whose start never finished to its
 //!   escalation, and ends a direct page or a test page that never started.
 //! - [`run_message`]: `OnCallPolicyRunMessage.refresh` and [`OnCallWorkspaceMessaging`], a real
@@ -19,6 +22,7 @@
 //! run either server's workers started is settled by either. The server runs them through
 //! [`register_executors`] ([`jobs`]).
 
+pub(crate) mod acknowledgement_clocks;
 pub mod ai_holds;
 pub mod chat_people;
 pub mod chat_text;
@@ -27,7 +31,9 @@ pub mod handoff_posts;
 pub mod in_flight;
 pub mod jobs;
 pub mod page_again;
+mod rounds;
 pub mod run_message;
+pub mod run_starter;
 pub mod runs;
 pub mod schedule_handoff;
 pub mod schedule_roster;

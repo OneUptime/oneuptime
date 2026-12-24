@@ -37,6 +37,7 @@ impl EscalationEngine {
                     alerted_user_id: Some(uid_lower.clone()),
                     team_id: None,
                     schedule_id: None,
+                    is_next_in_rotation: false,
                     overrided_by_user_id: None,
                     status: "Successfully Acknowledged".to_string(),
                     status_message: "Page acknowledged.".to_string(),
@@ -160,7 +161,7 @@ impl EscalationEngine {
     ) -> Result<PassOnOutcome, DomainError> {
         let now = self.clock.now();
         let uid = user_id.to_lowercase();
-        let (mut log, open_logs) = match self.read_pass_on_state(execution_log_id, &uid).await? {
+        let (log, open_logs) = match self.read_pass_on_state(execution_log_id, &uid).await? {
             Ok(state) => state,
             Err(refusal) => return Ok(PassOnOutcome::refused(Some(execution_log_id), refusal)),
         };
@@ -188,10 +189,8 @@ impl EscalationEngine {
             }
         }
 
-        if !log.passed_on_user_ids.contains(&uid) {
-            log.passed_on_user_ids.push(uid.clone());
-            self.oncall_store.upsert_execution_log(log.clone()).await?;
-        }
+        // The line alone says who passed the page on: the run is not written, which may have
+        // ended or moved on since it was read.
         self.oncall_store
             .add_execution_log_timeline(ExecutionLogTimelineRecord {
                 id: Uuid::new_v4().to_string(),
@@ -203,6 +202,7 @@ impl EscalationEngine {
                 alerted_user_id: Some(uid.clone()),
                 team_id: None,
                 schedule_id: None,
+                is_next_in_rotation: false,
                 overrided_by_user_id: None,
                 status: "Passed On".to_string(),
                 status_message: PASSED_ON_STATUS_MESSAGE.to_string(),
@@ -508,12 +508,11 @@ impl EscalationEngine {
                 order: r.order,
                 name: r.name.clone(),
             });
-            if log.execute_next_escalation_rule_in_minutes > 0 {
-                if let Some(last_at) = log.last_escalation_rule_executed_at {
-                    result.next_step_at = Some(
-                        last_at + Duration::minutes(log.execute_next_escalation_rule_in_minutes),
-                    );
-                }
+            let wait_in_minutes = log.execute_next_escalation_rule_in_minutes;
+            if wait_in_minutes > 0 {
+                result.next_step_at = log
+                    .last_escalation_rule_executed_at
+                    .map(|started_at| LevelWait::new(started_at, wait_in_minutes).ends_at());
             }
             return Ok(result);
         }
@@ -709,15 +708,14 @@ impl EscalationEngine {
     }
 }
 
-/// The person's open page about the run's record from another run, the first written
-/// (`OnCallPageMerge.findCovers`): the page a page of theirs in `run` is merged into. Never one
-/// of the run's own pages.
-pub(crate) fn open_page_about_run_record<'a>(
+/// The person's open pages about the run's record from other runs, the first written first
+/// (`OnCallPageMerge.findCovers`). Never one of the run's own.
+pub(super) fn open_pages_about_run_record<'a>(
     run: &ExecutionLogRecord,
     user_id: &str,
     pages: &'a [UserOnCallLogRecord],
-) -> Option<&'a UserOnCallLogRecord> {
-    pages
+) -> Vec<&'a UserOnCallLogRecord> {
+    let mut open: Vec<&UserOnCallLogRecord> = pages
         .iter()
         .filter(|page| {
             !page.execution_log_id.eq_ignore_ascii_case(&run.id)
@@ -731,35 +729,9 @@ pub(crate) fn open_page_about_run_record<'a>(
                         | UserNotificationExecutionStatus::Executing
                 )
         })
-        .min_by_key(|page| page.created_at)
-}
-
-/// Resolves direct user / team member override at `now`.
-pub(super) fn resolve_direct_user_override(
-    user_id: &str,
-    overrides: &[UserOverrideRecord],
-    policy_id: &str,
-    now: DateTime<Utc>,
-) -> Option<String> {
-    let best = overrides
-        .iter()
-        .filter(|ov| {
-            ov.ends_at > ov.starts_at
-                && ov.applies_to_policy(Some(policy_id))
-                && ov.override_user_id.eq_ignore_ascii_case(user_id)
-                && ov.starts_at <= now
-                && now < ov.ends_at
-        })
-        .min_by_key(|ov| (ov.precedence(), ov.starts_at));
-
-    match best {
-        None => Some(user_id.to_lowercase()),
-        Some(ov) if ov.is_skip() => None,
-        Some(ov) => ov
-            .route_alerts_to_user_id
-            .as_ref()
-            .map(|u| u.to_lowercase()),
-    }
+        .collect();
+    open.sort_by_key(|page| page.created_at);
+    open
 }
 
 /// Whether a run line says its person was reached and may still take the page
@@ -780,18 +752,10 @@ pub(super) fn may_repeat(policy: &OnCallPolicyRecord, log: &ExecutionLogRecord) 
         && log.executed_policy_repeats < policy.repeat_policy_if_no_one_acknowledges_no_of_times
 }
 
-/// Whether a level names anybody to page: a person, a team or a schedule
-/// (`getOnCallEmptyLevelTimelineMessage`'s `namesAnybody`).
-pub(super) fn names_anybody(rule: &EscalationRuleRecord) -> bool {
-    !(rule.user_ids.is_empty()
-        && rule.team_ids.is_empty()
-        && rule.schedule_ids.is_empty()
-        && rule.next_in_rotation_schedule_ids.is_empty())
-}
-
 /// An advance that did not move the run: where it stands.
 pub(super) fn unclaimed(log: ExecutionLogRecord) -> AdvanceOutcome {
     AdvanceOutcome {
+        wait_until: log.waits_until(),
         execution_log_id: log.id,
         claimed: false,
         status: log.status,
@@ -799,7 +763,6 @@ pub(super) fn unclaimed(log: ExecutionLogRecord) -> AdvanceOutcome {
         paged_user_ids: Vec::new(),
         merged_user_ids: Vec::new(),
         skipped_rule_ids: Vec::new(),
-        wait_until: log.wait_until,
     }
 }
 
