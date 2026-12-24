@@ -1549,12 +1549,14 @@ impl SetupAction for SetHowToReachMe {
             return Prepared {
                 arguments: prepared,
                 words: CardWords::default(),
+                not_run_without_approval: None,
             };
         };
         if asked.is_empty() {
             return Prepared {
                 arguments: prepared,
                 words: CardWords::default(),
+                not_run_without_approval: None,
             };
         }
 
@@ -1568,10 +1570,12 @@ impl SetupAction for SetHowToReachMe {
                     described_arguments: vec!["steps".to_string()],
                     ..CardWords::default()
                 },
+                not_run_without_approval: None,
             },
             Err(_) => Prepared {
                 arguments: prepared,
                 words: CardWords::default(),
+                not_run_without_approval: None,
             },
         }
     }
@@ -1672,6 +1676,7 @@ impl SetupAction for SetHowToReachMe {
             citation: Sentence::plain(CITATION_SAVED),
             citation_target: Some(how_to_reach_me_page()),
             card: Some(card),
+            record_seen: None,
         })
     }
 }
