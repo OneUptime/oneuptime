@@ -114,6 +114,26 @@ impl Subscribed {
             .await
     }
 
+    /// A subscriber whose address in `column` runs `sql` when a message comes, and takes the
+    /// message when the answer is yes.
+    pub(super) async fn subscriber_that_asks(&self, column: &str, sql: String) -> TestResult {
+        let pool = self.pool.clone();
+        let ask = move || async move {
+            let answer = sqlx::query_scalar(sqlx::AssertSqlSafe(sql));
+            match answer.fetch_optional(&pool).await {
+                Ok(Some(true)) => StatusCode::OK,
+                _ => StatusCode::BAD_REQUEST,
+            }
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = format!("http://{}/ask", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, Router::new().fallback(ask)).await;
+        });
+        self.subscriber(json!({ column: address }), true).await?;
+        Ok(())
+    }
+
     /// A row of the project.
     pub(super) async fn row(&self, table: &str, value: Value) -> TestResult<Uuid> {
         let id = seed_row(&self.pool, &self.project.to_string(), table, value).await?;
