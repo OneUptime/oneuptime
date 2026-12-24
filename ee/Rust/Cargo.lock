@@ -3357,6 +3357,7 @@ dependencies = [
  "ou-sqlx",
  "ou-telemetry",
  "ou-wire",
+ "ou-workers",
  "ou-workflow",
  "parking_lot",
  "rand 0.8.8",
