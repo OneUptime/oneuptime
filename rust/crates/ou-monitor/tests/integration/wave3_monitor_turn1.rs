@@ -33,6 +33,7 @@
 //!   incident descriptions, `MonitorEvaluationSummary` persisted on `MonitorLogV4`,
 //!   and `statusChangeLog` redacted via `to_stored_check`.
 
+use crate::silent_servers::look_for_silent_servers;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
@@ -71,6 +72,7 @@ use ou_monitor::telemetry_monitor::{
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
     TELEMETRY_EVALUATION_QUEUE,
 };
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::error::Error;
@@ -2251,9 +2253,17 @@ async fn issues_14141_and_14143_server_monitor_ingest_sweep_each_templates_and_b
     assert!(arrivals.contains_key(&server_fenced_id));
     assert!(!arrivals.contains_key(&server_stale_id));
 
-    let online_sweep = CheckServerOnlineStatusExecutor::new(pool.clone(), evaluator.clone());
-    let swept = online_sweep.check_due_monitors(now, 100).await?;
-    assert_eq!(swept, 1, "only truly silent server should be evaluated");
+    let online_sweep = CheckServerOnlineStatusExecutor::new(
+        pool.clone(),
+        evaluator.clone(),
+        Arc::new(LocalCacheBackend::new(1024)),
+        Arc::new(LocalCacheBackend::new(1024)),
+    );
+    let swept = look_for_silent_servers(&online_sweep, JobDeadline::none()).await?;
+    assert_eq!(
+        swept.records_processed, 1,
+        "only truly silent server should be evaluated"
+    );
 
     let stale_rec = store_mem
         .get_monitor(&server_stale_id.to_string())

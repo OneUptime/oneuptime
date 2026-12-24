@@ -1,4 +1,7 @@
 use super::*;
+use crate::criteria::date_at;
+use crate::criteria_types::is_only_missed;
+use crate::incoming_request::iso_time;
 
 impl PgMonitorEvaluator {
     /// `MonitorEvaluationLock.acquire`: one evaluation of a monitor at a
@@ -429,6 +432,29 @@ impl PgMonitorEvaluator {
         Ok(result)
     }
 
+    /// Has a check for silence judge the latest report there is (`keepServerReport`): one that came
+    /// while the check waited for its turn is never taken for silence.
+    async fn take_latest_server_report(
+        &self,
+        monitor_id: Uuid,
+        check: &mut Value,
+        now: DateTime<Utc>,
+    ) {
+        let (Some(state), true) = (&self.heartbeat_state, is_only_missed(check)) else {
+            return;
+        };
+        let Some(latest) = state.get_server_report_received_at(monitor_id).await else {
+            return;
+        };
+        if date_at(check.get("requestReceivedAt")).is_some_and(|known| known >= latest) {
+            return;
+        }
+        if let Some(check) = check.as_object_mut() {
+            check.insert("requestReceivedAt".to_string(), json!(iso_time(latest)));
+            check.insert("timeNow".to_string(), json!(iso_time(now)));
+        }
+    }
+
     pub(super) async fn evaluate_server_held(
         &self,
         monitor_id: Uuid,
@@ -448,7 +474,9 @@ impl PgMonitorEvaluator {
         if monitor.identity.monitor_type != monitor_type::SERVER {
             return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
         }
-        let clean_response = strip_agent_credentials(response);
+        let mut clean_response = strip_agent_credentials(response);
+        self.take_latest_server_report(monitor_id, &mut clean_response, now)
+            .await;
         if let Some(reason) = monitor.pause_reason {
             self.record_not_evaluated(NotEvaluatedRecord {
                 project_id: monitor.project_id,
