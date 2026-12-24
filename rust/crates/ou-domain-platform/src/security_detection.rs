@@ -619,6 +619,7 @@ impl SecurityDetectionAndOpsExecutor {
                 let n = crate::security_case_ai_hold::review_holds(
                     &self.deps.pool,
                     &self.deps.service,
+                    self.deps.clickhouse.as_ref(),
                     now,
                 )
                 .await
