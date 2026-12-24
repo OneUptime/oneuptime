@@ -1,11 +1,10 @@
-//! Real Kubernetes deploy rollback (`roll_back_change`), code-host write tools
-//! (`open_code_pull_request`, `commit_code_to_branch`), and workflow updates (`update_workflow`)
-//! on [`PgClickHouseToolExecutor`] (`#16084`).
+//! Real Kubernetes deploy rollback (`roll_back_change`) and code-host write tools
+//! (`open_code_pull_request`, `commit_code_to_branch`) on [`PgClickHouseToolExecutor`]
+//! (`#16084`).
 
 use super::action_tools::{format_db_error, pg_select, pg_table, row_str, row_uuid};
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
-use crate::ask_ai::records_seen::{merge_graph_with_existing, WORKFLOW_DRAFT_PROPOSED_ON_KEY};
 use crate::insight_scan::change_rollback::{
     build_kubernetes_rollback_command_plan, find_later_change_of_deployment,
     read_cluster_remediation_status, read_kubernetes_rollback_target,
@@ -15,10 +14,6 @@ use crate::pipelines::OpenPullRequestCap;
 use crate::recent_changes::{ChangeFields, RecordedChange};
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDateTime, Utc};
-use ou_db_pg::{InteractionProps, UpdateBy, WriteSource};
-use ou_workflow::builder::{
-    build_graph_from_draft, check_workflow_draft, lint_graph, read_workflow_draft,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashSet};
@@ -29,10 +24,6 @@ use uuid::Uuid;
 const MAX_FILES_PER_COMMIT: usize = 10;
 /// Maximum UTF-8 bytes per file written by chat (`MAX_FILE_BYTES`, 256 KB).
 const MAX_FILE_BYTES: usize = 256 * 1024;
-/// Maximum workflow name length (`MAX_WORKFLOW_NAME_LENGTH`).
-const MAX_WORKFLOW_NAME_LENGTH: usize = 100;
-/// Maximum workflow description length (`MAX_WORKFLOW_DESCRIPTION_LENGTH`).
-const MAX_WORKFLOW_DESCRIPTION_LENGTH: usize = 500;
 
 /// One validated file change for `open_code_pull_request` or `commit_code_to_branch`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -708,170 +699,6 @@ impl PgClickHouseToolExecutor {
                 "branchName": committed.branch_name,
                 "commitSha": committed.commit_sha,
                 "commitUrl": committed.commit_url,
-            }),
-            1,
-        ))
-    }
-
-    /// Updates an existing `Workflow` (name, description, and/or validated draft graph)
-    /// through `PgService` under the caller's `InteractionProps`, preserving existing secret
-    /// arguments, omitted step arguments, and canvas positions while enforcing optimistic
-    /// `graphRevision` concurrency (`A4-T8-07`).
-    pub(super) async fn tool_update_workflow(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let (service, props) = self.require_writer()?;
-        let workflow_id = arg_uuid(args, "workflowId")
-            .ok_or_else(|| "workflowId (UUID) is required.".to_string())?;
-        let table = pg_table("Workflow")?;
-        let select = pg_select(&[
-            "_id",
-            "name",
-            "description",
-            "isEnabled",
-            "graph",
-            "graphRevision",
-        ]);
-        let existing = service
-            .find_one_updatable_by_id(table, workflow_id, &select, &props)
-            .await
-            .map_err(|e| format_db_error("update_workflow", e))?
-            .ok_or_else(|| {
-                "Workflow not found (or you do not have permission to edit it).".to_string()
-            })?;
-        let existing_revision = existing
-            .get("graphRevision")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-
-        let mut patch = Map::new();
-        if let Some(name) = arg_str(args, "name") {
-            let trimmed: String = name.chars().take(MAX_WORKFLOW_NAME_LENGTH).collect();
-            patch.insert("name".to_string(), Value::String(trimmed));
-        }
-        if let Some(description) = arg_str(args, "description") {
-            let trimmed: String = description
-                .chars()
-                .take(MAX_WORKFLOW_DESCRIPTION_LENGTH)
-                .collect();
-            patch.insert("description".to_string(), Value::String(trimmed));
-        }
-
-        let mut lint_messages = Vec::new();
-        let updates_graph = args.get("steps").and_then(Value::as_array).is_some();
-        if updates_graph {
-            let expected_revision = args
-                .get(WORKFLOW_DRAFT_PROPOSED_ON_KEY)
-                .and_then(|v| v.get("graphRevision"))
-                .and_then(Value::as_i64)
-                .or_else(|| args.get("expectedGraphRevision").and_then(Value::as_i64));
-            if let Some(expected) = expected_revision {
-                if expected != existing_revision {
-                    return Err(format!(
-                        "This workflow was saved since this change was proposed (expected graphRevision {expected}, found {existing_revision}). Read it again with query_workflows and try again."
-                    ));
-                }
-            }
-            let args_map = args.as_object().cloned().unwrap_or_default();
-            let draft = read_workflow_draft(&args_map);
-            let problems = check_workflow_draft(&draft);
-            if !problems.is_empty() {
-                return Err(format!(
-                    "Nothing was saved. Fix these and try again: {}",
-                    problems.join(" ")
-                ));
-            }
-            let mut gen_id = || Uuid::new_v4().to_string();
-            let raw_graph = build_graph_from_draft(&draft, &mut gen_id);
-            let graph = merge_graph_with_existing(raw_graph, &draft, existing.get("graph"));
-            let issues = lint_graph(&graph);
-            for issue in issues {
-                let target = issue
-                    .node_id
-                    .as_deref()
-                    .or(issue.component_id.as_deref())
-                    .unwrap_or("workflow");
-                lint_messages.push(format!("{target}: {}", issue.message));
-            }
-            patch.insert("graph".to_string(), graph);
-        }
-
-        if patch.is_empty() {
-            return Err(
-                "Nothing to change: pass a name, a description, or steps and connections."
-                    .to_string(),
-            );
-        }
-
-        // As the person: what they may not change in the Builder, this does not. Saying the change
-        // is Ask AI's, so the version history keeps it as a version of its own, and the version
-        // before it is the workflow just as Ask AI found it.
-        let ask_ai_props = InteractionProps {
-            write_source: Some(WriteSource::AskAi),
-            ..props.clone()
-        };
-        let mut update_by = UpdateBy::by_id(workflow_id, patch.clone(), ask_ai_props);
-        if updates_graph {
-            update_by
-                .misc_data_props
-                .insert("graphRevision".to_string(), json!(existing_revision));
-        }
-        let updated = service
-            .update_by(table, update_by)
-            .await
-            .map_err(|e| format_db_error("update_workflow", e))?;
-        if updated == 0 {
-            return Err(
-                "Workflow not found (or you do not have permission to edit it).".to_string(),
-            );
-        }
-
-        let mut final_revision = existing_revision;
-        if updates_graph {
-            let current_rev: Option<i32> = sqlx::query_scalar(
-                r#"SELECT "graphRevision" FROM "Workflow" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(workflow_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| format!("Failed to read updated workflow revision: {e}"))?;
-            let existing_rev_i32 = i32::try_from(existing_revision).unwrap_or(0);
-            if current_rev == Some(existing_rev_i32) {
-                let bumped = sqlx::query(
-                    r#"UPDATE "Workflow"
-                       SET "graphRevision" = $2 + 1
-                       WHERE "_id" = $1 AND "graphRevision" = $2 AND "deletedAt" IS NULL"#,
-                )
-                .bind(workflow_id)
-                .bind(existing_rev_i32)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| format!("Failed to increment workflow graphRevision: {e}"))?;
-                if bumped.rows_affected() == 0 {
-                    return Err(
-                        "This workflow was saved concurrently while applying your changes. Read it again with query_workflows and try again."
-                            .to_string(),
-                    );
-                }
-                final_revision = existing_revision + 1;
-            } else if let Some(rev) = current_rev {
-                final_revision = i64::from(rev);
-            }
-        }
-
-        let final_name = patch
-            .get("name")
-            .and_then(Value::as_str)
-            .or_else(|| row_str(&existing, "name"))
-            .unwrap_or("");
-        Ok(json_outcome(
-            json!({
-                "workflowId": workflow_id.to_string(),
-                "name": final_name,
-                "graphRevision": final_revision,
-                "updatedFields": patch.keys().collect::<Vec<_>>(),
-                "lintNotes": lint_messages,
             }),
             1,
         ))

@@ -29,8 +29,8 @@ use std::cmp::Ordering;
 
 pub use catalog::{catalog, component, Argument, Catalog, Component, ComponentType, Port};
 pub use draft::{
-    build_graph_from_draft, check_workflow_draft, read_workflow_draft, WorkflowDraft,
-    WorkflowDraftConnection, WorkflowDraftStep,
+    build_graph_from_draft, build_graph_over, check_workflow_draft, check_workflow_draft_over,
+    read_workflow_draft, WorkflowDraft, WorkflowDraftConnection, WorkflowDraftStep,
 };
 pub use lint::{lint_graph, WorkflowLintIssue, WorkflowLintRule, WorkflowLintSeverity};
 
