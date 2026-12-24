@@ -114,6 +114,9 @@ pub struct WorkflowEngineConfig {
     pub max_log_chars: usize,
     /// Maximum serialized `resumeData` bytes (default 1 MiB).
     pub max_resume_data_bytes: usize,
+    /// How much memory what a run's steps returned and logged may take, in MB (512): the run
+    /// keeps it until it ends.
+    pub max_values_mb: usize,
     /// SSRF egress policy for API components and JS sandbox.
     pub ssrf_policy: SsrfPolicy,
 }
@@ -192,6 +195,7 @@ impl WorkflowEngineConfig {
             script_timeout_ms,
             max_log_chars,
             max_resume_data_bytes,
+            max_values_mb: 512,
             ssrf_policy,
         }
     }

@@ -22,6 +22,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
+use ou_cache::LockLease;
 use ou_db_ch::IngestBuffer;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::auth::{
@@ -42,6 +43,7 @@ use ou_ingest::secondary::{
 use ou_ingest::source_maps::{self, SourceMapState};
 use ou_ingest::wire::{hmac_sha1_hex, sha256_hex, UNEXPLAINED_SERVER_ERROR_MESSAGE};
 use ou_jobs::PgJobQueue;
+use ou_monitor::edge::SignatureMemory;
 use ou_monitor::incoming_secrets::SecretDecision;
 use ou_monitor::incoming_signature::{MatchedSignature, SigningSecret};
 use ou_monitor::probe_store::PgProbeStore;
@@ -1280,9 +1282,10 @@ impl MonitorKeyLookup for FailingMonitorKeyLookup {
     ) -> Result<Vec<SigningSecret>, LookupError> {
         Err("pg down".into())
     }
-    async fn remember_accepted(&self, _signature: &MatchedSignature) -> bool {
-        true
+    async fn remember_accepted(&self, _signature: &MatchedSignature) -> SignatureMemory {
+        SignatureMemory::NotKept
     }
+    async fn forget_accepted(&self, _remembered: &LockLease) {}
     async fn record_refusal(&self, _monitor: &IncomingMonitorAtEdge, _decision: &SecretDecision) {}
     async fn find_server(
         &self,

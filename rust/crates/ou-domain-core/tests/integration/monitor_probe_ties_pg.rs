@@ -96,6 +96,10 @@ fn ping(address: &str) -> Value {
         { "_type": "MonitorStep", "value": {
             "id": Uuid::new_v4(),
             "monitorDestination": { "_type": "IP", "value": address },
+            "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": { "monitorCriteriaInstanceArray": [] },
+            },
         } },
     ] } })
 }

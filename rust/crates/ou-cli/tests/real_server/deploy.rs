@@ -105,7 +105,7 @@ async fn a_deploy_is_recorded_on_the_service_it_names() -> TestResult {
 
     assert_eq!(deploy["eventType"], "deployment");
     assert_eq!(deploy["title"], "Deploy 2.3.1");
-    assert_eq!(deploy["primaryEntityType"], "Service");
+    assert_eq!(deploy["primaryEntityType"], "OpenTelemetry");
     assert_eq!(
         deploy["primaryEntityId"],
         Value::String(services[0].clone())

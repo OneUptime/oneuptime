@@ -21,7 +21,7 @@ const MAX_KEY_LENGTH: usize = 100;
 const FALLBACK_DEVICE_ROLE_KEY: &str = "role";
 
 /// `NETWORK_DEVICE_ROLE_ICONS` (`Common/Types/NetworkDevice/NetworkDeviceRoleIcon.ts`).
-pub(super) const NETWORK_DEVICE_ROLE_ICONS: &[&str] = &[
+pub const NETWORK_DEVICE_ROLE_ICONS: &[&str] = &[
     // Network
     "router",
     "switch",

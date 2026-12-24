@@ -171,20 +171,49 @@ describe("the settings npm run doctor names for a probe's taken port", () => {
 });
 
 describe("the log lines npm run doctor reads are the probe's own", () => {
-  const RUST_MESSAGES = {
+  // The words of ReceiverPort::not_open, with the receiver's name in front.
+  const COULD_NOT = [
+    "{name} could not bind UDP port {port} ({code}).",
+    "{name} could not listen on TCP port {port} ({code}).",
+  ];
+
+  test.each(PROBE_RECEIVERS.map((receiver) => [receiver.name, receiver]))(
+    "the %s's",
+    (name, receiver) => {
+      const source = readSource(
+        "rust/crates/ou-probe/src/receivers/closed_ports.rs",
+      );
+      const logName = name[0].toUpperCase() + name.slice(1);
+      const { defaultPort } = receiver.ports[0];
+
+      expect(source).toContain(`"${logName}"`);
+
+      const read = COULD_NOT.filter((words) => {
+        expect(source).toContain(words);
+
+        return probeReceiverPortHint("probe-1", [
+          `2026-12-24T10:00:00Z ERROR ${words
+            .replace("{name}", logName)
+            .replace("{port}", defaultPort)
+            .replace("{code}", "EADDRINUSE")} What devices send to it is lost;`,
+        ]).includes(`Another program on this server holds port ${defaultPort}`);
+      });
+
+      expect(read.length).toBe(name === "syslog receiver" ? 2 : 1);
+    },
+  );
+
+  // What probes up to release 18.8.0 said, which a doctor of today still meets.
+  const EARLIER_MESSAGES = {
     "syslog receiver": "syslog receiver could not bind UDP/TCP port",
     "flow collector": "NetFlow collector could not bind UDP port",
     "SNMP trap receiver": "SNMP trap receiver could not bind UDP port",
   };
 
   test.each(PROBE_RECEIVERS.map((receiver) => [receiver.name, receiver]))(
-    "the %s's, with the ports it opens by default",
+    "the %s's of an earlier release, with the ports it opens by default",
     (name, receiver) => {
-      const source = readSource("rust/crates/ou-probe/src/daemon.rs");
-      const message = RUST_MESSAGES[name];
-
-      expect(source).toContain(`"${message}"`);
-
+      const message = EARLIER_MESSAGES[name];
       const rustLine = `2026-12-04T10:00:00Z WARN bind_addr=0.0.0.0:${receiver.ports[0].defaultPort} error=Address already in use (os error 98) ${message}`;
       const hint = probeReceiverPortHint("probe-1", [rustLine]);
 

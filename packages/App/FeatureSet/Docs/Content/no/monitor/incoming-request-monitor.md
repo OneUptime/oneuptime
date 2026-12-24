@@ -562,7 +562,7 @@ Forespørselen sier `Content-Type: application/json`, men teksten er ikke et JSO
 
 ## Merknader om egen hosting
 
-En monitor som grupperer etter et felt i innholdet, holder hver forespørsel i Valkey til det er dens tur. På en installasjon med egen hosting begrenser tre innstillinger det. Med Docker Compose setter du dem i `config.env`; med Helm under `incomingRequests` i chartets verdier, som gir app- og worker-podene de samme:
+En monitor som grupperer etter et felt i innholdet, holder hver forespørsel i Valkey til det er dens tur, eller i PostgreSQL på en server uten Valkey. På en installasjon med egen hosting begrenser tre innstillinger det. Med Docker Compose setter du dem i `config.env`; med Helm under `incomingRequests` i chartets verdier, som gir app- og worker-podene de samme:
 
 | Innstilling | Helm-verdi | Standard | Område | Hva den begrenser |
 | --- | --- | --- | --- | --- |

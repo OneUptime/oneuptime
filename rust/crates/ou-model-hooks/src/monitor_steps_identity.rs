@@ -123,7 +123,7 @@ fn resolve_ids(incoming: &[IdentitySlot], stored: &[StoredIdentity]) -> Vec<Stri
 
 /// Unwraps a JSON property envelope (`{ "_type": "...", "value": { ... } }`) if present,
 /// or returns the inner object directly.
-fn unwrap_value_obj(val: &Value) -> Option<&Map<String, Value>> {
+pub(crate) fn unwrap_value_obj(val: &Value) -> Option<&Map<String, Value>> {
     let obj = val.as_object()?;
     if let Some(inner) = obj.get("value").and_then(Value::as_object) {
         Some(inner)
@@ -177,7 +177,7 @@ pub(crate) fn criteria_in_mut(steps: &mut Value) -> impl Iterator<Item = &mut Ma
     criteria.filter_map(unwrap_value_obj_mut)
 }
 
-fn read_object_id(val: Option<&Value>) -> Option<String> {
+pub(crate) fn read_object_id(val: Option<&Value>) -> Option<String> {
     let v = val?;
     match v {
         Value::String(s) => {

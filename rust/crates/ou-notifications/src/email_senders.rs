@@ -66,17 +66,6 @@ pub fn subscription_email_subject(
         .translate_template(subject, &[("statusPageName", status_page_name)])
 }
 
-/// Parameters for an account security notification email.
-#[derive(Debug, Clone)]
-pub struct AccountSecurityEmail<'a> {
-    pub to_email: &'a str,
-    pub home_url: &'a str,
-    pub action_url: Option<&'a str>,
-    pub new_email: Option<&'a str>,
-    pub old_email: Option<&'a str>,
-    pub remaining_codes: Option<usize>,
-}
-
 /// Sends `InviteMember.hbs` when a user is invited to a project team (`#14452` Finding 1).
 pub async fn send_team_member_invitation(
     mail: &MailService,
@@ -285,40 +274,6 @@ fn status_page_vars(params: &StatusPageSubscriptionEmail<'_>) -> Map<String, Val
         vars.insert("unsubscribeUrl".to_owned(), Value::String(unsub.to_owned()));
     }
     vars
-}
-
-/// Sends an account security email using one of Node's exact security templates.
-pub async fn send_account_security_email(
-    mail: &MailService,
-    template: &'static str,
-    subject: &str,
-    params: &AccountSecurityEmail<'_>,
-) -> Result<(), EmailSendError> {
-    let mut vars = Map::new();
-    vars.insert(
-        "homeUrl".to_owned(),
-        Value::String(params.home_url.to_owned()),
-    );
-    vars.insert(
-        "homeURL".to_owned(),
-        Value::String(params.home_url.to_owned()),
-    );
-    if let Some(url) = params.action_url.filter(|s| !s.trim().is_empty()) {
-        vars.insert("confirmUrl".to_owned(), Value::String(url.to_owned()));
-        vars.insert("tokenVerifyUrl".to_owned(), Value::String(url.to_owned()));
-        vars.insert("resetPasswordUrl".to_owned(), Value::String(url.to_owned()));
-    }
-    if let Some(ne) = params.new_email.filter(|s| !s.trim().is_empty()) {
-        vars.insert("newEmail".to_owned(), Value::String(ne.to_owned()));
-    }
-    if let Some(oe) = params.old_email.filter(|s| !s.trim().is_empty()) {
-        vars.insert("oldEmail".to_owned(), Value::String(oe.to_owned()));
-    }
-    if let Some(rem) = params.remaining_codes {
-        vars.insert("remainingCodes".to_owned(), Value::from(rem as u64));
-    }
-    mail.send_template(params.to_email, subject, template, vars)
-        .await
 }
 
 /// Sends any registered transactional template with caller-supplied variables and options.

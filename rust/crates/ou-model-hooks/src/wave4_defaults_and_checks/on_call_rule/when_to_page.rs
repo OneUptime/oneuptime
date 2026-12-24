@@ -9,8 +9,8 @@
 
 use crate::js;
 use crate::weekly_windows::{
-    hold_value_to_its_days, known_zone, minute_of_day, minute_of_week, windows_held_before,
-    RestrictionTimes, RestrictionType, WrittenWindowsCheck,
+    hold_value_to_its_days, hours_problem, known_zone, windows_held_before, HoursProblem,
+    RestrictionTimes, WrittenWindowsCheck,
 };
 use ou_db_pg::{DbError, HookContext, PgRow, UpdateBy};
 use serde_json::{Map, Value};
@@ -75,8 +75,8 @@ impl<'a> Said<'a> {
                 "After OneUptime AI is for alert and incident on-call rules: OneUptime AI investigates alerts and incidents, not episodes.",
             )),
             Some(WORKING_HOURS) => {
-                hours_problem(self.hours, self.timezone.and_then(Value::as_str))
-                    .map_or(Ok(()), |problem| Err(refused(problem)))
+                hours_refusal(self.hours, self.timezone.and_then(Value::as_str))
+                    .map_or(Ok(()), |sentence| Err(refused(sentence)))
             }
             _ => Err(refused(
                 "When to Page is \"Right Away\" or \"Working Hours\" or \"After OneUptime AI\".",
@@ -86,33 +86,15 @@ impl<'a> Said<'a> {
 }
 
 /// Why these hours cannot hold a page, in the words the rule's form shows, or nothing when they
-/// can (`WorkingHours.getProblem`).
-fn hours_problem(hours: Option<&Value>, timezone: Option<&str>) -> Option<&'static str> {
-    let hours = RestrictionTimes::read(hours)
-        .filter(|hours| hours.restriction_type != RestrictionType::None);
-    let Some(hours) = hours else {
-        return Some(HOURS_NOT_SET);
-    };
-    let Some(zone) = known_zone(timezone) else {
-        return Some(TIMEZONE_NOT_SET);
-    };
-    if hours.restriction_type == RestrictionType::Daily {
-        let minute = |key| minute_of_day(hours.day.get(key), zone);
-        return match (minute("startTime"), minute("endTime")) {
-            (Some(start), Some(end)) => (start == end).then_some(DAILY_WINDOW_EMPTY),
-            _ => Some(HOURS_NOT_SET),
-        };
-    }
-    if hours.weekly.is_empty() {
-        return Some(NO_WEEKLY_WINDOWS);
-    }
-    let opens = |window: &Value| {
-        let minute = |key| minute_of_week(window.get(key), zone);
-        minute("startTime")
-            .zip(minute("endTime"))
-            .is_some_and(|(start, end)| start != end)
-    };
-    (!hours.weekly.iter().all(opens)).then_some(WEEKLY_WINDOW_EMPTY)
+/// can.
+fn hours_refusal(hours: Option<&Value>, timezone: Option<&str>) -> Option<&'static str> {
+    hours_problem(hours, timezone).map(|problem| match problem {
+        HoursProblem::NotSet => HOURS_NOT_SET,
+        HoursProblem::NoTimezone => TIMEZONE_NOT_SET,
+        HoursProblem::EmptyDailyWindow => DAILY_WINDOW_EMPTY,
+        HoursProblem::NoWeeklyWindows => NO_WEEKLY_WINDOWS,
+        HoursProblem::EmptyWeeklyWindow => WEEKLY_WINDOW_EMPTY,
+    })
 }
 
 /// A hold time a write names is whole minutes within its bounds, or empty for the default. A
@@ -402,7 +384,7 @@ mod tests {
                 Some(HOURS_NOT_SET),
             ),
         ] {
-            assert_eq!(hours_problem(Some(&hours), timezone), problem, "{hours}");
+            assert_eq!(hours_refusal(Some(&hours), timezone), problem, "{hours}");
         }
     }
 

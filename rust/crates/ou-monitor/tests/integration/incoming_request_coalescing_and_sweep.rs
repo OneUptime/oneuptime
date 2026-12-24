@@ -1,13 +1,18 @@
 //! Live PostgreSQL + Valkey + ClickHouse integration tests for Incoming Request
 //! coalescing, skipped-request logging, Valkey arrival tracking, restart grace,
 //! evaluation skip caching, lock renewal, and horizontal heartbeat sweep fan-out
-//! (#14140, #14207, #14216).
+//! (#14140, #14207, #14216). What waits for its turn does so on a server without
+//! Valkey as well (#17510).
 
+use crate::silent_servers::look_for_silent_servers;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use fred::interfaces::KeysInterface;
 use ou_base_api::InMemoryAuthResolver;
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, LockLease, ValkeyCacheBackend};
+use ou_cache::testing::each_server_cache;
+use ou_cache::{
+    CacheBackend, DistributedLock, LocalCacheBackend, LockLease, ServerCache, ValkeyCacheBackend,
+};
 use ou_config::EnvSource;
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -33,10 +38,11 @@ use ou_monitor::incoming_request_stores::{
     PendingRequestLimits,
 };
 use ou_monitor::incoming_secrets::SecretGate;
-use ou_monitor::ingest_jobs::{jobs, register, IngestJob, QUEUE};
+use ou_monitor::ingest_jobs::{incoming_request_pending_job, jobs, register, IngestJob, QUEUE};
 use ou_monitor::lock_renewal::LockLeaseRenewer;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::records::MonitorRecords;
+use ou_monitor::telemetry_monitor::CheckServerOnlineStatusExecutor;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
@@ -46,6 +52,7 @@ use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDisp
 use ou_workers::queues::QueueName;
 use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerConfig, WorkerRuntime};
 use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -73,6 +80,52 @@ async fn connect_valkey() -> Result<Option<Arc<ValkeyCacheBackend>>, Box<dyn Err
         return Ok(None);
     };
     Ok(Some(Arc::new(ValkeyCacheBackend::connect(&url).await?)))
+}
+
+/// What a server keeps of incoming requests, by the cache it has.
+struct Kept {
+    pending: IncomingRequestPendingStore,
+    received_at: IncomingRequestReceivedAtStore,
+    latest_payload: IncomingRequestLatestPayloadStore,
+}
+
+impl Kept {
+    fn on(server: &Arc<dyn ServerCache>, pool: &PgPool) -> Self {
+        let limits = PendingRequestLimits::default();
+        match server.as_valkey().map(ValkeyCacheBackend::client) {
+            Some(valkey) => Self {
+                pending: IncomingRequestPendingStore::valkey(valkey.clone(), limits),
+                received_at: IncomingRequestReceivedAtStore::valkey(valkey.clone()),
+                latest_payload: IncomingRequestLatestPayloadStore::valkey(valkey.clone()),
+            },
+            None => Self {
+                pending: IncomingRequestPendingStore::postgres(pool.clone(), limits),
+                received_at: IncomingRequestReceivedAtStore::in_memory(),
+                latest_payload: IncomingRequestLatestPayloadStore::in_memory(),
+            },
+        }
+    }
+}
+
+/// Leaves nothing in Valkey of the list of a monitor, by its key's hash.
+async fn forget_list(server: &Arc<dyn ServerCache>, hash: &str) -> TestResult {
+    server
+        .delete(&IncomingRequestPendingStore::get_list_key(hash))
+        .await?;
+    server
+        .delete(&IncomingRequestPendingStore::get_requests_key(hash))
+        .await?;
+    Ok(())
+}
+
+/// How many jobs wait to work through a monitor's requests.
+async fn queued_pending_jobs(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "queue" = 'MonitorIngest' AND "payload"->>'jobName' = $1 AND "status" = 'queued'"#,
+    )
+    .bind(jobs::INCOMING_REQUEST_PENDING)
+    .fetch_one(pool)
+    .await
 }
 
 async fn seed_project_with_statuses(pool: &PgPool) -> Result<(Uuid, Uuid, Uuid), sqlx::Error> {
@@ -199,6 +252,42 @@ fn heartbeat_steps(minutes: i64) -> Value {
                                         "monitorStatusId": UP
                                     }
                                 }
+                            ]
+                        }
+                    }
+                }
+            }]
+        }
+    })
+}
+
+fn server_steps() -> Value {
+    let criteria = |criteria_id: &str, is_online: &str, status: &str| {
+        json!({
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+                "id": criteria_id,
+                "name": status,
+                "filterCondition": "All",
+                "filters": [{ "checkOn": "Is Online", "filterType": is_online }],
+                "changeMonitorStatus": true,
+                "monitorStatusId": status
+            }
+        })
+    };
+    json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [
+                                criteria(OFFLINE_CRITERIA, "False", DOWN),
+                                criteria(ONLINE_CRITERIA, "True", UP),
                             ]
                         }
                     }
@@ -493,15 +582,20 @@ impl LockLeaseRenewer for CountingRenewer {
 #[tokio::test]
 async fn grouped_monitor_evaluates_fifo_logs_skipped_requests_and_caps_per_job() -> TestResult {
     ou_testkit::trace_everything();
+    for server in each_server_cache().await? {
+        grouped_monitor_on(server).await?;
+    }
+    Ok(())
+}
+
+async fn grouped_monitor_on(server: Arc<dyn ServerCache>) -> TestResult {
     let Some((_pg_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
     let Some((_ch_db, ch_client)) = fresh_clickhouse_tables(&["MonitorLogV4"]).await? else {
         return Ok(());
     };
-    let Some(valkey) = connect_valkey().await? else {
-        return Ok(());
-    };
+    let kept = Kept::on(&server, &pool);
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
 
     let secret = format!("enc-{}", Uuid::new_v4());
@@ -514,15 +608,11 @@ async fn grouped_monitor_evaluates_fifo_logs_skipped_requests_and_caps_per_job()
     let evaluator = build_evaluator(
         &pool,
         Arc::new(CoreStatusWriter::new(domain_state)),
-        Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>),
+        Some(Arc::clone(&server) as Arc<dyn CacheBackend>),
     )?
     .with_clickhouse(ch_client.clone());
 
-    let pending_store = IncomingRequestPendingStore::valkey(
-        valkey.client().clone(),
-        PendingRequestLimits::default(),
-    );
-    let received_at_store = IncomingRequestReceivedAtStore::valkey(valkey.client().clone());
+    let pending_store = kept.pending;
     let sink: Arc<dyn MonitorIngestQueueSink> =
         Arc::new(PgMonitorIngestQueueSink::new(pool.clone()));
 
@@ -531,8 +621,8 @@ async fn grouped_monitor_evaluates_fifo_logs_skipped_requests_and_caps_per_job()
         MonitorKeys::new(pool.clone(), key_secrets),
         SecretGate::new(pool.clone(), KeySecrets::new(secret, None), None),
     )
-    .with_known_keys(KnownKeys::new(Arc::clone(&valkey) as Arc<dyn CacheBackend>))
-    .with_received_at_store(received_at_store);
+    .with_known_keys(KnownKeys::new(Arc::clone(&server) as Arc<dyn CacheBackend>))
+    .with_received_at_store(kept.received_at);
     // Cap at 1 request per job so we also verify re-enqueueing remaining work!
     let pending_job = Arc::new(
         IncomingRequestPendingJob::new(
@@ -586,14 +676,9 @@ async fn grouped_monitor_evaluates_fifo_logs_skipped_requests_and_caps_per_job()
         .await?;
     assert!(eval1.is_some());
 
-    let queued_pending: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "queue" = 'MonitorIngest' AND "payload"->>'jobName' = $1 AND "status" = 'queued'"#,
-    )
-    .bind(jobs::INCOMING_REQUEST_PENDING)
-    .fetch_one(&pool)
-    .await?;
     assert_eq!(
-        queued_pending, 1,
+        queued_pending_jobs(&pool).await?,
+        1,
         "max_requests_per_job=1 must re-enqueue the monitor's pending job for remaining requests"
     );
 
@@ -687,30 +772,27 @@ async fn grouped_monitor_evaluates_fifo_logs_skipped_requests_and_caps_per_job()
         "skipped counter must be cleared after req-3 reports it"
     );
 
-    // Cleanup Valkey keys.
-    let _: i64 = valkey
-        .client()
-        .del(vec![
-            IncomingRequestPendingStore::get_list_key(&hash),
-            IncomingRequestPendingStore::get_requests_key(&hash),
-        ])
-        .await?;
-    Ok(())
+    forget_list(&server, &hash).await
 }
 
 #[tokio::test]
 async fn ungrouped_evaluates_newest_only_and_supports_legacy_coalesced_and_failure_eviction(
 ) -> TestResult {
     ou_testkit::trace_everything();
+    for server in each_server_cache().await? {
+        ungrouped_monitor_on(server).await?;
+    }
+    Ok(())
+}
+
+async fn ungrouped_monitor_on(server: Arc<dyn ServerCache>) -> TestResult {
     let Some((_pg_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
     let Some((_ch_db, ch_client)) = fresh_clickhouse_tables(&["MonitorLogV4"]).await? else {
         return Ok(());
     };
-    let Some(valkey) = connect_valkey().await? else {
-        return Ok(());
-    };
+    let kept = Kept::on(&server, &pool);
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
 
     let secret = format!("enc-{}", Uuid::new_v4());
@@ -728,15 +810,12 @@ async fn ungrouped_evaluates_newest_only_and_supports_legacy_coalesced_and_failu
     let evaluator = build_evaluator(
         &pool,
         status_writer,
-        Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>),
+        Some(Arc::clone(&server) as Arc<dyn CacheBackend>),
     )?
     .with_clickhouse(ch_client.clone());
 
-    let pending_store = IncomingRequestPendingStore::valkey(
-        valkey.client().clone(),
-        PendingRequestLimits::default(),
-    );
-    let latest_payload_store = IncomingRequestLatestPayloadStore::valkey(valkey.client().clone());
+    let pending_store = kept.pending;
+    let latest_payload_store = kept.latest_payload;
     let sink: Arc<dyn MonitorIngestQueueSink> =
         Arc::new(PgMonitorIngestQueueSink::new(pool.clone()));
 
@@ -870,14 +949,177 @@ async fn ungrouped_evaluates_newest_only_and_supports_legacy_coalesced_and_failu
         assert_eq!(said.len(), usize::from(is_given_up), "attempt {attempt}");
     }
 
-    // Cleanup Valkey keys.
-    let _: i64 = valkey
-        .client()
-        .del(vec![
-            IncomingRequestPendingStore::get_list_key(&hash),
-            IncomingRequestPendingStore::get_requests_key(&hash),
-        ])
+    forget_list(&server, &hash).await
+}
+
+/// The job that works through a monitor's waiting requests, which finds the monitor in the
+/// database of `monitors`.
+fn pending_job(
+    pool: &PgPool,
+    monitors: &PgPool,
+    evaluator: &PgMonitorEvaluator,
+    key_secrets: &KeySecrets,
+    store: IncomingRequestPendingStore,
+) -> Arc<dyn IngestJob> {
+    Arc::new(IncomingRequestPendingJob::new(
+        pool.clone(),
+        IncomingRequestJob::new(
+            evaluator.clone(),
+            MonitorKeys::new(monitors.clone(), key_secrets.clone()),
+            SecretGate::new(monitors.clone(), key_secrets.clone(), None),
+        ),
+        store,
+        Arc::new(PgMonitorIngestQueueSink::new(pool.clone())),
+    ))
+}
+
+/// A request with its sender's `status`, as the endpoint keeps it.
+fn request_saying(key: &str, status: &str) -> Value {
+    json!({
+        "secretKey": key,
+        "requestHeaders": {},
+        "requestBody": { "status": status },
+        "requestMethod": "POST",
+        "ingestionTimestamp": iso(Utc::now()),
+        "presentedSecretHashes": [],
+    })
+}
+
+/// A server that is killed between taking a request and queueing its job, or whose last attempt
+/// at one failed while PostgreSQL was away, leaves it waiting with no job. The next sweep queues
+/// one, also when the server has a Valkey since (#17510).
+#[tokio::test]
+async fn a_request_left_waiting_without_a_job_is_evaluated_after_the_next_sweep() -> TestResult {
+    ou_testkit::trace_everything();
+    for server in each_server_cache().await? {
+        a_request_left_waiting_on(server).await?;
+    }
+    Ok(())
+}
+
+async fn a_request_left_waiting_on(server: Arc<dyn ServerCache>) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let secret = format!("enc-{}", Uuid::new_v4());
+    let key_secrets = KeySecrets::new(secret.clone(), None);
+    let (project, _, _) = seed_project_with_statuses(&pool).await?;
+    let (monitor, key) =
+        seed_monitor_with_key(&pool, project, &ungrouped_body_steps(), UP, &secret).await?;
+    let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
+    let (store, domain_state) = build_domain(&pool);
+    let cache = Arc::clone(&server) as Arc<dyn CacheBackend>;
+    let evaluator = build_evaluator(
+        &pool,
+        Arc::new(CoreStatusWriter::new(domain_state)),
+        Some(Arc::clone(&cache)),
+    )?;
+    let kept_here = Kept::on(&server, &pool).pending;
+    // A lock of its own: the tests share one Valkey, where another one's sweep may hold it.
+    let sweep = CheckHeartbeat::new(
+        pool.clone(),
+        evaluator.clone(),
+        Arc::clone(&cache),
+        Arc::new(LocalCacheBackend::new(1)),
+    )
+    .with_known_keys(KnownKeys::new(cache), key_secrets.clone())
+    .with_pending_store(kept_here.clone())
+    .with_sweep_queue(Arc::new(PgMonitorIngestQueueSink::new(pool.clone())));
+    let job = pending_job(&pool, &pool, &evaluator, &key_secrets, kept_here.clone());
+    let runtime = build_worker_runtime(&pool, &[job]).await?;
+
+    // Where a server without Valkey left them, and where this one keeps them.
+    let left_by_another =
+        IncomingRequestPendingStore::postgres(pool.clone(), PendingRequestLimits::default());
+    for (left_in, statuses, judged) in [
+        (&left_by_another, ["up", "down"], DOWN),
+        (&kept_here, ["down", "up"], UP),
+    ] {
+        for (number, status) in statuses.into_iter().enumerate() {
+            left_in
+                .push(
+                    &key,
+                    &format!("r{number}"),
+                    &request_saying(&key, status),
+                    None,
+                )
+                .await?;
+        }
+        assert_eq!(queued_pending_jobs(&pool).await?, 0);
+
+        for _ in 0..2 {
+            sweep
+                .sweep(&sweep_context(JobDeadline::none()), Utc::now())
+                .await?;
+            assert_eq!(queued_pending_jobs(&pool).await?, 1);
+        }
+        assert!(matches!(
+            runtime.process_next_job(QUEUE).await?,
+            Some(JobProcessOutcome::OneOff {
+                succeeded: true,
+                ..
+            })
+        ));
+        assert_eq!(status_of(&store, monitor).await?, judged);
+        for store in [&left_by_another, &kept_here] {
+            assert!(!store.has_pending(&hash).await?);
+        }
+    }
+
+    // Nothing waits any more, so nothing is queued.
+    sweep
+        .sweep(&sweep_context(JobDeadline::none()), Utc::now())
         .await?;
+    assert_eq!(queued_pending_jobs(&pool).await?, 0);
+    forget_list(&server, &hash).await
+}
+
+#[tokio::test]
+async fn a_request_that_waits_for_its_next_attempt_is_evaluated_after_a_restart() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let secret = format!("enc-{}", Uuid::new_v4());
+    let key_secrets = KeySecrets::new(secret.clone(), None);
+    let (project, _, _) = seed_project_with_statuses(&pool).await?;
+    let (monitor, key) =
+        seed_monitor_with_key(&pool, project, &ungrouped_body_steps(), UP, &secret).await?;
+    let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
+    let (store, domain_state) = build_domain(&pool);
+    let evaluator = build_evaluator(&pool, Arc::new(CoreStatusWriter::new(domain_state)), None)?;
+    let does_not_answer = PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(1))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+
+    // Each server has stores and workers of its own. The first finds no database when it is to
+    // evaluate the request, and is stopped before it tries again.
+    for (monitors, answers, status) in [(&does_not_answer, false, UP), (&pool, true, DOWN)] {
+        let pending_store =
+            IncomingRequestPendingStore::postgres(pool.clone(), PendingRequestLimits::default());
+        let job = pending_job(
+            &pool,
+            monitors,
+            &evaluator,
+            &key_secrets,
+            pending_store.clone(),
+        );
+        let runtime = build_worker_runtime(&pool, &[job]).await?;
+        if !answers {
+            let request = request_saying(&key, "down");
+            pending_store.push(&key, "r1", &request, None).await?;
+            PgMonitorIngestQueueSink::new(pool.clone())
+                .enqueue(&incoming_request_pending_job(&hash, Duration::ZERO))
+                .await?;
+        }
+        assert!(matches!(
+            runtime.process_next_job(QUEUE).await?,
+            Some(JobProcessOutcome::OneOff { succeeded, .. }) if succeeded == answers
+        ));
+        assert_eq!(status_of(&store, monitor).await?, status);
+        assert_eq!(pending_store.has_pending(&hash).await?, !answers);
+        assert_eq!(queued_pending_jobs(&pool).await?, i64::from(!answers));
+        sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = now() WHERE "status" = 'queued'"#)
+            .execute(&pool)
+            .await?;
+    }
     Ok(())
 }
 
@@ -1088,6 +1330,115 @@ async fn heartbeat_sweep_uses_valkey_arrivals_skip_cache_grace_lock_renewal_and_
         .collect();
     if !del_keys.is_empty() {
         let _: i64 = valkey.client().del(del_keys).await?;
+    }
+    Ok(())
+}
+
+/// The evaluator of a server without Valkey as it starts: it remembers nothing yet.
+fn just_started(
+    pool: &PgPool,
+    domain_state: &Arc<CoreDomainState>,
+) -> Result<(PgMonitorEvaluator, Arc<LocalCacheBackend>), Box<dyn Error>> {
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+    let status = Arc::new(CoreStatusWriter::new(Arc::clone(domain_state)));
+    let evaluator = build_evaluator(
+        pool,
+        status,
+        Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+    )?;
+    Ok((evaluator, cache))
+}
+
+#[tokio::test]
+async fn a_server_that_reported_until_a_restart_is_not_offline_after_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (project, _, _) = seed_project_with_statuses(&pool).await?;
+    let (store, domain_state) = build_domain(&pool);
+
+    for (seconds_ago, status) in [(185, UP), (290, UP), (301, DOWN)] {
+        let (monitor, _) =
+            seed_monitor_with_key(&pool, project, &server_steps(), UP, "secret").await?;
+        sqlx::query(r#"UPDATE "Monitor" SET "monitorType" = 'Server' WHERE "_id" = $1"#)
+            .bind(monitor)
+            .execute(&pool)
+            .await?;
+
+        // Its agent reports every minute, and only the first of these reports is written to its
+        // row.
+        let (before, _) = just_started(&pool, &domain_state)?;
+        let first_report = Utc::now() - ChronoDuration::seconds(seconds_ago);
+        for seconds in [0, 59, 118] {
+            let at = first_report + ChronoDuration::seconds(seconds);
+            let report = json!({
+                "monitorId": monitor.to_string(),
+                "projectId": project.to_string(),
+                "hostname": "web-1",
+                "requestReceivedAt": iso(at),
+            });
+            before.evaluate_server_monitor(&report, None, at).await?;
+        }
+        let written: DateTime<Utc> = sqlx::query_scalar(
+            r#"SELECT "serverMonitorRequestReceivedAt" FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(iso(written), iso(first_report));
+
+        let (after, cache) = just_started(&pool, &domain_state)?;
+        let check = CheckServerOnlineStatusExecutor::new(
+            pool.clone(),
+            after,
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            cache,
+        );
+        look_for_silent_servers(&check, JobDeadline::none()).await?;
+        assert_eq!(status_of(&store, monitor).await?, status, "{seconds_ago} s");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_overdue_heartbeat_is_noticed_right_after_a_restart() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (project, _, _) = seed_project_with_statuses(&pool).await?;
+    let (store, domain_state) = build_domain(&pool);
+    let (evaluator, cache) = just_started(&pool, &domain_state)?;
+    let sweep = CheckHeartbeat::new(
+        pool.clone(),
+        evaluator,
+        Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        cache,
+    )
+    .with_received_at_store(IncomingRequestReceivedAtStore::in_memory())
+    .with_inline_only(true);
+
+    // A request every 10 minutes is expected, and what comes is written every 2 minutes.
+    let now = Utc::now();
+    let mut monitors = Vec::new();
+    for seconds_ago in [721, 719] {
+        let (monitor, _) =
+            seed_monitor_with_key(&pool, project, &heartbeat_steps(10), UP, "secret").await?;
+        let received_at = now - ChronoDuration::seconds(seconds_ago);
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "incomingMonitorRequestAsReceived" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .bind(json!({ "incomingRequestReceivedAt": iso(received_at) }))
+        .execute(&pool)
+        .await?;
+        monitors.push(monitor);
+    }
+    for (seconds, statuses) in [(0, [DOWN, UP]), (2, [DOWN, DOWN])] {
+        sweep
+            .sweep(
+                &sweep_context(JobDeadline::none()),
+                now + ChronoDuration::seconds(seconds),
+            )
+            .await?;
+        for (monitor, status) in monitors.iter().zip(statuses) {
+            assert_eq!(status_of(&store, *monitor).await?, status, "{seconds} s");
+        }
     }
     Ok(())
 }

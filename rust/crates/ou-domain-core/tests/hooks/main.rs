@@ -3,8 +3,10 @@
 //! on a live PostgreSQL: what Node's services refused is refused in their words, and what they
 //! tidied is saved tidied.
 
+mod alert_policies;
 mod api;
 mod baseline_alerts;
+mod call_sms_settings;
 mod connection_tests;
 mod hosts;
 mod infra;
@@ -15,4 +17,5 @@ mod openstack;
 mod probe_work;
 mod storage_arrays;
 mod vcenters;
+mod video_calls;
 mod xcp_ng;

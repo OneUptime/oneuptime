@@ -5,8 +5,8 @@
 //! A push is given the series the agent's exporter sends, under the exporter's names and
 //! labels, so the pages, the monitors and the inventory read one kind of cluster. And as a
 //! node that died sends nothing, its siblings say it for it: each push keeps its node's
-//! liveness in Valkey, and the ones still heard add `pve_up` 0 for a node that has been
-//! silent for two minutes.
+//! liveness in the server's cache, and the ones still heard add `pve_up` 0 for a node that
+//! has been silent for two minutes.
 
 use super::container_host::{parse_id, InventoryWriteError};
 use super::heartbeat;
@@ -17,9 +17,9 @@ use crate::otlp_codec::{
     OtlpMetricData, ResourceMetrics, ScopeMetrics,
 };
 use crate::pipelines::trim_js;
+use crate::server_cache::server_cache;
 use crate::ttl_cache::TtlCache;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_cache::CacheBackend;
 use parking_lot::Mutex;
 use sha1::{Digest, Sha1};
 use sqlx::{PgPool, Row};
@@ -726,7 +726,8 @@ pub fn clear_roster_cache() {
 }
 
 /// `recordProxmoxNodePushAndFindSilentNodes`: keeps this node's push, and the siblings it
-/// finds silent. Without Valkey nothing is known of the siblings, so nothing is said.
+/// finds silent. While the server's cache does not answer nothing is known of the siblings, so
+/// nothing is said.
 async fn record_push_and_find_silent_nodes(
     pool: &PgPool,
     project_id: &str,
@@ -734,18 +735,16 @@ async fn record_push_and_find_silent_nodes(
     self_node: &str,
     reporter_time_ms: i64,
 ) -> Result<Option<(Vec<String>, usize)>, InventoryWriteError> {
-    let Some(valkey) = heartbeat::valkey() else {
-        return Ok(None);
-    };
+    let cache = server_cache();
     let now_ms = Utc::now().timestamp_millis();
     let key = |node: &str| format!("{LIVENESS_NAMESPACE}-{project_id}:{cluster_id}:{node}");
-    let Ok(previous) = valkey.get(&key(self_node)).await else {
+    let Ok(previous) = cache.get(&key(self_node)).await else {
         return Ok(None);
     };
     let current =
         NodeLiveness::after_push(previous.as_deref().and_then(NodeLiveness::parse), now_ms);
     let kept_for = Duration::from_millis(NODE_SILENCE_MS.unsigned_abs());
-    if valkey
+    if cache
         .set(&key(self_node), current.text(), kept_for)
         .await
         .is_err()
@@ -769,7 +768,7 @@ async fn record_push_and_find_silent_nodes(
     }
     let mut liveness = BTreeMap::from([(self_node.to_string(), current)]);
     for node in roster.iter().filter(|node| node.name != self_node) {
-        let Ok(text) = valkey.get(&key(&node.name)).await else {
+        let Ok(text) = cache.get(&key(&node.name)).await else {
             return Ok(None);
         };
         if let Some(known) = text.as_deref().and_then(NodeLiveness::parse) {
@@ -916,7 +915,7 @@ pub async fn adopt_nodes(
     .await;
     if let Err(err) = adopted {
         if claimed == Some(true) {
-            heartbeat::release_claim(&fence).await;
+            heartbeat::release_claims(&[&fence]).await;
         }
         tracing::warn!("Proxmox native-push node adoption failed for cluster {cluster_id}: {err}");
     }
@@ -927,9 +926,12 @@ mod tests {
     use super::*;
     use crate::otlp_codec::OtlpResource;
     use chrono::TimeZone;
-    use ou_cache::ValkeyCacheBackend;
+    use ou_cache::testing::{each_server_cache, ValkeyAway};
+    use ou_cache::ServerCache;
     use std::sync::Arc;
     use uuid::Uuid;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn kv(k: &str, v: &str) -> KeyValue {
         KeyValue {
@@ -1263,153 +1265,185 @@ mod tests {
         .is_none());
     }
 
-    #[tokio::test]
-    async fn silent_node_reports_mark_offline_and_adopt_nodes_work_on_live_postgres_and_valkey(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
-        let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-            return Ok(());
-        };
-        let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
-        heartbeat::configure(Some(Arc::clone(&valkey)));
+    /// A cluster of three nodes: pve1 seen now, pve2 ten minutes ago, and pve3 a minute ago, by
+    /// an agent.
+    struct Cluster {
+        project_id: String,
+        cluster_id: String,
+        silent: Uuid,
+        of_the_agent: Uuid,
+        now: DateTime<Utc>,
+    }
 
-        let project_id = Uuid::new_v4();
-        let cluster_id = Uuid::new_v4();
-        let node_live_id = Uuid::new_v4();
-        let node_silent_id = Uuid::new_v4();
-        let node_agent_id = Uuid::new_v4();
-        let now = Utc::now();
-        let now_ms = now.timestamp_millis();
-
-        let mut tx = pool.begin().await?;
-        sqlx::query("SET LOCAL session_replication_role = replica")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            r#"INSERT INTO "ProxmoxCluster"
-               ("_id", "projectId", "name", "slug", "aiRemediationMode", "isAiInvestigationEnabled", "isArchived", "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, 'pve-native-test', $3, 'Disabled', FALSE, FALSE, 1, NOW(), NOW())"#,
-        )
-        .bind(cluster_id)
-        .bind(project_id)
-        .bind(format!("pve-native-{}", cluster_id.simple()))
-        .execute(&mut *tx)
-        .await?;
-
-        for (id, ext, name, is_native, is_up, seen_at) in [
-            (node_live_id, "node/pve1", "pve1", true, true, now),
-            (
-                node_silent_id,
-                "node/pve2",
-                "pve2",
-                true,
-                true,
-                now - ChronoDuration::seconds(600),
-            ),
-            (
-                node_agent_id,
-                "node/pve3",
-                "pve3",
-                false,
-                true,
-                now - ChronoDuration::seconds(60),
-            ),
-        ] {
+    impl Cluster {
+        async fn seed(pool: &PgPool) -> Result<Self, sqlx::Error> {
+            let (project_id, cluster_id) = (Uuid::new_v4(), Uuid::new_v4());
+            let (silent, of_the_agent) = (Uuid::new_v4(), Uuid::new_v4());
+            let now = Utc::now();
+            let mut tx = pool.begin().await?;
+            sqlx::query("SET LOCAL session_replication_role = replica")
+                .execute(&mut *tx)
+                .await?;
             sqlx::query(
-                r#"INSERT INTO "ProxmoxResource"
-                   ("_id", "projectId", "proxmoxClusterId", "kind", "externalId", "name", "isUp", "isNativePush", "lastSeenAt", "version", "createdAt", "updatedAt")
-                   VALUES ($1, $2, $3, 'Node', $4, $5, $6, $7, $8, 1, NOW(), NOW())"#,
+                r#"INSERT INTO "ProxmoxCluster"
+                   ("_id", "projectId", "name", "slug", "aiRemediationMode", "isAiInvestigationEnabled", "isArchived", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, 'pve-native-test', $3, 'Disabled', FALSE, FALSE, 1, NOW(), NOW())"#,
             )
-            .bind(id)
-            .bind(project_id)
             .bind(cluster_id)
-            .bind(ext)
-            .bind(name)
-            .bind(is_up)
-            .bind(is_native)
-            .bind(seen_at)
+            .bind(project_id)
+            .bind(format!("pve-native-{}", cluster_id.simple()))
             .execute(&mut *tx)
             .await?;
-        }
-        tx.commit().await?;
-
-        let pid_s = project_id.to_string();
-        let cid_s = cluster_id.to_string();
-
-        // Adopt non-native node as native push, then second call hits Valkey fence.
-        adopt_nodes(&pool, &pid_s, &cid_s, now).await;
-        adopt_nodes(&pool, &pid_s, &cid_s, now).await;
-        let adopted: bool =
-            sqlx::query_scalar(r#"SELECT "isNativePush" FROM "ProxmoxResource" WHERE "_id" = $1"#)
-                .bind(node_agent_id)
-                .fetch_one(&pool)
+            for (id, name, is_native, seconds_ago) in [
+                (Uuid::new_v4(), "pve1", true, 0),
+                (silent, "pve2", true, 600),
+                (of_the_agent, "pve3", false, 60),
+            ] {
+                sqlx::query(
+                    r#"INSERT INTO "ProxmoxResource"
+                       ("_id", "projectId", "proxmoxClusterId", "kind", "externalId", "name", "isUp", "isNativePush", "lastSeenAt", "version", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, 'Node', 'node/' || $4, $4, TRUE, $5, $6, 1, NOW(), NOW())"#,
+                )
+                .bind(id)
+                .bind(project_id)
+                .bind(cluster_id)
+                .bind(name)
+                .bind(is_native)
+                .bind(now - ChronoDuration::seconds(seconds_ago))
+                .execute(&mut *tx)
                 .await?;
-        assert!(adopted);
-
-        // Pre-seed established streak for pve1 in Valkey so append_silent_node_reports detects pve2.
-        let pve1_key = format!("{LIVENESS_NAMESPACE}-{pid_s}:{cid_s}:pve1");
-        let established = NodeLiveness {
-            streak_start_ms: now_ms - NODE_SILENCE_MS - 30_000,
-            last_push_ms: now_ms - 10_000,
-        };
-        valkey
-            .set(&pve1_key, established.text(), Duration::from_secs(120))
-            .await?;
-
-        let ts_ns = u64::try_from(now.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0);
-        let mut rm = ResourceMetrics {
-            resource: Some(OtlpResource {
-                attributes: vec![
-                    kv("service.name", NATIVE_PUSH_SERVICE_NAME),
-                    kv("proxmox.cluster", "pve-native-test"),
-                    kv("proxmox.node", "pve1"),
-                ],
-                ..OtlpResource::default()
-            }),
-            scope_metrics: vec![ScopeMetrics {
-                metrics: vec![gauge_metric(
-                    "proxmox_node_uptime",
-                    600.0,
-                    ts_ns,
-                    &[("node", "pve1")],
-                )],
-                ..ScopeMetrics::default()
-            }],
-            ..ResourceMetrics::default()
-        };
-        assert!(normalize(&mut rm));
-
-        let mut reports: BTreeMap<String, SilentNodeReport> = BTreeMap::new();
-        append_silent_node_reports(&pool, &pid_s, &cid_s, &mut rm, &mut reports).await;
-        assert!(
-            reports
-                .get(&cid_s)
-                .is_some_and(|r| r.nodes.contains("pve2")),
-            "reports={reports:?}"
-        );
-
-        // Mark silent node offline on PG and verify isUp = false.
-        if let Some(report) = reports.get(&cid_s) {
-            mark_silent_nodes_offline(&pool, &pid_s, &cid_s, report).await;
+            }
+            tx.commit().await?;
+            Ok(Self {
+                project_id: project_id.to_string(),
+                cluster_id: cluster_id.to_string(),
+                silent,
+                of_the_agent,
+                now,
+            })
         }
-        let is_up: Option<bool> =
+
+        /// What `cache` holds of pve1, which has pushed for longer than silence takes.
+        async fn pve1_has_pushed(&self, cache: &dyn ServerCache) -> TestResult {
+            let now_ms = self.now.timestamp_millis();
+            let established = NodeLiveness {
+                streak_start_ms: now_ms - NODE_SILENCE_MS - 30_000,
+                last_push_ms: now_ms - 10_000,
+            };
+            let key = format!(
+                "{LIVENESS_NAMESPACE}-{}:{}:pve1",
+                self.project_id, self.cluster_id
+            );
+            cache
+                .set(&key, established.text(), Duration::from_secs(120))
+                .await?;
+            Ok(())
+        }
+
+        /// What pve1's next push says of its siblings, and how many series it then holds.
+        async fn pve1_pushes(
+            &self,
+            pool: &PgPool,
+        ) -> (BTreeMap<String, SilentNodeReport>, usize, usize) {
+            let at = u64::try_from(self.now.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0);
+            let mut push = ResourceMetrics {
+                resource: Some(OtlpResource {
+                    attributes: vec![
+                        kv("service.name", NATIVE_PUSH_SERVICE_NAME),
+                        kv("proxmox.cluster", "pve-native-test"),
+                        kv("proxmox.node", "pve1"),
+                    ],
+                    ..OtlpResource::default()
+                }),
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![gauge_metric(
+                        "proxmox_node_uptime",
+                        600.0,
+                        at,
+                        &[("node", "pve1")],
+                    )],
+                    ..ScopeMetrics::default()
+                }],
+                ..ResourceMetrics::default()
+            };
+            assert!(normalize(&mut push));
+            let points = |push: &ResourceMetrics| {
+                push.scope_metrics
+                    .iter()
+                    .flat_map(|scope| &scope.metrics)
+                    .map(|metric| number_points(metric).len())
+                    .sum::<usize>()
+            };
+            let before = points(&push);
+            let mut reports = BTreeMap::new();
+            append_silent_node_reports(
+                pool,
+                &self.project_id,
+                &self.cluster_id,
+                &mut push,
+                &mut reports,
+            )
+            .await;
+            (reports, before, points(&push))
+        }
+
+        async fn is_up(&self, pool: &PgPool, id: Uuid) -> Result<Option<bool>, sqlx::Error> {
             sqlx::query_scalar(r#"SELECT "isUp" FROM "ProxmoxResource" WHERE "_id" = $1"#)
-                .bind(node_silent_id)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(is_up, Some(false));
+                .bind(id)
+                .fetch_one(pool)
+                .await
+        }
+    }
 
-        // Clean up Valkey keys created by this test.
-        let _ = valkey.delete(&pve1_key).await;
-        let _ = valkey
-            .delete(&format!("proxmox-native-adopt-{cid_s}"))
-            .await;
-        let _ = valkey
-            .delete(&format!("proxmox-native-silent-{cid_s}"))
-            .await;
-        heartbeat::configure(None);
+    #[tokio::test]
+    async fn a_silent_node_is_reported_and_marked_offline_with_valkey_and_without() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        for cache in each_server_cache().await? {
+            crate::server_cache::configure(Arc::clone(&cache));
+            let cluster = Cluster::seed(&pool).await?;
+            let (project_id, cluster_id) = (&cluster.project_id, &cluster.cluster_id);
+
+            // The agent's node is the push's now; a second call in the same ten minutes does
+            // nothing.
+            adopt_nodes(&pool, project_id, cluster_id, cluster.now).await;
+            adopt_nodes(&pool, project_id, cluster_id, cluster.now).await;
+            let adopted: bool = sqlx::query_scalar(
+                r#"SELECT "isNativePush" FROM "ProxmoxResource" WHERE "_id" = $1"#,
+            )
+            .bind(cluster.of_the_agent)
+            .fetch_one(&pool)
+            .await?;
+            assert!(adopted);
+
+            cluster.pve1_has_pushed(cache.as_ref()).await?;
+            let (reports, before, after) = cluster.pve1_pushes(&pool).await;
+            let report = reports
+                .get(cluster_id)
+                .ok_or_else(|| format!("nothing was reported on {cache:?}"))?;
+            assert!(report.nodes.contains("pve2"), "{report:?} on {cache:?}");
+            assert!(after > before, "{before} points, then {after}");
+            mark_silent_nodes_offline(&pool, project_id, cluster_id, report).await;
+            assert_eq!(cluster.is_up(&pool, cluster.silent).await?, Some(false));
+
+            for key in [
+                format!("{LIVENESS_NAMESPACE}-{project_id}:{cluster_id}:pve1"),
+                format!("proxmox-native-adopt-{cluster_id}"),
+            ] {
+                cache.delete(&key).await?;
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn no_node_is_called_silent_while_valkey_does_not_answer() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        crate::server_cache::configure(Arc::new(ValkeyAway));
+        let cluster = Cluster::seed(&pool).await?;
+        let (reports, before, after) = cluster.pve1_pushes(&pool).await;
+        assert!(reports.is_empty(), "{reports:?}");
+        assert_eq!(after, before);
+        assert_eq!(cluster.is_up(&pool, cluster.silent).await?, Some(true));
         Ok(())
     }
 }

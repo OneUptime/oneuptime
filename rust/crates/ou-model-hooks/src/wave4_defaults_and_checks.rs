@@ -55,6 +55,7 @@ pub use incoming_request_secret::{
 use inventory_item::InventoryItemHooks;
 use measurements::{MeasurementHooks, MEASUREMENT_SPECS};
 use network_device_role::NetworkDeviceRoleHooks;
+pub use network_device_role::NETWORK_DEVICE_ROLE_ICONS;
 use on_call_rule::{OnCallRuleHooks, OnCallRuleKind};
 use user_notification_rule::UserNotificationRuleHooks;
 #[cfg(test)]

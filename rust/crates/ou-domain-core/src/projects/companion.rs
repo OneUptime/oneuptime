@@ -3,47 +3,11 @@
 use super::*;
 use crate::files_settings::is_channel_failing;
 use ou_db_pg::metadata::SCHEMA_TABLE_BILLING_GATES;
+use ou_db_pg::product_usage::{main_records, readable_usage, ProductUsage};
 
 // ============================================================================
 // Companion Project Routers (`ProjectCanSendAPI`, `ProjectProductsAPI`, ...)
 // ============================================================================
-
-/// The primary record table each product counts to know its minimum billing plan
-/// (`ProjectProductsService.PRODUCT_RECORD_MODELS`).
-const PRODUCT_RECORD_TABLES: &[(ProductKey, &str)] = &[
-    (ProductKey::Monitors, "Monitor"),
-    (ProductKey::Incidents, "Incident"),
-    (ProductKey::Alerts, "Alert"),
-    (ProductKey::OnCall, "OnCallDutyPolicy"),
-    (ProductKey::StatusPages, "StatusPage"),
-    (ProductKey::ScheduledMaintenance, "ScheduledMaintenance"),
-    (ProductKey::Slos, "ServiceLevelObjective"),
-    (ProductKey::AIInsights, "AIInsight"),
-    (ProductKey::Code, "CodeRepository"),
-    (ProductKey::Services, "Service"),
-    (ProductKey::Databases, "DatabaseServer"),
-    (ProductKey::Queues, "MessageQueue"),
-    (ProductKey::Rum, "RumApplication"),
-    (ProductKey::Hosts, "Host"),
-    (ProductKey::Kubernetes, "KubernetesCluster"),
-    (ProductKey::Docker, "DockerHost"),
-    (ProductKey::DockerSwarm, "DockerSwarmCluster"),
-    (ProductKey::Podman, "PodmanHost"),
-    (ProductKey::Proxmox, "ProxmoxCluster"),
-    (ProductKey::OpenStack, "OpenStackCloud"),
-    (ProductKey::VMware, "VMwareVCenter"),
-    (ProductKey::Ceph, "CephCluster"),
-    (ProductKey::StorageArrays, "StorageArray"),
-    (ProductKey::Network, "NetworkDevice"),
-    (ProductKey::IoT, "IoTFleet"),
-    (ProductKey::XcpNg, "XcpNgPool"),
-    (ProductKey::Cloud, "CloudConnection"),
-    (ProductKey::Serverless, "ServerlessFunction"),
-    (ProductKey::Dashboards, "Dashboard"),
-    (ProductKey::Workflows, "Workflow"),
-    (ProductKey::Runbooks, "Runbook"),
-    (ProductKey::Forms, "Form"),
-];
 
 pub(super) fn server_health_channel_failing(health: Option<&Value>, channel: &str) -> bool {
     is_channel_failing(
@@ -337,7 +301,7 @@ async fn compute_needed_plans(
     let Some(current_plan_name) = resolve_project_billing_plan_name(state, project).await else {
         return needed;
     };
-    for &(product, table_name) in PRODUCT_RECORD_TABLES {
+    for (product, table_name) in main_records() {
         let Some((_, gate, _)) = SCHEMA_TABLE_BILLING_GATES
             .iter()
             .find(|(tbl, _, _)| *tbl == table_name)
@@ -541,6 +505,41 @@ pub(super) fn build_product_settings_json(
     })
 }
 
+/// `usage` in the words the Dashboard reads (`toProductUsage`). Having no incidents is good news
+/// and not a step left undone.
+fn usage_words(usage: &ProductUsage) -> Map<String, Value> {
+    ProductKey::ALL
+        .iter()
+        .filter_map(|product| {
+            let word = match (usage.get(product)?, product) {
+                (true, _) => "in_use",
+                (
+                    false,
+                    ProductKey::Incidents
+                    | ProductKey::Alerts
+                    | ProductKey::ScheduledMaintenance
+                    | ProductKey::AIInsights,
+                ) => "nothing_yet",
+                (false, _) => "not_set_up",
+            };
+            Some((product.to_string(), json!(word)))
+        })
+        .collect()
+}
+
+/// What the project uses; nothing known when it could not be read, which leaves the menu without
+/// marks (`getProjectUsageSafely`).
+async fn project_usage(state: &CoreDomainState, project_id: &str) -> ProductUsage {
+    state
+        .store
+        .get_project_product_usage(project_id)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(project_id, %error, "Could not read what the project uses");
+            ProductUsage::new()
+        })
+}
+
 pub(super) async fn build_project_products_answer(
     state: &CoreDomainState,
     props: &ou_db_pg::InteractionProps,
@@ -566,17 +565,7 @@ pub(super) async fn build_project_products_answer(
         })
         .unwrap_or_default();
 
-    let usage_map = state
-        .store
-        .get_project_product_usage(project_id)
-        .await
-        .unwrap_or_default();
-    let mut usage_json = Map::new();
-    for key in ProductKey::ALL {
-        if usage_map.get(key.as_str()) == Some(&true) {
-            usage_json.insert(key.as_str().to_string(), json!("in-use"));
-        }
-    }
+    let usage = readable_usage(project_usage(state, project_id).await, props, project_id);
 
     let can_choose =
         props.is_master_admin || holds_any_of(props, project_id, CHOOSE_PRODUCTS_PERMISSIONS);
@@ -585,7 +574,9 @@ pub(super) async fn build_project_products_answer(
         hidden
             .iter()
             .filter(|k| {
-                usage_map.get(k.as_str()) == Some(&true) && !kept_hidden_with_data.contains(k)
+                usage.get(*k) == Some(&true)
+                    && !kept_hidden_with_data.contains(k)
+                    && !off_map.contains_key(*k)
             })
             .map(|k| k.as_str())
             .collect()
@@ -604,7 +595,7 @@ pub(super) async fn build_project_products_answer(
         "hidden": hidden.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
         "chosenBy": chosen_by,
         "pinned": pinned,
-        "usage": usage_json,
+        "usage": usage_words(&usage),
         "neededPlans": Value::Object(needed_plans),
         "canChooseProducts": can_choose,
         "hiddenWithData": hidden_with_data,
@@ -646,11 +637,7 @@ pub(super) async fn update_project_products_visibility(
     let off_map = compute_server_products_off(&state, &global);
     let mut project = require_project(&state, &project_id).await?;
     let (current_hidden, current_kept, _) = parse_project_product_settings(&project);
-    let usage_map = state
-        .store
-        .get_project_product_usage(&project_id)
-        .await
-        .unwrap_or_default();
+    let usage = project_usage(&state, &project_id).await;
 
     let assert_not_off = |product: ProductKey| -> Result<(), DomainError> {
         if let Some(&reason) = off_map.get(&product) {
@@ -685,7 +672,7 @@ pub(super) async fn update_project_products_visibility(
             let kept: Vec<ProductKey> = hidden
                 .iter()
                 .copied()
-                .filter(|k| usage_map.get(k.as_str()) == Some(&true))
+                .filter(|k| usage.get(k) == Some(&true))
                 .collect();
             (hidden, kept)
         }
@@ -722,7 +709,7 @@ pub(super) async fn update_project_products_visibility(
         let kept: Vec<ProductKey> = hidden
             .iter()
             .copied()
-            .filter(|k| usage_map.get(k.as_str()) == Some(&true))
+            .filter(|k| usage.get(k) == Some(&true))
             .collect();
         (hidden, kept)
     } else if let Some(products_val) = payload.get("products") {
@@ -775,7 +762,7 @@ pub(super) async fn update_project_products_visibility(
                 kept_set.remove(&k);
             } else {
                 hidden_set.insert(k);
-                if usage_map.get(k.as_str()) == Some(&true) {
+                if usage.get(&k) == Some(&true) {
                     kept_set.insert(k);
                 }
             }
@@ -825,7 +812,7 @@ pub(super) async fn update_project_products_visibility(
             kept_set.remove(&product);
         } else {
             hidden_set.insert(product);
-            if usage_map.get(product.as_str()) == Some(&true) {
+            if usage.get(&product) == Some(&true) {
                 kept_set.insert(product);
             }
         }

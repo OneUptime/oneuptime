@@ -9,6 +9,7 @@ mod deeply_nested_json;
 mod explicit_nulls;
 mod file_references;
 mod join_tables;
+mod kept_values;
 mod label_and_parent_scope;
 mod label_groups_live;
 mod migrations_before_applying;

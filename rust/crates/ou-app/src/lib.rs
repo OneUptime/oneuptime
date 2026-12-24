@@ -20,6 +20,9 @@
 //! and table by table, is in the log and at `/api/runtime-info` too, with
 //! the issue that tracks each gap ([`not_ported`]).
 
+// The background jobs' futures hold those of every crate below, deeper than rustc looks unasked.
+#![recursion_limit = "256"]
+
 mod accepted_batches;
 pub mod ai_billing;
 pub mod ai_events;

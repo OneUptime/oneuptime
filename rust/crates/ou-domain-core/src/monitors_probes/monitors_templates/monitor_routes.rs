@@ -539,7 +539,7 @@ pub(in super::super) async fn monitor_uptime_summary(
         &MONITOR_STATUS_TIMELINE,
         READ_MONITOR_HISTORY_REFUSED_MESSAGE,
     )?;
-    let (tz, tz_name) = parse_iana_timezone(qp.get("timezone").map(String::as_str))?;
+    let zone = parse_iana_timezone(qp.get("timezone").map(String::as_str))?;
     let read = DatabaseRequestType::Read;
     let _monitor = require_project_monitor(&state, &props, read, &project_id, &mid).await?;
     if !state
@@ -551,10 +551,11 @@ pub(in super::super) async fn monitor_uptime_summary(
             NOT_THIS_PROJECTS_DATA_MESSAGE.to_string(),
         ));
     }
-    let rows = state.store.list_monitor_timeline(&mid).await?;
+    let history = Span::history(state.now_ms(), zone);
+    let monitor = std::slice::from_ref(&mid);
+    let periods = state.store.list_status_periods(monitor, history).await?;
     let statuses = state.store.list_monitor_statuses(&project_id).await?;
-    let summary =
-        build_monitor_uptime_summary(&mid, tz, &tz_name, state.now_ms(), &rows, &statuses);
+    let summary = monitor_summary(&mid, zone, history, &periods, &statuses);
     Ok(no_cache_json(summary))
 }
 

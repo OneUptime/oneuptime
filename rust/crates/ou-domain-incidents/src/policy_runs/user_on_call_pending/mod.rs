@@ -2,22 +2,25 @@
 //! - `UserOnCallLog:ExecutePendingExecutions`
 //! - `UserOnCallLogTimeline:SettleStuckNotifications`
 //!
-//! Runs every minute over `"UserOnCallLog"` (`status IN ('Executing', 'Already Paged')`),
-//! evaluating each responder's due `"UserNotificationRule"` rows by `notifyAfterMinutes`
-//! and push-only `repeatEveryMinutes`, atomically claiming each execution in
-//! `"UserOnCallLog"."executedNotificationRules"` JSONB with Valkey crash-recovery
-//! claims (`on-call-rule-claims-in-flight-<logId>`), settling merged `Already Paged`
-//! pages via `evaluate_merged_page_standing`, running zero-rule fallback via
-//! `choose_fallback_methods`, writing `"UserOnCallLogTimeline"` + all channel logs,
-//! and settling completed logs via `PgService` so `PageHooks` updates
-//! `"OnCallDutyPolicyExecutionLogTimeline"`.
+//! Runs every minute over `"UserOnCallLog"` (`status IN ('Executing', 'Already Paged')`, and
+//! those whose start came to nothing), evaluating each responder's due
+//! `"UserNotificationRule"` rows by `notifyAfterMinutes` and push-only `repeatEveryMinutes`,
+//! claiming each execution in `"UserOnCallLog"."executedNotificationRules"` JSONB together
+//! with its `"UserOnCallLogTimeline"` rows, settling merged `Already Paged` pages via
+//! `evaluate_merged_page_standing`, starting a page whose start failed, and settling
+//! completed logs via `PgService` so `PageHooks` updates
+//! `"OnCallDutyPolicyExecutionLogTimeline"`. A try that fails is made again
+//! (`OnCallPolicyRunRetry`).
 
-use crate::live_notifications::{DispatchChannel, LiveNotificationDispatcher, LoadedPageRow};
+use crate::live_notifications::{
+    DispatchChannel, LaterRule, LiveNotificationDispatcher, LoadedPageRow,
+    WAITING_FOR_LATER_RULES_MESSAGE,
+};
 use crate::policy_runs::execute_pending::{
-    read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
+    record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
 use crate::policy_runs::rounds::{work_on, Round};
-use crate::state::DomainError;
+use crate::state::{DispatchPageOutcome, DomainError, WhyNotSent};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures::future::BoxFuture;
 use ou_cache::CacheBackend;
@@ -29,19 +32,18 @@ use ou_notifications::rules::{
     get_repeat_claim_key, get_rule_execution_due_after_minutes, is_rule_for_severity,
     is_rule_fully_executed, OnCallMergedPageStanding, OnCallRuleClaimInFlight, OnCallRunDescriptor,
     PolicyRunStatus, UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus,
-    FALLBACK_CLAIM_KEY, ON_CALL_RULE_CLAIM_CACHE_NAMESPACE, ON_CALL_RULE_CLAIM_CACHE_TTL_SECS,
-    ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS,
+    ON_CALL_RULE_CLAIM_CACHE_NAMESPACE, ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS,
 };
 use ou_runtime::app_metrics::notification::SendSchedule;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
-use sqlx::{PgExecutor, PgPool, Row};
+use sqlx::{PgExecutor, PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use uuid::Uuid;
 
 mod execution;
+mod retries;
 mod stuck_notifications;
 
 use execution::process_single_user_on_call_log;
@@ -63,7 +65,11 @@ const PAGE_SIZE: usize = 100;
 const STUCK_TIMELINE_MINUTES: i64 = 15;
 const FAILURE_BACKOFF_NAMESPACE: &str = "on-call-user-log-failures";
 const FAILURE_BACKOFF_TTL: Duration = Duration::from_secs(6 * 60 * 60);
-const MAX_RETRY_TRIES: u32 = 10;
+
+/// How long a page has to start before this job looks after it, and until when: whoever paged
+/// the person could not even write that the start failed.
+const START_OVERDUE: ChronoDuration = ChronoDuration::minutes(1);
+const START_GIVEN_UP: ChronoDuration = ChronoDuration::minutes(60);
 
 /// Dependencies for [`execute_pending_user_on_call_logs`].
 pub struct UserOnCallPendingDeps<'a> {
@@ -121,27 +127,12 @@ impl UserOnCallPendingReport {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LogFailureBackoff {
-    failed_tries: u32,
-    first_failed_at: i64,
-    last_failed_at: i64,
-    retry_at: i64,
-    last_error: String,
-}
-
 fn failure_key(log_id: Uuid) -> String {
     format!("{FAILURE_BACKOFF_NAMESPACE}-{log_id}")
 }
 
 fn in_flight_claim_key(log_id: Uuid) -> String {
     format!("{ON_CALL_RULE_CLAIM_CACHE_NAMESPACE}-{log_id}")
-}
-
-fn backoff_minutes(tries: u32) -> i64 {
-    let shift = tries.saturating_sub(1).min(4);
-    i64::from(1u32 << shift).min(5)
 }
 
 fn parse_executed_rules_map(raw: Option<&Value>) -> HashMap<String, String> {
@@ -239,7 +230,7 @@ async fn update_user_on_call_log_status(
     log_id: Uuid,
     status: UserOnCallPageStatus,
     status_message: &str,
-) -> Result<(), DomainError> {
+) -> Result<(), sqlx::Error> {
     if let Some(table) = ou_db_pg::find_table("UserOnCallLog") {
         let mut data = Map::new();
         data.insert("status".to_string(), json!(status.as_str()));
@@ -265,8 +256,7 @@ async fn update_user_on_call_log_status(
     .bind(status.as_str())
     .bind(status_message)
     .execute(deps.pool)
-    .await
-    .map_err(|e| DomainError::ServiceUnavailable(e.to_string()))?;
+    .await?;
     Ok(())
 }
 
@@ -324,6 +314,8 @@ pub async fn atomic_release_notification_rule_claim(
     Ok(res.rows_affected() == 1)
 }
 
+/// What became of a rule a server of the Node release claimed and may not have sent: this one
+/// writes a claim and its notifications at once.
 enum InFlightSettlement {
     None,
     NotYet,
@@ -337,24 +329,24 @@ async fn settle_in_flight_claim(
     in_flight: Option<String>,
     executed_map: &HashMap<String, String>,
     now: DateTime<Utc>,
-) -> InFlightSettlement {
+) -> Result<InFlightSettlement, sqlx::Error> {
     let cache_key = in_flight_claim_key(log_id);
     let Some(raw) = in_flight else {
-        return InFlightSettlement::None;
+        return Ok(InFlightSettlement::None);
     };
     let Ok(claim) = serde_json::from_str::<OnCallRuleClaimInFlight>(&raw) else {
         let _ = deps.cache.delete(&cache_key).await;
-        return InFlightSettlement::Settled;
+        return Ok(InFlightSettlement::Settled);
     };
 
     let age_secs = (now.timestamp_millis() - claim.claimed_at_ms) / 1000;
     if !claim.owed && age_secs < ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS {
-        return InFlightSettlement::NotYet;
+        return Ok(InFlightSettlement::NotYet);
     }
 
     let Some(stored_val) = executed_map.get(&claim.claim_key) else {
         let _ = deps.cache.delete(&cache_key).await;
-        return InFlightSettlement::Settled;
+        return Ok(InFlightSettlement::Settled);
     };
     let stored_ms = DateTime::parse_from_rfc3339(stored_val)
         .ok()
@@ -362,7 +354,7 @@ async fn settle_in_flight_claim(
         .or_else(|| stored_val.parse::<i64>().ok());
     if stored_ms != Some(claim.claimed_at_ms) {
         let _ = deps.cache.delete(&cache_key).await;
-        return InFlightSettlement::Settled;
+        return Ok(InFlightSettlement::Settled);
     }
 
     if !claim.owed {
@@ -382,8 +374,7 @@ async fn settle_in_flight_claim(
             .bind(rule_uuid)
             .bind(since)
             .fetch_one(deps.pool)
-            .await
-            .unwrap_or(false)
+            .await?
         } else {
             sqlx::query_scalar(
                 r#"SELECT EXISTS(
@@ -396,32 +387,29 @@ async fn settle_in_flight_claim(
             .bind(log_id)
             .bind(since)
             .fetch_one(deps.pool)
-            .await
-            .unwrap_or(false)
+            .await?
         };
         if timeline_exists {
             let _ = deps.cache.delete(&cache_key).await;
-            return InFlightSettlement::Settled;
+            return Ok(InFlightSettlement::Settled);
         }
     }
 
-    if let Ok(released) =
+    let is_released =
         atomic_release_notification_rule_claim(deps.pool, log_id, &claim.claim_key, stored_val)
-            .await
-    {
-        if released {
-            let _ = deps.cache.delete(&cache_key).await;
-            return InFlightSettlement::GivenBack(claim.claim_key);
-        }
-    }
+            .await?;
     let _ = deps.cache.delete(&cache_key).await;
-    InFlightSettlement::Settled
+    Ok(if is_released {
+        InFlightSettlement::GivenBack(claim.claim_key)
+    } else {
+        InFlightSettlement::Settled
+    })
 }
 
 async fn load_record_title_and_severity(
     pool: &PgPool,
     page: &LoadedPageRow,
-) -> (Option<String>, Option<Uuid>, bool) {
+) -> Result<(Option<String>, Option<Uuid>, bool), sqlx::Error> {
     if let Some(inc_id) = page.incident_id {
         let row: Option<(String, Option<Uuid>)> = sqlx::query_as(
             r#"SELECT "title", "incidentSeverityId" FROM "Incident"
@@ -429,13 +417,11 @@ async fn load_record_title_and_severity(
         )
         .bind(inc_id)
         .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        return match row {
+        .await?;
+        return Ok(match row {
             Some((t, sev)) => (Some(t), sev, true),
             None => (None, None, true),
-        };
+        });
     }
     if let Some(alert_id) = page.alert_id {
         let row: Option<(String, Option<Uuid>)> = sqlx::query_as(
@@ -444,13 +430,11 @@ async fn load_record_title_and_severity(
         )
         .bind(alert_id)
         .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        return match row {
+        .await?;
+        return Ok(match row {
             Some((t, sev)) => (Some(t), sev, false),
             None => (None, None, false),
-        };
+        });
     }
     if let Some(ep_id) = page.incident_episode_id {
         let row: Option<(String, Option<Uuid>)> = sqlx::query_as(
@@ -459,13 +443,11 @@ async fn load_record_title_and_severity(
         )
         .bind(ep_id)
         .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        return match row {
+        .await?;
+        return Ok(match row {
             Some((t, sev)) => (Some(t), sev, true),
             None => (None, None, true),
-        };
+        });
     }
     if let Some(ep_id) = page.alert_episode_id {
         let row: Option<(String, Option<Uuid>)> = sqlx::query_as(
@@ -474,19 +456,17 @@ async fn load_record_title_and_severity(
         )
         .bind(ep_id)
         .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        return match row {
+        .await?;
+        return Ok(match row {
             Some((t, sev)) => (Some(t), sev, false),
             None => (None, None, false),
-        };
+        });
     }
     let is_incident_sev = !page
         .test_page_record_kind
         .as_deref()
         .is_some_and(|k| k.eq_ignore_ascii_case("Alert"));
-    (None, page.test_page_severity_id, is_incident_sev)
+    Ok((None, page.test_page_severity_id, is_incident_sev))
 }
 
 /// Runs `UserOnCallLog:ExecutePendingExecutions` (`#14107`) until `has_passed()`.
@@ -499,7 +479,7 @@ pub async fn execute_pending_user_on_call_logs(
     let mut round = Round::begin(deps.cache, USER_ON_CALL_EXECUTE_PENDING).await;
 
     loop {
-        let rows = fetch_pending_logs(deps.pool, round.next())
+        let rows = fetch_pending_logs(deps.pool, round.next(), now)
             .await
             .map_err(|e| DomainError::ServiceUnavailable(e.to_string()))?;
         let log_ids = rows
@@ -541,6 +521,7 @@ pub async fn execute_pending_user_on_call_logs(
 async fn fetch_pending_logs(
     pool: &PgPool,
     (after, up_to): (Option<Uuid>, Option<Uuid>),
+    now: DateTime<Utc>,
 ) -> Result<Vec<PgRow>, sqlx::Error> {
     sqlx::query(
         r#"SELECT u."_id", u."projectId", u."createdAt", u."status",
@@ -560,7 +541,9 @@ async fn fetch_pending_logs(
            LEFT JOIN "OnCallDutyPolicyExecutionLog" e
              ON e."_id" = u."onCallDutyPolicyExecutionLogId" AND e."deletedAt" IS NULL
            WHERE u."deletedAt" IS NULL
-             AND u."status" IN ('Executing', 'Already Paged')
+             AND (u."status" IN ('Executing', 'Already Paged')
+                  OR (u."status" IN ('Scheduled', 'Started')
+                      AND u."createdAt" BETWEEN $4 AND $5))
              AND ($1::uuid IS NULL OR u."_id" > $1)
              AND ($2::uuid IS NULL OR u."_id" <= $2)
            ORDER BY u."_id" ASC
@@ -569,6 +552,8 @@ async fn fetch_pending_logs(
     .bind(after)
     .bind(up_to)
     .bind(PAGE_SIZE as i64)
+    .bind(now - START_GIVEN_UP)
+    .bind(now - START_OVERDUE)
     .fetch_all(pool)
     .await
 }
@@ -576,13 +561,12 @@ async fn fetch_pending_logs(
 /// Typed state carried across the steps of [`process_single_user_on_call_log`].
 struct PendingLogCtx {
     log_id: Uuid,
-    /// Whether an earlier try failed, of which a note is kept ([`LogFailureBackoff`]).
-    failed_before: bool,
     now: DateTime<Utc>,
     project_id: Uuid,
     user_id: Uuid,
     created_at: DateTime<Utc>,
     status_str: String,
+    status_message: String,
     merged_into_id: Option<Uuid>,
     exec_log_id: Uuid,
     exec_tl_id: Uuid,
@@ -616,12 +600,12 @@ impl PendingLogCtx {
         let raw_executed: Option<Value> = row.try_get("executedNotificationRules").ok().flatten();
         Some(Self {
             log_id,
-            failed_before: false,
             now,
             project_id,
             user_id,
             created_at,
             status_str: row.try_get("status").unwrap_or_default(),
+            status_message: row.try_get("statusMessage").unwrap_or_default(),
             merged_into_id: row.try_get("mergedIntoUserOnCallLogId").ok().flatten(),
             exec_log_id,
             exec_tl_id,
@@ -664,6 +648,10 @@ impl PendingLogCtx {
         }
     }
 
+    fn is_test_page(&self) -> bool {
+        self.test_page_kind.is_some() || self.event_type.eq_ignore_ascii_case("Test Page")
+    }
+
     fn ends_only_by_answer(&self) -> bool {
         self.page_again_number > 0
             || self.is_observer_page
@@ -686,8 +674,7 @@ impl PendingLogCtx {
             alert_id: self.alert_id,
             incident_episode_id: self.incident_episode_id,
             alert_episode_id: self.alert_episode_id,
-            is_test_page: self.test_page_kind.is_some()
-                || self.event_type.eq_ignore_ascii_case("Test Page"),
+            is_test_page: self.is_test_page(),
             test_page_record_kind: self.test_page_kind.clone(),
             test_page_severity_id: self.test_page_sev_id,
         }

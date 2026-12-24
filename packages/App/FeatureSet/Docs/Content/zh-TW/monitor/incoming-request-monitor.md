@@ -562,7 +562,7 @@ Event Grid 會驗證這樣的端點：它把驗證碼原樣傳回，或者它的
 
 ## 自行託管說明
 
-依酬載欄位分組的監測器會把每個請求保存在 Valkey 中，直到輪到它為止。在自行託管的安裝中，有三項設定對此加以限制。使用 Docker Compose 時，在 `config.env` 中設定；使用 Helm 時，在 chart 值的 `incomingRequests` 下設定，它會為 app 與 worker 的 Pod 提供相同的值：
+依酬載欄位分組的監測器會把每個請求保存在 Valkey 中（在沒有 Valkey 的伺服器上則保存在 PostgreSQL 中），直到輪到它為止。在自行託管的安裝中，有三項設定對此加以限制。使用 Docker Compose 時，在 `config.env` 中設定；使用 Helm 時，在 chart 值的 `incomingRequests` 下設定，它會為 app 與 worker 的 Pod 提供相同的值：
 
 | 設定 | Helm 值 | 預設值 | 範圍 | 限制的內容 |
 | --- | --- | --- | --- | --- |

@@ -470,41 +470,25 @@ impl PgProbeWorkStore {
     // 5. SNMP Trap Receiver (`POST /probe/snmp-trap/receiver`)
     // ------------------------------------------------------------------------
 
-    /// Keeps what a probe reports of its trap receiver on `"Probe"."snmpTrapReceiver"`, and
-    /// gives the SNMPv3 users the receiver takes traps from.
-    pub async fn sync_snmp_trap_receiver(
+    /// Keeps what a probe reports of its trap receiver, and gives the SNMPv3 users the receiver
+    /// takes traps from.
+    pub(crate) async fn sync_snmp_trap_receiver(
         &self,
         probe_id: &str,
-        report: Option<&Value>,
+        report: &TrapReceiverReport,
     ) -> Result<(Vec<Value>, bool), sqlx::Error> {
-        let Some(probe_uuid) = parse_uuid(probe_id) else {
+        let Some(probe_id) = parse_uuid(probe_id) else {
             return Ok((Vec::new(), false));
         };
-
-        let mut is_report_kept = false;
-        if let Some(rep) = report.filter(|v| v.is_object()) {
-            let done = sqlx::query(
-                r#"UPDATE "Probe"
-                   SET "snmpTrapReceiver" = $2,
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(probe_uuid)
-            .bind(rep)
-            .execute(&self.pool)
+        let users = if report.is_enabled {
+            self.load_snmp_trap_users(probe_id).await?
+        } else {
+            Vec::new()
+        };
+        let is_kept = self
+            .keep_trap_receiver_report(probe_id, report, &users)
             .await?;
-            is_report_kept = done.rows_affected() > 0;
-        }
-
-        let is_enabled = report
-            .and_then(|r| r.get("isEnabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        if !is_enabled {
-            return Ok((Vec::new(), is_report_kept));
-        }
-
-        Ok((self.load_snmp_trap_users(probe_uuid).await?, is_report_kept))
+        Ok((users, is_kept))
     }
 }
 
@@ -512,8 +496,12 @@ mod collections;
 mod data_and_snmp;
 mod device_diagnostics;
 mod network_devices;
+mod snmp_trap_report;
 mod snmp_trap_users;
 
 use data_and_snmp::*;
 pub use device_diagnostics::{DiagnosticCapabilities, MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM};
 pub use network_devices::DevicePollCapabilities;
+pub(crate) use snmp_trap_report::{
+    replica_id, TrapReceiverReport, INVALID_TRAP_RECEIVER_REPORT_MESSAGE,
+};

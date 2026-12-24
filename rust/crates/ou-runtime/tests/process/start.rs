@@ -20,12 +20,13 @@ const START: &str = "ou_runtime::start_program();";
 /// with [`START`] for both.
 const SERVERS_START: &str = "oneuptime::run(";
 
-/// The programs that keep a global Runner's JavaScript step apart. They open no connection,
-/// and link one crate alone.
-const WITHOUT_CONNECTIONS: [&str; 3] = [
+/// The programs that keep a global Runner's JavaScript step apart, which link one crate alone,
+/// and the one that opens a port below 1024 for the probe. They open no connection.
+const WITHOUT_CONNECTIONS: [&str; 4] = [
     "rust/bins/oneuptime-runner/src/bin/javascript-sandbox-no-network.rs",
     "rust/bins/oneuptime-runner/src/bin/javascript-sandbox-step.rs",
     "rust/bins/oneuptime-runner/src/bin/javascript-sandbox.rs",
+    "rust/crates/ou-probe/src/bin/oneuptime-open-port.rs",
 ];
 
 #[test]

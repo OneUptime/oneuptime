@@ -126,8 +126,8 @@ pub use ai_executors::{
 };
 pub use monitor_and_video::requeue_waiting_workflows_on_boot;
 use monitor_and_video::{
-    register_monitor_raw_ingest_consumers, register_wave4_executors, MonitorRawIngestConsumers,
-    NetworkDeviceStalePollsExecutor,
+    register_monitor_raw_ingest_consumers, register_wave4_executors, snmp_trap_history,
+    MonitorRawIngestConsumers, NetworkDeviceStalePollsExecutor,
 };
 
 /// Lease key for `ServerAlerts:Standby` (`InstanceHealthLock`).
@@ -361,6 +361,7 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
     let check_heartbeat = CheckHeartbeat::new(pool.clone(), evaluator.clone(), cache, lock)
         .with_known_keys(known_keys, key_secrets)
         .with_received_at_store(ir_stores.received_at)
+        .with_pending_store(ir_stores.pending)
         .with_sweep_queue(monitor_ingest_sink)
         .with_inline_only(sweep_inline_only);
 
@@ -832,6 +833,7 @@ pub(crate) async fn start_with(
         MonitorRawIngestConsumers {
             pool: pool.clone(),
             clickhouse: composition.datastores.clickhouse.clone(),
+            snmp_trap_history: snmp_trap_history(composition),
             evaluator: monitors.evaluator,
             server_monitor_job: monitors.server_monitor_job_concrete,
             incoming_email_job: monitors.incoming_email_job_concrete,

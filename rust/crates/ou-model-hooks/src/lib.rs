@@ -61,6 +61,7 @@ pub mod monitor_fingerprint;
 pub mod monitor_owner_feeds;
 pub mod monitor_probe;
 pub mod monitor_rules;
+pub mod monitor_steps;
 pub mod monitor_steps_identity;
 pub mod network_device_status;
 pub mod note_entries;

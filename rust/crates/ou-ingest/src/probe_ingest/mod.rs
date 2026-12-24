@@ -66,9 +66,10 @@ use ou_network_events::mark_network_event;
 use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_runtime::requests::end_with_client;
+use ou_security::http_guards::count_json_values;
 use ou_security::{
-    ClientIpResolver, ComponentKeyKind, GzipBodyError, JsonElementLimit, JsonElementTally,
-    RequestBodyLimit, WrongComponentKeyLimit, WrongKeyRefusal,
+    ClientIpResolver, ComponentKeyKind, GzipBodyError, RequestBodyLimit, WrongComponentKeyLimit,
+    WrongKeyRefusal,
 };
 use ou_telemetry::auth::{IngestionBudgetGate, TelemetryIngestionSwitch};
 use ou_telemetry::named_logs::{named_log_retention_date, NamedLogProcessing, NamedService};
@@ -765,15 +766,33 @@ impl ProbeIngestState {
         }
     }
 
+    /// Writes, throttled, that a probe is alive, where its request came from and which release
+    /// the request says it runs, if it says any.
+    fn record_request_of(
+        &self,
+        probe: &ProbeRecord,
+        headers: &HeaderMap,
+        peer: Option<IpAddr>,
+        reported_version: Option<Option<String>>,
+    ) {
+        let egress_ip_address = self.client_ip.resolve(headers, peer);
+        self.stamp_last_alive_throttled(
+            &probe.id,
+            ProbeHeartbeat {
+                reported_version,
+                egress_ip_address,
+            },
+        );
+    }
+
     /// Core constant-time probe authentication with placeholder rejection,
-    /// brute-force rate limiting, anti-enumeration 400s, and throttled `lastAlive`.
+    /// brute-force rate limiting and anti-enumeration 400s.
     async fn verify_credentials(
         &self,
         headers: &HeaderMap,
         peer: Option<IpAddr>,
         probe_id: Option<&str>,
         probe_key: Option<&str>,
-        reported_version: Option<Option<String>>,
     ) -> Result<ProbeRecord, Response> {
         let id_raw = probe_id.map(str::trim).unwrap_or("");
         let key_raw = probe_key.map(str::trim).unwrap_or("");
@@ -826,21 +845,7 @@ impl ProbeIngestState {
         if let Some(refusal) = refusal {
             return Err(wrong_probe_keys_refusal(&refusal));
         }
-        let Some(probe) = found else {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                WRONG_PROBE_ID_OR_KEY_MESSAGE,
-            ));
-        };
-        let egress_ip_address = self.client_ip.resolve(headers, peer);
-        self.stamp_last_alive_throttled(
-            &probe.id,
-            ProbeHeartbeat {
-                reported_version,
-                egress_ip_address,
-            },
-        );
-        Ok(probe)
+        found.ok_or_else(|| json_error(StatusCode::BAD_REQUEST, WRONG_PROBE_ID_OR_KEY_MESSAGE))
     }
 
     /// Whether a probe of this id exists (`ProbeService.hasProbeWithId`); a probe that
@@ -862,7 +867,7 @@ impl ProbeIngestState {
         // Mode 2: Check headers BEFORE parsing body if headers are present
         let header_probe = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
             Some(
-                self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref(), None)
+                self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref())
                     .await?,
             )
         } else {
@@ -881,20 +886,22 @@ impl ProbeIngestState {
                 Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
             };
 
+        // Counted before it is parsed.
+        count_json_values(&decoded, RequestBodyLimit::large())
+            .map_err(IntoResponse::into_response)?;
         let json_body: Value = js_json::from_slice(&decoded)
             .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Probe body must be valid JSON."))?;
 
-        if let Some(probe) = header_probe {
-            return Ok((probe, json_body));
-        }
-
-        // Mode 1: Body `probeId` + `probeKey`
-        let bid = json_body.get("probeId").and_then(Value::as_str);
-        let bkey = json_body.get("probeKey").and_then(Value::as_str);
-        let version = reported_version_of(&json_body);
-        let probe = self
-            .verify_credentials(headers, peer, bid, bkey, version)
-            .await?;
+        let probe = if let Some(probe) = header_probe {
+            probe
+        } else {
+            // Mode 1: Body `probeId` + `probeKey`
+            let bid = json_body.get("probeId").and_then(Value::as_str);
+            let bkey = json_body.get("probeKey").and_then(Value::as_str);
+            self.verify_credentials(headers, peer, bid, bkey).await?
+        };
+        // The release is in the body, also of a probe that sends its key in the headers.
+        self.record_request_of(&probe, headers, peer, reported_version_of(&json_body));
         Ok((probe, json_body))
     }
 
@@ -912,7 +919,7 @@ impl ProbeIngestState {
     ) -> Result<(ProbeRecord, Value), Response> {
         let (probe, read_so_far) = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
             let probe = self
-                .verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref(), None)
+                .verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref())
                 .await?;
             (probe, Vec::new())
         } else {
@@ -926,11 +933,13 @@ impl ProbeIngestState {
                     peer,
                     Some(&credentials.probe_id),
                     Some(&credentials.probe_key),
-                    None,
                 )
                 .await?;
             (probe, opening.sent)
         };
+        // Before the body is read, which takes a while when it is large. The release it names is
+        // kept from the probe's other requests.
+        self.record_request_of(&probe, headers, peer, None);
 
         let sent = read_rest_of_collection(headers, body, read_so_far).await?;
         let decoded =
@@ -942,22 +951,8 @@ impl ProbeIngestState {
                 Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
             };
         // Counted before it is parsed, up to a collection's values (`REPORT_REQUEST_BODY_LIMIT`).
-        let limit = RequestBodyLimit::report();
-        let mut tally = JsonElementTally::new(limit);
-        if !tally.add(&decoded) {
-            let (passed, most) = match tally.count().passed {
-                Some(JsonElementLimit::ObjectsArraysAndStrings) => (
-                    JsonElementLimit::ObjectsArraysAndStrings,
-                    limit.objects_arrays_and_strings,
-                ),
-                _ => (JsonElementLimit::Values, limit.values),
-            };
-            return Err(GzipBodyError::TooManyJsonValues {
-                passed,
-                limit: most,
-            }
-            .into_response());
-        }
+        count_json_values(&decoded, RequestBodyLimit::report())
+            .map_err(IntoResponse::into_response)?;
         let parsed: Value = js_json::from_slice(&decoded).map_err(|_| {
             json_error(
                 StatusCode::BAD_REQUEST,

@@ -155,6 +155,34 @@ pub enum JobError {
     },
 }
 
+impl JobError {
+    /// Whether PostgreSQL was not reached, did not answer, or could not take the statement just
+    /// then: the same one may go through a moment later.
+    pub fn may_pass(&self) -> bool {
+        let Self::Sqlx(error) = self else {
+            return false;
+        };
+        match error {
+            sqlx::Error::Io(_)
+            | sqlx::Error::Tls(_)
+            | sqlx::Error::PoolTimedOut
+            | sqlx::Error::WorkerCrashed => true,
+            sqlx::Error::Database(refusal) => refusal.code().is_some_and(|code| {
+                // No connection, a server that stops or has just started, too many connections,
+                // a statement stopped for its time, a lock not had in time, a deadlock, and a
+                // standby that is becoming the primary.
+                code.starts_with("08")
+                    || code.starts_with("57P")
+                    || matches!(
+                        &*code,
+                        "53300" | "57014" | "55P03" | "40001" | "40P01" | "25006"
+                    )
+            }),
+            _ => false,
+        }
+    }
+}
+
 /// Parameters for enqueuing a durable background job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnqueueJob {
@@ -1706,22 +1734,23 @@ async fn reclaim_requeue_per_row(
     Ok((requeued, superseded))
 }
 
-/// The pool a listener takes its connection from: `pool`, or, where its
-/// connections ask for an `idle_session_timeout` (`DATABASE_IDLE_SESSION_TIMEOUT_MS`),
-/// a pool of one connection of its own that asks for none: a connection
-/// waiting for notifications is idle the whole time, and PostgreSQL would
-/// end it.
+/// The pool a listener takes its connection from: one of its own, of one connection. It is
+/// lent for as long as the listener lives, and sqlx gives it back only once PostgreSQL has
+/// answered: with a PostgreSQL that is gone, a place of `pool` would never be free again.
+///
+/// Where the connections ask for an `idle_session_timeout` (`DATABASE_IDLE_SESSION_TIMEOUT_MS`),
+/// this one asks for none: it is idle the whole time, and PostgreSQL would end it.
 fn listener_pool(pool: &PgPool) -> PgPool {
-    let options = pool.connect_options();
+    let mut options = (*pool.connect_options()).clone();
     let ends_idle_sessions = options
         .get_options()
         .is_some_and(|options| options.contains("idle_session_timeout"));
-    if !ends_idle_sessions {
-        return pool.clone();
+    if ends_idle_sessions {
+        options = options.options([("idle_session_timeout", "0")]);
     }
-    let options = (*options).clone().options([("idle_session_timeout", "0")]);
     sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
+        .acquire_timeout(pool.options().get_acquire_timeout())
         .connect_lazy_with(options)
 }
 
@@ -2036,28 +2065,29 @@ mod tests {
         let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
         let options: sqlx::postgres::PgConnectOptions = db.url().parse()?;
         let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
+            .max_connections(1)
             .connect_with(options.options([("idle_session_timeout", "300")]))
             .await?;
         let mut listener = PgJobQueue::new(pool.clone()).listen().await?;
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut listener)
+            .fetch_one(&mut *listener)
             .await?;
         tokio::time::sleep(std::time::Duration::from_millis(900)).await;
         // The same session, idle three times as long as the pool's connections may be.
         let after: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut listener)
+            .fetch_one(&mut *listener)
             .await?;
         assert_eq!(after, pid);
         let own: String = sqlx::query_scalar("SHOW idle_session_timeout")
-            .fetch_one(&mut listener)
+            .fetch_one(&mut *listener)
             .await?;
         assert_eq!(own, "0");
+        // The pool's only place is free: the listener's connection is not one of them.
         let pools: String = sqlx::query_scalar("SHOW idle_session_timeout")
             .fetch_one(&pool)
             .await?;
         assert_eq!(pools, "300ms");
-        // A pool that asks for none hands its own connection to the listener.
+        // Where the pool's connections ask for none, so does the listener's.
         assert!(listener_pool(&db.connect().await?)
             .connect_options()
             .get_options()

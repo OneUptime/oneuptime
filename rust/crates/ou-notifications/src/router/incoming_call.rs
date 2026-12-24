@@ -1075,8 +1075,9 @@ use formats::greeting_voice;
 mod tests {
     use super::formats::{is_bare_digits, sip_language, with_leading_plus, without_leading_plus};
     use super::*;
-    use crate::router::parse_form_params;
     use crate::router::stores::ProjectCallSmsConfigRecord;
+    use crate::router::{answers, parse_form_params};
+    use axum::http::{header, HeaderMap, HeaderValue};
     use serde_json::Value;
     use std::collections::BTreeMap;
 
@@ -1327,6 +1328,26 @@ mod tests {
         let status = extract_incoming_call_fields(dialed, &parse_form_params(dialed));
         assert_eq!(status.dial_call_status.as_deref(), Some("busy"));
         assert_eq!(status.dial_duration_secs, Some(0));
+    }
+
+    /// What comes after the thousandth field of a form is not read: Node refused such a form.
+    #[test]
+    fn a_form_is_read_up_to_its_thousandth_field() -> Result<(), Box<dyn std::error::Error>> {
+        let form = format!("{}To=%2B14155550100", "a=1&".repeat(5_000));
+        let params = parse_form_params(form.as_bytes());
+        assert_eq!(params.get("a").map(Vec::len), Some(1_000));
+        assert_eq!(params.len(), 1);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        let body = answers::express_body(&headers, form.as_bytes(), "request-1")
+            .map_err(|refused| format!("refused with {}", refused.status()))?;
+        assert_eq!(body["a"].as_array().map(Vec::len), Some(1_000));
+        assert!(body.get("To").is_none());
+        Ok(())
     }
 
     #[test]

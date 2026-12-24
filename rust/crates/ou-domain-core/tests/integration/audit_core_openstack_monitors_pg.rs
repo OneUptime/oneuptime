@@ -3688,20 +3688,17 @@ async fn network_inventory_devices_sites_alert_policies_auto_import_and_vmware_o
             "/network-site/children".to_string(),
             json!({ "siteId": child_site.to_string() }),
         ),
-        ("/network-site/map".to_string(), json!({ "mode": "sites" })),
+        ("/network-site/map".to_string(), json!({ "mode": "all" })),
         (
             "/network-site/search".to_string(),
-            json!({ "query": "Building" }),
+            json!({ "searchText": "Building" }),
         ),
         (
             "/network-site/maintenance-windows".to_string(),
-            json!({ "siteIds": [child_site.to_string()] }),
+            json!({ "siteId": child_site.to_string() }),
         ),
         ("/network-site/summary".to_string(), json!({})),
-        (
-            "/network-site/device-counts".to_string(),
-            json!({ "siteIds": [root_site.to_string(), child_site.to_string()] }),
-        ),
+        ("/network-site/device-counts".to_string(), json!({})),
         ("/network-site/empty-sites".to_string(), json!({})),
         (
             "/network-site/delete-empty-sites".to_string(),
@@ -3740,7 +3737,6 @@ async fn network_inventory_devices_sites_alert_policies_auto_import_and_vmware_o
         serial_number: None,
         site_id: Some(root_site.to_string()),
         status: "Up".to_string(),
-        latency_ms: 2.5,
         neighbor_device_ids: Vec::new(),
     });
     let mem_app = build_router(Arc::new(CoreDomainState::with_in_memory_providers(
@@ -3822,7 +3818,11 @@ async fn network_inventory_devices_sites_alert_policies_auto_import_and_vmware_o
                 "_type": "MonitorStep",
                 "value": {
                     "id": "nd-step-1",
-                    "networkDeviceMonitor": { "networkDeviceId": "" }
+                    "networkDeviceMonitor": { "networkDeviceId": "" },
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": { "monitorCriteriaInstanceArray": [] }
+                    }
                 }
             }]
         }
@@ -5052,7 +5052,7 @@ async fn network_parity_hooks_and_backfill_enforce_hierarchy_device_policy_invar
     let tpl_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType")
-           VALUES ($1, 1, $2, 'Ping Template', 'ping-template', 'Ping')"#,
+           VALUES ($1, 1, $2, 'Device Health', 'device-health', 'Network Device')"#,
     )
     .bind(tpl_id)
     .bind(project_id)

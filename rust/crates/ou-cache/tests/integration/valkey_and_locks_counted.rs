@@ -214,13 +214,20 @@ async fn in_memory_ttl_cache_counts_lookups_and_evictions() -> TestResult {
         1.0
     );
 
-    // Expire an entry by TTL and read it so the TTL eviction is observed immediately.
+    // An entry whose time is over is never read again, and counted once it is cleared away.
     cache
         .set("short", "ephemeral".to_string(), Duration::from_millis(20))
         .await?;
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert_eq!(cache.get("short").await?, None);
-    assert!(CACHE_EVICTION_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("reason", "ttl")]) >= 1.0);
+    let expired =
+        || CACHE_EVICTION_COUNT.sum_of(&[("cache.tier", "memory_ttl"), ("reason", "ttl")]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while expired() < 1.0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cache.run_pending_tasks().await;
+    }
+    assert_eq!(expired(), 1.0);
 
     // Exceed capacity (2) so moka evicts at least one entry for capacity.
     for idx in 0..8 {

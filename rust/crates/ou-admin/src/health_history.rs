@@ -1153,7 +1153,7 @@ pub fn history_days(value: Option<&str>) -> i64 {
 
 /// The first moment of `date` in `zone`: its midnight, or the first time
 /// the day has where its clocks skipped midnight.
-fn start_of_day(zone: Tz, date: NaiveDate) -> DateTime<Utc> {
+pub fn start_of_day(zone: Tz, date: NaiveDate) -> DateTime<Utc> {
     for hour in 0..=3 {
         let Some(at) = date.and_hms_opt(hour, 0, 0) else {
             continue;

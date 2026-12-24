@@ -757,8 +757,8 @@ async fn persist_and_notify_slo_evaluation(
     } else {
         None
     };
-    sqlx::query(
-        r#"UPDATE "ServiceLevelObjective"
+    let changed: Option<bool> = sqlx::query_scalar(
+        r#"UPDATE "ServiceLevelObjective" AS slo
            SET "currentSliPercentage" = $2::float8::numeric,
                "errorBudgetRemainingPercentage" = $3::float8::numeric,
                "errorBudgetTotalSeconds" = $4::float8::numeric,
@@ -772,11 +772,13 @@ async fn persist_and_notify_slo_evaluation(
                "currentErrorBudgetPolicyTierId" = $12,
                "currentErrorBudgetPolicyTierName" = $13,
                "currentErrorBudgetPolicyTierEnteredAt" =
-                   CASE WHEN $14 THEN "currentErrorBudgetPolicyTierEnteredAt" ELSE $15 END,
+                   CASE WHEN $14 THEN slo."currentErrorBudgetPolicyTierEnteredAt" ELSE $15 END,
                "deploymentsAllowed" = $16,
                "deploymentsFrozenAt" = $17,
                "updatedAt" = NOW()
-           WHERE "_id" = $1"#,
+           FROM "ServiceLevelObjective" AS was
+           WHERE slo."_id" = $1 AND was."_id" = slo."_id"
+           RETURNING to_jsonb(slo) - 'updatedAt' IS DISTINCT FROM to_jsonb(was) - 'updatedAt'"#,
     )
     .bind(slo_id)
     .bind(measurement.sli_percentage)
@@ -795,9 +797,13 @@ async fn persist_and_notify_slo_evaluation(
     .bind(entered_at)
     .bind(outcome.deployments_allowed)
     .bind(outcome.deployments_frozen_at)
-    .execute(&deps.pool)
+    .fetch_optional(&deps.pool)
     .await
     .map_err(|err| format!("Failed to update ServiceLevelObjective {slo_id}: {err}"))?;
+    // An evaluation that measured what the last one did leaves open pages as they are.
+    if changed == Some(true) {
+        tell_open_pages_of_slo(deps, project_id, slo_id).await;
+    }
 
     // 6. What changed, after the write that committed it: the StatusChanged item, the
     //    policy's change on the feed and in the channels, and the status in the channels.

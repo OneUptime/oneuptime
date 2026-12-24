@@ -435,8 +435,9 @@ pub struct PostgresSessionSettings {
     /// `DATABASE_STATEMENT_TIMEOUT_MS`: `statement_timeout`; unset, Node's
     /// 30 s; 0, none.
     pub statement_timeout_ms: u64,
-    /// `DATABASE_QUERY_TIMEOUT_MS`: client-side per-statement cancel timeout
-    /// (#15434); unset, `statement_timeout_ms + 5000` (35 s); 0, none.
+    /// `DATABASE_QUERY_TIMEOUT_MS`: how long the server waits for PostgreSQL's
+    /// next answer to a statement before it stops it and closes its connection
+    /// (#15434, #17633); unset, `statement_timeout_ms + 5000` (35 s); 0, for ever.
     pub query_timeout_ms: u64,
     /// `DATABASE_LOCK_TIMEOUT_MS`: `lock_timeout`; unset, Node's 3 s; 0, none.
     pub lock_timeout_ms: u64,

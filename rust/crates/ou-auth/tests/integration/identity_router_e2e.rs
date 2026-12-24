@@ -19,7 +19,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http::HeaderMap;
 use http_body_util::BodyExt;
 use ou_auth::account_links::hash_link_token;
-use ou_auth::account_mail::InMemoryAccountMailer;
+use ou_auth::account_mail::{AccountSecurityEvent, InMemoryAccountMailer};
 use ou_auth::crypto_tokens::{
     generate_totp_code, generate_totp_secret, parse_cookie_header, totp_otp_url, PasswordHash,
 };
@@ -1041,6 +1041,12 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ver_reg["backupCodes"].as_array().map(Vec::len), Some(10));
+    // Whoever registered the first key can sign in with those codes: the account's owner is told.
+    app.settled().await?;
+    let told = app.mailer.sent_security();
+    let told = told.last().ok_or("nobody was told of the codes")?;
+    let made = AccountSecurityEvent::BackupCodesCreated { count: 10 };
+    assert_eq!((told.to.as_str(), &told.event), ("pk@example.com", &made));
     // A key asks for nothing until the account turns two-factor sign-in on.
     let (st, _, refused) = app
         .post_json(

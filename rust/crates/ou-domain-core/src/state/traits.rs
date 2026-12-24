@@ -1,6 +1,7 @@
 //! Area storage traits (`ProjectStore`, `UserStore`, `ChannelStore`, `GlobalConfigStore`, `SettingsStore`, `MonitorStore`, `NetworkInventoryStore`, `CoreStore`).
 
 use super::*;
+use ou_db_pg::product_usage::{usage_of, ProductUsage};
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 
 // ============================================================================
@@ -146,19 +147,20 @@ pub trait ProjectStore: Send + Sync {
         };
         Ok((count.min(10_000), count > 10_000))
     }
-    /// Computes which products currently have data/records in `project_id`.
+    /// What the project has something of; nothing known of a project that is not there.
     async fn get_project_product_usage(
         &self,
         project_id: &str,
-    ) -> Result<HashMap<String, bool>, DomainError> {
+    ) -> Result<ProductUsage, DomainError> {
         let Some(project) = self.get_project(project_id).await? else {
-            return Ok(HashMap::new());
+            return Ok(ProductUsage::new());
         };
-        Ok(project
-            .in_use_products
-            .into_iter()
-            .map(|k| (k, true))
-            .collect())
+        Ok(usage_of(|product| {
+            project
+                .in_use_products
+                .iter()
+                .any(|key| key == product.as_str())
+        }))
     }
 
     /// Lists all projects visible to `user_id` formatted as wire-compatible `Project` JSON rows
@@ -801,6 +803,13 @@ pub trait MonitorStore: Send + Sync {
         &self,
         monitor_id: &str,
     ) -> Result<Vec<MonitorStatusTimelineRow>, DomainError>;
+    /// The times each of `monitor_ids` was in a status, or not monitored, in `span`, in the order
+    /// they began (`monitor_uptime::read_status_periods`).
+    async fn list_status_periods(
+        &self,
+        monitor_ids: &[String],
+        span: Span,
+    ) -> Result<Vec<StatusPeriod>, DomainError>;
     /// Makes the monitor's timeline `rows`: rows it does not list are
     /// deleted, the rest written as given.
     async fn save_monitor_timeline(
@@ -1000,19 +1009,6 @@ pub trait NetworkInventoryStore: Send + Sync {
             }
         }
         Ok(deleted)
-    }
-    /// Computes Node's probe-to-monitor latency matrix from `MonitorProbe.lastMonitoringLog` (`#14156`).
-    async fn get_network_latency_matrix(&self, project_id: &str) -> Result<Value, DomainError> {
-        let devices = self.list_network_devices(project_id).await?;
-        let monitors: Vec<Value> = devices
-            .iter()
-            .map(|d| json!({ "id": d.id, "name": d.name, "latencyMs": d.latency_ms }))
-            .collect();
-        Ok(json!({
-            "monitors": monitors,
-            "probes": [],
-            "cells": [],
-        }))
     }
     /// Maps `NetworkControllerConnection._id` -> `name` for `project_id` (`#14157`).
     async fn list_controller_connection_names(
@@ -1400,6 +1396,7 @@ impl<T> CoreStore for T where
 mod coverage_push_tests {
     use super::*;
     use crate::state::InMemoryCoreStore;
+    use ou_db_pg::server_products::ProductKey;
 
     #[tokio::test]
     async fn state_traits_default_methods_cover_all_fallback_implementations(
@@ -1420,7 +1417,8 @@ mod coverage_push_tests {
             .update_billing_invoice_status(pid, "in_1", "void")
             .await?;
         let usage = store.get_project_product_usage(pid).await?;
-        assert_eq!(usage.get("monitors"), Some(&true));
+        assert_eq!(usage.get(&ProductKey::Monitors), Some(&true));
+        assert_eq!(usage.get(&ProductKey::Hosts), Some(&false));
         assert!(store.get_project_product_usage("missing").await?.is_empty());
 
         // UserStore defaults
@@ -1869,6 +1867,13 @@ mod coverage_push_tests {
             monitor_id: &str,
         ) -> Result<Vec<MonitorStatusTimelineRow>, DomainError> {
             self.0.list_monitor_timeline(monitor_id).await
+        }
+        async fn list_status_periods(
+            &self,
+            monitor_ids: &[String],
+            span: Span,
+        ) -> Result<Vec<StatusPeriod>, DomainError> {
+            self.0.list_status_periods(monitor_ids, span).await
         }
         async fn save_monitor_timeline(
             &self,

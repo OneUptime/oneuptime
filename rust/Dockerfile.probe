@@ -20,7 +20,7 @@ WORKDIR /src/rust
 # With Kerberos, for SQL Server monitors set to Windows Integrated Authentication. It needs
 # libkrb5-dev and libclang-dev here, and libgssapi-krb5-2 in the runtime image below.
 RUN RUSTFLAGS="--cfg ou_mssql_integrated_auth" \
-    cargo build --release --bin oneuptime --bin oneuptime-healthcheck
+    cargo build --release --bin oneuptime --bin oneuptime-healthcheck --bin oneuptime-open-port
 
 # Data Security's local names-and-addresses NER model (ou-data-classifier::ner_model):
 # fetched from the revision name_address_model.json pins and checked against each
@@ -72,6 +72,12 @@ RUN apt-get update -qq \
 WORKDIR /app
 COPY --from=builder /src/rust/target/release/oneuptime /usr/local/bin/oneuptime
 COPY --from=builder /src/rust/target/release/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
+# Opens the ports below 1024 the probe listens on (SNMP traps come to UDP 162), as Linux keeps
+# those from user 65532 on the host's network. It alone has that privilege, not the probe itself:
+# Kerberos ignores KRB5CCNAME in a program with one. Where a container may not have the privilege
+# (--cap-drop ALL), it does not run, and the probe says on its page that the port is closed.
+COPY --from=builder /src/rust/target/release/oneuptime-open-port /usr/local/bin/oneuptime-open-port
+RUN setcap cap_net_bind_service=ep /usr/local/bin/oneuptime-open-port
 COPY --from=model /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 
 ARG GIT_SHA=unknown

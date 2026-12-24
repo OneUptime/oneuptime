@@ -15,8 +15,8 @@ use crate::otlp_codec::{
     OtlpMetricData, ResourceMetrics, ScopeMetrics,
 };
 use crate::pipelines::trim_js;
+use crate::server_cache::server_cache;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_cache::CacheBackend;
 use ou_kubernetes::js_builtins::math_round;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -770,11 +770,9 @@ async fn record_reported_names(
     let xen_orchestra = short_text(names.xen_orchestra.as_deref().unwrap_or_default());
     let cache_key = format!("xcp-ng-pool-reported-names-{pool_id}");
     let fingerprint = serde_json::json!([reported, xen_orchestra]).to_string();
-    let valkey = heartbeat::valkey();
-    if let Some(valkey) = &valkey {
-        if valkey.get(&cache_key).await.ok().flatten().as_deref() == Some(fingerprint.as_str()) {
-            return Ok(());
-        }
+    let cache = server_cache();
+    if cache.get(&cache_key).await.ok().flatten().as_deref() == Some(fingerprint.as_str()) {
+        return Ok(());
     }
     let id = parse_id(pool_id)?;
     let row = sqlx::query(
@@ -825,12 +823,10 @@ async fn record_reported_names(
         .execute(pool)
         .await?;
     }
-    if let Some(valkey) = &valkey {
-        // Best effort: without it the names are read again within the minute.
-        let _ = valkey
-            .set(&cache_key, fingerprint, Duration::from_secs(10 * 60))
-            .await;
-    }
+    // Best effort: without it the names are read again within the minute.
+    let _ = cache
+        .set(&cache_key, fingerprint, Duration::from_secs(10 * 60))
+        .await;
     Ok(())
 }
 

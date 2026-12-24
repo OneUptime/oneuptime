@@ -14,11 +14,11 @@ use crate::exception_split_heal::{
     heal, known_key, read_known_groups, split_by_failed_lookup_of, ExceptionSplitByFailedLookup,
     ExceptionSplitHealOutcome, FingerprintCandidate, KnownGroup,
 };
-use crate::oldest_key_map::OldestKeyMap;
 use crate::otlp_codec::ExceptionItemV3;
 use crate::service_resolution::SERVICE_ENTITY_TYPE;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_config::oldest_key_map::OldestKeyMap;
 use parking_lot::Mutex;
 use sqlx::{PgPool, QueryBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -265,7 +265,7 @@ struct CachedGroup {
 /// `splitHealDecisions`).
 #[derive(Debug, Default)]
 struct GroupResolutionState {
-    existing: OldestKeyMap<CachedGroup>,
+    existing: OldestKeyMap<String, CachedGroup>,
     split_heal_decisions: HashMap<String, (i64, bool)>,
 }
 

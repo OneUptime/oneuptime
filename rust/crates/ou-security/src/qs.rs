@@ -35,7 +35,7 @@ const EXPRESS_QUERY: QsOptions = QsOptions {
 };
 
 /// The fields body-parser reads in one form (`parameterLimit`).
-const FORM_FIELD_LIMIT: usize = 1000;
+pub const FORM_FIELD_LIMIT: usize = 1000;
 
 /// A form body-parser refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

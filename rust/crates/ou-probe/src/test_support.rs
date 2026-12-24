@@ -6,6 +6,7 @@ use crate::monitors::snmp::{
 };
 use parking_lot::Mutex;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// Waits up to 10 s for a spawned test task (a fake server, say) to finish: a check that
@@ -188,20 +189,36 @@ pub(crate) async fn spawn_ingest_collector(
 }
 
 /// A port free for UDP and TCP on 127.0.0.1 and on ::1, for a receiver that listens on both, or
-/// `None` on a host without IPv6 loopback.
+/// `None` on a host without IPv6 loopback. It is below the ports the system gives to whoever does
+/// not ask for one, so that no connection of another test takes it before the receiver does.
 pub(crate) fn port_free_on_both_loopbacks() -> Option<u16> {
+    static TRIED: AtomicU32 = AtomicU32::new(0);
     std::net::UdpSocket::bind("[::1]:0").ok()?;
-    for _ in 0..20 {
-        let v4 = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
-        let port = v4.local_addr().ok()?.port();
-        let free = std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok()
-            && std::net::UdpSocket::bind(("::1", port)).is_ok()
-            && std::net::TcpListener::bind(("::1", port)).is_ok();
-        if free {
-            return Some(port);
-        }
-    }
-    None
+    (0..100).find_map(|_| {
+        let tried = TRIED.fetch_add(1, Ordering::Relaxed);
+        let number = std::process::id().wrapping_add(tried.wrapping_mul(97));
+        let port = u16::try_from(20_000 + number % 10_000).ok()?;
+        let is_free = ["127.0.0.1", "::1"].iter().all(|address| {
+            std::net::UdpSocket::bind((*address, port)).is_ok()
+                && std::net::TcpListener::bind((*address, port)).is_ok()
+        });
+        is_free.then_some(port)
+    })
+}
+
+/// A UDP socket whose first receive fails, its address, and the one address it hears from: what
+/// it sent there was refused, as nothing listens there until the test does.
+pub(crate) async fn failing_socket() -> std::io::Result<(
+    tokio::net::UdpSocket,
+    std::net::SocketAddr,
+    std::net::SocketAddr,
+)> {
+    let refused_at = std::net::UdpSocket::bind("127.0.0.1:0")?.local_addr()?;
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    socket.connect(refused_at).await?;
+    socket.send(b"is anybody there?").await?;
+    let address = socket.local_addr()?;
+    Ok((socket, address, refused_at))
 }
 
 /// Serves `app` on an ephemeral loopback port for the rest of the test.

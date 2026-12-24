@@ -39,6 +39,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod aggregate;
 mod audit_changes;
 mod create;
 mod emitters;
@@ -54,6 +55,7 @@ mod tests;
 mod uniqueness;
 mod write;
 
+pub use aggregate::{AggregateBy, NamedSql};
 pub use emitters::{
     can_emit_workflow_for_record, AuditEmitter, AuditEvent, AuditUpdate, ModelEventEmitters,
     NoopPgHooks, PgHooks, PubSubRealtimeEmitter, RealtimeEvent, RealtimeEventEmitter,

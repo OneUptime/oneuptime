@@ -417,7 +417,6 @@ async fn devices_node_made_are_read_with_their_links(pool: &PgPool) -> TestResul
         .ok_or("no device")?;
     assert_eq!(core.project_id, PROJECT);
     assert_eq!(core.neighbor_device_ids, vec![EDGE, LOBBY]);
-    assert!(core.latency_ms.abs() < f64::EPSILON);
     let edge = store
         .get_network_device(PROJECT, EDGE)
         .await?
@@ -449,7 +448,6 @@ fn device(
         ip_address: "10.0.0.9".to_string(),
         site_id: Some(HQ.to_string()),
         status: status.to_string(),
-        latency_ms: 4.5,
         neighbor_device_ids: neighbors.iter().map(|n| n.to_string()).collect(),
         ..Default::default()
     }

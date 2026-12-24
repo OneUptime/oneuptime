@@ -14,11 +14,13 @@ use crate::record_ownership::read_record_ownership;
 use crate::wire_response::encode_row_for_wire;
 use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
+use ou_auth::request_origin::{RequestOrigin, RequestOriginReader};
 use ou_crypto::extract_inline_image_tokens;
 use ou_db_pg::{
     has_markdown_columns, is_retired_column, list_order_spec, parse_list_changes, validate_uuid,
@@ -36,6 +38,8 @@ use ou_wire::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 
@@ -173,6 +177,56 @@ pub struct BaseApiState {
     auth_resolver: Arc<dyn AuthResolver>,
     markdown_resolver: Option<Arc<dyn MarkdownFilesResolver>>,
     create_gate: Option<Arc<dyn CreateGate>>,
+    request_origins: RequestOriginReader,
+}
+
+impl BaseApiState {
+    /// The routes over `service`, whose callers `auth_resolver` tells apart. A running server
+    /// hands over the service everything else on it writes through, so that what is written here
+    /// is announced as all its writes are.
+    pub fn new(service: Arc<PgService>, auth_resolver: Arc<dyn AuthResolver>) -> Self {
+        Self {
+            service,
+            auth_resolver,
+            markdown_resolver: None,
+            create_gate: None,
+            request_origins: RequestOriginReader::default(),
+        }
+    }
+
+    /// Reads the images of a record's Markdown with `resolver`.
+    pub fn with_markdown_files(mut self, resolver: Arc<dyn MarkdownFilesResolver>) -> Self {
+        self.markdown_resolver = Some(resolver);
+        self
+    }
+
+    /// Asks `gate` before each create the routes make.
+    pub fn with_create_gate(mut self, gate: Arc<dyn CreateGate>) -> Self {
+        self.create_gate = Some(gate);
+        self
+    }
+
+    /// Reads where a request came from with `reader`.
+    pub fn with_request_origins(mut self, reader: RequestOriginReader) -> Self {
+        self.request_origins = reader;
+        self
+    }
+}
+
+/// Where a request came from: what a change to an account tells its owner.
+struct AskedFrom(RequestOrigin);
+
+impl FromRequestParts<BaseApiState> for AskedFrom {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &BaseApiState,
+    ) -> Result<Self, Infallible> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        let peer = peer.map(|ConnectInfo(address)| address.ip());
+        Ok(Self(state.request_origins.read(&parts.headers, peer)))
+    }
 }
 
 impl std::fmt::Debug for BaseApiState {
@@ -223,30 +277,22 @@ impl BaseApiRouter {
 
     /// Builds the Axum `Router` and returns exact mounted route statistics.
     pub fn build_with_summary(config: BaseApiConfig) -> (Router, MountedRouteSummary) {
-        Self::build_gated(config, None)
-    }
-
-    /// [`Self::build`], with `gate` asked before each create the routes make.
-    pub fn build_with_create_gate(config: BaseApiConfig, gate: Arc<dyn CreateGate>) -> Router {
-        Self::build_gated(config, Some(gate)).0
-    }
-
-    fn build_gated(
-        config: BaseApiConfig,
-        create_gate: Option<Arc<dyn CreateGate>>,
-    ) -> (Router, MountedRouteSummary) {
-        let mut pg_service = PgService::new(config.executor, config.service_config);
+        let mut service = PgService::new(config.executor, config.service_config);
         for (table_name, hooks) in config.hooks {
-            pg_service.register_hooks(table_name, hooks);
+            service.register_hooks(table_name, hooks);
         }
-        let state = BaseApiState {
-            service: Arc::new(pg_service),
-            auth_resolver: config.auth_resolver,
-            markdown_resolver: config.markdown_files_resolver,
-            create_gate,
-        };
+        let mut state = BaseApiState::new(Arc::new(service), config.auth_resolver);
+        state.markdown_resolver = config.markdown_files_resolver;
+        Self::mount(state, &config.mount_prefix)
+    }
 
-        let prefix = config.mount_prefix.trim_end_matches('/').to_string();
+    /// [`Self::build`] over `state`, under `mount_prefix`.
+    pub fn build_on(state: BaseApiState, mount_prefix: &str) -> Router {
+        Self::mount(state, mount_prefix).0
+    }
+
+    fn mount(state: BaseApiState, mount_prefix: &str) -> (Router, MountedRouteSummary) {
+        let prefix = mount_prefix.trim_end_matches('/').to_string();
         let tables = pg_tables();
         let mut router = Router::new();
         let mut summary = MountedRouteSummary {
@@ -360,10 +406,11 @@ impl BaseApiRouter {
             let by_id_route = put(
                 move |State(st): State<BaseApiState>,
                       Path(id): Path<String>,
+                      asked_from: AskedFrom,
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>,
                       body: Bytes| async move {
-                    handle_update_item(&st, table, id, headers, qp, body).await
+                    handle_update_item(&st, table, id, asked_from, headers, qp, body).await
                 },
             )
             .delete(
@@ -387,10 +434,11 @@ impl BaseApiRouter {
             let update_item_route = post(
                 move |State(st): State<BaseApiState>,
                       Path(id): Path<String>,
+                      asked_from: AskedFrom,
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>,
                       body: Bytes| async move {
-                    handle_update_item(&st, table, id, headers, qp, body).await
+                    handle_update_item(&st, table, id, asked_from, headers, qp, body).await
                 },
             );
             let update_item_route = if crud_update_uses_large_body_limit(crud_path) {

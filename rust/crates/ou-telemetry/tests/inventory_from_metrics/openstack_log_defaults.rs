@@ -3,7 +3,7 @@
 //! four scrub rules, after the project's own, each kind only to a project holding none of it,
 //! and never again once the cache says the project was given them.
 
-use crate::harness::{harness, Harness, TestResult};
+use crate::harness::{harness, on_each_server, Harness, TestResult};
 use ou_telemetry::openstack_log_defaults::{
     remembered_key, OPENSTACK_DEFAULT_DROP_FILTERS, OPENSTACK_DEFAULT_SCRUB_RULES,
 };
@@ -59,7 +59,10 @@ impl Harness {
 #[tokio::test]
 async fn a_projects_first_openstack_logs_give_it_openstacks_default_filters_and_rules() -> TestResult
 {
-    let h = ou_testkit::or_skip!(harness().await?);
+    on_each_server(a_project_s_first_openstack_logs).await
+}
+
+async fn a_project_s_first_openstack_logs(h: Harness) -> TestResult {
     // A filter of the project's own, first in its list.
     h.own_row("LogDropFilter", "Mine").await?;
     // Logs that are no cloud's give nothing.

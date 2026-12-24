@@ -47,7 +47,8 @@ fn test_secret() -> String {
     concat!("probe-hb-", "test-", "secret-key-01").to_string()
 }
 
-async fn connect_valkey() -> Result<Option<ValkeyCacheBackend>, Box<dyn Error + Send + Sync>> {
+pub(super) async fn connect_valkey(
+) -> Result<Option<ValkeyCacheBackend>, Box<dyn Error + Send + Sync>> {
     let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
         return Ok(None);
     };

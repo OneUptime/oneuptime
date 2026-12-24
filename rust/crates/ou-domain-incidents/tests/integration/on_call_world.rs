@@ -328,6 +328,9 @@ pub(crate) struct OnCallWorld {
     pub(crate) cache: Arc<LocalCacheBackend>,
     pub(crate) mail: Mailbox,
     pub(crate) store: Arc<dyn OnCallStore>,
+    /// What starts the pages of a level, of a page again and of a direct page.
+    pub(crate) pager: Arc<LiveNotificationDispatcher>,
+    /// What the job that runs people's rules sends with.
     pub(crate) live: Arc<LiveNotificationDispatcher>,
     pub(crate) starter: Arc<RunStarter>,
     /// What the crates below this one tell of the runs they write.
@@ -443,6 +446,14 @@ async fn seed(pool: &PgPool) -> TestResult {
 impl OnCallWorld {
     /// `None` when there is no database to test on.
     pub(crate) async fn new() -> TestResult<Option<Self>> {
+        Self::with_pagers_pool(PgPool::clone).await
+    }
+
+    /// [`Self::new`], with what starts pages reading and writing through the connections that
+    /// `pool_of` makes.
+    pub(crate) async fn with_pagers_pool(
+        pool_of: impl FnOnce(&PgPool) -> PgPool,
+    ) -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -477,21 +488,25 @@ impl OnCallWorld {
         let feed = PagingFeed::new(pool.clone(), Arc::clone(&service), dashboard)
             .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>);
         let mail = Mailbox::default();
-        let live = Arc::new(
-            LiveNotificationDispatcher::new(
-                pool.clone(),
-                Some(mail_service(&service, &mail)),
-                Arc::new(InMemoryTwilioAccounts::new()),
-                "test-secret",
-                None,
+        let dispatcher_on = |pool: PgPool| {
+            Arc::new(
+                LiveNotificationDispatcher::new(
+                    pool,
+                    Some(mail_service(&service, &mail)),
+                    Arc::new(InMemoryTwilioAccounts::new()),
+                    "test-secret",
+                    None,
+                )
+                .with_paging_feed(feed.clone())
+                .with_webhook_ssrf_policy(SsrfPolicy {
+                    allow_private_networks: true,
+                    allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+                    ..SsrfPolicy::default()
+                }),
             )
-            .with_paging_feed(feed.clone())
-            .with_webhook_ssrf_policy(SsrfPolicy {
-                allow_private_networks: true,
-                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
-                ..SsrfPolicy::default()
-            }),
-        );
+        };
+        let live = dispatcher_on(pool.clone());
+        let pager = dispatcher_on(pool_of(&pool));
         let store: Arc<dyn OnCallStore> = Arc::new(
             PgOnCallStore::new(pool.clone(), "test-secret", None).with_paging_feed(feed.clone()),
         );
@@ -500,7 +515,7 @@ impl OnCallWorld {
             pool.clone(),
             Arc::clone(&cache) as Arc<dyn CacheBackend>,
             Arc::clone(&store),
-            Arc::clone(&live) as Arc<dyn NotificationDispatcher>,
+            Arc::clone(&pager) as Arc<dyn NotificationDispatcher>,
             run_messages.clone(),
         ));
         starter_relay.fill(Arc::clone(&starter));
@@ -512,6 +527,7 @@ impl OnCallWorld {
             cache,
             mail,
             store,
+            pager,
             live,
             starter,
             run_feed,
@@ -710,7 +726,7 @@ impl OnCallWorld {
     pub(crate) fn engine(&self) -> EscalationEngine {
         EscalationEngine::new(
             Arc::clone(&self.store),
-            Arc::clone(&self.live) as Arc<dyn NotificationDispatcher>,
+            Arc::clone(&self.pager) as Arc<dyn NotificationDispatcher>,
             Arc::new(SystemClock),
         )
     }
@@ -1019,19 +1035,24 @@ impl OnCallWorld {
     /// Waits until the levels under way paged whom they name, as they do in the minutes a test
     /// skips: a job of a later minute takes a level still under way for one whose server died,
     /// and goes on with that one first.
-    async fn levels_paged(&self) -> TestResult {
+    pub(crate) async fn levels_paged(&self) -> TestResult {
         let deadline = tokio::time::Instant::now() + SOON;
         loop {
-            let runs: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
-                r#"SELECT "_id", "status", "statusMessage" FROM "OnCallDutyPolicyExecutionLog"
+            let runs: Vec<(Uuid, String, Option<String>, bool)> = sqlx::query_as(
+                r#"SELECT "_id", "status", "statusMessage", "lastExecutedEscalationRuleId" IS NULL
+                   FROM "OnCallDutyPolicyExecutionLog"
                    WHERE "status" IN ('Scheduled', 'Started', 'Executing')"#,
             )
             .fetch_all(&self.pool)
             .await?;
+            // Asked after the runs were read: a run without a level is one whose first level has
+            // yet to begin, as long as somebody works on it.
+            let is_somebody_at_work = on_their_way::left() > 0;
             let mut under_way = Vec::new();
-            for (run, status, message) in runs {
+            for (run, status, message, is_without_level) in runs {
                 let message = message.unwrap_or_default();
                 if status != "Executing"
+                    || (is_without_level && is_somebody_at_work)
                     || message.starts_with(PAGING_LEVEL_MESSAGE_START)
                     || level_in_flight(self.cache.as_ref(), &run.to_string())
                         .await
@@ -1079,7 +1100,7 @@ impl OnCallWorld {
                 pool: &self.pool,
                 cache: self.cache.as_ref(),
                 oncall_store: Arc::clone(&self.store),
-                dispatcher: Arc::clone(&self.live) as Arc<dyn NotificationDispatcher>,
+                dispatcher: Arc::clone(&self.pager) as Arc<dyn NotificationDispatcher>,
                 run_message_config: &self.run_messages,
             },
             at,
@@ -1097,7 +1118,7 @@ impl OnCallWorld {
                 pool: &self.pool,
                 cache: self.cache.as_ref(),
                 oncall_store: Arc::clone(&self.store),
-                dispatcher: Arc::clone(&self.live) as Arc<dyn NotificationDispatcher>,
+                dispatcher: Arc::clone(&self.pager) as Arc<dyn NotificationDispatcher>,
                 run_message_config: &self.run_messages,
             },
             Utc::now() + Duration::minutes(minutes),

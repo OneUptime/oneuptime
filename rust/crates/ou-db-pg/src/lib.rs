@@ -22,6 +22,7 @@ pub mod hooks;
 pub mod instance_change_events;
 pub mod job_with_record;
 mod kept_columns;
+pub mod kept_values;
 pub mod labelled_references;
 pub mod list_order;
 pub mod metadata;
@@ -40,6 +41,7 @@ pub mod pending_invitee_profiles;
 pub mod permission_refresh;
 pub mod pooler;
 pub mod private_user_invitations;
+pub mod product_usage;
 pub mod project_people;
 pub mod project_reference_json;
 mod project_reference_tables;
@@ -144,8 +146,8 @@ pub use metadata::{
 pub use metrics::PgPoolWaiters;
 pub use props::{
     holds_project_wide, DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
-    TakenBy, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
-    WorkflowRunAsAudit, WriteSource,
+    RequestOrigin, TakenBy, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    UserType, WorkflowRunAsAudit, WriteSource,
 };
 pub use query::{
     column_expr_sql, compile_branches_where, compile_capped_count, compile_count_by_group,
@@ -180,15 +182,15 @@ pub use read_replica::{
 pub use rehash_on_use::RehashOnUse;
 pub use service::{
     bind_sqlx_params, can_emit_workflow_for_record, compile_list_lock, compile_list_write,
-    compute_move_in_list, parse_list_changes, AuditEmitter, AuditEvent, AuditUpdate,
+    compute_move_in_list, parse_list_changes, AggregateBy, AuditEmitter, AuditEvent, AuditUpdate,
     CountByGroupExecRequest, CountByGroupResult, CountByGroupRow, CountExecRequest, CountResult,
     CreateResult, DeleteExecRequest, FindExecRequest, FindResult, InsertExecRequest, ListChange,
     ListChanges, ListPlace, LockListExecRequest, LockedList, M2mWrite, ModelEventEmitters,
-    MoveInListResult, MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks,
-    PgRow, PgService, PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter,
-    RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision, SignInSettingsClearedAudit, Slug,
-    SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter, WorkflowTriggerEvent,
-    SLUG_SUFFIX_LENGTH,
+    MoveInListResult, MovedRow, NamedSql, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo,
+    PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig, PostgresErrorTranslator,
+    PubSubRealtimeEmitter, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision,
+    SignInSettingsClearedAudit, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use service::{

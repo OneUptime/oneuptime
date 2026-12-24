@@ -221,7 +221,14 @@ impl SecurityEventsReads {
 }
 
 const PROJECT_RETENTION_TTL: Duration = Duration::from_secs(5 * 60);
-const PROJECT_RETENTION_SQL: &str = r#"SELECT "defaultTelemetryRetentionInDays", "telemetryRetentionConfig", "maxTelemetryRetentionInDays" FROM "Project" WHERE _id = $1::uuid AND "deletedAt" IS NULL LIMIT 1"#;
+/// A project's retention, and the longest it may keep telemetry: its own exception, where 0 is no
+/// limit, else the installation's limit (`resolveEffectiveTelemetryRetentionMaximum`).
+const PROJECT_RETENTION_SQL: &str = r#"SELECT "defaultTelemetryRetentionInDays", "telemetryRetentionConfig",
+        CASE WHEN "maxTelemetryRetentionInDays" >= 0 THEN "maxTelemetryRetentionInDays"
+             ELSE (SELECT "maxTelemetryRetentionInDays" FROM "GlobalConfig"
+                   WHERE _id = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL)
+        END
+   FROM "Project" WHERE _id = $1::uuid AND "deletedAt" IS NULL LIMIT 1"#;
 
 #[derive(Debug, Clone, Default)]
 struct ProjectRetention {
