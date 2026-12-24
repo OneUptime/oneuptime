@@ -1,6 +1,11 @@
 //! Comprehensive unit & mock-Keystone/Nova/Neutron/Cinder/Placement/Manila HTTP coverage tests
 //! for `openstack_ai` and `openstack_ai::executor`.
 
+use super::super::clouds::parse_clouds_yaml;
+use super::super::connection::{
+    resolve_openstack_read_connection, resolve_openstack_write_connection, OpenStackCredential,
+};
+use super::super::session::build_keystone_auth_body;
 use super::super::*;
 use crate::resource_ai::{evaluate_resource_argv, GuardedCommand, ResourceAiConfig};
 use ou_config::EnvSource;
@@ -190,9 +195,10 @@ other_top_level:
     std::fs::write(&clouds_file, yaml)?;
     let clouds_path = clouds_file.display().to_string();
 
-    // Multiple clouds without selector -> error
-    let env_ambig = EnvSource::from_pairs([("OS_CLIENT_CONFIG_FILE", clouds_path.as_str())]);
-    assert!(resolve_openstack_read_connection(&env_ambig).is_err());
+    // Multiple clouds without selector -> the file's first
+    let env_first = EnvSource::from_pairs([("OS_CLIENT_CONFIG_FILE", clouds_path.as_str())]);
+    let first_conn = resolve_openstack_read_connection(&env_first)?;
+    assert_eq!(first_conn.auth_url, "https://keystone.example:5000/v3");
 
     // Unknown cloud name -> error
     let env_unknown = EnvSource::from_pairs([
@@ -204,11 +210,12 @@ other_top_level:
     // Select password-auth cloud `prod` and app-cred cloud `staging`
     let env_prod = EnvSource::from_pairs([
         ("OS_CLIENT_CONFIG_FILE", clouds_path.as_str()),
-        ("OS_CLOUD", "prod"),
+        ("ONEUPTIME_AI_OPENSTACK_CLOUD", "prod"),
     ]);
     let prod_conn = resolve_openstack_read_connection(&env_prod)?;
     assert_eq!(prod_conn.auth_url, "https://keystone.example:5000/v3");
-    assert!(!prod_conn.verify_tls);
+    // The authority it names is checked against, whatever `verify` says.
+    assert!(prod_conn.verify_tls);
     let _ = build_keystone_auth_body(&prod_conn.credential);
 
     // Password auth with project_name & project_domain_id
@@ -794,8 +801,11 @@ async fn openstack_executor_end_to_end_reads_dry_runs_writes_and_errors() -> Tes
 
     // Keystone 401 & missing X-Subject-Token & missing CA file
     for (sec, expected) in [
-        ("bad-secret", "HTTP 401"),
-        ("no-token-hdr", "X-Subject-Token"),
+        (
+            "bad-secret",
+            "refused the credential in ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_ID",
+        ),
+        ("no-token-hdr", "is not Keystone"),
     ] {
         let e = EnvSource::from_pairs([
             (
@@ -840,7 +850,7 @@ async fn openstack_executor_end_to_end_reads_dry_runs_writes_and_errors() -> Tes
         .error
         .as_deref()
         .unwrap_or_default()
-        .contains("Failed to read OpenStack CA file"));
+        .contains("Could not read the CA file /nonexistent/ca.pem (ENOENT)"));
 
     // Non-existent server returns HTTP 404 cleanly on read
     let r_404 = execute_openstack_guarded_command(
@@ -886,7 +896,7 @@ async fn openstack_executor_end_to_end_reads_dry_runs_writes_and_errors() -> Tes
         .error
         .as_deref()
         .unwrap_or_default()
-        .contains("not present in the Keystone catalog"));
+        .contains("empty catalog"));
     empty_handle.abort();
 
     handle.abort();
@@ -1028,7 +1038,7 @@ async fn openstack_executor_error_paths_ca_validation_facts_failures_and_write_e
         assert!(r.stdout.contains("oneuptime-openstack-reach"), "{cmd}: {}", r.stdout);
     }
 
-    // 5. Write change with bad write credentials -> HTTP 401
+    // 5. Write change with bad write credentials -> which of the settings holds them
     let bad_write_env = EnvSource::from_pairs([
         (
             "ONEUPTIME_AI_OPENSTACK_AUTH_URL",
@@ -1058,11 +1068,9 @@ async fn openstack_executor_error_paths_ca_validation_facts_failures_and_write_e
     )
     .await;
     assert!(!r_w401.success);
-    assert!(r_w401
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("HTTP 401"));
+    assert!(r_w401.error.as_deref().unwrap_or_default().contains(
+        "refused the credential in ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_ID"
+    ));
 
     // 6. Write change with Nova POST HTTP 409 conflict
     let r_w409 = execute_openstack_guarded_command(

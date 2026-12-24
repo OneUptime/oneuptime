@@ -170,6 +170,9 @@ pub(super) fn executor_refusal(
     if guarded.resource_type == AiResourceType::CephCluster {
         return crate::ceph_ai::prepare_refusal(env, guarded);
     }
+    if guarded.resource_type == AiResourceType::OpenStackCloud {
+        return crate::openstack_ai::prepare_refusal(env, guarded);
+    }
     None
 }
 
