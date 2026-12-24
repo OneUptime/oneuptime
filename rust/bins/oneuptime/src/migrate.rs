@@ -620,7 +620,7 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
     .await
     .map_err(|err| format!("ClickHouse at {}: {err}", run.config.clickhouse.url));
     let clickhouse_schema_sync =
-        record_clickhouse_schema_sync(pool, run.version, synced.as_ref().err().map(String::as_str))
+        record_clickhouse_schema_sync(pool, run.version, synced.as_ref().map_err(String::as_str))
             .await;
     let clickhouse = synced?;
 
@@ -2124,8 +2124,22 @@ mod tests {
             "20.0.0",
             &[("ONEUPTIME_ALLOW_MAJOR_SKIP", "true")],
         )?;
+        // A column of another type does not stop the run, and the Migrations page lists it.
+        let clickhouse = ou_db_ch::testing::client_for(&ch)?;
+        let change = "ALTER TABLE ChangeEventV1Local MODIFY COLUMN description String DEFAULT ''";
+        clickhouse.execute(change).await?;
         let report: Value = serde_json::from_str(&run_migrate(&allowed, WET).await?)?;
         assert_eq!(report["version"], "20.0.0");
+        let syncs = rows(&pool, "ClickhouseSchemaSync").await?;
+        let last = syncs.last().ok_or("a sync")?;
+        assert_eq!(last["status"], "Done");
+        assert_eq!(last["issues"].as_array().map(Vec::len), Some(1));
+        let issue = &last["issues"][0];
+        assert_eq!(issue["kind"], "ColumnType");
+        assert_eq!(issue["table"], "ChangeEventV1");
+        assert_eq!(issue["column"], "description");
+        assert_eq!(issue["expectedType"], "Nullable(String)");
+        assert_eq!(issue["actualType"], "String");
         let recorded: Option<String> =
             sqlx::query_scalar("SELECT \"lastMigratedVersion\" FROM public.\"GlobalConfig\"")
                 .fetch_one(&pool)
