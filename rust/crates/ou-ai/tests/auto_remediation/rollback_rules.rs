@@ -4,6 +4,7 @@
 
 use chrono::{Duration, Utc};
 use ou_ai::auto_remediation::approved_plan::run_approved_plan;
+use ou_ai::auto_remediation::resource_type::AiResourceType;
 use ou_ai::auto_remediation::verifier::verify_remediations;
 use ou_ai::evaluate_rules_for_incident;
 use serde_json::{json, Value};
@@ -358,50 +359,25 @@ async fn a_change_on_a_cluster_runs_once_its_rollback_is_a_safe_one() -> TestRes
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_approved_cloud_change_is_undone_to_the_value_it_replaced() -> TestResult {
-    let service = "arn:aws:ecs:us-east-1:123456789012:service/prod/web";
-    let instance = "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc1234def567890";
-    let scale_out = format!("cloud scale-out {service} --count 4");
-    let stop = format!("cloud stop-instance {instance}");
-    let start = json!(format!("cloud start-instance {instance}"));
-    // A start may always run without asking, a scale-in only where the account lets it.
-    for (mode, undos) in [
-        ("RequireApproval", [Value::Null, start.clone()]),
-        (
-            "BypassApproval",
-            [json!(format!("cloud scale-in {service} --count 2")), start],
-        ),
-    ] {
-        let world = ou_testkit::or_skip!(World::new().await?);
-        let account: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "CloudAccount" (version, "projectId", name, provider, "accountId",
-                   "aiRemediationMode")
-               VALUES (1, $1, 'prod', 'aws', '123456789012', $2) RETURNING "_id""#,
-        )
-        .bind(world.project_id)
-        .bind(mode)
-        .fetch_one(&world.pool)
+const ECS_SERVICE: &str = "arn:aws:ecs:us-east-1:123456789012:service/prod/web";
+const EC2_INSTANCE: &str = "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc1234def567890";
+
+/// An AWS account whose fixes run in `mode`, with [`ECS_SERVICE`] and [`EC2_INSTANCE`] in its
+/// inventory, and the fix of `commands` there that a person approved a moment ago.
+async fn approved_on_aws(
+    world: &World,
+    mode: &str,
+    commands: &[&str],
+) -> TestResult<(Uuid, FakeAgent)> {
+    let (account, agent) = world
+        .cloud_account(AiResourceType::AwsAccount, "123456789012", mode)
         .await?;
-        let agent: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "ResourceAiAgent" (version, "projectId", "resourceType", "resourceId",
-                   "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
-               VALUES (1, $1, 'AwsAccount', $2, '123456789012', 'connected', now(),
-                   '{"reachable":true,"allowWrites":true}'::jsonb)
-               RETURNING "_id""#,
-        )
-        .bind(world.project_id)
-        .bind(account)
-        .fetch_one(&world.pool)
-        .await?;
-        let works = FakeAgent::spawn(
-            world.pool.clone(),
-            world.project_id,
-            "targetResourceAiAgentId",
-            agent,
-            None,
-        );
-        let command = |sequence: i64, command: &str| {
+    for listed in [ECS_SERVICE, EC2_INSTANCE] {
+        world.list_in_account(account, listed, json!({})).await?;
+    }
+    let commands: Vec<Value> = (1..)
+        .zip(commands)
+        .map(|(sequence, command)| {
             json!({
                 "sequence": sequence,
                 "stepType": "ResourceCommand",
@@ -416,12 +392,40 @@ async fn an_approved_cloud_change_is_undone_to_the_value_it_replaced() -> TestRe
                 "rationale": "It ran out of capacity.",
                 "expectedEffect": "It answers again.",
                 // What the model wrote before it was known what the change replaces.
-                "rollbackCommand": format!("cloud scale-in {service} --count 1"),
+                "rollbackCommand": format!("cloud scale-in {ECS_SERVICE} --count 1"),
                 "policyVerdict": "RequiresApproval",
                 "wasAutoExecuted": false
             })
-        };
-        let fix = approved(&world, &[command(1, &scale_out), command(2, &stop)]).await?;
+        })
+        .collect();
+    let works = FakeAgent::spawn(
+        world.pool.clone(),
+        world.project_id,
+        "targetResourceAiAgentId",
+        agent,
+        None,
+    );
+    Ok((approved(world, &commands).await?, works))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approved_cloud_change_is_undone_to_the_value_it_replaced() -> TestResult {
+    let scale_out = format!("cloud scale-out {ECS_SERVICE} --count 4");
+    let stop = format!("cloud stop-instance {EC2_INSTANCE}");
+    let start = json!(format!("cloud start-instance {EC2_INSTANCE}"));
+    // A start may always run without asking, a scale-in only where the account lets it.
+    for (mode, undos) in [
+        ("RequireApproval", [Value::Null, start.clone()]),
+        (
+            "BypassApproval",
+            [
+                json!(format!("cloud scale-in {ECS_SERVICE} --count 2")),
+                start,
+            ],
+        ),
+    ] {
+        let world = ou_testkit::or_skip!(World::new().await?);
+        let (fix, works) = approved_on_aws(&world, mode, &[&scale_out, &stop]).await?;
         run_approved_plan(&world.services, fix).await;
 
         assert_eq!(works.ran_scripts(), [scale_out.clone(), stop.clone()]);
@@ -435,5 +439,33 @@ async fn an_approved_cloud_change_is_undone_to_the_value_it_replaced() -> TestRe
             "{mode}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cloud_change_is_undone_only_while_the_inventory_lists_its_resource() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.monitor_down().await?;
+    let scale_out = format!("cloud scale-out {ECS_SERVICE} --count 4");
+    let stop = format!("cloud stop-instance {EC2_INSTANCE}");
+    let (fix, works) = approved_on_aws(&world, "BypassApproval", &[&scale_out, &stop]).await?;
+    run_approved_plan(&world.services, fix).await;
+    let archived = sqlx::query(
+        r#"UPDATE "CloudResource" SET "isArchived" = TRUE WHERE "providerResourceId" = $1"#,
+    )
+    .bind(ECS_SERVICE)
+    .execute(&world.pool)
+    .await?;
+    assert_eq!(archived.rows_affected(), 1);
+
+    assert_eq!(time_is_up(&world).await?, 1);
+    let start = format!("cloud start-instance {EC2_INSTANCE}");
+    assert_eq!(works.ran_scripts(), [scale_out, stop, start]);
+    let left = world.fix(fix).await?["commandPlan"]["commands"][0]["rollbackExecution"].take();
+    assert_eq!(left["status"], json!("Skipped"), "{left}");
+    assert_eq!(
+        left["errorMessage"],
+        json!(format!("Rollback not run: The resource {ECS_SERVICE} is not in this AWS account's inventory, so OneUptime AI may not change it. One created since the last listing is listed within 30 minutes. Undo it manually: cloud scale-in {ECS_SERVICE} --count 2"))
+    );
     Ok(())
 }

@@ -17,10 +17,11 @@ use super::rules::{
     NeighbourRelation, Problem, Rule, Suggestion, SuggestionSource, TagCommandInput, TagFinding,
     Tags,
 };
-use crate::cloud_savings::plan::{is_declared_code, managed_as_code};
+use ou_code_host::declared_code::managed_as_code;
+pub use ou_code_host::declared_code::CLOUDFORMATION_STACK_TAG;
 use ou_model_hooks::js;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
@@ -31,9 +32,6 @@ const NEIGHBOURS_PER_GROUP: i64 = 200;
 
 /// The most rows one read by ids returns (`LIMIT_MAX`).
 const LIMIT_MAX: i64 = 10_000;
-
-/// The tag a CloudFormation stack writes on everything it makes.
-pub const CLOUDFORMATION_STACK_TAG: &str = "aws:cloudformation:stack-name";
 
 /// The columns a subject is read from (`CLOUD_TAG_SUBJECT_SELECT`), of `r."CloudResource"`.
 pub const SUBJECT_COLUMNS: &str = r#"r."_id", r."name", r."cloudProvider", r."cloudResourceType", r."cloudAccountId", r."cloudRegion", r."cloudResourceGroup", r."providerResourceId", r."cloudTags", r."telemetryAttributes", r."cloudProperties", r."isArchived", r."createdAt""#;
@@ -140,16 +138,6 @@ pub async fn subjects_by_ids(
         .fetch_all(pool)
         .await?;
     rows.iter().map(Subject::from_row).collect()
-}
-
-/// `getCloudTagDeclaredCode`: the code that declares a resource, from its tags
-/// (`CloudFormation stack "web"`, "Terraform", "Pulumi"), when it is code a tag belongs in.
-pub fn declared_code(tags: &Tags) -> Option<String> {
-    let as_values: Map<String, Value> = tags
-        .iter()
-        .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-        .collect();
-    managed_as_code(Some(&as_values)).filter(|managed| is_declared_code(managed))
 }
 
 /// One required tag a resource lacks, as the page draws it and a finding keeps it
@@ -581,7 +569,7 @@ pub async fn find_missing(
                 command,
             });
         }
-        let declared = declared_code(&subject.tags);
+        let declared = managed_as_code(&subject.tags);
         results.push(SubjectFindings {
             subject,
             findings,
@@ -626,21 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn the_code_that_declares_a_resource_is_where_its_tags_belong() {
-        let tags: Tags = [(
-            "aws:cloudformation:stack-name".to_string(),
-            "web".to_string(),
-        )]
-        .into_iter()
-        .collect();
-        assert_eq!(
-            declared_code(&tags).as_deref(),
-            Some("CloudFormation stack \"web\"")
-        );
-        let tags: Tags = [("managed-by".to_string(), "Ansible".to_string())]
-            .into_iter()
-            .collect();
-        assert_eq!(declared_code(&tags), None);
+    fn a_name_is_looked_for_as_it_is_written() {
         assert_eq!(escape_like("50%_a\\"), "50\\%\\_a\\\\");
     }
 }

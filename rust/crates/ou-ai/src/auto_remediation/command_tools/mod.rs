@@ -15,6 +15,7 @@
 //! - `roll_back_change` (rounds on clusters, with ClickHouse): builds and proposes or runs a
 //!   deterministic `kubectl rollout undo` from a recorded `ChangeEventV1` row.
 
+mod declared_resources;
 mod openstack_reach;
 mod rollback_rules;
 mod validation_and_exec;
@@ -27,8 +28,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_resource_policy::cloud_catalog::{
-    get_cloud_undo_command, is_cloud_change_operation, is_same_cloud_resource_id,
-    parse_cloud_command, read_cloud_replaced_value, CloudUndoResult,
+    get_cloud_undo_command, parse_cloud_command, read_cloud_replaced_value, CloudUndoResult,
 };
 use ou_resource_policy::openstack::describe_openstack_change_reach_counts;
 use ou_resource_policy::{render_resource_display_command, tokenize_resource_command};
@@ -295,16 +295,11 @@ impl RemediationCommandToolkit {
         obj: &Map<String, Value>,
     ) -> Result<CommandPlan, String> {
         let mut cmd = self.parse_and_validate_command(obj, 1, false, None).await?;
-        if cmd.step_type == CommandStepType::ResourceCommand {
-            if cmd.resource_command_tier == Some(CommandTier::Read) {
-                return Err(format!(
-                    "\"{}\" is read-only — it is not a fix.",
-                    cmd.command
-                ));
-            }
-            cmd.policy_verdict = PolicyVerdict::RequiresApproval;
-        } else if cmd.step_type == CommandStepType::Kubectl {
-            cmd.policy_verdict = PolicyVerdict::RequiresApproval;
+        if cmd.resource_command_tier == Some(CommandTier::Read) {
+            return Err(format!(
+                "\"{}\" is read-only — it is not a fix.",
+                cmd.command
+            ));
         }
         // Whoever reads why it is refused is a person: nobody is there to read it another way.
         self.enrich_proposed_command(&mut cmd)
@@ -667,13 +662,14 @@ impl RemediationCommandToolkit {
             ));
         }
 
-        // Cloud managedAsCode refusal for unattended execution.
-        if cmd.step_type == CommandStepType::ResourceCommand && cmd.managed_as_code.is_some() {
-            let iac = cmd.managed_as_code.clone().unwrap_or_default();
-            self.record_needing_approval(cmd).await;
-            return tool_error(format!(
-                "Cannot run unattended: the target cloud resource is managed as code ({iac}), so live console/API changes may drift or be reverted by IaC. The command has been recorded for human approval instead."
-            ));
+        // A cloud change names a resource of its account's inventory, and is only proposed where
+        // code declares that.
+        let declared_by = match self.find_declaring_code(&mut cmd).await {
+            Ok(declared_by) => declared_by,
+            Err(refusal) => return tool_error(refusal),
+        };
+        if let Some(refusal) = self.hold_for_declaring_code(&cmd, declared_by).await {
+            return refusal;
         }
 
         // Policy auto-execution verdict check.
@@ -827,8 +823,6 @@ impl RemediationCommandToolkit {
         if let Err(refusal) = self.enrich_proposed_command(&mut command).await {
             return tool_error(refusal);
         }
-        // As every command of a plan that is proposed: it runs only once a person approves it.
-        command.policy_verdict = PolicyVerdict::RequiresApproval;
         let put_back = command.git_ops.as_ref().filter(|git_ops| git_ops.puts_back);
         let note = put_back.map(|git_ops| {
             format!(
@@ -883,36 +877,6 @@ async fn keep_run_alive(pool: &PgPool, run_id: Uuid, touch_every: Duration) -> I
         .execute(pool)
         .await;
     }
-}
-
-/// Checks whether a cloud resource command targets one of the linked `CloudResource`s that is
-/// tagged as Infrastructure-as-Code (`managedAsCode`).
-fn detect_cloud_command_managed_as_code(
-    resource_type: AiResourceType,
-    command: &str,
-    linked: &[LinkedCloudResourceInfo],
-) -> Option<String> {
-    let provider = resource_type.cloud()?;
-    let argv = tokenize_resource_command(command).ok()?;
-    let parsed = parse_cloud_command(provider, &argv).ok()?;
-    if !is_cloud_change_operation(parsed.operation) {
-        return None;
-    }
-    let target = parsed.resource.as_ref()?;
-    for item in linked {
-        let Some(iac) = &item.managed_as_code else {
-            continue;
-        };
-        if item
-            .provider_resource_id
-            .as_deref()
-            .is_some_and(|pid| is_same_cloud_resource_id(provider, pid, &target.id))
-            || item.name.eq_ignore_ascii_case(&target.id)
-        {
-            return Some(iac.clone());
-        }
-    }
-    None
 }
 
 /// Derives the exact deterministic Cloud undo command from a completed cloud change's output.

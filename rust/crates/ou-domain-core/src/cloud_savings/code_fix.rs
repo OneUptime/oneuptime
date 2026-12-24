@@ -17,7 +17,7 @@ use super::owners;
 use super::plan::{self, Plan};
 use crate::DomainError;
 use async_trait::async_trait;
-use ou_code_host::declared_code::{read_declared_code, DeclaredCode};
+use ou_code_host::declared_code::{managed_as_code, read_declared_code, DeclaredCode};
 use ou_db_pg::InteractionProps;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -135,18 +135,21 @@ pub async fn declared_in_code(
     if !saving.has_resource {
         return None;
     }
-    let managed_as = plan::managed_as_code(saving.resource_tags.as_ref())?;
+    let tags = saving.resource_tags.as_ref()?;
+    let managed_as = managed_as_code(
+        tags.iter()
+            .map(|(key, value)| (key, value.as_str().unwrap_or_default())),
+    )?;
     let declared = read_declared_code(Some(&managed_as))?;
     let mut answer = Map::new();
     answer.insert("managedAs".into(), json!(managed_as));
     if let Some(code_tasks) = code_tasks {
-        let no_tags = Map::new();
         match code_tasks
             .declaring_repository(
                 project_id,
                 &declared,
                 saving.resource_name.as_deref().unwrap_or_default(),
-                saving.resource_tags.as_ref().unwrap_or(&no_tags),
+                tags,
             )
             .await
         {
