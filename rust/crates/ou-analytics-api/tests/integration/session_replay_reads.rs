@@ -15,7 +15,7 @@ use axum::Router;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use flate2::read::GzDecoder;
 use http_body_util::BodyExt;
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{format_clickhouse_datetime64, ClickHouseClient};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::io::Read;
@@ -237,6 +237,92 @@ async fn a_user_flow_reads_as_many_sessions_as_it_is_asked_for() -> TestResult {
     ] {
         let path = "session-replay/user-flow";
         assert_eq!(sessions_of((&router, &token), path, asked).await?, sessions);
+    }
+    Ok(())
+}
+
+/// A tab that somebody left and opened again with the Back button goes on after the piece that
+/// closed it, with a recorder of an older release: the list and the player say that it records
+/// until that is closed as well (#18190).
+#[tokio::test]
+async fn a_tab_that_went_on_after_it_was_closed_is_still_recording() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    let (router, token) = owners_api(&clickhouse, pool).await?;
+    let start = Utc::now() - Duration::minutes(10);
+    let at = |ms| format_clickhouse_datetime64(start + Duration::milliseconds(ms));
+    // When each piece of a tab began and ended, and whether it closed the tab.
+    let closed = vec![(0, 20_000, false), (20_000, 40_000, true)];
+    // What a recorder of an older release still sends, up to a flush interval and ten seconds
+    // after what it saw last.
+    let seen_off = vec![(0, 40_000, true), (65_000, 65_000, false)];
+    let back = vec![(0, 40_000, true), (65_001, 80_000, false)];
+    let back_and_closed = vec![
+        (0, 40_000, true),
+        (300_000, 310_000, false),
+        (310_000, 320_000, true),
+    ];
+    // The tabs of each session, and which of them ended.
+    let sessions = [
+        ("closed", vec![&closed], vec![true]),
+        ("seen-off", vec![&seen_off], vec![true]),
+        ("back", vec![&back], vec![false]),
+        ("back-and-closed", vec![&back_and_closed], vec![true]),
+        ("one-back", vec![&closed, &back], vec![true, false]),
+    ];
+    for (session_id, tabs, _) in &sessions {
+        let header = json!({ "isFinalized": false });
+        record(&clickhouse, session_id, start, header).await?;
+        for (tab, pieces) in tabs.iter().enumerate() {
+            for (index, &(began, ended, is_final)) in pieces.iter().enumerate() {
+                let chunk = json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "createdAt": clickhouse_time(Utc::now() - Duration::minutes(2)),
+                    "projectId": TEST_TENANT_ID,
+                    "rumApplicationId": APP_A,
+                    "primaryEntityId": APP_A,
+                    "primaryEntityType": "RealUserMonitor",
+                    "sessionId": session_id,
+                    "tabId": format!("tab-{tab}"),
+                    "chunkIndex": index,
+                    "version": 1,
+                    "isFinal": is_final,
+                    "sessionStartTime": at(0),
+                    "chunkStartOffsetMs": began,
+                    "chunkEndOffsetMs": ended,
+                    "chunkStartTime": at(began),
+                    "chunkEndTime": at(ended),
+                    "payloadEncoding": "raw",
+                    "payload": "[]",
+                    "retentionDate": clickhouse_time(Utc::now() + Duration::days(30)),
+                });
+                insert(&clickhouse, "RumSessionChunkV1", chunk).await?;
+            }
+        }
+    }
+
+    let path = "session-replay/list";
+    let (status, body) = ask(&router, &token, path, json!({ "rumApplicationId": APP_A })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list: Value = serde_json::from_str(&body)?;
+    let listed = list["sessions"].as_array().ok_or("no sessions")?;
+    assert_eq!(listed.len(), sessions.len(), "{body}");
+    for (session_id, _, tabs_ended) in &sessions {
+        let has_ended = tabs_ended.iter().all(|has_ended| *has_ended);
+        let is_it = |session: &&Value| session["sessionId"] == *session_id;
+        let session = listed.iter().find(is_it).ok_or("it is not in the list")?;
+        assert_eq!(session["hasRecordingEnded"], has_ended, "{session_id}");
+
+        let path = "session-replay/manifest";
+        let asked = json!({ "sessionId": session_id });
+        let (status, body) = ask(&router, &token, path, asked).await?;
+        assert_eq!(status, StatusCode::OK, "{session_id}: {body}");
+        let player: Value = serde_json::from_str(&body)?;
+        assert_eq!(player["header"]["hasRecordingEnded"], has_ended, "{body}");
+        let tabs = player["tabs"].as_array().ok_or("no tabs")?;
+        let ended: Vec<&Value> = tabs.iter().map(|tab| &tab["hasRecordingEnded"]).collect();
+        assert_eq!(ended, *tabs_ended, "{session_id}: {body}");
     }
     Ok(())
 }

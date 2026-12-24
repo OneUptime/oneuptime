@@ -15,6 +15,10 @@ const QUIET_MINUTES: i64 = 10;
 /// How long ago the last chunk of a session may have arrived for the run that looks every minute
 /// for sessions that said they ended. What is older is the quiet sessions' run's.
 const ENDED_WITHIN_MINUTES: i64 = 20;
+/// How long after the piece that closed a tab another one may have begun and the tab still be
+/// closed (`SESSION_REPLAY_ENDED_TRAILING_CHUNK_TOLERANCE_MS`), as the list and the player have it
+/// (`has_tab_recording_ended` in ou-analytics-api).
+const TRAILING_CHUNK_TOLERANCE_MS: i64 = 25 * 1000;
 /// How long ago a waiting session may have started: a recorder sends what it kept for three days
 /// (`MAX_SESSION_START_AGE_MS`). What is older is the hourly sweep's.
 const WAITING_LOOKBACK_DAYS: i64 = 4;
@@ -82,8 +86,12 @@ fn clickhouse_time(at: DateTime<Utc>) -> String {
 }
 
 /// Sessions nobody finished whose newest chunk arrived between `since` and `until` - all their
-/// tabs said they ended, when `is_ended` - and which started after `started_after`. The version of
-/// a header and of a chunk is when the server took it. A session without chunks is the sweep's.
+/// tabs ended, when `is_ended` - and which started after `started_after`. The version of a header
+/// and of a chunk is when the server took it. A session without chunks is the sweep's.
+///
+/// A tab ended when one of its chunks closed it and none began well after that one, or when it has
+/// as many as it may. One that somebody left and opened again with the Back button may go on after
+/// the chunk that closed it: recorders of older releases do.
 fn quiet_sessions_sql(
     db: &str,
     since: DateTime<Utc>,
@@ -118,7 +126,10 @@ fn quiet_sessions_sql(
            SELECT projectId, rumApplicationId, sessionId, max(tabHeardAt) AS heardAt \
            FROM ( \
              SELECT projectId, rumApplicationId, sessionId, tabId, max(version) AS tabHeardAt, \
-                    toUInt8(max(isFinal) = true OR max(chunkIndex) >= {last_index}) AS hasTabEnded \
+                    toUInt8(max(chunkIndex) >= {last_index} OR (max(isFinal) = true \
+                      AND toUnixTimestamp64Milli(max(chunkStartTime)) \
+                        <= toUnixTimestamp64Milli(maxIf(chunkEndTime, isFinal)) \
+                          + {TRAILING_CHUNK_TOLERANCE_MS})) AS hasTabEnded \
              FROM {db}.RumSessionChunkV1 \
              WHERE (projectId, sessionId) GLOBAL IN (SELECT projectId, sessionId FROM ({unfinished})) \
                AND retentionDate >= now() \
