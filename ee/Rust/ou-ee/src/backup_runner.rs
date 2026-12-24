@@ -213,7 +213,8 @@ impl<'a> BackupRunner<'a> {
         let settings = DatastoreConfig::from_env(self.env).postgres;
         Ok(PostgresTools {
             set: pick_postgres_tool_set(&sets, info.major, archive_major)?,
-            environment: PostgresToolEnvironment::new(&settings)?,
+            environment: PostgresToolEnvironment::new(&settings)?
+                .with_password_file(self.env.database_password_file()),
             info,
         })
     }

@@ -265,8 +265,8 @@ password from its Secret twice: as the environment variable `DATABASE_PASSWORD`,
 a file mounted at `/etc/oneuptime/postgres/password`
 (`DATABASE_PASSWORD_FILE`). An environment variable keeps the value the
 container started with. The kubelet updates the file when the Secret changes,
-usually within a minute or two, and OneUptime reads the file for every new
-connection. So a rotation needs no restart:
+usually within a minute or two, and OneUptime reads the file every second and
+uses what it holds for each new connection. So a rotation needs no restart:
 
 1. Change the password on the database.
 2. Update the Secret: `externalPostgres.existingSecret` (by hand, or through
@@ -278,8 +278,8 @@ a session when its role's password changes. Each pod replaces them with the
 new password within 10 minutes (see
 [Connection lifetime](#connection-lifetime)). The Enterprise Edition's backups
 and restores read the file the same way: each connection they open, and each
-`pg_dump` or `pg_restore` they start, uses the password the file holds then. Between the two steps, new
-connections are refused. A rotation that keeps the old password valid until
+`pg_dump` or `pg_restore` they start, uses the password the file holds then.
+Between the two steps, new connections are refused. A rotation that keeps the old password valid until
 the Secret holds the new one (for example AWS Secrets Manager's
 alternating-users strategy) leaves no such gap.
 

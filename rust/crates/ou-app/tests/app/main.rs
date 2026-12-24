@@ -33,6 +33,7 @@ mod licensing;
 mod mcp_docs;
 mod not_ported;
 mod owner_channels;
+mod password_rotation;
 mod probes;
 mod process_settings;
 mod public_pages;

@@ -111,6 +111,11 @@ pub struct Installation {
 impl Installation {
     /// One whose PostgreSQL is `pool`'s, with a little telemetry, and a license with backups.
     pub async fn new(pool: &PgPool) -> Fallible<Self> {
+        Self::new_with(pool, &[]).await
+    }
+
+    /// The same, with `settings` beside its own.
+    pub async fn new_with(pool: &PgPool, settings: &[(&str, &str)]) -> Fallible<Self> {
         let storage = ObjectStorage::start(100).await?;
         let tools = PostgresTools::new(pool, 0.0).await?;
         let tables = [
@@ -119,7 +124,7 @@ impl Installation {
             ("LogItemV3ByMinute", None),
         ];
         let clickhouse = FakeClickhouse::start(&storage, &[(TELEMETRY, &tables)]).await?;
-        Self::with(pool, storage, tools, clickhouse, license(true))
+        Self::with(pool, storage, tools, clickhouse, license(true), settings)
     }
 
     /// The same, of these parts.
@@ -129,16 +134,21 @@ impl Installation {
         tools: PostgresTools,
         clickhouse: FakeClickhouse,
         license: Arc<LicenseProvider>,
+        settings: &[(&str, &str)],
     ) -> Fallible<Self> {
         ou_testkit::trace_everything();
         let client = ClickHouseClient::new(ClickHouseConfig::new(clickhouse.url.clone()))?;
         let store = Arc::new(PgGovernanceStore::new(pool.clone(), client.clone(), None));
-        let env = EnvSource::from_pairs([
+        let mut env = EnvSource::from_pairs([
             ("HOST", "oneuptime.acme.test".to_string()),
             ("HTTP_PROTOCOL", "https".to_string()),
             ("ENCRYPTION_SECRET", "acme's secret".to_string()),
             tools.setting(),
         ]);
+        for (name, value) in settings {
+            env.set(*name, *value);
+        }
+        env.expand_secret_files()?;
         store.set_backup_env(env.clone());
         store.set_webhook_ssrf_policy(SsrfPolicy {
             allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
@@ -193,6 +203,7 @@ impl Installation {
             PostgresTools::new(&self.pool, 0.0).await?,
             self.clickhouse.clone(),
             license(false),
+            &[],
         )
     }
 

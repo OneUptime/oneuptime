@@ -13,9 +13,11 @@
 //! the fixture is, so suites run side by side against one server.
 
 mod captured_log;
+mod login_role;
 mod transaction_pooler;
 
 pub use captured_log::CapturedLog;
+pub use login_role::TestPgRole;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::time::Duration;
