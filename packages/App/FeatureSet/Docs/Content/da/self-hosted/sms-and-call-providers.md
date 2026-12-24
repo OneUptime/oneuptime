@@ -126,6 +126,8 @@ Cloud- og lokale udbydere rapporterer asynkron leveringsstatus og interaktive ta
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Ikke relevant | `/notification/call/sip-status-callback/<id>/<token>` |
 
+Admin Dashboard læser disse rapporter for serverens egen udbyder. Når fem SMS'er inden for en time, til tre eller flere numre, ikke blev leveret, selv om udbyderen tog imod dem, siger den, at SMS fejler, indtil en SMS fra det samme nummer bliver leveret. Opkald, der ikke kunne forbindes, tæller på samme måde. For Twilio tæller fejlkoden også: se [Test levering og callbacks hver for sig](/docs/self-hosted/twilio-integration#4-test-levering-og-callbacks-hver-for-sig).
+
 ## Næste trin
 
 :::cards

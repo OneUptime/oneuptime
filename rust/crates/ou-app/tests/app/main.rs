@@ -67,6 +67,7 @@ mod role_wiring;
 mod saved_credentials;
 mod scraped_histograms;
 mod security_events;
+mod sending_health;
 mod silent_database;
 mod snmp_traps;
 mod source_maps_read_back;

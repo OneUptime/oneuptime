@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::delivery_health::ServerDeliveryReport;
 use crate::email_log::clip_text;
 use crate::notification_records::{
     record_provider_report, record_send_result_via_service, PROVIDER_REPORT_MOVES_ON_FROM,
@@ -20,8 +21,8 @@ use crate::push_support::{
 };
 use crate::router::EmailEventSecrets;
 use crate::sending_health::{
-    record_project_sending_outcome, record_server_sending_outcome, ProjectSendingOutcome,
-    ServerSendingOutcome,
+    record_project_sending_outcome, record_server_delivery, record_server_sending_outcome,
+    ProjectSendingOutcome, ServerSendingOutcome,
 };
 use crate::telegram_updates::TelegramVerificationOutcome;
 use crate::telephony_config::ServerTelephonyConfig;
@@ -37,6 +38,21 @@ fn log_words(said: Option<&str>) -> Option<String> {
     said.map(|said| clip_text(said, 500))
 }
 
+fn sms_log_of(row: &sqlx::postgres::PgRow) -> SmsLogCallbackRecord {
+    let id = |column: &str| row.get::<Option<Uuid>, _>(column).map(|id| id.to_string());
+    let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
+    SmsLogCallbackRecord {
+        id: row.get::<Uuid, _>("_id").to_string(),
+        project_id: id("projectId"),
+        status: row.get("status"),
+        status_callback_token: row.get("statusCallbackToken"),
+        user_on_call_log_timeline_id: id("userOnCallLogTimelineId"),
+        from_number: row.get("fromNumber"),
+        to_number: row.get("toNumber"),
+        created_at,
+    }
+}
+
 fn call_log_of(row: &sqlx::postgres::PgRow) -> CallLogCallbackRecord {
     let id = |column: &str| row.get::<Option<Uuid>, _>(column).map(|id| id.to_string());
     let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
@@ -47,6 +63,8 @@ fn call_log_of(row: &sqlx::postgres::PgRow) -> CallLogCallbackRecord {
         status: row.get("status"),
         status_callback_token: row.get("statusCallbackToken"),
         user_on_call_log_timeline_id: id("userOnCallLogTimelineId"),
+        from_number: row.get("fromNumber"),
+        to_number: row.get("toNumber"),
         created_at,
     }
 }
@@ -337,7 +355,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         let row = sqlx::query(
             r#"
             SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
-                   "createdAt"
+                   "fromNumber", "toNumber", "createdAt"
             FROM "SmsLog"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -347,19 +365,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
 
-        Ok(row.map(|r| SmsLogCallbackRecord {
-            id: r.get::<Uuid, _>("_id").to_string(),
-            project_id: r.get::<Option<Uuid>, _>("projectId").map(|u| u.to_string()),
-            status: r.get::<Option<String>, _>("status"),
-            status_callback_token: r.get::<Option<String>, _>("statusCallbackToken"),
-            user_on_call_log_timeline_id: r
-                .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
-                .map(|u| u.to_string()),
-            created_at: r
-                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
-                .ok()
-                .flatten(),
-        }))
+        Ok(row.as_ref().map(sms_log_of))
     }
 
     async fn update_sms_log_status(
@@ -499,7 +505,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         let row = sqlx::query(
             r#"
             SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
-                   "providerType", "createdAt"
+                   "providerType", "fromNumber", "toNumber", "createdAt"
             FROM "CallLog"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -877,7 +883,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         let row = sqlx::query(
             r#"
             SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
-                   "createdAt"
+                   "fromNumber", "toNumber", "createdAt"
             FROM "SmsLog"
             WHERE "providerMessageId" = $1 AND "deletedAt" IS NULL
             ORDER BY "createdAt" DESC
@@ -888,19 +894,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row.map(|r| SmsLogCallbackRecord {
-            id: r.get::<Uuid, _>("_id").to_string(),
-            project_id: r.get::<Option<Uuid>, _>("projectId").map(|u| u.to_string()),
-            status: r.get::<Option<String>, _>("status"),
-            status_callback_token: r.get::<Option<String>, _>("statusCallbackToken"),
-            user_on_call_log_timeline_id: r
-                .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
-                .map(|u| u.to_string()),
-            created_at: r
-                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
-                .ok()
-                .flatten(),
-        }))
+        Ok(row.as_ref().map(sms_log_of))
     }
 
     async fn find_call_log_by_provider_call_id(
@@ -914,7 +908,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         let row = sqlx::query(
             r#"
             SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
-                   "providerType", "createdAt"
+                   "providerType", "fromNumber", "toNumber", "createdAt"
             FROM "CallLog"
             WHERE "providerCallId" = $1 AND "deletedAt" IS NULL
             ORDER BY "createdAt" DESC
@@ -1357,6 +1351,12 @@ impl NotificationDataStore for PgNotificationDataStore {
         outcome: &ServerSendingOutcome,
     ) -> Result<(), DbError> {
         record_server_sending_outcome(&self.pool, outcome)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))
+    }
+
+    async fn record_server_delivery(&self, report: &ServerDeliveryReport) -> Result<(), DbError> {
+        record_server_delivery(&self.pool, report)
             .await
             .map_err(|e| DbError::Database(e.to_string()))
     }

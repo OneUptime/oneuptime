@@ -126,6 +126,8 @@ Cloud and local providers report asynchronous delivery status and interactive ke
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Not applicable | `/notification/call/sip-status-callback/<id>/<token>` |
 
+The Admin Dashboard reads these reports for the server's own provider. When five SMS within an hour, to three or more numbers, were not delivered although the provider took them, it says that SMS is failing, until one from the same number is delivered. Calls that could not be connected count the same way. For Twilio, the error code counts too: see [Test delivery and callbacks separately](/docs/self-hosted/twilio-integration#4-test-delivery-and-callbacks-separately).
+
 ## Next steps
 
 :::cards

@@ -126,6 +126,8 @@ Los proveedores en la nube y locales informan de forma asíncrona sobre el estad
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | No aplicable | `/notification/call/sip-status-callback/<id>/<token>` |
 
+El Admin Dashboard lee estos informes del proveedor propio del servidor. Cuando cinco SMS en una hora, a tres o más números, no se entregan aunque el proveedor los haya aceptado, dice que los SMS fallan, hasta que se entrega uno desde el mismo número. Las llamadas que no se pudieron conectar cuentan igual. Con Twilio también cuenta el código de error: consulta [Prueba la entrega y los callbacks por separado](/docs/self-hosted/twilio-integration#4-prueba-la-entrega-y-los-callbacks-por-separado).
+
 ## Próximos pasos
 
 :::cards
