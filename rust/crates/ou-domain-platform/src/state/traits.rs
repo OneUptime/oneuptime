@@ -13,6 +13,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -370,13 +371,14 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         Ok(None)
     }
 
-    /// Returns whether every ID in `resource_ids` is a live resource of `status_page_id`.
-    async fn validate_status_page_resource_ids(
+    /// Those of `resource_ids`, in lower case, that are resources of `status_page_id` it shows its
+    /// visitors: not one whose monitor is archived.
+    async fn resources_shown_to_visitors(
         &self,
         _status_page_id: &str,
-        _resource_ids: &[String],
-    ) -> StoreResult<bool> {
-        Ok(true)
+        resource_ids: &[String],
+    ) -> StoreResult<HashSet<String>> {
+        Ok(resource_ids.iter().map(|id| id.to_lowercase()).collect())
     }
 
     /// The teammates told when a subscriber the team added unsubscribes: the status page's

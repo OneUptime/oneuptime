@@ -26,6 +26,7 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use serde_json::Value;
 use sqlx::PgPool;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[async_trait]
@@ -359,20 +360,20 @@ impl PlatformStore for TwinStore {
         }
     }
 
-    async fn validate_status_page_resource_ids(
+    async fn resources_shown_to_visitors(
         &self,
         status_page_id: &str,
         resource_ids: &[String],
-    ) -> StoreResult<bool> {
+    ) -> StoreResult<HashSet<String>> {
         match &self.postgres {
             Some(store) => {
                 store
-                    .validate_status_page_resource_ids(status_page_id, resource_ids)
+                    .resources_shown_to_visitors(status_page_id, resource_ids)
                     .await
             }
             None => {
                 self.memory
-                    .validate_status_page_resource_ids(status_page_id, resource_ids)
+                    .resources_shown_to_visitors(status_page_id, resource_ids)
                     .await
             }
         }
