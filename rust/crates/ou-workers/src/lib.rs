@@ -1,6 +1,6 @@
 //! Background worker runtime, cron scheduler, distributed cron lease manager,
 //! single-SQL owner-notification dispatcher, KEDA queue-backlog metrics router,
-//! and complete 353-core + 21-enterprise job catalog (`ou-workers`).
+//! and complete 354-core + 21-enterprise job catalog (`ou-workers`).
 //!
 //! Built natively on PostgreSQL (`ou-jobs`) and `ou-cache` with zero BullMQ or
 //! Redis queue code and zero `unsafe` blocks.

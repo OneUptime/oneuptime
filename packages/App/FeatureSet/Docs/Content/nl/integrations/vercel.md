@@ -165,7 +165,7 @@ Op de factuur heeft elke resource een regel voor de gebruikers, de actieve monit
 | Verwijdert het project in OneUptime | De resource wordt ook in Vercel verwijderd. |
 
 > [!CAUTION]
-> Een project verwijderen verwijdert de monitors, de statuspagina, de incidenten en de telemetrie ervan voorgoed. Exporteer eerst alles wat je wilt bewaren.
+> Een project verwijderen verwijdert de monitors, de statuspagina en de incidenten ervan voorgoed, en de telemetrie binnen een dag. Exporteer eerst alles wat je wilt bewaren.
 
 ## Zelf gehoste OneUptime
 

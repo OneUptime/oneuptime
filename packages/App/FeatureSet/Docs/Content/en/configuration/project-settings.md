@@ -124,7 +124,7 @@ A label that has the same name as another label, from before names had to differ
 
 ## Delete the project
 
-Deleting a project deletes everything in it, for every member: its monitors, incidents, status pages, on-call setup and telemetry. Nothing brings it back.
+Deleting a project deletes everything in it, for every member: its monitors, incidents, status pages and on-call setup at once, its telemetry within a day. Nothing brings it back.
 
 :::steps
 ### Open the Danger Zone

@@ -181,7 +181,7 @@ Para dejar de pagar por asientos, cambie el proyecto al plan gratuito. En la tar
 - **El uso se sigue facturando.** El pago por uso continúa en el plan gratuito: la telemetría que envían sus servicios y cada monitor que no es un monitor manual. Deje de enviar telemetría y elimine los monitores que ya no necesite para detener también esos cargos.
 - **¿Preguntas sobre su factura?** Haga clic en **Contactar con soporte** en la misma tarjeta para escribir a support@oneuptime.com.
 
-Eliminar el proyecto detiene toda la facturación y borra todo lo que contiene para siempre: consulte [Eliminar el proyecto](/docs/configuration/project-settings#eliminar-el-proyecto). Un proyecto comprado a través de un revendedor se cancela con el revendedor, y uno comprado a través de un marketplace en la nube, en el marketplace.
+Eliminar el proyecto detiene toda la facturación y borra todo lo que contiene para siempre, su telemetría en el plazo de un día: consulte [Eliminar el proyecto](/docs/configuration/project-settings#eliminar-el-proyecto). Un proyecto comprado a través de un revendedor se cancela con el revendedor, y uno comprado a través de un marketplace en la nube, en el marketplace.
 
 ## Solución de problemas
 

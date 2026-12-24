@@ -124,7 +124,7 @@ Um rótulo que tem o mesmo nome que outro rótulo, de antes de os nomes precisar
 
 ## Excluir o projeto
 
-Excluir um projeto exclui tudo o que há nele, para todos os membros: monitores, incidentes, páginas de status, configuração de plantão e telemetria. Nada o traz de volta.
+Excluir um projeto exclui tudo o que há nele, para todos os membros: monitores, incidentes, páginas de status e configuração de plantão na hora, e a telemetria em até um dia. Nada o traz de volta.
 
 :::steps
 ### Abrir a zona de perigo
