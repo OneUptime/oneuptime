@@ -1,7 +1,8 @@
 //! What an investigation of an incident or an alert is told that this crate cannot read itself:
-//! which security cases name what it affects, and what is wrong on its OpenStack cloud. Their
-//! readers are `ou-domain-platform`'s and `ou-domain-core`'s, which this crate does not depend on,
-//! so the server installs them as it starts, in every role.
+//! which security cases name what it affects, what is wrong on its OpenStack cloud, and what was
+//! changed in the clouds of its resources just before. Their readers are `ou-domain-platform`'s and
+//! `ou-domain-core`'s, which this crate does not depend on, so the server installs them as it
+//! starts, in every role.
 //!
 //! What they answer is told to everyone who may see the record: it holds nothing that one of them
 //! may not see.
@@ -10,6 +11,7 @@ use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ou_db_pg::ReadAudience;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -41,6 +43,26 @@ pub trait InvestigationFacts: Debug + Send + Sync {
     /// What the record's part of an OpenStack cloud takes with it, what is wrong on the cloud, and
     /// where what the record is linked to runs in one. A part that cannot be read is left out.
     async fn openstack(&self, record: InvestigatedRecord<'_>) -> OpenStackFacts;
+
+    /// Reads what was changed in the clouds of a record's resources and stores it with the other
+    /// changes, as the regular reads of their accounts may not have come to it yet. What stops it
+    /// is logged.
+    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>);
+}
+
+/// The cloud resources that an investigated incident or alert is linked to.
+#[derive(Debug, Clone, Copy)]
+pub struct InvestigatedClouds<'a> {
+    /// Its project.
+    pub project_id: Uuid,
+    /// The incident or the alert.
+    pub record_id: Uuid,
+    /// The cloud resources.
+    pub cloud_resource_ids: &'a [Uuid],
+    /// The start of the time whose changes the investigation looks at.
+    pub since: DateTime<Utc>,
+    /// Its end.
+    pub until: DateTime<Utc>,
 }
 
 /// An incident or an alert that is investigated, as far as its surroundings are read by it.

@@ -24,6 +24,7 @@ mod cloud_costs_pg_ch;
 mod cloud_live_reads_aws_pg;
 mod cloud_live_reads_azure_pg;
 mod cloud_live_reads_gcp_pg;
+mod cloud_look_back_pg_ch;
 mod cloud_metric_collection_pg;
 mod cloud_openstack_xcpng_parity_pg;
 mod cloud_reads_aws_changes_pg_ch;
