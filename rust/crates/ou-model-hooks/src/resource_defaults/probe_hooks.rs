@@ -10,9 +10,11 @@
 //!   isAllProbesDisconnectedFromThisMonitor}` on `connectionStatus` flips.
 //! - `on_delete_success` / `on_hard_delete_success`: revokes `probe-auth-key-hash-<probeId>`
 //!   and bumps `snmp-trap-receiver-users-generation` so deleted probes stop authenticating
-//!   immediately.
+//!   immediately. The monitors that a deleted probe checked say again whether one checks them,
+//!   and their owners hear when none does.
 
 use super::*;
+use crate::monitor_probe::refresh_probe_flags;
 use crate::probe_flags::refresh_monitors_of_probe;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -78,6 +80,10 @@ pub struct ProbeHooks {
     postgres: Option<PgPool>,
     billing_enabled: bool,
 }
+
+/// The monitors that the probes of a delete check.
+#[derive(Debug, Clone)]
+struct MonitorsOfProbes(Vec<Uuid>);
 
 impl std::fmt::Debug for ProbeHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -327,14 +333,49 @@ impl ModelHooks for ProbeHooks {
         Ok(())
     }
 
+    /// The monitors that the probes check: once a probe is gone, its rows of them are too.
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        let probes = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        let probes: Vec<Uuid> = probes
+            .iter()
+            .filter_map(|probe| Uuid::parse_str(&relation_id::read(probe.get("_id")?)?).ok())
+            .collect();
+        let monitors: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "monitorId" FROM "MonitorProbe"
+               WHERE "probeId" = ANY($1) AND "monitorId" IS NOT NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(&probes)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))?;
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(MonitorsOfProbes(monitors)),
+        ))
+    }
+
     async fn on_delete_success(
         &self,
-        _ctx: HookContext<'_>,
-        _on_delete: &mut OnDelete,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         self.revoke_auth_cache(deleted_ids).await;
         self.bump_snmp_trap_users_for_probes(deleted_ids).await;
+        if let Some(MonitorsOfProbes(monitors)) = on_delete.carry_forward.take() {
+            refresh_probe_flags(ctx.service, &monitors).await;
+        }
         Ok(())
     }
 
