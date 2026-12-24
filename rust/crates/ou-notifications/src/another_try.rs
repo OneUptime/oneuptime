@@ -95,6 +95,33 @@ impl From<MessagingError> for NotSent {
     }
 }
 
+impl From<EmailSendError> for NotSent {
+    fn from(error: EmailSendError) -> Self {
+        Self {
+            why: error.to_string(),
+            another_try: error.another_try(),
+        }
+    }
+}
+
+impl From<SlackError> for NotSent {
+    fn from(error: SlackError) -> Self {
+        Self {
+            why: error.to_string(),
+            another_try: error.another_try(),
+        }
+    }
+}
+
+impl From<TeamsError> for NotSent {
+    fn from(error: TeamsError) -> Self {
+        Self {
+            why: error.to_string(),
+            another_try: error.another_try(),
+        }
+    }
+}
+
 impl From<RefusedTarget> for NotSent {
     fn from(refused: RefusedTarget) -> Self {
         Self {

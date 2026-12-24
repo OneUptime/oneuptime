@@ -1,6 +1,7 @@
 //! What else is written with a change of a record, in the transaction that writes the record: all
 //! of it is written, or none of it is, whatever happens to the server meanwhile.
 
+use crate::job_with_record::JobWithRecord;
 use crate::props::DbError;
 use crate::service::PgRow;
 use async_trait::async_trait;
@@ -23,4 +24,24 @@ pub trait WritesWithRecord: fmt::Debug + Send + Sync {
         before: &PgRow,
         after: &PgRow,
     ) -> Result<(), DbError>;
+}
+
+/// Queued with the record a create writes, for one that has more jobs than
+/// [`crate::hooks::OnCreate::job`] holds.
+#[async_trait]
+impl WritesWithRecord for JobWithRecord {
+    fn columns(&self) -> &'static [&'static str] {
+        &["_id"]
+    }
+
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        _before: &PgRow,
+        _after: &PgRow,
+    ) -> Result<(), DbError> {
+        self.queue_on(connection)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))
+    }
 }

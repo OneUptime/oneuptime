@@ -8,6 +8,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::DbError;
 
 /// A subscriber the team is about to add, as the messages it is sent are decided by.
@@ -40,6 +41,17 @@ pub trait StatusPageSubscriberMessages: Send + Sync {
 
     /// Gives back what [`Self::count_messages`] counted for a subscriber that was not created.
     async fn give_back(&self, counted: CountedMessages);
+
+    /// The jobs that send `subscriber`, which will have the id `subscriber_id`, its messages, to
+    /// be queued in the transaction that writes it: they are tried until the messages went out.
+    /// None where there is no queue, as in a unit test: [`Self::subscriber_created`] sends them.
+    fn jobs_of(
+        &self,
+        _subscriber_id: &str,
+        _subscriber: AddedSubscriber<'_>,
+    ) -> Vec<JobWithRecord> {
+        Vec::new()
+    }
 
     /// The subscriber `subscriber_id`, just created, is sent what Node sent a new subscriber:
     /// the link that confirms it while it is not confirmed (an email address, a phone number),

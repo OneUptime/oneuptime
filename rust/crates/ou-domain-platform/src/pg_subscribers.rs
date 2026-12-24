@@ -15,6 +15,7 @@ use crate::status_page_subscribers::CONFIRMATION_LINK_TTL_SECS;
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
 use ou_db_pg::hooks::create_limit::{self, CreateLimit};
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::DbError;
 use ou_model_hooks::resource_defaults::allowed_email_domains;
 use serde_json::Value;
@@ -224,6 +225,7 @@ impl PgPlatformStore {
         &self,
         sub: StatusPageSubscriberFull,
         limits: &[Arc<dyn CreateLimit>],
+        jobs: &[JobWithRecord],
     ) -> StoreResult<()> {
         let (Some(sub_uuid), Some(page_uuid), Some(project_uuid)) = (
             id_of(&sub.record.id),
@@ -366,6 +368,9 @@ impl PgPlatformStore {
                     .map_err(failed)?;
                 }
             }
+        }
+        for job in jobs {
+            job.queue_on(&mut tx).await.map_err(failed)?;
         }
 
         tx.commit().await.map_err(failed)?;

@@ -1,6 +1,7 @@
 //! Public sign-up, confirmation, management, and unsubscribe HTTP routes.
 
 use super::added_by_team::{count_messages, give_back};
+use super::first_messages;
 use super::validation::*;
 use super::*;
 use crate::caller::RequestHeaders;
@@ -22,6 +23,7 @@ use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::hooks::create_limit::CreateLimit;
+use ou_db_pg::job_with_record::{JobWithRecord, BEHIND_THE_OTHERS};
 use ou_db_pg::DbError;
 use ou_markdown::safe_html_escape;
 use ou_model_hooks::resource_defaults::{
@@ -481,7 +483,18 @@ async fn make_subscription(
         status_page_event_types: event_types,
     };
 
-    state.store.add_subscriber(full.clone(), limits).await?;
+    let contacts = SubscriberContact::all_of(&full);
+    let jobs = first_messages::jobs_of(
+        state,
+        &subscriber_id,
+        &contacts,
+        (is_confirmed, send_welcome),
+    );
+    let has_jobs = !jobs.is_empty();
+    state
+        .store
+        .add_subscriber(full.clone(), limits, jobs)
+        .await?;
 
     // `onCreateSuccess`: replace stale rows, dispatch confirmation or welcome message,
     // and emit audit, workflow (`on-create`), and realtime (`create`) hooks.
@@ -502,7 +515,9 @@ async fn make_subscription(
         }
     }
 
-    send_new_subscriber_messages(state, &full, &policy, true).await;
+    if !has_jobs {
+        send_new_subscriber_messages(state, &full, &policy).await;
+    }
 
     let mut fields = Map::new();
     fields.insert("isSubscriptionConfirmed".to_string(), json!(is_confirmed));
@@ -532,35 +547,39 @@ async fn make_subscription(
 }
 
 /// What a new subscriber is sent on each of its contacts
-/// (`StatusPageSubscriberService.onCreateSuccess`, [`SubscriberContact::first_message`]): in its
-/// language, else its page's, with the page's own templates where Node used them. A visitor's
-/// sign-up (`is_sign_up`) is never held to the rule for the team's own webhooks
-/// (`isAddedByTeam: !signUp && createdItem.isAddedByTeam`).
-pub(super) async fn send_new_subscriber_messages(
+/// (`StatusPageSubscriberService.onCreateSuccess`, [`SubscriberContact::first_message`]), where no
+/// job sends it.
+async fn send_new_subscriber_messages(
     state: &PlatformDomainState,
     sub: &StatusPageSubscriberFull,
     policy: &StatusPageSubscriberPolicy,
-    is_sign_up: bool,
 ) {
     let (is_confirmed, is_told) = (
         sub.record.is_confirmed,
         sub.send_you_have_subscribed_message,
     );
     for contact in SubscriberContact::all_of(sub) {
-        if let Some(kind) = contact.first_message(is_confirmed, is_told) {
-            send_first_message(state, sub, policy, &contact, kind, is_sign_up).await;
+        let Some(kind) = contact.first_message(is_confirmed, is_told) else {
+            continue;
+        };
+        if let Some(message) = first_message_of(state, sub, policy, &contact, kind).await {
+            let notifier = &state.subscriber_notifier;
+            notifier.send_subscriber_message(message).await;
         }
     }
 }
 
-async fn send_first_message(
+/// The message of `kind` that `contact` of the new subscriber `sub` is sent: in its language, else
+/// its page's, with the page's own templates where Node used them. None for a link to confirm
+/// that has no code. The webhook of a visitor who signed up is never held to the rule for the
+/// team's own.
+pub(super) async fn first_message_of(
     state: &PlatformDomainState,
     sub: &StatusPageSubscriberFull,
     policy: &StatusPageSubscriberPolicy,
     contact: &SubscriberContact,
     kind: SubscriberNotificationKind,
-    is_sign_up: bool,
-) {
+) -> Option<SubscriberNotificationMessage> {
     let channel = contact.channel();
     let destination = contact.text().trim().to_string();
     let id = &sub.record.id;
@@ -568,45 +587,39 @@ async fn send_first_message(
     let base_url = resolve_status_page_base_url(state, policy, &sub.record.status_page_id);
     let action_url = if kind == SubscriberNotificationKind::Confirmation {
         // A link without its code confirms nothing: none is sent.
-        let Some(code) = sub
+        let code = sub
             .subscription_confirmation_token
             .as_deref()
-            .filter(|code| !code.trim().is_empty())
-        else {
-            return;
-        };
+            .filter(|code| !code.trim().is_empty())?;
         build_confirm_url(&base_url, id, code)
     } else {
         build_manage_url(&base_url, id, token)
     };
     let template = page_message_template(state, policy, kind, channel).await;
-    state
-        .subscriber_notifier
-        .send_subscriber_message(SubscriberNotificationMessage {
-            kind,
-            project_id: sub.record.project_id.clone(),
-            status_page_id: sub.record.status_page_id.clone(),
-            subscriber_id: id.clone(),
-            page_title: policy.page_title.clone(),
-            channel: channel.to_string(),
-            destination,
-            action_url,
-            unsubscribe_url: build_unsubscribe_url(&base_url, id, token),
-            // Written in the subscriber's language, else the page's (`getLanguage`).
-            language: Some(
-                subscriber_language(sub.language.as_deref(), policy.default_language.as_deref())
-                    .to_string(),
-            ),
-            logo_url: resolve_status_page_logo_url(state, policy),
-            status_page_url: base_url,
-            is_public_status_page: policy.is_public_status_page,
-            smtp_config_id: policy.smtp_config_id.clone(),
-            call_sms_config_id: policy.call_sms_config_id.clone(),
-            footer_text: policy.custom_footer_text.clone(),
-            template,
-            is_added_by_team: !is_sign_up && sub.is_added_by_team,
-        })
-        .await;
+    Some(SubscriberNotificationMessage {
+        kind,
+        project_id: sub.record.project_id.clone(),
+        status_page_id: sub.record.status_page_id.clone(),
+        subscriber_id: id.clone(),
+        page_title: policy.page_title.clone(),
+        channel: channel.to_string(),
+        destination,
+        action_url,
+        unsubscribe_url: build_unsubscribe_url(&base_url, id, token),
+        // Written in the subscriber's language, else the page's (`getLanguage`).
+        language: Some(
+            subscriber_language(sub.language.as_deref(), policy.default_language.as_deref())
+                .to_string(),
+        ),
+        logo_url: resolve_status_page_logo_url(state, policy),
+        status_page_url: base_url,
+        is_public_status_page: policy.is_public_status_page,
+        smtp_config_id: policy.smtp_config_id.clone(),
+        call_sms_config_id: policy.call_sms_config_id.clone(),
+        footer_text: policy.custom_footer_text.clone(),
+        template,
+        is_added_by_team: sub.is_added_by_team,
+    })
 }
 
 /// What a status page subscriber created through the model API - by the team on the Dashboard,
@@ -644,6 +657,20 @@ impl ou_model_hooks::StatusPageSubscriberMessages for NewSubscriberMessages {
         give_back(&self.state, counted).await;
     }
 
+    fn jobs_of(&self, subscriber_id: &str, subscriber: AddedSubscriber<'_>) -> Vec<JobWithRecord> {
+        let written = subscriber.contacts.iter();
+        let contacts: Vec<_> = written
+            .filter_map(|(column, text)| SubscriberContact::of_column(column, text))
+            .collect();
+        let says = (subscriber.is_confirmed, subscriber.is_told);
+        let mut jobs = first_messages::jobs_of(&self.state, subscriber_id, &contacts, says);
+        // The team can add thousands at once.
+        for job in &mut jobs {
+            job.payload[BEHIND_THE_OTHERS] = json!(true);
+        }
+        jobs
+    }
+
     async fn subscriber_created(&self, subscriber_id: &str) {
         let sub = match self.state.store.get_subscriber_full(subscriber_id).await {
             Ok(Some(sub)) => sub,
@@ -677,7 +704,7 @@ impl ou_model_hooks::StatusPageSubscriberMessages for NewSubscriberMessages {
         if policy.is_archived || policy.is_project_blocked {
             return;
         }
-        send_new_subscriber_messages(&self.state, &sub, &policy, false).await;
+        send_new_subscriber_messages(&self.state, &sub, &policy).await;
     }
 }
 

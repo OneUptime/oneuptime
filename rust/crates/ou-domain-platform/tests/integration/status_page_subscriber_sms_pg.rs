@@ -8,7 +8,9 @@
 //! Delivery told on whose settings it went. Each test looks at what Twilio was asked, the SMS
 //! log, the balance and the counts in Valkey, never at what a sender reported.
 use crate::common;
+use crate::common::stored_jobs::StoredJobs;
 use crate::common::{send_json, TestResult};
+use crate::first_messages_pg::{worker_of, FIRST_MESSAGE};
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
@@ -225,9 +227,10 @@ async fn seed(pool: &PgPool) -> TestResult<Seeded> {
     })
 }
 
-/// The routes as a server mounts them on `pool`, a phone subscriber's texts sent through
-/// `twilio` on a billed install that charges 10 cents a part.
-fn server(pool: &PgPool, twilio: &str) -> Router {
+/// The routes as a server mounts them on `pool`, and its worker, which sends a new subscriber its
+/// first text: a phone subscriber's texts go out through `twilio` on a billed install that charges
+/// 10 cents a part.
+async fn server(pool: &PgPool, twilio: &str) -> TestResult<(Router, StoredJobs)> {
     let env = EnvSource::from_pairs([("SMS_DEFAULT_COST_IN_CENTS", "10")]);
     let config = PlatformConfig {
         host: "oneuptime.example.test".to_string(),
@@ -254,7 +257,9 @@ fn server(pool: &PgPool, twilio: &str) -> Router {
         &env,
     )
     .with_subscriber_notifier(Arc::new(notifier));
-    common::router(Arc::new(state))
+    let state = Arc::new(state);
+    let worker = worker_of(pool, &state).await?;
+    Ok((common::router(state), worker))
 }
 
 /// The value of `name` in the query of the first link of `text`.
@@ -359,7 +364,7 @@ async fn a_phone_subscriber_is_texted_through_its_page_s_sms_config_or_the_serve
     ou_delivery_ledger::install(ledger.clone());
     let seeded = seed(&pool).await?;
     let (twilio, asked) = fake_twilio().await?;
-    let router = server(&pool, &twilio);
+    let (router, worker) = server(&pool, &twilio).await?;
     let (first, second) = ("+14155550101", "+14155550102");
 
     // 1. Signed up on the page with its own config, and on the page without one.
@@ -376,6 +381,7 @@ async fn a_phone_subscriber_is_texted_through_its_page_s_sms_config_or_the_serve
         )
         .await?;
         assert_eq!(signed_up.status, StatusCode::OK, "{:?}", signed_up.text());
+        assert_eq!(worker.run(FIRST_MESSAGE).await?.len(), 1);
         settled_text_to(&pool, seeded.project_id, to, 0).await?;
     }
 
@@ -588,7 +594,7 @@ async fn a_phone_subscriber_is_texted_in_its_page_s_language_or_the_page_s_own_t
     .execute(&pool)
     .await?;
     let (twilio, asked) = fake_twilio().await?;
-    let router = server(&pool, &twilio);
+    let (router, worker) = server(&pool, &twilio).await?;
     let to = "+14155550111";
 
     let signed_up = send_json(
@@ -600,6 +606,7 @@ async fn a_phone_subscriber_is_texted_in_its_page_s_language_or_the_page_s_own_t
     )
     .await?;
     assert_eq!(signed_up.status, StatusCode::OK, "{:?}", signed_up.text());
+    assert_eq!(worker.run(FIRST_MESSAGE).await?.len(), 1);
     let confirmation = settled_text_to(&pool, seeded.project_id, to, 0).await?;
     assert!(
         confirmation.sms_text.starts_with(&format!(
