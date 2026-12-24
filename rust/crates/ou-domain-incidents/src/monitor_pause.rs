@@ -23,11 +23,13 @@
 //! monitor it would have heard of.
 
 mod edits;
+mod left_paused;
 
 pub(crate) use edits::{
     apply_event_edit, apply_incident_edit, read_event, read_incident, EventHold, IncidentHold,
     MonitorEdit,
 };
+pub(crate) use left_paused::give_back_monitors_nothing_pauses;
 
 use crate::hooks::follow_on_props;
 use crate::maintenance_phase::{is_holding_after, EventPhase};
@@ -56,6 +58,13 @@ use uuid::Uuid;
 /// (`createStatusTimelineWithRetry`).
 const LOCK_ATTEMPTS: u32 = 3;
 const LOCK_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// What makes an open incident `i` pause its monitors (`findIncidentsPausing`): somebody declared
+/// it, with Pause Monitoring on, and it has not let go of them.
+const PAUSES_ITS_MONITORS: &str = r#"i."deletedAt" IS NULL
+                 AND COALESCE(i."isCreatedAutomatically", FALSE) = FALSE
+                 AND COALESCE(i."holdsMonitors", TRUE) = TRUE
+                 AND COALESCE(i."pauseMonitoring", TRUE) = TRUE"#;
 
 /// What holds a monitor: an incident declared by hand, or a maintenance event in progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,7 +299,7 @@ impl<'a> MonitorPauses<'a> {
 
     /// The open incidents declared by hand that pause the monitor (`findIncidentsPausing`).
     async fn incidents_pausing(&self, monitor_id: Uuid) -> Result<Vec<Holder>, DomainError> {
-        let rows = sqlx::query(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT i."_id", i."changeMonitorStatusToId",
                       COALESCE(NULLIF(i."incidentNumberWithPrefix", ''),
                                '#' || i."incidentNumber"::text, 'an incident') AS "name"
@@ -298,13 +307,10 @@ impl<'a> MonitorPauses<'a> {
                JOIN "Incident" i ON i."_id" = im."incidentId"
                WHERE im."monitorId" = $1
                  AND i."projectId" = $2
-                 AND i."deletedAt" IS NULL
-                 AND COALESCE(i."isCreatedAutomatically", FALSE) = FALSE
-                 AND COALESCE(i."holdsMonitors", TRUE) = TRUE
-                 AND COALESCE(i."pauseMonitoring", TRUE) = TRUE
+                 AND {PAUSES_ITS_MONITORS}
                  AND i."currentIncidentStateId" = ANY($3)
-               ORDER BY i."createdAt" ASC, i."_id" ASC"#,
-        )
+               ORDER BY i."createdAt" ASC, i."_id" ASC"#
+        )))
         .bind(monitor_id)
         .bind(self.project_id)
         .bind(&self.open_incident_states)
@@ -1167,8 +1173,10 @@ pub async fn apply_monitors_on_incident_create(
 }
 
 /// Releases the monitors an incident holds when it resolves: it holds nothing from here, also
-/// when it is reopened. The monitor whose own check resolved it (`checked`) keeps the status
-/// that check decides, unless something else holds it in one.
+/// when it is reopened. That is written once they are given back: while none could be, it holds
+/// them still, and its next resolve, or its delete, gives them back. The monitor whose own check
+/// resolved it (`checked`) keeps the status that check decides, unless something else holds it in
+/// one.
 pub async fn release_monitors_on_incident_resolve(
     service: &PgService,
     pool: &PgPool,
@@ -1177,37 +1185,54 @@ pub async fn release_monitors_on_incident_resolve(
     starts_at: DateTime<Utc>,
     checked: Option<Uuid>,
 ) -> Result<(), DomainError> {
-    let released: Option<Uuid> = sqlx::query_scalar(
-        r#"UPDATE "Incident"
-           SET "holdsMonitors" = FALSE,
-               "updatedAt" = NOW(),
-               "version" = "version" + 1
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-             AND COALESCE("holdsMonitors", TRUE) = TRUE
-           RETURNING "_id""#,
+    // No row for an incident that holds nothing, one without a monitor for one that has none.
+    let held: Vec<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT im."monitorId"
+           FROM "Incident" i
+           LEFT JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
+           WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL
+             AND COALESCE(i."holdsMonitors", TRUE) = TRUE"#,
     )
     .bind(incident_id)
     .bind(project_id)
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await
-    .map_err(|e| pg_failed("incident_resolve.clear_holds", e))?;
-    if released.is_none() {
+    .map_err(|e| pg_failed("incident_resolve.monitors", e))?;
+    if held.is_empty() {
         return Ok(());
     }
-    let monitor_ids: Vec<Uuid> =
-        sqlx::query_scalar(r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1"#)
-            .bind(incident_id)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| pg_failed("incident_resolve.monitors", e))?;
-    let (checked, others): (Vec<Uuid>, Vec<Uuid>) = monitor_ids
+    let (checked, others): (Vec<Uuid>, Vec<Uuid>) = held
         .into_iter()
+        .flatten()
         .partition(|monitor| checked == Some(*monitor));
     sync_monitors(service, pool, project_id, &checked).await?;
     let let_go = LetGo::Incident {
         starts_at: Some(starts_at),
     };
-    give_monitors_back(service, pool, project_id, &others, let_go).await
+    give_monitors_back(service, pool, project_id, &others, let_go).await?;
+    record_holds_monitors(pool, project_id, incident_id, false).await
+}
+
+/// Writes whether an incident holds its monitors from here (`recordHoldsMonitors`): the resolve
+/// or the delete of one that does gives them back.
+async fn record_holds_monitors(
+    pool: &PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+    holds: bool,
+) -> Result<(), DomainError> {
+    sqlx::query(
+        r#"UPDATE "Incident"
+           SET "holdsMonitors" = $3, "updatedAt" = NOW(), "version" = "version" + 1
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(holds)
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|e| pg_failed("monitor_pause.holds", e))
 }
 
 /// What a maintenance event that starts does to its monitors ([`hold_monitors_in_maintenance`]).
@@ -1293,7 +1318,8 @@ async fn maintenance_monitors(pool: &PgPool, event_id: Uuid) -> Result<Vec<Uuid>
 
 /// Gives back the monitors an incident or an event lets go of - resolved, ended, deleted, or
 /// the monitors taken off it - each to what still holds it, or to operational. One that fails
-/// is logged and the rest go on: a monitor left paused is never checked again.
+/// is logged and the rest go on, and [`give_back_monitors_nothing_pauses`] gives it back soon:
+/// a monitor left paused is never checked again. An error says that none was given back.
 ///
 /// Of an event's, only those maintenance pauses: one that let go of them before - ended, then
 /// completed or deleted - or never held them - deleted before it started - would put a monitor
@@ -1315,6 +1341,7 @@ pub async fn give_monitors_back(
     }
     let mut pauses = MonitorPauses::new(service, pool, project_id, monitor_ids.len()).await?;
     let operational = operational_status(pool, project_id).await?;
+    let mut failures = Vec::new();
     for &monitor_id in &monitor_ids {
         if let Err(error) = pauses.give_back(monitor_id, operational, let_go).await {
             tracing::error!(
@@ -1322,10 +1349,15 @@ pub async fn give_monitors_back(
                 error = %error,
                 "Giving monitor {monitor_id} back failed; continuing with the remaining monitors."
             );
+            failures.push(error);
         }
     }
     pauses.follow_up().await;
-    Ok(())
+    let is_any_given_back = failures.len() < monitor_ids.len();
+    match failures.pop() {
+        Some(error) if !is_any_given_back => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Of these monitors, those maintenance pauses.
