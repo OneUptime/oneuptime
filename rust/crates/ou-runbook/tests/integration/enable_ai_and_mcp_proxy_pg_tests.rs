@@ -1052,9 +1052,10 @@ async fn global_runner_uuid_is_refused_for_bash_ssh_k8s_and_clamped_for_js() -> 
         let res = store
             .resolve_step_runner(project_id, disallowed, Some(global_runner_id))
             .await?;
-        assert!(
-            matches!(res, StepRunnerResolution::Refused(_)),
-            "{disallowed:?} picking Global Runner UUID must be Refused, got {res:?}"
+        let name = disallowed.name();
+        assert_eq!(
+            res,
+            StepRunnerResolution::Refused(format!("This {name} step picks the Global Runner, but global Runners run JavaScript steps only: {name} steps run on a Runner of your own, inside your network. Pick one of your Runners for the step."))
         );
     }
 
@@ -1146,9 +1147,9 @@ async fn global_runner_uuid_is_refused_for_bash_ssh_k8s_and_clamped_for_js() -> 
             Some(global_runner_id),
         )
         .await?;
-    assert!(
-        matches!(refused_off, StepRunnerResolution::Refused(_)),
-        "useGlobalRunners=false must refuse explicit Global Runner UUID, got {refused_off:?}"
+    assert_eq!(
+        refused_off,
+        StepRunnerResolution::Refused("This JavaScript step picks the Global Runner, and this project does not use global Runners. Pick one of your Runners for the step, or turn global Runners on under Runbooks → Runners.".to_owned())
     );
     Ok(())
 }

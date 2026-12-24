@@ -632,36 +632,30 @@ pub async fn run_runbook_step(
     backend: Option<&dyn RunbookStartBackend>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
-    let fail = |msg: String, exec_id: String, status: String, logs: &mut StepLog| {
+    let not_started = |msg: String, exec_id: String, status: String| ComponentRunOutcome {
+        return_values: json!({
+            "runbookExecutionId": exec_id,
+            "status": status,
+            "error": msg,
+        })
+        .into(),
+        execute_port: "error".to_string(),
+        execute_port_reason: Some(msg),
+        suspend_for_ms: None,
+        reenter_current_component_on_resume: false,
+    };
+    let fail = |msg: String, logs: &mut StepLog| {
         logs.push(format!("Failed to start runbook: {msg}"));
-        ComponentRunOutcome {
-            return_values: json!({
-                "runbookExecutionId": exec_id,
-                "status": status,
-                "error": msg,
-            })
-            .into(),
-            execute_port: "error".to_string(),
-            execute_port_reason: Some(msg),
-            suspend_for_ms: None,
-            reenter_current_component_on_resume: false,
-        }
+        not_started(msg, String::new(), String::new())
     };
 
     let runbook_id_raw = read_id_value(args.get("runbookId").or_else(|| args.get("runbook-id")));
     if runbook_id_raw.is_empty() {
-        return Ok(fail(
-            "Runbook ID is required.".to_string(),
-            String::new(),
-            String::new(),
-            ctx.logs,
-        ));
+        return Ok(fail("Runbook ID is required.".to_string(), ctx.logs));
     }
     let Ok(runbook_uuid) = Uuid::parse_str(&runbook_id_raw) else {
         return Ok(fail(
             format!("Runbook ID is not a valid ID: {runbook_id_raw}."),
-            String::new(),
-            String::new(),
             ctx.logs,
         ));
     };
@@ -675,8 +669,6 @@ pub async fn run_runbook_step(
             _ => {
                 return Ok(fail(
                     "Runbook Inputs must be a JSON object.".to_string(),
-                    String::new(),
-                    String::new(),
                     ctx.logs,
                 ));
             }
@@ -684,8 +676,6 @@ pub async fn run_runbook_step(
         _ => {
             return Ok(fail(
                 "Runbook Inputs must be a JSON object.".to_string(),
-                String::new(),
-                String::new(),
                 ctx.logs,
             ));
         }
@@ -700,8 +690,6 @@ pub async fn run_runbook_step(
             Err(_) => {
                 return Ok(fail(
                     format!("Incident ID is not a valid ID: {incident_id_raw}."),
-                    String::new(),
-                    String::new(),
                     ctx.logs,
                 ));
             }
@@ -717,8 +705,6 @@ pub async fn run_runbook_step(
             Err(_) => {
                 return Ok(fail(
                     format!("Alert ID is not a valid ID: {alert_id_raw}."),
-                    String::new(),
-                    String::new(),
                     ctx.logs,
                 ));
             }
@@ -756,19 +742,15 @@ pub async fn run_runbook_step(
                 }),
             ))
         }
-        Ok(res) => Ok(fail(
-            res.error
-                .unwrap_or_else(|| "Runbook could not be started.".to_string()),
-            res.execution_id,
-            res.status,
-            ctx.logs,
-        )),
-        Err(err) => Ok(fail(
-            err.to_string(),
-            String::new(),
-            String::new(),
-            ctx.logs,
-        )),
+        Ok(res) => {
+            let msg = res
+                .error
+                .unwrap_or_else(|| "OneUptime did not say why.".to_string());
+            ctx.logs
+                .push(format!("Runbook could not be started: {msg}"));
+            Ok(not_started(msg, res.execution_id, res.status))
+        }
+        Err(err) => Ok(fail(err.to_string(), ctx.logs)),
     }
 }
 
@@ -912,7 +894,7 @@ async fn start_runbook_with_model_store(
             started: false,
             execution_id: String::new(),
             status: String::new(),
-            error: Some(format!("Runbook {} was not found.", req.runbook_id)),
+            error: Some("The runbook this step runs no longer exists.".to_string()),
         });
     };
     if runbook.get("isEnabled").and_then(Value::as_bool) == Some(false) {
@@ -920,7 +902,7 @@ async fn start_runbook_with_model_store(
             started: false,
             execution_id: String::new(),
             status: String::new(),
-            error: Some(format!("Runbook {} is disabled.", req.runbook_id)),
+            error: Some(format!("The runbook \"{}\" is turned off. Turn it on, or pick another runbook on the playbook.", req.runbook_id)),
         });
     }
     let Some(step_executions) = snapshot_runbook_step_executions(runbook.get("steps")) else {
@@ -928,7 +910,10 @@ async fn start_runbook_with_model_store(
             started: false,
             execution_id: String::new(),
             status: String::new(),
-            error: Some(format!("Runbook {} has no steps to run.", req.runbook_id)),
+            error: Some(format!(
+                "The runbook \"{}\" has no steps to run.",
+                req.runbook_id
+            )),
         });
     };
     let name_snapshot: String = runbook

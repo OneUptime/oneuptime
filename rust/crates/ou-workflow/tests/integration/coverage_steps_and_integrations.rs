@@ -1369,9 +1369,14 @@ async fn domain_steps_cover_paging_runbook_and_ai_with_backends_and_fallbacks() 
         assert_eq!(o.execute_port, "error");
     }
 
-    for (mode, expected) in [(0u8, "out"), (1, "error"), (2, "error")] {
+    // What the server refuses is told apart from what failed.
+    for (mode, expected, said) in [
+        (0u8, "out", None),
+        (1, "error", Some("Runbook could not be started: Disabled")),
+        (2, "error", Some("Failed to start runbook: runbook err")),
+    ] {
         *rb_be.mode.lock() = mode;
-        let (o, _) = exec_step(
+        let (o, logs) = exec_step(
             &live,
             "runbook-run",
             json!({
@@ -1386,6 +1391,9 @@ async fn domain_steps_cover_paging_runbook_and_ai_with_backends_and_fallbacks() 
         )
         .await?;
         assert_eq!(o.execute_port, expected);
+        if let Some(said) = said {
+            assert_eq!(logs.last().map(String::as_str), Some(said));
+        }
     }
 
     let (o_fb_ok, _) = exec_step(
@@ -1445,6 +1453,12 @@ async fn domain_steps_cover_paging_runbook_and_ai_with_backends_and_fallbacks() 
     )
     .await?;
     assert_eq!(o_fb_empty.execute_port, "error");
+    assert_eq!(
+        o_fb_empty.return_values["error"],
+        json!(format!(
+            "The runbook \"{empty_rb_id}\" has no steps to run."
+        ))
+    );
 
     let (o_fb_miss, _) = exec_step(
         &fallback,
@@ -1456,6 +1470,10 @@ async fn domain_steps_cover_paging_runbook_and_ai_with_backends_and_fallbacks() 
     )
     .await?;
     assert_eq!(o_fb_miss.execute_port, "error");
+    assert_eq!(
+        o_fb_miss.return_values["error"],
+        json!("The runbook this step runs no longer exists.")
+    );
 
     // 3. ai-generate-text: validation errors, truncation, missing backend, live backend ok & err
     for bad in [
