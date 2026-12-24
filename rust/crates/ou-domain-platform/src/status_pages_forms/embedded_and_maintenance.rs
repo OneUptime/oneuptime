@@ -958,29 +958,21 @@ pub(super) async fn form_custom_domain_cname_verification(
     } else {
         None
     };
-    form.filter(|form| form.cname_verification_token.as_deref() == Some(token.as_str()))
-        .map(|_| Json(json!({})))
-        .ok_or_else(|| PlatformError::BadData(CNAME_TOKEN_INVALID.to_string()))
+    form.filter(|form| {
+        form.domains.iter().any(|domain| {
+            domain.full_domain.eq_ignore_ascii_case(host)
+                && domain.cname_verification_token == token
+        })
+    })
+    .map(|_| Json(json!({})))
+    .ok_or_else(|| PlatformError::BadData(CNAME_TOKEN_INVALID.to_string()))
 }
 
-/// Builds the standalone public URL of a form (`FormService.getPublicFormUrl`),
-/// preferring its verified custom domain over `/accounts/form/{shareKey}`.
+/// The address a form is reached at (`FormService.getPublicFormUrl`): a custom domain
+/// of it that is live, else its link on the installation.
 pub(super) fn build_public_form_url(config: &PlatformConfig, form: &FormRecord) -> String {
-    let protocol = if config.http_protocol.eq_ignore_ascii_case("https") {
-        "https://"
-    } else {
-        "http://"
-    };
-    if let Some(domain) = form
-        .custom_domain
-        .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-    {
-        format!("https://{domain}")
-    } else {
-        format!("{protocol}{}/accounts/form/{}", config.host, form.share_key)
-    }
+    let link = format!("/accounts/form/{}", form.share_key);
+    public_address(config, &form.domains, &link)
 }
 
 /// Builds the public follow-up URL emailed to a follower (`FormFollowUp.getLinkWithContext`).
@@ -1027,10 +1019,90 @@ pub(super) fn build_form_follow_up_url(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{FormPrivateUserSessionRecord, InMemoryPlatformStore};
+    use crate::state::{
+        FormPrivateUserSessionRecord, InMemoryPlatformStore, StatusPageDomainRecord,
+    };
     use axum::http::{header, HeaderValue};
     use chrono::Duration;
     use ou_crypto::sign_hs256_jwt;
+
+    #[test]
+    fn a_form_is_linked_by_a_domain_that_is_live_or_by_its_link_on_the_installation() {
+        let domain = |name: &str, is_cname_verified: bool, is_ssl_provisioned: bool| {
+            StatusPageDomainRecord {
+                full_domain: format!("{name}.example.test"),
+                is_cname_verified,
+                is_ssl_provisioned,
+                ..StatusPageDomainRecord::default()
+            }
+        };
+        let added = domain("added", false, false);
+        let pointing = domain("pointing", true, false);
+        let live = domain("live", true, true);
+        let own_certificate = StatusPageDomainRecord {
+            is_custom_certificate: true,
+            ..domain("own", true, false)
+        };
+        let its_link = "https://oneuptime.example.test/accounts/form/share-key-1";
+        // How the installation is served, whether it issues certificates, the form's domains, the
+        // newest first, and the form's address.
+        for (http_protocol, issues, domains, address) in [
+            ("https", true, vec![], its_link),
+            ("https", true, vec![&added], its_link),
+            ("https", true, vec![&pointing], its_link),
+            (
+                "https",
+                true,
+                vec![&added, &pointing, &live],
+                "https://live.example.test",
+            ),
+            (
+                "https",
+                true,
+                vec![&added, &own_certificate],
+                "https://own.example.test",
+            ),
+            ("https", false, vec![&added], its_link),
+            (
+                "https",
+                false,
+                vec![&added, &pointing],
+                "https://pointing.example.test",
+            ),
+            (
+                "http",
+                false,
+                vec![&added],
+                "http://oneuptime.example.test/accounts/form/share-key-1",
+            ),
+            (
+                "http",
+                false,
+                vec![&pointing],
+                "http://pointing.example.test",
+            ),
+            (
+                "http",
+                false,
+                vec![&own_certificate],
+                "https://own.example.test",
+            ),
+        ] {
+            let config = PlatformConfig {
+                http_protocol: http_protocol.to_string(),
+                host: "oneuptime.example.test".to_string(),
+                issues_free_custom_domain_certificates: issues,
+                ..PlatformConfig::default()
+            };
+            let mut form = sample_form("form", "project", true);
+            form.domains = domains.into_iter().cloned().collect();
+            assert_eq!(build_public_form_url(&config, &form), address);
+            assert_eq!(
+                build_form_follow_up_url(&config, &form, "sub-1", "fol-1", "", None),
+                format!("{address}?request=sub-1")
+            );
+        }
+    }
 
     fn sample_form(form_id: &str, project_id: &str, require_sign_in: bool) -> FormRecord {
         FormRecord {
@@ -1222,16 +1294,15 @@ mod tests {
         );
         assert!(sp_signin.starts_with("https://status.acme.test/requests?formId="));
         assert!(sp_signin.contains("&request=sub-1"));
-        let mut custom = public_form;
-        custom.custom_domain = Some("forms.example.test".to_string());
-        assert_eq!(
-            build_public_form_url(&cfg, &custom),
-            "https://forms.example.test"
-        );
 
         // CNAME verification
+        let mut custom = public_form;
         let cname_tok = Uuid::new_v4().to_string();
-        custom.cname_verification_token = Some(cname_tok.clone());
+        custom.domains = vec![StatusPageDomainRecord {
+            full_domain: "forms.example.test".to_string(),
+            cname_verification_token: cname_tok.clone(),
+            ..StatusPageDomainRecord::default()
+        }];
         mem.seed_form(custom);
         let mut dom_headers = HeaderMap::new();
         dom_headers.insert(
