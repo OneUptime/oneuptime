@@ -376,6 +376,21 @@ impl PgRunbookStore {
             .await?)
     }
 
+    /// Adds `resource`, which an agent serves and [`Self::find_agent_resource`] did not find, as
+    /// its telemetry would add it (`findOrCreateByIdentity`, `findOrCreateByEndpoint`). None for
+    /// a database that OneUptime may not add by itself.
+    pub(crate) async fn add_agent_resource(
+        &self,
+        project_id: Uuid,
+        resource: &DiscoveredResource,
+    ) -> Result<Option<Uuid>, PgRunbookStoreError> {
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let budget = database_server_auto_create_budget(&env, &mut Vec::new());
+        let telemetry =
+            PgTelemetryServiceStore::new(self.pool.clone()).with_database_server_budget(budget);
+        Ok(telemetry.resource_of_ai_agent(project_id, resource).await?)
+    }
+
     /// The database a Database Agent serves (`resolveDatabaseServerId`): the one whose id it
     /// was given (`DATABASE_SERVER_ID`), or the one that owns the endpoint it names as
     /// `<system>|<address>[:<port>]`.

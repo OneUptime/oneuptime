@@ -234,7 +234,7 @@ pub struct NewDatabaseServer<'a> {
     pub display_name: Option<&'a str>,
     /// What found it.
     pub source: DiscoverySource,
-    /// What its collector said of it, when one did.
+    /// What its collector said of it, when one did; none for one found by its AI agent.
     pub collector: Option<CollectorReport<'a>>,
 }
 
@@ -831,6 +831,10 @@ impl DatabaseServerWrites<'_> {
                 ),
                 "Instrumented applications sent database CLIENT spans (OpenTelemetry) that call this server, often enough in a 15-minute window, so OneUptime registered the server they call.".to_string(),
             ),
+            DiscoverySource::Collector if collector.is_none() => (
+                format!("was created automatically when its AI agent connected for {endpoint}"),
+                "The AI agent of this database registered while the project did not have the database yet, so OneUptime added it.".to_string(),
+            ),
             DiscoverySource::Collector => {
                 let by_agent = collector.is_some_and(|report| report.by_database_agent);
                 let reporter = if by_agent {
@@ -872,9 +876,13 @@ impl DatabaseServerWrites<'_> {
             &["**How it was created**: ", ""],
             &[MarkdownArg::Text(&explanation)],
         );
+        let found_by = match (source, collector) {
+            (DiscoverySource::Collector, None) => "AI agent",
+            _ => source.label(),
+        };
         let discovered_from = FeedMarkdown::template(
             &["**Discovered from**: ", ""],
-            &[MarkdownArg::Text(source.label())],
+            &[MarkdownArg::Text(found_by)],
         );
         let identifier_line = FeedMarkdown::template(
             &["**Database identifier**: `", "`"],
