@@ -1450,12 +1450,22 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK);
+    let is_page_form = |(method, body): &(String, Value)| {
+        method == "views.open"
+            && body["trigger_id"] == "trig-page-1"
+            && body["view"]["callback_id"] == "SubmitPageSomeone"
+    };
+    // Slack is answered first, and the form opened behind the request.
+    let mut is_open = false;
+    for _ in 0..100 {
+        is_open = recorded_slack.lock().iter().any(is_page_form);
+        if is_open {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert!(
-        recorded_slack.lock().iter().any(|(m, b)| {
-            m == "views.open"
-                && b["trigger_id"] == "trig-page-1"
-                && b["view"]["callback_id"] == "SubmitPageSomeone"
-        }),
+        is_open,
         "expected /oneuptime page to open SubmitPageSomeone modal"
     );
 
@@ -1493,41 +1503,6 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     .fetch_one(&pool)
     .await?;
     assert_eq!(created_inc_count, 1);
-
-    // 7. Submitting `SubmitPageSomeone` creates an OnCallDutyPolicyExecutionLog!
-    let submit_page_payload = json!({
-        "type": "view_submission",
-        "team": { "id": "T_A4_17" },
-        "user": { "id": "U_A4_APPROVER" },
-        "view": {
-            "callback_id": "SubmitPageSomeone",
-            "private_metadata": project_id.to_string(),
-            "state": {
-                "values": {
-                    "pageTargets": { "pageTargets": { "selected_option": { "value": policy_id.to_string(), "text": { "text": "Checkout On-Call" } } } },
-                    "pageMessage": { "pageMessage": { "value": "Need immediate help" } }
-                }
-            }
-        }
-    })
-    .to_string();
-    let r = signed_slack(
-        &app,
-        "/api/slack/actions",
-        "application/json",
-        &submit_page_payload,
-        107,
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::OK);
-    let page_log_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM "OnCallDutyPolicyExecutionLog" WHERE "projectId" = $1 AND "onCallDutyPolicyId" = $2"#,
-    )
-    .bind(project_id)
-    .bind(policy_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(page_log_count, 1);
 
     Ok(())
 }

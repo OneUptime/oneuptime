@@ -15,9 +15,7 @@
 //!   answer does.
 //! - [`stuck`]: `TimeoutStuckExecutions`, which hands a run whose start never finished to its
 //!   escalation, and ends a direct page or a test page that never started.
-//! - [`run_message`]: `OnCallPolicyRunMessage.refresh` and [`OnCallWorkspaceMessaging`], a real
-//!   `WorkspaceMessaging` implementation that edits live Slack & Microsoft Teams run messages in
-//!   place with per-run refresh coalescing and SHA-256 `contentHash` deduplication.
+//! - [`run_message`]: the chat message that follows a run, read and put into words.
 //!
 //! What they keep in Valkey while a run pages is kept under Node's keys, in Node's JSON
 //! ([`in_flight`]), and what they write to a run is written as Node writes it ([`runs`]), so a
@@ -57,4 +55,4 @@ pub(crate) mod policy_notices;
 pub(crate) mod rule_reach;
 
 pub use jobs::register_executors;
-pub use run_message::{OnCallWorkspaceMessaging, RunMessageRefresher};
+pub use run_message::RunMessageRefresher;

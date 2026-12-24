@@ -28,6 +28,7 @@ use crate::escalation::{
 };
 use crate::paging_feed::run_text::{
     run_ended_while_waiting_message, run_record_handled_message, run_record_resolved_message,
+    PAGE_NAMES_NO_RECORD_MESSAGE, RUN_COMPLETED_NO_ONE_NOTIFIED,
 };
 use crate::paging_feed::RunFeedNews;
 use crate::pg::pg_err;
@@ -591,7 +592,15 @@ async fn check_pending_run_record_state(
         return false;
     }
     let Some((kind, record_id)) = run.record else {
-        return false;
+        // The API takes such a run. It is no test page, which has nothing to page about either.
+        return end_run(
+            deps,
+            run,
+            (RUN_COMPLETED_NO_ONE_NOTIFIED, PAGE_NAMES_NO_RECORD_MESSAGE),
+            AiHoldOutcomeUpdate::Clear,
+            summary,
+        )
+        .await;
     };
     let ended_only_by_answer = ends_only_by_answer(RunOrigin {
         page_again_number: run.page_again_number,
@@ -1240,13 +1249,32 @@ async fn finish_handled_run(
     ai_hold_update: AiHoldOutcomeUpdate,
     summary: &mut PendingRunsExecuted,
 ) -> bool {
+    end_run(
+        deps,
+        run,
+        ("Execution Completed", msg),
+        ai_hold_update,
+        summary,
+    )
+    .await
+}
+
+/// Ends a run in the status and with the sentence given, unless something else moved it on since
+/// it was read. Always answers that the run is done with for now.
+async fn end_run(
+    deps: &ExecutePendingDeps<'_>,
+    run: &PendingRunRow,
+    (status, message): (&str, &str),
+    ai_hold_update: AiHoldOutcomeUpdate,
+    summary: &mut PendingRunsExecuted,
+) -> bool {
     let run_id_str = run.id.to_string();
     match settle_run_in_pg(
         deps.pool,
         run.id,
         &run.status,
-        "Execution Completed",
-        msg,
+        status,
+        message,
         ai_hold_update,
     )
     .await
@@ -1265,7 +1293,7 @@ async fn finish_handled_run(
             true
         }
         Err(err) => {
-            tracing::error!(run_id = %run.id, error = %err, "Failed to end handled policy run");
+            tracing::error!(run_id = %run.id, error = %err, "Could not end an on-call run");
             summary.failed += 1;
             true
         }

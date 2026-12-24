@@ -723,6 +723,58 @@ impl WorkspacePostedMessage {
     }
 }
 
+/// How an on-call run ended, as its message first told it: it is told so from then on, whatever
+/// becomes of its record later (`WorkspaceLiveMessageRunEnding`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnCallRunEnding {
+    /// The ending, as Node writes it: "Acknowledged".
+    pub outcome: String,
+    /// The state its record was in, or what went wrong.
+    pub detail: Option<String>,
+}
+
+/// What an on-call run's channels are told in a new message, once: that somebody has to act.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnCallRunAlarm {
+    /// Tells it from the run's other alarms.
+    pub key: String,
+    /// The message.
+    pub markdown: String,
+    /// The line its notification shows.
+    pub text: String,
+}
+
+/// What the message that follows an on-call run says now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnCallRunMessage {
+    /// The record the run pages about.
+    pub record: WorkspaceRecord,
+    /// The message.
+    pub markdown: String,
+    /// The line its notification shows.
+    pub text: String,
+    /// The message where somebody paged from a chat: it says what the page is about too.
+    pub markdown_where_paged: String,
+    /// The line its notification shows there.
+    pub text_where_paged: String,
+    /// The alarms the run calls for now.
+    pub alarms: Vec<OnCallRunAlarm>,
+    /// How it ended; none while it goes on.
+    pub ending: Option<OnCallRunEnding>,
+}
+
+/// Reads an on-call run for the message that follows it: the chat engine asks while it holds the
+/// message, so that an older reading never replaces a newer one.
+#[async_trait]
+pub trait OnCallRunReader: Send + Sync {
+    /// What the run's message says now; none while there is nothing to say yet. A run that is
+    /// over is told as `told_as` says, where a message of it told that already.
+    async fn read_run(
+        &self,
+        told_as: Option<&OnCallRunEnding>,
+    ) -> Result<Option<OnCallRunMessage>, String>;
+}
+
 /// A security playbook step that waits for someone to approve it
 /// (`SecurityPlaybookApprovalRound`): the engine reads the run, its case and what the step
 /// proposes.
@@ -869,11 +921,18 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// (`WorkspaceRecordAnnouncementCard.refreshInBackground`, `redrawInBackground`).
     async fn refresh_announcement_card(&self, record: &WorkspaceRecord);
 
-    /// Draws the live message of the on-call policy run `execution_log_id` again
-    /// (`OnCallPolicyRunMessage.refresh`). It returns at once and never waits on a workspace:
-    /// the engine draws it in the background, joining the refreshes asked for one run while
-    /// one is running into one more, as Node does.
-    fn refresh_on_call_policy_run_message(&self, execution_log_id: &str);
+    /// Brings the message that follows the on-call run `run_id` up to date wherever it is
+    /// (`OnCallPolicyRunMessage.syncRun`): posts it where the updates of its record go and where
+    /// somebody paged from a chat, edits it as the run goes, and posts each alarm once. Fails
+    /// when the run or its messages cannot be read, or another change of them takes too long.
+    async fn draw_on_call_run(
+        &self,
+        _project_id: &str,
+        _run_id: &str,
+        _reader: &dyn OnCallRunReader,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 
     /// Posts a playbook step's approval request, with its buttons, in the channels and chats
     /// of the project's Security Case rules that want approval requests, in each workspace the
@@ -992,8 +1051,14 @@ impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
         not_ported("refresh_announcement_card");
     }
 
-    fn refresh_on_call_policy_run_message(&self, _execution_log_id: &str) {
-        not_ported("refresh_on_call_policy_run_message");
+    async fn draw_on_call_run(
+        &self,
+        _project_id: &str,
+        _run_id: &str,
+        _reader: &dyn OnCallRunReader,
+    ) -> Result<(), String> {
+        not_ported("draw_on_call_run");
+        Ok(())
     }
 
     async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
@@ -1131,9 +1196,15 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
         self.target().refresh_announcement_card(record).await;
     }
 
-    fn refresh_on_call_policy_run_message(&self, execution_log_id: &str) {
+    async fn draw_on_call_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+        reader: &dyn OnCallRunReader,
+    ) -> Result<(), String> {
         self.target()
-            .refresh_on_call_policy_run_message(execution_log_id);
+            .draw_on_call_run(project_id, run_id, reader)
+            .await
     }
 
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {

@@ -546,6 +546,7 @@ impl RecordCreatedFollowUpConsumer {
             .note_members_not_added(record, &members_not_added)
             .await;
         messaging.post_held_messages(record).await.map_err(failed)?;
+        self.draw_on_call_runs(record).await?;
         // Video calls requested by matching workspace notification rules, after the record's
         // channels, Created card, and held messages (Node's `IncidentService.followUpCreated` /
         // `AlertService.followUpCreated`, #15694). No call for resolved or quiet records.
@@ -559,6 +560,17 @@ impl RecordCreatedFollowUpConsumer {
             messaging.start_video_calls_for_record(record).await;
         }
         Ok(())
+    }
+
+    /// Draws the messages of the runs that page about a record: they waited for its own.
+    async fn draw_on_call_runs(&self, record: &WorkspaceRecord) -> Result<(), HandlerError> {
+        let (Some(starter), Some(table)) =
+            (&self.deps.on_call_policy_starter, record.event_type.table())
+        else {
+            return Ok(());
+        };
+        let id = Uuid::parse_str(&record.id).map_err(failed)?;
+        starter.draw_runs_of_record(table, id).await.map_err(failed)
     }
 
     /// Whether a record with states is in a resolved one; `false` when that cannot be read.
