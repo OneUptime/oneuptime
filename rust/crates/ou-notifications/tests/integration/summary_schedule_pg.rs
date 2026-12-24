@@ -428,3 +428,92 @@ async fn the_teams_a_summarys_condition_names_are_the_projects_own() -> TestResu
     assert_eq!(project.update(summary, owned_by(&[TEAM])).await, Ok(1));
     Ok(())
 }
+
+/// Such a summary went out empty every time, with nothing to say why (#20598).
+#[tokio::test]
+async fn a_summary_with_conditions_that_nothing_can_match_is_refused() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Project::seeded(pool).await?;
+    let severity = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1)"#,
+    )
+    .bind(severity)
+    .bind(PROJECT)
+    .execute(&project.pool)
+    .await?;
+    let on = |field: &str, how: &str, value: Value| json!({ "filters": [{ "checkOn": field, "conditionType": how, "value": value }] });
+    let titled = || on("Incident Title", "Contains", json!("db"));
+    let of_severity = |ids: &[Uuid]| on("Incident Severity", "Contains Any", json!(ids));
+
+    let deleted = Uuid::new_v4();
+    let no_severity = format!(
+        "The \"Incident Severity\" condition names an incident severity that is not in this project, or is archived: {deleted}. Pick one of the project's incident severities."
+    );
+    let mut in_small_letters = titled();
+    in_small_letters["filterCondition"] = json!("any");
+    let every_incident = project.create(json!({})).await?;
+    for (set, refusal) in [
+        (
+            json!({ "filters": titled() }),
+            "filters is a list of conditions, each with checkOn, conditionType and value. Leave it out to match every record.",
+        ),
+        (
+            on("Alert Title", "Contains", json!("db")),
+            "\"Alert Title\" is not a field of Incident conditions. Set checkOn to one of: Incident Title, Incident Description, Incident Severity, Incident State, Incident Labels, Incident Owner, Monitor Labels, Monitors.",
+        ),
+        (
+            on("Incident Severity", "Equals", json!([severity])),
+            "The \"Incident Severity\" condition cannot compare by \"Equals\". Set conditionType to one of: Contains Any, Not Contains.",
+        ),
+        (
+            on("Incident Title", "Contains", json!("")),
+            "The \"Incident Title\" condition needs a value: the text to compare with.",
+        ),
+        (
+            on("Incident Severity", "Contains Any", json!(["Critical"])),
+            "Invalid ID in the \"Incident Severity\" condition: \"Critical\". An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\".",
+        ),
+        (of_severity(&[severity, deleted]), no_severity.as_str()),
+        (
+            in_small_letters,
+            "\"any\" is not a value of filterCondition. Use one of: All, Any.",
+        ),
+    ] {
+        let refused = Err(refusal.to_string());
+        assert_eq!(project.create(set.clone()).await, refused, "{set}");
+        let refused = Err(refusal.to_string());
+        assert_eq!(
+            project.update(every_incident, set.clone()).await,
+            refused,
+            "{set}"
+        );
+    }
+    let filters: Option<Value> = project.stored(every_incident, "filters").await?;
+    assert_eq!(filters, None);
+
+    // One that says neither All nor Any takes any. What it is a summary of is held to its
+    // conditions too.
+    let by_title = project.create(titled()).await?;
+    let how: Option<String> = project.stored(by_title, "filterCondition").await?;
+    assert_eq!(how, None);
+    assert_eq!(
+        project.update(by_title, json!({ "summaryType": "Alert" })).await,
+        Err("\"Incident Title\" is not a field of Alert conditions. Set checkOn to one of: Alert Title, Alert Description, Alert Severity, Alert State, Alert Labels, Alert Owner, Monitor Labels, Monitors.".to_string())
+    );
+
+    // A severity deleted since stays in the summary that names it.
+    let critical = project.create(of_severity(&[severity])).await?;
+    sqlx::query(r#"DELETE FROM "IncidentSeverity" WHERE "_id" = $1"#)
+        .bind(severity)
+        .execute(&project.pool)
+        .await?;
+    let mut any = of_severity(&[severity]);
+    any["filterCondition"] = json!("Any");
+    any["name"] = json!("Critical ones");
+    for set in [any, json!({ "filterCondition": "All" })] {
+        assert_eq!(project.update(critical, set.clone()).await, Ok(1), "{set}");
+    }
+    Ok(())
+}

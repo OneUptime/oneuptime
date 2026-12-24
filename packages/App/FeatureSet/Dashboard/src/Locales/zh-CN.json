@@ -60479,7 +60479,6 @@
   "Which incidents are investigated, fixed or given a postmortem draft, and limits on investigations and on AI work each day.": "调查、修复哪些事件或为哪些事件起草事后分析，以及调查和每日 AI 工作的限制。",
   "Which instances really use this hypervisor, the most first, over the last 15 minutes. Waiting is time an instance's vCPUs wanted to run and couldn't: that one is the victim, the busiest is usually why.": "最近 15 分钟内，哪些实例在实际使用此 hypervisor，使用最多的排在最前。“等待”表示实例的 vCPU 想运行却无法运行的时间：该实例是受害者，最繁忙的那个通常就是原因。",
   "Which issues OneUptime AI works on, and for each kind of work whether it is off, suggested for your approval, or done without asking. With no rule, it analyzes Critical and High issues and suggests the rest.": "OneUptime AI 处理哪些问题，以及每种工作是关闭、提交给您批准，还是无需询问直接完成。没有规则时，它会分析严重和高问题，其余的提出建议。",
-  "Which items the summary includes. An owner condition, such as Incident Owner, names people and teams of this project by ID.": "摘要包含哪些项目。所有者条件（例如“事件所有者”）按 ID 指定此项目的人员和团队。",
   "Which kind of resource this agent serves.": "此代理服务的资源类型。",
   "Which logs": "显示哪些日志",
   "Which logs should it stream?": "要流式传输哪些日志？",

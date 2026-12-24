@@ -4186,7 +4186,10 @@ async fn a_rule_that_posts_security_data_is_set_up_only_by_a_security_role() -> 
             "name": name,
             "eventType": event_type,
             "workspaceType": "Slack",
-            "notificationRule": {},
+            "notificationRule": {
+                "shouldPostToExistingChannel": true,
+                "existingChannelNames": "security",
+            },
         }))
     };
     let case_words = "A Security Case rule posts security cases to Slack and Microsoft Teams, so it takes a role that may set up security playbooks, such as Project Owner, Project Admin or Security Admin.";

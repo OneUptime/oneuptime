@@ -60479,7 +60479,6 @@
   "Which incidents are investigated, fixed or given a postmortem draft, and limits on investigations and on AI work each day.": "조사하거나 수정하거나 포스트모템 초안을 작성할 인시던트와 조사 및 일일 AI 작업 한도.",
   "Which instances really use this hypervisor, the most first, over the last 15 minutes. Waiting is time an instance's vCPUs wanted to run and couldn't: that one is the victim, the busiest is usually why.": "최근 15분 동안 이 하이퍼바이저를 실제로 가장 많이 사용하는 인스턴스 순서입니다. 대기는 인스턴스의 vCPU가 실행되기를 원했지만 하지 못한 시간입니다. 대기하는 인스턴스는 피해자이며, 가장 바쁜 인스턴스가 대개 원인입니다.",
   "Which issues OneUptime AI works on, and for each kind of work whether it is off, suggested for your approval, or done without asking. With no rule, it analyzes Critical and High issues and suggests the rest.": "OneUptime AI가 처리할 이슈와, 작업 종류마다 꺼둘지, 승인을 위해 제안할지, 묻지 않고 할지를 정합니다. 규칙이 없으면 심각 및 높음 이슈를 분석하고 나머지는 제안합니다.",
-  "Which items the summary includes. An owner condition, such as Incident Owner, names people and teams of this project by ID.": "요약에 포함할 항목입니다. “인시던트 소유자” 같은 소유자 조건은 이 프로젝트의 사람과 팀을 ID로 지정합니다.",
   "Which kind of resource this agent serves.": "이 에이전트가 담당하는 리소스 종류.",
   "Which logs": "표시할 로그",
   "Which logs should it stream?": "어떤 로그를 스트리밍할까요?",

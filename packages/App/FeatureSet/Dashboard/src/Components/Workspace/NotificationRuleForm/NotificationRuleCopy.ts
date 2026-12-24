@@ -25,7 +25,7 @@ import { formatNameList } from "../../AiAccess/AiAccessModes";
 import {
   canRuleCreateChannel,
   ChannelRecordEventType,
-} from "./NotificationRuleOwnChannel";
+} from "Common/Types/Workspace/NotificationRules/NotificationRuleOwnChannel";
 
 /*
  * WHAT A WORKSPACE NOTIFICATION RULE SAYS, IN PLAIN WORDS.

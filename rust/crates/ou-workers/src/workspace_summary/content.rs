@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::told_to_others::ToldRecord;
-use ou_notifications::rules::{does_condition_value_match, ConditionType, ConditionValue};
+use ou_notifications::rules::{Condition, ConditionValue};
 use ou_notifications::workspace_bot_posts::PostBlock;
 use ou_tz::Tz;
 use serde_json::Value;
@@ -437,125 +437,44 @@ impl Tally {
     }
 }
 
-/// What a condition asks (`ConditionType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Asked {
-    /// Nothing yet: the condition is passed over.
-    Nothing,
-    /// Something this server does not know: it never holds.
-    Unknown,
-    /// A comparison.
-    Condition(ConditionType),
-}
-
-/// A condition's type, as Node writes it.
-fn condition_type(value: Option<&str>) -> Asked {
-    Asked::Condition(match value.unwrap_or_default() {
-        "" => return Asked::Nothing,
-        "Equal To" => ConditionType::EqualTo,
-        "Not Equal To" => ConditionType::NotEqualTo,
-        "Greater Than" => ConditionType::GreaterThan,
-        "Less Than" => ConditionType::LessThan,
-        "Greater Than Or Equal To" => ConditionType::GreaterThanOrEqualTo,
-        "Less Than Or Equal To" => ConditionType::LessThanOrEqualTo,
-        "Contains" => ConditionType::Contains,
-        "Contains Any" => ConditionType::ContainsAny,
-        "Contains All" => ConditionType::ContainsAll,
-        "Not Contains" => ConditionType::NotContains,
-        "Starts With" => ConditionType::StartsWith,
-        "Ends With" => ConditionType::EndsWith,
-        "Is Empty" => ConditionType::IsEmpty,
-        "Is Not Empty" => ConditionType::IsNotEmpty,
-        "True" => ConditionType::True,
-        "False" => ConditionType::False,
-        _ => return Asked::Unknown,
-    })
-}
-
-/// A condition's value, as the rule editor keeps it: one text, or a list.
-fn condition_value(value: Option<&Value>) -> Option<ConditionValue> {
-    match value? {
-        Value::String(text) => Some(ConditionValue::Text(text.clone())),
-        Value::Array(values) => Some(ConditionValue::List(
-            values
-                .iter()
-                .filter_map(|v| {
-                    v.as_str()
-                        .or_else(|| v.get("value").and_then(Value::as_str))
-                        .or_else(|| v.get("_id").and_then(Value::as_str))
-                        .map(str::to_string)
-                })
-                .collect(),
-        )),
-        Value::Number(number) => Some(ConditionValue::Text(number.to_string())),
-        Value::Bool(flag) => Some(ConditionValue::Text(flag.to_string())),
-        _ => None,
-    }
-}
-
 /// A summary's filters (`filters`, `filterCondition`).
 #[derive(Debug, Clone, Default)]
 pub struct SummaryFilters {
-    conditions: Vec<(String, Asked, Option<ConditionValue>)>,
-    /// Every condition holds (`All`), or - as for a summary that does not say - any does.
-    match_all: bool,
+    conditions: Vec<Condition>,
+    /// Any one of them is enough: for `Any`, and for a summary that has some and does not say.
+    match_any: bool,
 }
 
 impl SummaryFilters {
     /// The filters a summary keeps: each `{ checkOn, conditionType, value }`.
     pub fn read(filters: Option<&Value>, filter_condition: Option<&str>) -> Self {
-        let conditions = filters
-            .and_then(Value::as_array)
-            .map(|filters| {
-                filters
-                    .iter()
-                    .filter_map(|filter| {
-                        let check_on = filter.get("checkOn").and_then(Value::as_str)?;
-                        Some((
-                            check_on.to_string(),
-                            condition_type(filter.get("conditionType").and_then(Value::as_str)),
-                            condition_value(filter.get("value")),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let filters = filters.and_then(Value::as_array).into_iter().flatten();
+        let mut filters = filters
+            .filter(|filter| filter["checkOn"].is_string())
+            .peekable();
         Self {
-            conditions,
-            match_all: filter_condition == Some("All"),
+            match_any: filters.peek().is_some() && filter_condition != Some("All"),
+            conditions: filters.filter_map(Condition::read).collect(),
         }
     }
 
-    fn is_empty(&self) -> bool {
-        self.conditions.is_empty()
+    fn take_every_record(&self) -> bool {
+        self.conditions.is_empty() && !self.match_any
     }
 
     fn checks(&self, check_on: &str) -> bool {
-        self.conditions.iter().any(|(c, _, _)| c == check_on)
+        self.conditions
+            .iter()
+            .any(|condition| condition.check_on() == check_on)
     }
 
-    /// Whether a record's values match (`isRuleMatching`): every condition, or any. One on a
-    /// field the record does not have never holds.
+    /// Whether a record's values match (`isRuleMatching`): every condition, or any.
     fn matches(&self, values: &HashMap<&str, ConditionValue>) -> bool {
-        if self.conditions.is_empty() {
-            return true;
-        }
-        let mut asked = self
-            .conditions
-            .iter()
-            .filter(|(_, asked, _)| *asked != Asked::Nothing)
-            .map(|(check_on, asked, value)| match asked {
-                Asked::Condition(condition) => does_condition_value_match(
-                    values.get(check_on.as_str()),
-                    *condition,
-                    value.as_ref(),
-                ),
-                _ => false,
-            });
-        if self.match_all {
-            asked.all(|holds| holds)
+        let mut conditions = self.conditions.iter();
+        if self.match_any {
+            conditions.any(|condition| condition.holds(values))
         } else {
-            asked.any(|holds| holds)
+            conditions.all(|condition| condition.holds(values))
         }
     }
 }
@@ -975,7 +894,7 @@ async fn collect_kind_tally(
         let page_len = page.len();
         let ids: Vec<Uuid> = page.iter().map(|r| r.id).collect();
 
-        let kept: Vec<WindowRecord> = if filters.is_empty() {
+        let kept: Vec<WindowRecord> = if filters.take_every_record() {
             page
         } else {
             let labels = if needs_labels {
@@ -1386,6 +1305,8 @@ pub async fn build_summary_blocks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::workspace_messaging::WorkspaceEventType;
+    use ou_model_hooks::workspace_conditions::field_names;
     use serde_json::json;
 
     #[test]
@@ -1422,41 +1343,47 @@ mod tests {
         assert!(!any.matches(&values("web down", &["l2"])));
         assert!(SummaryFilters::read(None, None).matches(&values("web", &[])));
 
-        // Exercise all condition_type & condition_value branches + SummaryKind parse/as_str.
-        for (raw, expected) in [
-            ("Incident", Some(SummaryKind::Incident)),
-            ("Alert", Some(SummaryKind::Alert)),
-            ("Incident Episode", Some(SummaryKind::IncidentEpisode)),
-            ("Alert Episode", Some(SummaryKind::AlertEpisode)),
-            ("Unknown", None),
+        // A condition that compares in a way there is not never holds. One that does not say how
+        // is passed over, and then nothing is left to match any of; one of no field is none.
+        let unknown =
+            json!([{ "checkOn": "Incident Title", "conditionType": "Is", "value": "api" }]);
+        let unsaid = json!([{ "checkOn": "Incident Title", "value": "api" }]);
+        let of_no_field = json!([{ "conditionType": "Contains", "value": "db" }]);
+        for (filters, matches_all, matches_any) in [
+            (&unknown, false, false),
+            (&unsaid, true, false),
+            (&of_no_field, true, true),
         ] {
-            assert_eq!(SummaryKind::parse(raw), expected);
-            if let Some(k) = expected {
-                assert_eq!(k.as_str(), raw);
+            for (how, matches) in [("All", matches_all), ("Any", matches_any)] {
+                let read = SummaryFilters::read(Some(filters), Some(how));
+                assert_eq!(
+                    read.matches(&values("api", &[])),
+                    matches,
+                    "{how} {filters}"
+                );
+                assert_eq!(read.take_every_record(), matches, "{how} {filters}");
             }
         }
-        let all_ops = json!([
-            { "checkOn": "A", "conditionType": "Equal To", "value": "x" },
-            { "checkOn": "A", "conditionType": "Not Equal To", "value": 1 },
-            { "checkOn": "A", "conditionType": "Greater Than", "value": true },
-            { "checkOn": "A", "conditionType": "Less Than", "value": [{ "_id": "id1" }, { "value": "v2" }] },
-            { "checkOn": "A", "conditionType": "Greater Than Or Equal To", "value": null },
-            { "checkOn": "A", "conditionType": "Less Than Or Equal To", "value": "1" },
-            { "checkOn": "A", "conditionType": "Contains All", "value": ["a"] },
-            { "checkOn": "A", "conditionType": "Not Contains", "value": "z" },
-            { "checkOn": "A", "conditionType": "Starts With", "value": "a" },
-            { "checkOn": "A", "conditionType": "Ends With", "value": "z" },
-            { "checkOn": "A", "conditionType": "Is Empty" },
-            { "checkOn": "A", "conditionType": "Is Not Empty" },
-            { "checkOn": "A", "conditionType": "True" },
-            { "checkOn": "A", "conditionType": "False" },
-            { "checkOn": "A", "conditionType": "NotARealOp", "value": "x" }
-        ]);
-        let parsed = SummaryFilters::read(Some(&all_ops), Some("Any"));
-        assert!(parsed.matches(&HashMap::from([(
-            "A",
-            ConditionValue::Text("x".to_string())
-        )])));
+    }
+
+    /// What a summary is saved with is checked by the fields its records are said to have.
+    #[test]
+    fn the_records_of_a_summary_have_the_fields_its_conditions_may_check() {
+        for kind in [
+            SummaryKind::Incident,
+            SummaryKind::Alert,
+            SummaryKind::IncidentEpisode,
+            SummaryKind::AlertEpisode,
+        ] {
+            assert_eq!(SummaryKind::parse(kind.as_str()), Some(kind));
+            let mut has = tables_of(kind).check_ons.to_vec();
+            if matches!(kind, SummaryKind::Incident | SummaryKind::Alert) {
+                has.extend(["Monitor Labels", "Monitors"]);
+            }
+            let checked = WorkspaceEventType::from_value(kind.as_str()).map(field_names);
+            assert_eq!(checked.into_iter().flatten().collect::<Vec<_>>(), has);
+        }
+        assert_eq!(SummaryKind::parse("Unknown"), None);
     }
 
     #[tokio::test]

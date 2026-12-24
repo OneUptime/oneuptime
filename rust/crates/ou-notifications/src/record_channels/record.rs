@@ -475,6 +475,12 @@ impl ComingRecord {
     /// Tells of a rule for records of `event_type`, by its `notificationRule`, whether it will post
     /// about this one: its conditions are asked as they are of the record once it is there.
     pub fn rule_matcher(self, event_type: WorkspaceEventType) -> impl Fn(&Value) -> bool {
+        let values = self.values(event_type);
+        move |rule| conditions_match(event_type, rule, &values)
+    }
+
+    /// What the conditions of rules for records of `event_type` check of it.
+    fn values(self, event_type: WorkspaceEventType) -> RecordValues {
         let (id, monitor_ids) = if event_type == WorkspaceEventType::Monitor {
             (self.monitor_id, Vec::new())
         } else {
@@ -502,8 +508,7 @@ impl ComingRecord {
             source: None,
         };
         let record = WorkspaceRecord::new(String::new(), event_type, id);
-        let values = facts.values(&record, Some(self.owner_ids));
-        move |rule| conditions_match(event_type, rule, &values)
+        facts.values(&record, Some(self.owner_ids))
     }
 }
 
@@ -846,6 +851,22 @@ pub(crate) fn dashboard_link(base_url: &str, record: &WorkspaceRecord) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_model_hooks::workspace_conditions::field_names;
+    use std::collections::BTreeSet;
+
+    /// The conditions of a rule are checked by these names as it is saved.
+    #[test]
+    fn a_record_has_the_fields_that_conditions_of_its_kind_may_check() {
+        for kind in WorkspaceEventType::ALL {
+            let record = ComingRecord {
+                monitor_type: Some("Website".to_string()),
+                ..ComingRecord::default()
+            };
+            let has: BTreeSet<&str> = record.values(kind).into_keys().collect();
+            let may_check: BTreeSet<&str> = field_names(kind).collect();
+            assert_eq!(has, may_check, "{kind:?}");
+        }
+    }
 
     #[test]
     fn a_record_s_channels_are_read_back_as_they_were_kept() {

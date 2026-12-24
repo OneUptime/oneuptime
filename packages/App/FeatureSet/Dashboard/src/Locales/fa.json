@@ -60479,7 +60479,6 @@
   "Which incidents are investigated, fixed or given a postmortem draft, and limits on investigations and on AI work each day.": "کدام حوادث بررسی یا اصلاح می‌شوند یا پیش‌نویس گزارش پس از حادثه می‌گیرند، و محدودیت‌های بررسی‌ها و کار روزانه هوش مصنوعی.",
   "Which instances really use this hypervisor, the most first, over the last 15 minutes. Waiting is time an instance's vCPUs wanted to run and couldn't: that one is the victim, the busiest is usually why.": "کدام اینستنس‌ها واقعاً از این هایپروایزر استفاده می‌کنند، پرمصرف‌ترین ابتدا، در ۱۵ دقیقه گذشته. Waiting زمانی است که vCPUهای یک اینستنس می‌خواستند اجرا شوند و نتوانستند: آن یکی قربانی است، و شلوغ‌ترین معمولاً دلیل است.",
   "Which issues OneUptime AI works on, and for each kind of work whether it is off, suggested for your approval, or done without asking. With no rule, it analyzes Critical and High issues and suggests the rest.": "OneUptime AI روی کدام مسائل کار کند، و برای هر نوع کار اینکه خاموش باشد، برای تأیید شما پیشنهاد شود یا بدون پرسیدن انجام شود. بدون قاعده، مسائل بحرانی و زیاد را تحلیل می‌کند و بقیه را پیشنهاد می‌دهد.",
-  "Which items the summary includes. An owner condition, such as Incident Owner, names people and teams of this project by ID.": "خلاصه کدام موارد را شامل می‌شود. شرط مالک، مانند «مالک حادثه»، افراد و تیم‌های همین پروژه را با شناسه مشخص می‌کند.",
   "Which kind of resource this agent serves.": "نوع منبعی که این عامل مسئول آن است.",
   "Which logs": "کدام لاگ‌ها",
   "Which logs should it stream?": "چه لاگ‌هایی جریان داده شود؟",

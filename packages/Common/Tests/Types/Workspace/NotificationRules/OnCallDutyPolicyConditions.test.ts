@@ -468,10 +468,10 @@ describe("On-Call Duty Policy notification rule conditions (#3459)", () => {
       );
     });
 
-    it("does not force a destination on an on-call rule", () => {
+    it("asks an on-call rule for a destination, as every other rule", () => {
       /*
-       * On-call rules are not in the either/or destination block: the rule can
-       * exist purely to name the channel the policy's messages land in.
+       * It was saved without one, and then never posted (#20598): the
+       * policy's messages go only where a rule says.
        */
       expect(
         NotificationRuleConditionUtil.getValidationError({
@@ -479,7 +479,9 @@ describe("On-Call Duty Policy notification rule conditions (#3459)", () => {
           eventType: NotificationRuleEventType.OnCallDutyPolicy,
           workspaceType: WorkspaceType.MicrosoftTeams,
         }),
-      ).toBeNull();
+      ).toBe(
+        "Please select a destination: create a Microsoft Teams channel, post to an existing Microsoft Teams channel, or post to an existing Microsoft Teams chat",
+      );
     });
   });
 

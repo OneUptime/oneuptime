@@ -16,9 +16,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceUpdateKind,
 };
 
-use super::rule::{
-    can_thread, is_broadcast_worthy, is_channel_of_rule, is_posted_everywhere, ChannelRule,
-};
+use super::rule::{is_broadcast_worthy, is_channel_of_rule, is_posted_everywhere, ChannelRule};
 
 /// The place itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -169,7 +167,7 @@ impl Routing<'_> {
                             && in_team(rule.workspace_type, &known.team_id)
                                 == in_team(rule.workspace_type, &group.team_id)
                     });
-                    let threads = can_thread(self.event_type) && rule.posts_in_thread();
+                    let threads = self.event_type.can_post_in_thread() && rule.posts_in_thread();
                     match known {
                         Some(known) => {
                             // One rule that asks for separate messages keeps the channel so.

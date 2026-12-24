@@ -29,13 +29,10 @@ use ou_notifications::messaging_push::{
 };
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::rules::{
-    does_condition_match, evaluate_merged_page_standing, find_cover_page,
-    get_on_call_page_cover_name, validate_repeat_for_channel, ConditionField, ConditionType,
-    FilterMatchMode, NotificationChannel, OnCallMergedPageStanding, OnCallPageCoverKind,
-    OnCallRuleClaimStore, OnCallRunDescriptor, PolicyRunStatus, RestrictionTimes, RuleCondition,
-    UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus, WorkspaceEventContext,
-    WorkspaceEventKind, WorkspaceNotificationRule, WorkspaceNotificationRuleEngine,
-    WorkspacePlatform, WorkspaceResourceType,
+    evaluate_merged_page_standing, find_cover_page, get_on_call_page_cover_name,
+    validate_repeat_for_channel, NotificationChannel, OnCallMergedPageStanding,
+    OnCallPageCoverKind, OnCallRuleClaimStore, OnCallRunDescriptor, PolicyRunStatus,
+    UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus,
 };
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use ou_notifications::teams::{
@@ -765,45 +762,13 @@ async fn slack_teams_voice_error_and_fallback_paths() -> TestResult {
 }
 
 #[test]
-fn rules_validation_cover_pages_and_all_conditions() -> TestResult {
+fn rules_validation_and_cover_pages() {
     let store = OnCallRuleClaimStore::new(None);
     assert!(format!("{store:?}").contains("OnCallRuleClaimStore"));
     assert!(store.claims_map("missing").is_empty());
 
     assert!(validate_repeat_for_channel(7, NotificationChannel::Email).is_err());
     assert!(validate_repeat_for_channel(10, NotificationChannel::Slack).is_err());
-
-    for bad in [
-        json!({ "_type": "RestrictionTimes", "value": {} }),
-        json!({ "_type": "RestrictionTimes", "value": { "restictionType": "Bogus" } }),
-        json!({ "_type": "RestrictionTimes", "value": { "restrictionType": "Bogus" } }),
-        json!({ "_type": "RestrictionTimes", "value": { "restrictionType": "Daily" } }),
-        json!({ "_type": "RestrictionTimes", "value": { "restrictionType": "Daily", "dayRestrictionTimes": { "startTime": "2026-01-01T09:00:00Z", "endTime": "2026-01-01T09:00:00Z" } } }),
-        json!({ "_type": "RestrictionTimes", "value": { "restrictionType": "Weekly", "weeklyRestrictionTimes": [] } }),
-        json!({ "_type": "RestrictionTimes", "value": { "restrictionType": "Weekly", "weeklyRestrictionTimes": ["not-obj"] } }),
-        json!({ "_type": "RestrictionTimes", "value": { "restrictionType": "Weekly", "weeklyRestrictionTimes": [{ "startDay": "Nope", "endDay": "Monday", "startTime": "2026-01-01T09:00:00Z", "endTime": "2026-01-01T17:00:00Z" }] } }),
-        json!({ "_type": "RestrictionTimes", "value": { "restrictionType": "Weekly", "weeklyRestrictionTimes": [{ "startDay": "Monday", "endDay": "Nope", "startTime": "2026-01-01T09:00:00Z", "endTime": "2026-01-01T17:00:00Z" }] } }),
-        json!({ "_type": "RestrictionTimes", "value": { "restrictionType": "Weekly", "weeklyRestrictionTimes": [{ "startDay": "Monday", "endDay": "Monday", "startTime": "2026-01-01T09:00:00Z", "endTime": "2026-01-01T09:00:00Z" }] } }),
-        json!({ "_type": "RestrictionTimes", "value": { "restrictionType": "Weekly", "weeklyRestrictionTimes": [{ "startDay": "Monday", "endDay": "Friday", "startTime": { "_type": "DateTime", "value": "not-a-date" }, "endTime": "2026-01-01T17:00:00Z" }] } }),
-    ] {
-        assert!(RestrictionTimes::from_written_json(&bad, None).is_err());
-    }
-
-    let valid_weekly = json!({
-        "_type": "RestrictionTimes",
-        "value": {
-            "restrictionType": "Weekly",
-            "weeklyRestrictionTimes": [{
-                "startDay": "Monday",
-                "endDay": "Friday",
-                "startTime": { "_type": "DateTime", "value": "2026-01-01T09:00:00Z" },
-                "endTime": { "_type": "DateTime", "value": "2026-01-01T17:00:00Z" }
-            }]
-        }
-    });
-    let rt = RestrictionTimes::from_written_json(&valid_weekly, None)?;
-    assert!(rt.to_api_json().to_string().contains("Weekly"));
-    assert!(rt.to_database_json().to_string().contains("Weekly"));
 
     let now = Utc::now();
     let incoming_run = OnCallRunDescriptor {
@@ -889,75 +854,4 @@ fn rules_validation_cover_pages_and_all_conditions() -> TestResult {
         evaluate_merged_page_standing(Some(&person_page), false).standing,
         OnCallMergedPageStanding::Answered
     );
-
-    assert!(does_condition_match(
-        &["50".to_owned()],
-        ConditionType::LessThan,
-        &["100".to_owned()]
-    ));
-    assert!(does_condition_match(
-        &["50".to_owned()],
-        ConditionType::GreaterThanOrEqualTo,
-        &["50".to_owned()]
-    ));
-    assert!(does_condition_match(
-        &["50".to_owned()],
-        ConditionType::LessThanOrEqualTo,
-        &["50".to_owned()]
-    ));
-    assert!(does_condition_match(
-        &[],
-        ConditionType::NotContains,
-        &["x".to_owned()]
-    ));
-
-    let ctx = WorkspaceEventContext {
-        project_id: "p1".to_owned(),
-        resource_type: WorkspaceResourceType::Incident,
-        resource_id: "i1".to_owned(),
-        event_kind: WorkspaceEventKind::Created,
-        occurred_at: now,
-        title: "50".to_owned(),
-        description: "desc".to_owned(),
-        severity_id: Some("sev-1".to_owned()),
-        state_id: Some("st-1".to_owned()),
-        label_ids: vec!["lbl-1".to_owned()],
-        monitor_ids: vec!["mon-1".to_owned()],
-        on_call_policy_ids: vec!["oc-1".to_owned()],
-        is_private: false,
-        existing_threads: HashMap::new(),
-    };
-    let rule = WorkspaceNotificationRule {
-        id: "r1".to_owned(),
-        project_id: "p1".to_owned(),
-        platform: WorkspacePlatform::Slack,
-        resource_type: WorkspaceResourceType::Incident,
-        enabled_events: vec![WorkspaceEventKind::Created],
-        match_mode: FilterMatchMode::All,
-        conditions: vec![
-            RuleCondition {
-                field: ConditionField::MonitorIds,
-                condition: ConditionType::ContainsAny,
-                values: vec!["mon-1".to_owned()],
-            },
-            RuleCondition {
-                field: ConditionField::OnCallPolicyIds,
-                condition: ConditionType::ContainsAny,
-                values: vec!["oc-1".to_owned()],
-            },
-            RuleCondition {
-                field: ConditionField::Title,
-                condition: ConditionType::LessThan,
-                values: vec!["100".to_owned()],
-            },
-        ],
-        target_channel_ids: vec!["C1".to_owned()],
-        create_new_channel: false,
-        new_channel_prefix: None,
-        post_updates_in_thread: true,
-        restriction_times: None,
-    };
-    assert!(WorkspaceNotificationRuleEngine::matches_rule(&rule, &ctx)?);
-
-    Ok(())
 }

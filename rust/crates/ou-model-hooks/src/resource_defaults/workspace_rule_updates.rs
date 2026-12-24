@@ -5,6 +5,7 @@
 //! every one of them.
 
 use super::*;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 
 /// The kind of rule that starts on chosen updates, not on every update.
 const ON_CALL_RULE: &str = "On-Call Duty Policy";
@@ -22,9 +23,9 @@ const RULES_DISAGREE: &str = "This edit writes one notificationRule to on-call p
 
 /// The updates a kind of rule may choose, as its Updates step lists them
 /// (`CHOOSABLE_UPDATE_KINDS`): none for a kind that posts every update.
-fn choosable_updates(event_type: Option<&str>) -> &'static [&'static str] {
-    match event_type {
-        Some("Incident") => &[
+fn choosable_updates(kind: WorkspaceEventType) -> &'static [&'static str] {
+    match kind {
+        WorkspaceEventType::Incident => &[
             "ResolvedAndReopened",
             "StateChanges",
             "SeverityChanges",
@@ -39,7 +40,7 @@ fn choosable_updates(event_type: Option<&str>) -> &'static [&'static str] {
             "Reminders",
             "Other",
         ],
-        Some("Alert") => &[
+        WorkspaceEventType::Alert => &[
             "ResolvedAndReopened",
             "StateChanges",
             "SeverityChanges",
@@ -52,7 +53,7 @@ fn choosable_updates(event_type: Option<&str>) -> &'static [&'static str] {
             "Reminders",
             "Other",
         ],
-        Some("Incident Episode") => &[
+        WorkspaceEventType::IncidentEpisode => &[
             "ResolvedAndReopened",
             "StateChanges",
             "EpisodeMembers",
@@ -62,7 +63,7 @@ fn choosable_updates(event_type: Option<&str>) -> &'static [&'static str] {
             "Paging",
             "Other",
         ],
-        Some("Alert Episode") => &[
+        WorkspaceEventType::AlertEpisode => &[
             "ResolvedAndReopened",
             "StateChanges",
             "EpisodeMembers",
@@ -71,7 +72,7 @@ fn choosable_updates(event_type: Option<&str>) -> &'static [&'static str] {
             "Paging",
             "Other",
         ],
-        Some("Scheduled Maintenance") => &[
+        WorkspaceEventType::ScheduledMaintenance => &[
             "StateChanges",
             "PublicNotes",
             "PrivateNotes",
@@ -79,7 +80,7 @@ fn choosable_updates(event_type: Option<&str>) -> &'static [&'static str] {
             "Reminders",
             "Other",
         ],
-        Some(ON_CALL_RULE) => &[
+        WorkspaceEventType::OnCallDutyPolicy => &[
             "OnCallNow",
             "OnCallNext",
             "NobodyOnCall",
@@ -87,38 +88,28 @@ fn choosable_updates(event_type: Option<&str>) -> &'static [&'static str] {
             "PolicyChanges",
             "Owners",
         ],
-        Some("Security Case") => &[
+        WorkspaceEventType::SecurityCase => &[
             "PriorityReached",
             "Assigned",
             "ApprovalRequested",
             "ResponseTargets",
             "AI",
         ],
-        _ => &[],
+        WorkspaceEventType::Monitor
+        | WorkspaceEventType::SecurityHunt
+        | WorkspaceEventType::ServiceLevelObjective => &[],
     }
 }
 
-/// Whether a kind of rule posts a card its follow-up updates can be replies to
-/// (`THREADED_UPDATES_EVENT_TYPES`).
-fn can_post_in_thread(event_type: Option<&str>) -> bool {
-    matches!(
-        event_type,
-        Some("Incident" | "Alert" | "Incident Episode" | "Alert Episode" | "Scheduled Maintenance")
-    )
-}
-
 /// What a rule's JSON says in one field: nothing where it leaves it out or sends null.
-fn said<'a>(rule: Option<&'a Value>, field: &str) -> Option<&'a Value> {
-    rule?
-        .as_object()?
-        .get(field)
-        .filter(|value| !value.is_null())
+fn said<'a>(rule: &'a Value, field: &str) -> Option<&'a Value> {
+    rule.get(field).filter(|value| !value.is_null())
 }
 
 /// What is wrong with the updates a kind of rule is saved to post
 /// (`NotificationRuleUpdates.getValidationError`).
-fn updates_problem(updates: &Value, event_type: Option<&str>) -> Option<String> {
-    let kind = event_type.unwrap_or("These");
+fn updates_problem(updates: &Value, event_type: WorkspaceEventType) -> Option<String> {
+    let kind = event_type.as_str();
     let choosable = choosable_updates(event_type);
     if choosable.is_empty() {
         return Some(format!(
@@ -127,7 +118,7 @@ fn updates_problem(updates: &Value, event_type: Option<&str>) -> Option<String> 
     }
     let any_of = choosable.join(", ");
     let Some(updates) = updates.as_array() else {
-        let every_update = if event_type == Some(ON_CALL_RULE) {
+        let every_update = if event_type == WorkspaceEventType::OnCallDutyPolicy {
             "Send null to post every update."
         } else {
             "Leave it out to post every update."
@@ -151,7 +142,7 @@ fn updates_problem(updates: &Value, event_type: Option<&str>) -> Option<String> 
 /// What is wrong with a switch a rule's JSON sets: anything but true or false, or true where
 /// `why_not` says the rule cannot have it on.
 fn switch_problem(
-    rule: Option<&Value>,
+    rule: &Value,
     switch: &str,
     what_it_says: &str,
     why_not: Option<String>,
@@ -166,30 +157,31 @@ fn switch_problem(
 /// Refuses a rule's JSON that posts updates its kind of rule has none of, or posts them in a
 /// way it cannot (`WorkspaceNotificationRuleService.assertUpdatesToPostAreValid`).
 pub(super) fn check_updates_to_post(
-    rule: Option<&Value>,
-    event_type: Option<&str>,
-    workspace_type: Option<&str>,
+    rule: &Value,
+    event_type: WorkspaceEventType,
+    workspace_type: WorkspaceType,
 ) -> Result<(), DbError> {
-    let kind = event_type.unwrap_or("These");
+    let kind = event_type.as_str();
     let problem = said(rule, UPDATES_TO_POST)
         .and_then(|updates| updates_problem(updates, event_type))
         .or_else(|| {
-            let refused = (event_type != Some(ON_CALL_RULE)).then(|| {
+            let refused = (event_type != WorkspaceEventType::OnCallDutyPolicy).then(|| {
                 format!("{kind} rules do not mention who is on call: leave {MENTIONS} out. On-call policy rules can.")
             });
             let says = "whether a hand-off's line mentions the person who comes on call.";
             switch_problem(rule, MENTIONS, says, refused)
         })
         .or_else(|| {
-            let refused = (!can_post_in_thread(event_type)).then(|| {
+            let refused = (!event_type.can_post_in_thread()).then(|| {
                 format!("{kind} rules cannot post updates in a thread: leave {THREADS} out. Incident, alert, episode and scheduled maintenance rules can.")
             });
             let says = "whether follow-up updates are posted as replies in a thread in existing channels.";
             switch_problem(rule, THREADS, says, refused)
         })
         .or_else(|| {
-            let refused = if can_post_in_thread(event_type) {
-                workspace_type.filter(|workspace| *workspace != "Slack").map(|workspace| {
+            let refused = if event_type.can_post_in_thread() {
+                (workspace_type != WorkspaceType::Slack).then(|| {
+                    let workspace = workspace_type.as_str();
                     format!("{workspace} rules cannot mirror thread replies to the channel: leave {BROADCASTS} out. Slack rules can.")
                 })
             } else {
@@ -212,24 +204,6 @@ fn leaves_updates_out(data: &PgRow) -> bool {
             .is_some_and(|rule| !rule.contains_key(UPDATES_TO_POST))
 }
 
-/// Whether a write's JSON says something that is judged by the kind of rule it is written to, or
-/// by its workspace, without sending that too.
-fn is_judged_by_the_rules_written(data: &PgRow) -> bool {
-    let rule = data.get("notificationRule");
-    let leaves_out = |column: &str| extract_str(data.get(column)).is_none();
-    let broadcasts = said(rule, BROADCASTS).is_some();
-    let says_any = broadcasts
-        || [UPDATES_TO_POST, MENTIONS, THREADS]
-            .iter()
-            .any(|field| said(rule, field).is_some());
-    (says_any && leaves_out("eventType")) || (broadcasts && leaves_out("workspaceType"))
-}
-
-/// Whether an update can only be judged, or completed, by the rules it writes.
-pub(super) fn needs_the_rules_written(data: &PgRow) -> bool {
-    leaves_updates_out(data) || is_judged_by_the_rules_written(data)
-}
-
 /// Gives a new on-call policy rule the updates it starts with. A list it was sent is kept, and
 /// so is null, which asks for every update.
 pub(super) fn start_on_key_updates(data: &mut PgRow) {
@@ -239,27 +213,6 @@ pub(super) fn start_on_key_updates(data: &mut PgRow) {
         rule.entry(UPDATES_TO_POST)
             .or_insert_with(|| json!(NEW_ON_CALL_RULE_UPDATES));
     }
-}
-
-/// Refuses an update that saves a rule to post what its kind of rule cannot: the kind the
-/// update sends, or else the one each of the `rules` it writes is.
-pub(super) fn check_updates_written(data: &PgRow, rules: &[PgRow]) -> Result<(), DbError> {
-    let rule = data.get("notificationRule");
-    let sent_kind = extract_str(data.get("eventType"));
-    let sent_workspace = extract_str(data.get("workspaceType"));
-    if !is_judged_by_the_rules_written(data) {
-        return check_updates_to_post(rule, sent_kind.as_deref(), sent_workspace.as_deref());
-    }
-    for stored in rules {
-        let kind = sent_kind
-            .clone()
-            .or_else(|| extract_str(stored.get("eventType")));
-        let workspace = sent_workspace
-            .clone()
-            .or_else(|| extract_str(stored.get("workspaceType")));
-        check_updates_to_post(rule, kind.as_deref(), workspace.as_deref())?;
-    }
-    Ok(())
 }
 
 /// The updates one rule goes on posting when an edit leaves them out: its own, or, where the

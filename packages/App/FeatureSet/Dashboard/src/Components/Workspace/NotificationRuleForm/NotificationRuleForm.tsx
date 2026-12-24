@@ -119,7 +119,7 @@ import { RuleInvitees, useRuleInvitees } from "../WorkspaceRuleHeldRecords";
 import {
   canRuleCreateChannel,
   ChannelRecordEventType,
-} from "./NotificationRuleOwnChannel";
+} from "Common/Types/Workspace/NotificationRules/NotificationRuleOwnChannel";
 
 /*
  * Which half of a rule this form edits. The rule wizard asks the two on

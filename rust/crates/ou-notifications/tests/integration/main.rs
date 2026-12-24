@@ -101,7 +101,6 @@ mod push_receipts_pg;
 mod push_through_relay;
 mod push_token_scrubbing;
 mod record_channels_pg;
-mod restriction_times;
 mod rollup_categories;
 mod router_admin_email;
 mod router_auth_and_contracts;
