@@ -129,9 +129,9 @@ impl ClientSession {
     }
 }
 
-/// Returns once `replaced` says so, and never when nobody is left to say it.
-async fn turns_true(replaced: &mut watch::Receiver<bool>) {
-    if replaced.wait_for(|replaced| *replaced).await.is_err() {
+/// Returns once `told` is true, and never when nobody is left to say it.
+pub(super) async fn turns_true(told: &mut watch::Receiver<bool>) {
+    if told.wait_for(|told| *told).await.is_err() {
         std::future::pending::<()>().await;
     }
 }

@@ -343,6 +343,34 @@ async fn a_mosquitto_bridge_takes_its_subscriptions_back_and_stays_connected() -
     Ok(())
 }
 
+/// A server that stops ends its connections. The devices are not gone, so none is offline for it.
+#[tokio::test]
+async fn a_server_that_stops_ends_its_connections_and_takes_no_last_will() -> TestResult {
+    let server = Server::start(LONG).await?;
+    let mut devices = Vec::new();
+    for (device, way) in [("pump-1", Way::Tcp), ("pump-3", Way::WebSocket)] {
+        let mut client = server.reach(way).await?;
+        let sign_in = sign_in(device, KEY, 60);
+        assert_eq!(client.ask(&sign_in).await?, Some(ACCEPTED));
+        let online = publish(device, "status", "online");
+        assert_eq!(client.ask(&online).await?, Some(TAKEN));
+        devices.push(client);
+    }
+    // One that has not signed in yet.
+    devices.push(server.reach(Way::Tcp).await?);
+
+    tokio::time::timeout(Duration::from_secs(10), server.broker.close()).await?;
+    // And one that comes too late.
+    devices.push(server.reach(Way::Tcp).await?);
+    for device in &mut devices {
+        assert_eq!(device.answer().await?, None);
+    }
+    for device in ["pump-1", "pump-3"] {
+        assert_eq!(server.ups(device), [1.0], "{device}");
+    }
+    Ok(())
+}
+
 /// The system can fail to hand one connection over, as when the server has too many files open.
 /// The devices that come after that are taken.
 #[tokio::test]
