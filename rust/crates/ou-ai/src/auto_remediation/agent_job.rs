@@ -20,8 +20,9 @@ use super::command_plan::{CommandRun, CommandRunStatus, CommandStepType, PlanCom
 use super::iso_time;
 use super::suggestion::Suggestion;
 use crate::command_switches::{self, Switch};
+use crate::judged_command::JudgedCommand;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
-use crate::toolbox::{validate_command_tokens, AI_COMMANDS_OFF_ENQUEUE_MESSAGE};
+use crate::toolbox::AI_COMMANDS_OFF_ENQUEUE_MESSAGE;
 
 /// How long an agent has to take a job.
 const CLAIM_TIMEOUT_SECONDS: i64 = 60;
@@ -284,7 +285,7 @@ pub async fn read_through_agent(
     text: &str,
     step: &str,
 ) -> Result<Option<AgentJob>, sqlx::Error> {
-    let Ok(args) = ou_kubectl_policy::tokenize(text) else {
+    let Ok(judged) = JudgedCommand::of_kubectl(text) else {
         return Ok(None);
     };
     if command_switches::check_cluster(pool, fix.project_id, cluster, Switch::Fixes)
@@ -299,9 +300,8 @@ pub async fn read_through_agent(
                "claimDeadlineAt", "aiRunId", "autoRemediationSuggestionId",
                "kubernetesClusterId", "targetKubernetesAiAgentId")
            SELECT 1, c."projectId", $3, FALSE, 'Pending', 'Kubectl', 'AiInvestigation', $4,
-                  jsonb_build_object('clusterId', c."_id", 'clusterIdentifier',
-                      c."clusterIdentifier", 'program', 'kubectl', 'args', $5::jsonb,
-                      'command', $4::text, 'tier', 'Read'),
+                  $5::jsonb || jsonb_build_object('clusterId', c."_id", 'clusterIdentifier',
+                      c."clusterIdentifier"),
                   $6, now() + make_interval(secs => $7), $8, $9, c."_id", a."_id"
            FROM "KubernetesCluster" c
            INNER JOIN "Project" p ON p."_id" = c."projectId" AND p."deletedAt" IS NULL
@@ -316,7 +316,7 @@ pub async fn read_through_agent(
     .bind(fix.project_id)
     .bind(step)
     .bind(text)
-    .bind(json!(args))
+    .bind(judged.into_payload(json!({})))
     .bind(READ_TIMEOUT_MS)
     .bind(CLAIM_TIMEOUT_SECONDS as f64)
     .bind(fix.ai_run_id)
@@ -481,19 +481,16 @@ impl Target {
                 .await?;
                 let identifier = identifier
                     .ok_or_else(|| refused("The cluster's Kubernetes AI agent was replaced."))?;
-                let args = ou_kubectl_policy::tokenize(text).map_err(refused)?;
-                let tier = ou_kubectl_policy::kubectl_policy::evaluate_args(&args).tier;
+                let judged = JudgedCommand::of_kubectl(text).map_err(|reason| {
+                    refused(format!("Denied by the kubectl command policy: {reason}."))
+                })?;
                 Ok(Self {
                     cluster: Some(cluster),
                     resource: None,
-                    payload: json!({
+                    payload: judged.into_payload(json!({
                         "clusterId": cluster,
                         "clusterIdentifier": identifier,
-                        "program": "kubectl",
-                        "args": args,
-                        "command": text,
-                        "tier": tier.as_str(),
-                    }),
+                    })),
                 })
             }
             CommandStepType::ResourceCommand => {
@@ -516,22 +513,19 @@ impl Target {
                 let identifier = identifier.ok_or_else(|| {
                     refused(format!("The {} was replaced.", kind.agent_display_name()))
                 })?;
-                let words = validate_command_tokens(text).map_err(refused)?;
-                let (program, args) = words
-                    .split_first()
-                    .ok_or_else(|| refused("The resource command is empty."))?;
+                let judged =
+                    JudgedCommand::of_resource(kind.to_policy_type(), text).map_err(|reason| {
+                        let noun = kind.noun();
+                        refused(format!("Denied by the {noun} command policy: {reason}."))
+                    })?;
                 Ok(Self {
                     cluster: None,
                     resource: Some(resource),
-                    payload: json!({
+                    payload: judged.into_payload(json!({
                         "resourceType": kind.as_str(),
                         "resourceId": resource,
                         "resourceIdentifier": identifier.unwrap_or_default(),
-                        "program": program,
-                        "args": args,
-                        "command": text,
-                        "tier": command.resource_command_tier.map(|tier| tier.as_str()),
-                    }),
+                    })),
                 })
             }
             CommandStepType::Bash | CommandStepType::Ssh => {

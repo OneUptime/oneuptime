@@ -1,5 +1,5 @@
 use chrono::{Duration, Utc};
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::{
@@ -326,5 +326,215 @@ async fn agent_job_pg_of_run_wait_timeout_read_and_hand_over_cover_branches() ->
         hand_over(&mut conn, &fix, &ok_bash, "echo rate", "s6", Utc::now()).await,
         Err(HandOverError::Refused(_))
     ));
+    Ok(())
+}
+
+/// A project whose Docker host, vCenter and cluster each have their AI agent, and a fix in it.
+struct Agents {
+    fix: Suggestion,
+    vcenter: Uuid,
+    vcenter_agent: Uuid,
+    cluster: Uuid,
+    cluster_agent: Uuid,
+}
+
+impl Agents {
+    async fn new(pool: &sqlx::PgPool) -> Result<Self, sqlx::Error> {
+        let fix = make_suggestion(Uuid::new_v4());
+        let project = fix.project_id;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+               VALUES ($1, 1, 'Acme', $2, true)"#,
+        )
+        .bind(project)
+        .bind(project.to_string())
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion"
+                 ("_id", "version", "projectId", "suggestionType", "status", "executionMode")
+               VALUES ($1, 1, $2, 'CommandPlan', 'Approved', 'Suggest')"#,
+        )
+        .bind(fix.id)
+        .bind(project)
+        .execute(pool)
+        .await?;
+        let vcenter = Uuid::new_v4();
+        let vcenter_agent = sqlx::query_scalar(
+            r#"INSERT INTO "ResourceAiAgent" ("version", "projectId", "resourceType", "resourceId",
+                 "resourceIdentifier", "connectionStatus", "lastAliveAt")
+               VALUES (1, $1, 'VMwareVCenter', $2, 'vc-1', 'connected', now()) RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(vcenter)
+        .fetch_one(pool)
+        .await?;
+        let cluster = sqlx::query_scalar(
+            r#"INSERT INTO "KubernetesCluster" ("version", "projectId", "name", "slug",
+                 "clusterIdentifier", "aiRemediationMode")
+               VALUES (1, $1, 'prod', 'prod', 'prod', 'RequireApproval') RETURNING "_id""#,
+        )
+        .bind(project)
+        .fetch_one(pool)
+        .await?;
+        let cluster_agent = sqlx::query_scalar(
+            r#"INSERT INTO "KubernetesAiAgent" ("version", "projectId", "kubernetesClusterId",
+                 "connectionStatus", "lastAliveAt")
+               VALUES (1, $1, $2, 'connected', now()) RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(cluster)
+        .fetch_one(pool)
+        .await?;
+        Ok(Self {
+            fix,
+            vcenter,
+            vcenter_agent,
+            cluster,
+            cluster_agent,
+        })
+    }
+
+    /// Hands `text` over for the change `command` of a plan, which was judged `tier`: what the
+    /// agent is given.
+    async fn given(
+        &self,
+        pool: &sqlx::PgPool,
+        (command, tier): (&str, &str),
+        text: &str,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        let mut step = json!({
+            "sequence": 1,
+            "runnerNameSnapshot": "agent",
+            "command": command,
+            "timeoutInMs": 5000,
+            "policyVerdict": "RequiresApproval",
+        });
+        let place = if command.starts_with("kubectl ") {
+            json!({
+                "stepType": "Kubectl",
+                "runnerId": self.cluster_agent,
+                "kubernetesClusterId": self.cluster,
+                "kubectlTier": tier,
+            })
+        } else {
+            json!({
+                "stepType": "ResourceCommand",
+                "runnerId": self.vcenter_agent,
+                "resourceType": "VMwareVCenter",
+                "resourceId": self.vcenter,
+                "resourceCommandTier": tier,
+            })
+        };
+        if let (Some(step), Some(place)) = (step.as_object_mut(), place.as_object()) {
+            step.extend(place.clone());
+        }
+        let plan = CommandPlan::parse(Some(&json!({ "commands": [step] }))).ok_or("no plan")?;
+        let change = plan.commands.first().ok_or("no command")?;
+        let mut connection = pool.acquire().await?;
+        let job = hand_over(&mut connection, &self.fix, change, text, "s1", Utc::now())
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        Ok(
+            sqlx::query_scalar(r#"SELECT "payload" FROM "RunnerJob" WHERE "_id" = $1"#)
+                .bind(job)
+                .fetch_one(pool)
+                .await?,
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_command_and_its_undo_go_to_the_agent_as_its_policy_reads_them() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let agents = Agents::new(&pool).await?;
+    let start = "govc vm.power -on '/DC1/vm/Windows Server 2019'";
+    let odd = "govc vm.power -on '/DC1/vm/web|01'";
+    let stop = "govc vm.power -off -force '/DC1/vm/Prod VMs/web-01'";
+    let patch = "kubectl patch deployment web -n web -p 'spec: {replicas: 2}'";
+
+    for (change, text, args, tier) in [
+        // A name with a blank, and one with a character a shell would take for its own.
+        (
+            (start, "SafeWrite"),
+            start,
+            vec!["vm.power", "-on", "/DC1/vm/Windows Server 2019"],
+            "SafeWrite",
+        ),
+        (
+            (odd, "SafeWrite"),
+            odd,
+            vec!["vm.power", "-on", "/DC1/vm/web|01"],
+            "SafeWrite",
+        ),
+        // An undo that changes more than its change, and one that changes less.
+        (
+            (start, "SafeWrite"),
+            stop,
+            vec!["vm.power", "-off", "-force", "/DC1/vm/Prod VMs/web-01"],
+            "RiskyWrite",
+        ),
+        (
+            (stop, "RiskyWrite"),
+            start,
+            vec!["vm.power", "-on", "/DC1/vm/Windows Server 2019"],
+            "SafeWrite",
+        ),
+        (
+            (patch, "RiskyWrite"),
+            patch,
+            vec![
+                "patch",
+                "deployment",
+                "web",
+                "-n",
+                "web",
+                "-p",
+                "spec: {replicas: 2}",
+            ],
+            "RiskyWrite",
+        ),
+    ] {
+        let payload = agents.given(&pool, change, text).await?;
+        assert_eq!(payload["args"], json!(args), "{text}");
+        assert_eq!(payload["tier"], tier, "{text}");
+        // What the Dashboard shows of the command.
+        assert_eq!(payload["displayCommand"], text);
+        // The agent reads the words it was given once more, and has to come to the same.
+        let words = std::iter::once(payload["program"].as_str().unwrap_or_default().to_string())
+            .chain(args.iter().map(ToString::to_string))
+            .collect::<Vec<_>>();
+        let again = if text.starts_with("kubectl ") {
+            ou_kubectl_policy::kubectl_policy::evaluate_args(&words[1..])
+                .tier
+                .as_str()
+        } else {
+            ou_resource_policy::evaluate_argv(
+                ou_resource_policy::AiResourceType::VMwareVCenter,
+                &words,
+            )
+            .tier
+            .as_str()
+        };
+        assert_eq!(again, tier, "{text}");
+    }
+
+    // What the policy denies goes to nobody, whatever it was judged when it was planned.
+    for (command, why) in [
+        (
+            "govc vm.destroy '/DC1/vm/web-01'",
+            "Denied by the VMware vCenter command policy: ",
+        ),
+        (
+            "kubectl get secrets -n web",
+            "Denied by the kubectl command policy: ",
+        ),
+    ] {
+        let refused = agents.given(&pool, (command, "SafeWrite"), command).await;
+        assert!(
+            refused.is_err_and(|error| error.to_string().contains(why)),
+            "{command}"
+        );
+    }
     Ok(())
 }
