@@ -25,12 +25,12 @@ use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use rand::RngCore;
 use reqwest::{redirect, Client};
-use serde::{Deserialize, Serialize};
 
 use crate::aws_credentials::{
     AwsChainOptions, AwsCredentialChainError, AwsCredentialSource, AwsDefaultCredentialChain,
     AWS_ACCESS_KEY_ID_ENV, AWS_SECRET_ACCESS_KEY_ENV,
 };
+use crate::aws_role_checks::{AwsRoleCheckVerdict, AwsRoleChecks};
 use crate::email_providers::{encode_uri_component, sign_aws_request, AwsSignInput};
 use crate::router::user_routes::aws_ses_external_id_for_project;
 use crate::server_aws_identity::AWS_CREDENTIAL_REFUSAL_CODES;
@@ -40,9 +40,6 @@ const ASSUMED_ROLE_SESSION_SECONDS: u32 = 3600;
 const ROLE_CHECK_SESSION_SECONDS: u32 = 900;
 const ROLE_CHECK_SESSION_POLICY: &str =
     r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}"#;
-const ROLE_CHECK_PASS_MS: i64 = 24 * 60 * 60 * 1000;
-const ROLE_CHECK_REFUSAL_MS: i64 = 60 * 60 * 1000;
-const ROLE_CHECK_CACHE_NAMESPACE: &str = "cloud-aws-role-check";
 const AMAZON_SES_KEY_PREFIX: &str = "amazon-ses|";
 const TRUST_REFUSAL_CODE: &str = "AccessDenied";
 const IDENTITY_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
@@ -267,38 +264,6 @@ pub fn role_session_name_for(connection_id: &str) -> String {
     name
 }
 
-/// Verdict of the `#10405` ExternalId probe for a customer IAM role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AwsRoleCheckVerdict {
-    #[serde(rename = "requires-external-id")]
-    RequiresExternalId,
-    #[serde(rename = "takes-any-external-id")]
-    TakesAnyExternalId,
-}
-
-impl AwsRoleCheckVerdict {
-    fn lifetime_ms(self) -> i64 {
-        match self {
-            Self::RequiresExternalId => ROLE_CHECK_PASS_MS,
-            Self::TakesAnyExternalId => ROLE_CHECK_REFUSAL_MS,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct KeptRoleCheck {
-    verdict: AwsRoleCheckVerdict,
-    checked_at_ms: i64,
-}
-
-impl KeptRoleCheck {
-    fn holds_now(self, now_ms: i64) -> bool {
-        let age_ms = now_ms.saturating_sub(self.checked_at_ms);
-        self.checked_at_ms > 0 && age_ms >= 0 && age_ms < self.verdict.lifetime_ms()
-    }
-}
-
 /// Parameters for assuming a project's Amazon SES IAM role.
 #[derive(Debug, Clone)]
 pub struct AmazonSesRoleAssumeInput<'a> {
@@ -501,11 +466,6 @@ fn random_role_check_external_id() -> String {
     format!("oneuptime-{}", hex::encode(bytes))
 }
 
-fn parse_kept_role_check(raw: &str, now_ms: i64) -> Option<KeptRoleCheck> {
-    let parsed: KeptRoleCheck = serde_json::from_str(raw).ok()?;
-    parsed.holds_now(now_ms).then_some(parsed)
-}
-
 /// Pure-Rust AWS credentials resolver and STS client with in-memory + optional shared
 /// role-check verdict caching.
 #[derive(Clone)]
@@ -523,8 +483,7 @@ pub struct AwsStsClient {
     assumed_cache: Arc<Mutex<HashMap<String, AwsCredentials>>>,
     caller_arn_cache: Arc<Mutex<Option<String>>>,
     server_identity_cache: Arc<Mutex<Option<CachedCallerIdentity>>>,
-    own_verdicts: Arc<Mutex<HashMap<String, KeptRoleCheck>>>,
-    shared_verdict_cache: Option<Arc<dyn CacheBackend>>,
+    role_checks: AwsRoleChecks,
 }
 
 impl std::fmt::Debug for AwsStsClient {
@@ -536,10 +495,7 @@ impl std::fmt::Debug for AwsStsClient {
                 &self.base_credentials_override.is_some(),
             )
             .field("probe_instance_metadata", &self.probe_instance_metadata)
-            .field(
-                "has_shared_verdict_cache",
-                &self.shared_verdict_cache.is_some(),
-            )
+            .field("role_checks", &self.role_checks)
             .finish_non_exhaustive()
     }
 }
@@ -560,8 +516,7 @@ impl Default for AwsStsClient {
             assumed_cache: Arc::new(Mutex::new(HashMap::new())),
             caller_arn_cache: Arc::new(Mutex::new(None)),
             server_identity_cache: Arc::new(Mutex::new(None)),
-            own_verdicts: Arc::new(Mutex::new(HashMap::new())),
-            shared_verdict_cache: None,
+            role_checks: AwsRoleChecks::default(),
         }
     }
 }
@@ -580,7 +535,7 @@ impl AwsStsClient {
     /// Attaches a shared [`CacheBackend`] so `#10405` ExternalId probe verdicts are shared across
     /// servers under `"cloud-aws-role-check"` (matching Node's `AwsRoleCheckCache`).
     pub fn set_role_check_cache(&mut self, cache: Arc<dyn CacheBackend>) {
-        self.shared_verdict_cache = Some(cache);
+        self.role_checks = self.role_checks.clone().with_cache(cache);
     }
 
     /// Clears cached caller identity, assumed role sessions, and local verdicts (tests).
@@ -588,7 +543,7 @@ impl AwsStsClient {
         self.assumed_cache.lock().clear();
         *self.caller_arn_cache.lock() = None;
         *self.server_identity_cache.lock() = None;
-        self.own_verdicts.lock().clear();
+        self.role_checks.forget_own();
     }
 
     fn sts_endpoint(&self, region: &str) -> (String, String) {
@@ -870,87 +825,6 @@ impl AwsStsClient {
             .map(|id| id.trusted_principal_arn())
     }
 
-    fn get_own_verdict(&self, key: &str, now_ms: i64) -> Option<KeptRoleCheck> {
-        let mut map = self.own_verdicts.lock();
-        let kept = *map.get(key)?;
-        if !kept.holds_now(now_ms) {
-            map.remove(key);
-            return None;
-        }
-        Some(kept)
-    }
-
-    async fn get_role_check_verdict(&self, key: &str) -> Option<AwsRoleCheckVerdict> {
-        let now_ms = Utc::now().timestamp_millis();
-        let own = self.get_own_verdict(key, now_ms);
-        let Some(shared_cache) = &self.shared_verdict_cache else {
-            return own.map(|k| k.verdict);
-        };
-        let shared_key = format!("{ROLE_CHECK_CACHE_NAMESPACE}-{key}");
-        let shared = match shared_cache.get(&shared_key).await {
-            Ok(val) => val,
-            Err(err) => {
-                tracing::debug!(
-                    key,
-                    error = %err,
-                    "Amazon SES: shared role-check cache unavailable; keeping to local verdict"
-                );
-                return own.map(|k| k.verdict);
-            }
-        };
-        let kept = shared
-            .as_deref()
-            .and_then(|raw| parse_kept_role_check(raw, now_ms));
-        // A refusal this server found stands until a check made after it passed.
-        if let Some(own_kept) = own {
-            if own_kept.verdict == AwsRoleCheckVerdict::TakesAnyExternalId
-                && kept.is_none_or(|k| k.checked_at_ms <= own_kept.checked_at_ms)
-            {
-                return Some(own_kept.verdict);
-            }
-        }
-        kept.map(|k| k.verdict)
-    }
-
-    async fn set_role_check_verdict(
-        &self,
-        key: &str,
-        verdict: AwsRoleCheckVerdict,
-        checked_at_ms: i64,
-    ) {
-        let kept = KeptRoleCheck {
-            verdict,
-            checked_at_ms,
-        };
-        {
-            let mut own = self.own_verdicts.lock();
-            if own.len() > MAX_CACHE_ENTRIES && !own.contains_key(key) {
-                own.clear();
-            }
-            own.insert(key.to_owned(), kept);
-        }
-        if let Some(shared_cache) = &self.shared_verdict_cache {
-            let lifetime_ms = verdict.lifetime_ms();
-            let now_ms = Utc::now().timestamp_millis();
-            let left_ms =
-                lifetime_ms.min(lifetime_ms.saturating_sub(now_ms.saturating_sub(checked_at_ms)));
-            let ttl_secs = u64::try_from((left_ms + 999) / 1000).unwrap_or(1).max(1);
-            let shared_key = format!("{ROLE_CHECK_CACHE_NAMESPACE}-{key}");
-            if let Ok(serialized) = serde_json::to_string(&kept) {
-                if let Err(err) = shared_cache
-                    .set(&shared_key, serialized, Duration::from_secs(ttl_secs))
-                    .await
-                {
-                    tracing::debug!(
-                        key,
-                        error = %err,
-                        "Amazon SES: shared role-check cache write failed; verdict kept locally"
-                    );
-                }
-            }
-        }
-    }
-
     async fn assert_not_in_server_account(
         &self,
         role_arn: &str,
@@ -1083,7 +957,7 @@ impl AwsStsClient {
         if !input.checks_afresh {
             let cached = self.assumed_cache.lock().get(&key).cloned();
             if let Some(session) = cached {
-                let verdict_ok = self.get_role_check_verdict(&key).await
+                let verdict_ok = self.role_checks.verdict(&key).await
                     == Some(AwsRoleCheckVerdict::RequiresExternalId);
                 if session.is_fresh(now) && verdict_ok {
                     return Ok(session);
@@ -1123,7 +997,7 @@ impl AwsStsClient {
         let kept_verdict = if input.checks_afresh {
             None
         } else {
-            self.get_role_check_verdict(&key).await
+            self.role_checks.verdict(&key).await
         };
         if kept_verdict == Some(AwsRoleCheckVerdict::TakesAnyExternalId) {
             return Err(AmazonSesRoleError {
@@ -1146,7 +1020,7 @@ impl AwsStsClient {
                     role_arn,
                     "Amazon SES: role allowed AssumeRole with a random ExternalId; refused and probe session dropped unread"
                 );
-                self.set_role_check_verdict(&key, verdict, started_ms).await;
+                self.role_checks.keep(&key, verdict, started_ms).await;
                 return Err(AmazonSesRoleError {
                     message: AMAZON_SES_ROLE_WITHOUT_EXTERNAL_ID.to_owned(),
                     is_retryable: false,
@@ -1184,7 +1058,8 @@ impl AwsStsClient {
         })?;
 
         if let Some(ts) = checked_at_ms {
-            self.set_role_check_verdict(&key, AwsRoleCheckVerdict::RequiresExternalId, ts)
+            self.role_checks
+                .keep(&key, AwsRoleCheckVerdict::RequiresExternalId, ts)
                 .await;
         }
         {
@@ -1222,7 +1097,7 @@ impl AwsStsClient {
         let now = Utc::now();
         let cached = self.assumed_cache.lock().get(&cache_key).cloned();
         if let Some(cached) = cached {
-            let verdict_ok = self.get_role_check_verdict(&cache_key).await
+            let verdict_ok = self.role_checks.verdict(&cache_key).await
                 == Some(AwsRoleCheckVerdict::RequiresExternalId);
             if cached.is_fresh(now) && verdict_ok {
                 return Ok(cached);
@@ -1242,7 +1117,7 @@ impl AwsStsClient {
         let signing_region = sts_home_region(region);
         let role_session_name = role_session_name_for("ses");
 
-        let kept_verdict = self.get_role_check_verdict(&cache_key).await;
+        let kept_verdict = self.role_checks.verdict(&cache_key).await;
         if kept_verdict == Some(AwsRoleCheckVerdict::TakesAnyExternalId) {
             return Err(AMAZON_SES_ROLE_WITHOUT_EXTERNAL_ID.to_owned());
         }
@@ -1255,8 +1130,7 @@ impl AwsStsClient {
                 .await
                 .map_err(|e| e.message)?;
             if verdict == AwsRoleCheckVerdict::TakesAnyExternalId {
-                self.set_role_check_verdict(&cache_key, verdict, started_ms)
-                    .await;
+                self.role_checks.keep(&cache_key, verdict, started_ms).await;
                 return Err(AMAZON_SES_ROLE_WITHOUT_EXTERNAL_ID.to_owned());
             }
         }
@@ -1283,7 +1157,8 @@ impl AwsStsClient {
         let creds = parse_sts_credentials_xml(&xml, true)
             .map_err(|_| AMAZON_SES_ROLE_NO_CREDENTIALS_RETURNED.to_owned())?;
         if let Some(ts) = checked_at_ms {
-            self.set_role_check_verdict(&cache_key, AwsRoleCheckVerdict::RequiresExternalId, ts)
+            self.role_checks
+                .keep(&cache_key, AwsRoleCheckVerdict::RequiresExternalId, ts)
                 .await;
         }
         self.assumed_cache.lock().insert(cache_key, creds.clone());

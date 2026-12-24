@@ -14,7 +14,7 @@ use ou_db_pg::PgService;
 use ou_http_kit::outbound_user_agent;
 use ou_security_connectors::containment::{act_on_targets, undo_target};
 use ou_security_connectors::transport::GuardedTransport;
-use sqlx::PgPool;
+use ou_workers::ExecutorDeps;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -177,9 +177,7 @@ pub async fn undo_containment_target(
 ///
 /// Returns the Data Security response refusal or cloud API error text.
 pub async fn run_data_store_response(
-    pool: &PgPool,
-    service: &PgService,
-    env: &EnvSource,
+    deps: &ExecutorDeps,
     clouds_override: Option<&Clouds>,
     project_id: Uuid,
     data_store_id: Uuid,
@@ -189,16 +187,17 @@ pub async fn run_data_store_response(
     let clouds: &Clouds = match clouds_override {
         Some(clouds) => clouds,
         None => {
-            default_clouds = Clouds::new(Arc::new(env.clone()))?;
+            let cache = Arc::clone(&deps.cache);
+            default_clouds = Clouds::new(Arc::clone(&deps.env), Some(cache))?;
             &default_clouds
         }
     };
-    let previous_secret = env.previous_encryption_secret();
+    let previous_secret = deps.env.previous_encryption_secret();
     run_store_response(RunResponseInput {
-        pool,
-        service,
+        pool: &deps.pool,
+        service: &deps.service,
         clouds,
-        encryption_secret: service.encryption_secret(),
+        encryption_secret: deps.service.encryption_secret(),
         previous_encryption_secret: previous_secret.as_deref(),
         project_id,
         data_store_id,

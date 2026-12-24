@@ -7,17 +7,15 @@
 use super::actions::{invalid_action_message, ResponseAction};
 use super::containment::read_issue_containment;
 use super::service::{get_availability, run, RunResponseInput};
-use super::ResponseOutcome;
+use super::{ResponseOutcome, NO_CLOUDS_ON_THIS_SERVER};
 use crate::data_security::ai::proposal_actions::Press;
 use crate::security_data::{DS_OPERATE, DS_READ_BY_KEY, DS_READ_ISSUES};
 use crate::served_route::{route, Call};
 use crate::state::PlatformDomainState;
 use axum::routing::post;
 use axum::Router;
-use ou_config::EnvSource;
 use ou_database_agent::js::is_js_uuid;
 use ou_db_pg::{find_table, DbError};
-use ou_domain_core::cloud_savings::clouds::Clouds;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -129,16 +127,9 @@ pub(crate) async fn respond(
         .ok_or_else(|| DbError::BadData(invalid_action_message()))?;
     let issue_id =
         read_issue_of_store(press, ask.data_store_id, ask.data_security_issue_id).await?;
-    let default_clouds;
-    let clouds: &Clouds = match press.clouds {
-        Some(clouds) => clouds,
-        None => {
-            default_clouds =
-                Clouds::new(Arc::new(EnvSource::from_process_env().unwrap_or_default()))
-                    .map_err(DbError::Database)?;
-            &default_clouds
-        }
-    };
+    let clouds = press
+        .clouds
+        .ok_or_else(|| DbError::BadData(NO_CLOUDS_ON_THIS_SERVER.to_string()))?;
     run(RunResponseInput {
         pool: press.pool,
         service: press.service,
