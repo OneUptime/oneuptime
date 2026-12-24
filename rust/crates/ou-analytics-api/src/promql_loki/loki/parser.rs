@@ -11,6 +11,8 @@
 //!   `stdvar_over_time`, `quantile_over_time`) and `| unwrap [duration|bytes](label)` +
 //!   post-unwrap label filters.
 
+use super::super::label_matchers::SelectorTest;
+use super::super::quoted::{loki_refusal, QueryLanguage};
 use super::super::*;
 use super::pipeline::{
     parse_logql_bytes, parse_logql_duration_secs, LineFilterOp, LogLineFilter, LogPipelineStage,
@@ -20,8 +22,11 @@ use super::pipeline::{
 
 pub(super) const LOGQL_RANGE_SERIES_PREFIX: &str = "__logql_range_";
 
-/// The refusal of a query nested deeper than [`MAX_PROMQL_DEPTH`].
-const LOGQL_TOO_DEEP: &str = "LogQL query is nested too deeply";
+/// Loki's refusal of a selector that no value of a label narrows down.
+const NO_VALUE_ASKED_FOR: &str =
+    "queries require at least one regexp or equality matcher that does not have an \
+     empty-compatible value. For instance, app=~\".*\" does not meet this requirement, but \
+     app=~\".+\" will";
 
 /// Public parsed LogQL log pipeline (retained for backwards-compatible public API).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,10 +284,7 @@ struct LogQLParser<'a> {
 impl<'a> LogQLParser<'a> {
     fn new(src: &'a str) -> Self {
         Self {
-            p: PromParser {
-                too_deep: LOGQL_TOO_DEEP,
-                ..PromParser::new(src)
-            },
+            p: PromParser::new(src, QueryLanguage::LogQl),
             ranges: Vec::new(),
         }
     }
@@ -325,9 +327,25 @@ impl<'a> LogQLParser<'a> {
     }
 
     fn parse_log_selector(&mut self) -> Result<RichLogSelector, String> {
-        let matchers = self.p.parse_label_matchers()?;
-        let stages = self.parse_stages()?;
-        Ok(RichLogSelector { matchers, stages })
+        self.p.skip_ws();
+        let start = self.p.pos;
+        let selector = VectorSelector {
+            metric_name: None,
+            matchers: self.p.parse_label_matchers()?,
+            offset_ms: 0,
+        };
+        let refusal = match SelectorTest::of(&selector) {
+            Ok(test) if test.asks_for_a_value() => None,
+            Ok(_) => Some(NO_VALUE_ASKED_FOR.to_string()),
+            Err(problem) => Some(problem),
+        };
+        if let Some(refusal) = refusal {
+            return Err(loki_refusal(self.p.src, start, &refusal));
+        }
+        Ok(RichLogSelector {
+            matchers: selector.matchers,
+            stages: self.parse_stages()?,
+        })
     }
 
     fn parse_stages(&mut self) -> Result<Vec<RichLogStage>, String> {

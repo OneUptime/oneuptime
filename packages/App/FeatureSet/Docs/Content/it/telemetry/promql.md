@@ -73,7 +73,7 @@ OneUptime memorizza le metriche alla maniera di OpenTelemetry. PromQL le legge c
 | Un attributo di risorsa `service.name` | L'etichetta `resource_service_name`, e `job` |
 | Un attributo di risorsa `service.instance.id` | L'etichetta `resource_service_instance_id`, e `instance` |
 
-- **Punti e trattini diventano trattini bassi** nei nomi di metriche ed etichette. Per indicare una metrica o un'etichetta esattamente come è memorizzata, metti il suo nome tra virgolette, come fa Prometheus 3: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Punti e trattini diventano trattini bassi** nei nomi di metriche ed etichette. Per indicare una metrica o un'etichetta esattamente come è memorizzata, metti il suo nome tra virgolette, come fa Prometheus 3: `{"http.requests", "http.route"="/checkout"}`.
 - **L'unità fa parte del nome**, come la scrivono Prometheus 3 e l'OpenTelemetry Collector: `s` aggiunge `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` e `%` `_percent`; un gauge in `1` termina con `_ratio` e un contatore con `_total`, e un'unità tra parentesi graffe, come `{request}`, non aggiunge nulla. Anche il nome senza la sua unità trova la metrica, e **Aggiungi il nome di una metrica** elenca ogni metrica con l'unità.
 - **I contatori delta vengono sommati** a partire dall'inizio dell'intervallo di tempo della query, così `rate()` e `increase()` li leggono come qualsiasi altro contatore.
 - **Gli istogrammi esponenziali** hanno `_count` e `_sum`, ma nessun bucket.
