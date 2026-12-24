@@ -1132,22 +1132,35 @@ impl PgMonitorEvaluator {
         .filter(|s| !s.trim().is_empty())
     }
 
-    /// Which criteria are in effect already, when a criteria of the step asks. A read that fails
-    /// fails the check, and it is tried again: without the answer a criteria that holds a record
-    /// open would look as if it had recovered.
+    /// Which criteria are in effect already, and which series the monitor has its status from,
+    /// when a criteria of the step asks. A read that fails fails the check, and it is tried again:
+    /// without the answer a criteria that holds a record open would look as if it had recovered.
     pub(super) async fn load_criteria_in_effect_if_needed(
         &self,
         monitor: &CheckedMonitor,
         monitor_id: Uuid,
         step: &Map<String, Value>,
     ) -> Result<Option<CriteriaInEffect>, EvaluationError> {
-        if !step_needs_criteria_in_effect(step) {
+        let default = stored_id(monitor.steps.pointer("/value/defaultMonitorStatusId"));
+        let default = default.as_deref();
+        let reads_records = step_needs_criteria_in_effect(step);
+        let waits = may_wait_for_series(&monitor.identity.monitor_type, step, default);
+        if !reads_records && !waits {
             return Ok(None);
         }
         let current = self.read_current_status(monitor, monitor_id).await?;
-        let in_effect =
-            CriteriaInEffect::load_for_monitor(&self.pool, monitor.project_id, monitor_id, current)
-                .await?;
+        let is_off_default = current.is_some()
+            && default.is_some_and(|default| !same_id(current.as_deref(), default));
+        let mut in_effect = if reads_records {
+            let project_id = monitor.project_id;
+            CriteriaInEffect::load_for_monitor(&self.pool, project_id, monitor_id, current).await?
+        } else {
+            CriteriaInEffect::from_open(current, [])
+        };
+        if waits && is_off_default {
+            let series = self.read_series_behind_status(monitor_id, step).await?;
+            in_effect = in_effect.with_series_behind_status(series);
+        }
         Ok(Some(in_effect))
     }
 }

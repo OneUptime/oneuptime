@@ -13,6 +13,7 @@
 //! ([`crate::monitor_log`]).
 
 use crate::check_secret_values::{hide_in_check, secret_values_to_hide};
+use crate::criteria::recovery::{may_wait_for_series, SeriesOfCheck};
 use crate::criteria::{
     changes_monitor_status, check_on, filter_type, judge_step_async, judge_step_async_read_only,
     stored_id, AsyncJudgeContext, JudgedMonitor, MetCriteria, NotJudged, PerSeriesMatch,
@@ -82,7 +83,9 @@ use crate::telemetry_monitor::telemetry_query;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fred::prelude::Client as ValkeyClient;
-use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, ValkeyCacheBackend};
+use ou_cache::{
+    AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend,
+};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::milestones::ActivationMilestone;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
@@ -164,6 +167,10 @@ pub mod no_criteria_root_causes {
     pub const BACK_TO_DEFAULT: &str = "No monitoring criteria met. Change to default status.";
     /// The monitor has its default status already (`resolveWhatNoCriteriaHolds`).
     pub const AT_DEFAULT: &str = "No monitoring criteria met.";
+    /// The monitor waits for some of its series (`keepStatusForSeriesBehindIt`).
+    pub const KEPT_FOR_SERIES: &str = "No monitoring criteria met. The monitor keeps its status until the series behind it meet a criteria that brings it back.";
+    /// The monitor waits for a criteria that only brings it back (`keepStatusUntilRecovered`).
+    pub const KEPT_FOR_CRITERIA: &str = "No monitoring criteria met. The monitor keeps its status until a criteria that brings it back is met.";
 }
 
 /// Why a check was not applied.
@@ -669,6 +676,10 @@ pub fn is_unmeasured_network_device_check(monitor_type_str: &str, check: &Value)
     false
 }
 
+/// Of how many steps an evaluator without a shared cache remembers the series behind their
+/// monitor's status.
+const LOCALLY_KEPT_STEPS: u64 = 10_000;
+
 /// What one evaluation works with once its monitor is read.
 struct Judged<'a> {
     monitor: &'a CheckedMonitor,
@@ -687,6 +698,9 @@ struct Judged<'a> {
     /// True when multi-probe agreement agreed on primary criteria but did NOT
     /// reach agreement on status criteria (so current status is preserved).
     hold_status: bool,
+    /// The series that keep the status while no criteria sets one; `None` for a monitor that is
+    /// judged as a whole.
+    keeping_status: Option<&'a [SeriesOfCheck]>,
     /// Whether this is an SNMP trap and no poll: one that meets no criteria changes nothing, and
     /// none resolves what a criteria opened that looks at polls (#14428).
     is_event: bool,
@@ -701,7 +715,8 @@ struct Judged<'a> {
     probe_name: Option<String>,
     /// What the records the evaluation opens are about beyond their series, read once for all.
     resources: MonitorRecordResources<'a>,
-    /// The series that met a criteria: a copy of the check that has no room for all keeps them.
+    /// The series that met a criteria or keep the status: a copy of the check that has no room
+    /// for all keeps them.
     acted_on: HashSet<&'a str>,
     /// Whether somebody else changed the monitor's status just then, so that the check did not.
     is_status_left: AtomicBool,
@@ -740,6 +755,8 @@ pub struct PgMonitorEvaluator {
     /// Remembers which incidents and alerts the replies to emails were added to, and which
     /// criteria could not be judged.
     cache: Option<Arc<dyn CacheBackend>>,
+    /// Where the series behind the monitors' statuses are kept between two checks.
+    series_behind_status: Arc<dyn CacheBackend>,
 }
 
 /// What reads the monitors' secrets for [`PgMonitorEvaluator`]: the keys they are encrypted
@@ -805,6 +822,7 @@ impl PgMonitorEvaluator {
             hashing_projects: Arc::default(),
             maintenance_suppression: MaintenanceSuppressionCache::new(),
             cache: None,
+            series_behind_status: Arc::new(LocalCacheBackend::new(LOCALLY_KEPT_STEPS)),
         }
     }
 
@@ -882,6 +900,7 @@ impl PgMonitorEvaluator {
         self.heartbeat_state = Some(MonitorHeartbeatState::with_cache(Arc::clone(&cache)));
         self.maintenance_suppression = MaintenanceSuppressionCache::with_cache(Arc::clone(&cache));
         self.probe_result_order = ProbeResultOrder::with_cache(Arc::clone(&cache));
+        self.series_behind_status = Arc::clone(&cache);
         self.cache = Some(cache);
         self
     }
@@ -1447,6 +1466,7 @@ pub use every_email::REPLY_MEMORY_NAMESPACE;
 mod given_up;
 mod held;
 mod helpers;
+mod kept_status;
 mod not_judged;
 mod opening;
 mod result_order;

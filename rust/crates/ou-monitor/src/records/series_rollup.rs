@@ -123,7 +123,7 @@ impl SeriesRollup<'_> {
         let heading = format!("{because}{} met this criteria.", self.how_many());
         match self.series.first() {
             Some(first) if !first.root_cause.is_empty() => {
-                let name = name_of(first);
+                let name = name_of_series(first.labels, first.context);
                 let name = if name.is_empty() {
                     String::new()
                 } else {
@@ -229,8 +229,11 @@ fn cut_to(title: &str, room: usize) -> String {
 /// A series as a person knows it: the labels it is grouped by and what else is known of it, the
 /// most telling first (`SeriesLabelDisplay.buildInlineSummary` with a context). Empty for one
 /// that has neither.
-fn name_of(series: &SeriesToOpen<'_>) -> String {
-    format_inline_labels(&display_labels_in_context(series.labels, series.context))
+pub(crate) fn name_of_series(
+    labels: Option<&Map<String, Value>>,
+    context: Option<&Map<String, Value>>,
+) -> String {
+    format_inline_labels(&display_labels_in_context(labels, context))
 }
 
 /// Text from outside, as it reads in Markdown.
@@ -268,7 +271,7 @@ pub(super) fn resolved_root_cause(record: &OpenRecord, criteria_name: Option<&st
 
 /// The name of a series in Markdown, its fingerprint when it has none.
 fn named_in_markdown(series: &SeriesToOpen<'_>) -> MarkdownText {
-    let name = name_of(series);
+    let name = name_of_series(series.labels, series.context);
     if name.is_empty() {
         FeedMarkdown::code(series.fingerprint.unwrap_or_default())
     } else {
