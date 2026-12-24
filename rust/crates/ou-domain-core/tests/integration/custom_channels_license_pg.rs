@@ -18,6 +18,7 @@ use ou_domain_core::{
     build_router, CommunityEditionFeatures, CoreDomainConfig, CoreDomainState, EnterpriseFeatures,
     ProjectStore,
 };
+use ou_notifications::mqtt_broker::{AskedForFive, Broker};
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -370,6 +371,63 @@ async fn any_member_tests_a_channel_that_is_on_in_a_project_of_theirs() -> TestR
         );
     }
     assert_eq!(world.delivery_health().await?, None);
+    Ok(())
+}
+
+/// A test arrives at an MQTT broker as a page does, with the signature and the event that the
+/// company's app checks: a person's, and the master admin's, of a channel or of settings that
+/// are not saved yet (#17660).
+#[tokio::test]
+async fn a_test_arrives_at_the_broker_as_a_page_does() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    // The broker is on this machine.
+    std::env::set_var("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1");
+    let world = world(pool).await?;
+    let app = world.app(Arc::new(CustomChannelsLicensed));
+    let broker = Broker::start(AskedForFive::SpeaksIt).await?;
+    let settings = json!({
+        "transport": "mqtt",
+        "mqttBrokerUrl": format!("ws://{}/mqtt", broker.address),
+        "mqttTopicTemplate": "pages/{{user.id}}",
+        "mqttQos": 2,
+        "secret": "the pager app's secret",
+    });
+    sqlx::query(
+        r#"UPDATE "CustomNotificationChannel" AS "channel"
+           SET ("transport", "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "secret") = (
+               SELECT "transport", "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "secret"
+               FROM jsonb_populate_record("channel", $2))
+           WHERE "_id" = $1"#,
+    )
+    .bind(world.channel)
+    .bind(&settings)
+    .execute(&world.pool)
+    .await?;
+
+    let of_channel =
+        json!({ "customNotificationChannelId": world.channel, "projectId": world.project });
+    let instance = "/api/custom-notification-channel/instance/test";
+    for (uri, jwt, body) in [
+        (
+            "/api/custom-notification-channel/test",
+            &world.olga_jwt,
+            &of_channel,
+        ),
+        (instance, &world.admin_jwt, &of_channel),
+        (instance, &world.admin_jwt, &settings),
+    ] {
+        let (status, answer) = world.post(&app, uri, jwt, body.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
+        assert_eq!(answer["ok"], json!(true), "{uri}: {answer}");
+    }
+    let tests = broker.published(3).await;
+    assert_eq!(tests.len(), 3, "{tests:?}");
+    for test in &tests {
+        assert_eq!(test.user_property("X-OneUptime-Event"), Some("test"));
+        assert!(test.is_signed_with("the pager app's secret"), "{test:?}");
+        assert_eq!((test.version, test.qos), (5, 2), "{test:?}");
+    }
+    assert_eq!(tests[0].topic, format!("pages/{}", world.olga));
     Ok(())
 }
 

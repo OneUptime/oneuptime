@@ -59,12 +59,12 @@ use ou_http_kit::{
 use ou_notifications::custom_channel::{
     CUSTOM_CHANNEL_EVENT_HEADER, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE, CUSTOM_CHANNEL_SIGNATURE_HEADER,
 };
+use ou_notifications::mqtt_broker::Broker;
 use ou_workers::consumers::audit_log_write::store_audit_log_entries;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -3334,25 +3334,6 @@ async fn audit_log_export_enforces_rbac_plan_secret_isolation_and_wire_contract(
     Ok(())
 }
 
-async fn read_test_mqtt_packet(sock: &mut tokio::net::TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
-    let mut header_byte = [0u8; 1];
-    sock.read_exact(&mut header_byte).await?;
-    let mut mult = 1usize;
-    let mut rem_len = 0usize;
-    loop {
-        let mut b = [0u8; 1];
-        sock.read_exact(&mut b).await?;
-        rem_len += usize::from(b[0] & 0x7f) * mult;
-        if (b[0] & 0x80) == 0 {
-            break;
-        }
-        mult *= 128;
-    }
-    let mut body = vec![0u8; rem_len];
-    sock.read_exact(&mut body).await?;
-    Ok((header_byte[0], body))
-}
-
 async fn seed_timeline_row(pool: &PgPool, status: &str) -> Result<Uuid, sqlx::Error> {
     let mut conn = pool.acquire().await?;
     sqlx::query("SET session_replication_role = replica")
@@ -3420,30 +3401,7 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
         let _ = axum::serve(http_listener, mock_http).await;
     });
 
-    // Mock MQTT 3.1.1 broker capturing topic and payload and replying CONNACK + PUBACK.
-    let mqtt_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let mqtt_addr = mqtt_listener.local_addr()?;
-    let mqtt_broker = tokio::spawn(async move {
-        let Ok((mut sock, _)) = mqtt_listener.accept().await else {
-            return None;
-        };
-        let (conn_t, _) = read_test_mqtt_packet(&mut sock).await.ok()?;
-        if (conn_t >> 4) != 1 {
-            return None;
-        }
-        sock.write_all(&[0x20, 0x02, 0x00, 0x00]).await.ok()?;
-        let (pub_t, pub_body) = read_test_mqtt_packet(&mut sock).await.ok()?;
-        if (pub_t >> 4) != 3 {
-            return None;
-        }
-        let topic_len = usize::from(u16::from_be_bytes([pub_body[0], pub_body[1]]));
-        let topic = String::from_utf8_lossy(&pub_body[2..2 + topic_len]).to_string();
-        let pkt_id = u16::from_be_bytes([pub_body[2 + topic_len], pub_body[3 + topic_len]]);
-        let msg = String::from_utf8_lossy(&pub_body[4 + topic_len..]).to_string();
-        let [hi, lo] = pkt_id.to_be_bytes();
-        sock.write_all(&[0x40, 0x02, hi, lo]).await.ok()?;
-        Some((topic, msg))
-    });
+    let mqtt_broker = Broker::letting_in("pager", "mqtt-pass").await?;
 
     let enc_secret = "a4-t5-12-enc-secret";
     let store = Arc::new(PgGovernanceStore::new(pool.clone(), ch, None));
@@ -3479,7 +3437,10 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
     .bind(format!("http://{http_addr}/fail"))
     .bind(ch_disabled)
     .bind(ch_mqtt_ok)
-    .bind(ou_crypto::encrypt(&format!("mqtt://{mqtt_addr}"), enc_secret))
+    .bind(ou_crypto::encrypt(
+        &format!("mqtt://{}", mqtt_broker.address),
+        enc_secret,
+    ))
     .bind(ou_crypto::encrypt("mqtt-pass", enc_secret))
     .bind(ch_mqtt_missing_broker)
     .execute(&pool)
@@ -3683,14 +3644,20 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(mqtt_res["ok"], json!(true), "{mqtt_res}");
-    let (mqtt_topic, mqtt_msg) = mqtt_broker
-        .await?
-        .ok_or("MQTT broker did not receive PUBLISH")?;
-    assert_eq!(mqtt_topic, "oneuptime/pages/oncall@example.com");
+    let published = mqtt_broker.published(1).await;
+    let [page] = published.as_slice() else {
+        return Err(format!("one page was to come: {published:?}").into());
+    };
+    assert_eq!(page.topic, "oneuptime/pages/oncall@example.com");
     assert_eq!(
-        serde_json::from_str::<Value>(&mqtt_msg)?["event"],
+        serde_json::from_slice::<Value>(&page.body)?["event"],
         json!("on-call.page")
     );
+    assert_eq!(
+        page.user_property(CUSTOM_CHANNEL_EVENT_HEADER),
+        Some("Incident")
+    );
+    assert!(page.is_signed_with(signing_secret), "{page:?}");
     let mqtt_health: Value = sqlx::query_scalar(
         r#"SELECT "deliveryHealth" FROM "CustomNotificationChannel" WHERE _id = $1"#,
     )

@@ -31,6 +31,8 @@ pub mod mattermost_text;
 pub mod messaging_push;
 pub mod microsoft_teams_reaction_notes;
 pub mod model_hooks;
+#[cfg(any(test, feature = "testkit"))]
+pub mod mqtt_broker;
 pub mod node_url;
 pub mod notification_records;
 pub mod on_call_answers;

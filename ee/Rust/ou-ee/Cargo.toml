@@ -74,6 +74,7 @@ ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-model-hooks.workspace = true
+ou-notifications = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -77,19 +77,23 @@ impl Transport {
 /// An address pages are sent to: what the admin knows it as, and what it is spoken to with.
 struct Address {
     label: &'static str,
-    schemes: [&'static str; 2],
+    schemes: &'static [&'static str],
+    /// The schemes as they are told.
+    spoken: &'static str,
 }
 
 const WEBHOOK: Address = Address {
     label: "Webhook URL",
-    schemes: ["http", "https"],
+    schemes: &["http", "https"],
+    spoken: "http or https",
 };
 
-/// MQTT over TCP and over TLS: what the sender (`ou_notifications::custom_channel`) speaks. A
-/// broker's WebSocket address is refused here, where the admin is told, and not page by page.
+/// MQTT over a socket or a WebSocket, each plain or over TLS: what the sender
+/// (`ou_notifications::custom_channel`) speaks.
 const BROKER: Address = Address {
     label: "MQTT broker URL",
-    schemes: ["mqtt", "mqtts"],
+    schemes: &["mqtt", "mqtts", "ws", "wss"],
+    spoken: "mqtt, mqtts, ws, or wss",
 };
 
 impl Address {
@@ -97,13 +101,17 @@ impl Address {
     /// service, and one of the installation's private network unless `policy` allows it. What
     /// a name leads to is looked up, and held to the same, by each send.
     fn check(&self, raw: &str, policy: &SsrfPolicy) -> Result<(), DbError> {
-        let Self { label, schemes } = self;
+        let Self {
+            label,
+            schemes,
+            spoken,
+        } = self;
         let no = |why: &str| Err(refused(&format!("{label} {why}")));
         let Ok(address) = Url::parse(raw) else {
             return no("is not a valid URL. Use the full address, such as https://example.com.");
         };
         if !schemes.contains(&address.scheme()) {
-            return no(&format!("must use {} protocol.", schemes.join(" or ")));
+            return no(&format!("must use {spoken} protocol."));
         }
         let host = address.host_str().unwrap_or_default();
         let host = host.trim_matches(['[', ']']);
@@ -630,12 +638,7 @@ mod tests {
             ),
             (
                 mqtt_with(json!({ "mqttBrokerUrl": "https://broker.example.com" })),
-                "MQTT broker URL must use mqtt or mqtts protocol.",
-            ),
-            // The sender does not speak MQTT over a WebSocket.
-            (
-                mqtt_with(json!({ "mqttBrokerUrl": "wss://broker.example.com/mqtt" })),
-                "MQTT broker URL must use mqtt or mqtts protocol.",
+                "MQTT broker URL must use mqtt, mqtts, ws, or wss protocol.",
             ),
             (
                 mqtt_with(json!({ "mqttTopicTemplate": "alerts/#" })),
@@ -668,6 +671,29 @@ mod tests {
             ),
         ] {
             assert_eq!(new_channel(channel), Err(why.to_string()));
+        }
+    }
+
+    /// What the sender speaks: a socket or a WebSocket, each plain or over TLS.
+    #[test]
+    fn a_brokers_address_may_be_each_kind_the_form_offers() {
+        for address in [
+            "mqtt://broker.example.com",
+            "mqtts://pager:lantern@broker.example.com:8883",
+            "ws://broker.example.com:8083/mqtt",
+            "wss://broker.example.com/mqtt",
+        ] {
+            let mut stored = new_channel(mqtt_with(json!({ "mqttBrokerUrl": address })));
+            if let Ok(channel) = &mut stored {
+                *channel = channel["mqttBrokerUrl"].take();
+            }
+            assert_eq!(stored, Ok(json!(address)));
+            let change = json!({ "mqttBrokerUrl": address });
+            let kept = changed(&mqtt_with(json!({})), change.clone());
+            assert_eq!(
+                kept.map(|kept| kept["mqttBrokerUrl"].clone()),
+                Ok(json!(address))
+            );
         }
     }
 
