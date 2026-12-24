@@ -4084,6 +4084,7 @@ dependencies = [
  "subtle",
  "thiserror",
  "tokio",
+ "tower",
  "tracing",
  "url",
  "uuid",

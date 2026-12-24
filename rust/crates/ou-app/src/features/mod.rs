@@ -37,7 +37,7 @@ use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_db_ch::ClickHouseClient;
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
-use ou_mcp::{McpApiClient, McpApiResponse, PgMcpAuditStore};
+use ou_mcp::{PgMcpAuditStore, RouterApiClient};
 use ou_monitor::incoming_jobs::{queue_jobs_of_left_waiting, PgMonitorIngestQueueSink};
 use ou_notifications::router::EmailEventSecrets;
 use ou_runtime::log_level::services_of;
@@ -1196,96 +1196,12 @@ pub struct Builder {
     frontend: Option<Arc<FrontendHost>>,
     report: FeatureMounts,
     /// The app's router once every router is mounted, for what calls the app's own routes.
-    app: AppRouterApiClient,
+    app: RouterApiClient,
     /// What every role shares ([`Builder::shared`]).
     shared: Option<Arc<SharedWiring>>,
     /// The identity routes' state, once the Identity feature set made it: the Enterprise
     /// module's sign-ins (Sign in from Vercel) sign people in with it.
     identity: Option<Arc<ou_auth::router::IdentityAppState>>,
-}
-
-/// The biggest answer an in-process call to the app's own routes reads.
-const APP_ROUTER_ANSWER_LIMIT: usize = 64 * 1024 * 1024;
-
-/// The app's own routes, called in process (Node's MCP server called the API over HTTP,
-/// `OneUptimeApiService`): the MCP tools that read what a route serves - a public status page,
-/// telemetry, a project's Setup Health - read it through the app's router, with the route's own
-/// checks (#14465). The router is set by `mount` once every router is mounted; a call before
-/// that is refused.
-#[derive(Debug, Clone, Default)]
-pub struct AppRouterApiClient {
-    router: Arc<std::sync::OnceLock<Router>>,
-}
-
-impl AppRouterApiClient {
-    /// Sends `method` to `path` through the app's router, with `body` as JSON when there is one,
-    /// and answers with what the route answered.
-    async fn send(
-        &self,
-        method: axum::http::Method,
-        path: &str,
-        body: Option<serde_json::Value>,
-        headers: &[(String, String)],
-    ) -> Result<McpApiResponse, String> {
-        let router = self
-            .router
-            .get()
-            .cloned()
-            .ok_or_else(|| "the server is still starting".to_owned())?;
-        let mut request = axum::http::Request::builder()
-            .method(method)
-            .uri(path)
-            .header(axum::http::header::ACCEPT, "application/json");
-        if body.is_some() {
-            request = request.header(axum::http::header::CONTENT_TYPE, "application/json");
-        }
-        for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        let request = request
-            .body(body.map_or_else(axum::body::Body::empty, |body| {
-                axum::body::Body::from(body.to_string())
-            }))
-            .map_err(|error| error.to_string())?;
-        let response = match router.oneshot(request).await {
-            Ok(response) => response,
-            Err(never) => match never {},
-        };
-        let status = response.status().as_u16();
-        let bytes = axum::body::to_bytes(response.into_body(), APP_ROUTER_ANSWER_LIMIT)
-            .await
-            .map_err(|error| error.to_string())?;
-        let body = if bytes.is_empty() {
-            serde_json::Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-                serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
-            })
-        };
-        Ok(McpApiResponse { status, body })
-    }
-}
-
-#[async_trait::async_trait]
-impl McpApiClient for AppRouterApiClient {
-    async fn post_json(
-        &self,
-        path: &str,
-        body: serde_json::Value,
-        headers: &[(String, String)],
-    ) -> Result<McpApiResponse, String> {
-        self.send(axum::http::Method::POST, path, Some(body), headers)
-            .await
-    }
-
-    async fn get_json(
-        &self,
-        path: &str,
-        headers: &[(String, String)],
-    ) -> Result<McpApiResponse, String> {
-        self.send(axum::http::Method::GET, path, None, headers)
-            .await
-    }
 }
 
 impl Builder {
@@ -1474,7 +1390,7 @@ fn mount_with(context: &Context<'_>, shared: Option<Arc<SharedWiring>>) -> (Rout
     ));
     // What calls the app's own routes calls this router. It holds the router that holds it,
     // which lives as long as the process does.
-    let _ = app.router.set(router.clone());
+    app.serve(router.clone());
     (router, report)
 }
 

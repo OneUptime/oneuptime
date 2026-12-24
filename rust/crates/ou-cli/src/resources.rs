@@ -940,27 +940,6 @@ pub fn left_out_fields_warning(left_out: &[String]) -> Option<String> {
     })
 }
 
-/// `FieldsLeftOut.getNote`: what a create's `X-OneUptime-Fields-Left-Out` header names, each
-/// field once, said to the person who made it; `None` when it names none.
-pub fn fields_left_out_note(header_value: &str) -> Option<String> {
-    let mut named: Vec<&str> = Vec::new();
-    for field in header_value.split(',').map(ou_config::js::trim) {
-        if !field.is_empty() && !named.contains(&field) {
-            named.push(field);
-        }
-    }
-    match named.split_last() {
-        None => None,
-        Some((only, [])) => Some(format!(
-            "OneUptime left out {only}: only OneUptime writes it, so the new record has OneUptime's value."
-        )),
-        Some((last, rest)) => Some(format!(
-            "OneUptime left out {} and {last}: only OneUptime writes them, so the new record has OneUptime's values.",
-            rest.join(", ")
-        )),
-    }
-}
-
 /// Extracts `<col>` from `"permissions to select on - <col>"` API error messages.
 pub fn extract_disallowed_select_column(msg: &str) -> Option<String> {
     let marker = "permissions to select on - ";
@@ -1619,15 +1598,6 @@ mod tests {
         assert_eq!(
             left_out_fields_warning(&["rootCause".into(), "postmortemNote".into()]).as_deref(),
             Some("Left out fields this API key may not read: rootCause, postmortemNote.")
-        );
-        assert_eq!(fields_left_out_note(" , "), None);
-        assert_eq!(
-            fields_left_out_note("slug").as_deref(),
-            Some("OneUptime left out slug: only OneUptime writes it, so the new record has OneUptime's value.")
-        );
-        assert_eq!(
-            fields_left_out_note("slug, lastRollupAt,slug, order").as_deref(),
-            Some("OneUptime left out slug, lastRollupAt and order: only OneUptime writes them, so the new record has OneUptime's values.")
         );
     }
 

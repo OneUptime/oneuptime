@@ -72,7 +72,6 @@ fn write_tool(
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }
 }

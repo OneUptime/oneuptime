@@ -128,7 +128,7 @@ fn query_compiler_negative_and_boundary_matrix() -> Result<(), Box<dyn std::erro
         let refused =
             compile_branches_where(incident, "t0", &[branch(untagged)], &props, false, &mut b);
         assert!(
-            matches!(refused, Err(DbError::BadData(m)) if m.starts_with("Unknown query column"))
+            matches!(refused, Err(DbError::BadData(m)) if m.starts_with("Invalid column on Incident - "))
         );
     }
 
