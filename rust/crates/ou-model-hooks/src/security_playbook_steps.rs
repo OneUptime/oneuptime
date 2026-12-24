@@ -14,8 +14,9 @@
 //!   read the playbook could read ([`assert_webhook_certificates_parse`]).
 
 use crate::js;
-use ou_db_pg::DbError;
+use ou_db_pg::{relation_id, DbError};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// The most steps a playbook may have (`SECURITY_PLAYBOOK_MAX_STEPS`).
@@ -259,7 +260,36 @@ pub fn is_valid_uuid(id: &str) -> bool {
         })
 }
 
-/// The well-formed ids a list holds, each once (`readIdList`).
+/// What somebody typed where an id belongs, as a refusal repeats it.
+fn quoted(typed: &str) -> String {
+    format!("\"{}\"", js::refused_value(typed))
+}
+
+/// The ids in a list that somebody sends, each once and in small letters. What is empty names
+/// nothing. Else the first entry that is no id, quoted: it is refused and not left out, because
+/// nobody would miss it, and a playbook without its only rule starts on the cases of every rule.
+pub(crate) fn named_ids(value: Option<&Value>) -> Result<Vec<String>, String> {
+    let mut ids: Vec<String> = Vec::new();
+    for item in value.and_then(Value::as_array).into_iter().flatten() {
+        let named = match item {
+            Value::Null => continue,
+            Value::String(text) => js::trim(text).to_string(),
+            other => relation_id::read(other).unwrap_or_else(|| other.to_string()),
+        };
+        if named.is_empty() {
+            continue;
+        }
+        if !is_valid_uuid(&named) {
+            return Err(quoted(&named));
+        }
+        ids.push(named.to_ascii_lowercase());
+    }
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(id.clone()));
+    Ok(ids)
+}
+
+/// The well-formed ids a stored list holds, each once (`readIdList`).
 pub fn read_ids(value: Option<&Value>) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for item in value.and_then(Value::as_array).into_iter().flatten() {
@@ -459,13 +489,24 @@ fn clean_config(
     let mut keep = |key: &str, value: Value| {
         config.insert(key.to_string(), value);
     };
-    let optional_id = |key: &str| {
+    let not_an_id =
+        |typed: &str, what: &str| bad(format!("{label}: {typed} is not the ID of {what}."));
+    let optional_id = |key: &str, what: &str| {
         let id = read_text(raw, key);
-        is_valid_uuid(&id).then_some(Value::String(id))
+        if id.is_empty() {
+            Ok(None)
+        } else if is_valid_uuid(&id) {
+            Ok(Some(Value::String(id)))
+        } else {
+            Err(not_an_id(&quoted(&id), what))
+        }
     };
+    let ids =
+        |key: &str, what: &str| named_ids(raw.get(key)).map_err(|typed| not_an_id(&typed, what));
     match action.action {
         "Assign Case" => {
-            let (user, team) = (optional_id("userId"), optional_id("teamId"));
+            let user = optional_id("userId", "a user")?;
+            let team = optional_id("teamId", "a team")?;
             if user.is_none() && team.is_none() {
                 return Err(bad(format!("{label}: choose a user, a team, or both.")));
             }
@@ -495,7 +536,7 @@ fn clean_config(
             keep("note", json!(note));
         }
         "Add Case Labels" => {
-            let labels = read_ids(raw.get("labelIds"));
+            let labels = ids("labelIds", "a label")?;
             if labels.is_empty() {
                 return Err(bad(format!("{label}: choose at least one label.")));
             }
@@ -518,12 +559,12 @@ fn clean_config(
                 )));
             }
             keep("tasks", json!(tasks));
-            optional_id("assigneeUserId")
+            optional_id("assigneeUserId", "a user")?
                 .into_iter()
                 .for_each(|id| keep("assigneeUserId", id));
         }
         "Check Threat Intel" => {
-            optional_id("raisePriorityToId")
+            optional_id("raisePriorityToId", "a priority")?
                 .into_iter()
                 .for_each(|id| keep("raisePriorityToId", id));
         }
@@ -549,7 +590,8 @@ fn clean_config(
             keep("lookbackInHours", json!(hours));
         }
         "Email People" => {
-            let (users, teams) = (read_ids(raw.get("userIds")), read_ids(raw.get("teamIds")));
+            let users = ids("userIds", "a user")?;
+            let teams = ids("teamIds", "a team")?;
             if users.is_empty() && teams.is_empty() {
                 return Err(bad(format!("{label}: choose who to email.")));
             }
@@ -618,7 +660,7 @@ fn clean_config(
             require_id(raw, "runbookId", label, "the runbook to run")?,
         ),
         "Post Status Page Announcement" => {
-            let pages = read_ids(raw.get("statusPageIds"));
+            let pages = ids("statusPageIds", "a status page")?;
             let title = read_text(raw, "announcementTitle");
             let description = read_text(raw, "announcementDescription");
             if pages.is_empty() {
@@ -1038,8 +1080,13 @@ mod tests {
         for (action, sent, kept) in [
             (
                 "Assign Case",
-                json!({ "userId": format!(" {ID} "), "teamId": "nobody", "other": 1 }),
+                json!({ "userId": format!(" {ID} "), "teamId": " ", "other": 1 }),
                 json!({ "userId": ID }),
+            ),
+            (
+                "Email People",
+                json!({ "userIds": [format!(" {ID} "), "", null, ID.to_uppercase()], "teamIds": "" }),
+                json!({ "userIds": [ID], "teamIds": [] }),
             ),
             (
                 "Add Case Tasks",
@@ -1122,9 +1169,44 @@ mod tests {
                 "Step 1 (Look up entity activity): look back a whole number of hours, 1 to 720.",
             ),
             (
+                "Assign Case",
+                json!({ "userId": ID, "teamId": "nobody" }),
+                "Step 1 (Assign the case): \"nobody\" is not the ID of a team.",
+            ),
+            (
+                "Add Case Labels",
+                json!({ "labelIds": [ID, 5] }),
+                "Step 1 (Add labels): \"5\" is not the ID of a label.",
+            ),
+            (
+                "Add Case Tasks",
+                json!({ "tasks": ["Call the owner"], "assigneeUserId": "me" }),
+                "Step 1 (Add tasks): \"me\" is not the ID of a user.",
+            ),
+            (
+                "Check Threat Intel",
+                json!({ "raisePriorityToId": "High" }),
+                "Step 1 (Check entities against threat intel): \"High\" is not the ID of a priority.",
+            ),
+            (
                 "Email People",
-                json!({ "userIds": ["me"] }),
+                json!({}),
                 "Step 1 (Email people): choose who to email.",
+            ),
+            (
+                "Email People",
+                json!({ "userIds": [ID, "me"] }),
+                "Step 1 (Email people): \"me\" is not the ID of a user.",
+            ),
+            (
+                "Email People",
+                json!({ "userIds": [ID], "teamIds": [&ID[1..]] }),
+                "Step 1 (Email people): \"d5bb6a1-0f3c-4c9e-9d0a-5a0b6f1f2c3d\" is not the ID of a team.",
+            ),
+            (
+                "Post Status Page Announcement",
+                json!({ "statusPageIds": ["status.example.com"] }),
+                "Step 1 (Post a status page announcement): \"status.example.com\" is not the ID of a status page.",
             ),
             (
                 "Post to Microsoft Teams",

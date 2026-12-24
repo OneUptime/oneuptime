@@ -22,7 +22,7 @@
 use crate::js;
 use crate::security_playbook_steps::{
     assert_blocks_expire, assert_step_conditions, assert_webhook_certificates_parse, is_valid_uuid,
-    parse_steps, read_ids, read_text, step_label, PlaybookAction, PlaybookStep,
+    named_ids, parse_steps, read_text, step_label, PlaybookAction, PlaybookStep,
     SECURITY_CASE_VERDICTS,
 };
 use crate::state_order::{
@@ -518,6 +518,31 @@ const DETECTION_SOURCES: [&str; 6] = [
     "Data Security",
 ];
 
+/// The detection rules a playbook is limited to, as a list or the JSON text of one. No rule stands
+/// for every rule, so what does not name one is refused.
+fn rules_it_is_for(sent: &Value) -> Result<Vec<String>, DbError> {
+    let parsed: Option<Value>;
+    let sent = match sent {
+        Value::String(text) if js::trim(text).is_empty() => return Ok(Vec::new()),
+        Value::String(text) => {
+            parsed = serde_json::from_str(text).ok();
+            parsed.as_ref().unwrap_or(sent)
+        }
+        other => other,
+    };
+    let problem = match sent {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(_) => match named_ids(Some(sent)) {
+            Ok(rules) => return Ok(rules),
+            Err(typed) => format!("{typed} is not the ID of a detection rule."),
+        },
+        _ => "Detection Rule IDs must be a list of the IDs of detection rules.".to_string(),
+    };
+    Err(DbError::BadData(format!(
+        "{problem} Leave the list empty to run the playbook on the cases of every rule."
+    )))
+}
+
 /// The cleaning that needs no other record (`SecurityPlaybookService.normalizeWrite`), before the
 /// records a playbook names are held to its project: the name trimmed, the steps read into their
 /// clean shape and held to the rules across the list, and the trigger and the conditions held to
@@ -547,9 +572,10 @@ fn normalize_write(data: &mut Map<String, Value>) -> Result<(), DbError> {
         .get("trigger")
         .is_some_and(|trigger| !trigger.is_null() && !is_one_of(trigger, &TRIGGERS))
     {
-        return Err(DbError::BadData(
-            "Trigger must be Case Opened, Detection Added or Manual.".to_string(),
-        ));
+        return Err(DbError::BadData(format!(
+            "Trigger must be one of: {}.",
+            TRIGGERS.join(", ")
+        )));
     }
     for choice in ["minimumSecurityCasePriorityId", "detectionSource"] {
         if data.get(choice) == Some(&json!("")) {
@@ -560,20 +586,17 @@ fn normalize_write(data: &mut Map<String, Value>) -> Result<(), DbError> {
         .get("detectionRuleIds")
         .filter(|rules| !rules.is_null())
     {
-        let parsed = rules
-            .as_str()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok());
-        let rules = read_ids(Some(parsed.as_ref().unwrap_or(rules)));
+        let rules = rules_it_is_for(rules)?;
         data.insert("detectionRuleIds".to_string(), json!(rules));
     }
     if data
         .get("detectionSource")
         .is_some_and(|source| !source.is_null() && !is_one_of(source, &DETECTION_SOURCES))
     {
-        return Err(DbError::BadData(
-            "Detection source must be Detection Rule, Threat Intel, Connected Product or Manual."
-                .to_string(),
-        ));
+        return Err(DbError::BadData(format!(
+            "Detection source must be one of: {}.",
+            DETECTION_SOURCES.join(", ")
+        )));
     }
     Ok(())
 }
@@ -727,5 +750,70 @@ mod tests {
             Some("p1")
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_playbook_is_for_the_rules_it_is_sent_or_is_refused() {
+        const RULE: &str = "1a2b3c4d-1111-4111-8111-111111111111";
+        const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+        let saved = |rules: Value| {
+            let mut playbook = row(json!({ "detectionRuleIds": rules }));
+            normalize_write(&mut playbook).map(|()| playbook["detectionRuleIds"].clone())
+        };
+        assert_eq!(saved(Value::Null), Ok(Value::Null));
+        for every_rule in [
+            json!([]),
+            json!(""),
+            json!("[]"),
+            json!("null"),
+            json!(["", null]),
+        ] {
+            assert_eq!(saved(every_rule.clone()), Ok(json!([])), "{every_rule}");
+        }
+        for one_rule in [
+            json!([RULE]),
+            json!([RULE.to_uppercase(), format!(" {RULE} ")]),
+            json!([{ "_type": "ObjectID", "value": RULE }]),
+            json!([{ "_id": RULE }]),
+            json!(format!("[\"{RULE}\"]")),
+        ] {
+            assert_eq!(saved(one_rule.clone()), Ok(json!([RULE])), "{one_rule}");
+        }
+        assert_eq!(saved(json!([RULE, OTHER])), Ok(json!([RULE, OTHER])));
+
+        let refused = |problem: &str| {
+            Err(DbError::BadData(format!(
+                "{problem} Leave the list empty to run the playbook on the cases of every rule."
+            )))
+        };
+        for (sent, typed) in [
+            (json!(["Brute force"]), "Brute force"),
+            (json!([RULE, &OTHER[1..]]), &OTHER[1..]),
+            (json!([7]), "7"),
+            (json!("[\"x\"]"), "x"),
+        ] {
+            let problem = format!("\"{typed}\" is not the ID of a detection rule.");
+            assert_eq!(saved(sent), refused(&problem));
+        }
+        for no_list in [json!(RULE), json!({ "_id": RULE }), json!(5), json!("{}")] {
+            let problem = "Detection Rule IDs must be a list of the IDs of detection rules.";
+            assert_eq!(saved(no_list), refused(problem));
+        }
+    }
+
+    #[test]
+    fn a_wrong_choice_is_told_every_choice_there_is() {
+        let refusal = |choice: &str| {
+            normalize_write(&mut row(json!({ choice: "Case opened" })))
+                .map_err(|refusal| refusal.to_string())
+        };
+        assert_eq!(
+            refusal("trigger"),
+            Err("Trigger must be one of: Case Opened, Detection Added, Triaged as Likely Malicious, Manual.".to_string())
+        );
+        assert_eq!(
+            refusal("detectionSource"),
+            Err("Detection source must be one of: Detection Rule, Threat Intel, Connected Product, Manual, Entity Risk, Data Security.".to_string())
+        );
     }
 }
