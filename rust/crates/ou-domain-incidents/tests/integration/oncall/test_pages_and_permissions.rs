@@ -372,7 +372,7 @@ async fn acting_on_another_member_asks_who_may_send_them_a_setup_reminder() -> T
         .post(
             "/on-call-readiness/send-setup-reminder",
             Who::Member,
-            json!({ "userId": THIRD }),
+            json!({ "userIds": [THIRD] }),
         )
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -401,7 +401,7 @@ async fn acting_on_another_member_asks_who_may_send_them_a_setup_reminder() -> T
         .post(
             "/on-call-readiness/send-setup-reminder",
             Who::OnCallAdmin,
-            json!({ "userId": THIRD }),
+            json!({ "userIds": [THIRD] }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -798,7 +798,7 @@ impl NotificationDispatcher for PagerThatSaysWhy {
     async fn dispatch_setup_reminder(
         &self,
         _project_id: &str,
-        _user_id: &str,
+        _person: &PersonReadiness,
     ) -> Result<(), DomainError> {
         Ok(())
     }
