@@ -33,14 +33,6 @@ mod spend_alerts;
 mod telemetry_usage;
 mod unanswered_reports;
 
-pub use spend_alerts::{
-    evaluate_telemetry_spend_alert, TelemetrySpendEvaluation, TelemetrySpendRow,
-    TELEMETRY_SPEND_ALERT_MILESTONES_USD, TELEMETRY_SPEND_SPIKE_MIN_BASELINE_DAYS,
-    TELEMETRY_SPEND_SPIKE_MIN_BASELINE_USD, TELEMETRY_SPEND_SPIKE_MIN_DAILY_USD,
-    TELEMETRY_SPEND_SPIKE_MULTIPLIER,
-};
-pub use telemetry_usage::calculate_telemetry_usage_cost_usd;
-
 /// Who usage is reported to, and who may be charged for it.
 #[derive(Clone, Copy)]
 struct UsageReporting<'a> {
