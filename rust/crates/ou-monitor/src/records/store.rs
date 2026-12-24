@@ -194,7 +194,7 @@ impl MonitorRecords {
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT r."_id", r."createdCriteriaId", {template} AS "createdTemplateId",
-                      r."seriesFingerprint", r."rolledUpSeriesFingerprints"
+                      r."seriesFingerprint", r."seriesLabels", r."rolledUpSeriesFingerprints"
                FROM "{table}" r
                WHERE {of_monitor} AND r."{state}" = ANY($2) AND r."deletedAt" IS NULL
                ORDER BY r."createdAt" DESC LIMIT $3"#,
@@ -408,16 +408,10 @@ impl MonitorRecords {
                 pass.resolution.open.push(record);
                 continue;
             }
-            let of_many = (!record.rolled_up_fingerprints.is_empty()).then(|| {
-                let criteria_id = record.created_criteria_id.as_deref().unwrap_or_default();
-                let name = resolving.templates.criteria_names.get(criteria_id);
-                resolved_root_cause(
-                    record.rolled_up_fingerprints.len(),
-                    name.map(String::as_str),
-                )
-            });
-            let root_cause = of_many.as_deref().unwrap_or(resolving.root_cause);
-            self.resolve_one(&mut pass, &record, root_cause).await?;
+            let criteria_id = record.created_criteria_id.as_deref().unwrap_or_default();
+            let name = resolving.templates.criteria_names.get(criteria_id);
+            let root_cause = resolved_root_cause(&record, name.map(String::as_str));
+            self.resolve_one(&mut pass, &record, &root_cause).await?;
         }
         Ok(pass.resolution)
     }

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::monitor_types::is_metric_backed_monitor_type;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// Where an incoming request has its JSON body as text, the fields in the order they were sent.
 /// What reads the body as text reads this: neither `serde_json`'s objects nor a `jsonb` column
@@ -166,76 +166,6 @@ pub fn title_storage_map(monitor_type: &str, map: &Json) -> Json {
         return Json::Object(out);
     }
     map.clone()
-}
-
-/// Builds helpful read-only debugging commands (`SeriesDebugHints.buildMarkdownBlock`)
-/// for a breaching series based on its labels and monitor type.
-pub fn build_series_debug_commands(monitor_type: &str, labels: &Map<String, Value>) -> String {
-    let pick = |keys: &[&str]| -> Option<String> {
-        for key in keys {
-            if let Some(s) = labels
-                .get(*key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return Some(s.to_string());
-            }
-        }
-        None
-    };
-
-    let mut commands: Vec<String> = Vec::new();
-    let k8s_ns = pick(&["resource.k8s.namespace.name", "k8s.namespace.name"]);
-    let k8s_pod = pick(&["resource.k8s.pod.name", "k8s.pod.name"]);
-    let k8s_node = pick(&["resource.k8s.node.name", "k8s.node.name"]);
-    let k8s_container = pick(&["resource.k8s.container.name", "k8s.container.name"]);
-    let docker_container = pick(&[
-        "resource.container.name",
-        "container.name",
-        "resource.container.id",
-        "container.id",
-    ]);
-    let host_name = pick(&[
-        "resource.host.name",
-        "host.name",
-        "resource.oneuptime.host.name",
-        "oneuptime.host.name",
-    ]);
-
-    if let Some(pod) = k8s_pod {
-        let ns_flag = k8s_ns
-            .as_deref()
-            .map(|ns| format!(" -n {ns}"))
-            .unwrap_or_default();
-        commands.push(format!("- `kubectl describe pod {pod}{ns_flag}`"));
-        if let Some(container) = k8s_container {
-            commands.push(format!(
-                "- `kubectl logs {pod}{ns_flag} -c {container} --tail=100`"
-            ));
-        } else {
-            commands.push(format!("- `kubectl logs {pod}{ns_flag} --tail=100`"));
-        }
-    } else if let Some(node) = k8s_node {
-        commands.push(format!("- `kubectl describe node {node}`"));
-        commands.push(format!("- `kubectl top node {node}`"));
-    } else if let Some(container) = docker_container {
-        let cli = if monitor_type == "Podman" {
-            "podman"
-        } else {
-            "docker"
-        };
-        commands.push(format!("- `{cli} inspect {container}`"));
-        commands.push(format!("- `{cli} logs --tail 100 {container}`"));
-    } else if let Some(host) = host_name {
-        if let Some(disk) = pick(&["diskPath", "system.filesystem.mountpoint"]) {
-            commands.push(format!("- `ssh {host} df -h {disk}`"));
-        } else {
-            commands.push(format!("- `ssh {host} uptime && df -h && free -m`"));
-        }
-    }
-
-    commands.join("\n")
 }
 
 fn copy_entry(entries: &mut Vec<(String, Json)>, key: &str, value: Option<&Value>) {
@@ -891,7 +821,6 @@ pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
         "seriesResourceSummary",
         "seriesResourceBlock",
         "seriesDebugCommands",
-        "seriesResourceDebugCommands",
     ] {
         entries.push((key.to_string(), Json::String(String::new())));
     }

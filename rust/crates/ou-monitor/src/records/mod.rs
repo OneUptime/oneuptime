@@ -21,8 +21,8 @@ use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
 use crate::incoming_request::{to_storable_json, INCOMING_REQUEST};
 use crate::json::{is_uuid, items, truthy};
 use crate::record_text::{
-    build_series_debug_commands, js_trim, render_markdown, render_title, storage_map,
-    title_storage_map, Json, MonitorIdentity, MAX_RECORD_TITLE_LENGTH,
+    js_trim, kept_title, render_markdown, render_text, storage_map, title_storage_map, Json,
+    MonitorIdentity, SeriesWords, MAX_RECORD_TITLE_LENGTH,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::{ConfigWarning, EnvSource};
@@ -384,6 +384,8 @@ pub struct OpenRecord {
     pub created_criteria_id: Option<String>,
     pub created_template_id: Option<String>,
     pub series_fingerprint: Option<String>,
+    /// The labels of the series it is about.
+    pub series_labels: Option<Map<String, Value>>,
     /// The series it stands for, when it is the one record of many; none for any other.
     pub rolled_up_fingerprints: Vec<String>,
 }
@@ -847,11 +849,13 @@ fn non_empty(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<String>
 
 fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
     let rolled_up: Option<Value> = row.try_get("rolledUpSeriesFingerprints")?;
+    let labels: Option<Value> = row.try_get("seriesLabels")?;
     Ok(OpenRecord {
         id: row.try_get("_id")?,
         created_criteria_id: non_empty(row, "createdCriteriaId")?,
         created_template_id: non_empty(row, "createdTemplateId")?,
         series_fingerprint: non_empty(row, "seriesFingerprint")?,
+        series_labels: labels.as_ref().and_then(Value::as_object).cloned(),
         // A JSON column holds whatever was written to it: what is no fingerprint is left out.
         rolled_up_fingerprints: items(rolled_up.as_ref())
             .iter()
@@ -916,23 +920,6 @@ mod tests {
             "parent monitors \"Database\" is Offline, \"Cache\" is Offline"
         );
         assert!(!DependencySuppression::default().is_suppressed());
-    }
-
-    #[test]
-    fn series_labels_inject_debug_commands_for_k8s_and_hosts() {
-        let mut map = Json::Object(Vec::new());
-        let mut labels = Map::new();
-        labels.insert("resource.k8s.pod.name".to_string(), json!("api-7f9b"));
-        labels.insert("resource.k8s.namespace.name".to_string(), json!("prod"));
-        inject_series_labels_into_storage_map(&mut map, "Kubernetes", &labels);
-        let rendered = render_markdown(Some("{{seriesResourceDebugCommands}}"), &map);
-        assert!(
-            rendered
-                .text
-                .contains("kubectl describe pod api-7f9b -n prod"),
-            "expected kubectl debug command, got: {}",
-            rendered.text
-        );
     }
 
     #[tokio::test]

@@ -352,7 +352,7 @@ fn maps_each_checked_type_as_node_maps_it() {
 }
 
 #[test]
-fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
+fn covers_each_loops_title_truncation_and_all_storage_map_types() {
     // 1. to_title_line: whitespace collapsing + UTF-16 truncation + high-surrogate boundary
     assert_eq!(to_title_line("  hello\t\n  world  "), "hello world");
     let long = "a".repeat(200);
@@ -392,36 +392,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
     assert!(exc_titled.own("exceptions").is_some());
     assert_eq!(title_storage_map("Website", &email_map), email_map);
 
-    // 3. build_series_debug_commands across K8s pod+container, K8s node, Podman/Docker container, host+disk
-    let as_map = |v: serde_json::Value| v.as_object().cloned().unwrap_or_default();
-    assert!(build_series_debug_commands(
-        "Kubernetes",
-        &as_map(json!({
-            "k8s.namespace.name": "prod",
-            "k8s.pod.name": "web-0",
-            "k8s.container.name": "app"
-        }))
-    )
-    .contains("-c app"));
-    assert!(
-        build_series_debug_commands("Kubernetes", &as_map(json!({"k8s.node.name": "node-1"})))
-            .contains("kubectl top node node-1")
-    );
-    assert!(
-        build_series_debug_commands("Podman", &as_map(json!({"container.name": "api"})))
-            .contains("podman inspect api")
-    );
-    assert!(
-        build_series_debug_commands("Docker", &as_map(json!({"container.id": "c1"})))
-            .contains("docker logs")
-    );
-    assert!(build_series_debug_commands(
-        "Server",
-        &as_map(json!({"host.name": "h1", "diskPath": "/var"}))
-    )
-    .contains("df -h /var"));
-
-    // 4. `{{#each}}` nested loops, scalar items (`{{this}}`), `@index`, malformed/unclosed tags, budget cap
+    // 3. `{{#each}}` nested loops, scalar items (`{{this}}`), `@index`, malformed/unclosed tags, budget cap
     let monitor = MonitorIdentity {
         id: "m1".to_string(),
         name: Some("M".to_string()),
@@ -456,7 +427,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         "{{unclosed"
     );
 
-    // 5. storage_map_before_check + all remaining storage_map monitor types
+    // 4. storage_map_before_check + all remaining storage_map monitor types
     let before = storage_map_before_check(&monitor);
     assert_eq!(
         before.own("monitorSlug"),

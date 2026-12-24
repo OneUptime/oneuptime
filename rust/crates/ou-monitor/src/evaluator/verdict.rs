@@ -289,13 +289,8 @@ impl PgMonitorEvaluator {
             .as_ref()
             .map(|fps| fps.iter().cloned().collect());
 
-        let resolve_root_cause = if explicit_resolved_set.is_some() {
-            "Matching resolution event received for this series."
-        } else if !is_met {
-            no_criteria_root_causes::BACK_TO_DEFAULT
-        } else {
-            "Series condition is no longer met."
-        };
+        // One resolved for not being met any more says which series recovered.
+        let resolve_root_cause = "Matching resolution event received for this series.";
 
         let opening_matches: Vec<&PerSeriesMatch> = met
             .iter()

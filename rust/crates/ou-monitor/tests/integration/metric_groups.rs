@@ -104,10 +104,12 @@ async fn an_attribute_called_name_tells_series_apart() -> TestResult {
                 .await?;
             for (at, unit) in [(project.now, "nginx.service"), (later, "ssh.service")] {
                 let mut labels = json!({ "name": unit });
+                let mut title = format!("{unit} is not well");
                 if group_by.contains(&"time") {
                     labels["time"] = json!("boot");
+                    // What the template leaves out of the series' name is added to it.
+                    title.push_str(" - Time: boot");
                 }
-                let title = format!("{unit} is not well");
                 assert_eq!(
                     opened(&project, monitor, at).await?,
                     [(labels, title)],

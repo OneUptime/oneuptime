@@ -34,6 +34,7 @@ mod metric_formulas;
 mod metric_groups;
 mod metric_trends_and_percentiles;
 mod metric_window_coverage;
+mod named_series;
 mod nested_templates;
 mod network_device_polls;
 mod openstack_machines;

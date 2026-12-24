@@ -717,6 +717,7 @@ fn a_series_resolves_only_when_its_check_says_so_as_node_resolves_it() -> TestRe
         created_criteria_id: Some(offline),
         created_template_id: Some(node.id("t1")?.to_string()),
         series_fingerprint: Some("abc".to_string()),
+        series_labels: None,
         rolled_up_fingerprints: Vec::new(),
     };
     for kind in [RecordKind::Incident, RecordKind::Alert] {
@@ -2553,6 +2554,7 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
             .map(ToOwned::to_owned),
         created_template_id: None,
         series_fingerprint: Some("fleet-host-01".to_owned()),
+        series_labels: None,
         rolled_up_fingerprints: Vec::new(),
     };
     assert!(!records.would_open_for_criteria(
