@@ -288,12 +288,18 @@ impl SettingsStore for InMemoryCoreStore {
                 }
                 continue;
             }
+            let taken = guard
+                .github_code_repositories
+                .iter()
+                .filter(|r| r.project_id.eq_ignore_ascii_case(project_id))
+                .map(|r| r.name.to_lowercase())
+                .collect();
             guard
                 .github_code_repositories
                 .push(GitHubCodeRepositoryRecord {
                     id: uuid::Uuid::new_v4().to_string(),
                     project_id: project_id.to_string(),
-                    name: repo.full_name.clone(),
+                    name: repo.name_beside(&taken),
                     organization_name: repo.organization_name.clone(),
                     repository_name: repo.repository_name.clone(),
                     main_branch_name: if repo.default_branch.trim().is_empty() {

@@ -2203,6 +2203,7 @@ impl StubGitHubClient {
                 organization_name: "acme-org".to_string(),
                 repository_name: "service-api".to_string(),
                 full_name: "acme-org/service-api".to_string(),
+                description: None,
                 default_branch: "main".to_string(),
                 html_url: "https://github.com/acme-org/service-api".to_string(),
             }]),

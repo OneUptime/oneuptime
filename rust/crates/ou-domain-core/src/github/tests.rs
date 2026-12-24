@@ -1,6 +1,6 @@
 use super::oauth_state::*;
 use super::*;
-use crate::state::GitHubAppConfig;
+use crate::state::{GitHubAppConfig, GitHubInstallationRepository};
 use crate::DomainError;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -10,6 +10,29 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
+
+/// An imported repository is named as on GitHub, and says whose it is only where the project has
+/// one of its name (#17093).
+#[test]
+fn an_imported_repository_is_named_beside_the_projects_others() {
+    let shop = GitHubInstallationRepository {
+        organization_name: "Acme".to_string(),
+        repository_name: "Shop".to_string(),
+        full_name: "Acme/Shop".to_string(),
+        description: None,
+        default_branch: "main".to_string(),
+        html_url: "https://github.com/Acme/Shop".to_string(),
+    };
+    for (taken, name) in [
+        (&["web"][..], "Shop"),
+        (&["shop"], "Acme/Shop"),
+        (&["shop", "acme/shop"], "Acme/Shop (2)"),
+        (&["shop", "acme/shop", "acme/shop (2)"], "Acme/Shop (3)"),
+    ] {
+        let taken = taken.iter().map(|name| name.to_string()).collect();
+        assert_eq!(shop.name_beside(&taken), name);
+    }
+}
 
 #[test]
 fn an_oauth_token_is_well_formed() {
@@ -72,8 +95,8 @@ fn gitlab_and_forgejo_webhook_signatures_fail_closed() {
 mod live_client_tests {
     use super::*;
     use crate::state::{
-        CoreDomainConfig, CoreDomainState, CoreStore, GitHubClient, GitHubInstallationRepository,
-        InMemoryCoreStore, ProjectRecord, SettingsStore,
+        CoreDomainConfig, CoreDomainState, CoreStore, GitHubClient, InMemoryCoreStore,
+        ProjectRecord, SettingsStore,
     };
     use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
     use aws_lc_rs::hmac;
@@ -242,6 +265,7 @@ mod live_client_tests {
                     json!({
                         "id": n,
                         "full_name": format!("acme/repo-{n}"),
+                        "description": (n == 250).then_some("The last one"),
                         "default_branch": "trunk",
                         "html_url": format!("https://github.com/acme/repo-{n}"),
                     })
@@ -366,6 +390,8 @@ mod live_client_tests {
         assert_eq!(repos[0].full_name, "acme/repo-1");
         assert_eq!(repos[249].full_name, "acme/repo-250");
         assert_eq!(repos[249].default_branch, "trunk");
+        assert_eq!(repos[0].description, None);
+        assert_eq!(repos[249].description.as_deref(), Some("The last one"));
         let seen = mock.seen();
         assert_eq!(seen[0].route, "POST /app/installations/4242/access_tokens");
         // The token is asked for with the App's JWT: header.payload.signature.
@@ -654,6 +680,7 @@ mod live_client_tests {
                 organization_name: "acme".to_string(),
                 repository_name: "api".to_string(),
                 full_name: "acme/api".to_string(),
+                description: None,
                 default_branch: "trunk".to_string(),
                 html_url: "https://github.com/acme/api".to_string(),
             },
@@ -745,6 +772,7 @@ mod live_client_tests {
                 organization_name: "acme".to_string(),
                 repository_name: "web".to_string(),
                 full_name: "acme/web".to_string(),
+                description: None,
                 default_branch: "develop".to_string(),
                 html_url: "https://github.com/acme/web".to_string(),
             });

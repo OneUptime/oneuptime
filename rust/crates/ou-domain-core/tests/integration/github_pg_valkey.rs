@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::{AtomicCacheBackend, CacheBackend, ValkeyCacheBackend};
@@ -316,6 +316,7 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
             organization_name: "acme-org".to_string(),
             repository_name: "web-app".to_string(),
             full_name: "acme-org/web-app".to_string(),
+            description: None,
             default_branch: "main".to_string(),
             html_url: "https://github.com/acme-org/web-app".to_string(),
         }]),
@@ -498,13 +499,16 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
 
     // 2. installation_repositories added/removed syncs Postgres CodeRepository rows via GitHub API.
     if let Ok(mut repos) = gh_client.repos.lock() {
-        repos.push(GitHubInstallationRepository {
-            organization_name: "beta-org".to_string(),
-            repository_name: "api-server".to_string(),
-            full_name: "beta-org/api-server".to_string(),
-            default_branch: "main".to_string(),
-            html_url: "https://github.com/beta-org/api-server".to_string(),
-        });
+        for (name, description) in [("api-server", None), ("web-app", Some("The shop"))] {
+            repos.push(GitHubInstallationRepository {
+                organization_name: "beta-org".to_string(),
+                repository_name: name.to_string(),
+                full_name: format!("beta-org/{name}"),
+                description: description.map(str::to_string),
+                default_branch: "main".to_string(),
+                html_url: format!("https://github.com/beta-org/{name}"),
+            });
+        }
     }
     let d_add = format!("dlv-add-{run_tag}");
     valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_add}"));
@@ -536,6 +540,29 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     .bind(project_id)
     .fetch_one(&pool)
     .await?;
+    // Each is named as on GitHub, and only the second of a name says whose it is (#17093).
+    let names: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "organizationName", "name", "description" FROM "CodeRepository"
+           WHERE "projectId" = $1 ORDER BY "organizationName", "repositoryName""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    let named = |organization: &str, name: &str, description: Option<&str>| {
+        (
+            organization.to_string(),
+            name.to_string(),
+            description.map(str::to_string),
+        )
+    };
+    assert_eq!(
+        names,
+        [
+            named("acme-org", "web-app", None),
+            named("beta-org", "api-server", None),
+            named("beta-org", "beta-org/web-app", Some("The shop")),
+        ]
+    );
 
     // 3. A verified event about a conversation, a pull request or its CI is handed to Code
     //    once, with its delivery, and answered as Code answers it; a redelivery is not.
@@ -600,7 +627,7 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     assert_eq!(body_push["outcome"], json!("event-not-interactive"));
     assert_eq!(code.seen().len(), 3);
 
-    // 6. installation_repositories removed soft-deletes the removed repo;
+    // 6. installation_repositories removed deletes the removed repo;
     //    installation deleted clears Project & remaining CodeRepository bindings.
     let d_rem = format!("dlv-rem-{run_tag}");
     valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_rem}"));
@@ -618,12 +645,12 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     .await?;
     assert_eq!(st_rem, StatusCode::OK);
 
-    let api_deleted: Option<DateTime<Utc>> =
-        sqlx::query_scalar(r#"SELECT "deletedAt" FROM "CodeRepository" WHERE "_id" = $1"#)
+    let api_rows: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "CodeRepository" WHERE "_id" = $1"#)
             .bind(api_repo_id)
             .fetch_one(&pool)
             .await?;
-    assert!(api_deleted.is_some());
+    assert_eq!(api_rows, 0);
 
     let d_del = format!("dlv-del-{run_tag}");
     valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_del}"));

@@ -196,8 +196,6 @@ pub fn cancelled(cancelled_count: usize) -> String {
 /// pull request, and `takes_issues` whether an issue can be handed over by assigning or
 /// labelling it, as on GitHub. The commands are shown in fenced blocks on purpose: the parser
 /// reads no mention in one, so it is safe to print a mention of OneUptime in its own comment.
-///
-/// Not among them: `production review`, which this server does not carry out yet.
 pub fn help(handle: &str, term: &str, takes_issues: bool) -> String {
     let mut lines = vec![
         "\u{1f44b} **Here is what you can ask me to do.**".to_string(),
@@ -206,6 +204,7 @@ pub fn help(handle: &str, term: &str, takes_issues: bool) -> String {
         String::new(),
         "```text".to_string(),
         format!("@{handle} review"),
+        format!("@{handle} production review"),
         format!("@{handle} revise this \u{2014} the retry loop should back off exponentially"),
         "```".to_string(),
         String::new(),
@@ -482,11 +481,10 @@ mod tests {
     fn the_help_shows_its_commands_only_in_fenced_blocks() {
         let text = help("oneuptime-ai", PULL_REQUEST, true);
         assert!(text.contains(
-            "On a **pull request**:\n\n```text\n@oneuptime-ai review\n@oneuptime-ai revise this"
+            "On a **pull request**:\n\n```text\n@oneuptime-ai review\n@oneuptime-ai production review\n@oneuptime-ai revise this"
         ));
         assert!(text.contains("\n```text\n@oneuptime-ai status\n@oneuptime-ai cancel\n```\n"));
         assert!(text.contains("You can also assign an issue to me"));
-        assert!(!text.contains("production review"));
         assert_eq!(
             super::super::command::parse_github_command(
                 &text,

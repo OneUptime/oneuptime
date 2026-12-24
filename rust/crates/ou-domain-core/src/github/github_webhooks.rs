@@ -118,6 +118,11 @@ pub(super) fn extract_repos_from_payload_array(arr: &[Value]) -> Vec<GitHubInsta
             organization_name: org.to_string(),
             repository_name: name.to_string(),
             full_name: full_name.to_string(),
+            description: item
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string),
             default_branch,
             html_url,
         });

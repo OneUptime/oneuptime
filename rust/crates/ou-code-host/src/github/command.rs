@@ -341,7 +341,9 @@ pub fn parse_github_command(
 
 #[cfg(test)]
 mod tests {
+    use super::super::reply_composer::help;
     use super::*;
+    use std::collections::HashSet;
     use GitHubCommandSurface::{Issue, PullRequest};
     use GitHubCommandType::*;
 
@@ -399,6 +401,29 @@ mod tests {
         );
         assert_eq!(asked("@oneuptime fix this", Issue), Some(Implement));
         assert_eq!(asked("@oneuptime fix this", PullRequest), Some(Revise));
+    }
+
+    /// The help shows every command there is, itself aside, in words that ask for it (#17093).
+    #[test]
+    fn the_help_lists_every_command() {
+        for (handle, term, takes_issues) in [
+            ("oneuptime-ai", "pull request", true),
+            ("oneuptime", "merge request", false),
+        ] {
+            let text = help(handle, term, takes_issues);
+            let listed: HashSet<GitHubCommandType> = text
+                .lines()
+                .filter(|line| line.starts_with('@'))
+                .filter_map(|line| parse_github_command(line, handle, PullRequest))
+                .map(|command| command.command_type)
+                .collect();
+            let known: HashSet<GitHubCommandType> = VERB_PHRASES
+                .iter()
+                .map(|(_, command_type)| *command_type)
+                .filter(|command_type| *command_type != Help)
+                .collect();
+            assert_eq!(listed, known, "{text}");
+        }
     }
 
     #[test]
