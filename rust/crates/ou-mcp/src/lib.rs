@@ -54,7 +54,7 @@ pub use always_ask::{
     asks_in_every_mode_refusal, find_always_ask_changes, ASKS_IN_EVERY_MODE_REFUSAL_PREFIX,
     ASKS_IN_EVERY_MODE_SUGGESTION,
 };
-pub use api_client::{McpApiClient, McpApiResponse, RouterApiClient};
+pub use api_client::{McpApiClient, McpApiResponse, McpRecordWritten, RouterApiClient};
 pub use authorization::{
     authorization_location, error_redirect, redirect_display_target, success_redirect,
     with_parameters, AuthorizationDisplayErrorCode, AuthorizationRefusal,

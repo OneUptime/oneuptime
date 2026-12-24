@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, HeaderMap, Method, Request};
 use axum::Router;
-use ou_wire::HEADER_FIELDS_LEFT_OUT;
+use ou_wire::{HEADER_FIELDS_LEFT_OUT, HEADER_WRITE_WARNING};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -43,6 +43,37 @@ impl McpApiResponse {
     }
 }
 
+/// What a route answered to a record that was made or changed, with what it says beside the record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpRecordWritten {
+    /// What the route answered.
+    pub answer: McpApiResponse,
+    /// The names of the fields it left out of the record because only OneUptime writes them
+    /// (`X-OneUptime-Fields-Left-Out`).
+    pub left_out: Vec<String>,
+    /// What the save did not do beside the record, or what it takes from others
+    /// (`X-OneUptime-Write-Warning`).
+    pub warning: Option<String>,
+}
+
+impl McpRecordWritten {
+    /// `answer`, with what its `headers` say.
+    fn read(answer: McpApiResponse, headers: &HeaderMap) -> Self {
+        let said = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        let left_out = said(HEADER_FIELDS_LEFT_OUT).unwrap_or_default();
+        let left_out = left_out.split(',').map(str::trim);
+        let warning = said(HEADER_WRITE_WARNING).map(str::trim);
+        Self {
+            answer,
+            left_out: left_out
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            warning: warning.filter(|said| !said.is_empty()).map(str::to_owned),
+        }
+    }
+}
+
 /// Calls the OneUptime API.
 #[async_trait]
 pub trait McpApiClient: Send + Sync + std::fmt::Debug {
@@ -68,16 +99,28 @@ pub trait McpApiClient: Send + Sync + std::fmt::Debug {
         Err(cannot_send("GET", path, "read"))
     }
 
-    /// [`Self::post_json`] of a record to make: with what the route answered, the names of the
-    /// fields it left out of the record because only OneUptime writes them
-    /// (`X-OneUptime-Fields-Left-Out`). A client that reads no headers names none.
+    /// [`Self::post_json`] of a record to make, with what the route says beside it. A client that
+    /// reads no headers has none of that.
     async fn post_record(
         &self,
         path: &str,
         body: Value,
         headers: &[(String, String)],
-    ) -> Result<(McpApiResponse, Vec<String>), String> {
-        Ok((self.post_json(path, body, headers).await?, Vec::new()))
+    ) -> Result<McpRecordWritten, String> {
+        let answer = self.post_json(path, body, headers).await?;
+        Ok(McpRecordWritten::read(answer, &HeaderMap::new()))
+    }
+
+    /// [`Self::put_json`] of a record to change, with what the route says beside it. A client that
+    /// reads no headers has none of that.
+    async fn put_record(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(String, String)],
+    ) -> Result<McpRecordWritten, String> {
+        let answer = self.put_json(path, body, headers).await?;
+        Ok(McpRecordWritten::read(answer, &HeaderMap::new()))
     }
 
     /// `PUT`s `body` as JSON to `path`, with `headers`, and answers with what the route
@@ -192,14 +235,21 @@ impl McpApiClient for RouterApiClient {
         path: &str,
         body: Value,
         headers: &[(String, String)],
-    ) -> Result<(McpApiResponse, Vec<String>), String> {
+    ) -> Result<McpRecordWritten, String> {
         let sent = self.send(Method::POST, path, Some(body), headers);
         let (answer, answered) = sent.await?;
-        let left_out = answered.get(HEADER_FIELDS_LEFT_OUT);
-        let names = left_out.and_then(|names| names.to_str().ok());
-        let names = names.unwrap_or_default().split(',').map(str::trim);
-        let names = names.filter(|name| !name.is_empty()).map(str::to_owned);
-        Ok((answer, names.collect()))
+        Ok(McpRecordWritten::read(answer, &answered))
+    }
+
+    async fn put_record(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(String, String)],
+    ) -> Result<McpRecordWritten, String> {
+        let sent = self.send(Method::PUT, path, Some(body), headers);
+        let (answer, answered) = sent.await?;
+        Ok(McpRecordWritten::read(answer, &answered))
     }
 
     async fn put_json(
