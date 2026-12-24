@@ -1,12 +1,15 @@
 //! Pure-Rust MQTT v3.1.1 broker (TCP and WebSocket).
 
 mod client_sessions;
+mod last_will;
 mod readings;
 
 use super::*;
 use axum::serve::Listener;
 use client_sessions::{turns_true, ClientKey, ClientSession, ClientSessions};
-use readings::read_publish;
+use last_will::{LastWill, SignIn};
+use ou_cache::{LocalCacheBackend, ServerCache};
+use readings::{read_publish, Device};
 use socket2::SockRef;
 use std::future::{pending, Future};
 use tokio::sync::watch;
@@ -31,6 +34,8 @@ pub const DEFAULT_MQTT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long an MQTT session over WebSocket with `keep_alive == 0` may be quiet (5m), as the
 /// ingress in front of it closes a quiet WebSocket.
 pub const DEFAULT_MQTT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How many sign-ins a broker keeps at once that is given no cache.
+const SIGN_INS_KEPT_WITHOUT_CACHE: u64 = 10_000;
 
 /// Configuration for the standalone MQTT TCP server (`1883`), read from registered
 /// environment settings (`MQTT_INGEST_ENABLED`, `MQTT_INGEST_PORT`, `MQTT_MAX_CONNECTIONS`).
@@ -666,6 +671,19 @@ impl MqttSessionAuth {
             } => (project_id, Some(credential_id)),
         }
     }
+
+    /// Whether it may send what `device` says: an ingestion key for every device of its project,
+    /// a device's credential for that device alone.
+    fn speaks_for(&self, device: &Device<'_>) -> bool {
+        match self {
+            Self::ServerKey { .. } => true,
+            Self::Device {
+                fleet_name,
+                external_id,
+                ..
+            } => device.is(fleet_name, external_id),
+        }
+    }
 }
 
 impl std::fmt::Debug for MqttSessionAuth {
@@ -709,6 +727,8 @@ pub struct MqttBroker {
     pub(super) connect_timeout: Duration,
     pub(super) idle_timeout: Duration,
     client_sessions: Arc<ClientSessions>,
+    /// Where it is written down that a device signed in (`last_will`), for all servers to read.
+    cache: Arc<dyn ServerCache>,
     /// Turns true once the server stops. Every connection watches it until it has ended.
     stopping: watch::Sender<bool>,
 }
@@ -834,6 +854,7 @@ impl MqttBroker {
             connect_timeout: DEFAULT_MQTT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_MQTT_IDLE_TIMEOUT,
             client_sessions: Arc::default(),
+            cache: Arc::new(LocalCacheBackend::new(SIGN_INS_KEPT_WITHOUT_CACHE)),
             stopping: watch::Sender::new(false),
         }
     }
@@ -841,6 +862,14 @@ impl MqttBroker {
     /// Overrides the timeout for completing an initial MQTT `CONNECT` handshake.
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    /// Writes down in `cache` that a device signed in, where every other server reads it: a device
+    /// that lost its connection may come back to another one. Without it, the broker knows only
+    /// its own.
+    pub fn with_cache(mut self, cache: Arc<dyn ServerCache>) -> Self {
+        self.cache = cache;
         self
     }
 
@@ -1078,13 +1107,13 @@ impl MqttBroker {
         Ok(live)
     }
 
-    /// Takes one PUBLISH (or a session's Last Will) as Node's
-    /// `handleAuthorizePublish` took it, and says what became of it.
+    /// Takes one PUBLISH, or a session's Last Will, and says what became of it.
     pub(super) async fn ingest_publish(
         &self,
         auth: &MqttSessionAuth,
         topic: &str,
         payload: &[u8],
+        is_last_will: bool,
     ) -> PublishOutcome {
         let started = Instant::now();
         let counted = |outcome: &str| {
@@ -1122,7 +1151,7 @@ impl MqttBroker {
             } => (
                 project_id.as_str(),
                 credential_id.as_str(),
-                Some((fleet_name.as_str(), external_id.as_str())),
+                Some((fleet_name, external_id)),
             ),
         };
 
@@ -1136,11 +1165,12 @@ impl MqttBroker {
             PublishOutcome::Taken
         };
         let published = match read_publish(topic, payload, Utc::now()) {
-            Ok(published) => published,
+            Ok(published) if is_last_will => published,
+            Ok(published) => published.as_sign_of_life(),
             Err(why) => return dropped("malformed_payload", why),
         };
         if let Some((fleet, device)) = own_device {
-            if !published.is_of(fleet, device) {
+            if !auth.speaks_for(&published.device) {
                 let why = format!(
                     "The credential is scoped to fleet {}, device {}.",
                     for_log(fleet),
@@ -1155,7 +1185,7 @@ impl MqttBroker {
             count_mqtt_rejected("disabled");
             return PublishOutcome::Taken;
         }
-        let otlp_req = published.into_metrics(own_device.map(|(fleet, _)| fleet));
+        let otlp_req = published.into_metrics(own_device.map(|(fleet, _)| fleet.as_str()));
         let taken = ingest_otlp_metrics_raw(
             self.ingest_buffer.as_ref(),
             self.otlp_service.as_deref(),
@@ -1188,10 +1218,14 @@ pub(super) struct MqttSessionState {
     auth: Option<MqttSessionAuth>,
     /// Its place among the open sessions, for a client that named itself.
     client: Option<ClientSession>,
-    will: Option<(String, Vec<u8>)>,
+    will: Option<LastWill>,
+    /// Its sign-in, when its Last Will says that a device is offline.
+    sign_in: Option<SignIn>,
     suppress_will: bool,
     keep_alive_secs: u16,
     qos2_inflight: HashSet<u16>,
+    /// When something of the client was read last, in microseconds since the epoch.
+    last_heard: i64,
 }
 
 /// What carries a session's packets. A wait for either method can be given up at any time.
@@ -1313,9 +1347,11 @@ impl MqttBroker {
             auth,
             client,
             will,
+            sign_in,
             suppress_will,
             keep_alive_secs,
             qos2_inflight,
+            last_heard,
         } = session;
         match pkt {
             MqttPacket::Connect {
@@ -1342,6 +1378,8 @@ impl MqttBroker {
                     .await
                 {
                     Ok(Some(ctx)) => {
+                        // Before the older sessions end, so that none says that the device is gone.
+                        *sign_in = self.note_sign_in(&ctx, w.as_ref(), *last_heard).await;
                         if !self.replace_older_sessions(&ctx, &client_id, client).await {
                             return (None, true);
                         }
@@ -1391,7 +1429,7 @@ impl MqttBroker {
                     };
                     // Exactly-once delivery: ingest only on first receipt of packet_id
                     if qos2_inflight.insert(pid) {
-                        let outcome = self.ingest_publish(ctx, &topic, &payload).await;
+                        let outcome = self.ingest_publish(ctx, &topic, &payload, false).await;
                         if outcome != PublishOutcome::Taken {
                             qos2_inflight.remove(&pid);
                             return (None, outcome.ends_session(suppress_will));
@@ -1399,7 +1437,7 @@ impl MqttBroker {
                     }
                     return (Some(MqttPacket::PubRec { packet_id: pid }), false);
                 }
-                let outcome = self.ingest_publish(ctx, &topic, &payload).await;
+                let outcome = self.ingest_publish(ctx, &topic, &payload, false).await;
                 if outcome != PublishOutcome::Taken {
                     return (None, outcome.ends_session(suppress_will));
                 }
@@ -1443,6 +1481,9 @@ impl MqttBroker {
                 (Some(MqttPacket::PingResp), false)
             }
             MqttPacket::Disconnect => {
+                if let Some(sign_in) = sign_in {
+                    self.forget_sign_in(sign_in).await;
+                }
                 *suppress_will = true;
                 (None, true)
             }
@@ -1476,6 +1517,7 @@ impl MqttBroker {
             if !received || buf.len() > MQTT_MAX_PACKET_BYTES {
                 break;
             }
+            session.last_heard = Utc::now().timestamp_micros();
             loop {
                 match MqttPacket::decode(&buf) {
                     Ok((pkt, used)) => {
@@ -1507,9 +1549,7 @@ impl MqttBroker {
         }
 
         if !session.suppress_will {
-            if let (Some(auth), Some((topic, payload))) = (&session.auth, &session.will) {
-                let _ = self.ingest_publish(auth, topic, payload).await;
-            }
+            self.take_last_will(&session).await;
         }
         // Its Last Will is taken: a newer session of the client may begin.
         drop(session);
