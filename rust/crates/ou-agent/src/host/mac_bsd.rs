@@ -3,13 +3,15 @@
 
 use super::mac_bsd_parsers::{
     add_interfaces, command_line, count_sockets, cpu_metrics, freebsd_memory, freebsd_swap,
-    mac_memory, mac_swap, network_metrics, openbsd_memory, openbsd_swap, parse_boot_time,
-    parse_cpu_ticks, parse_host_id, parse_loadavg, parse_mounts, parse_platform_uuid,
-    parse_process_numbers, parse_procstat_arguments, parse_texts_by_pid, parse_top, state_word,
-    system_values, whole_name, CpuTicks, Mount, System, TopSample,
+    mac_memory, mac_swap, network_interfaces, openbsd_memory, openbsd_swap, parse_boot_time,
+    parse_cpu_ticks, parse_loadavg, parse_mounts, parse_platform_uuid, parse_process_numbers,
+    parse_procstat_arguments, parse_texts_by_pid, parse_top, state_word, system_values, whole_name,
+    CpuTicks, Mount, System, TopSample,
+};
+use super::shared::{
+    assemble, network_metrics, parse_host_id, percent_of, CpuReading, ProblemLog, Questions, Sender,
 };
 use super::*;
-use std::sync::{mpsc, Arc};
 
 /// Runs a command of the system: the program, its arguments, and how long it may take.
 type Run = Box<dyn Fn(&str, &[&str], Duration) -> CommandOutput + Send + Sync>;
@@ -20,11 +22,17 @@ type DiskUsage = (u64, u64, u64, f64, f64);
 /// Asks for the usage of the disk a path is on.
 type AskUsage = fn(&str) -> Result<DiskUsage, String>;
 
+/// How long a command may take.
+const COMMAND_LIMIT: Duration = Duration::from_secs(15);
+
+/// How much of what a command prints is kept. The arguments of every process of a large server are some megabytes.
+const MAX_STDOUT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// How much is kept of the reason a command gives for a failure.
+const MAX_STDERR_BYTES: u64 = 4 * 1024;
+
 /// How long the disks may take to answer. Only a share whose server is gone takes longer.
 const DISK_LIMIT: Duration = Duration::from_secs(5);
-
-/// How often the log repeats a problem that lasts.
-const PROBLEM_REPEAT_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// How long the facts of a Mac are kept before they are read again: they change with an update only.
 const FACTS_MAX_AGE: Duration = Duration::from_secs(60 * 60);
@@ -71,6 +79,85 @@ pub(super) fn run_plainly(
     run_command(command, limit)
 }
 
+/// What a command of the system printed, and why it failed, if it did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct CommandOutput {
+    pub(super) stdout: String,
+    pub(super) failure: Option<String>,
+}
+
+/// Commands that were ended at their time limit and are still there: the system holds whoever asks it for a network
+/// share whose server is gone. Such a command is not started a second time meanwhile.
+pub(super) static HELD_COMMANDS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+/// Runs a command of the system for at most `timeout`. What it printed is kept when it fails: `sysctl` fails when the
+/// system does not know one of many values, and prints the others.
+pub(super) fn run_command(mut command: Command, timeout: Duration) -> CommandOutput {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let line = format!("{command:?}");
+    let failed = |failure: String| CommandOutput {
+        failure: Some(failure),
+        ..CommandOutput::default()
+    };
+    if HELD_COMMANDS.lock().contains(&line) {
+        return failed(format!(
+            "{program} was started before and has not ended yet"
+        ));
+    }
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(err) => return failed(format!("spawn {program} failed: {err}")),
+    };
+    let stdout = read_beside(child.stdout.take(), MAX_STDOUT_BYTES);
+    let stderr = read_beside(child.stderr.take(), MAX_STDERR_BYTES);
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        let failure = match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Ok(None) => format!("{program} timed out after {}s", timeout.as_secs()),
+            Err(err) => format!("wait {program} failed: {err}"),
+        };
+        let _ = child.kill();
+        HELD_COMMANDS.lock().insert(line.clone());
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            HELD_COMMANDS.lock().remove(&line);
+        });
+        return failed(failure);
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    let failure = (!status.success()).then(|| match stderr.trim() {
+        "" => format!("{program} exited with {status}"),
+        reason => format!("{program} exited with {status}: {reason}"),
+    });
+    CommandOutput { stdout, failure }
+}
+
+/// Reads what a command prints while it runs, so that it does not wait for a reader. A letter that is not UTF-8, as in
+/// the name of a process that the system cut, is replaced.
+fn read_beside(
+    pipe: Option<impl Read + Send + 'static>,
+    limit: u64,
+) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(pipe) = pipe {
+            let _ = pipe.take(limit).read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
 /// What `statfs` says of the disk `path` is on. The blocks left for programs are less than none on a disk that is
 /// filled into what the system keeps back.
 pub(super) fn disk_usage_of(path: &str) -> Result<DiskUsage, String> {
@@ -82,32 +169,6 @@ pub(super) fn disk_usage_of(path: &str) -> Result<DiskUsage, String> {
         disk.f_bfree,
         available,
     ))
-}
-
-/// The processor time a process had used when it was read. A later process can have the same pid, but not the same
-/// start.
-#[derive(Debug, Clone, Copy)]
-struct CpuReading {
-    started_ms: i64,
-    seconds: f64,
-    at: Instant,
-}
-
-impl CpuReading {
-    /// What the process used since an earlier reading, in percent of one processor, as `top` counts it. The first
-    /// reading of a process has none.
-    fn percent_since(&self, earlier: Option<&Self>) -> f64 {
-        let Some(earlier) = earlier.filter(|earlier| earlier.started_ms == self.started_ms) else {
-            return 0.0;
-        };
-        let elapsed = self.at.saturating_duration_since(earlier.at).as_secs_f64();
-        let used = self.seconds - earlier.seconds;
-        if elapsed > 0.0 && used > 0.0 {
-            used / elapsed * 100.0
-        } else {
-            0.0
-        }
-    }
 }
 
 /// What a report leaves for the next one.
@@ -132,10 +193,8 @@ pub(super) struct MacBsdHost {
     /// How long the disks may take to answer.
     pub(super) disk_limit: Duration,
     remembered: Mutex<Remembered>,
-    /// The paths whose disk was asked and has not answered yet.
-    unanswered: Arc<Mutex<HashSet<String>>>,
-    /// What does not work, and when the log said so.
-    problems: Mutex<HashMap<String, (String, Instant)>>,
+    questions: Questions,
+    problems: ProblemLog,
 }
 
 impl MacBsdHost {
@@ -146,8 +205,8 @@ impl MacBsdHost {
             ask_usage,
             disk_limit: DISK_LIMIT,
             remembered: Mutex::default(),
-            unanswered: Arc::default(),
-            problems: Mutex::default(),
+            questions: Questions::default(),
+            problems: ProblemLog::default(),
         }
     }
 
@@ -173,16 +232,7 @@ impl MacBsdHost {
         let memory_metrics = self.memory(&values);
         let memory_total = memory_metrics.as_ref().map_or(0, |memory| memory.total);
         let threads = top.map(|top| top.threads).unwrap_or_default();
-        let (mut processes, listed) = self.processes(memory_total, &threads, now);
-        processes.sort_by(|a, b| {
-            b.cpu_percent
-                .total_cmp(&a.cpu_percent)
-                .then_with(|| b.memory_bytes.cmp(&a.memory_bytes))
-                .then_with(|| a.pid.cmp(&b.pid))
-        });
-        // A server always runs some: none means that they could not be read, not that all have stopped.
-        let processes = (!processes.is_empty())
-            .then(|| select_top_and_watched_processes(processes, watched, MAX_REPORTED_PROCESSES));
+        let (processes, listed) = self.processes(memory_total, &threads, now);
         let metrics = BasicInfrastructureMetrics {
             cpu_metrics,
             memory_metrics,
@@ -193,62 +243,29 @@ impl MacBsdHost {
                 .and_then(|text| parse_loadavg(text)),
             host_metrics: Some(self.host(&values, listed, now, clock)),
         };
-        for (part, missing) in [
-            ("the usage of the processors", metrics.cpu_metrics.is_none()),
-            ("the memory", metrics.memory_metrics.is_none()),
-            ("the disks", metrics.disk_metrics.is_none()),
-            ("the network", metrics.network_metrics.is_none()),
-            ("the load", metrics.load_metrics.is_none()),
-            ("the processes", processes.is_none()),
-        ] {
-            self.note(
-                part,
-                missing.then(|| "the report is sent without it".to_string()),
-            );
-        }
-        ServerMonitorReport {
-            secret_key: secret_key.to_string(),
-            basic_infrastructure_metrics: metrics,
-            request_received_at: clock.to_rfc3339_opts(SecondsFormat::Millis, true),
-            only_check_request_received_at: false,
-            watched_processes: processes.as_ref().and(watched).cloned(),
+        let sender = Sender {
+            secret_key,
+            agent_version,
+            clock,
+        };
+        let hostname = values.get("kern.hostname").copied();
+        assemble(
+            sender,
+            hostname,
+            metrics,
             processes,
-            hostname: values
-                .get("kern.hostname")
-                .filter(|name| !name.is_empty())
-                .map_or("unknown", |name| *name)
-                .to_string(),
-            agent_version: agent_version.to_string(),
-        }
+            watched,
+            &self.problems,
+        )
     }
 
     /// What a command prints. The log says when it fails without printing anything.
     fn ask(&self, program: &str, arguments: &[&str]) -> String {
-        let output = (self.run)(program, arguments, HOST_METRICS_CMD_TIMEOUT);
+        let output = (self.run)(program, arguments, COMMAND_LIMIT);
         let failure = output.failure.filter(|_| output.stdout.is_empty());
-        self.note([&[program], arguments].concat().join(" ").as_str(), failure);
+        let what = [&[program], arguments].concat().join(" ");
+        self.problems.note(&what, failure);
         output.stdout
-    }
-
-    /// Writes a problem into the log when it is new or another one, again while it lasts, and once more when it is
-    /// over. Returns whether it wrote.
-    pub(super) fn note(&self, what: &str, problem: Option<String>) -> bool {
-        let mut problems = self.problems.lock();
-        let Some(problem) = problem else {
-            let over = problems.remove(what).is_some();
-            if over {
-                info!(what, "The agent can read this again");
-            }
-            return over;
-        };
-        let said = problems
-            .get(what)
-            .is_some_and(|(last, at)| *last == problem && at.elapsed() < PROBLEM_REPEAT_INTERVAL);
-        if !said {
-            warn!(what, reason = %problem, "The agent could not read this from the system");
-            problems.insert(what.to_string(), (problem, Instant::now()));
-        }
-        !said
     }
 
     /// The values the report takes from `sysctl`.
@@ -336,7 +353,7 @@ impl MacBsdHost {
             }
             System::OpenBsd => {
                 // It fails on a machine without swap space, which is no problem.
-                let swap = (self.run)("swapctl", &["-sk"], HOST_METRICS_CMD_TIMEOUT).stdout;
+                let swap = (self.run)("swapctl", &["-sk"], COMMAND_LIMIT).stdout;
                 let vmstat = self.ask("vmstat", &["-s"]);
                 let top = self.ask("top", &["-b", "-d1"]);
                 (openbsd_memory(&vmstat, &top), openbsd_swap(&swap))
@@ -347,11 +364,7 @@ impl MacBsdHost {
             swap_total,
             swap_used,
             swap_free: swap_total.saturating_sub(swap_used),
-            swap_percent_used: if swap_total == 0 {
-                0.0
-            } else {
-                swap_used as f64 / swap_total as f64 * 100.0
-            },
+            swap_percent_used: percent_of(swap_used, swap_total),
             ..memory
         })
     }
@@ -359,76 +372,41 @@ impl MacBsdHost {
     /// The usage of every mounted disk, those of other machines too; none when they could not be listed at all.
     fn disks(&self) -> Option<Vec<BasicDiskMetrics>> {
         let mounts = self.mounts()?;
-        let mut usages = self.usages(&mounts);
-        let mut disks = Vec::with_capacity(mounts.len());
-        let mut failures = Vec::new();
-        for mount in mounts {
-            let failure = match usages.remove(&mount.path) {
-                Some(Ok((total, free, used, percent_used, percent_free))) => {
-                    disks.push(BasicDiskMetrics {
-                        total,
-                        free,
-                        used,
-                        disk_path: mount.path,
-                        percent_used,
-                        percent_free,
-                        device: mount.device,
-                        fstype: mount.fstype,
-                        ..BasicDiskMetrics::default()
-                    });
-                    continue;
-                }
-                Some(Err(reason)) => reason,
-                None => "no answer; is its server gone?".to_string(),
-            };
-            failures.push(format!("{}: {failure}", mount.path));
-        }
-        self.note(
-            "the usage of a disk",
-            (!failures.is_empty()).then(|| failures.join("; ")),
-        );
-        Some(disks)
+        let paths = mounts.iter().map(|mount| mount.path.clone());
+        let (usages, problem) = self
+            .questions
+            .ask_paths(self.disk_limit, paths, self.ask_usage);
+        self.problems.note("the usage of a disk", problem);
+        let mut usages: HashMap<String, DiskUsage> = usages.into_iter().collect();
+        let disks = mounts.into_iter().filter_map(|mount| {
+            let (total, free, used, percent_used, percent_free) = usages.remove(&mount.path)?;
+            Some(BasicDiskMetrics {
+                total,
+                free,
+                used,
+                disk_path: mount.path,
+                percent_used,
+                percent_free,
+                device: mount.device,
+                fstype: mount.fstype,
+                ..BasicDiskMetrics::default()
+            })
+        });
+        Some(disks.collect())
     }
 
     /// The mounted file systems that belong into the report. On a Mac `mount` asks each of them whether it is sealed,
     /// so a share whose server is gone holds it up; then those of the machine itself are listed.
     fn mounts(&self) -> Option<Vec<Mount>> {
         let mut output = (self.run)("mount", &[], self.disk_limit);
-        self.note("the shares of other machines", output.failure.clone());
+        self.problems
+            .note("the shares of other machines", output.failure.clone());
         if output.failure.is_some() {
             output = (self.run)("mount", &["-t", LOCAL_FILE_SYSTEMS], self.disk_limit);
         }
         let mut mounts = parse_mounts(&output.stdout, self.system);
         mounts.retain(|mount| !mount.is_left_out(self.system));
         output.failure.is_none().then_some(mounts)
-    }
-
-    /// Asks all disks at once, each in a thread of its own: the system may hold whoever asks for a share whose server
-    /// is gone. Such a share is asked again only when it has answered.
-    fn usages(&self, mounts: &[Mount]) -> HashMap<String, Result<DiskUsage, String>> {
-        let (answers, answered) = mpsc::channel();
-        for mount in mounts {
-            let path = mount.path.clone();
-            if !self.unanswered.lock().insert(path.clone()) {
-                continue;
-            }
-            let (ask_usage, answers) = (self.ask_usage, answers.clone());
-            let unanswered = Arc::clone(&self.unanswered);
-            std::thread::spawn(move || {
-                let usage = ask_usage(&path);
-                unanswered.lock().remove(&path);
-                let _ = answers.send((path, usage));
-            });
-        }
-        drop(answers);
-        let deadline = Instant::now() + self.disk_limit;
-        let mut usages = HashMap::new();
-        while let Ok((path, usage)) =
-            answered.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
-            usages.insert(path, usage);
-        }
-        usages
     }
 
     fn network(&self) -> Option<NetworkMetrics> {
@@ -448,7 +426,7 @@ impl MacBsdHost {
             connections_total: all,
             connections_established: established,
             connections_listen: listening,
-            ..network_metrics(&interfaces)
+            ..network_metrics(network_interfaces(&interfaces))
         })
     }
 
@@ -536,11 +514,7 @@ impl MacBsdHost {
                     command: truncate_utf8_bytes(command, MAX_PROCESS_CMDLINE_BYTES).to_string(),
                     cpu_percent,
                     memory_bytes: process.memory_bytes,
-                    memory_percent: if memory_total == 0 {
-                        0.0
-                    } else {
-                        100.0 * process.memory_bytes as f32 / memory_total as f32
-                    },
+                    memory_percent: percent_of(process.memory_bytes, memory_total) as f32,
                     status: state_word(process.state, self.system),
                     threads: process
                         .threads

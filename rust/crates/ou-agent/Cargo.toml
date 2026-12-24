@@ -79,6 +79,12 @@ x509-parser.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "process"] }
 
+# What a Windows server's report asks Windows for (host::windows_answers): its API and registry, and
+# its management classes.
+[target.'cfg(windows)'.dependencies]
+winsafe.workspace = true
+wmi.workspace = true
+
 [dev-dependencies]
 ou-http-kit = { workspace = true, features = ["testing"] }
 # The test PostgreSQL and Valkey the Database AI agent's diagnostics run against.
