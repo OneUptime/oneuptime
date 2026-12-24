@@ -3014,7 +3014,7 @@ async fn the_xcp_ng_agent_judges_with_nodes_policy_and_no_program_stands_in_for_
         policy,
         timeout_in_ms: 5_000,
     };
-    assert!(executor_refusal(&config, &env, &command, &[]).is_some_and(
+    assert!(executor_refusal(&config, &env, &command).is_some_and(
         |refusal| refusal.starts_with("Refused by the XCP-ng AI agent: XO_ADDRESS is not set.")
     ),);
     let outcome =

@@ -43,6 +43,7 @@ use std::time::Duration;
 use tokio::sync::{watch, Semaphore};
 use tracing::{debug, info, warn};
 
+mod before_change;
 mod client_and_proxmox;
 mod executor;
 
@@ -1162,6 +1163,19 @@ pub struct ResourceCommandExecutionResult {
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// The result of a command that never ran, and why: without output or an exit code, which would
+/// tell OneUptime that it did.
+pub(crate) fn never_ran(reason: String) -> ResourceCommandExecutionResult {
+    ResourceCommandExecutionResult {
+        success: false,
+        exit_code: -1,
+        stdout: String::new(),
+        stderr: String::new(),
+        truncated: false,
+        error: Some(reason),
+    }
 }
 
 /// The environment of a program that runs on a host: nothing of the agent's own (Node's
