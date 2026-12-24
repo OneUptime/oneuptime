@@ -467,9 +467,7 @@ impl GoogleJwksFetcher for HttpGoogleJwksFetcher {
             .collect();
         let policy = SsrfPolicy {
             allowed_protocols: vec!["https".to_string()],
-            allow_private_networks: false,
-            allowlist: Vec::new(),
-            opaque_errors: false,
+            ..SsrfPolicy::default()
         };
         let retry = RetryConfig {
             max_attempts: 1,

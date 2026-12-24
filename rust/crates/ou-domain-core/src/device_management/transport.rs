@@ -230,9 +230,8 @@ impl Transport for Guarded {
             .map_err(refused)?;
         let policy = SsrfPolicy {
             allowed_protocols: vec!["https".to_string()],
-            allow_private_networks: !self.block_private_addresses,
-            allowlist: Vec::new(),
             opaque_errors: true,
+            ..SsrfPolicy::egress(self.block_private_addresses)
         };
         let retry = RetryConfig {
             max_attempts: 1,

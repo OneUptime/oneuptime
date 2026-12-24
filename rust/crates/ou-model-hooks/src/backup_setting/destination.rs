@@ -383,11 +383,7 @@ impl Destination {
                 None => Ok(()),
             };
         }
-        let names = SsrfPolicy {
-            allow_private_networks: true,
-            ..SsrfPolicy::default()
-        };
-        names
+        SsrfPolicy::egress(false)
             .validate_hostname(host)
             .map_err(|err| not_allowed(&err.to_string()))?;
         let unresolved = |why: String| {

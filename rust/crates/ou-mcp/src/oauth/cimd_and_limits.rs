@@ -284,6 +284,7 @@ impl CimdResolver {
             allow_private_networks: false, // STRICTLY public-only on EVERY install
             allowlist: self.test_allowlist.clone(),
             opaque_errors: true,
+            ..SsrfPolicy::default()
         };
         let ips = self
             .dns

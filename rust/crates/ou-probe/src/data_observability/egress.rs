@@ -5,8 +5,7 @@ use super::*;
 use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, pinned_client, unanswered_reason,
-    AddressTier, AllowlistEntry, SsrfPolicy,
+    classify_ip, pinned_client, unanswered_reason, AddressTier, AllowlistEntry, SsrfPolicy,
 };
 use ou_security_connectors::transport::{
     ConnectorTransport, HttpBody, HttpRequest, HttpResponse, TransportError,
@@ -35,7 +34,6 @@ pub(super) struct CollectCtx<'a> {
 /// `fd00:ec2::254`, `0.0.0.0`, `metadata.google.internal`, etc.).
 pub fn default_data_observability_ssrf_policy() -> SsrfPolicy {
     SsrfPolicy {
-        allow_private_networks: true,
         allowlist: [
             AllowlistEntry::parse("127.0.0.0/8"),
             AllowlistEntry::parse("::1/128"),
@@ -44,7 +42,7 @@ pub fn default_data_observability_ssrf_policy() -> SsrfPolicy {
         .into_iter()
         .flatten()
         .collect(),
-        ..SsrfPolicy::default()
+        ..SsrfPolicy::egress(false)
     }
 }
 
@@ -93,15 +91,18 @@ pub(super) async fn resolve_and_pin_host(
     }
 
     if !is_host_allowlisted(bare, policy) {
-        if is_forbidden_hostname(bare) {
-            return Err(format!(
-                "Refused connection to forbidden host {bare} (SSRF policy)."
-            ));
-        }
-        if !policy.allow_private_networks && is_private_hostname(bare) {
-            return Err(format!(
-                "Refused connection to private host {bare} (SSRF policy)."
-            ));
+        match policy.tier_of_name(bare) {
+            AddressTier::Forbidden => {
+                return Err(format!(
+                    "Refused connection to forbidden host {bare} (SSRF policy)."
+                ));
+            }
+            AddressTier::Private if !policy.allow_private_networks => {
+                return Err(format!(
+                    "Refused connection to private host {bare} (SSRF policy)."
+                ));
+            }
+            AddressTier::Private | AddressTier::Public => {}
         }
     }
 

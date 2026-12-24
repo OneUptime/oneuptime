@@ -413,10 +413,8 @@ impl CodeHostTransport for GuardedTransport {
             .await
             .map_err(|message| not_allowed(&message))?;
         let policy = SsrfPolicy {
-            allowed_protocols: vec!["http".to_string(), "https".to_string()],
-            allow_private_networks: !self.block_private_addresses,
-            allowlist: Vec::new(),
             opaque_errors: true,
+            ..SsrfPolicy::egress(self.block_private_addresses)
         };
         let retry = RetryConfig {
             max_attempts: 1,

@@ -81,11 +81,7 @@ struct WorkflowParts {
 fn build_smtp_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     let is_billed = crate::billing_enabled(env);
     let blocks_private = should_block_private_addresses(env, is_billed, &mut Vec::new());
-    SsrfPolicy {
-        allow_private_networks: !blocks_private,
-        opaque_errors: blocks_private,
-        ..SsrfPolicy::default()
-    }
+    SsrfPolicy::egress(blocks_private)
 }
 
 fn build_irc_tls_connector(env: &EnvSource) -> Option<Arc<dyn IrcTlsConnector>> {
