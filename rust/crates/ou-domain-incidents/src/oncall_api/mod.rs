@@ -74,7 +74,7 @@ use crate::schedule_layers_save::{
 };
 use crate::schedule_math::{
     group_events_into_timeline_shifts, schedule_on_call_hours, ScheduleLayersSaveUtil,
-    ScheduleResolution, SimulationCaps, TimelineShift, UserOverrideRecord, UtcInterval,
+    ScheduleResolution, TimelineShift, UserOverrideRecord, UtcInterval,
 };
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -482,13 +482,7 @@ pub(super) async fn current_on_duty_escalation_policies(
         let mut active_schedule_ids: HashSet<String> = HashSet::new();
         for (sched_key, sched) in &schedules {
             let layers = state.escalation_engine.build_layer_inputs(sched).await?;
-            let current = ScheduleResolution::resolve_current_user(
-                &layers,
-                &overrides,
-                None,
-                now,
-                SimulationCaps::default(),
-            );
+            let current = ScheduleResolution::current_on_call_user(&layers, &overrides, None, now);
             if current
                 .as_deref()
                 .is_some_and(|u| u.eq_ignore_ascii_case(&user_id))
@@ -560,12 +554,11 @@ pub(super) async fn current_on_duty_escalation_policies(
                                 .await
                                 .ok()
                                 .and_then(|layers| {
-                                    ScheduleResolution::resolve_current_user(
+                                    ScheduleResolution::current_on_call_user(
                                         &layers,
                                         &overrides,
                                         Some(&pol.id),
                                         now,
-                                        SimulationCaps::default(),
                                     )
                                 })
                                 .is_some_and(|u| u.eq_ignore_ascii_case(&user_id));
