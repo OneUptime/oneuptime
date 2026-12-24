@@ -821,6 +821,23 @@ async fn user_routes_smtp_test_server_test_and_phone_numbers_end_to_end() -> Tes
         .await?
         .json()?;
     assert_eq!(push_refused["result"], "refused");
+    // Push turned off for the whole server: Expo, which would refuse it, is not asked.
+    let turn_push_off = |is_off: bool| {
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "disablePushNotifications" = $1 WHERE "_id" = $2"#)
+            .bind(is_off)
+            .bind(gc_uuid)
+            .execute(&pool)
+    };
+    turn_push_off(true).await?;
+    let push_off = post_json_with_headers(&app, "/server-test/push", &ma_refs, &json!({}))
+        .await?
+        .json()?;
+    assert_eq!(push_off["result"], "not-set-up");
+    assert_eq!(
+        push_off["message"],
+        "Push notifications are turned off under Settings > Push Notifications."
+    );
+    turn_push_off(false).await?;
     expo_all_fail.store(false, Ordering::SeqCst);
 
     // /server-test/send across email, sms, call, unsupported
