@@ -119,9 +119,9 @@ impl std::error::Error for GitHubOAuthError {}
 fn map_app_error(error: GitHubAppError) -> GitHubOAuthError {
     match error {
         GitHubAppError::Key(_) => GitHubOAuthError::Internal(error.to_string()),
-        GitHubAppError::InstallationNotFound | GitHubAppError::Failed(_) => {
-            GitHubOAuthError::BadData(error.to_string())
-        }
+        GitHubAppError::InstallationNotFound
+        | GitHubAppError::FilesMoved { .. }
+        | GitHubAppError::Failed(_) => GitHubOAuthError::BadData(error.to_string()),
     }
 }
 

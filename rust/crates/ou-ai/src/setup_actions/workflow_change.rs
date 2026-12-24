@@ -226,7 +226,8 @@ fn unseen_change(
             line: Sentence::plain(NOT_READ),
             not_run: NotRunWithoutApproval {
                 told_model: format!("Not done: You have not read this workflow's steps, so this change would remove or change steps you have not seen: {named}. So it was not made, and nothing was changed. Read its steps with query_workflows and includeSteps first, then make your change on the workflow as it is."),
-                summary: STEPS_NOT_READ,
+                summary: STEPS_NOT_READ.to_string(),
+                reason: None,
             },
         });
     }
@@ -238,7 +239,8 @@ fn unseen_change(
         line: Sentence::of(UNDOES_SAVED_SINCE, vec![("steps", text(titles.join(", ")))]),
         not_run: NotRunWithoutApproval {
             told_model: format!("Not done: This workflow was saved after you last read its steps, and this change would undo what was saved since: {named}. So it was not made, and nothing was changed. Read the workflow again with query_workflows and includeSteps, tell the user it changed since you read it, and make your change on the workflow as it is now."),
-            summary: SAVED_SINCE_READ,
+            summary: SAVED_SINCE_READ.to_string(),
+            reason: None,
         },
     })
 }
@@ -665,7 +667,7 @@ fn changed_result(
             "params": { "workflowId": id }
         })),
         card: Some(workflow_card(WORKFLOW_UPDATED, name, &id, line, facts)),
-        record_seen: changed.map(|changed| changed.record_seen),
+        record_seen: changed.map(|changed| vec![changed.record_seen]),
     }
 }
 

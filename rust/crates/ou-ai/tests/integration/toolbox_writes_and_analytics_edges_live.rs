@@ -3,8 +3,8 @@
 //! - `record_actions/cases.rs` (`run_security_playbook`)
 //! - `toolbox/data_obs_and_rules.rs` (`get_data_table_freshness`, `get_data_table_lineage`,
 //!   `search_docs`, `read_docs`, `find_dashboard_page`)
-//! - `toolbox/rollback_and_code_writes.rs` (`roll_back_change`, `open_code_pull_request`,
-//!   `commit_code_to_branch`, `update_workflow`)
+//! - `toolbox/change_rollback.rs` (`roll_back_change`), `code_changes/actions.rs`
+//!   (`open_code_pull_request`, `commit_code_to_branch`) and `update_workflow`
 //! - `toolbox/backends.rs` (`HttpClickHouseQueryClient`, `enqueue_kubectl_job`,
 //!   `enqueue_resource_command_job`, `test_resource_ai_access`)
 //! - `toolbox/profile_tools.rs`, `toolbox/clickhouse_analytics.rs` & `toolbox/clickhouse_tools.rs`
@@ -20,11 +20,11 @@ use ou_ai::docs_tool_reads::{
 };
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
-    enqueue_kubectl_job, enqueue_resource_command_job, test_resource_ai_access, BranchCommitResult,
-    ClickHouseQueryClient, CodeWriteBackend, CommitToBranchRequest, EnqueueKubectlJobRequest,
-    EnqueueResourceCommandJobRequest, HttpClickHouseQueryClient, OpenPullRequestRequest,
-    OpenedPullRequestResult, PgClickHouseToolExecutor, ToolCallerContext,
+    enqueue_kubectl_job, enqueue_resource_command_job, test_resource_ai_access,
+    ClickHouseQueryClient, EnqueueKubectlJobRequest, EnqueueResourceCommandJobRequest,
+    HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
 };
+use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
@@ -35,6 +35,8 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
+
+use crate::code_host::{connect, repository, Hosts};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -83,41 +85,6 @@ async fn run_tool(
             error_message: Some(err),
             details: None,
         },
-    }
-}
-
-#[derive(Debug)]
-struct MockCodeWriter;
-
-#[async_trait]
-impl CodeWriteBackend for MockCodeWriter {
-    async fn open_pull_request(
-        &self,
-        request: OpenPullRequestRequest,
-    ) -> Result<OpenedPullRequestResult, String> {
-        Ok(OpenedPullRequestResult {
-            pull_request_number: 42,
-            pull_request_url: format!(
-                "https://github.com/{}/{}/pull/42",
-                request.organization_name, request.repository_name
-            ),
-            branch_name: "ai/fix-42".to_string(),
-            commit_sha: "abc123def456".to_string(),
-        })
-    }
-
-    async fn commit_to_branch(
-        &self,
-        request: CommitToBranchRequest,
-    ) -> Result<BranchCommitResult, String> {
-        Ok(BranchCommitResult {
-            branch_name: request.branch_name,
-            commit_sha: "def456789012".to_string(),
-            commit_url: Some(format!(
-                "https://github.com/{}/{}/commit/def456789012",
-                request.organization_name, request.repository_name
-            )),
-        })
     }
 }
 
@@ -331,15 +298,11 @@ async fn toolbox_data_obs_rules_docs_and_rollback_code_workflow_live_pg_ch() -> 
     sqlx::query(r#"INSERT INTO "DataAlert" ("_id", "version", "projectId", "dataAssetId", "alertId") VALUES ($1, 1, $2, $3, $4)"#)
         .bind(Uuid::new_v4()).bind(project_id).bind(asset_mid).bind(alert_id).execute(&pool).await?;
 
-    let gh_repo = Uuid::new_v4();
-    let git_repo = Uuid::new_v4();
+    let gh_repo = connect(&pool, project_id, CodeRepositoryType::GitHub).await?;
+    let git_repo = repository(&pool, project_id, CodeRepositoryType::Git, None, None).await?;
     let wf_id = Uuid::new_v4();
     let cluster_not_ready = Uuid::new_v4();
     let cluster_ready = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "organizationName", "repositoryName", "repositoryHostedAt", "mainBranchName") VALUES
-        ($1, 1, $3, 'app-gh', 'app-gh', 'acme', 'app', 'GitHub', 'main'),
-        ($2, 1, $3, 'app-git', 'app-git', 'acme', 'bare', 'Git', 'main')"#)
-        .bind(gh_repo).bind(git_repo).bind(project_id).execute(&pool).await?;
     sqlx::query(r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "isEnabled", "isArchived", "graphRevision", "isWebhookSigningSecretSet", "runAs") VALUES ($1, 1, $2, 'Notify Flow', 'notify-flow', TRUE, FALSE, 1, FALSE, 'Project')"#)
         .bind(wf_id).bind(project_id).execute(&pool).await?;
     sqlx::query(r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier", "aiRemediationMode", "isAiInvestigationEnabled", "isArchived", "complianceSummaryDueAt") VALUES
@@ -492,8 +455,7 @@ async fn toolbox_data_obs_rules_docs_and_rollback_code_workflow_live_pg_ch() -> 
             shared_report_of: None,
         },
     )
-    .with_record_writer(pg_service.clone(), owner_props(project_id, user_id))
-    .with_code_writer(Arc::new(MockCodeWriter));
+    .with_record_writer(pg_service.clone(), owner_props(project_id, user_id));
 
     // A. Data Observability
     assert!(
@@ -732,127 +694,119 @@ async fn toolbox_data_obs_rules_docs_and_rollback_code_workflow_live_pg_ch() -> 
     );
 
     // E. open_code_pull_request & commit_code_to_branch
+    let one = |path: &str, content: &str| json!([{ "filePath": path, "content": content }]);
+    let opens = |repository: Uuid, changes: Value| {
+        let args = json!({
+            "repositoryId": repository,
+            "title": "Fix config",
+            "description": "The shop did not start.",
+            "changes": changes
+        });
+        ("open_code_pull_request", args)
+    };
+    let commits = |branch: &str| {
+        let args = json!({
+            "repositoryId": gh_repo,
+            "branchName": branch,
+            "commitMessage": "Fix config",
+            "changes": one("a.txt", "ok")
+        });
+        ("commit_code_to_branch", args)
+    };
+    let refused = async |(tool, args): (&str, Value), why: &str| {
+        let outcome = run_tool(&exec, tool, args).await;
+        assert!(!outcome.success, "{tool} was made: {}", outcome.text);
+        let told = outcome.error_message.unwrap_or(outcome.text);
+        assert!(told.contains(why), "{tool}: {told}");
+    };
+    // Until the server was handed what writes to code hosts, it writes none.
+    let no_writer = "This server writes no repository's code.";
+    refused(opens(gh_repo, one("a.txt", "ok")), no_writer).await;
+    refused(commits("ai/fix-branch"), no_writer).await;
+    let hosts = Hosts::install(&pool, &pg_service).await?;
+    let github = hosts.on(CodeRepositoryType::GitHub);
+    github.branch("ai/fix-branch");
     let too_many: Vec<Value> = (0..11)
         .map(|i| json!({ "filePath": format!("f{i}.txt"), "content": "ok" }))
         .collect();
-    assert!(
-        !run_tool(
-            &exec,
+    let twice = json!([
+        { "filePath": "a.txt", "content": "1" },
+        { "filePath": "a.txt", "content": "2" }
+    ]);
+    let big = "x".repeat(260 * 1024);
+    for (changes, why) in [
+        (json!([]), "changes is required"),
+        (json!(too_many), "at most 10 files (got 11)"),
+        (json!(["bad"]), "needs a non-empty filePath"),
+        (one("", "x"), "needs a non-empty filePath"),
+        (json!([{ "filePath": "a.txt" }]), "needs a content string"),
+        (one("big.txt", &big), "larger than the 256KB per-file limit"),
+        (
+            one("img.md", "See [image omitted: PNG, 12 KB]"),
+            "in place of an image",
+        ),
+        (
+            one("../etc/passwd", "x"),
+            "not a valid repository-relative path",
+        ),
+        (twice, "appears twice in changes"),
+    ] {
+        refused(opens(gh_repo, changes), why).await;
+    }
+    for (tool, args, why) in [
+        (
             "open_code_pull_request",
-            json!({ "changes": [{ "filePath": "a.txt", "content": "ok" }] })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
+            json!({ "changes": one("a.txt", "ok") }),
+            "title is required.",
+        ),
+        (
             "open_code_pull_request",
-            json!({ "title": "Fix", "changes": [] })
-        )
-        .await
-        .success
+            json!({ "title": "Fix", "changes": one("a.txt", "ok") }),
+            "description is required",
+        ),
+        (
+            "commit_code_to_branch",
+            json!({ "repositoryId": gh_repo, "changes": one("a.txt", "ok") }),
+            "branchName is required.",
+        ),
+        (
+            "commit_code_to_branch",
+            json!({ "branchName": "ai/fix-branch", "changes": one("a.txt", "ok") }),
+            "commitMessage is required.",
+        ),
+    ] {
+        refused((tool, args), why).await;
+    }
+    for (call, why) in [
+        (
+            opens(Uuid::new_v4(), one("a.txt", "ok")),
+            "No readable repository with id",
+        ),
+        (
+            opens(git_repo, one("a.txt", "ok")),
+            "is a plain Git repository",
+        ),
+        (commits("-bad"), "does not exist in acme/shop"),
+        (commits("main"), "is the default branch of acme/shop"),
+    ] {
+        refused(call, why).await;
+    }
+    assert_eq!(github.branches(), ["ai/fix-branch", "main"]);
+    assert_eq!(github.text("ai/fix-branch", "a.txt"), None);
+
+    let (tool, args) = opens(gh_repo, one("/src/app.rs", "fn main() {}"));
+    let r = run_tool(&exec, tool, args).await;
+    assert!(r.success, "open PR: {:?}", r.error_message);
+    let opened = github.pull_requests();
+    let head = &opened.first().ok_or("none was opened")?.head;
+    assert_eq!(
+        github.text(head, "src/app.rs").as_deref(),
+        Some("fn main() {}")
     );
-    assert!(
-        !run_tool(
-            &exec,
-            "open_code_pull_request",
-            json!({ "title": "Fix", "changes": too_many })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "open_code_pull_request",
-            json!({ "title": "Fix", "changes": ["bad"] })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "open_code_pull_request",
-            json!({ "title": "Fix", "changes": [{ "filePath": "", "content": "x" }] })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "open_code_pull_request",
-            json!({ "title": "Fix", "changes": [{ "filePath": "a.txt" }] })
-        )
-        .await
-        .success
-    );
-    assert!(!run_tool(&exec, "open_code_pull_request", json!({ "title": "Fix", "changes": [{ "filePath": "big.txt", "content": "x".repeat(260 * 1024) }] })).await.success);
-    assert!(!run_tool(&exec, "open_code_pull_request", json!({ "title": "Fix", "changes": [{ "filePath": "img.md", "content": "See [image omitted: PNG, 12 KB]" }] })).await.success);
-    assert!(
-        !run_tool(
-            &exec,
-            "open_code_pull_request",
-            json!({ "title": "Fix", "changes": [{ "filePath": "../etc/passwd", "content": "x" }] })
-        )
-        .await
-        .success
-    );
-    assert!(!run_tool(&exec, "open_code_pull_request", json!({ "title": "Fix", "changes": [{ "filePath": "a.txt", "content": "1" }, { "filePath": "a.txt", "content": "2" }] })).await.success);
-    assert!(!run_tool(&exec, "open_code_pull_request", json!({ "repositoryId": Uuid::new_v4(), "title": "Fix", "changes": [{ "filePath": "a.txt", "content": "ok" }] })).await.success);
-    let r = run_tool(&exec, "open_code_pull_request", json!({ "repositoryId": git_repo, "title": "Fix", "changes": [{ "filePath": "a.txt", "content": "ok" }] })).await;
-    assert!(
-        !r.success
-            && r.error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("Git server")
-    );
-    let no_code_writer_exec = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        Some(scripted_ch.clone()),
-        ToolCallerContext {
-            project_id,
-            user_id: Some(user_id),
-            ai_run_id: None,
-            allow_mutations: true,
-            shared_report_of: None,
-        },
-    )
-    .with_record_writer(pg_service.clone(), owner_props(project_id, user_id));
-    let r = run_tool(&no_code_writer_exec, "open_code_pull_request", json!({ "repositoryId": gh_repo, "title": "Fix", "changes": [{ "filePath": "a.txt", "content": "ok" }] })).await;
-    assert!(
-        !r.success
-            && r.error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("no code-host write backend")
-    );
-    let r = run_tool(&no_code_writer_exec, "commit_code_to_branch", json!({ "repositoryId": gh_repo, "branchName": "ai/fix-branch", "changes": [{ "filePath": "a.txt", "content": "ok" }] })).await;
-    assert!(
-        !r.success
-            && r.error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("no code-host write backend")
-    );
-    let r = run_tool(&exec, "open_code_pull_request", json!({ "repositoryId": gh_repo, "title": "Fix config", "description": "desc", "changes": [{ "filePath": "/src/app.rs", "content": "fn main() {}" }] })).await;
-    assert!(
-        r.success && r.text.contains("pull/42"),
-        "open PR: {:?}",
-        r.error_message
-    );
-    assert!(!run_tool(&exec, "commit_code_to_branch", json!({ "repositoryId": gh_repo, "changes": [{ "filePath": "a.txt", "content": "ok" }] })).await.success);
-    assert!(!run_tool(&exec, "commit_code_to_branch", json!({ "repositoryId": gh_repo, "branchName": "-bad", "changes": [{ "filePath": "a.txt", "content": "ok" }] })).await.success);
-    assert!(!run_tool(&exec, "commit_code_to_branch", json!({ "repositoryId": gh_repo, "branchName": "main", "changes": [{ "filePath": "a.txt", "content": "ok" }] })).await.success);
-    let r = run_tool(&exec, "commit_code_to_branch", json!({ "repositoryId": gh_repo, "branchName": "ai/fix-branch", "changes": [{ "filePath": "a.txt", "content": "ok" }] })).await;
-    assert!(
-        r.success && r.text.contains("def456789012"),
-        "commit: {:?}",
-        r.error_message
-    );
+    let (tool, args) = commits("ai/fix-branch");
+    let r = run_tool(&exec, tool, args).await;
+    assert!(r.success, "commit: {:?}", r.error_message);
+    assert_eq!(github.text("ai/fix-branch", "a.txt").as_deref(), Some("ok"));
 
     // F. update_workflow
     assert!(!run_tool(&exec, "update_workflow", json!({})).await.success);

@@ -34,6 +34,8 @@ use crate::agentic::{
     RunEnd, ToolExecutionOutcome,
 };
 use crate::ai_context::{AiContextActivity, AiContextRule};
+use crate::code_changes::seen::{version_fingerprints, VersionFingerprints};
+use crate::code_reads::CodeReadOutput;
 use crate::external_mcp::toolkit::{
     servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpChanges, McpPurpose, McpRunToolkit,
 };
@@ -78,7 +80,7 @@ use super::page_infrastructure::{
 use super::prompt::{build_system_prompt, PromptInputs};
 use super::records_seen::{
     extract_records_seen_from_citations, latest_records_seen, mark_from_earlier_answers,
-    record_seen_for_tool_result, records_seen_in_turn, RecordSeen,
+    records_seen_in_turn, RecordSeen,
 };
 use super::store::{AskAiStore, FinishedAnswer, ProjectAiSettings, RunCounts, RunEvent};
 use super::tool_choice::{self, QuestionTools};
@@ -613,13 +615,17 @@ impl ObservabilityToolExecutor for TurnTools {
             None
         };
         let mut steps_shown = None;
+        let mut file_shown = None;
         let executed = if let Some((read, shown)) = workflow_read {
             steps_shown = shown;
             Ok(read)
         } else if let Some(read) = incidents_read {
             read
         } else if let Some(read) = code_read {
-            read
+            read.map(|mut read| {
+                file_shown = read.file.take();
+                read.into_outcome()
+            })
         } else {
             match self
                 .mcp
@@ -667,23 +673,24 @@ impl ObservabilityToolExecutor for TurnTools {
         // shown is what the egress line counts.
         let redacted = redact_tool_answer(tool_name, &outcome.text);
         let row_count = outcome.row_count.unwrap_or(0);
-        let record_seen = match steps_shown {
+        let mut record_seen = match steps_shown {
             Some(shown) => self.workflow_seen(&shown).await,
-            None => {
-                record_seen_for_tool_result(
-                    tool_name,
-                    arguments,
-                    &outcome.text,
-                    turn.action_context(Vec::new()).as_ref(),
-                )
-                .await
-            }
+            None => None,
+        };
+        let file_shown = match file_shown {
+            Some(file) => self.file_fingerprints().await.map(|by| (file, by)),
+            None => None,
         };
         let (citation_id, framed, bytes_sent, is_truncated) = {
             let mut tally = turn.tally.lock();
             let citation_id = format!("C{}", tally.citations.len() + 1);
             let (text, is_truncated) = fit_to_frame(&redacted.text, &citation_id, row_count);
             let bytes_sent = text.len();
+            if let Some((file, fingerprints)) = file_shown {
+                record_seen = file
+                    .seen(&fingerprints, is_truncated)
+                    .and_then(|seen| serde_json::to_value(seen).ok());
+            }
             let (label, target, hidden) = match outcome.details {
                 Some(details) => (details.label, details.target, details.redaction_count),
                 None => (citation_label(tool_name), None, 0),
@@ -776,11 +783,11 @@ impl TurnTools {
         &self,
         tool_name: &str,
         arguments: &Map<String, Value>,
-    ) -> Option<Result<ToolExecutionOutcome, String>> {
+    ) -> Option<Result<CodeReadOutput, String>> {
         let request = &self.turn.request;
         let mut props = request.props.clone();
         props.tenant_id = Some(request.project_id.to_string());
-        crate::code_reads::run(None, request.project_id, &props, tool_name, arguments).await
+        crate::code_reads::read(None, request.project_id, &props, tool_name, arguments).await
     }
 
     /// Runs one of the reads a workflow is built and changed with, as the person
@@ -864,6 +871,16 @@ impl TurnTools {
             &fingerprints,
         );
         serde_json::to_value(seen).ok()
+    }
+
+    /// What the version of a file that a read showed is kept by; none in a turn that makes no
+    /// actions, which holds no change to it. Without them the file counts as one never read.
+    async fn file_fingerprints(&self) -> Option<VersionFingerprints> {
+        let deps = self.turn.deps.actions.as_ref()?;
+        version_fingerprints(&deps.pool, &deps.service)
+            .await
+            .map_err(|error| tracing::error!("Ask AI: a file's version was not kept: {error}"))
+            .ok()
     }
 
     /// Runs a call a person approved on its card (`executeToolCall` from `runResumedTurn`), and
@@ -984,17 +1001,11 @@ impl TurnTools {
             RedactionOptions::default(),
         );
         let row_count = result.row_count;
-        let record_seen = match &result.record_seen {
+        // One record is kept as itself, several as a list.
+        let record_seen = match result.record_seen.as_deref() {
+            None | Some([]) => None,
+            Some([seen]) => serde_json::to_value(seen).ok(),
             Some(seen) => serde_json::to_value(seen).ok(),
-            None => {
-                record_seen_for_tool_result(
-                    tool_name,
-                    arguments,
-                    &result.text_for_llm,
-                    turn.action_context(Vec::new()).as_ref(),
-                )
-                .await
-            }
         };
         let (citation_id, framed, bytes_sent, is_truncated) = {
             let mut tally = turn.tally.lock();

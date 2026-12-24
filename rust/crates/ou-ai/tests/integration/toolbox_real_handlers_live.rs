@@ -13,11 +13,11 @@ use ou_ai::docs_tool_reads::{
 };
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
-    BranchCommitResult, ClickHouseQueryClient, CodeWriteBackend, CommitToBranchRequest,
-    HttpClickHouseQueryClient, OpenPullRequestRequest, OpenedPullRequestResult,
-    PgClickHouseToolExecutor, ToolCallerContext, TOOL_CREATES_NOT_WIRED_MESSAGE,
+    ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
+    TOOL_CREATES_NOT_WIRED_MESSAGE,
 };
 use ou_ai::{ObservabilityToolExecutor, ToolExecutionOutcome};
+use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{
     DbError, HookContext, InteractionProps, ModelHooks, OnUpdate, PgHookRegistry, PgService,
     PgServiceConfig, SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::code_host::{connect, repository, Hosts};
 use crate::record_defaults::told;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -122,41 +123,6 @@ impl DocsToolReader for StaticDocsReader {
                 },
             ],
             markdown: "# Website Monitor\n\n## Overview\n\nChecks URL uptime.\n\n## Criteria\n\nConfigure status code rules.\n".to_string(),
-        })
-    }
-}
-
-#[derive(Debug)]
-struct MockCodeWriter;
-
-#[async_trait]
-impl CodeWriteBackend for MockCodeWriter {
-    async fn open_pull_request(
-        &self,
-        req: OpenPullRequestRequest,
-    ) -> Result<OpenedPullRequestResult, String> {
-        Ok(OpenedPullRequestResult {
-            pull_request_number: 42,
-            pull_request_url: format!(
-                "https://github.com/{}/{}/pull/42",
-                req.organization_name, req.repository_name
-            ),
-            branch_name: "oneuptime-ai/fix-42".to_string(),
-            commit_sha: "abc123def456".to_string(),
-        })
-    }
-
-    async fn commit_to_branch(
-        &self,
-        req: CommitToBranchRequest,
-    ) -> Result<BranchCommitResult, String> {
-        Ok(BranchCommitResult {
-            branch_name: req.branch_name,
-            commit_sha: "deadbeef0001".to_string(),
-            commit_url: Some(format!(
-                "https://github.com/{}/{}/commit/deadbeef0001",
-                req.organization_name, req.repository_name
-            )),
         })
     }
 }
@@ -1272,14 +1238,8 @@ async fn live_pg_write_tools_enforce_rbac_and_persist_real_effects() -> TestResu
     .bind(pb_on).bind(pb_off).bind(project_id).execute(&pool).await?;
 
     // CodeRepository (GitHub + bare Git)
-    let gh_repo = Uuid::new_v4();
-    let git_repo = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "CodeRepository" ("_id", version, "projectId", name, slug, "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName")
-           VALUES ($1, 1, $3, 'app-repo', $4, 'GitHub', 'acme', 'backend', 'main'),
-                  ($2, 1, $3, 'bare-git', $5, 'Git', 'acme', 'bare', 'main')"#,
-    )
-    .bind(gh_repo).bind(git_repo).bind(project_id).bind(format!("gh-{gh_repo}")).bind(format!("git-{git_repo}")).execute(&pool).await?;
+    let gh_repo = connect(&pool, project_id, CodeRepositoryType::GitHub).await?;
+    let git_repo = repository(&pool, project_id, CodeRepositoryType::Git, None, None).await?;
 
     // Workflow
     let wf_id = Uuid::new_v4();
@@ -1304,8 +1264,7 @@ async fn live_pg_write_tools_enforce_rbac_and_persist_real_effects() -> TestResu
             .with_record_writer(
                 Arc::clone(&service),
                 props_with_perms(project_id, user_id, &["ProjectOwner"]),
-            )
-            .with_code_writer(Arc::new(MockCodeWriter));
+            );
 
     // 1 & 2. add_incident_affected_resources + add_alert_affected_resources (blocks cross-tenant host!)
     let run = async |tool: &str, args: Value| told(&exec, project_id, tool, args).await;
@@ -1357,71 +1316,60 @@ async fn live_pg_write_tools_enforce_rbac_and_persist_real_effects() -> TestResu
     let started = play(pb_on).await?;
     assert!(started.starts_with("Started the playbook "), "{started}");
 
-    // 4 & 5. open_code_pull_request + commit_code_to_branch (enforces default branch & traversal)
-    assert!(exec
-        .execute_observability_tool(
-            &pid,
-            "commit_code_to_branch",
-            &args_map(json!({
-                "repositoryId": gh_repo,
-                "branchName": "main",
-                "changes": [{ "filePath": "src/a.rs", "content": "fn a() {}" }]
-            })),
-        )
-        .await
-        .is_err());
-    assert!(exec
-        .execute_observability_tool(
-            &pid,
-            "open_code_pull_request",
-            &args_map(json!({
-                "repositoryId": gh_repo,
-                "title": "Bad traversal",
-                "changes": [{ "filePath": "../etc/passwd", "content": "nope" }]
-            })),
-        )
-        .await
-        .is_err());
-    assert!(exec
-        .execute_observability_tool(
-            &pid,
-            "open_code_pull_request",
-            &args_map(json!({
-                "repositoryId": git_repo,
-                "title": "Bare git",
-                "changes": [{ "filePath": "src/a.rs", "content": "fn a() {}" }]
-            })),
-        )
-        .await
-        .is_err());
-    let pr = exec
-        .execute_observability_tool(
-            &pid,
-            "open_code_pull_request",
-            &args_map(json!({
-                "repositoryId": gh_repo,
-                "title": "Fix nil check",
-                "changes": [{ "filePath": "src/checkout.rs", "content": "pub fn ok() {}" }]
-            })),
-        )
-        .await?;
-    assert!(
-        pr.text.contains("github.com/acme/backend/pull/42"),
-        "{}",
-        pr.text
+    // 4 & 5. open_code_pull_request + commit_code_to_branch (never the default branch, a path out
+    // of the repository or a server without pull requests)
+    // An open critical incident would freeze the project's code.
+    sqlx::query(
+        r#"UPDATE "IncidentSeverity" SET "name" = 'Minor', "slug" = "_id"::text, "order" = 2"#,
+    )
+    .execute(&pool)
+    .await?;
+    let hosts = Hosts::install(&pool, &service).await?;
+    let github = hosts.on(CodeRepositoryType::GitHub);
+    let commits = async |branch: &str, content: &str| {
+        let args = json!({
+            "repositoryId": gh_repo,
+            "branchName": branch,
+            "commitMessage": "Check for nothing",
+            "changes": [{ "filePath": "src/checkout.rs", "content": content }]
+        });
+        run("commit_code_to_branch", args).await
+    };
+    let opens = async |repository: Uuid, path: &str| {
+        let args = json!({
+            "repositoryId": repository,
+            "title": "Fix nil check",
+            "description": "Checkout failed when there was no cart.",
+            "changes": [{ "filePath": path, "content": "pub fn ok() {}" }]
+        });
+        run("open_code_pull_request", args).await
+    };
+    for (refused, why) in [
+        (
+            commits("main", "pub fn ok() {}").await,
+            "is the default branch of acme/shop",
+        ),
+        (opens(gh_repo, "../etc/passwd").await, "../etc/passwd"),
+        (
+            opens(git_repo, "src/checkout.rs").await,
+            "is a plain Git repository",
+        ),
+    ] {
+        let told = refused.err().ok_or(why)?;
+        assert!(told.contains(why), "{told}");
+    }
+    assert_eq!(github.branches(), ["main"]);
+    let pr = opens(gh_repo, "src/checkout.rs").await?;
+    let opened = github.pull_requests();
+    let head = &opened.first().ok_or("none was opened")?.head;
+    assert!(pr.contains(&format!("branch: {head} → main")), "{pr}");
+    let commit = commits(head, "pub fn ok2() {}").await?;
+    let made = github.head(head).ok_or("no head")?;
+    assert!(commit.contains(&made), "{commit}");
+    assert_eq!(
+        github.text(head, "src/checkout.rs").as_deref(),
+        Some("pub fn ok2() {}")
     );
-    let commit = exec
-        .execute_observability_tool(
-            &pid,
-            "commit_code_to_branch",
-            &args_map(json!({
-                "repositoryId": gh_repo,
-                "branchName": "oneuptime-ai/fix-42",
-                "changes": [{ "filePath": "src/checkout.rs", "content": "pub fn ok2() {}" }]
-            })),
-        )
-        .await?;
-    assert!(commit.text.contains("deadbeef0001"), "{}", commit.text);
 
     // 6. update_workflow validates draft & persists through PgService
     assert!(run(

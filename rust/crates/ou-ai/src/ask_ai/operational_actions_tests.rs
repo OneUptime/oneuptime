@@ -6,11 +6,12 @@ use uuid::Uuid;
 
 use super::*;
 use crate::setup_actions::plan_limits::PlanLimits;
+use crate::setup_actions::{ActionFailure, SetupActionContext};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
-fn operational_action_titles_failure_mapping_and_metadata_cover_every_branch() {
+fn every_operational_action_has_a_title_with_and_without_arguments() {
     let empty = Map::new();
     let populated = Map::from_iter([
         ("title".to_string(), json!("DB Down")),
@@ -38,36 +39,6 @@ fn operational_action_titles_failure_mapping_and_metadata_cover_every_branch() {
         assert!(operational_action(action.name()).is_some());
     }
     assert!(operational_action("no_such_action").is_none());
-    assert_eq!(title_for("custom_other", &empty).english(), "custom_other");
-
-    assert!(matches!(
-        map_tool_failure("You do not have permissions".to_string()),
-        ActionFailure::NotAuthorized(_)
-    ));
-    assert!(matches!(
-        map_tool_failure("Not authorized to access".to_string()),
-        ActionFailure::NotAuthorized(_)
-    ));
-    assert!(matches!(
-        map_tool_failure("Permission denied".to_string()),
-        ActionFailure::NotAuthorized(_)
-    ));
-    assert!(matches!(
-        map_tool_failure("Action is not allowed".to_string()),
-        ActionFailure::NotAuthorized(_)
-    ));
-    assert!(matches!(
-        map_tool_failure("Payment required to continue".to_string()),
-        ActionFailure::PaymentRequired(_)
-    ));
-    assert!(matches!(
-        map_tool_failure("Upgrade your plan".to_string()),
-        ActionFailure::PaymentRequired(_)
-    ));
-    assert!(matches!(
-        map_tool_failure("Invalid UUID".to_string()),
-        ActionFailure::BadData(_)
-    ));
 }
 
 #[tokio::test]

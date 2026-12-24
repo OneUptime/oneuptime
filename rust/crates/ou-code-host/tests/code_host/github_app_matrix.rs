@@ -352,10 +352,13 @@ async fn code_writer_covers_branches_files_blobs_commits_conflicts_and_errors() 
         blob_sha: Some("stale-sha".to_string()),
         last_commit_id: None,
     }];
-    assert!(writer
+    let moved = writer
         .commit_files("fix", "msg", &files, &stale_expected)
-        .await
-        .is_err());
+        .await;
+    assert!(
+        matches!(&moved, Err(GitHubAppError::FilesMoved { file_paths, .. }) if file_paths == &["src/app.ts"]),
+        "{moved:?}"
+    );
 
     // commit_files: truncated tree resolves missing paths via Contents API instead of skipping checks
     *state

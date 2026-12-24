@@ -2,7 +2,7 @@
 //! `security_event_summary`, `security_entity_activity`) and hour-of-week metric baseline
 //! anomaly detection (`baseline_anomaly`) (`#16084`).
 
-use super::rollback_and_code_writes::parse_ch_timestamp;
+use super::change_rollback::parse_ch_timestamp;
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};
