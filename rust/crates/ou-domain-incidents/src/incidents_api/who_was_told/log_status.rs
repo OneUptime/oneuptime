@@ -7,7 +7,7 @@ use serde::Serialize;
 
 /// A log of notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(super) enum LogKind {
+pub(crate) enum LogKind {
     Email,
     #[serde(rename = "SMS")]
     Sms,
@@ -22,7 +22,7 @@ pub(super) enum LogKind {
 
 /// Where a notification stands (`OnCallTestPageDeliveryStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(super) enum Delivery {
+pub(crate) enum Delivery {
     /// Handed over, and nothing has come back yet.
     Sending,
     /// Its provider took it.
@@ -38,7 +38,7 @@ pub(super) enum Delivery {
 
 /// What a log's message says that changes what its status means (`NotificationLogStatusLine`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(super) enum StatusLine {
+pub(crate) enum StatusLine {
     /// The server's own SMS and call gateway took it, which says nothing after that.
     SentToGateway,
     /// Somebody picked up.
@@ -46,7 +46,7 @@ pub(super) enum StatusLine {
 }
 
 impl LogKind {
-    pub(super) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Email,
         Self::Sms,
         Self::Call,
@@ -61,7 +61,7 @@ impl LogKind {
 impl Delivery {
     /// Where the notification stands whose log has `status`. A status that is not one of the
     /// log's has failed: nobody is said to be told who may not be.
-    pub(super) fn of(kind: LogKind, status: &str, line: Option<StatusLine>) -> Self {
+    pub(crate) fn of(kind: LogKind, status: &str, line: Option<StatusLine>) -> Self {
         use LogKind::{Call, Email, Sms, Telegram, WhatsApp};
         match (kind, status) {
             (Sms, "Sending") | (WhatsApp | Telegram, "Queued") => Self::Sending,
@@ -80,14 +80,14 @@ impl Delivery {
     }
 
     /// Whether it went out. A call that nobody answered did.
-    pub(super) fn is_out(self) -> bool {
+    pub(crate) fn is_out(self) -> bool {
         matches!(self, Self::Sent | Self::Delivered | Self::NotAnswered)
     }
 }
 
 impl StatusLine {
     /// What `message` says of the `status` beside it.
-    pub(super) fn of(kind: LogKind, status: &str, message: Option<&str>) -> Option<Self> {
+    pub(crate) fn of(kind: LogKind, status: &str, message: Option<&str>) -> Option<Self> {
         let is_call = (kind, status) == (LogKind::Call, "Success");
         if is_call && read_call_outcome(message) == Some(CallOutcomeLine::Answered) {
             return Some(Self::Answered);

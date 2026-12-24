@@ -511,7 +511,7 @@ impl PgOnCallStore {
 }
 
 #[derive(Clone, Copy)]
-enum MaskedIdentifierKind {
+pub(crate) enum MaskedIdentifierKind {
     Email,
     Phone,
     Handle,
@@ -519,7 +519,7 @@ enum MaskedIdentifierKind {
 
 /// Masks a personal notification identifier as Node's `OnCallReadinessService.maskIdentifier`
 /// does, never double-masking values that already contain `•••`.
-fn mask_identifier(value: Option<&str>, kind: MaskedIdentifierKind) -> String {
+pub(crate) fn mask_identifier(value: Option<&str>, kind: MaskedIdentifierKind) -> String {
     let trimmed = value.map(str::trim).unwrap_or("");
     if trimmed.is_empty() {
         return IDENTIFIER_MASK.to_string();

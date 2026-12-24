@@ -13,7 +13,7 @@ mod who_is_told;
 mod who_is_told_draft;
 mod who_is_told_pg;
 mod who_is_told_serialize;
-mod who_was_told;
+pub(crate) mod who_was_told;
 
 use affected_resources::search_affected_resources;
 use ai_activity::*;

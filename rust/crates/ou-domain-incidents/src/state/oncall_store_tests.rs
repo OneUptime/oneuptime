@@ -214,6 +214,8 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
             project_id: proj.clone(),
             monitor_id: mon_id.clone(),
             event_key: "ev".to_string(),
+            criteria_name: "Is offline".to_string(),
+            declared_after_minutes: Some(5),
             started_by_user_id: user_id.clone(),
             started_at: now,
             execution_log_ids: vec![exec_id.clone()],

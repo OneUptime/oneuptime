@@ -21,6 +21,11 @@ impl PgOnCallStore {
             r#"SELECT jsonb_build_object('id', e."testPageFireDrillId", 'projectId', MIN(e."projectId"::text),
                    'monitorId', MIN(e."testPageFireDrillMonitorId"::text),
                    'eventKey', COALESCE(MIN(e."testPageFireDrillFailure"->>'eventKey'), ''),
+                   'criteriaName', COALESCE(MIN(e."testPageFireDrillFailure"->>'criteriaName'), ''),
+                   'declaredAfterMinutes', MIN(CASE
+                       WHEN jsonb_typeof(e."testPageFireDrillFailure"->'declaredAfterMinutes') = 'number'
+                       THEN floor((e."testPageFireDrillFailure"->>'declaredAfterMinutes')::numeric)
+                   END),
                    'startedByUserId', COALESCE(MIN(e."createdByUserId"::text), ''),
                    'startedAt', MIN(e."createdAt"),
                    'executionLogIds', jsonb_agg(e."_id" ORDER BY e."createdAt", e."_id"))
@@ -47,7 +52,10 @@ impl PgOnCallStore {
         sqlx::query(
             r#"UPDATE "OnCallDutyPolicyExecutionLog" SET "testPageFireDrillId" = $2,
                    "testPageFireDrillMonitorId" = $3,
-                   "testPageFireDrillFailure" = jsonb_build_object('eventKey', $4::text),
+                   "testPageFireDrillFailure" = jsonb_strip_nulls(jsonb_build_object(
+                       'eventKey', $4::text, 'criteriaName', $6::text,
+                       'declaredAfterMinutes', $7::bigint
+                   )),
                    "createdByUserId" = COALESCE("createdByUserId", $5), "updatedAt" = now(),
                    "version" = "version" + 1
                WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
@@ -57,6 +65,8 @@ impl PgOnCallStore {
         .bind(id_to_write(&drill.monitor_id)?)
         .bind(&drill.event_key)
         .bind(optional_id(Some(&drill.started_by_user_id))?)
+        .bind(&drill.criteria_name)
+        .bind(drill.declared_after_minutes)
         .execute(&self.pool)
         .await
         .map_err(failed)?;

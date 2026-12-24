@@ -287,7 +287,7 @@ const TEST_PAGE_SENT_TO_FIRST_LEVEL_MESSAGE: &str =
 
 /// How a test of the first level alone ends that reached nobody there
 /// (`ON_CALL_TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE`).
-const TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE: &str =
+pub(crate) const TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE: &str =
     "Test ended: the first escalation level reached nobody. Each person's line says why.";
 
 /// How a test page ends that nobody answered in time
@@ -297,7 +297,7 @@ pub(crate) const TEST_PAGE_ENDED_UNANSWERED_MESSAGE: &str =
 
 /// How a test of every level ends that nobody acknowledged
 /// (`ON_CALL_TEST_PAGE_WENT_THROUGH_EVERY_LEVEL_MESSAGE`).
-const TEST_PAGE_WENT_THROUGH_EVERY_LEVEL_MESSAGE: &str =
+pub(crate) const TEST_PAGE_WENT_THROUGH_EVERY_LEVEL_MESSAGE: &str =
     "Test ended: it went through every escalation level and nobody acknowledged it.";
 
 /// What a page says that nothing came of, of a level called `level_name` when a level paged them.
@@ -986,5 +986,8 @@ use actions::*;
 pub(crate) use actions::{AnsweredPage, RECORD_LEFT_OPEN_MESSAGE};
 pub(crate) use level_wait::{minutes_waited, LevelWait};
 pub use pass_on_words::{pass_on_refusal, PassOnReader, PassOnWords};
-pub(crate) use targets::NOT_A_PROJECT_MEMBER_LINE;
 use targets::{NamedTargets, PagedThrough, SkipReason, SkippedTarget, TargetPerson, TargetStep};
+pub(crate) use targets::{
+    EMPTY_TEAM_LINE, NOBODY_NEXT_IN_ROTATION_LINE, NOBODY_ON_CALL_IN_SCHEDULE_LINE,
+    NOT_A_PROJECT_MEMBER_LINE,
+};

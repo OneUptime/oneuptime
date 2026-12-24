@@ -1,14 +1,20 @@
-//! What became of a test page (`OnCallTestPageService.getResult`): whom it paged on each level
-//! and through what, each message it sent them and how that one stands, and who acknowledged
-//! it, from where and how fast.
+//! What became of a test page (`OnCallTestPageService.getResult`): where it stands, who
+//! acknowledged it, by what and how fast, and for each line of its run whom it paged or why
+//! nobody, with what became of every message it sent them.
 //!
 //! It is what the Dashboard draws the result of a test page from, and what Ask AI answers from
 //! when it is asked about a test page that was sent from an answer of its own, and records one
 //! on that answer by (`crate::ai_tool_reads`): who may read it is decided here, for all of them.
 
+use super::test_page_line::{Fix, LineCode, LineNames};
 use super::*;
+use crate::escalation::TEST_PAGE_ANSWER_MINUTES;
+use crate::incidents_api::who_was_told::log_status::{Delivery, LogKind, StatusLine};
 use crate::incidents_api::{assert_record_readable_via_pg, TableAccess};
-use crate::state::OnCallStore;
+use crate::paging_feed::channels::OnCallPageChannel;
+use crate::paging_feed::text::{STEP_ACKNOWLEDGED, STEP_ERROR, STEP_SKIPPED};
+use crate::pg::{mask_identifier, MaskedIdentifierKind};
+use crate::state::{OnCallStore, PageMessage};
 use ou_db_pg::DatabaseRequestType;
 use ou_schema_ir::table_permissions as ir_table_permissions;
 use serde_json::Map;
@@ -18,6 +24,289 @@ const RUN_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::ON_CALL_DUTY_POLICY_EXECUTION_LOG,
     DatabaseRequestType::Read,
 );
+
+/// Where a test stands, and who acknowledged it (`OnCallTestPageResultSummary`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TestPageSummary {
+    execution_log_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_name: Option<String>,
+    status: &'static str,
+    started_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    #[serde(flatten)]
+    answer: Option<TestPageAnswer>,
+}
+
+/// Who acknowledged a test, by which channel, and how long after that message went out, or after
+/// the test began when no message of it keeps the answer.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TestPageAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acknowledged_by_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acknowledged_channel: Option<OnCallPageChannel>,
+    acknowledged_after_seconds: i64,
+}
+
+/// What became of a test (`OnCallTestPageResult`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TestPageResult {
+    #[serde(flatten)]
+    summary: TestPageSummary,
+    kind: &'static str,
+    record_kind: String,
+    /// Empty once the severity is gone.
+    severity_name: String,
+    walks_escalation: bool,
+    status_message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status_message_code: Option<LineCode>,
+    steps: Vec<Step>,
+}
+
+/// One line of its run (`OnCallTestPageStep`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Step {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level_order: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    team_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    covering_for_name: Option<String>,
+    status: &'static str,
+    status_message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status_message_code: Option<LineCode>,
+    deliveries: Vec<Message>,
+}
+
+/// One message it sent (`OnCallTestPageDelivery`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Message {
+    id: String,
+    channel: Option<OnCallPageChannel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
+    status: MessageStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    log_status: Option<LogReading>,
+    status_message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status_message_code: Option<LineCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fix: Option<Fix>,
+    can_acknowledge: bool,
+    sent_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acknowledged_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+enum MessageStatus {
+    /// Its person acknowledged the test from it.
+    Acknowledged,
+    #[serde(untagged)]
+    Is(Delivery),
+}
+
+/// What the log of a message says of it, as the Dashboard draws the log
+/// (`NotificationLogStatusReading`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct LogReading {
+    kind: LogKind,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<StatusLine>,
+}
+
+/// The names of whom and what a run paged.
+#[derive(Debug, Default)]
+struct Names {
+    people: HashMap<String, String>,
+    levels: HashMap<String, String>,
+    teams: HashMap<String, String>,
+    schedules: HashMap<String, String>,
+}
+
+impl Names {
+    /// The names of all that `run` and `lines`, its own, tell of.
+    async fn read(
+        store: &dyn OnCallStore,
+        run: &ExecutionLogRecord,
+        lines: &[ExecutionLogTimelineRecord],
+    ) -> Result<Self, DomainError> {
+        let mut names = Self::default();
+        let people = lines
+            .iter()
+            .flat_map(|line| [&line.alerted_user_id, &line.overrided_by_user_id])
+            .chain([&run.acknowledged_by_user_id]);
+        names.people = names_of_people(store, people.map(Option::as_deref)).await;
+        if is_of_policy(run) {
+            names.levels = store
+                .list_escalation_rules(&run.on_call_duty_policy_id)
+                .await?
+                .into_iter()
+                .map(|level| (level.id.to_lowercase(), level.name))
+                .collect();
+        }
+        for id in distinct(lines.iter().map(|line| line.team_id.as_deref())) {
+            if let Some(team) = store.get_team(&id).await? {
+                names.teams.insert(id, team.name);
+            }
+        }
+        for id in distinct(lines.iter().map(|line| line.schedule_id.as_deref())) {
+            if let Some(schedule) = store.get_schedule(&id).await? {
+                names.schedules.insert(id, schedule.name);
+            }
+        }
+        Ok(names)
+    }
+
+    /// Whoever has `id`; by the id itself when their account is gone.
+    fn person(&self, id: Option<&String>) -> Option<String> {
+        name_in(&self.people, id).or_else(|| id.cloned())
+    }
+}
+
+/// The ids among `ids`, each once.
+fn distinct<'a>(ids: impl Iterator<Item = Option<&'a str>>) -> BTreeSet<String> {
+    ids.flatten().map(str::to_lowercase).collect()
+}
+
+/// What `people` are called, those who left the project since too. Whoever's name cannot be read
+/// is called by their id: the result still says how their messages stand.
+pub(super) async fn names_of_people<'a>(
+    store: &dyn OnCallStore,
+    people: impl Iterator<Item = Option<&'a str>>,
+) -> HashMap<String, String> {
+    let people = Vec::from_iter(distinct(people));
+    let read = store.read_people(&people).await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "Could not read the names of the people of a test page");
+        HashMap::new()
+    });
+    read.into_iter()
+        .filter_map(|(id, person)| Some((id.to_lowercase(), person.name?)))
+        .collect()
+}
+
+fn name_in(names: &HashMap<String, String>, id: Option<&String>) -> Option<String> {
+    names
+        .get(&id?.to_lowercase())
+        .filter(|name| !name.trim().is_empty())
+        .cloned()
+}
+
+fn is_of_policy(run: &ExecutionLogRecord) -> bool {
+    !run.on_call_duty_policy_id.trim().is_empty()
+}
+
+/// Whether `run` is acknowledged, still pages, failed or is over (`OnCallTestPageStatus`).
+fn status_of(run: &ExecutionLogRecord) -> &'static str {
+    if run.acknowledged_at.is_some() {
+        return "Acknowledged";
+    }
+    match run.status {
+        OnCallDutyPolicyStatus::Scheduled
+        | OnCallDutyPolicyStatus::Started
+        | OnCallDutyPolicyStatus::Executing
+        | OnCallDutyPolicyStatus::Waiting => "Paging",
+        OnCallDutyPolicyStatus::Error => "Failed",
+        OnCallDutyPolicyStatus::ExecutionCompleted
+        | OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified => "Ended",
+    }
+}
+
+/// The message from which whoever acknowledged `run` did so first.
+fn answered_message<'a>(
+    run: &ExecutionLogRecord,
+    messages: &'a [PageMessage],
+) -> Option<&'a PageMessage> {
+    let by = run.acknowledged_by_user_id.as_deref();
+    messages
+        .iter()
+        .filter(|message| message.acknowledged_at.is_some())
+        .filter(|message| by.is_none_or(|by| by.eq_ignore_ascii_case(&message.user_id)))
+        .min_by_key(|message| message.acknowledged_at)
+}
+
+impl TestPageSummary {
+    /// Where `run` stands, whose pages sent `messages` and whose people are called `people`.
+    pub(super) async fn of(
+        state: &IncidentsDomainState,
+        run: &ExecutionLogRecord,
+        messages: &[PageMessage],
+        people: &HashMap<String, String>,
+    ) -> Result<Self, DomainError> {
+        let store = &state.oncall_store;
+        let policy_id = is_of_policy(run).then(|| run.on_call_duty_policy_id.clone());
+        let policy_name = match &policy_id {
+            Some(id) => store.get_policy(id).await?.map(|policy| policy.name),
+            None => None,
+        };
+        let answer = run.acknowledged_at.map(|at| {
+            let from = answered_message(run, messages);
+            let sent_at = from.map_or(run.created_at, |message| message.created_at);
+            let waited = (at - sent_at).num_milliseconds().max(0);
+            TestPageAnswer {
+                acknowledged_by_name: name_in(people, run.acknowledged_by_user_id.as_ref()),
+                acknowledged_channel: from.and_then(|message| message.channel),
+                acknowledged_after_seconds: (waited + 500) / 1000,
+            }
+        });
+        Ok(Self {
+            execution_log_id: run.id.clone(),
+            policy_id,
+            policy_name,
+            status: status_of(run),
+            started_at: run.created_at,
+            ends_at: run.created_at + Duration::minutes(TEST_PAGE_ANSWER_MINUTES),
+            answer,
+        })
+    }
+}
+
+/// What the project calls the severity that `run` stands in for; empty once it is gone.
+pub(super) async fn severity_name_of(
+    state: &IncidentsDomainState,
+    run: &ExecutionLogRecord,
+) -> Result<String, DomainError> {
+    let Some(severity) = run.test_page_severity_id.as_deref() else {
+        return Ok(String::new());
+    };
+    let name = state
+        .incidents_store
+        .find_project_severity(&run.project_id, record_kind_of(run), severity)
+        .await?;
+    Ok(name.unwrap_or_default())
+}
+
+/// What `run` stands in for: `Incident` or `Alert`.
+pub(super) fn record_kind_of(run: &ExecutionLogRecord) -> &str {
+    run.test_page_record_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or("Incident")
+}
 
 /// `GET /on-call-test-page/result/:executionLogId`: what became of a test page, for a
 /// signed-in member (`OnCallTestPageAPI.ts`).
@@ -48,11 +337,13 @@ pub(crate) async fn read_test_page_result(
         .await?
         .filter(|run| run.project_id.eq_ignore_ascii_case(&project_id) && run.is_test_page)
         .ok_or_else(no_test_page)?;
-    let pages = store.list_pages_of_run(&run.id).await?;
+    let messages = store.list_page_messages(&run).await?;
     let lines = store.list_execution_log_timelines(&run.id).await?;
-    let is_reader = |id: Option<&str>| is_same_id(id, Some(&user_id));
+    let is_reader = |id: Option<&str>| id.is_some_and(|id| id.eq_ignore_ascii_case(&user_id));
     let sent_it = is_reader(run.started_by_user_id.as_deref());
-    let was_paged = pages.iter().any(|page| is_reader(Some(&page.user_id)))
+    let was_paged = messages
+        .iter()
+        .any(|message| is_reader(Some(&message.user_id)))
         || lines
             .iter()
             .any(|line| is_reader(line.alerted_user_id.as_deref()));
@@ -60,61 +351,20 @@ pub(crate) async fn read_test_page_result(
         assert_finds_run(state, props, &project_id, &run.id).await?;
     }
 
-    let messages = store.list_notifications_of_run(&run.id).await?;
-    let names = Names::of(store, &run, &lines).await?;
-    let steps: Vec<Value> = lines
-        .iter()
-        .map(|line| {
-            let deliveries: Vec<Value> = messages
-                .iter()
-                .filter(|message| line_of(message, &pages, &lines) == Some(line.id.as_str()))
-                .map(delivery_of)
-                .collect();
-            step_of(line, deliveries, &names)
-        })
-        .collect();
-
-    let record_kind = run
-        .test_page_record_kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|kind| !kind.is_empty())
-        .unwrap_or("Incident");
-    let severity_name = match run.test_page_severity_id.as_deref() {
-        Some(severity) => {
-            state
-                .incidents_store
-                .find_project_severity(&project_id, record_kind, severity)
-                .await?
-        }
-        None => None,
-    }
-    .unwrap_or_else(|| "Critical".to_string());
-
-    let mut result = Map::new();
-    result.insert("executionLogId".to_string(), json!(run.id));
-    result.insert("kind".to_string(), json!(kind_of(&run, &lines)));
-    if is_of_policy(&run) {
-        result.insert("policyId".to_string(), json!(run.on_call_duty_policy_id));
-    }
-    if let Some(name) = &names.policy {
-        result.insert("policyName".to_string(), json!(name));
-    }
-    result.insert("recordKind".to_string(), json!(record_kind));
-    result.insert("severityName".to_string(), json!(severity_name));
-    result.insert("walksEscalation".to_string(), json!(run.walks_escalation));
-    result.insert("status".to_string(), json!(test_page_status_of(&run)));
-    result.insert("statusMessage".to_string(), json!(run.status_message));
-    result.insert("startedAt".to_string(), json!(run.created_at));
-    result.insert(
-        "endsAt".to_string(),
-        json!(run.created_at + Duration::minutes(15)),
-    );
-    result.append(&mut acknowledgement_of(&run, &messages, &names));
-    result.insert("steps".to_string(), Value::Array(steps));
-    // Compat keys for legacy Rust callers/tests.
-    result.insert("executionLog".to_string(), json!(run));
-    result.insert("timelines".to_string(), json!(lines));
+    let names = Names::read(store, &run, &lines).await?;
+    let result = TestPageResult {
+        summary: TestPageSummary::of(state, &run, &messages, &names.people).await?,
+        kind: kind_of(&run, &lines),
+        record_kind: record_kind_of(&run).to_string(),
+        severity_name: severity_name_of(state, &run).await?,
+        walks_escalation: run.walks_escalation,
+        status_message_code: LineCode::of_run(&run.status_message),
+        steps: steps_of(&lines, &messages, &names, &user_id),
+        status_message: run.status_message,
+    };
+    let Value::Object(result) = json!(result) else {
+        return Err(no_test_page());
+    };
     Ok(result)
 }
 
@@ -140,238 +390,183 @@ async fn assert_finds_run(
     assert_record_readable_via_pg(state, props, project_id, table, run_id, no_test_page).await
 }
 
-/// Whether a test was a policy's own, and not one to a person.
-fn is_of_policy(run: &ExecutionLogRecord) -> bool {
-    !run.on_call_duty_policy_id.trim().is_empty()
-}
-
-/// Whom a test was for (`getKindOf`): a policy, another member, or, when it paged nobody else,
-/// whoever sent it.
+/// Whom a test was for: a policy's levels, whoever sent it, or a member
+/// (`OnCallTestPageKind`).
 fn kind_of(run: &ExecutionLogRecord, lines: &[ExecutionLogTimelineRecord]) -> &'static str {
     let sender = run.started_by_user_id.as_deref();
-    let paged_somebody_else = lines
+    let is_for_somebody_else = lines
         .iter()
-        .filter(|line| line.alerted_user_id.is_some())
-        .any(|line| !is_same_id(line.alerted_user_id.as_deref(), sender));
+        .filter_map(|line| line.alerted_user_id.as_deref())
+        .any(|user| !sender.is_some_and(|sender| sender.eq_ignore_ascii_case(user)));
     if is_of_policy(run) {
         "Policy"
-    } else if paged_somebody_else {
+    } else if is_for_somebody_else {
         "Member"
     } else {
         "Self"
     }
 }
 
-/// Whether two ids are one, or neither is there.
-fn is_same_id(one: Option<&str>, other: Option<&str>) -> bool {
-    match (one, other) {
-        (Some(one), Some(other)) => one.eq_ignore_ascii_case(other),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-/// The names a result is told with.
-#[derive(Debug, Default)]
-struct Names {
-    /// The policy's.
-    policy: Option<String>,
-    /// Its levels', by the id of each.
-    levels: HashMap<String, String>,
-    /// The people's, by the id of each.
-    people: HashMap<String, String>,
-    /// The teams' people were paged through, by the id of each.
-    teams: HashMap<String, String>,
-    /// The schedules' people were paged through, by the id of each.
-    schedules: HashMap<String, String>,
-}
-
-impl Names {
-    /// The names of all that `run` and `lines`, its own, tell of.
-    async fn of(
-        store: &dyn OnCallStore,
-        run: &ExecutionLogRecord,
-        lines: &[ExecutionLogTimelineRecord],
-    ) -> Result<Self, DomainError> {
-        let mut names = Self::default();
-        if is_of_policy(run) {
-            let policy_id = &run.on_call_duty_policy_id;
-            names.policy = store.get_policy(policy_id).await?.map(|policy| policy.name);
-            names.levels = store
-                .list_escalation_rules(policy_id)
-                .await?
-                .into_iter()
-                .map(|level| (level.id.to_lowercase(), level.name))
-                .collect();
-        }
-        let people: BTreeSet<String> = lines
-            .iter()
-            .flat_map(|line| [&line.alerted_user_id, &line.overrided_by_user_id])
-            .chain([&run.acknowledged_by_user_id])
-            .flatten()
-            .map(|id| id.to_lowercase())
-            .collect();
-        // A person whose name cannot be read is called by their id: the result still says how
-        // their messages stand.
-        names.people = store
-            .resolve_user_profiles(&run.project_id, &Vec::from_iter(people))
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(id, person)| Some((id.to_lowercase(), person.name.or(person.email)?)))
-            .collect();
-        for id in distinct(lines.iter().map(|line| line.team_id.as_deref())) {
-            if let Some(team) = store.get_team(&id).await? {
-                names.teams.insert(id, team.name);
-            }
-        }
-        for id in distinct(lines.iter().map(|line| line.schedule_id.as_deref())) {
-            if let Some(schedule) = store.get_schedule(&id).await? {
-                names.schedules.insert(id, schedule.name);
-            }
-        }
-        Ok(names)
-    }
-}
-
-/// The ids among `ids`, each once.
-fn distinct<'a>(ids: impl Iterator<Item = Option<&'a str>>) -> BTreeSet<String> {
-    ids.flatten().map(str::to_lowercase).collect()
-}
-
-/// The name of `id` among `names`.
-fn name_of(names: &HashMap<String, String>, id: Option<&str>) -> Option<String> {
-    names.get(&id?.to_lowercase()).cloned()
-}
-
-/// The line of the run that a message was sent for: the one that paged its person when its page
-/// was written, the newest then - somebody who is on two levels is paged by each - or, when that
-/// cannot be told, the first about them.
-fn line_of<'a>(
-    message: &UserOnCallLogTimelineRecord,
-    pages: &[UserOnCallLogRecord],
-    lines: &'a [ExecutionLogTimelineRecord],
-) -> Option<&'a str> {
-    let mut about_them = lines
-        .iter()
-        .filter(|line| is_same_id(line.alerted_user_id.as_deref(), Some(&message.user_id)));
-    let first = about_them.clone().next();
-    let page = pages
-        .iter()
-        .find(|page| page.id.eq_ignore_ascii_case(&message.user_on_call_log_id));
-    page.and_then(|page| {
-        about_them.rfind(|line| {
-            line.created_at <= page.created_at
-                && is_same_id(
-                    line.escalation_rule_id.as_deref(),
-                    page.escalation_rule_id.as_deref(),
-                )
-        })
-    })
-    .or(first)
-    .map(|line| line.id.as_str())
-}
-
-/// One line of a test, as its result shows it (`toStep`), with the messages it sent.
-fn step_of(line: &ExecutionLogTimelineRecord, deliveries: Vec<Value>, names: &Names) -> Value {
-    let status = match line.status.as_str() {
-        "Successfully Acknowledged" => "Acknowledged",
-        "Skipped" => "Skipped",
-        "Error" => "Failed",
-        _ => "Paged",
-    };
-    let person = line.alerted_user_id.as_deref();
-    let mut step = Map::new();
-    step.insert("id".to_string(), json!(line.id));
-    if let Some(order) = line.escalation_rule_order {
-        step.insert("levelOrder".to_string(), json!(order));
-    }
-    for (key, value) in [
-        (
-            "levelName",
-            name_of(&names.levels, line.escalation_rule_id.as_deref()),
-        ),
-        ("userId", line.alerted_user_id.clone()),
-        (
-            "userName",
-            name_of(&names.people, person).or_else(|| person.map(str::to_string)),
-        ),
-        ("teamName", name_of(&names.teams, line.team_id.as_deref())),
-        (
-            "scheduleName",
-            name_of(&names.schedules, line.schedule_id.as_deref()),
-        ),
-        (
-            "coveringForName",
-            name_of(&names.people, line.overrided_by_user_id.as_deref()),
-        ),
-    ] {
-        if let Some(value) = value {
-            step.insert(key.to_string(), Value::String(value));
-        }
-    }
-    step.insert("status".to_string(), json!(status));
-    step.insert("statusMessage".to_string(), json!(line.status_message));
-    step.insert("deliveries".to_string(), Value::Array(deliveries));
-    Value::Object(step)
-}
-
-/// One message of a test, as its result shows it (`toDelivery`).
-fn delivery_of(message: &UserOnCallLogTimelineRecord) -> Value {
-    let is = |status: &str| message.status.eq_ignore_ascii_case(status);
-    let status = if message.acknowledged_at.is_some() || is("Acknowledged") {
-        "Acknowledged"
-    } else if is("Error") || is("Skipped") {
-        "Failed"
-    } else if is("Not Answered") {
-        "Not Answered"
-    } else if is("Sent") || is("Passed On") {
-        "Sent"
-    } else {
-        "Sending"
-    };
-    let channel = canonical_page_channel(&message.channel);
-    json!({
-        "id": message.id,
-        "channel": channel,
-        "status": status,
-        "statusMessage": message.status_message,
-        "canAcknowledge": channel.is_some_and(can_acknowledge_test_page_channel),
-        "sentAt": message.created_at,
-        "acknowledgedAt": message.acknowledged_at,
-    })
-}
-
-/// Who acknowledged a test, from where and how fast (`getAcknowledgement`): the channel of the
-/// message they first acknowledged it from, and how long after that message went out - or after
-/// the test began, when no message of it keeps the answer.
-fn acknowledgement_of(
-    run: &ExecutionLogRecord,
-    messages: &[UserOnCallLogTimelineRecord],
+/// The `lines` of a run, each with the `messages` it sent, for `reader`.
+fn steps_of(
+    lines: &[ExecutionLogTimelineRecord],
+    messages: &[PageMessage],
     names: &Names,
-) -> Map<String, Value> {
-    let mut said = Map::new();
-    let by = run.acknowledged_by_user_id.as_deref();
-    if let Some(name) = name_of(&names.people, by) {
-        said.insert("acknowledgedByName".to_string(), json!(name));
-    }
-    let Some(at) = run.acknowledged_at else {
-        return said;
+    reader: &str,
+) -> Vec<Step> {
+    let of_line = |line: &ExecutionLogTimelineRecord| {
+        let deliveries = messages
+            .iter()
+            .filter(|message| message.line_id.as_ref() == Some(&line.id))
+            .map(|message| Message::of(message, reader))
+            .collect();
+        step_of(line, names, deliveries)
     };
-    let from = messages
-        .iter()
-        .filter(|message| {
-            message.acknowledged_at.is_some()
-                && (by.is_none() || is_same_id(by, Some(&message.user_id)))
-        })
-        .min_by_key(|message| message.acknowledged_at);
-    if let Some(channel) = from.and_then(|message| canonical_page_channel(&message.channel)) {
-        said.insert("acknowledgedChannel".to_string(), json!(channel));
+    lines.iter().map(of_line).collect()
+}
+
+/// `OnCallTestPageStepStatus`.
+fn step_status(status: &str) -> &'static str {
+    match status {
+        STEP_ACKNOWLEDGED => "Acknowledged",
+        STEP_SKIPPED => "Skipped",
+        STEP_ERROR => "Failed",
+        _ => "Paged",
     }
-    let since = from.map_or(run.created_at, |message| message.created_at);
-    said.insert(
-        "acknowledgedAfterSeconds".to_string(),
-        json!((at - since).num_seconds().max(0)),
-    );
-    said
+}
+
+fn step_of(line: &ExecutionLogTimelineRecord, names: &Names, deliveries: Vec<Message>) -> Step {
+    let of_line = LineNames {
+        user: name_in(&names.people, line.alerted_user_id.as_ref()),
+        team: name_in(&names.teams, line.team_id.as_ref()),
+        schedule: name_in(&names.schedules, line.schedule_id.as_ref()),
+    };
+    Step {
+        id: line.id.clone(),
+        level_order: line.escalation_rule_order.filter(|order| *order > 0),
+        level_name: name_in(&names.levels, line.escalation_rule_id.as_ref()),
+        user_id: line.alerted_user_id.clone(),
+        user_name: names.person(line.alerted_user_id.as_ref()),
+        team_name: of_line.team.clone(),
+        schedule_name: of_line.schedule.clone(),
+        covering_for_name: names.person(line.overrided_by_user_id.as_ref()),
+        status: step_status(&line.status),
+        status_message: line.status_message.clone(),
+        status_message_code: LineCode::of_step(&line.status_message, of_line),
+        deliveries,
+    }
+}
+
+impl Message {
+    /// What became of `message`, for `reader`: by its log where that says more than it does
+    /// (`toDelivery`).
+    fn of(message: &PageMessage, reader: &str) -> Self {
+        let is_acknowledged = message.acknowledged_at.is_some() || message.status == "Acknowledged";
+        let log_status = LogReading::of(message);
+        let status = match &log_status {
+            _ if is_acknowledged => MessageStatus::Acknowledged,
+            Some(log) => MessageStatus::Is(Delivery::of(log.kind, &log.status, log.line)),
+            None => MessageStatus::Is(match message.status.as_str() {
+                "Error" | "Skipped" => Delivery::Failed,
+                "Not Answered" => Delivery::NotAnswered,
+                "Sent" | "Passed On" => Delivery::Sent,
+                _ => Delivery::Sending,
+            }),
+        };
+        let line = message.status_message.as_deref().unwrap_or_default();
+        let did_not_go_out = matches!(message.status.as_str(), "Error" | "Skipped");
+        let is_failed = status == MessageStatus::Is(Delivery::Failed);
+        let error_code = message
+            .log
+            .as_ref()
+            .and_then(|log| log.error_code.as_deref());
+        let (address, line_shown) = shown_to(reader, message, line);
+        Self {
+            id: message.id.clone(),
+            channel: message.channel,
+            address,
+            status,
+            log_status,
+            status_message_code: message
+                .channel
+                .and_then(|channel| LineCode::of_message(line, channel)),
+            status_message: line_shown,
+            error_code: error_code
+                .map(str::trim)
+                .filter(|code| is_failed && !code.is_empty())
+                .map(str::to_string),
+            fix: Fix::of(line).filter(|_| did_not_go_out),
+            can_acknowledge: message
+                .channel
+                .is_some_and(|channel| can_acknowledge_test_page_channel(channel.as_str())),
+            sent_at: message.created_at,
+            acknowledged_at: message.acknowledged_at,
+        }
+    }
+}
+
+/// Where `message` goes and its `line`, for `reader`: somebody else's address as On-Call
+/// Readiness shows it.
+fn shown_to(reader: &str, message: &PageMessage, line: &str) -> (Option<String>, String) {
+    let address = message
+        .address
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default();
+    if address.is_empty() {
+        return (None, line.to_string());
+    }
+    let kind = match message.channel {
+        Some(OnCallPageChannel::Email) => MaskedIdentifierKind::Email,
+        Some(OnCallPageChannel::Call | OnCallPageChannel::Sms | OnCallPageChannel::WhatsApp) => {
+            MaskedIdentifierKind::Phone
+        }
+        _ => MaskedIdentifierKind::Handle,
+    };
+    let is_nobodys_own = message.channel == Some(OnCallPageChannel::CustomChannel);
+    if is_nobodys_own || message.user_id.eq_ignore_ascii_case(reader) {
+        return (Some(address.to_string()), line.to_string());
+    }
+    let masked = mask_identifier(Some(address), kind);
+    let line = line.replace(address, &masked);
+    (Some(masked), line)
+}
+
+impl LogReading {
+    /// What the log of `message` says: its own where one was read, else what a message that went
+    /// out says of its log for certain, on the channels whose provider tells nothing more after
+    /// it took it (`readPageNotificationLogStatus`).
+    fn of(message: &PageMessage) -> Option<Self> {
+        use OnCallPageChannel::{
+            Call, CustomChannel, Email, Mattermost, MicrosoftTeams, Push, Slack, Sms, Telegram,
+            Webhook, WhatsApp,
+        };
+        let channel = message.channel?;
+        if let Some(log) = &message.log {
+            let kind = match channel {
+                Call => LogKind::Call,
+                WhatsApp => LogKind::WhatsApp,
+                _ => LogKind::Sms,
+            };
+            return Some(Self {
+                kind,
+                line: StatusLine::of(kind, &log.status, log.status_message.as_deref()),
+                status: log.status.clone(),
+            });
+        }
+        let (kind, status) = match channel {
+            _ if message.status != "Sent" => return None,
+            Email => (LogKind::Email, "Success"),
+            Push => (LogKind::Push, "Success"),
+            Telegram => (LogKind::Telegram, "Sent"),
+            Slack | MicrosoftTeams | Mattermost => (LogKind::Workspace, "Success"),
+            Webhook => (LogKind::Webhook, "Success"),
+            Call | Sms | WhatsApp | CustomChannel => return None,
+        };
+        Some(Self {
+            kind,
+            status: status.to_string(),
+            line: None,
+        })
+    }
 }
