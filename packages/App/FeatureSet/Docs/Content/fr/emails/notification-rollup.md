@@ -83,6 +83,8 @@ Seul l'e-mail est concerné. Les SMS, appels téléphoniques, notifications push
 
 Le plafond horaire est appliqué par la base de données, pas par un minuteur, il tient donc même pendant une tempête qui dure des heures.
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## Désactiver le regroupement pour vous-même
 
 Certains apprécient le regroupement. D'autres classent chaque notification à son arrivée, ou confient la boîte de réception à un outil qui le fait, et un e-mail de regroupement casse ce fonctionnement. Le regroupement peut donc être désactivé, par personne et par projet.

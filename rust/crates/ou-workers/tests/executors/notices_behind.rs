@@ -3,7 +3,9 @@
 //! other person, no other record and no run. A run that is cut off leaves nobody half told, and
 //! an owner whom nothing reached is told again by a later one.
 
-use super::fixtures::{deps, has_been_up, run_job, server_email, start_job, TestResult};
+use super::fixtures::{
+    deps, has_been_up, run_job, run_waiting_jobs, server_email, start_job, TestResult,
+};
 use super::no_probe_can_check;
 use super::probe_major_release::{owned_by, person, probe, team};
 use axum::body::Bytes;
@@ -384,6 +386,12 @@ async fn a_silent_mail_server_holds_up_no_notice_on_a_runner_a_probe_or_a_monito
         sqlx::query(statement).bind(of).execute(&pool).await?;
     }
     world.start("Probe:UpdateConnectionStatus").await?;
+    // The job that tells them waits for every email, to tell those again who could not be told.
+    let worker = world.deps.clone();
+    tokio::spawn(async move {
+        let notice = "Probe:TellOwnersItConnectedOrDisconnected";
+        run_waiting_jobs(&worker, notice).await.is_ok()
+    });
     world.are_told(&both, 4).await?;
 
     let job = no_probe_can_check_job(&[monitor], "No browser.", Utc::now());
