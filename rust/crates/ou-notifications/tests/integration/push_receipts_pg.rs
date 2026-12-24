@@ -377,6 +377,37 @@ async fn a_push_that_goes_out_while_others_are_asked_about_is_not_forgotten() ->
 }
 
 #[tokio::test]
+async fn nobody_is_asked_about_a_push_while_push_is_turned_off() -> TestResult {
+    let Some((_database, server)) = Server::new().await? else {
+        return Ok(());
+    };
+    for kept in each_place().await? {
+        let relay = Relay::start().await?;
+        let sent_at = Utc::now();
+        let due = sent_at + Duration::minutes(15);
+        kept.queue().add(&[relay.took("first", sent_at)?]).await;
+        server
+            .run(
+                r#"INSERT INTO "GlobalConfig" ("_id", "version", "disablePushNotifications")
+                   VALUES ('00000000-0000-0000-0000-000000000000', 1, TRUE)
+                   ON CONFLICT ("_id") DO UPDATE SET "disablePushNotifications" = TRUE"#,
+            )
+            .await?;
+        let read = server.reads(&kept.queue(), due).await?;
+        assert_eq!(read, ExpoReceiptSweepSummary::default(), "{}", kept.key);
+        assert!(relay.asked().is_empty(), "{}", kept.key);
+
+        // It is asked about once push is on again.
+        server
+            .run(r#"UPDATE "GlobalConfig" SET "disablePushNotifications" = FALSE"#)
+            .await?;
+        assert_eq!(server.reads(&kept.queue(), due).await?.delivered, 1);
+        assert_eq!(relay.asked(), ["first"], "{}", kept.key);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_cache_that_does_not_answer_keeps_the_pushes_noted_before() -> TestResult {
     let Some((_database, server)) = Server::new().await? else {
         return Ok(());
