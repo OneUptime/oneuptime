@@ -1708,6 +1708,7 @@ impl GroupFixDesk<'_> {
         let mut fix_context = Map::new();
         fix_context.insert("groupId".to_string(), json!(group.id.to_string()));
         fix_context.insert("checkId".to_string(), json!(facts.check_id));
+        fix_context.insert("checkTitle".to_string(), json!(check_title));
         fix_context.insert("title".to_string(), json!(title));
         fix_context.insert("cause".to_string(), json!(cause));
         fix_context.insert("stores".to_string(), Value::Array(context_stores));

@@ -24,13 +24,15 @@
 //!   revocation (`CodeRepositoryMintedTokens`).
 //! - [`pull_request_link`]: the address of a pull request a person pastes to link it to what it
 //!   fixes, and the connected repository it is in (`PullRequestLink`).
+//! - [`reproduction`]: whether a test reproduced the problem before a code fix
+//!   (`FixReproductionStatus`).
 //! - [`webhooks`]: GitLab's, Forgejo's and Gitea's webhooks, read into one shape
 //!   (`GitLabWebhookParser`, `ForgejoWebhookParser`).
 //!
 //! What reads and writes OneUptime's database and talks to Git hosts over HTTPS is built
 //! only with the `server` feature, on by default. Without it, only the pure code-host
 //! domain types (`allowance`, `ci_status`, `code_owners`, `declared_code`, `kind`,
-//! `pull_request_state`, and `task_type`) are built.
+//! `pull_request_state`, `reproduction` and `task_type`) are built.
 
 pub mod allowance;
 pub mod ci_status;
@@ -39,6 +41,7 @@ pub mod declared_code;
 mod js;
 pub mod kind;
 pub mod pull_request_state;
+pub mod reproduction;
 pub mod task_type;
 
 #[cfg(feature = "server")]

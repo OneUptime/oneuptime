@@ -14,6 +14,7 @@
 //! Only a repository of the run's project is recorded in: the row is what the open pull
 //! request cap counts, so another project's repository would skew that project's guardrail.
 
+use ou_code_host::reproduction::FixReproductionEvidence;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -60,6 +61,8 @@ pub struct ReportedPullRequest {
     pub runner_verification_status: Option<String>,
     /// What that verification says.
     pub runner_verification_summary: Option<String>,
+    /// Whether a test reproduced the problem before the fix.
+    pub reproduction: Option<FixReproductionEvidence>,
 }
 
 /// A string the worker sent, as it sent it (`readText`).
@@ -111,6 +114,9 @@ impl ReportedPullRequest {
                 data.get("runnerVerificationStatus"),
             ),
             runner_verification_summary: text(data.get("runnerVerificationSummary")),
+            reproduction: data
+                .get("reproductionEvidence")
+                .and_then(FixReproductionEvidence::parse),
         })
     }
 }
@@ -179,6 +185,10 @@ pub async fn record(
         fields.runner_verification_summary.as_deref(),
         MAX_TEXT_LENGTH,
     );
+    pull_request.reproduction = fields
+        .reproduction
+        .as_ref()
+        .map(FixReproductionEvidence::to_json);
     let (recorded, created) = store.record_opened_pull_request(pull_request).await?;
     if created {
         store
@@ -316,6 +326,7 @@ mod tests {
                 base_ref_name: None,
                 runner_verification_status: None,
                 runner_verification_summary: Some("Build and tests passed.".to_string()),
+                reproduction: None,
             })
         );
         for (missing, report) in [

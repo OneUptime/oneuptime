@@ -200,6 +200,7 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
     let prompt_with = build_system_prompt(&SystemPromptOptions {
         task_prompt: "Fix bug",
         instructions: instr.as_ref(),
+        profile: None,
         checks_change: true,
         can_run_commands: true,
         production: None,
@@ -214,6 +215,7 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
             content: "Be minimal.".to_string(),
             is_cut: true,
         }),
+        profile: None,
         checks_change: false,
         can_run_commands: false,
         production: None,
@@ -1157,6 +1159,7 @@ async fn code_fix_git_log_and_pull_request_opener_cover_errors_debug_and_codeown
             title: "Fix".to_string(),
             body: "Body".to_string(),
             verification: &ver,
+            reproduction: None,
             repository_path: &work,
             changed_files: &["src/lib.rs".to_string()],
         },

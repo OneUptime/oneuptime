@@ -29,6 +29,7 @@ use ou_code_host::hosts::http::{
 };
 use ou_code_host::hosts::types::CodeHostOpenedPullRequest;
 use ou_code_host::kind::CodeRepositoryType;
+use ou_code_host::reproduction::FixReproductionEvidence;
 use ou_db_pg::PgService;
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -107,6 +108,8 @@ pub struct FixPullRequestRequest {
     pub runner_verification_status: Option<String>,
     /// What that verification says.
     pub runner_verification_summary: Option<String>,
+    /// Whether a test reproduced the problem before the fix.
+    pub reproduction: Option<FixReproductionEvidence>,
     /// The files the change touches, whose code owners are asked to review it: none when the
     /// worker said none, or asked for no reviews (`requestCodeOwnersReview: false`).
     pub changed_files: Vec<String>,
@@ -167,6 +170,9 @@ impl FixPullRequestRequest {
                 .get("runnerVerificationSummary")
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
+            reproduction: data
+                .get("reproductionEvidence")
+                .and_then(FixReproductionEvidence::parse),
             changed_files: if data.get("requestCodeOwnersReview") == Some(&Value::Bool(false)) {
                 Vec::new()
             } else {
@@ -611,6 +617,7 @@ mod tests {
                 body: "Guards a null cart.".to_string(),
                 runner_verification_status: Some("Passed".to_string()),
                 runner_verification_summary: Some("Build and tests passed.".to_string()),
+                reproduction: None,
                 changed_files: vec!["src/cart.rs".to_string()],
             })
         );
