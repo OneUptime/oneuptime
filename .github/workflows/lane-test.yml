@@ -1,0 +1,296 @@
+name: Lane Test
+on:
+  push:
+    branches: ["lane-test/**"]
+concurrency:
+  group: lane-test-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  RUSTFLAGS: "-D warnings -C link-arg=-fuse-ld=mold"
+  OU_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+  OU_TEST_CLICKHOUSE_URL: http://default:password@127.0.0.1:8123
+  OU_TEST_VALKEY_URL: redis://127.0.0.1:6379
+  OU_TEST_REQUIRE_SERVICES: "1"
+  RUST_MIN_STACK: "8388608"
+jobs:
+  test-0:
+    name: "ou-domain-platform"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL, ClickHouse and Valkey
+        run: |
+          docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres \
+            mirror.gcr.io/library/postgres:15 -c max_connections=400 -c authentication_timeout=10s \
+            -c fsync=off -c full_page_writes=off -c synchronous_commit=off
+          docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
+            -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
+            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+          docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 mirror.gcr.io/valkey/valkey:9.1-alpine
+
+      - name: Install the linker and Rust
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build && sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          rustup toolchain install stable 
+          rustup default stable
+      - name: The downloaded crates
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-test-none
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      - name: Install cargo-nextest
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/n.tar.gz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/n.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/n.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          t="$RUNNER_TEMP/postgres-tools"; mkdir -p "$t"
+          for tool in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm --net=host --user "$(id -u):$(id -g)" -e PGPASSWORD --volume=/tmp:/tmp mirror.gcr.io/library/postgres:15 /usr/bin/%s "$@"\n' "$tool" > "$t/$tool"; chmod +x "$t/$tool"
+          done
+          echo "OU_TEST_PG_TOOLS=$t" >> "$GITHUB_ENV"
+
+      - name: Wait for PostgreSQL, ClickHouse and its Keeper, and Valkey
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec ou-test-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null \
+              && docker exec ou-test-clickhouse wget -q -O /dev/null http://127.0.0.1:8123/ping http://127.0.0.1:9182/ready \
+              && docker exec ou-test-valkey valkey-cli ping >/dev/null; then
+              docker exec ou-test-clickhouse clickhouse-client --password password -q 'CREATE DATABASE IF NOT EXISTS oneuptime'; exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Test
+        working-directory: rust
+        run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do unset "$name"; done
+          for info in /proc/$$/fdinfo/*; do
+            fd="${info##*/}"
+            flags="$(sed -n 's/^flags:[[:space:]]*//p' "$info" 2>/dev/null || true)"
+            if [ "$fd" -gt 2 ] && [ -n "$flags" ] && [ $(( 8#$flags & 8#2000000 )) -eq 0 ]; then eval "exec $fd>&-"; fi
+          done
+          cargo nextest run -p ou-domain-platform --all-features --no-fail-fast -E 'test(/note::|security_data_arrivals|security_project_turns|slo_history|hiding_writes|shared_reads|status_page_content::uptime|status_page_uptime|a_job_is_queued_in_the_envelope|evaluation::a_check_turned_off|detection_rule_turns_pg|drop_filter_impact|form_conversations_pg|form_files_by_every_way_pg|form_people_pg|form_text_is_harmless_pg|form_workflows_pg|jobs_from_the_queue|matrix_answers_pg|private_pages|production_health_pg_ch|public_metrics_are_the_teams|public_slo_chart_days|public_form_files_pg|holds_up_only_its_own_project|a_line_that_arrives_while|slo_recommended_rules_pg|slo_sweep_pg|in_the_order_of_the_page|status_page_shared_reads_pg|subscriber_confirmation_links_pg/)'
+  test-1:
+    name: "ou-markdown ou-security ou-model-hooks ou-analytics-api"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL, ClickHouse and Valkey
+        run: |
+          docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres \
+            mirror.gcr.io/library/postgres:15 -c max_connections=400 -c authentication_timeout=10s \
+            -c fsync=off -c full_page_writes=off -c synchronous_commit=off
+          docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
+            -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
+            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+          docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 mirror.gcr.io/valkey/valkey:9.1-alpine
+
+      - name: Install the linker and Rust
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build && sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          rustup toolchain install stable 
+          rustup default stable
+      - name: The downloaded crates
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-test-none
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      - name: Install cargo-nextest
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/n.tar.gz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/n.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/n.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          t="$RUNNER_TEMP/postgres-tools"; mkdir -p "$t"
+          for tool in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm --net=host --user "$(id -u):$(id -g)" -e PGPASSWORD --volume=/tmp:/tmp mirror.gcr.io/library/postgres:15 /usr/bin/%s "$@"\n' "$tool" > "$t/$tool"; chmod +x "$t/$tool"
+          done
+          echo "OU_TEST_PG_TOOLS=$t" >> "$GITHUB_ENV"
+
+      - name: Wait for PostgreSQL, ClickHouse and its Keeper, and Valkey
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec ou-test-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null \
+              && docker exec ou-test-clickhouse wget -q -O /dev/null http://127.0.0.1:8123/ping http://127.0.0.1:9182/ready \
+              && docker exec ou-test-valkey valkey-cli ping >/dev/null; then
+              docker exec ou-test-clickhouse clickhouse-client --password password -q 'CREATE DATABASE IF NOT EXISTS oneuptime'; exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Test
+        working-directory: rust
+        run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do unset "$name"; done
+          for info in /proc/$$/fdinfo/*; do
+            fd="${info##*/}"
+            flags="$(sed -n 's/^flags:[[:space:]]*//p' "$info" 2>/dev/null || true)"
+            if [ "$fd" -gt 2 ] && [ -n "$flags" ] && [ $(( 8#$flags & 8#2000000 )) -eq 0 ]; then eval "exec $fd>&-"; fi
+          done
+          cargo nextest run -p ou-markdown -p ou-security -p ou-model-hooks -p ou-analytics-api --all-features --no-fail-fast -E 'test(/email_render|hygiene_invariants|captcha_same_origin_cors|telemetry_filter_sql|drop_filter_estimate|slo/)'
+  test-2:
+    name: "ou-notifications ou-app ou-workflow"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL, ClickHouse and Valkey
+        run: |
+          docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres \
+            mirror.gcr.io/library/postgres:15 -c max_connections=400 -c authentication_timeout=10s \
+            -c fsync=off -c full_page_writes=off -c synchronous_commit=off
+          docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
+            -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
+            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+          docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 mirror.gcr.io/valkey/valkey:9.1-alpine
+
+      - name: Install the linker and Rust
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build && sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          rustup toolchain install stable 
+          rustup default stable
+      - name: The downloaded crates
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-test-none
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      - name: Install cargo-nextest
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/n.tar.gz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/n.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/n.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          t="$RUNNER_TEMP/postgres-tools"; mkdir -p "$t"
+          for tool in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm --net=host --user "$(id -u):$(id -g)" -e PGPASSWORD --volume=/tmp:/tmp mirror.gcr.io/library/postgres:15 /usr/bin/%s "$@"\n' "$tool" > "$t/$tool"; chmod +x "$t/$tool"
+          done
+          echo "OU_TEST_PG_TOOLS=$t" >> "$GITHUB_ENV"
+
+      - name: Wait for PostgreSQL, ClickHouse and its Keeper, and Valkey
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec ou-test-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null \
+              && docker exec ou-test-clickhouse wget -q -O /dev/null http://127.0.0.1:8123/ping http://127.0.0.1:9182/ready \
+              && docker exec ou-test-valkey valkey-cli ping >/dev/null; then
+              docker exec ou-test-clickhouse clickhouse-client --password password -q 'CREATE DATABASE IF NOT EXISTS oneuptime'; exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Test
+        working-directory: rust
+        run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do unset "$name"; done
+          for info in /proc/$$/fdinfo/*; do
+            fd="${info##*/}"
+            flags="$(sed -n 's/^flags:[[:space:]]*//p' "$info" 2>/dev/null || true)"
+            if [ "$fd" -gt 2 ] && [ -n "$flags" ] && [ $(( 8#$flags & 8#2000000 )) -eq 0 ]; then eval "exec $fd>&-"; fi
+          done
+          cargo nextest run -p ou-notifications -p ou-app -p ou-workflow --all-features --no-fail-fast -E 'test(/matrix_markdown|chat_actions_as_member|email_rich_text|the_server_notes|mcp_challenge|production_verify|verify_production_health/)'
+  test-3:
+    name: "ee"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL, ClickHouse and Valkey
+        run: |
+          docker run -d --name ou-test-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres \
+            mirror.gcr.io/library/postgres:15 -c max_connections=400 -c authentication_timeout=10s \
+            -c fsync=off -c full_page_writes=off -c synchronous_commit=off
+          docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
+            -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+            -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
+            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+          docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 mirror.gcr.io/valkey/valkey:9.1-alpine
+
+      - name: Install the linker and Rust
+        run: |
+          sudo fallocate -l 16G /swapfile-build && sudo chmod 600 /swapfile-build && sudo mkswap /swapfile-build && sudo swapon /swapfile-build
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          rustup toolchain install stable 
+          rustup default stable
+      - name: The downloaded crates
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-test-none
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+
+      - name: Install cargo-nextest
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/n.tar.gz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $RUNNER_TEMP/n.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/n.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          t="$RUNNER_TEMP/postgres-tools"; mkdir -p "$t"
+          for tool in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm --net=host --user "$(id -u):$(id -g)" -e PGPASSWORD --volume=/tmp:/tmp mirror.gcr.io/library/postgres:15 /usr/bin/%s "$@"\n' "$tool" > "$t/$tool"; chmod +x "$t/$tool"
+          done
+          echo "OU_TEST_PG_TOOLS=$t" >> "$GITHUB_ENV"
+
+      - name: Wait for PostgreSQL, ClickHouse and its Keeper, and Valkey
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec ou-test-postgres pg_isready -h 127.0.0.1 -U postgres >/dev/null \
+              && docker exec ou-test-clickhouse wget -q -O /dev/null http://127.0.0.1:8123/ping http://127.0.0.1:9182/ready \
+              && docker exec ou-test-valkey valkey-cli ping >/dev/null; then
+              docker exec ou-test-clickhouse clickhouse-client --password password -q 'CREATE DATABASE IF NOT EXISTS oneuptime'; exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Test
+        working-directory: ee/Rust
+        run: |
+          for name in $(compgen -e | grep '^GITHUB_'); do unset "$name"; done
+          for info in /proc/$$/fdinfo/*; do
+            fd="${info##*/}"
+            flags="$(sed -n 's/^flags:[[:space:]]*//p' "$info" 2>/dev/null || true)"
+            if [ "$fd" -gt 2 ] && [ -n "$flags" ] && [ $(( 8#$flags & 8#2000000 )) -eq 0 ]; then eval "exec $fd>&-"; fi
+          done
+          cargo nextest run --workspace --all-features --no-fail-fast -E 'test(/billing_jobs_take_their_project/)'
