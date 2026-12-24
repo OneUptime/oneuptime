@@ -175,6 +175,8 @@ These describe the series a grouped monitor opened the incident for: a pod, a co
 | `seriesResourceBlock` | Every label of the series, as a Markdown list. Best in a description. |
 | `seriesDebugCommands` | Read-only commands for this exact resource, such as `kubectl` or `docker`, as a Markdown list. |
 
+The labels and the commands are for your team. What your template does not place, OneUptime adds at the end of the description, under **Affected resource** and **Start here**. A status page, its RSS feed and the messages to its subscribers show the description without these two blocks. The title is shown as it is, with the name of the series in it.
+
 ## Variables by monitor type
 
 ### Website and API Monitors

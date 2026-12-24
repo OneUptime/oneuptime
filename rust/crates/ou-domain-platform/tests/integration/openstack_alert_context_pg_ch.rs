@@ -17,8 +17,8 @@
 //!    and safely escape untrusted Markdown in fault messages.
 //! 5. Status page reads (`POST /api/status-page/incidents/:id`, `POST /api/status-page/overview/:id`,
 //!    `PgPlatformStore::get_status_page_content`) AND status page subscriber emails
-//!    (`Incident:SendNotificationToSubscribers`) strip `OPENSTACK_REACH_HEADING` and everything after it
-//!    so tenant names never leak outside the team.
+//!    (`Incident:SendNotificationToSubscribers`) show the description without the parts that the server
+//!    added for the team, so host and tenant names never leak outside it.
 use crate::common;
 use crate::common::{send, TestResult};
 use async_trait::async_trait;
@@ -883,8 +883,8 @@ async fn hypervisor_monitor_writes_full_context_matches_owner_rules_and_hides_fr
     );
 
     // Privacy check: publish this monitor on a public StatusPage and verify BOTH public status
-    // page reads AND subscriber notification emails strip `OPENSTACK_REACH_HEADING` and every
-    // OpenStack tenant name!
+    // page reads AND subscriber notification emails strip every part that the server added:
+    // the resource, the first commands, and what the failure reaches with every tenant's name!
     let status_page_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "StatusPage"
@@ -936,16 +936,14 @@ async fn hypervisor_monitor_writes_full_context_matches_owner_rules_and_hides_fr
     let shown_desc = list_json["incidents"][0]["description"]
         .as_str()
         .unwrap_or_default();
-    // All of it but what the failure reaches.
-    let (for_visitors, _for_the_team) = incident_desc
-        .split_once(OPENSTACK_REACH_HEADING)
-        .ok_or("what the failure reaches")?;
-    let for_visitors = for_visitors.trim_end();
+    // What the template says, and nothing else.
+    let for_visitors = "Hypervisor CPU is high.";
     assert_eq!(shown_desc, for_visitors);
     let list_raw = list_json.to_string();
     assert!(!list_raw.contains("ou-payments"), "{list_raw}");
     assert!(!list_raw.contains("ou-research"), "{list_raw}");
     assert!(!list_raw.contains("In this cloud"), "{list_raw}");
+    assert!(!list_raw.contains("Affected resource"), "{list_raw}");
 
     // 2. PgPlatformStore::status_page_content (used by RSS/overview)
     let page_content = pg_store
@@ -1033,6 +1031,11 @@ async fn hypervisor_monitor_writes_full_context_matches_owner_rules_and_hides_fr
     );
     assert!(
         !emails[0].html.contains("In this cloud"),
+        "{}",
+        emails[0].html
+    );
+    assert!(
+        !emails[0].html.contains("Affected resource"),
         "{}",
         emails[0].html
     );
