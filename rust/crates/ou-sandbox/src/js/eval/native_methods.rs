@@ -92,13 +92,7 @@ impl Evaluator {
         match handle {
             NativeHandle::Console => {
                 if method == "log" {
-                    let msg = args
-                        .iter()
-                        .map(JsValue::to_console_string)
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    self.host
-                        .record_log(cut_to_utf16_units(msg, MAX_LOG_MESSAGE_CHARACTERS));
+                    self.host.record_log(log_message(&args));
                     Ok(JsValue::Undefined)
                 } else {
                     Err(callee.not_a_function())
@@ -226,96 +220,63 @@ impl Evaluator {
                 let replacer = args.get(1);
                 let gap = json::gap_of(args.get(2));
                 let replacer_fn = replacer.filter(|r| r.is_function());
-                let whitelist: Option<Vec<String>> = match replacer {
-                    Some(JsValue::Array(arr)) => Some(
-                        arr.snapshot()
-                            .into_iter()
-                            .filter_map(|v| match v {
-                                JsValue::String(s) => Some(s.to_string()),
-                                JsValue::Number(n) => Some(JsValue::Number(n).to_js_string()),
-                                _ => None,
-                            })
-                            .collect(),
-                    ),
+                let names = match replacer {
+                    Some(JsValue::Array(list)) => {
+                        let mut names = Vec::new();
+                        for name in list.snapshot() {
+                            if matches!(name, JsValue::String(_) | JsValue::Number(_)) {
+                                names.push(name.shared_text());
+                                self.host.memory.check()?;
+                            }
+                        }
+                        Some(names)
+                    }
                     _ => None,
                 };
-                if replacer_fn.is_some() || value_has_to_json(&value) {
-                    let transformed = self
-                        .prepare_json_value(
-                            &JsValue::empty_object(),
-                            "",
-                            value,
-                            JsonPrepareOptions {
-                                replacer: replacer_fn,
-                                whitelist: whitelist.as_deref(),
-                            },
-                            &mut Vec::new(),
-                            depth + 1,
-                        )
-                        .await?;
-                    let room = self.host.memory.room();
-                    let mut text = String::new();
-                    match json::stringify_with_whitelist(
-                        &mut text,
-                        &transformed,
-                        whitelist.as_deref(),
-                        &gap,
-                        room,
-                    ) {
-                        Ok(true) => {
-                            text.shrink_to_fit();
-                            Ok(JsValue::string(text))
-                        }
-                        Ok(false) => Ok(JsValue::Undefined),
-                        Err(json::StringifyError::TooLong) => {
-                            drop(text);
-                            Err(self.host.memory.out_of_room(room.saturating_add(1)))
-                        }
-                        Err(json::StringifyError::Circular) => {
-                            drop(text);
-                            Err(SandboxError::RuntimeError(
-                                "TypeError: Converting circular structure to JSON".to_string(),
-                            ))
-                        }
-                        Err(json::StringifyError::BigInt) => {
-                            drop(text);
-                            Err(SandboxError::RuntimeError(
-                                "TypeError: Do not know how to serialize a BigInt".to_string(),
-                            ))
-                        }
-                    }
+                let whitelist = names
+                    .as_ref()
+                    .map(|names| json::Whitelist::new(names.iter().map(|name| name.as_str())));
+                let value = if replacer_fn.is_some() || value_has_to_json(&value) {
+                    self.prepare_json_value(
+                        &JsValue::empty_object(),
+                        "",
+                        value,
+                        JsonPrepareOptions {
+                            replacer: replacer_fn,
+                            whitelist: whitelist.as_ref(),
+                        },
+                        &mut Vec::new(),
+                        depth + 1,
+                    )
+                    .await?
                 } else {
-                    let room = self.host.memory.room();
-                    let mut text = String::new();
-                    match json::stringify_with_whitelist(
-                        &mut text,
-                        &value,
-                        whitelist.as_deref(),
-                        &gap,
-                        room,
-                    ) {
-                        Ok(true) => {
-                            text.shrink_to_fit();
-                            Ok(JsValue::string(text))
-                        }
-                        Ok(false) => Ok(JsValue::Undefined),
-                        Err(json::StringifyError::TooLong) => {
-                            drop(text);
-                            Err(self.host.memory.out_of_room(room.saturating_add(1)))
-                        }
-                        Err(json::StringifyError::Circular) => {
-                            drop(text);
-                            Err(SandboxError::RuntimeError(
-                                "TypeError: Converting circular structure to JSON".to_string(),
-                            ))
-                        }
-                        Err(json::StringifyError::BigInt) => {
-                            drop(text);
-                            Err(SandboxError::RuntimeError(
-                                "TypeError: Do not know how to serialize a BigInt".to_string(),
-                            ))
-                        }
+                    value
+                };
+                let room = self.host.memory.room();
+                let mut text = String::new();
+                let written = json::stringify_with_whitelist(
+                    &mut text,
+                    &value,
+                    whitelist.as_ref(),
+                    &gap,
+                    room,
+                );
+                match written {
+                    Ok(true) => {
+                        text.shrink_to_fit();
+                        Ok(JsValue::string(text))
                     }
+                    Ok(false) => Ok(JsValue::Undefined),
+                    Err(json::StringifyError::TooLong) => {
+                        drop(text);
+                        Err(self.host.memory.out_of_room(room.saturating_add(1)))
+                    }
+                    Err(json::StringifyError::Circular) => Err(SandboxError::RuntimeError(
+                        "TypeError: Converting circular structure to JSON".to_string(),
+                    )),
+                    Err(json::StringifyError::BigInt) => Err(SandboxError::RuntimeError(
+                        "TypeError: Do not know how to serialize a BigInt".to_string(),
+                    )),
                 }
             }
             "parse" => {
@@ -495,15 +456,13 @@ impl Evaluator {
                         .max(0.0) as usize;
                     let mut out = String::new();
                     for i in 0..raw_len {
-                        let seg = self
+                        self.host.check_budget(1)?;
+                        let segment = self
                             .get_index_async(&raw_val, &JsValue::Number(i as f64), depth + 1)
-                            .await?
-                            .to_js_string();
-                        out.push_str(&seg);
-                        if i + 1 < raw_len {
-                            if let Some(sub) = args.get(i + 1) {
-                                out.push_str(&sub.to_js_string());
-                            }
+                            .await?;
+                        self.push_text_of(&mut out, &segment)?;
+                        if let Some(value) = args.get(i + 1).filter(|_| i + 1 < raw_len) {
+                            self.push_text_of(&mut out, value)?;
                         }
                     }
                     Ok(JsValue::string(out))
@@ -597,9 +556,7 @@ impl Evaluator {
                             .collect(),
                     )),
                     JsValue::Array(cell) => {
-                        let len = cell.len();
-                        let mut keys: Vec<JsValue> =
-                            (0..len).map(|i| JsValue::string(i.to_string())).collect();
+                        let mut keys = self.names_of_places(cell.len())?;
                         keys.push(JsValue::string("length"));
                         if let Some(extra) = cell.lock().extra.as_ref() {
                             for k in extra.keys() {
@@ -611,9 +568,7 @@ impl Evaluator {
                         Ok(JsValue::array(keys))
                     }
                     JsValue::String(s) => {
-                        let len = utf16_len(s);
-                        let mut keys: Vec<JsValue> =
-                            (0..len).map(|i| JsValue::string(i.to_string())).collect();
+                        let mut keys = self.names_of_places(utf16_len(s))?;
                         keys.push(JsValue::string("length"));
                         Ok(JsValue::array(keys))
                     }
@@ -692,7 +647,7 @@ impl Evaluator {
                     .iterated_async(source.clone(), false, depth + 1)
                     .await?
                     .ok_or_else(|| not_iterable_value(&source))?;
-                let mut grouped = JsObjectData::with_proto(ObjectProto::Null);
+                let grouped = SharedCell::new_object(JsObjectData::with_proto(ObjectProto::Null));
                 for (idx, item) in items.into_iter().enumerate() {
                     let key = self
                         .call_value(
@@ -709,8 +664,9 @@ impl Evaluator {
                     } else {
                         grouped.insert(key, JsValue::array(vec![item]));
                     }
+                    self.host.memory.check()?;
                 }
-                Ok(JsValue::object_data(grouped))
+                Ok(JsValue::Object(grouped))
             }
             _ => Err(callee.not_a_function()),
         }
@@ -1034,4 +990,21 @@ impl Evaluator {
             _ => Err(callee.not_a_function()),
         }
     }
+}
+
+/// What `console.log` writes for `args`, of which it reads no more than a message holds.
+fn log_message(args: &[JsValue]) -> String {
+    // A UTF-16 unit takes three bytes at most.
+    let enough = MAX_LOG_MESSAGE_CHARACTERS.saturating_mul(3);
+    let mut message = String::new();
+    for (index, value) in args.iter().enumerate() {
+        if index > 0 {
+            message.push(' ');
+        }
+        message.push_str(&value.to_console_string());
+        if message.len() > enough {
+            break;
+        }
+    }
+    cut_to_utf16_units(message, MAX_LOG_MESSAGE_CHARACTERS)
 }

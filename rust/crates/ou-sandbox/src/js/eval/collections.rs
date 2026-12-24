@@ -423,9 +423,7 @@ impl Evaluator {
                             .collect(),
                     )),
                     JsValue::Array(cell) => {
-                        let mut keys: Vec<JsValue> = (0..cell.len())
-                            .map(|i| JsValue::string(i.to_string()))
-                            .collect();
+                        let mut keys = self.names_of_places(cell.len())?;
                         keys.push(JsValue::string("length"));
                         Ok(JsValue::array(keys))
                     }
