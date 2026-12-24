@@ -5,8 +5,8 @@ use super::*;
 use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, pinned_client, trusting_process_roots,
-    unanswered_reason, AddressTier, AllowlistEntry, SsrfPolicy,
+    classify_ip, is_forbidden_hostname, is_private_hostname, pinned_client, unanswered_reason,
+    AddressTier, AllowlistEntry, SsrfPolicy,
 };
 use ou_security_connectors::transport::{
     ConnectorTransport, HttpBody, HttpRequest, HttpResponse, TransportError,
@@ -199,7 +199,7 @@ impl GuardedHttpClient {
 
         let builder = self
             .trusted_cas
-            .trusted_by(trusting_process_roots(Client::builder()))
+            .trusted_by(Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(req_timeout);
 

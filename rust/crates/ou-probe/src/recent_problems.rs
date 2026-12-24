@@ -11,6 +11,7 @@
 use crate::outbound_proxy::{FirstHop, ProbeProxy};
 use crate::trusted_ca::TrustedCas;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use ou_http_kit::connect_to_one_of;
 use ou_log_redaction::redact_log_string;
 use ou_runtime::hidden_values::without_values_kept_out;
 use parking_lot::Mutex;
@@ -18,9 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::{lookup_host, TcpStream};
+use tokio::net::lookup_host;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
@@ -717,36 +719,36 @@ pub async fn run_connectivity_self_test(
     let mut stages = Vec::with_capacity(4);
 
     // Stage 1: DNS
-    let resolved_addr = if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+    let addresses: Vec<SocketAddr> = if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         stages.push(ProbeSelfTestStage {
             stage: "dns".to_string(),
             outcome: "skipped".to_string(),
             elapsed_in_ms: None,
             error: None,
         });
-        Some(std::net::SocketAddr::new(ip, port))
+        vec![SocketAddr::new(ip, port)]
     } else {
         let t0 = Instant::now();
         match tokio::time::timeout(stage_timeout, lookup_host((host, port))).await {
-            Ok(Ok(mut addrs)) => {
+            Ok(Ok(found)) => {
                 let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(0);
-                if let Some(sa) = addrs.next() {
-                    stages.push(ProbeSelfTestStage {
-                        stage: "dns".to_string(),
-                        outcome: "passed".to_string(),
-                        elapsed_in_ms: Some(ms),
-                        error: None,
-                    });
-                    Some(sa)
-                } else {
+                let addresses: Vec<SocketAddr> = found.collect();
+                if addresses.is_empty() {
                     stages.push(ProbeSelfTestStage {
                         stage: "dns".to_string(),
                         outcome: "failed".to_string(),
                         elapsed_in_ms: Some(ms),
                         error: Some(format!("DNS returned no addresses for {host}")),
                     });
-                    None
+                } else {
+                    stages.push(ProbeSelfTestStage {
+                        stage: "dns".to_string(),
+                        outcome: "passed".to_string(),
+                        elapsed_in_ms: Some(ms),
+                        error: None,
+                    });
                 }
+                addresses
             }
             Ok(Err(e)) => {
                 stages.push(ProbeSelfTestStage {
@@ -755,7 +757,7 @@ pub async fn run_connectivity_self_test(
                     elapsed_in_ms: Some(u64::try_from(t0.elapsed().as_millis()).unwrap_or(0)),
                     error: Some(cut_text(&e.to_string(), 300)),
                 });
-                None
+                Vec::new()
             }
             Err(_) => {
                 stages.push(ProbeSelfTestStage {
@@ -764,15 +766,15 @@ pub async fn run_connectivity_self_test(
                     elapsed_in_ms: Some(u64::try_from(t0.elapsed().as_millis()).unwrap_or(0)),
                     error: Some("DNS lookup timed out".to_string()),
                 });
-                None
+                Vec::new()
             }
         }
     };
 
     // Stage 2: TCP
-    let tcp_ok = if let Some(sa) = resolved_addr {
+    let tcp_ok = if !addresses.is_empty() {
         let t0 = Instant::now();
-        match tokio::time::timeout(stage_timeout, TcpStream::connect(sa)).await {
+        match tokio::time::timeout(stage_timeout, connect_to_one_of(&addresses)).await {
             Ok(Ok(_stream)) => {
                 stages.push(ProbeSelfTestStage {
                     stage: "tcp".to_string(),

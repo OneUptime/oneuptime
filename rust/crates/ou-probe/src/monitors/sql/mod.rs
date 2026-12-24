@@ -9,12 +9,15 @@ pub(crate) mod mssql;
 pub(crate) mod mysql;
 pub(crate) mod postgres;
 pub(crate) mod query;
+#[cfg(test)]
+pub(crate) mod tls_tests;
 pub(crate) mod validator;
 
 use crate::monitors::custom_code::js_number_to_string;
 use crate::unreadable::Unreadable;
 use chrono::{DateTime, Datelike, Utc};
 use serde_json::{Map, Value};
+use std::error::Error;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -411,6 +414,18 @@ pub(crate) fn socket_error_message(error: &std::io::Error, host: &str, port: u16
             format!("getaddrinfo ENOTFOUND {host}")
         }
         _ => text,
+    }
+}
+
+/// What the TS probe's drivers said of TLS that failed: Node's words for it.
+pub(crate) fn tls_error_message(
+    error: &(dyn Error + Send + Sync + 'static),
+    host: &str,
+    port: u16,
+) -> String {
+    match error.downcast_ref::<native_tls::Error>() {
+        Some(error) => socket_error_message(error.get_ref(), host, port),
+        None => error.to_string(),
     }
 }
 

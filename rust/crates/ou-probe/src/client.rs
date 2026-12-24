@@ -22,7 +22,7 @@ use crate::wire::{
 use chrono::{DateTime, Utc};
 use flate2::{write::GzEncoder, Compression};
 use http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
-use ou_http_kit::parse_retry_after;
+use ou_http_kit::{connecting_within, parse_retry_after, tls_failure_code};
 use ou_runtime::faults::Panicked;
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
@@ -271,14 +271,13 @@ impl ProbeApiClient {
             }
         });
 
-        let http = config
+        let request_timeout = Duration::from_millis(config.api_request_timeout_ms);
+        let builder = config
             .proxy
             .for_oneuptime(config.trusted_cas.trusted_by(Client::builder()))
             .redirect(redirect_policy)
-            .timeout(Duration::from_millis(config.api_request_timeout_ms))
-            .connect_timeout(connect_timeout(Duration::from_millis(
-                config.api_request_timeout_ms,
-            )))
+            .timeout(request_timeout);
+        let http = connecting_within(builder, connect_timeout(request_timeout))
             .build()
             .map_err(transport_error)?;
 
@@ -299,7 +298,7 @@ impl ProbeApiClient {
             })),
             gzip_refused_for: PROBE_UPLOAD_GZIP_REFUSED_FOR,
             slow_request_threshold: Duration::from_millis(config.api_slow_request_threshold_ms),
-            request_timeout: Duration::from_millis(config.api_request_timeout_ms),
+            request_timeout,
             trusted_cas: config.trusted_cas.clone(),
             proxy: config.proxy.clone(),
             recent_problems: ProbeRecentProblemsTracker::new(
@@ -1391,7 +1390,7 @@ impl ProbeApiClient {
                 STALL_UNKNOWN
             };
         }
-        if is_refused_by_tls(error) {
+        if tls_failure_code(error).is_some() {
             return STALL_TLS_HANDSHAKE;
         }
         let Ok(url) = Url::parse(url) else {
@@ -1453,26 +1452,6 @@ fn json_error(err: serde_json::Error) -> ProbeClientError {
 /// a limit of its own, a request that never left would look like one that OneUptime did not answer.
 fn connect_timeout(request_timeout: Duration) -> Duration {
     (request_timeout / 2).min(LONGEST_CONNECT)
-}
-
-/// Whether it was TLS that refused the connection, for one because it does not trust the
-/// certificate.
-fn is_refused_by_tls(error: &(dyn std::error::Error + 'static)) -> bool {
-    let mut next = Some(error);
-    while let Some(error) = next {
-        if error.is::<rustls::Error>() {
-            return true;
-        }
-        // An I/O error names the source of what it holds, not what it holds.
-        let held = error
-            .downcast_ref::<std::io::Error>()
-            .and_then(std::io::Error::get_ref);
-        next = match held {
-            Some(held) => Some(held),
-            None => error.source(),
-        };
-    }
-    false
 }
 
 fn transport_error(err: reqwest::Error) -> ProbeClientError {

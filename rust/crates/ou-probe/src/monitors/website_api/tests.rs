@@ -2,7 +2,9 @@ use super::*;
 use crate::config::private_network_refusal_hint;
 use crate::monitors::totp::TotpAlgorithm;
 use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
-use crate::test_support::{joined, self_signed_localhost_leaf, serve, serve_raw_http};
+use crate::test_support::{
+    joined, localhost_policy, self_signed_localhost_leaf, serve, serve_raw_http,
+};
 use async_trait::async_trait;
 use axum::{
     body::Bytes as AxumBytes,
@@ -12,6 +14,7 @@ use axum::{
     Json, Router,
 };
 use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use ou_http_kit::AllowlistEntry;
 use serde_json::json;
 use std::io::ErrorKind;
@@ -694,19 +697,6 @@ async fn every_response_header_is_reported_as_node_reads_it(
     Ok(())
 }
 
-/// A policy that lets checks reach this machine by name: `localhost` may be either
-/// loopback address.
-fn localhost_policy() -> SsrfPolicy {
-    SsrfPolicy {
-        allow_private_networks: true,
-        allowlist: ["localhost", "127.0.0.1/32", "::1/128"]
-            .into_iter()
-            .flat_map(AllowlistEntry::parse)
-            .collect(),
-        ..SsrfPolicy::default()
-    }
-}
-
 /// The address a check of `localhost:port` approves and connects to: the first it
 /// resolves to.
 async fn localhost_address(port: u16) -> Result<SocketAddr, crate::test_support::BoxError> {
@@ -836,6 +826,24 @@ async fn https_checks_tunnel_through_the_proxy_to_the_address_they_approved(
         .collect();
     assert_eq!(connects, [format!("CONNECT {address} HTTP/1.1")]);
     task.abort();
+    Ok(())
+}
+
+/// What a check says of its server's certificate is not said of the proxy's (#17556).
+#[tokio::test]
+async fn the_proxy_s_certificate_is_checked_where_the_server_s_is_not(
+) -> Result<(), crate::test_support::BoxError> {
+    let unused: SocketAddr = "127.0.0.1:9".parse()?;
+    let answer = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+    let of_nobody = Some(self_signed_localhost_leaf()?);
+    let proxy = FakeProxy::start(unused, ProxyAnswer::Answers(answer), of_nobody).await?;
+    let mut cfg =
+        HttpMonitorRequestConfig::website("http://localhost:8080/", false, localhost_policy());
+    cfg.allow_self_signed_certificates = true;
+    cfg.proxy = through("http", &proxy, "")?;
+    let res = execute_http_monitor(&cfg).await;
+    assert!(!res.is_online);
+    assert_eq!(proxy.requests(), Vec::<String>::new());
     Ok(())
 }
 
@@ -1889,16 +1897,8 @@ fn build_pkcs8_pbes2_pem_with_iterations(iterations: u32) -> String {
 #[tokio::test]
 async fn mtls_pkcs8_pbkdf2_iteration_cap_and_hoisted_spawn_blocking_across_retries(
 ) -> Result<(), crate::test_support::BoxError> {
-    // Iterations above MAX_PBKDF2_ITERATIONS (1_000_000) must be rejected immediately.
-    let excessive_pem = build_pkcs8_pbes2_pem_with_iterations(MAX_PBKDF2_ITERATIONS + 1);
-    let err = match decrypt_pkcs8_encrypted_pem(&excessive_pem, "secret") {
-        Ok(_) => return Err("expected excessive PBKDF2 iterations to be rejected".into()),
-        Err(err) => err,
-    };
-    assert!(
-        err.contains("out of safe bounds"),
-        "unexpected error: {err}"
-    );
+    // A key that would hold a processor for long is refused at once.
+    let excessive_pem = build_pkcs8_pbes2_pem_with_iterations(1_000_001);
 
     // Client identity decryption runs once across retries and offloads to Tokio's blocking pool.
     let (cert_der, key_der) = self_signed_localhost_leaf()?;
@@ -1969,6 +1969,10 @@ async fn mtls_pkcs8_pbkdf2_iteration_cap_and_hoisted_spawn_blocking_across_retri
         "The probe could not read the client certificate or its key."
     );
     assert_eq!(unread.total_attempts, 1);
+    let error = load_client_identity(Some(&cert_pem), Some(&excessive_pem), Some("secret"))
+        .err()
+        .unwrap_or_default();
+    assert!(error.contains("1000001 rounds of hashing"), "{error}");
 
     // Invalid mTLS key must fail immediately on attempt 1 without retrying.
     let mut bad_cfg = HttpMonitorRequestConfig::website(

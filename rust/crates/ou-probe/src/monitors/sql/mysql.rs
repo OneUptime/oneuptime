@@ -3,8 +3,8 @@
 //! every cell arrives as text and is read as mysql2's `typeCast` read it.
 
 use crate::monitors::sql::{
-    js_iso_string, js_number_value, json_cell, socket_error_message, validator::runnable_query,
-    DbError, JsRow, SqlConnectionConfig,
+    js_iso_string, js_number_value, json_cell, socket_error_message, tls_error_message,
+    validator::runnable_query, DbError, JsRow, SqlConnectionConfig,
 };
 use chrono::{NaiveDate, NaiveDateTime};
 use futures::TryStreamExt;
@@ -72,13 +72,12 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession
             let deadline = Instant::now() + timeout;
             let mut last_err = None;
             let mut established = None;
-            for &ip in ips {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"));
-                }
+            for (still_to_try, &ip) in (1..=ips.len() as u32).rev().zip(ips) {
+                // The driver opens the connection itself, so an address that does not answer has
+                // an equal part of the time that is left.
+                let part = deadline.saturating_duration_since(Instant::now()) / still_to_try;
                 let options = connect_options(config, port, Some(ip));
-                match tokio::time::timeout(remaining, options.connect()).await {
+                match tokio::time::timeout(part, options.connect()).await {
                     Ok(Ok(conn)) => {
                         established = Some(conn);
                         break;
@@ -86,9 +85,7 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession
                     Ok(Err(error)) => {
                         last_err = Some(mysql_error(error, &ip.to_string(), port));
                     }
-                    Err(_) => {
-                        return Err(DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"));
-                    }
+                    Err(_) => last_err = Some(DbError::coded("connect ETIMEDOUT", "ETIMEDOUT")),
                 }
             }
             match established {
@@ -252,6 +249,10 @@ fn mysql_error(error: sqlx::Error, host: &str, port: u16) -> DbError {
                 "HANDSHAKE_NO_SSL_SUPPORT",
             )
         }
+        sqlx::Error::Tls(error) => DbError::coded(
+            tls_error_message(error.as_ref(), host, port),
+            "HANDSHAKE_SSL_ERROR",
+        ),
         other => DbError::new(other.to_string()),
     }
 }
