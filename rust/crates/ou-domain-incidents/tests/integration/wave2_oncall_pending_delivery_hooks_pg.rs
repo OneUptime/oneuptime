@@ -498,6 +498,8 @@ async fn user_on_call_pending_all_lifecycle_merge_claim_fallback_and_stuck_paths
 
     // Seed Incidents (open, acked, resolved), Alert, IncidentEpisode, AlertEpisode
     let inc_open = Uuid::new_v4();
+    // An answered page acknowledges its incident: the pages of the open one go on.
+    let inc_answered = Uuid::new_v4();
     let inc_acked = Uuid::new_v4();
     let inc_resolved = Uuid::new_v4();
     let alert_open = Uuid::new_v4();
@@ -505,6 +507,7 @@ async fn user_on_call_pending_all_lifecycle_merge_claim_fallback_and_stuck_paths
     let ae_open = Uuid::new_v4();
     for (id, slug, st) in [
         (inc_open, "inc-open", seed.inc_created),
+        (inc_answered, "inc-answered", seed.inc_created),
         (inc_acked, "inc-acked", seed.inc_acked),
         (inc_resolved, "inc-res", seed.inc_resolved),
     ] {
@@ -789,7 +792,7 @@ async fn user_on_call_pending_all_lifecycle_merge_claim_fallback_and_stuck_paths
         seed.user_id,
         "Acknowledged",
         "Incident Created",
-        Some(inc_open),
+        Some(inc_answered),
         None,
         None,
         None,
@@ -808,7 +811,7 @@ async fn user_on_call_pending_all_lifecycle_merge_claim_fallback_and_stuck_paths
         seed.user_id,
         "Already Paged",
         "Incident Created",
-        Some(inc_open),
+        Some(inc_answered),
         None,
         None,
         None,

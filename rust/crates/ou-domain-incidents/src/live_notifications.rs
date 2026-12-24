@@ -16,7 +16,7 @@ mod undelivered;
 mod unusable;
 mod waiting;
 mod webhook_page;
-mod without_rule;
+pub(crate) mod without_rule;
 
 pub use calendar::{
     normalize_external_calendar_link, parse_calendar_read_error, parse_ics_holidays,
@@ -29,7 +29,7 @@ pub(crate) use on_its_way::sent_right_now;
 pub(crate) use page_facts::in_one_line;
 pub(crate) use waiting::{waits_for_its_next_try, DueAgain, NOT_KNOWN_YET, NOT_SENT_YET};
 
-use crate::escalation::ON_CALL_PAGE_SENT_STATUS_MESSAGE;
+use crate::escalation::{ON_CALL_PAGE_SENT_STATUS_MESSAGE, TEST_PAGE_RULES_RAN_MESSAGE};
 use crate::page_links::short_link_url;
 use crate::paging_feed::text::STEP_NOTIFICATION_SENT;
 use crate::paging_feed::PagingFeed;
@@ -914,18 +914,18 @@ impl LiveNotificationDispatcher {
             cannot_be_sent.clear();
             self.note_fallback(page, &scope, why, fallback).await
         } else {
-            let (status, message) = if has_rules_left {
-                (
-                    UserOnCallPageStatus::Executing,
-                    "Immediate notification rules executed; delayed rules pending.",
-                )
+            let status = if has_rules_left {
+                UserOnCallPageStatus::Executing
             } else {
-                (
-                    UserOnCallPageStatus::Completed,
-                    "All notification rules executed.",
-                )
+                UserOnCallPageStatus::Completed
             };
-            self.note_page(page, status, message, SENT_LINE).await
+            let message = if page.is_test_page {
+                TEST_PAGE_RULES_RAN_MESSAGE
+            } else {
+                ON_CALL_PAGE_SENT_STATUS_MESSAGE
+            };
+            self.note_page(page, status, message, (STEP_NOTIFICATION_SENT, message))
+                .await
         };
         // The page went out: a note of it that cannot be written does not send it again.
         if let Err(error) = noted {

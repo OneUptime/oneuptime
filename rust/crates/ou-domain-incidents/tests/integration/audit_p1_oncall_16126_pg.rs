@@ -816,7 +816,7 @@ async fn cloud_p1_02_workflow_run_stops_on_ack_and_in_flight_crash_recovery_pg()
             "status", "statusMessage", "userNotificationEventType", "lastExecutedEscalationRuleId",
             "lastExecutedEscalationRuleOrder", "lastEscalationRuleExecutedAt", "executeNextEscalationRuleInMinutes",
             "onCallPolicyExecutionRepeatCount", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, 'Executing', 'Executed level 1', 'Incident Created', $5, 1, $6, 30, 1, 1, $7, $6)"#,
+           VALUES ($1, $2, $3, $4, 'Executing', 'Execution started...', 'Incident Created', $5, 1, $6, 30, 1, 1, $7, $6)"#,
     )
     .bind(move_on_run_id)
     .bind(project_id)

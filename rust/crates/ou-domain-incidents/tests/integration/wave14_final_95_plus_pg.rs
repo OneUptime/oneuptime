@@ -1611,18 +1611,22 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
     .execute(&pool)
     .await?;
 
+    // An answered page acknowledges its incident: the page of the other one goes on.
     let inc_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "createdByActorType", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'Pending Inc', $3, $4, $5, 'System', NOW(), NOW())"#,
-    )
-    .bind(inc_id)
-    .bind(s.project_id)
-    .bind(format!("pinc-{}", short_id(inc_id)))
-    .bind(s.inc_created)
-    .bind(s.inc_sev_high)
-    .execute(&pool)
-    .await?;
+    let inc_answered = Uuid::new_v4();
+    for incident in [inc_id, inc_answered] {
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Pending Inc', $3, $4, $5, 'System', NOW(), NOW())"#,
+        )
+        .bind(incident)
+        .bind(s.project_id)
+        .bind(format!("pinc-{}", short_id(incident)))
+        .bind(s.inc_created)
+        .bind(s.inc_sev_high)
+        .execute(&pool)
+        .await?;
+    }
 
     ProjectMembers::Postgres(pool.clone())
         .add_methods(&s.project_id.to_string(), &s.user1.to_string(), &["Email"])
@@ -1646,7 +1650,7 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
 
     // (a) Already Paged merged into ACKNOWLEDGED cover -> Answered + PagingFeed.step_status_written!
     // (b) Already Paged merged into COMPLETED (unacknowledged!) cover -> TakesOver + PagingFeed.step_status_written!
-    let make_run = |acked: bool| {
+    let make_run = |incident: Uuid, acked: bool| {
         let pool_c = pool.clone();
         let project_id = s.project_id;
         let user1 = s.user1;
@@ -1659,7 +1663,7 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
             .bind(rid)
             .bind(project_id)
             .bind(pol_id)
-            .bind(inc_id)
+            .bind(incident)
             .bind(acked.then_some(now))
             .execute(&pool_c)
             .await?;
@@ -1667,10 +1671,10 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
             Ok::<(Uuid, Uuid), sqlx::Error>((rid, tl))
         }
     };
-    let (r_ack_cov, tl_ack_cov) = make_run(true).await?;
-    let (r_ack_m, tl_ack_m) = make_run(false).await?;
-    let (r_to_cov, tl_to_cov) = make_run(false).await?;
-    let (r_to_m, tl_to_m) = make_run(false).await?;
+    let (r_ack_cov, tl_ack_cov) = make_run(inc_answered, true).await?;
+    let (r_ack_m, tl_ack_m) = make_run(inc_answered, false).await?;
+    let (r_to_cov, tl_to_cov) = make_run(inc_id, false).await?;
+    let (r_to_m, tl_to_m) = make_run(inc_id, false).await?;
 
     let uocl_ack_cov = Uuid::new_v4();
     let uocl_ack_m = Uuid::new_v4();
@@ -1687,7 +1691,7 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
     .bind(r_ack_cov)
     .bind(tl_ack_cov)
     .bind(s.user1)
-    .bind(inc_id)
+    .bind(inc_answered)
     .bind(now)
     .execute(&pool)
     .await?;
@@ -1702,7 +1706,7 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
     .bind(r_ack_m)
     .bind(tl_ack_m)
     .bind(s.user1)
-    .bind(inc_id)
+    .bind(inc_answered)
     .bind(uocl_ack_cov)
     .execute(&pool)
     .await?;
@@ -1745,7 +1749,7 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
     .bind(s.project_id)
     .execute(&pool)
     .await?;
-    let (r_nofb, tl_nofb) = make_run(false).await?;
+    let (r_nofb, tl_nofb) = make_run(inc_id, false).await?;
     sqlx::query(
         r#"INSERT INTO "UserOnCallLog" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "createdByActorType", "createdAt", "updatedAt")
            VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'Executing', 'no fallback', 'Incident Created', 'System', NOW(), NOW())"#,
@@ -3002,11 +3006,11 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
     sqlx::query(
         r#"CREATE OR REPLACE FUNCTION w16_fail_uocl_update() RETURNS trigger AS $$
            BEGIN
-             IF NEW."statusMessage" LIKE '%covering%'
-                OR NEW."statusMessage" LIKE '%Covering%'
+             IF NEW."statusMessage" LIKE '%acknowledged by%'
+                OR NEW."statusMessage" LIKE 'Their page from%'
                 OR NEW."statusMessage" LIKE '%opted out%'
                 OR NEW."statusMessage" LIKE '%No notification rules%'
-                OR NEW."statusMessage" LIKE '%notification rules executed%'
+                OR NEW."statusMessage" = 'Alert Sent'
                 OR NEW."statusMessage" LIKE '%notified via fallback%'
                 OR NEW."statusMessage" LIKE '%no verified notification method%' THEN
                RAISE EXCEPTION 'forced uocl update failure';
@@ -3938,14 +3942,16 @@ async fn wave16_pg_triggers_lifecycle_ai_holds_backfill_handoff_reminders_and_tr
         },
     )
     .await;
-    // Seed failure backoff at failed_tries = 9 so next advance error hits MAX_RUN_STEP_TRIES (10)!
+    // The next failed try is the last one.
     ep_cache
         .set(
             &format!("OnCallPolicyRunStepFailure:{run_exhaust}"),
             json!({
-                "failed_tries": 9,
-                "retry_at_ms": (now - ChronoDuration::minutes(1)).timestamp_millis(),
-                "last_error": "prev"
+                "failedTries": 9,
+                "firstFailedAt": (now - ChronoDuration::minutes(37)).timestamp_millis(),
+                "lastFailedAt": (now - ChronoDuration::minutes(6)).timestamp_millis(),
+                "retryAt": (now - ChronoDuration::minutes(1)).timestamp_millis(),
+                "lastError": "prev"
             })
             .to_string(),
             Duration::from_secs(3600),

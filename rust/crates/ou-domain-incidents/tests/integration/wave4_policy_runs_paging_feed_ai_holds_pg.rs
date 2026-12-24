@@ -1056,15 +1056,17 @@ async fn wave4_execute_pending_in_flight_deleted_policy_and_page_again_pg() -> T
         Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None));
     let run_msg_cfg = RunMessageConfig::default();
 
-    // First run with failing dispatcher to exercise RunStepFailureBackoff + max-tries Error path
+    // A run whose next failed try is the last one.
     let fail_key = format!("OnCallPolicyRunStepFailure:{run_fail_backoff}");
     cache
         .set(
             &fail_key,
             json!({
-                "failed_tries": 9,
-                "retry_at_ms": (now - ChronoDuration::seconds(5)).timestamp_millis(),
-                "last_error": "prev err"
+                "failedTries": 9,
+                "firstFailedAt": (now - ChronoDuration::minutes(37)).timestamp_millis(),
+                "lastFailedAt": (now - ChronoDuration::minutes(5)).timestamp_millis(),
+                "retryAt": (now - ChronoDuration::seconds(5)).timestamp_millis(),
+                "lastError": "prev err"
             })
             .to_string(),
             Duration::from_secs(3600),
@@ -1235,7 +1237,10 @@ async fn wave4_user_on_call_pending_merges_claims_and_stuck_check_pg() -> TestRe
     let now = Utc::now();
 
     let policy_id = Uuid::new_v4();
+    // An answered page acknowledges its incident: the pages of the other one go on.
     let inc_id = Uuid::new_v4();
+    let inc_answered = Uuid::new_v4();
+    let run_answered = Uuid::new_v4();
     let run_cover_acked = Uuid::new_v4();
     let run_cover_ended = Uuid::new_v4();
     let run_merged = Uuid::new_v4();
@@ -1248,25 +1253,28 @@ async fn wave4_user_on_call_pending_merges_claims_and_stuck_check_pg() -> TestRe
     .bind(format!("mp-{}", &policy_id.to_string()[..6]))
     .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
-             "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
-             "incidentNumberWithPrefix", "declaredAt")
-           VALUES ($1, 1, $2, 'Merge Inc', $3, $4, $5, 1, 'INC-1', $6)"#,
-    )
-    .bind(inc_id)
-    .bind(seed.project_id)
-    .bind(format!("mi-{}", &inc_id.to_string()[..6]))
-    .bind(seed.inc_created_state_id)
-    .bind(seed.inc_sev_id)
-    .bind(now - ChronoDuration::minutes(10))
-    .execute(&pool)
-    .await?;
+    for incident in [inc_id, inc_answered] {
+        sqlx::query(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+                 "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
+                 "incidentNumberWithPrefix", "declaredAt")
+               VALUES ($1, 1, $2, 'Merge Inc', $3, $4, $5, 1, 'INC-1', $6)"#,
+        )
+        .bind(incident)
+        .bind(seed.project_id)
+        .bind(format!("mi-{}", &incident.to_string()[..6]))
+        .bind(seed.inc_created_state_id)
+        .bind(seed.inc_sev_id)
+        .bind(now - ChronoDuration::minutes(10))
+        .execute(&pool)
+        .await?;
+    }
 
-    for (rid, st) in [
-        (run_cover_acked, "Execution Completed"),
-        (run_cover_ended, "Execution Completed"),
-        (run_merged, "Executing"),
+    for (rid, incident, st) in [
+        (run_cover_acked, inc_answered, "Execution Completed"),
+        (run_answered, inc_answered, "Executing"),
+        (run_cover_ended, inc_id, "Execution Completed"),
+        (run_merged, inc_id, "Executing"),
     ] {
         sqlx::query(
             r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "version", "projectId", "onCallDutyPolicyId",
@@ -1278,7 +1286,7 @@ async fn wave4_user_on_call_pending_merges_claims_and_stuck_check_pg() -> TestRe
         .bind(rid)
         .bind(seed.project_id)
         .bind(policy_id)
-        .bind(inc_id)
+        .bind(incident)
         .bind(st)
         .execute(&pool)
         .await?;
@@ -1328,12 +1336,12 @@ async fn wave4_user_on_call_pending_merges_claims_and_stuck_check_pg() -> TestRe
     .bind(run_cover_acked)
     .bind(tl_c1)
     .bind(seed.user_id)
-    .bind(inc_id)
+    .bind(inc_answered)
     .bind(now - ChronoDuration::minutes(1))
     .execute(&pool)
     .await?;
 
-    let tl_m1 = insert_tl(pool.clone(), run_merged).await;
+    let tl_m1 = insert_tl(pool.clone(), run_answered).await;
     let merged_answered_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "UserOnCallLog" ("_id", "version", "projectId", "onCallDutyPolicyExecutionLogId",
@@ -1343,10 +1351,10 @@ async fn wave4_user_on_call_pending_merges_claims_and_stuck_check_pg() -> TestRe
     )
     .bind(merged_answered_id)
     .bind(seed.project_id)
-    .bind(run_merged)
+    .bind(run_answered)
     .bind(tl_m1)
     .bind(seed.user_id)
-    .bind(inc_id)
+    .bind(inc_answered)
     .bind(cover_acked_id)
     .execute(&pool)
     .await?;

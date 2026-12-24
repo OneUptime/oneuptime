@@ -579,12 +579,12 @@ impl World {
         .await
     }
 
-    /// Waits for the run to be on level `rule`, as a move in the background puts it there.
+    /// Waits for the run to have paged level `rule`, as a move in the background does.
     async fn is_on(&self, run_id: &str, rule: &str) -> Result<bool, sqlx::Error> {
         for _ in 0..200 {
             let on: Option<Uuid> = sqlx::query_scalar(
                 r#"SELECT "lastExecutedEscalationRuleId" FROM "OnCallDutyPolicyExecutionLog"
-                   WHERE "_id" = $1::uuid AND "statusMessage" LIKE 'Executed level %'"#,
+                   WHERE "_id" = $1::uuid AND "statusMessage" = 'Execution started...'"#,
             )
             .bind(run_id)
             .fetch_optional(&self.pool)
@@ -3061,7 +3061,7 @@ async fn failed_initial_feed_entry_is_recovered_by_worker_ending_and_escalation(
                "lastEscalationRuleExecutedAt", "executeNextEscalationRuleInMinutes",
                "version", "createdByActorType", "createdAt", "updatedAt"
            )
-           VALUES ($1, $2, $3, $4, 'Executing', 'Executed level 1.',
+           VALUES ($1, $2, $3, $4, 'Executing', 'Execution started...',
                    'Incident Created', $5, 1, $6, 30, 1, 'System', $6, $6)"#,
     )
     .bind(run_a)
@@ -3110,7 +3110,7 @@ async fn failed_initial_feed_entry_is_recovered_by_worker_ending_and_escalation(
                "status", "statusMessage", "userNotificationEventType",
                "version", "createdByActorType", "createdAt", "updatedAt"
            )
-           VALUES ($1, $2, $3, $4, 'Scheduled', 'Scheduled for execution.',
+           VALUES ($1, $2, $3, $4, 'Scheduled', 'Scheduled.',
                    'Incident Created', 1, 'System', $5, $5)"#,
     )
     .bind(run_b)
@@ -3181,7 +3181,7 @@ async fn failed_initial_feed_entry_is_recovered_by_worker_ending_and_escalation(
                "status", "statusMessage", "userNotificationEventType",
                "pagingStartsAt", "version", "createdByActorType", "createdAt", "updatedAt"
            )
-           VALUES ($1, $2, $3, $4, 'Scheduled', 'Scheduled for execution.',
+           VALUES ($1, $2, $3, $4, 'Scheduled', 'Scheduled.',
                    'Incident Created', $5, 1, 'System', $5, $5)"#,
     )
     .bind(run_c)

@@ -36,6 +36,7 @@ use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::{records_opened_lately, AI_HOLD_OUTAGE_RECORD_COUNT, AI_HOLD_OUTAGE_WINDOW_MINUTES};
 use ou_cache::CacheBackend;
+use ou_db_pg::on_call_run_feed::ON_CALL_RUN_EXECUTION_STARTED_MESSAGE;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_delivery_ledger::timing::{self, PageStartMoment};
 use ou_runtime::app_metrics::notification::PageStartKind;
@@ -67,8 +68,6 @@ const HELD_RUNS_READ_LIMIT: i64 = 500;
 const AI_HOLD_INVESTIGATION_START_GRACE_MINUTES: i64 = 2;
 const AI_HOLD_REMEDIATION_GRACE_MINUTES: i64 = 2;
 const MAX_EARLY_REASON_LEN: usize = 500;
-/// What a run says until it pages its first level.
-pub(crate) const ON_CALL_RUN_EXECUTION_STARTED_MESSAGE: &str = "Execution started...";
 const AI_RESOLVED_ROOT_CAUSE: &str =
     "Resolved by OneUptime AI: its fix was verified - every affected monitor is operational again - so nobody was paged.";
 
@@ -991,7 +990,7 @@ pub async fn release_ai_holds_now(
                "pagingStartsAt" = $3,
                "aiHoldOutcome" = $4,
                "pagingStartedEarlyReason" = $5,
-               "statusMessage" = 'Execution started.',
+               "statusMessage" = $7,
                "version" = "version" + 1,
                "updatedAt" = NOW()
            WHERE "projectId" = $1
@@ -1008,6 +1007,7 @@ pub async fn release_ai_holds_now(
     .bind(AI_HOLD_HANDED_OFF)
     .bind(&clipped)
     .bind(AI_HOLD_HOLDING)
+    .bind(ON_CALL_RUN_EXECUTION_STARTED_MESSAGE)
     .fetch_all(pool)
     .await
     .map_err(pg_err("release_ai_holds_now"))

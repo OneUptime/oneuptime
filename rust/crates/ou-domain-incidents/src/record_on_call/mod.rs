@@ -55,6 +55,7 @@ use crate::state::{
 use chrono::{DateTime, Utc};
 use ou_ai::ai_rules::RuleEntity;
 use ou_ai::{ai_hold_time, FirstResponder};
+use ou_db_pg::on_call_run_feed::ON_CALL_RUN_EXECUTION_STARTED_MESSAGE;
 use ou_db_pg::PgService;
 use ou_runtime::app_metrics::notification::{count_policy_start_failure, TriggerType};
 use serde_json::Value;
@@ -1363,7 +1364,7 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
                    "pagingStartsAt" = $2,
                    "pagingStartedEarlyReason" = $3,
                    "aiHoldOutcome" = COALESCE($4, "aiHoldOutcome"),
-                   "statusMessage" = 'Execution started.',
+                   "statusMessage" = $5,
                    "version" = "version" + 1,
                    "updatedAt" = NOW()
                WHERE "_id" = $1
@@ -1374,6 +1375,7 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
         .bind(now)
         .bind(&early_reason)
         .bind(new_ai_hold)
+        .bind(ON_CALL_RUN_EXECUTION_STARTED_MESSAGE)
         .execute(pool)
         .await
         .map_err(pg_err("record_on_call"))?;

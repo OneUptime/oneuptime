@@ -6,6 +6,7 @@ use crate::failed_starts_pg::{hide, looking_away_first, open, run_sql, show, wor
 use crate::on_call_world::{
     signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, PROJECT,
 };
+use crate::two_at_once_pg::run_to_start;
 use chrono::{DateTime, Duration, Utc};
 use ou_delivery_ledger::as_last_attempt;
 use ou_domain_incidents::escalation::EscalationEngine;
@@ -33,6 +34,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const RUNS: &str = "OnCallDutyPolicyExecutionLog";
+const LEVELS: &str = "OnCallDutyPolicyEscalationRule";
 
 fn pager(w: &OnCallWorld) -> Arc<dyn NotificationDispatcher> {
     Arc::clone(&w.pager) as Arc<dyn NotificationDispatcher>
@@ -109,9 +111,9 @@ async fn a_held_page_ends_only_when_its_policy_is_known_to_have_no_level() -> Te
     for kind in [Kind::Incident, Kind::Alert] {
         let record = w.open(kind, Severity::Critical, &[]).await?;
         hold_for_ai(&w, kind, record, policy).await?;
-        hide(&w, "OnCallDutyPolicyEscalationRule").await?;
+        hide(&w, LEVELS).await?;
         assert_eq!(hand_over().await?, 1, "{kind:?}");
-        show(&w, "OnCallDutyPolicyEscalationRule").await?;
+        show(&w, LEVELS).await?;
         let nobody: [&str; 0] = [];
         assert_eq!(w.people_notified(kind, record).await?, nobody, "{kind:?}");
         let run = w.runs(kind, record).await?.remove(0);
@@ -347,6 +349,103 @@ async fn the_next_level_is_paged_when_an_outage_ends() -> TestResult {
             ["Ada", "Bob"],
             "{minutes}"
         );
+    }
+    Ok(())
+}
+
+/// Runs the job that moves the runs on, as if it were `at`, with what `store` can read.
+async fn job_with(w: &OnCallWorld, store: &Arc<dyn OnCallStore>, at: DateTime<Utc>) -> TestResult {
+    execute_pending_runs(
+        ExecutePendingDeps {
+            pool: &w.pool,
+            cache: w.cache.as_ref(),
+            oncall_store: Arc::clone(store),
+            dispatcher: pager(w),
+            run_message_config: &RunMessageConfig::default(),
+        },
+        at,
+        &|| false,
+    )
+    .await?;
+    on_their_way::finish().await;
+    Ok(())
+}
+
+/// A step of a run that failed is tried again by the job of the next minute, also when that one
+/// comes a moment early, and by none before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_that_failed_is_tried_again_by_the_next_job() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let away = store_on(&looking_away_first(&w.pool));
+    let policy = w.policy("Payments", &[(&[ADA], 5), (&[BOB], 30)]).await?;
+    for kind in [Kind::Incident, Kind::Alert] {
+        let record = open(&w, kind, policy).await?;
+        w.settle().await;
+        let failed_at = Utc::now() + Duration::minutes(6);
+        hide(&w, LEVELS).await?;
+        job_with(&w, &away, failed_at).await?;
+        show(&w, LEVELS).await?;
+
+        job_with(&w, &away, failed_at + Duration::seconds(20)).await?;
+        assert_eq!(w.people_notified(kind, record).await?, ["Ada"], "{kind:?}");
+        let a_moment_early = failed_at + Duration::minutes(1) - Duration::milliseconds(20);
+        job_with(&w, &away, a_moment_early).await?;
+        assert_eq!(
+            w.people_notified(kind, record).await?,
+            ["Ada", "Bob"],
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The levels of a policy cannot be read for as long as its runs are tried: each run ends, and
+/// says how often and for how long it was tried, whether it paged anybody, what the last try
+/// failed with, and what to do now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_ran_out_of_tries_says_what_happened_and_what_to_do() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let away = store_on(&looking_away_first(&w.pool));
+    let policy = w.policy("Payments", &[(&[ADA], 5), (&[BOB], 5)]).await?;
+    for (kind, noun) in [(Kind::Incident, "incident"), (Kind::Alert, "alert")] {
+        let waited = w.open(kind, Severity::Critical, &[]).await?;
+        run_to_start(&w, kind, waited, policy, "Waiting").await?;
+        let paged = open(&w, kind, policy).await?;
+        let shorter = w.policy("Search", &[(&[ADA], 5), (&[BOB], 5)]).await?;
+        let on_a_deleted_level = open(&w, kind, shorter).await?;
+        w.settle().await;
+        let first_level: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "OnCallDutyPolicyEscalationRule"
+               WHERE "onCallDutyPolicyId" = $1 AND "order" = 1"#,
+        )
+        .bind(shorter)
+        .fetch_one(&w.pool)
+        .await?;
+        w.delete(LEVELS, first_level).await?;
+        let begin = Utc::now() + Duration::minutes(6);
+        hide(&w, LEVELS).await?;
+        for minutes in 0..40 {
+            job_with(&w, &away, begin + Duration::minutes(minutes)).await?;
+        }
+        show(&w, LEVELS).await?;
+
+        let stopped = ("move this run on", "it stopped paging");
+        for (record, (tried_to, so), people) in [
+            (waited, ("start this run", "nobody was paged"), vec![]),
+            (paged, stopped, vec!["Ada"]),
+            (on_a_deleted_level, stopped, vec!["Ada"]),
+        ] {
+            let runs = w.runs(kind, record).await?;
+            assert_eq!(runs.len(), 1, "{runs:?}");
+            assert_eq!(runs[0].status, "Error", "{runs:?}");
+            assert_eq!(
+                runs[0].message,
+                format!(
+                    "OneUptime tried 10 times in 37 minutes to {tried_to}, and every try failed, so {so}. The last try failed with: the database could not be read or written. If the {noun} still needs somebody, page them again."
+                )
+            );
+            assert_eq!(w.people_notified(kind, record).await?, people, "{runs:?}");
+        }
     }
     Ok(())
 }

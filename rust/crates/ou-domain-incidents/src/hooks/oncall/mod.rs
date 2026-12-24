@@ -18,7 +18,9 @@ use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::pg::{rotation_of, PgOnCallStore};
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
+    POLICY_DELETED_STOPPED_MESSAGE,
 };
+use crate::policy_runs::page_endings::PAGE_POLICY_DELETED_MESSAGE;
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::policy_runs::run_wait::{PagingHold, WaitsFor};
 use crate::policy_runs::schedule_roster::{
@@ -825,7 +827,7 @@ impl ModelHooks for PolicyHooks {
             let stopped_runs: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
                 r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = 'Execution Completed',
-                       "statusMessage" = 'Execution stopped because the on-call duty policy was deleted.',
+                       "statusMessage" = $2,
                        "acknowledgementTimeoutStartedAt" = NULL,
                        "updatedAt" = NOW()
                    WHERE "onCallDutyPolicyId" = ANY($1)
@@ -834,6 +836,7 @@ impl ModelHooks for PolicyHooks {
                    RETURNING "_id""#,
             )
             .bind(deleted_ids)
+            .bind(POLICY_DELETED_STOPPED_MESSAGE)
             .fetch_all(pool)
             .await;
 
@@ -842,13 +845,14 @@ impl ModelHooks for PolicyHooks {
                     if let Err(err) = sqlx::query(
                         r#"UPDATE "UserOnCallLog"
                            SET "status" = 'Completed',
-                               "statusMessage" = 'Stopped because the on-call duty policy was deleted.',
+                               "statusMessage" = $2,
                                "updatedAt" = NOW()
                            WHERE "onCallDutyPolicyExecutionLogId" = ANY($1)
                              AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
                              AND "deletedAt" IS NULL"#,
                     )
                     .bind(&run_ids)
+                    .bind(PAGE_POLICY_DELETED_MESSAGE)
                     .execute(pool)
                     .await
                     {

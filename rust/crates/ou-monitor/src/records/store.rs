@@ -5,6 +5,7 @@ use super::series_pass::{
 use super::series_rollup::{new_rollup_fingerprint, resolved_root_cause};
 use super::*;
 use crate::stored_check::CheckToKeep;
+use ou_db_pg::on_call_run_feed::ON_CALL_RUN_SCHEDULED_MESSAGE;
 use ou_model_hooks::service_references::monitor_depends_on_sql;
 use ou_model_hooks::DashboardUrl;
 use ou_workers::executors::monitor_status_follow_up::STATUS_DECIDED_BY_CHECK_OF;
@@ -1147,7 +1148,7 @@ impl MonitorRecords {
                     false,
                 )
             } else {
-                ("Scheduled", "Scheduled for execution.", true)
+                ("Scheduled", ON_CALL_RUN_SCHEDULED_MESSAGE, true)
             };
             let run_id = Uuid::new_v4();
             let scheduled = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))

@@ -62,6 +62,7 @@ use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::paging_feed::runs::{tell_runs_created, tell_why_ai_does_not_hold};
 use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::execute_pending::PendingRecordKind;
+use crate::policy_runs::page_endings::record_deleted_message;
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_on_call::created_handled::tell_that_no_one_was_paged;
 use crate::record_on_call::{
@@ -1030,8 +1031,7 @@ pub(super) async fn cancel_active_on_call_runs_for_records(
     deleted_ids: &[Uuid],
     noun: &str,
 ) {
-    let run_msg = format!("Execution stopped because the {noun} was deleted.");
-    let page_msg = format!("Stopped because the {noun} was deleted.");
+    let message = record_deleted_message(noun);
     let stopped_runs: Result<Vec<Uuid>, sqlx::Error> =
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
@@ -1045,7 +1045,7 @@ pub(super) async fn cancel_active_on_call_runs_for_records(
                RETURNING "_id""#
         )))
         .bind(deleted_ids)
-        .bind(&run_msg)
+        .bind(&message)
         .fetch_all(pool)
         .await;
 
@@ -1061,7 +1061,7 @@ pub(super) async fn cancel_active_on_call_runs_for_records(
                      AND "deletedAt" IS NULL"#,
             )
             .bind(&run_ids)
-            .bind(&page_msg)
+            .bind(&message)
             .execute(pool)
             .await
             {
