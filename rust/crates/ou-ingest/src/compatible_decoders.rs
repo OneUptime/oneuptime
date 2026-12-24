@@ -1,8 +1,6 @@
-//! Full wire-format decoders & OTLP translators for compatible observability protocols:
-//! - Prometheus Remote Write 1.0 (`prometheus.WriteRequest`) and 2.0 (`io.prometheus.write.v2.Request`)
-//!   including native histograms (exponential & custom-bucket), exemplars, and metric metadata
-//! - Sentry Envelopes & Store (error events with stacktraces, transactions + child spans, logs,
-//!   check-ins, user feedback, standalone spans)
+//! Prometheus Remote Write 1.0 (`prometheus.WriteRequest`) and 2.0
+//! (`io.prometheus.write.v2.Request`) as OTLP metrics, including native histograms (exponential &
+//! custom-bucket), exemplars and metric metadata.
 
 use crate::otlp_bridge::kv_str;
 use crate::otlp_fields;
@@ -13,15 +11,8 @@ use ou_telemetry::otlp_codec::{
     OtlpMetricsRequest, OtlpResource, ResourceMetrics, ScopeMetrics,
 };
 use ou_telemetry::unpacked::{attributes_bytes, Unpacked, UnpackedTooLarge};
-pub use sentry::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
-
-mod sentry;
-
-// ============================================================================
-// 1. Prometheus Remote Write 1.0 & 2.0 + Native Histograms
-// ============================================================================
 
 /// Why Prometheus Remote Write refuses samples or native histograms (`PrometheusRefusalReason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

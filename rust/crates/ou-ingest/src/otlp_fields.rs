@@ -7,8 +7,8 @@ use ou_config::js;
 use ou_monitor::probe_flow_syslog::map_syslog_severity;
 use ou_telemetry::otlp_codec::{
     log_severity_number_from_text, AnyValue, InstrumentationScope, KeyValue, OtlpLogRecord,
-    OtlpLogsRequest, OtlpMetric, OtlpMetricsRequest, OtlpResource, ResourceLogs, ResourceMetrics,
-    ScopeLogs, ScopeMetrics,
+    OtlpLogsRequest, OtlpMetric, OtlpMetricsRequest, OtlpResource, OtlpSpan, OtlpTracesRequest,
+    ResourceLogs, ResourceMetrics, ResourceSpans, ScopeLogs, ScopeMetrics, ScopeSpans,
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -375,4 +375,25 @@ pub(crate) fn metrics_by_origin<const N: usize>(
         })
         .collect();
     OtlpMetricsRequest { resource_metrics }
+}
+
+/// [`logs_by_origin`] of spans.
+pub(crate) fn spans_by_origin<const N: usize>(
+    names: &[&str; N],
+    scope: &str,
+    spans: BTreeMap<[String; N], Vec<OtlpSpan>>,
+) -> OtlpTracesRequest {
+    let resource_spans = spans
+        .into_iter()
+        .map(|(origin, spans)| ResourceSpans {
+            resource: Some(origin_resource(names, &origin)),
+            scope_spans: vec![ScopeSpans {
+                scope: named_scope(scope),
+                spans,
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        })
+        .collect();
+    OtlpTracesRequest { resource_spans }
 }
