@@ -104,5 +104,7 @@ ou-testkit.workspace = true
 # A read of a company AI tool writes its conversations through a trace ingest whose WAL is kept
 # in a directory of the test's own (tests only).
 tempfile.workspace = true
+# A test moves the clock instead of waiting for what a run does every minute.
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 tracing-subscriber.workspace = true

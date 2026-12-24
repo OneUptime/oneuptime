@@ -141,13 +141,12 @@ pub(super) fn register_monitor_raw_ingest_consumers(
         incoming_email_job,
     } = consumers;
     let dict = runtime.dictionary();
-    let timeout_ms =
-        u64::try_from(QueueName::MonitorIngest.policy().lock_duration.as_millis()).ok();
+    // Each has the time any job has: a report that is cut off while it is judged is judged again.
 
     let raw_server_handler: Arc<dyn WorkerJobHandler> = Arc::new(RawServerMonitorIngestConsumer {
         inner: server_monitor_job,
     });
-    dict.register_handler("raw:server-monitor-ingest", timeout_ms, raw_server_handler);
+    dict.register_handler("raw:server-monitor-ingest", None, raw_server_handler);
     runtime.also_work_raw_queue(
         "server-monitor-ingest",
         QueueName::MonitorIngest,
@@ -157,14 +156,14 @@ pub(super) fn register_monitor_raw_ingest_consumers(
     let raw_email_handler: Arc<dyn WorkerJobHandler> = Arc::new(RawIncomingEmailConsumer {
         inner: incoming_email_job,
     });
-    dict.register_handler("incoming-email", timeout_ms, raw_email_handler);
+    dict.register_handler("incoming-email", None, raw_email_handler);
     runtime.also_work_raw_queue("incoming-email", QueueName::MonitorIngest, "incoming-email");
 
     let monitor_test_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeMonitorTestConsumer {
         pool: pool.clone(),
         evaluator: evaluator.clone(),
     });
-    dict.register_handler("probe-monitor-test", timeout_ms, monitor_test_handler);
+    dict.register_handler("probe-monitor-test", None, monitor_test_handler);
     runtime.also_work_raw_queue(
         "probe-monitor-test",
         QueueName::MonitorIngest,
@@ -179,7 +178,7 @@ pub(super) fn register_monitor_raw_ingest_consumers(
         evaluator: evaluator.clone(),
         is_batch: false,
     });
-    dict.register_handler("probe-network-device-poll", timeout_ms, device_poll_handler);
+    dict.register_handler("probe-network-device-poll", None, device_poll_handler);
     runtime.also_work_raw_queue(
         "probe-network-device-poll",
         QueueName::MonitorIngest,
@@ -195,7 +194,7 @@ pub(super) fn register_monitor_raw_ingest_consumers(
         });
     dict.register_handler(
         "probe-network-device-poll-batch",
-        timeout_ms,
+        None,
         device_poll_batch_handler,
     );
     runtime.also_work_raw_queue(

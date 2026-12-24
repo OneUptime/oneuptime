@@ -49,7 +49,7 @@ use crate::report_text::{extract_ruled_out_causes, report_summary, with_ai_conte
 use crate::root_cause_post::post_root_cause;
 use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
 use crate::run_limits::AiRunLimitsSource;
-use crate::run_queue::hand_off_settled_investigation;
+use crate::run_queue::{hand_off_settled_investigation, Heartbeat};
 use crate::service::ProjectLlm;
 use crate::toolbox::{
     build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
@@ -415,8 +415,8 @@ impl Attempt {
 
     /// Says the run is alive every minute, between its steps too: one slow model call can
     /// outlast the stale sweep.
-    pub(crate) fn keep_alive(self, pool: PgPool) -> tokio::task::JoinHandle<()> {
-        ou_runtime::requests::spawn(async move {
+    pub(crate) fn keep_alive(self, pool: PgPool) -> Heartbeat {
+        Heartbeat::start(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(60));
             ticker.tick().await;
             loop {
@@ -822,7 +822,7 @@ pub async fn run_agentic_investigation(
     .with_run_limits_source(Arc::clone(&services.run_limits))
     .run(&step)
     .await;
-    heartbeat.abort();
+    drop(heartbeat);
 
     let result = match answered {
         Ok(result) if result.cancelled => return Err(ATTEMPT_SUPERSEDED.to_string()),

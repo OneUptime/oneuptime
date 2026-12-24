@@ -430,7 +430,7 @@ where
     .with_external_mcp(Arc::clone(&prepared.tools) as Arc<dyn ExternalMcpToolExecutor>)
     .run(&prepared.step)
     .await;
-    heartbeat.abort();
+    drop(heartbeat);
 
     let result = match answered {
         Ok(result) if result.cancelled => return FixRunEnd::Ended(ATTEMPT_SUPERSEDED.to_string()),

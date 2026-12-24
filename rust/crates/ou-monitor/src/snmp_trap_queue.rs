@@ -173,17 +173,14 @@ impl WaitingSnmpTraps {
 
     /// Has `runtime` judge the traps that wait, and those an earlier release queued.
     pub fn register(self, runtime: &WorkerRuntime) {
-        let policy = QueueName::MonitorIngest.policy();
-        let timeout_ms = u64::try_from(policy.lock_duration.as_millis()).ok();
         let queue = self.queue.clone();
         let handlers: [(&'static str, Arc<dyn WorkerJobHandler>); 2] = [
             (SNMP_TRAP_LISTS_QUEUE, Arc::new(self)),
             (SINGLE_TRAPS_QUEUE, Arc::new(SingleTraps { queue })),
         ];
         for (name, handler) in handlers {
-            runtime
-                .dictionary()
-                .register_handler(name, timeout_ms, handler);
+            // The time any job has: a list is worked at for JOB_WORKS_FOR, then queued again.
+            runtime.dictionary().register_handler(name, None, handler);
             runtime.also_work_raw_queue(name, QueueName::MonitorIngest, name);
         }
     }

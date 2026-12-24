@@ -137,7 +137,8 @@ pub struct QueuePolicy {
     pub concurrency_env: Option<&'static str>,
     /// Default worker concurrency when env is unset or invalid.
     pub default_concurrency: usize,
-    /// Lease/lock duration held by a worker processing a job.
+    /// How long a worker holds a job before it says again that it works on it. It does so for as
+    /// long as the job takes, so this is no limit of that: each handler is registered with its own.
     pub lock_duration: Duration,
     /// Optional blocking drain delay in seconds when idle.
     pub drain_delay_secs: Option<u64>,

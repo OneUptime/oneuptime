@@ -30,7 +30,7 @@ use crate::consumers::telemetry::{
 };
 use crate::cron::WorkerJobHandler;
 use crate::executors::support::ExecutorDeps;
-use crate::queues::QueueName;
+use crate::queues::{QueueName, DEFAULT_JOB_TIMEOUT_MS};
 use crate::WorkerRuntime;
 use std::sync::Arc;
 
@@ -43,9 +43,22 @@ pub const CONSUMER_QUEUES: [QueueName; 5] = [
     QueueName::Telemetry,
 ];
 
-fn lock_timeout_ms(queue: QueueName) -> Option<u64> {
-    u64::try_from(queue.policy().lock_duration.as_millis()).ok()
-}
+// How long a job of each queue may take. The queue's lock says nothing of that, as a worker renews
+// it for as long as it works. A job ends by itself, since what it asks of a database or of another
+// server has a time limit of its own: these only end one that never would. None is shorter than the
+// work can take, as a job that is cut off is tried again, and does a part of its work twice.
+
+/// One request, which is given 15 seconds.
+const MARKETING_EVENT_TIMEOUT_MS: u64 = 60_000;
+/// Looking which entries are stored, and storing the others: ClickHouse has 58 seconds for each.
+const AUDIT_LOG_WRITE_TIMEOUT_MS: u64 = 3 * 60_000;
+/// The pages, the channels and the messages of one record. A chat app has 30 seconds for each of
+/// its answers, and a record can have many channels.
+const RECORD_FOLLOW_UP_TIMEOUT_MS: u64 = 30 * 60_000;
+/// The rows of one batch of telemetry that a Node.js server left, in a few inserts.
+const TELEMETRY_TIMEOUT_MS: u64 = DEFAULT_JOB_TIMEOUT_MS;
+/// One report of a probe, in a few statements.
+const PROBE_REPORT_TIMEOUT_MS: u64 = DEFAULT_JOB_TIMEOUT_MS;
 
 /// Registers production handlers for all 5 background queues on
 /// `runtime.dictionary()` and calls `runtime.also_work(queue)` for each so
@@ -57,7 +70,7 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     let marketing: Arc<dyn WorkerJobHandler> = Arc::new(MarketingEventConsumer::new(deps.clone()));
     dict.register_handler(
         MARKETING_EVENT_HANDLER_NAME,
-        lock_timeout_ms(QueueName::MarketingEvent),
+        Some(MARKETING_EVENT_TIMEOUT_MS),
         marketing,
     );
     runtime.also_work(QueueName::MarketingEvent);
@@ -66,13 +79,13 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     let audit: Arc<dyn WorkerJobHandler> = Arc::new(AuditLogWriteConsumer::new(deps.clone()));
     dict.register_handler(
         AUDIT_LOG_WRITE_JOB_NAME,
-        lock_timeout_ms(QueueName::AuditLogWrite),
+        Some(AUDIT_LOG_WRITE_TIMEOUT_MS),
         audit,
     );
     runtime.also_work(QueueName::AuditLogWrite);
 
     // 3. RecordCreatedFollowUp (4 job types on one queue)
-    let follow_up_timeout = lock_timeout_ms(QueueName::RecordCreatedFollowUp);
+    let follow_up_timeout = Some(RECORD_FOLLOW_UP_TIMEOUT_MS);
     dict.register_handler(
         RECORD_CREATED_FOLLOW_UP_JOB,
         follow_up_timeout,
@@ -108,21 +121,20 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     runtime.also_work(QueueName::RecordCreatedFollowUp);
 
     // 4. AIInvestigation (fail-closed placeholder unless overridden by `ou-app`/`ou-ai`, #16420)
-    let ai_timeout = lock_timeout_ms(QueueName::AIInvestigation);
     let ai_consumer: Arc<dyn WorkerJobHandler> = Arc::new(AiInvestigationConsumer::new(
         deps.clone(),
         runtime.shutdown_begun(),
     ));
     dict.register_handler(
         AI_INVESTIGATION_HANDLER_NAME,
-        ai_timeout,
+        None,
         Arc::clone(&ai_consumer),
     );
-    dict.register_handler(RUN_AI_INVESTIGATION_JOB_NAME, ai_timeout, ai_consumer);
+    dict.register_handler(RUN_AI_INVESTIGATION_JOB_NAME, None, ai_consumer);
     runtime.also_work(QueueName::AIInvestigation);
 
     // 5. Telemetry
-    let telemetry_timeout = lock_timeout_ms(QueueName::Telemetry);
+    let telemetry_timeout = Some(TELEMETRY_TIMEOUT_MS);
     let telemetry_consumer: Arc<dyn WorkerJobHandler> =
         Arc::new(TelemetryConsumer::new(deps.clone()));
     dict.register_handler(
@@ -138,12 +150,11 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     runtime.also_work(QueueName::Telemetry);
 
     // 6. Probe offline status reports (`probe-offline-report` raw queue + MonitorIngest handler, #14142)
-    let probe_offline_timeout = lock_timeout_ms(QueueName::MonitorIngest);
     let probe_offline_consumer: Arc<dyn WorkerJobHandler> =
         Arc::new(ProbeOfflineReportConsumer::new(deps.clone()));
     dict.register_handler(
         PROBE_OFFLINE_REPORT_QUEUE,
-        probe_offline_timeout,
+        Some(PROBE_REPORT_TIMEOUT_MS),
         probe_offline_consumer,
     );
     runtime.also_work_raw_queue(
