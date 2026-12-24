@@ -37,35 +37,6 @@ pub(crate) fn redacted_exec_result(
     }
 }
 
-/// Run a CLI in the sandbox with PATH, a private HOME and exactly the variables the executor
-/// names for it (`extra_env`): nothing else of the agent's environment.
-pub(super) async fn run_command_with_env(
-    resource_type: AiResourceType,
-    bin: &str,
-    args: &[String],
-    extra_env: &[(String, String)],
-    timeout: Duration,
-    redaction_program: &str,
-) -> ResourceCommandExecutionResult {
-    run_sandboxed(
-        resource_type,
-        redaction_program,
-        bin,
-        args,
-        &[],
-        timeout,
-        |paths| {
-            let mut env = vec![
-                ("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string()),
-                ("HOME".to_string(), paths.job.home().display().to_string()),
-            ];
-            env.extend(extra_env.iter().cloned());
-            env
-        },
-    )
-    .await
-}
-
 /// Executes guarded commands across all 13 `AiResourceType` variants with real drivers,
 /// credential env mapping, the host's own programs, and native API clients.
 /// `stop` is asked where a change can still be held back: a cloud's, right before its call.
@@ -161,23 +132,7 @@ pub(crate) async fn execute_resource_guarded_command(
             )
             .await
         }
-        AiResourceType::CephCluster => {
-            let mut args = Vec::new();
-            if let Some(conf) = env.get_non_empty("CEPH_CONF") {
-                args.push("--conf".to_string());
-                args.push(conf);
-            }
-            if let Some(kr) = env.get_non_empty("CEPH_KEYRING") {
-                args.push("--keyring".to_string());
-                args.push(kr);
-            }
-            if let Some(cid) = env.get_non_empty("CEPH_CLIENT_ID") {
-                args.push("--id".to_string());
-                args.push(cid);
-            }
-            args.extend(guarded.args.iter().cloned());
-            run_command_with_env(guarded.resource_type, binary, &args, &[], timeout, "ceph").await
-        }
+        AiResourceType::CephCluster => crate::ceph_ai::execute(env, guarded, binary, timeout).await,
         AiResourceType::DockerHost
         | AiResourceType::PodmanHost
         | AiResourceType::DockerSwarmCluster => {
@@ -212,7 +167,19 @@ pub(super) fn executor_refusal(
     if guarded.resource_type == AiResourceType::ProxmoxCluster {
         return crate::proxmox_ai::prepare_refusal(env, guarded);
     }
+    if guarded.resource_type == AiResourceType::CephCluster {
+        return crate::ceph_ai::prepare_refusal(env, guarded);
+    }
     None
+}
+
+/// What the log says once, when the agent starts, of a setting that the executor reads another
+/// way than it is written.
+pub(super) fn executor_warning(config: &ResourceAiConfig, env: &EnvSource) -> Option<String> {
+    let is_ceph = config.resource_type == Some(AiResourceType::CephCluster);
+    is_ceph
+        .then(|| crate::ceph_ai::start_warning(env))
+        .flatten()
 }
 
 /// How long an agent waits before it asks again which resource it serves: doubling from the

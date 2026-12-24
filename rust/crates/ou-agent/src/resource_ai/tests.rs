@@ -1943,12 +1943,12 @@ async fn an_investigation_never_changes_a_ceph_cluster_or_reads_its_keys(
         "ceph health detail --format json",
         "Read",
     )?;
-    let outcome = told_of_job(&cfg, &EnvSource::new(), &health, Some(&canary)).await?;
+    let env = EnvSource::from_pairs(crate::ceph_ai::tests::settings_in(dir.path())?);
+    let outcome = told_of_job(&cfg, &env, &health, Some(&canary)).await?;
     assert!(outcome.success, "{outcome:?}");
-    assert_eq!(
-        fs::read_to_string(&mark)?.trim(),
-        "health detail --format json"
-    );
+    let ran = fs::read_to_string(&mark)?;
+    assert!(ran.starts_with("--conf "), "{ran}");
+    assert!(ran.ends_with(" health detail --format json\n"), "{ran}");
     Ok(())
 }
 
@@ -1985,7 +1985,7 @@ async fn a_command_never_sees_the_agents_own_environment() -> Result<(), Box<dyn
     let dir = tempfile::tempdir()?;
     // The agent's own settings, with the credentials it reaches OneUptime and other
     // resources with.
-    let agent_env = EnvSource::from_pairs([
+    let settings = [
         ("ONEUPTIME_URL", "https://oneuptime.example.com"),
         ("ONEUPTIME_INGESTION_KEY", "agent-ingestion-key-value"),
         ("ONEUPTIME_AI_AGENT_KEY", "agent-key-value"),
@@ -1994,7 +1994,10 @@ async fn a_command_never_sees_the_agents_own_environment() -> Result<(), Box<dyn
         ("VCENTER_PASSWORD", "vcenter-password-value"),
         ("PVE_TOKEN_SECRET", "proxmox-secret-value"),
         ("CEPH_ARGS", "--keyring /etc/ceph/admin.keyring"),
-    ]);
+    ];
+    let settings = settings.map(|(name, value)| (name, value.to_string()));
+    let ceph_files = crate::ceph_ai::tests::settings_in(dir.path())?;
+    let agent_env = EnvSource::from_pairs(settings.into_iter().chain(ceph_files));
     let cases: [(&str, &str, &str, &[&str]); 4] = [
         (
             "Host",
@@ -2132,11 +2135,14 @@ fn printing_canary(
 async fn a_commands_output_leaves_the_agent_with_its_credentials_masked(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let agent_env = EnvSource::from_pairs([
+    let vcenter = [
         ("VCENTER_ENDPOINT", "vcsa.example.com"),
         ("VCENTER_USERNAME", "reader@vsphere.local"),
         ("VCENTER_PASSWORD", "vcenter-password-value"),
-    ]);
+    ]
+    .map(|(name, value)| (name, value.to_string()));
+    let ceph_files = crate::ceph_ai::tests::settings_in(dir.path())?;
+    let agent_env = EnvSource::from_pairs(vcenter.into_iter().chain(ceph_files));
     // What each program printed, and what Node's ResourceOutputRedactor made of it: each
     // program's own rules mask what the generic rules alone leave (a container's whole Env
     // list, a process's user:password argument) or mark differently (a Ceph key, guest info).
