@@ -4,6 +4,7 @@
 //! all of it is taken back when a person asks, or when the sign-in it was read through is
 //! removed.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -27,7 +28,6 @@ use ou_db_pg::{
     find_table, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
-use ou_domain_incidents::build_router;
 use ou_domain_incidents::call_transcripts::fetch::FetchOutcome;
 use ou_domain_incidents::call_transcripts::providers::TranscriptProviders;
 use ou_domain_incidents::call_transcripts::{
@@ -41,6 +41,7 @@ use ou_domain_incidents::state::{
     IncidentsSharedParts, ReferenceAiDraftProvider, ReferenceTranscriptProvider, SystemClock,
     UndeliveredNotificationDispatcher,
 };
+use ou_domain_incidents::{build_router, LiveAiDraftProvider};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::video_calls::{
     VideoCallCreateHooks, VideoCallProviderEndpoints, INCIDENT_VIDEO_CALL_TABLE,
@@ -264,14 +265,43 @@ impl ProjectLlm for Drafting {
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
         *self.asked.lock() += 1;
-        Ok(AiLogResponse {
-            content: DRAFT.to_string(),
-            tool_calls: None,
-            stop_reason: None,
-            reasoning: None,
-            llm_log_id: Uuid::new_v4(),
-            llm_log: LlmLogRecord::new(request.project_id, LlmLogStatus::Success),
-        })
+        Ok(answered(request.project_id, DRAFT.to_string()))
+    }
+}
+
+fn answered(project_id: Uuid, content: String) -> AiLogResponse {
+    AiLogResponse {
+        content,
+        tool_calls: None,
+        stop_reason: None,
+        reasoning: None,
+        llm_log_id: Uuid::new_v4(),
+        llm_log: LlmLogRecord::new(project_id, LlmLogStatus::Success),
+    }
+}
+
+/// A model that keeps what it was sent, and answers with the next of its `answers`; an error is
+/// what its provider says instead of answering.
+#[derive(Debug, Default)]
+struct Reader {
+    answers: Mutex<VecDeque<Result<String, String>>>,
+    sent: Mutex<Vec<AiLogRequest>>,
+}
+
+#[async_trait]
+impl ProjectLlm for Reader {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        let project_id = request.project_id;
+        self.sent.lock().push(request);
+        let answer = self.answers.lock().pop_front();
+        let content = answer
+            .unwrap_or_else(|| Err("Asked once too often.".to_string()))
+            .map_err(DbError::BadData)?;
+        Ok(answered(project_id, content))
     }
 }
 
@@ -828,6 +858,141 @@ async fn what_the_ai_refuses_is_said_on_the_call_and_posted_nowhere() -> TestRes
         call["callSummaryStatusMessage"],
         "AI features are disabled for this project. Enable them in Project Settings → AI → AI Features."
     );
+    Ok(())
+}
+
+/// What a model answers about a part of a call: its cause with the line it rests on, its
+/// findings, each with a line, and what was decided.
+fn answer(cause: &str, line: &str, findings: &[(&str, &str)]) -> String {
+    let findings: Vec<Value> = findings
+        .iter()
+        .map(|(text, line)| json!({ "text": text, "kind": "confirmed", "lines": [line] }))
+        .collect();
+    json!({
+        "rootCause": {
+            "outcome": "suggested", "summary": cause, "basis": "stated_on_call", "lines": [line]
+        },
+        "findings": findings,
+        "decisions": [{ "text": "Raise the pool.", "lines": [line] }]
+    })
+    .to_string()
+}
+
+/// A long call is read in parts, and the causes that two of them name are compared. None of what
+/// the model is sent for it holds the token that was read out, which the call's card quotes. What
+/// the parts found is kept whatever comes of the comparison, and named once; the later part's
+/// cause stays where it names none. A model that does not answer is asked again as for any other
+/// work that nobody waits for.
+#[tokio::test]
+async fn a_long_call_is_read_in_parts_without_its_secrets() -> TestResult {
+    const TOKEN: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N";
+    let (_db, w) = ou_testkit::or_skip!(world().await?);
+    let call_id = w.call().await?;
+    // Two parts: a hundred remarks of about nine hundred characters.
+    let mut said: Vec<String> = (0..100)
+        .map(|remark| {
+            let speaker = ["Priya Shah", "Sam Lee"][remark % 2];
+            format!("{speaker}: {}", "The pool is full. ".repeat(50).trim_end())
+        })
+        .collect();
+    said[0] = format!("Priya Shah: Sign in with {TOKEN}, the pool is full.");
+    let reader = Arc::new(Reader::default());
+    let provider =
+        LiveAiDraftProvider::new(Arc::clone(&reader) as Arc<dyn ProjectLlm>, w.pool.clone());
+    let transcripts = w.transcripts_read_by(Arc::new(provider));
+    let prepared = text::prepare(&said.join("\n"), Some("call.txt"))?;
+    assert_eq!(prepared.lines.len(), 100);
+    let first = answer(
+        "The pool is too small.",
+        "L1",
+        &[("The pool is full.", "L1")],
+    );
+    let second = answer(
+        "A report keeps its connections.",
+        "L100",
+        &[
+            ("the pool is FULL.", "L100"),
+            ("A report runs at noon.", "L100"),
+        ],
+    );
+    let save = TranscriptToSave {
+        prepared: &prepared,
+        source: UPLOAD_SOURCE,
+        user_id: None,
+        sign_in_account_id: None,
+    };
+    let failed = "401 from the provider: Authorization: Bearer sk-live-abcdefghijklmnopqrstuvwxyz";
+    reader.answers.lock().push_back(Err(failed.to_string()));
+    transcripts.save(call_id, &save).await?;
+    let call = w.once_read(call_id).await?;
+    assert_eq!(call["callSummaryStatus"], "Failed");
+    let reason = call["callSummaryStatusMessage"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(reason.contains("401 from the provider"), "{reason}");
+    assert!(!reason.contains("abcdefghijklmnopqrstuvwxyz"), "{reason}");
+
+    let none = json!({ "rootCause": { "outcome": "not_enough_discussion", "lines": [] } });
+    let not_named_by_a_part = answer("It is always DNS.", "L50", &[]);
+    for (weighed, cause, line) in [
+        (
+            "I cannot say which it was.".to_string(),
+            "A report keeps its connections.",
+            100,
+        ),
+        (none.to_string(), "A report keeps its connections.", 100),
+        (not_named_by_a_part, "A report keeps its connections.", 100),
+        (first.clone(), "The pool is too small.", 1),
+    ] {
+        reader.sent.lock().clear();
+        *reader.answers.lock() = [first.clone(), second.clone(), weighed.clone()]
+            .map(Ok::<String, String>)
+            .into();
+        let started = transcripts.start_reading(call_id, None).await?;
+        started.reading.ok_or("it is not read")?.await?;
+        let call = w.read(call_id).await?;
+        assert_eq!(call["callSummaryStatus"], "Ready", "{weighed}: {call}");
+        let read = &call["callSummary"];
+        assert_eq!(read["partsRead"], 2, "{weighed}");
+        assert_eq!(read["linesRead"], 100, "{weighed}");
+        assert_eq!(read["rootCause"]["summary"], cause, "{weighed}");
+        let quoted = &read["rootCause"]["citations"][0];
+        assert_eq!(quoted["line"], line, "{weighed}");
+        // The findings and the decisions of both parts, each once.
+        let texts = |points: &Value| -> Vec<Value> {
+            let points = points.as_array().cloned().unwrap_or_default();
+            points.iter().map(|point| point["text"].clone()).collect()
+        };
+        assert_eq!(
+            texts(&read["findings"]),
+            ["The pool is full.", "A report runs at noon."],
+            "{weighed}"
+        );
+        assert_eq!(texts(&read["decisions"]), ["Raise the pool."], "{weighed}");
+        // Whoever may read the incident reads what was said.
+        let quoted = &read["findings"][0]["citations"][0]["text"];
+        assert_eq!(*quoted, format!("Sign in with {TOKEN}, the pool is full."));
+
+        let sent = reader.sent.lock().clone();
+        assert_eq!(sent.len(), 3, "{weighed}");
+        for request in &sent {
+            assert_eq!(request.request_retries, None);
+            assert_eq!(request.request_timeout_in_ms, None);
+            assert!(!request.messages.iter().any(|m| m.content.contains(TOKEN)));
+        }
+        let asked = |request: usize| sent[request].messages[1].content.clone();
+        assert!(asked(0).contains("\nL1 Priya Shah: Sign in with "));
+        assert!(asked(1).contains("\nL100 Sam Lee: The pool is full."));
+        for of_both in ["\nL1 Priya Shah: Sign in with ", "\nL100 Sam Lee: "] {
+            assert!(asked(2).contains(of_both), "{}", asked(2));
+        }
+    }
+
+    // A comparison that the provider refuses fails the reading, as any other request does.
+    *reader.answers.lock() = [Ok(first), Ok(second), Err(failed.to_string())].into();
+    let started = transcripts.start_reading(call_id, None).await?;
+    started.reading.ok_or("it is not read")?.await?;
+    assert_eq!(w.read(call_id).await?["callSummaryStatus"], "Failed");
     Ok(())
 }
 
