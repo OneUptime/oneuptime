@@ -1,5 +1,7 @@
 use super::*;
 use crate::pg::pg_err;
+use crate::rules::RuleSubject;
+use std::collections::BTreeSet;
 
 pub(super) async fn load_pg_join_map(
     pool: &PgPool,
@@ -295,19 +297,6 @@ pub(super) async fn load_pg_record_grouping_extra(
             .await
             .map_err(pg_err("grouping"))?;
 
-            let mut services: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT "serviceId" FROM "IncidentService" WHERE "incidentId" = $1"#,
-            )
-            .bind(record_id)
-            .fetch_all(pool)
-            .await
-            .map_err(pg_err("grouping"))?;
-            services.sort();
-            services.dedup();
-
-            let affected_resource_key =
-                load_affected_resource_key(pool, "Incident", "incidentId", record_id).await?;
-
             Ok(Some(PgRecordGroupingExtra {
                 description: row.try_get("description").ok().flatten(),
                 is_private: row.try_get("isPrivate").unwrap_or(false),
@@ -315,8 +304,6 @@ pub(super) async fn load_pg_record_grouping_extra(
                 severity_name: row.try_get("severityName").ok().flatten(),
                 monitor_name,
                 series_fingerprint: row.try_get("seriesFingerprint").ok().flatten(),
-                connected_service_ids: services,
-                affected_resource_key,
             }))
         }
         EpisodeKind::Alert => {
@@ -339,19 +326,6 @@ pub(super) async fn load_pg_record_grouping_extra(
             let Some(row) = row else {
                 return Ok(None);
             };
-            let mut services: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT "serviceId" FROM "AlertService" WHERE "alertId" = $1"#,
-            )
-            .bind(record_id)
-            .fetch_all(pool)
-            .await
-            .map_err(pg_err("grouping"))?;
-            services.sort();
-            services.dedup();
-
-            let affected_resource_key =
-                load_affected_resource_key(pool, "Alert", "alertId", record_id).await?;
-
             Ok(Some(PgRecordGroupingExtra {
                 description: row.try_get("description").ok().flatten(),
                 is_private: row.try_get("isPrivate").unwrap_or(false),
@@ -359,207 +333,188 @@ pub(super) async fn load_pg_record_grouping_extra(
                 severity_name: row.try_get("severityName").ok().flatten(),
                 monitor_name: row.try_get("monitorName").ok().flatten(),
                 series_fingerprint: row.try_get("seriesFingerprint").ok().flatten(),
-                connected_service_ids: services,
-                affected_resource_key,
             }))
         }
     }
 }
 
-pub(super) async fn load_affected_resource_key(
-    pool: &PgPool,
-    prefix: &str,
-    fk_col: &str,
-    record_id: Uuid,
-) -> Result<Option<String>, DomainError> {
-    let tables = [
-        ("host", format!("{prefix}Host"), "hostId"),
-        (
-            "kubernetes",
-            format!("{prefix}KubernetesCluster"),
-            "kubernetesClusterId",
-        ),
-        ("docker", format!("{prefix}DockerHost"), "dockerHostId"),
-        ("podman", format!("{prefix}PodmanHost"), "podmanHostId"),
-        ("service", format!("{prefix}Service"), "serviceId"),
-    ];
-    let mut parts: Vec<String> = Vec::new();
-    for (tag, join_tbl, col) in tables {
-        let mut ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "{col}" FROM "{join_tbl}" WHERE "{fk_col}" = $1"#
-        )))
-        .bind(record_id)
-        .fetch_all(pool)
-        .await
-        .map_err(pg_err("grouping"))?;
-        if !ids.is_empty() {
-            ids.sort();
-            ids.dedup();
-            let joined: Vec<String> = ids.iter().map(|u| u.to_string()).collect();
-            parts.push(format!("{tag}:{}", joined.join(",")));
-        }
-    }
-    if parts.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(parts.join(";")))
-    }
+/// These ids as a key names them: sorted, each once.
+fn sorted_ids<'a>(ids: impl IntoIterator<Item = &'a Uuid>) -> String {
+    let ids: BTreeSet<&Uuid> = ids.into_iter().collect();
+    let ids: Vec<String> = ids.into_iter().map(Uuid::to_string).collect();
+    ids.join(",")
 }
 
-/// Builds Node's `buildGroupingKey`: omits absent dimensions, separates record & monitor labels,
-/// and falls back from missing `seriesFingerprint` to `monitor`.
+/// The grouping key of a record, as Node's `buildGroupingKey` builds it: records with the same
+/// key belong together. A record without what the rule groups by (a service, a resource, a series)
+/// is grouped by its monitor.
 pub(super) fn build_node_raw_grouping_key(
     kind: EpisodeKind,
     rule: &PgGroupingRule,
-    subject: &crate::rules::RuleSubject,
+    subject: &RuleSubject,
     extra: &PgRecordGroupingExtra,
+    places: &RecordPlaces,
 ) -> String {
+    let monitor = subject.monitors.first();
+    let monitor_or = |none: &str| match monitor {
+        Some(monitor) if !rule.group_by_monitor => format!("monitor:{}", monitor.id),
+        _ => none.to_string(),
+    };
     let mut parts: Vec<String> = Vec::new();
 
-    if rule.group_by_monitor {
-        if let Some(mon) = subject.monitors.first() {
-            parts.push(format!(
-                "monitor:{}",
-                mon.id.to_string().to_ascii_lowercase()
-            ));
-        }
+    if let Some(monitor) = monitor.filter(|_| rule.group_by_monitor) {
+        parts.push(format!("monitor:{}", monitor.id));
     }
-    if rule.group_by_severity {
-        if let Some(sev) = subject.severity_id {
-            parts.push(format!("severity:{}", sev.to_string().to_ascii_lowercase()));
-        }
+    if let Some(severity) = subject.severity_id.filter(|_| rule.group_by_severity) {
+        parts.push(format!("severity:{severity}"));
     }
-    if rule.group_by_title && !subject.title.trim().is_empty() {
+    if rule.group_by_title && !subject.title.is_empty() {
         parts.push(EpisodeGroupingKey::get_title_part(&subject.title));
     }
-    if rule.group_by_labels && !subject.label_ids.is_empty() {
-        let mut labels: Vec<String> = subject
-            .label_ids
-            .iter()
-            .map(|u| u.to_string().to_ascii_lowercase())
-            .collect();
-        labels.sort();
-        labels.dedup();
-        let label_tag = match kind {
-            EpisodeKind::Incident => "incidentLabels",
-            EpisodeKind::Alert => "alertLabels",
-        };
-        parts.push(format!("{label_tag}:{}", labels.join(",")));
+    if rule.group_by_labels {
+        parts.push(format!(
+            "{}:{}",
+            labels_part_name(kind),
+            sorted_ids(&subject.label_ids)
+        ));
     }
-    if rule.group_by_monitor_labels {
-        let mut labels: Vec<String> = subject
-            .monitors
-            .iter()
-            .flat_map(|m| m.label_ids.iter())
-            .map(|u| u.to_string().to_ascii_lowercase())
-            .collect();
-        labels.sort();
-        labels.dedup();
-        if !labels.is_empty() {
-            parts.push(format!("monitorLabels:{}", labels.join(",")));
-        }
+    if rule.group_by_monitor_labels && monitor.is_some() {
+        let labels = subject.monitors.iter().flat_map(|m| m.label_ids.iter());
+        parts.push(format!("monitorLabels:{}", sorted_ids(labels)));
     }
-    if rule.group_by_connected_services && !extra.connected_service_ids.is_empty() {
-        let mut svcs: Vec<String> = extra
-            .connected_service_ids
-            .iter()
-            .map(|u| u.to_string().to_ascii_lowercase())
-            .collect();
-        svcs.sort();
-        svcs.dedup();
-        parts.push(format!("services:{}", svcs.join(",")));
+    if rule.group_by_connected_services {
+        parts.push(if places.connected_services.is_empty() {
+            monitor_or("services:none")
+        } else {
+            // Which of the rule's episodes it joins is decided by their services.
+            "services:connected".to_string()
+        });
     }
     if rule.group_by_affected_resource {
-        if let Some(ref res_key) = extra.affected_resource_key {
-            parts.push(format!("resource:{res_key}"));
-        }
+        parts.push(if places.resources.is_empty() {
+            monitor_or("resources:none")
+        } else {
+            let resources: Vec<&str> = places.resources.iter().map(String::as_str).collect();
+            format!("resources:{}", resources.join(","))
+        });
     }
     if rule.group_by_series_fingerprint {
-        if let Some(fp) = extra
-            .series_fingerprint
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            parts.push(format!("series:{}", fp.to_ascii_lowercase()));
-        } else if let Some(mon) = subject.monitors.first() {
-            parts.push(format!(
-                "monitor:{}",
-                mon.id.to_string().to_ascii_lowercase()
-            ));
-        }
+        parts.push(match extra.series_fingerprint.as_deref() {
+            Some(series) if !series.is_empty() => format!("series:{series}"),
+            _ => monitor_or("series:none"),
+        });
     }
 
     if parts.is_empty() {
-        format!("rule:{}", rule.id.to_string().to_ascii_lowercase())
+        // Without a "group by" option, all the rule matches is one group.
+        "default".to_string()
     } else {
         parts.join("|")
     }
 }
 
-/// Legacy compatibility key matching pre-Wave-4 `EpisodeGroupingEngine::build_raw_grouping_key`
-/// so existing open episodes created under that format still receive new matching records.
-pub(super) fn build_legacy_compat_grouping_key(
+const fn labels_part_name(kind: EpisodeKind) -> &'static str {
+    match kind {
+        EpisodeKind::Incident => "incidentLabels",
+        EpisodeKind::Alert => "alertLabels",
+    }
+}
+
+/// The keys earlier versions of this server gave the record's group, whose open episodes go on
+/// taking its records. None where such a key put records together that Node keeps apart: all those
+/// not linked to a service themselves, or to no resource of the five kinds these versions knew, and
+/// those whose monitor has no labels with those of no monitor.
+pub(super) fn build_former_grouping_keys(
+    kind: EpisodeKind,
     rule: &PgGroupingRule,
-    subject: &crate::rules::RuleSubject,
+    subject: &RuleSubject,
     extra: &PgRecordGroupingExtra,
-) -> String {
-    let mut parts = vec![format!("rule:{}", rule.id.to_string().to_ascii_lowercase())];
+) -> Vec<String> {
+    let services = sorted_ids(&subject.service_ids);
+    let resources = former_resources(subject);
+    let monitor_labels = sorted_ids(subject.monitors.iter().flat_map(|m| m.label_ids.iter()));
+    if (rule.group_by_connected_services && services.is_empty())
+        || (rule.group_by_affected_resource && resources.is_empty())
+        || (rule.group_by_monitor_labels && monitor_labels.is_empty())
+    {
+        return Vec::new();
+    }
+    let rule_part = format!("rule:{}", rule.id);
+    let monitor = subject.monitors.first().map(|monitor| monitor.id);
+    let labels = sorted_ids(&subject.label_ids);
+    let series = extra
+        .series_fingerprint
+        .as_deref()
+        .map(|series| series.trim().to_lowercase())
+        .filter(|series| !series.is_empty());
+
+    let mut latest: Vec<String> = Vec::new();
+    let mut first: Vec<String> = vec![rule_part.clone()];
+    let or_none = |id: Option<Uuid>| id.map_or_else(|| "none".to_string(), |id| id.to_string());
     if rule.group_by_monitor {
-        let mon = subject
-            .monitors
-            .first()
-            .map(|m| m.id.to_string().to_ascii_lowercase())
-            .unwrap_or_else(|| "none".to_string());
-        parts.push(format!("monitor:{mon}"));
+        latest.extend(monitor.map(|id| format!("monitor:{id}")));
+        first.push(format!("monitor:{}", or_none(monitor)));
     }
     if rule.group_by_severity {
-        let sev = subject
-            .severity_id
-            .map(|u| u.to_string().to_ascii_lowercase())
-            .unwrap_or_else(|| "none".to_string());
-        parts.push(format!("severity:{sev}"));
+        latest.extend(subject.severity_id.map(|id| format!("severity:{id}")));
+        first.push(format!("severity:{}", or_none(subject.severity_id)));
     }
     if rule.group_by_title {
-        parts.push(EpisodeGroupingKey::get_title_part(&subject.title));
+        let title = EpisodeGroupingKey::get_title_part(&subject.title);
+        if !subject.title.trim().is_empty() {
+            latest.push(title.clone());
+        }
+        first.push(title);
     }
     if rule.group_by_labels {
-        let mut labels: Vec<String> = subject
-            .label_ids
-            .iter()
-            .map(|u| u.to_string().to_ascii_lowercase())
-            .collect();
-        labels.sort();
-        labels.dedup();
-        parts.push(format!("labels:{}", labels.join(",")));
+        if !labels.is_empty() {
+            latest.push(format!("{}:{labels}", labels_part_name(kind)));
+        }
+        first.push(format!("labels:{labels}"));
+    }
+    if rule.group_by_monitor_labels {
+        latest.push(format!("monitorLabels:{monitor_labels}"));
     }
     if rule.group_by_connected_services {
-        let mut svcs: Vec<String> = extra
-            .connected_service_ids
-            .iter()
-            .map(|u| u.to_string().to_ascii_lowercase())
-            .collect();
-        svcs.sort();
-        svcs.dedup();
-        parts.push(format!("services:{}", svcs.join(",")));
+        latest.push(format!("services:{services}"));
+        first.push(format!("services:{services}"));
     }
     if rule.group_by_affected_resource {
-        let res = extra
-            .affected_resource_key
-            .as_deref()
-            .unwrap_or("none")
-            .to_ascii_lowercase();
-        parts.push(format!("resource:{res}"));
+        latest.push(format!("resource:{resources}"));
+        first.push(format!("resource:{resources}"));
     }
     if rule.group_by_series_fingerprint {
-        let fp = extra
-            .series_fingerprint
-            .as_deref()
-            .unwrap_or("none")
-            .to_ascii_lowercase();
-        parts.push(format!("series:{fp}"));
+        first.push(format!("series:{}", series.as_deref().unwrap_or("none")));
+        latest.extend(match series {
+            Some(series) => Some(format!("series:{series}")),
+            None => monitor.map(|id| format!("monitor:{id}")),
+        });
     }
-    parts.join("|")
+    if latest.is_empty() {
+        latest.push(rule_part);
+    }
+    let mut keys = vec![latest.join("|")];
+    // The first version's did not name the monitor's labels.
+    if !rule.group_by_monitor_labels {
+        keys.push(first.join("|"));
+    }
+    keys
+}
+
+/// The record's own resources of the five kinds the earlier versions knew, as they wrote them.
+fn former_resources(subject: &RuleSubject) -> String {
+    let parts: Vec<String> = [
+        ("host", &subject.host_ids),
+        ("kubernetes", &subject.k8s_cluster_ids),
+        ("docker", &subject.docker_host_ids),
+        ("podman", &subject.podman_host_ids),
+        ("service", &subject.service_ids),
+    ]
+    .into_iter()
+    .filter(|(_, ids)| !ids.is_empty())
+    .map(|(kind, ids)| format!("{kind}:{}", sorted_ids(ids)))
+    .collect();
+    parts.join(";")
 }
 
 pub(super) async fn highest_severity_in_tx(

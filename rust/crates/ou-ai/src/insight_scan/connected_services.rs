@@ -76,7 +76,7 @@ where
 /// requested service id that has at least one connected project Service
 /// (caller or callee), returns the set of connected lowercase service ids
 /// (excluding the service itself and non-Service nodes).
-pub(crate) async fn read_adjacent_service_ids_by_service_id<I, S>(
+pub async fn read_adjacent_service_ids_by_service_id<I, S>(
     pool: &PgPool,
     project_id: Uuid,
     service_ids: I,

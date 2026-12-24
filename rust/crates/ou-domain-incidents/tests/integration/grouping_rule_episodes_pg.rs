@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+pub(crate) const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
 const OTHER_PROJECT: &str = "11111111-1111-4111-8111-111111111112";
 const ADA: &str = "a0000000-0000-4000-8000-000000000001";
 const BO: &str = "a0000000-0000-4000-8000-000000000002";
@@ -37,9 +37,9 @@ const OTHER_TEAM: &str = "33333333-3333-4333-8333-333333333332";
 const LABEL: &str = "99999999-9999-4999-8999-999999999991";
 const OTHER_LABEL: &str = "99999999-9999-4999-8999-999999999992";
 const INCIDENT_STATE: &str = "55555555-5555-4555-8555-555555555551";
-const INCIDENT_SEVERITY: &str = "55555555-5555-4555-8555-555555555552";
+pub(crate) const INCIDENT_SEVERITY: &str = "55555555-5555-4555-8555-555555555552";
 const ALERT_STATE: &str = "55555555-5555-4555-8555-555555555553";
-const ALERT_SEVERITY: &str = "55555555-5555-4555-8555-555555555554";
+pub(crate) const ALERT_SEVERITY: &str = "55555555-5555-4555-8555-555555555554";
 const INCIDENT_RULE: &str = "88888888-8888-4888-8888-888888888881";
 const ALERT_RULE: &str = "88888888-8888-4888-8888-888888888882";
 const OWNER_RULE: &str = "88888888-8888-4888-8888-888888888883";
@@ -48,7 +48,7 @@ fn obj(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
-async fn execute(pool: &PgPool, sql: &str) -> TestResult {
+pub(crate) async fn execute(pool: &PgPool, sql: &str) -> TestResult {
     sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
     Ok(())
 }
@@ -80,7 +80,7 @@ async fn ensure_ou_jobs_table(pool: &PgPool) -> TestResult {
 /// The project, its members Ada, Bo and Dee, Cy who is no member, its team SRE and another
 /// project's team, a label of each project, and the states and severities incidents and alerts
 /// start in.
-async fn seed(pool: &PgPool) -> TestResult {
+pub(crate) async fn seed(pool: &PgPool) -> TestResult {
     let mut statements = vec![
         format!("INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{PROJECT}', 1, 'Acme', 'acme')"),
         format!("INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{OTHER_PROJECT}', 1, 'Other', 'other')"),
@@ -149,7 +149,7 @@ async fn seed_rule(pool: &PgPool, table: &str, rule: &str, rule_column: &str) ->
 const DEEP_HOOKS_STACK_BYTES: usize = 2 * 1024 * 1024;
 
 /// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
-fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+pub(crate) fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
 where
     F: std::future::Future<Output = TestResult> + 'static,
 {
@@ -165,7 +165,7 @@ where
     joined.map_err(|_| "the test's thread panicked")?
 }
 
-fn service(
+pub(crate) fn service(
     pool: &PgPool,
     workflows: &Arc<RecordingWorkflowEmitter>,
     audit: &Arc<RecordingAuditEmitter>,
@@ -188,7 +188,7 @@ fn service(
     ))
 }
 
-async fn create(service: &PgService, table: &str, data: Value) -> TestResult<String> {
+pub(crate) async fn create(service: &PgService, table: &str, data: Value) -> TestResult<String> {
     let created = service
         .create(
             find_table(table).ok_or("no table")?,
@@ -241,7 +241,7 @@ fn creates_of(
 }
 
 /// The follow-up jobs queued, as (job name, key or the records they name).
-async fn follow_up_jobs(pool: &PgPool) -> TestResult<Vec<(String, Value)>> {
+pub(crate) async fn follow_up_jobs(pool: &PgPool) -> TestResult<Vec<(String, Value)>> {
     let rows: Vec<(Value, Option<String>)> = sqlx::query_as(
         r#"SELECT "payload", "idempotency_key" FROM "ou_jobs" WHERE "queue" = 'RecordCreatedFollowUp' ORDER BY "id""#,
     )
@@ -387,9 +387,7 @@ async fn an_incident_episode_a_rule_opens() -> TestResult {
         entries,
         vec![(
             "**Episode Created** by grouping rule **Checkout \\*outages\\***".to_string(),
-            Some(format!(
-                "**Rule:** Checkout \\*outages\\*\n\n**Grouping Key:** rule:{INCIDENT_RULE}\n\n**Grouping all matching incidents together**\n\n**Time Window:** 30 minutes"
-            )),
+            Some("**Rule:** Checkout \\*outages\\*\n\n**Grouping Key:** default\n\n**Grouping all matching incidents together**\n\n**Time Window:** 30 minutes".to_string()),
             Some("#22c55e".to_string()),
         )]
     );

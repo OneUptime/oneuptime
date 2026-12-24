@@ -1089,6 +1089,7 @@ impl EpisodeGroupingEngine {
 
 mod pg_grouping;
 mod pg_helpers;
+mod resources;
 
 use pg_grouping::*;
 pub use pg_grouping::{
@@ -1100,3 +1101,4 @@ pub use pg_helpers::{
     EPISODE_MEMBERS_ADDED_TOGETHER, EPISODE_REOPENED_BY_NEW_ALERT,
     EPISODE_REOPENED_BY_NEW_INCIDENT, GROUPING_RULE_ADDITIONS_KEY, GROUPING_RULE_REOPEN_KEY,
 };
+use resources::*;

@@ -100,7 +100,7 @@ pub const CUSTOM_FIELD_TARGET_TABLES: &[(&str, &str)] = &[
     ("TeamMemberCustomField", "TeamMember"),
 ];
 
-/// Notification contact tables requiring a generated 6-digit `verificationCode` on create.
+/// Notification contact tables requiring a `verificationCode` on create.
 pub const VERIFICATION_CODE_TABLES: &[&str] = &[
     "UserEmail",
     "UserSMS",
@@ -348,11 +348,6 @@ fn generate_random_hex_secret() -> String {
     let mut bytes = [0u8; 32];
     rand::thread_rng().fill(&mut bytes);
     hex::encode(bytes)
-}
-
-fn generate_six_digit_code() -> String {
-    let n: u32 = rand::thread_rng().gen_range(100_000..=999_999);
-    n.to_string()
 }
 
 fn snake_case_metric_name(raw: &str, max_len: usize) -> String {
@@ -851,6 +846,8 @@ impl ModelHooks for HolidayHooks {
     }
 }
 
+/// Gives a new contact a `verificationCode` that no code matches (Node's
+/// `Text.generateRandomText(64)`): only the digest of the code it is sent takes its place.
 #[derive(Debug, Default)]
 struct VerificationCodeDefaultHooks;
 
@@ -864,7 +861,7 @@ impl ModelHooks for VerificationCodeDefaultHooks {
         if is_missing_str(create_by.data.get("verificationCode")) {
             create_by.data.insert(
                 "verificationCode".to_string(),
-                Value::String(generate_six_digit_code()),
+                Value::String(generate_random_hex_secret()),
             );
         }
         Ok(OnCreate::new(create_by))
@@ -1615,8 +1612,6 @@ mod tests {
         assert_eq!(extract_str(Some(&json!(42))), None);
         assert!(is_missing_str(Some(&json!("   "))));
 
-        let code = generate_six_digit_code();
-        assert_eq!(code.len(), 6);
         assert_eq!(generate_random_hex_secret().len(), 64);
 
         assert_eq!(snake_case_metric_name("CPU Usage %", 40), "cpu_usage");

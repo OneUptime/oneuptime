@@ -101,12 +101,6 @@ fn has_non_null_field(map: &Map<String, Value>, key: &str) -> bool {
     non_empty_field_str(map, key).is_some()
 }
 
-fn generate_six_digit_code() -> String {
-    let bytes = Uuid::new_v4().into_bytes();
-    let num = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) % 900_000 + 100_000;
-    num.to_string()
-}
-
 /// Releases every phone number of a call and SMS configuration that is about to be deleted, with
 /// that configuration's own credentials, and takes them out of their policies
 /// (`ProjectCallSMSConfigService.onBeforeDelete`). One that cannot be released has to stop the
@@ -619,8 +613,9 @@ impl ModelHooks for WorkspaceNotificationSummaryHooks {
     }
 }
 
-/// Generates a 6-digit `verificationCode` and forces `isVerified = false` on non-root
-/// `UserIncomingCallNumber` creation (`#14451` Finding 1).
+/// Gives a new `UserIncomingCallNumber` a `verificationCode` that no code matches - only the
+/// digest of the code it is sent takes its place - and forces `isVerified = false` on non-root
+/// creation (`#14451` Finding 1).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UserIncomingCallNumberHooks;
 
@@ -639,7 +634,11 @@ impl ModelHooks for UserIncomingCallNumberHooks {
         if !has_non_null_field(&create_by.data, "verificationCode") {
             create_by.data.insert(
                 "verificationCode".to_owned(),
-                Value::String(generate_six_digit_code()),
+                Value::String(format!(
+                    "{}{}",
+                    Uuid::new_v4().simple(),
+                    Uuid::new_v4().simple()
+                )),
             );
         }
         Ok(OnCreate::new(create_by))
