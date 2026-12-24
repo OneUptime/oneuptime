@@ -36,6 +36,7 @@ mod alert_policy_checks;
 mod deleted_devices;
 mod discovery_scan_hooks;
 mod hooks;
+mod site_hooks;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +45,7 @@ pub use discovery_scan_hooks::{
     NetworkDiscoveryScanHooks, NetworkDiscoveryScanWakeProbeHooks,
 };
 pub use hooks::*;
+pub use site_hooks::NetworkSiteHooks;
 
 /// Maximum depth of a `NetworkSite` hierarchy (`1 + 13 * 37 = 482 <= 500` chars).
 pub const MAX_NETWORK_SITE_DEPTH: i32 = 12;
