@@ -336,19 +336,6 @@ pub(super) fn row_str<'a>(row: &'a Map<String, Value>, key: &str) -> &'a str {
         .unwrap_or("")
 }
 
-pub(super) fn is_valid_role_arn_str(role_arn: &str) -> bool {
-    let parts: Vec<&str> = role_arn.split(':').collect();
-    parts.len() >= 6
-        && parts[0] == "arn"
-        && matches!(parts[1], "aws" | "aws-us-gov" | "aws-cn")
-        && parts[2] == "iam"
-        && parts[3].is_empty()
-        && parts[4].len() == 12
-        && parts[4].bytes().all(|b| b.is_ascii_digit())
-        && parts[5].starts_with("role/")
-        && parts[5].len() > "role/".len()
-}
-
 pub(super) fn extract_uuid_value(val: Option<&Value>) -> Option<Uuid> {
     match val {
         Some(Value::String(s)) => Uuid::parse_str(s.trim()).ok(),
