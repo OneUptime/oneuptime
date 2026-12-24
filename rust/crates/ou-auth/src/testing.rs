@@ -544,6 +544,10 @@ impl IdentityStore for TwinStore {
         self.ready().await?.update_user(read, changed).await
     }
 
+    async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
+        self.ready().await?.has_been_signed_in_to(user_id).await
+    }
+
     async fn create_first_user(
         &self,
         user: UserRecord,

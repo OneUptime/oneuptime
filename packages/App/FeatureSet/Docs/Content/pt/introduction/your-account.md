@@ -81,6 +81,8 @@ Uma nova senha desconecta todos os dispositivos da sua conta, e qualquer link de
 
 Toda página que define uma senha pede o mesmo: o cadastro, o link de redefinição de **Esqueceu a senha?**, esta página e **Definir senha** de um administrador do servidor. Uma senha definida antes desta regra continua funcionando até você trocá-la.
 
+Enquanto o endereço de uma conta nova não é confirmado, ninguém consegue entrar com a senha dela. Se você entrar antes de outra forma, por exemplo com Google, Microsoft, SSO ou um link de acesso, isso confirma seu endereço e remove a senha, porque outra pessoa pode tê-la escolhido. O OneUptime avisa você por e-mail quando isso acontece, e em **Esqueceu a senha?** você define uma nova.
+
 ### Adicionar uma chave de acesso
 
 :::steps

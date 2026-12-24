@@ -91,6 +91,9 @@ impl IdentityStore for MinimalTraitStore {
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
         self.0.update_user(read, changed).await
     }
+    async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
+        self.0.has_been_signed_in_to(user_id).await
+    }
     async fn create_first_user(
         &self,
         user: UserRecord,

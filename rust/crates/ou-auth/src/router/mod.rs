@@ -11,6 +11,7 @@ mod account;
 mod helpers;
 mod oidc;
 mod private_users;
+mod proved_address;
 mod saml;
 mod sessions;
 mod social;
@@ -18,6 +19,7 @@ mod two_factor;
 
 pub use crate::store::*;
 pub(crate) use helpers::{posted_fields, refresh_all_permissions};
+pub(crate) use proved_address::confirm_proved_address;
 pub(crate) use saml::is_object_id;
 pub use sessions::{managing_sso_provider_names, names_on_a_profile, SsoManagedBy};
 pub use social::MarketplaceAccount;
@@ -1014,6 +1016,7 @@ fn user_webauthn_routes() -> Router<Arc<IdentityAppState>> {
 
 #[cfg(test)]
 mod tests {
+    use super::proved_address::confirm_address_in;
     use super::*;
 
     /// Two sign-ins that both found one live link: only the first to spend
@@ -1044,7 +1047,8 @@ mod tests {
         let (mut first, mut second) = (user.clone(), user.clone());
         store.upsert_user(user).await?;
         spend_link_in(&store, "secret", &mut first, token).await?;
-        // The link proved the address, and the account says so.
+        // The link proved the address, and the account says so. It had no password to lose.
+        assert!(!confirm_address_in(&store, "secret", &mut first).await?);
         let kept = store.find_user_by_id(&first.id).await?;
         assert!(kept.is_some_and(|kept| kept.is_email_verified && kept.magic_link_token.is_none()));
         let refused = spend_link_in(&store, "secret", &mut second, token).await;

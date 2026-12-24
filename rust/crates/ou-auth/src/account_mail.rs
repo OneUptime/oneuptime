@@ -48,6 +48,9 @@ pub enum AccountMailKind {
     CompleteRegistration,
     /// `EmailVerified`: the account's address is verified.
     EmailVerified,
+    /// The password an account got before its address was confirmed was removed when its owner
+    /// first signed in, another way than with it: how to set a new one.
+    SignUpPasswordRemoved,
     /// `StatusPageForgotPassword`: a link for a status page's private user
     /// to choose a new password, for a day.
     StatusPageForgotPassword,

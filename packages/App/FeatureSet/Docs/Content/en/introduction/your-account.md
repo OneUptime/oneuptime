@@ -81,6 +81,8 @@ A new password signs every device out of your account, and any password reset li
 
 Every page that sets a password asks the same: signing up, the reset link from **Forgot password?**, this page, and a server admin's **Set Password**. A password you set before this rule keeps working until you change it.
 
+Until the address of a new account is confirmed, nobody can sign in with its password. If you sign in another way first, such as with Google, Microsoft, SSO or a sign-in link, that confirms your address and removes the password, because somebody else could have chosen it. OneUptime emails you when it does, and **Forgot password?** sets a new one.
+
 ### Add a passkey
 
 :::steps

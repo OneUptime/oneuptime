@@ -81,6 +81,8 @@ En ny adgangskode logger alle enheder ud af din konto, og ethvert nulstillingsli
 
 Alle sider, der angiver en adgangskode, kræver det samme: tilmelding, nulstillingslinket fra **Glemt adgangskode?**, denne side og en serveradministrators **Angiv adgangskode**. En adgangskode, du har angivet før denne regel, virker fortsat, indtil du ændrer den.
 
+Indtil en ny kontos adresse er bekræftet, kan ingen logge ind med dens adgangskode. Logger du først ind på en anden måde, f.eks. med Google, Microsoft, SSO eller et login-link, bekræfter det din adresse og fjerner adgangskoden, fordi en anden kan have valgt den. OneUptime sender dig en e-mail, når det sker, og med **Glemt adgangskode?** angiver du en ny.
+
 ### Tilføj en adgangsnøgle
 
 :::steps

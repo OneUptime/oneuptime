@@ -81,6 +81,8 @@ Een nieuw wachtwoord meldt elk apparaat af bij uw account, en elke al verzonden 
 
 Elke pagina waar u een wachtwoord instelt, vraagt hetzelfde: aanmelden, de resetlink van **Wachtwoord vergeten?**, deze pagina en **Wachtwoord instellen** van een serverbeheerder. Een wachtwoord dat u vóór deze regel hebt ingesteld, blijft werken tot u het wijzigt.
 
+Zolang het adres van een nieuw account niet is bevestigd, kan niemand met het wachtwoord ervan inloggen. Logt u eerst op een andere manier in, bijvoorbeeld met Google, Microsoft, SSO of een inloglink, dan bevestigt dat uw adres en wordt het wachtwoord verwijderd, omdat iemand anders het kan hebben gekozen. OneUptime stuurt u dan een e-mail, en met **Wachtwoord vergeten?** stelt u een nieuw wachtwoord in.
+
 ### Een passkey toevoegen
 
 :::steps

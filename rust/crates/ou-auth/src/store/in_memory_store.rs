@@ -153,6 +153,11 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(())
     }
 
+    async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
+        let inner = self.inner.read();
+        Ok(inner.sessions.values().any(|s| s.user_id == user_id))
+    }
+
     async fn create_first_user(
         &self,
         user: UserRecord,

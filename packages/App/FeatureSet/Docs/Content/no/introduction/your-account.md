@@ -81,6 +81,8 @@ Et nytt passord logger alle enheter ut av kontoen din, og enhver tilbakestilling
 
 Alle sider som angir et passord, krever det samme: registrering, tilbakestillingslenken fra **Glemt passord?**, denne siden og en serveradministrators **Angi passord**. Et passord du anga før denne regelen, fortsetter å virke til du endrer det.
 
+Inntil adressen til en ny konto er bekreftet, kan ingen logge inn med passordet. Logger du først inn på en annen måte, for eksempel med Google, Microsoft, SSO eller en innloggingslenke, bekrefter det adressen din og fjerner passordet, fordi noen andre kan ha valgt det. OneUptime sender deg en e-post når det skjer, og med **Glemt passord?** angir du et nytt.
+
 ### Legg til en passnøkkel
 
 :::steps

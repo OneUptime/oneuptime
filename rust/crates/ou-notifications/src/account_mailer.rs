@@ -24,6 +24,7 @@ use crate::email_service::{
 };
 use crate::email_settings::SERVER_EMAIL_NOT_SET_UP_MESSAGE;
 use crate::email_templates::EmailEnvelope;
+use crate::handlebars::escape_html;
 
 /// Default link validity in days for `SetPassword` and `CompleteRegistration`.
 const DEFAULT_LINK_EXPIRY_DAYS: &str = "7";
@@ -33,6 +34,10 @@ const DEFAULT_MAGIC_LINK_EXPIRY_MINUTES: &str = "15";
 
 /// Default link validity in hours for `ConfirmProjectSsoSignIn`.
 const DEFAULT_PROJECT_SSO_CONFIRMATION_HOURS: &str = "24";
+
+/// What the email that confirms a new account's address tells whoever did not sign up. The
+/// address's owner gets it too when somebody else signed up with it.
+const NOT_SIGNED_UP_NOTE: &str = "<strong>Didn't sign up?</strong> Ignore this email, and do not click the button. Until this address is confirmed, nobody can sign in to the account.";
 
 /// Sends account emails from `ou-auth` and `ou-domain-core` through
 /// [`MailService`], rendering Node's Handlebars templates with Node's template
@@ -102,6 +107,10 @@ impl NotificationAccountMailer {
             }
             AccountMailKind::SignUpWelcome => {
                 vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
+                vars.insert(
+                    "ignoreNote".to_string(),
+                    Value::String(NOT_SIGNED_UP_NOTE.to_string()),
+                );
                 "SignupWelcomeEmail.hbs"
             }
             AccountMailKind::AccountAlreadyExists => {
@@ -129,6 +138,13 @@ impl NotificationAccountMailer {
                 "CompleteRegistration.hbs"
             }
             AccountMailKind::EmailVerified => "EmailVerified.hbs",
+            AccountMailKind::SignUpPasswordRemoved => {
+                let new_password = escape_html(&format!("{home}/accounts/forgot-password"));
+                let message = format!("You just signed in to your {PRODUCT_NAME} account, which confirmed that this email address is yours. The account had a password already. It was set while nobody had confirmed the address, so we cannot tell whether you chose it or somebody else did. We removed it, and nobody can sign in with it any more.<br/><br/>You can go on signing in the way you just did. If you want to sign in with a password too, set a new one:<br/><br/><a href=\"{new_password}\">Set a new password</a>");
+                vars.insert("subject".to_string(), Value::String(mail.subject.clone()));
+                vars.insert("message".to_string(), Value::String(message));
+                "SimpleMessage.hbs"
+            }
             AccountMailKind::StatusPageForgotPassword => {
                 vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
                 let name = mail

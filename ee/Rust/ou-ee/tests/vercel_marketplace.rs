@@ -3717,10 +3717,10 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
 }
 
 /// An account with two-factor authentication, and a master admin's, join the project all the
-/// same and are sent to sign in with their password; a blocked one, one whose address was never
-/// verified (sent a link first), an address Vercel has not verified or OneUptime cannot use, and
-/// a server where sign-up is off, sign nobody in; nor does a team or resource OneUptime does not
-/// have.
+/// same and are sent to sign in with their password; one whose own address waited to be confirmed
+/// is signed in, and the password nobody ever signed in with goes. A blocked one, an address
+/// Vercel has not verified or OneUptime cannot use, and a server where sign-up is off, sign nobody
+/// in; nor does a team or resource OneUptime does not have.
 #[tokio::test]
 async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -3731,10 +3731,9 @@ async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestRes
     let resource = cloud.add("Production", "key-rules").await?;
     let project = cloud.purchase(&resource).await?["projectId"].clone();
     let mailbox = Arc::new(InMemoryAccountMailer::new());
-    let sign_in = build_vercel_sign_in_router(
-        Arc::clone(&cloud.provider),
-        Some(identity_on(&pool, &mailbox)?),
-    );
+    let identity = identity_on(&pool, &mailbox)?;
+    let sign_in =
+        build_vercel_sign_in_router(Arc::clone(&cloud.provider), Some(Arc::clone(&identity)));
     let person = |email: &str| with(adas_id_token(), "user_email", json!(email));
     let says = |opened: &Opened, words: &str| {
         assert_eq!(opened.status, StatusCode::OK, "{}", opened.page);
@@ -3768,32 +3767,40 @@ async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestRes
             .iter()
             .any(|(member, team, _)| member == email && team == "Admin"));
     }
-    for (email, sql, words) in [
-        (
-            "blocked@acme.test",
-            r#"UPDATE "User" SET "isBlocked" = true WHERE email = 'blocked@acme.test'"#,
-            "Account blocked.",
-        ),
-        (
-            "unverified@acme.test",
-            r#"UPDATE "User" SET "isEmailVerified" = false WHERE email = 'unverified@acme.test'"#,
-            "Then open OneUptime from Vercel again.",
-        ),
-    ] {
-        sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug, "isEmailVerified") VALUES ($1, 1, $2, $3, true)"#)
-            .bind(Uuid::new_v4())
-            .bind(email)
-            .bind(format!("user-{}", Uuid::new_v4()))
-            .execute(&pool)
-            .await?;
-        sqlx::query(sql).execute(&pool).await?;
-        says(
-            &cloud
-                .open(&sign_in, "mode=sso&code=c", Some(&person(email)))
-                .await?,
-            words,
-        );
+    for (email, is_blocked) in [("blocked@acme.test", true), ("waiting@acme.test", false)] {
+        sqlx::query(
+            r#"INSERT INTO "User" (_id, version, email, slug, "isEmailVerified", "isBlocked", password)
+               VALUES ($1, 1, $2, $3, false, $4, 'chosen-before')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(email)
+        .bind(format!("user-{}", Uuid::new_v4()))
+        .bind(is_blocked)
+        .execute(&pool)
+        .await?;
     }
+    let blocked = person("blocked@acme.test");
+    says(
+        &cloud
+            .open(&sign_in, "mode=sso&code=c", Some(&blocked))
+            .await?,
+        "Account blocked.",
+    );
+    let waiting = person("waiting@acme.test");
+    let opened = cloud
+        .open(&sign_in, "mode=sso&code=c", Some(&waiting))
+        .await?;
+    assert_eq!(opened.status, StatusCode::FOUND, "{}", opened.page);
+    assert!(
+        opened.cookies.iter().any(|name| name == "user-token"),
+        "{:?}",
+        opened.cookies
+    );
+    let account = cloud.row("User", "email = 'waiting@acme.test'").await?;
+    assert_eq!(account["isEmailVerified"], json!(true));
+    assert_eq!(account["isPasswordGenerated"], json!(true));
+    assert_ne!(account["password"], json!("chosen-before"));
+    identity.after_answer.wait().await;
     let sent: Vec<(String, String)> = mailbox
         .sent()
         .into_iter()
@@ -3802,8 +3809,8 @@ async fn opening_from_vercel_signs_in_only_whom_every_sign_in_would() -> TestRes
     assert_eq!(
         sent,
         vec![(
-            "unverified@acme.test".to_string(),
-            "Please verify email.".to_string()
+            "waiting@acme.test".to_string(),
+            "Your OneUptime password was removed".to_string()
         )]
     );
     says(

@@ -57,6 +57,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// right taken away, a new password - stays as they left it. Nothing is
     /// written for an account deleted since.
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError>;
+    /// Whether anybody has ever signed in to `user_id`'s account, a session that has ended
+    /// since included.
+    async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError>;
     /// Saves the account a first sign-up makes while the server still has
     /// none (`runFirstMasterAdminElection`): asked again in the step that
     /// saves it, so of two first sign-ups at the same moment one makes the

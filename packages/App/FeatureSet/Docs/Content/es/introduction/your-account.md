@@ -81,6 +81,8 @@ Una contraseña nueva cierra la sesión de tu cuenta en todos los dispositivos, 
 
 Todas las páginas que definen una contraseña piden lo mismo: el registro, el enlace de restablecimiento de **¿Olvidó su contraseña?**, esta página y **Definir contraseña** de un administrador del servidor. Una contraseña que definiste antes de esta regla sigue funcionando hasta que la cambies.
 
+Hasta que se confirma la dirección de una cuenta nueva, nadie puede iniciar sesión con su contraseña. Si antes inicias sesión de otra forma, por ejemplo con Google, Microsoft, SSO o un enlace de inicio de sesión, eso confirma tu dirección y elimina la contraseña, porque podría haberla elegido otra persona. OneUptime te avisa por correo electrónico cuando ocurre, y con **¿Olvidó su contraseña?** defines una nueva.
+
 ### Añadir una llave de acceso
 
 :::steps

@@ -81,6 +81,8 @@ Un nouveau mot de passe déconnecte tous les appareils de votre compte, et tout 
 
 Toutes les pages qui définissent un mot de passe demandent la même chose : l'inscription, le lien de réinitialisation de **Mot de passe oublié ?**, cette page et **Définir le mot de passe** d'un administrateur du serveur. Un mot de passe défini avant cette règle continue de fonctionner jusqu'à ce que vous le changiez.
 
+Tant que l'adresse d'un nouveau compte n'est pas confirmée, personne ne peut se connecter avec son mot de passe. Si vous vous connectez d'abord autrement, par exemple avec Google, Microsoft, le SSO ou un lien de connexion, cela confirme votre adresse et supprime le mot de passe, car quelqu'un d'autre a pu le choisir. OneUptime vous envoie alors un e-mail, et **Mot de passe oublié ?** permet d'en définir un nouveau.
+
 ### Ajouter une clé d'accès
 
 :::steps
