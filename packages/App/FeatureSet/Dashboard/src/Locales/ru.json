@@ -49010,6 +49010,7 @@
   "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.": "Этот период бюджета закончился, и расход снова ниже предела; это последнее исчерпание, а не текущее. Увеличьте бюджет, если снова ожидаете такой же трафик.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "Этот код неверен. Введите 6-значный код, который сейчас показывает приложение-аутентификатор.",
   "That code is not right. Enter the code from the latest message we sent, or send a new code.": "Этот код неверен. Введите код из последнего отправленного нами сообщения или отправьте новый код.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "Этот код уже использован. Дождитесь, пока приложение-аутентификатор покажет следующий, и введите его.",
   "That counts as down, so an incident opens.": "Это считается недоступностью, поэтому открывается инцидент.",
   "That counts as down, so its status changes to Offline.": "Это считается недоступностью, поэтому статус меняется на «Не в сети».",
   "That credential's secret. Set both or neither.": "That credential's secret. Set both or neither.",

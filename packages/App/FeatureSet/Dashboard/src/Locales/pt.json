@@ -49010,6 +49010,7 @@
   "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.": "Essa janela de orçamento já se renovou e o uso voltou a ficar abaixo do limite; este foi o último esgotamento, não um em andamento. Aumente o orçamento se você espera o mesmo tráfego novamente.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "Esse código não está correto. Digite o código de 6 dígitos que seu app autenticador mostra agora.",
   "That code is not right. Enter the code from the latest message we sent, or send a new code.": "Esse código não está correto. Digite o código da mensagem mais recente que enviamos ou envie um novo código.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "Esse código já foi usado. Espere seu app autenticador mostrar o próximo e digite-o.",
   "That counts as down, so an incident opens.": "Isso conta como queda, então um incidente é aberto.",
   "That counts as down, so its status changes to Offline.": "Isso conta como queda, então o status muda para Offline.",
   "That credential's secret. Set both or neither.": "That credential's secret. Set both or neither.",
