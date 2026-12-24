@@ -267,6 +267,11 @@ impl IngestClient {
     }
 }
 
+/// Whether `url` is an address a OneUptime server can have.
+pub(crate) fn is_http_address(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
 /// `url` as the log may show it.
 pub(crate) fn without_login(url: &str) -> String {
     let Some(mut parsed) = Url::parse(url).ok().filter(Url::has_host) else {
