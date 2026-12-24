@@ -1,5 +1,6 @@
 //! APIReference resource catalog, data-type catalog, categories, and generated code examples.
 
+use super::guides::guides_of;
 use ou_schema_ir::{
     ch_tables, effective_pg_column_create_permissions, effective_pg_column_read_permissions,
     is_api_excluded_permissions, is_pg_column_required_in_create_schema,
@@ -28,6 +29,50 @@ pub const FEATURED_RESOURCE_TABLES: &[&str] = &[
     "TeamMember",
 ];
 
+/// What the telemetry resources are. The schema has no such words of an analytics table.
+const ANALYTICS_DESCRIPTIONS: [(&str, &str); 10] = [
+    (
+        "AuditLogV2",
+        "Immutable audit-trail records of actions taken within your project.",
+    ),
+    (
+        "ChangeEventV1",
+        "Change events (deployments, config changes, scaling) posted by CI/CD pipelines. Rendered as markers on metric charts so spikes can be correlated with what changed.",
+    ),
+    (
+        "CloudCostV1",
+        "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.",
+    ),
+    (
+        "ExceptionItemV3",
+        "Individual exception occurrences captured from your telemetry. Query application errors and their attributes over time.",
+    ),
+    (
+        "KubernetesCostAllocationV1",
+        "Kubernetes cost allocations \u{2014} pre-priced cpu/ram/gpu/pv/network cost per workload per time window, as computed by an in-cluster cost engine (OpenCost / Kubecost) and shipped by the OneUptime Kubernetes agent. Query spend by cluster, namespace, controller, pod, or label over time.",
+    ),
+    (
+        "LogItemV3",
+        "OpenTelemetry log records ingested from your services. Query, filter, and aggregate structured logs across your project.",
+    ),
+    (
+        "MetricItemV3",
+        "OpenTelemetry metric data points. Query and aggregate time-series telemetry for dashboards, alerts, and analysis.",
+    ),
+    (
+        "SecurityEventItemV1",
+        "SIEM signals normalized to OCSF and stored beside your observability data. Query, filter, and correlate security events from Google SecOps and other sources across your project.",
+    ),
+    (
+        "SpanItemV3",
+        "OpenTelemetry distributed-tracing spans. Each span is one operation within a trace; query and aggregate them to analyze latency and errors.",
+    ),
+    (
+        "ThreatIntelIndicatorItemV1",
+        "Normalized indicators of compromise (IOCs) ingested from STIX/TAXII threat-intelligence feeds. Matched against security-event observables to enrich events and open findings.",
+    ),
+];
+
 /// Tables whose API Reference documentation is restricted to self-hosted MasterAdmin API keys
 /// and MUST be omitted when `is_billing_enabled = true`.
 pub const MASTER_ADMIN_API_TABLES: &[&str] = &[
@@ -37,37 +82,6 @@ pub const MASTER_ADMIN_API_TABLES: &[&str] = &[
     "UserTwoFactorBackupCode",
     "UserWebAuthn",
 ];
-
-/// Static guide slugs always present in `/reference`.
-pub const STATIC_GUIDE_PAGES: &[(&str, &str)] = &[
-    ("introduction", "Introduction"),
-    ("authentication", "Authentication"),
-    ("pagination", "Pagination"),
-    ("errors", "Errors"),
-    ("permissions", "Permissions"),
-    ("openapi", "OpenAPI Specification"),
-    ("status", "API Status"),
-    ("data-types", "Data Types"),
-];
-
-/// Self-hosted-only static guide slug (omitted when `is_billing_enabled = true`).
-pub const MASTER_ADMIN_GUIDE_PAGE: (&str, &str) = ("master-admin-apis", "Master Admin APIs");
-
-/// Navigation.ts's GUIDE_PAGES: the guides the navigation lists, in its order. The status page
-/// is a page of the reference's, but none the navigation lists.
-pub(super) const NAVIGATION_GUIDE_PAGES: &[&str] = &[
-    "introduction",
-    "authentication",
-    "pagination",
-    "permissions",
-    "data-types",
-    "errors",
-    "openapi",
-];
-
-/// API_RESOURCE_CATEGORIES (Common/Utils/ApiResourceCategories.ts): the order the reference's
-/// navigation groups its resources in (single source of truth in `ou-schema-ir`).
-pub(super) use ou_schema_ir::API_RESOURCE_CATEGORY_ORDER;
 
 /// categorizeApiResource (ApiResourceCategories.ts): a table's category, by the first rule a
 /// prefix of which its name (lower case, letters and digits alone) starts with; "project" when
@@ -450,6 +464,12 @@ pub const REFERENCE_DATA_TYPES: &[ReferenceDataType] = &[
         category: Some("Monitor"),
     },
     ReferenceDataType {
+        name: "MonitorStepDnsMonitor",
+        path: "monitor-step-dns-monitor",
+        description: "Configuration for a DNS monitor step, defining the domain to look up, the record type, and the DNS server to ask.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
         name: "MonitorStepSnmpMonitor",
         path: "monitor-step-snmp-monitor",
         description: "Configuration for an SNMP monitor step, defining the SNMP device connection and OIDs to query.",
@@ -491,6 +511,8 @@ pub struct ReferenceResource {
     pub is_analytics: bool,
     /// `true` if pinned in `FEATURED_RESOURCE_TABLES`.
     pub is_featured: bool,
+    /// What the resource is, in a sentence or two.
+    pub description: String,
     /// Documented columns.
     pub columns: Vec<ReferenceColumnDoc>,
 }
@@ -839,6 +861,7 @@ fn pg_table_to_resource(t: &'static PgTableDescriptor) -> ReferenceResource {
         crud_api_path,
         is_analytics: false,
         is_featured: FEATURED_RESOURCE_TABLES.contains(&t.table_name),
+        description: t.table_description.unwrap_or_default().to_string(),
         columns,
     }
 }
@@ -871,6 +894,10 @@ fn ch_table_to_resource(
         crud_api_path,
         is_analytics: true,
         is_featured: FEATURED_RESOURCE_TABLES.contains(&t.table_name),
+        description: ANALYTICS_DESCRIPTIONS
+            .iter()
+            .find(|(table, _)| *table == t.table_name)
+            .map_or_else(String::new, |(_, description)| (*description).to_string()),
         columns,
     }
 }
@@ -930,52 +957,11 @@ impl ReferenceCatalog {
         self.resources.iter().filter(|r| r.is_featured).collect()
     }
 
-    /// Checks whether `page` is a valid static guide, DataType, or documented model slug.
+    /// Whether `page` is a guide's, a data type's or a resource's.
     pub fn is_valid_page(&self, page: &str) -> bool {
-        if STATIC_GUIDE_PAGES.iter().any(|&(slug, _)| slug == page) {
-            return true;
-        }
-        if !self.is_billing_enabled && page == MASTER_ADMIN_GUIDE_PAGE.0 {
-            return true;
-        }
-        self.data_types_by_path.contains_key(page) || self.resources_by_path.contains_key(page)
-    }
-
-    /// The pages Navigation.ts lists, in the order a reader meets them (flattenNavigation), each
-    /// once: the guides; the resources, by category in API_RESOURCE_CATEGORIES's order and by
-    /// name in each; then the data types, the uncategorised first, then each category as first
-    /// met.
-    pub fn navigation_pages(&self) -> Vec<&str> {
-        let mut pages: Vec<&str> = NAVIGATION_GUIDE_PAGES.to_vec();
-        if !self.is_billing_enabled {
-            pages.push(MASTER_ADMIN_GUIDE_PAGE.0);
-        }
-        for category in API_RESOURCE_CATEGORY_ORDER {
-            pages.extend(
-                self.resources
-                    .iter()
-                    .filter(|r| api_resource_category(&r.table_name) == *category)
-                    .map(|r| r.path.as_str()),
-            );
-        }
-        let mut data_type_categories: Vec<Option<&str>> = vec![None];
-        for data_type in REFERENCE_DATA_TYPES {
-            if !data_type_categories.contains(&data_type.category) {
-                data_type_categories.push(data_type.category);
-            }
-        }
-        for category in data_type_categories {
-            pages.extend(
-                REFERENCE_DATA_TYPES
-                    .iter()
-                    .filter(|d| d.category == category)
-                    .map(|d| d.path),
-            );
-        }
-        // "A page the navigation lists twice is one page" (Sitemap.ts).
-        let mut listed = std::collections::HashSet::new();
-        pages.retain(|page| listed.insert(*page));
-        pages
+        guides_of(self.is_billing_enabled).any(|guide| guide.slug == page)
+            || self.data_types_by_path.contains_key(page)
+            || self.resources_by_path.contains_key(page)
     }
 
     /// Looks up a documented model by slug `path`.

@@ -4,6 +4,8 @@
 //! shared by both `ou-frontend-host`'s API Reference sidebar and `ou-codegen`'s
 //! `GET /api/openapi/spec?group=<category>`.
 
+use serde::Serialize;
+
 /// The 20 API resource product categories in display order
 /// (`API_RESOURCE_CATEGORIES` in `Common/Utils/ApiResourceCategories.ts`).
 pub const API_RESOURCE_CATEGORY_ORDER: &[&str] = &[
@@ -29,31 +31,125 @@ pub const API_RESOURCE_CATEGORY_ORDER: &[&str] = &[
     "billing",
 ];
 
-/// All 21 valid `?group=` values accepted by `GET /api/openapi/spec?group=`:
-/// `"core"` followed by all 20 [`API_RESOURCE_CATEGORY_ORDER`] categories
+/// A part of the API that `GET /api/openapi/spec?group=` describes on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct OpenApiSpecGroup {
+    /// What `?group=` names it by.
+    pub key: &'static str,
+    /// Its name.
+    pub title: &'static str,
+    /// What is in it.
+    pub description: &'static str,
+}
+
+/// Every group: `core`, then a group for each of [`API_RESOURCE_CATEGORY_ORDER`]
 /// (`OPENAPI_SPEC_GROUPS` in `Common/Utils/ApiResourceCategories.ts`).
-pub const OPENAPI_SPEC_GROUPS: &[&str] = &[
-    "core",
-    "project",
-    "incidents",
-    "alerts",
-    "monitors",
-    "on-call",
-    "status-pages",
-    "telemetry",
-    "slos",
-    "services",
-    "infrastructure",
-    "kubernetes",
-    "cloud",
-    "cloud-costs",
-    "workflows",
-    "security",
-    "data-security",
-    "data-observability",
-    "ai",
-    "teams",
-    "billing",
+pub const OPENAPI_SPEC_GROUPS: &[OpenApiSpecGroup] = &[
+    OpenApiSpecGroup {
+        key: "core",
+        title: "Core SRE",
+        description: "Curated subset of the most commonly used resources: monitors, incidents, alerts, on-call policies & schedules, status pages, maintenance, SLOs, services, workflows, runbooks, hosts, and telemetry.",
+    },
+    OpenApiSpecGroup {
+        key: "project",
+        title: "Project & Core",
+        description: "Projects, labels, domains, files, forms, audit logs, and shared workspace primitives.",
+    },
+    OpenApiSpecGroup {
+        key: "incidents",
+        title: "Incidents",
+        description: "Incidents, episodes, severities, states, postmortems, notes, and incident rules.",
+    },
+    OpenApiSpecGroup {
+        key: "alerts",
+        title: "Alerts",
+        description: "Alerts, alert episodes, severities, states, grouping rules, and alert routing.",
+    },
+    OpenApiSpecGroup {
+        key: "monitors",
+        title: "Monitors & Probes",
+        description: "Monitors, monitor statuses, groups, probes, secrets, and synthetic check data.",
+    },
+    OpenApiSpecGroup {
+        key: "on-call",
+        title: "On-Call",
+        description: "On-call policies, escalation rules, schedules, layers, overrides, and incoming call policies.",
+    },
+    OpenApiSpecGroup {
+        key: "status-pages",
+        title: "Status Pages & Maintenance",
+        description: "Status pages, subscribers, announcements, domains, SSO/SCIM, and maintenance events.",
+    },
+    OpenApiSpecGroup {
+        key: "telemetry",
+        title: "Telemetry & Observability",
+        description: "Logs, traces, spans, metrics, exceptions, profiles, RUM, ingestion keys, pipelines, and drop/scrub rules.",
+    },
+    OpenApiSpecGroup {
+        key: "slos",
+        title: "SLOs & Dashboards",
+        description: "Service level objectives, burn-rate rules, error budget policies, and dashboards.",
+    },
+    OpenApiSpecGroup {
+        key: "services",
+        title: "Services & Code",
+        description: "Services, code repositories, and change events.",
+    },
+    OpenApiSpecGroup {
+        key: "infrastructure",
+        title: "Infrastructure & Hosts",
+        description: "Hosts, databases, Docker, VMware, Proxmox, Ceph, XCP-ng, storage arrays, network devices, queues, and IoT.",
+    },
+    OpenApiSpecGroup {
+        key: "kubernetes",
+        title: "Kubernetes",
+        description: "Kubernetes clusters, resources, AI access, compliance, and workloads.",
+    },
+    OpenApiSpecGroup {
+        key: "cloud",
+        title: "Cloud & Serverless",
+        description: "Cloud accounts, cloud resources, app platforms, and serverless functions.",
+    },
+    OpenApiSpecGroup {
+        key: "cloud-costs",
+        title: "Cloud Costs",
+        description: "Cloud budgets, cost reports, commitments, recommendations, off-hours schedules, and tag compliance.",
+    },
+    OpenApiSpecGroup {
+        key: "workflows",
+        title: "Workflows & Runbooks",
+        description: "Workflows, workflow variables, runbooks, runbook executions, and runners.",
+    },
+    OpenApiSpecGroup {
+        key: "security",
+        title: "Security",
+        description: "Security events, detections, cases, playbooks, hunts, watchlists, blocks, and threat intelligence.",
+    },
+    OpenApiSpecGroup {
+        key: "data-security",
+        title: "Data Security",
+        description: "Data stores, findings, scans, residency rules, flows, identities, and data security issues.",
+    },
+    OpenApiSpecGroup {
+        key: "data-observability",
+        title: "Data Observability",
+        description: "Data assets, pipelines, checks, lineage, reconciliation, alerts, and warehouse jobs.",
+    },
+    OpenApiSpecGroup {
+        key: "ai",
+        title: "AI & Agents",
+        description: "AI agents, insights, runs, conversations, LLM observability, and external MCP servers.",
+    },
+    OpenApiSpecGroup {
+        key: "teams",
+        title: "Teams, Access & Notifications",
+        description: "Teams, users, API keys, custom roles, SSO/SCIM, notification channels, and workspace integrations.",
+    },
+    OpenApiSpecGroup {
+        key: "billing",
+        title: "Billing & Administration",
+        description: "Billing, invoices, enterprise licenses, backups, certificates, and instance administration.",
+    },
 ];
 
 /// Curated subset of the most commonly used SRE resources included in `?group=core`
@@ -262,9 +358,9 @@ pub fn api_resource_category(table_name: &str) -> &'static str {
         .map_or("project", |&(_, category)| category)
 }
 
-/// Returns `true` if `group` is a valid `?group=` OpenAPI spec group key.
-pub fn is_valid_openapi_spec_group(group: &str) -> bool {
-    OPENAPI_SPEC_GROUPS.contains(&group)
+/// The group `?group=<key>` asks for, if there is one.
+pub fn openapi_spec_group(key: &str) -> Option<&'static OpenApiSpecGroup> {
+    OPENAPI_SPEC_GROUPS.iter().find(|group| group.key == key)
 }
 
 /// Returns `true` if `table_name` belongs to at least one of the requested OpenAPI
@@ -339,11 +435,13 @@ mod tests {
     fn every_openapi_group_matches_at_least_one_documented_table() {
         assert_eq!(API_RESOURCE_CATEGORY_ORDER.len(), 20);
         assert_eq!(OPENAPI_SPEC_GROUPS.len(), 21);
-        assert_eq!(OPENAPI_SPEC_GROUPS[0], "core");
-        assert_eq!(&OPENAPI_SPEC_GROUPS[1..], API_RESOURCE_CATEGORY_ORDER);
+        let groups: Vec<&str> = OPENAPI_SPEC_GROUPS.iter().map(|group| group.key).collect();
+        assert_eq!(groups[0], "core");
+        assert_eq!(&groups[1..], API_RESOURCE_CATEGORY_ORDER);
 
-        for &group in OPENAPI_SPEC_GROUPS {
-            assert!(is_valid_openapi_spec_group(group));
+        for group in groups {
+            let described = openapi_spec_group(group);
+            assert!(described.is_some_and(|g| !g.title.is_empty() && !g.description.is_empty()));
             let all_hits = PG_TABLES
                 .iter()
                 .filter(|t| table_matches_openapi_groups(t.table_name, [group]))
@@ -374,6 +472,6 @@ mod tests {
             }
         }
         assert!(table_matches_openapi_groups("Label", std::iter::empty()));
-        assert!(!is_valid_openapi_spec_group("bogus"));
+        assert_eq!(openapi_spec_group("bogus"), None);
     }
 }

@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::tempdir;
 use tower::ServiceExt;
@@ -27,19 +28,53 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const ORIGIN: &str = "https://oneuptime.test";
 
-/// The reference's minimal 404 page, in `lang`, written `dir`.
-fn not_found_page(lang: &str, dir: &str) -> String {
-    format!(
-        r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><title>Page not found | OneUptime API Reference</title></head><body><h1>404 - Page not found</h1></body></html>"#
-    )
+/// Where the repository keeps the reference: its static files, and its words beside them.
+fn reference_folder() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../packages/App/FeatureSet/APIReference")
+}
+
+pub(crate) fn static_root() -> Option<PathBuf> {
+    Some(reference_folder().join("Static"))
 }
 
 fn reference(is_billing_enabled: bool) -> Arc<ApiReferenceEngine> {
     Arc::new(ApiReferenceEngine::new(
         format!("{ORIGIN}/"),
         is_billing_enabled,
-        None,
+        static_root(),
     ))
+}
+
+/// The words `group.key` of `lang`, as its file has them.
+fn words(lang: &str, group: &str, key: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let file = reference_folder().join(format!("Locales/{lang}.json"));
+    let locale: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+    let found = locale["ui"].get(key).filter(|_| group == "ui");
+    let found = found.or_else(|| locale["pages"][group].get(key));
+    let found = found.and_then(serde_json::Value::as_str);
+    Ok(found
+        .ok_or(format!("{lang}: no {group}.{key}"))?
+        .to_string())
+}
+
+/// `response` is the page that says there is none, in `lang`, written `dir`, and nobody keeps it.
+async fn assert_is_not_found_page(response: Response, lang: &str, dir: &str) -> TestResult {
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        header_of(&response, "content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(header_of(&response, "etag"), None);
+    assert_eq!(header_of(&response, "cache-control"), None);
+    let page = text_of(response).await?;
+    assert!(page.contains(&format!(r#"<html lang="{lang}" dir="{dir}""#)));
+    let title = words(lang, "ui", "pageNotFoundTitle")?;
+    assert!(page.contains(&title), "{lang}: {title}");
+    assert!(!page.contains("rel=\"canonical\"") && !page.contains("og:url"));
+    // The way on: the introduction, and every other page in the navigation.
+    assert!(page.contains(&format!("href=\"/reference/{lang}/introduction\"")));
+    assert!(page.contains(&format!("href=\"/reference/{lang}/monitor\"")));
+    Ok(())
 }
 
 fn get(uri: &str, headers: &[(&str, &str)]) -> Result<Request<Body>, axum::http::Error> {
@@ -86,6 +121,7 @@ fn widget(columns: Vec<ReferenceColumnDoc>) -> ReferenceResource {
         crud_api_path: "/widget".to_string(),
         is_analytics: false,
         is_featured: false,
+        description: String::new(),
         columns,
     }
 }
@@ -177,8 +213,9 @@ async fn a_page_is_drawn_once_and_kept() -> TestResult {
         .render_page_html("de", "pagination", None)
         .await
         .ok_or("no page")?;
-    assert!(first.starts_with("<!DOCTYPE html>\n<html lang=\"de\" dir=\"ltr\">"));
-    assert!(first.contains("<title>Pagination | OneUptime API Reference</title>"));
+    assert!(first.contains("<html lang=\"de\" dir=\"ltr\""));
+    let title = words("de", "pagination", "metaTitle")?;
+    assert!(first.contains(&title), "{title}");
     assert!(first.contains(&format!(
         "<link rel=\"canonical\" href=\"{ORIGIN}/reference/de/pagination\">"
     )));
@@ -201,33 +238,97 @@ async fn a_page_is_drawn_once_and_kept() -> TestResult {
         .render_page_html("fa", "master-admin-apis", None)
         .await
         .ok_or("no master admin page")?;
-    assert!(master.starts_with("<!DOCTYPE html>\n<html lang=\"fa\" dir=\"rtl\">"));
-    assert!(master.contains(
-        "<h1>Master Admin APIs</h1>\n<p>Self-hosted Master Admin API authentication and endpoints.</p>"
-    ));
+    assert!(master.contains("<html lang=\"fa\" dir=\"rtl\""));
+    assert!(master.contains(&words("fa", "masterAdminApis", "title")?));
+    assert!(master.contains("/api/admin/health/support-bundle"));
+    Ok(())
+}
+
+/// A page is sent gzipped to a browser that takes that, and not again to one that has it.
+#[tokio::test]
+async fn a_page_is_sent_gzipped_and_not_again_to_who_has_it() -> TestResult {
+    let app = reference(true).into_router();
+    let ask = |headers: Vec<(&'static str, String)>| {
+        let headers: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        get("/reference/de/errors", &headers)
+    };
+    let plain = answer(&app, ask(Vec::new())?).await?;
+    assert_eq!(plain.status(), StatusCode::OK);
+    assert_eq!(header_of(&plain, "content-encoding"), None);
+    assert_eq!(header_of(&plain, "vary"), Some("Accept-Encoding"));
+    assert_eq!(
+        header_of(&plain, "cache-control"),
+        Some("public, max-age=300, stale-while-revalidate=86400")
+    );
+    let etag = header_of(&plain, "etag").ok_or("no ETag")?.to_string();
+    let page = bytes_of(plain).await?;
+
+    let gzip = || ("accept-encoding", "gzip, br".to_string());
+    let gzipped = answer(&app, ask(vec![gzip()])?).await?;
+    assert_eq!(header_of(&gzipped, "content-encoding"), Some("gzip"));
+    let gzipped_etag = header_of(&gzipped, "etag").ok_or("no ETag")?.to_string();
+    assert_ne!(etag, gzipped_etag);
+    let mut unzipped = Vec::new();
+    GzDecoder::new(bytes_of(gzipped).await?.as_slice()).read_to_end(&mut unzipped)?;
+    assert_eq!(unzipped, page);
+
+    for headers in [
+        vec![("if-none-match", etag)],
+        vec![("if-none-match", gzipped_etag), gzip()],
+    ] {
+        let again = answer(&app, ask(headers)?).await?;
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+        assert!(bytes_of(again).await?.is_empty());
+    }
+    Ok(())
+}
+
+/// The pages link the stylesheet the build wrote, under a name of its own that a browser keeps
+/// for good; under another build's name it is sent and not kept.
+#[tokio::test]
+async fn the_pages_link_the_stylesheet_of_their_build() -> TestResult {
+    let build = tempdir()?;
+    std::fs::write(build.path().join("tailwind.aaaaaaaaaaaa.css"), "a{}")?;
+    let engine = ApiReferenceEngine::new(ORIGIN, true, static_root());
+    let app = Arc::new(engine.with_tailwind_directory(build.path())).into_router();
+    let page = answer(&app, get("/reference/en/errors", &[])?).await?;
+    let address = "/reference/tailwind/tailwind.aaaaaaaaaaaa.css";
+    assert!(text_of(page)
+        .await?
+        .contains(&format!("href=\"{address}\"")));
+    for (uri, cache_control) in [
+        (address, "public, max-age=31536000, immutable"),
+        ("/reference/tailwind/tailwind.bbbbbbbbbbbb.css", "no-store"),
+    ] {
+        let sheet = answer(&app, get(uri, &[])?).await?;
+        assert_eq!(sheet.status(), StatusCode::OK, "{uri}");
+        assert_eq!(header_of(&sheet, "cache-control"), Some(cache_control));
+        assert_eq!(text_of(sheet).await?, "a{}");
+    }
+    let other = answer(&app, get("/reference/tailwind/style.css", &[])?).await?;
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
     Ok(())
 }
 
 /// A link in a page's running text (a paragraph, a list, a table) is underlined, not told
-/// apart by its colour alone: the accent on the text's colour is 2.83:1, under the 3:1 that a
-/// link with no other mark needs (WCAG 1.4.1, Lighthouse's `link-in-text-block`). The
-/// introduction links other pages from its paragraphs.
+/// apart by its colour alone: the accent on the text's colour is under the 3:1 that a link with
+/// no other mark needs (WCAG 1.4.1, Lighthouse's `link-in-text-block`).
 #[tokio::test]
 async fn links_in_running_text_are_underlined() -> TestResult {
-    let introduction = reference(false)
-        .render_page_html("en", "introduction", None)
-        .await
-        .ok_or("the introduction is a page")?;
-    let content = introduction
-        .split_once("<div class=\"ref-content\">")
-        .ok_or("the introduction has content")?
-        .1;
-    assert!(content.contains("<a href=\"/reference/en/authentication\">"));
-    assert!(introduction.contains(
+    let page = |page: &'static str| async move {
+        let html = reference(false).render_page_html("en", page, None).await;
+        html.ok_or_else(|| format!("{page} is a page"))
+    };
+    let openapi = page("openapi").await?;
+    assert!(openapi.contains(r#"Open <a href="https://editor.swagger.io""#));
+    let rule = ".prose :where(p, td, bdi, .list-decimal li, .list-disc li) :where(a) {";
+    let declarations = openapi.split_once(rule).ok_or("no rule")?.1;
+    let declarations = declarations.split_once('}').ok_or("no rule")?.0;
+    assert!(declarations.contains("text-decoration: underline;"));
+    // A resource's page.
+    assert!(page("monitor").await?.contains(
         ".ref-main p a,.ref-main li a,.ref-main td a{text-decoration:underline;text-underline-offset:2px}"
     ));
-    // The sidebar's, the header's and the cards' links stay as they are.
-    assert!(introduction.contains("a{color:var(--accent);text-decoration:none}"));
     Ok(())
 }
 
@@ -362,12 +463,9 @@ async fn the_search_index_is_built_once_raw_and_gzipped() -> TestResult {
         &payload,
         &engine.get_search_index_payload("de")
     ));
-    assert_eq!(payload.hash, hex::encode(Sha256::digest(&payload.body)));
-    assert_eq!(payload.etag(false), format!("\"{}\"", payload.hash));
-    assert_eq!(payload.etag(true), format!("\"{}-gzip\"", payload.hash));
-    let mut unzipped = Vec::new();
-    GzDecoder::new(payload.gzip.as_ref()).read_to_end(&mut unzipped)?;
-    assert_eq!(unzipped, payload.body.to_vec());
+    let hash = hex::encode(Sha256::digest(payload.body()));
+    assert_eq!(payload.etag(false), format!("\"{hash}\""));
+    assert_eq!(payload.etag(true), format!("\"{hash}-gzip\""));
 
     let app = engine.into_router();
     let raw = answer(&app, get("/reference/search-index/en.json", &[])?).await?;
@@ -383,7 +481,7 @@ async fn the_search_index_is_built_once_raw_and_gzipped() -> TestResult {
         header_of(&raw, "cache-control"),
         Some(REFERENCE_SEARCH_INDEX_CACHE_CONTROL)
     );
-    assert_eq!(bytes_of(raw).await?, payload.body.to_vec());
+    assert_eq!(bytes_of(raw).await?, payload.body());
 
     let gzipped = answer(
         &app,
@@ -399,7 +497,9 @@ async fn the_search_index_is_built_once_raw_and_gzipped() -> TestResult {
         header_of(&gzipped, "etag"),
         Some(payload.etag(true).as_str())
     );
-    assert_eq!(bytes_of(gzipped).await?, payload.gzip.to_vec());
+    let mut unzipped = Vec::new();
+    GzDecoder::new(bytes_of(gzipped).await?.as_slice()).read_to_end(&mut unzipped)?;
+    assert_eq!(unzipped, payload.body());
 
     let unsupported = answer(&app, get("/reference/search-index/xx.json", &[])?).await?;
     assert_eq!(unsupported.status(), StatusCode::NOT_FOUND);
@@ -446,15 +546,13 @@ async fn the_reference_answers_its_addresses_as_index_ts() -> TestResult {
         ("/reference/fa/page-not-found", "fa", "rtl"),
         ("/reference/de/master-admin-apis", "de", "ltr"),
         ("/reference/en/introduction/more", "en", "ltr"),
+        ("/reference/de/introduction/more", "de", "ltr"),
+        ("/reference/xx/introduction/more", "en", "ltr"),
     ] {
         let response = answer(&app, get(uri, &[])?).await?;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
-        assert_eq!(
-            header_of(&response, "content-type"),
-            Some("text/html; charset=utf-8"),
-            "{uri}"
-        );
-        assert_eq!(text_of(response).await?, not_found_page(lang, dir), "{uri}");
+        assert_is_not_found_page(response, lang, dir)
+            .await
+            .map_err(|error| format!("{uri}: {error}"))?;
     }
     let page = answer(&app, get("/reference/ja/errors", &[])?).await?;
     assert_eq!(page.status(), StatusCode::OK);
@@ -462,7 +560,9 @@ async fn the_reference_answers_its_addresses_as_index_ts() -> TestResult {
         header_of(&page, "content-type"),
         Some("text/html; charset=utf-8")
     );
-    assert!(text_of(page).await?.contains("<h1>Errors</h1>"));
+    assert!(text_of(page)
+        .await?
+        .contains(&words("ja", "errors", "title")?));
 
     let self_hosted = reference(false).into_router();
     let master = answer(&self_hosted, get("/reference/master-admin-apis", &[])?).await?;
@@ -478,7 +578,7 @@ async fn the_reference_answers_its_addresses_as_index_ts() -> TestResult {
 /// dotfile, and nothing at all without a root.
 #[tokio::test]
 async fn static_files_are_read_only_under_their_root() -> TestResult {
-    let none = reference(true).into_router();
+    let none = Arc::new(ApiReferenceEngine::new(ORIGIN, true, None)).into_router();
     let missing_root = answer(&none, get("/reference/static/ref.css", &[])?).await?;
     assert_eq!(missing_root.status(), StatusCode::NOT_FOUND);
 
@@ -741,17 +841,9 @@ async fn a_search_index_address_without_a_language_file_is_the_404_page() -> Tes
         "/reference/search-index/en.js",
     ] {
         let response = answer(&app, get(uri, &[])?).await?;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
-        assert_eq!(
-            header_of(&response, "content-type"),
-            Some("text/html; charset=utf-8"),
-            "{uri}"
-        );
-        assert_eq!(
-            text_of(response).await?,
-            not_found_page("en", "ltr"),
-            "{uri}"
-        );
+        assert_is_not_found_page(response, "en", "ltr")
+            .await
+            .map_err(|error| format!("{uri}: {error}"))?;
     }
     // A name with no language the reference has is the index's own refusal.
     let unsupported = answer(&app, get("/reference/search-index/en.json.json", &[])?).await?;
@@ -852,7 +944,7 @@ async fn the_search_index_is_not_modified_only_when_express_finds_it_fresh() -> 
     Ok(())
 }
 
-/// DataTypes.ts's 51 data types, in its order, each a page at its own path. Domain's is
+/// The 52 data types, in the order of the navigation, each a page at its own path. Domain's is
 /// domain-name, the Domain model's own page being domain; JSON is none of them.
 #[tokio::test]
 async fn data_types_are_data_types_ts_own() -> TestResult {
@@ -910,6 +1002,7 @@ async fn data_types_are_data_types_ts_own() -> TestResult {
             "monitor-step-log-monitor",
             "monitor-step-trace-monitor",
             "monitor-step-metric-monitor",
+            "monitor-step-dns-monitor",
             "monitor-step-snmp-monitor",
         ]
     );
@@ -934,7 +1027,8 @@ async fn data_types_are_data_types_ts_own() -> TestResult {
         .render_page_html("en", "domain-name", None)
         .await
         .ok_or("no domain-name page")?;
-    assert!(data_type.contains("<h1>Domain</h1>\n<p>A domain name type (e.g., example.com).</p>"));
+    assert!(data_type.contains("A domain name type (e.g., example.com)."));
+    assert!(!data_type.contains("/api/domain\""));
     let model = engine
         .render_page_html("en", "domain", None)
         .await
@@ -1005,18 +1099,16 @@ async fn featured_resources_are_listed_by_name() -> TestResult {
         .render_page_html("de", "introduction", None)
         .await
         .ok_or("no page")?;
-    let featured_section = page
-        .split_once("data-section=\"featured\"")
-        .and_then(|(_, rest)| rest.split_once("</section>"))
-        .map(|(sec, _)| sec)
-        .ok_or("missing featured section")?;
-    let mut last_pos = 0usize;
+    let mut rest = page
+        .split_once("id=\"resources\"")
+        .ok_or("no featured resources")?
+        .1;
     for (name, path) in &featured {
-        let needle = format!("href=\"/reference/de/{path}\">{name}</a>");
-        let pos = featured_section[last_pos..]
-            .find(&needle)
-            .ok_or_else(|| format!("missing featured link `{needle}` in {featured_section}"))?;
-        last_pos += pos + needle.len();
+        let link = format!("href=\"/reference/de/{path}\"");
+        rest = rest.split_once(&link).ok_or(format!("no {link}"))?.1;
+        assert!(rest
+            .split_once("</a>")
+            .is_some_and(|(card, _)| card.contains(name)));
     }
     Ok(())
 }
@@ -1108,19 +1200,21 @@ async fn the_sitemap_lists_the_navigation_as_sitemap_ts_does() -> TestResult {
 #[test]
 fn the_self_hosted_search_index_lists_the_master_admin_guide() -> TestResult {
     let cloud: serde_json::Value =
-        serde_json::from_slice(&reference(true).get_search_index_payload("en").body)?;
+        serde_json::from_slice(&reference(true).get_search_index_payload("en").body())?;
     let self_hosted: serde_json::Value =
-        serde_json::from_slice(&reference(false).get_search_index_payload("ko").body)?;
+        serde_json::from_slice(&reference(false).get_search_index_payload("ko").body())?;
     assert_eq!(cloud["lang"], "en");
     assert_eq!(self_hosted["lang"], "ko");
     let entries =
         |index: &serde_json::Value| index["entries"].as_array().cloned().unwrap_or_default();
     let ko_entries = entries(&self_hosted);
     let en_entries = entries(&cloud);
+    let name = words("ko", "ui", "masterAdminApisLink")?;
+    let section = words("ko", "ui", "guides")?;
     assert!(ko_entries.iter().any(|entry| {
-        entry["name"] == "Master Admin APIs"
+        entry["name"] == name.as_str()
             && entry["slug"] == "master-admin-apis"
-            && entry["section"] == "Guides"
+            && entry["section"] == section.as_str()
             && entry["url"] == "/reference/ko/master-admin-apis"
     }));
     assert!(!en_entries
@@ -1133,17 +1227,7 @@ fn the_self_hosted_search_index_lists_the_master_admin_guide() -> TestResult {
 #[tokio::test]
 async fn monitor_reference_has_fields_permissions_valid_create_example_and_mounted_fonts_favicon(
 ) -> TestResult {
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(std::path::Path::parent)
-        .and_then(std::path::Path::parent)
-        .ok_or("repo root")?;
-    let static_root = repo_root.join("packages/App/FeatureSet/APIReference/Static");
-    let engine = Arc::new(ApiReferenceEngine::new(
-        ORIGIN,
-        true,
-        static_root.is_dir().then_some(static_root.clone()),
-    ));
+    let engine = reference(true);
 
     // 1. Monitor create example sends required valid columns (`name`, `monitorType`), NEVER
     //    server-owned or archive columns (`archivedAt`, `archivedByUserId`, `createdByActorId`).
@@ -1197,10 +1281,10 @@ async fn monitor_reference_has_fields_permissions_valid_create_example_and_mount
     // 3. Static guides have real developer content (not a one-sentence stub).
     for (slug, must_contain) in [
         ("introduction", "Featured Resources"),
-        ("authentication", "APIKey"),
-        ("pagination", "countUpTo"),
-        ("errors", "403"),
-        ("permissions", "readableColumnsOnly"),
+        ("authentication", "ApiKey"),
+        ("pagination", "10,000"),
+        ("errors", "422"),
+        ("permissions", "CreateProjectMonitor"),
         ("openapi", "/api/openapi/spec?group="),
         ("data-types", "MonitorSteps"),
     ] {
@@ -1216,7 +1300,7 @@ async fn monitor_reference_has_fields_permissions_valid_create_example_and_mount
 
     // 4. Search index matches `docs.js:1092` contract (`payload.entries` with `name`, `slug`, `apiPath`).
     let idx: serde_json::Value =
-        serde_json::from_slice(&engine.get_search_index_payload("en").body)?;
+        serde_json::from_slice(&engine.get_search_index_payload("en").body())?;
     let monitor_entry = idx["entries"]
         .as_array()
         .ok_or("entries array")?
@@ -1226,18 +1310,16 @@ async fn monitor_reference_has_fields_permissions_valid_create_example_and_mount
     assert_eq!(monitor_entry["name"], "Monitor");
     assert_eq!(monitor_entry["apiPath"], "/api/monitor");
 
-    // 5. `/reference/fonts/*` and `/reference/favicon.ico` serve 200 when static root exists.
-    if static_root.is_dir() {
-        let app = Arc::clone(&engine).into_router();
-        let fav = answer(&app, get("/reference/favicon.ico", &[])?).await?;
-        assert_eq!(fav.status(), StatusCode::OK);
-        let font = answer(
-            &app,
-            get("/reference/fonts/JetBrainsMono-Regular.woff2", &[])?,
-        )
-        .await?;
-        assert_eq!(font.status(), StatusCode::OK);
-    }
+    // 5. `/reference/fonts/*` and `/reference/favicon.ico` are the static root's files.
+    let app = Arc::clone(&engine).into_router();
+    let fav = answer(&app, get("/reference/favicon.ico", &[])?).await?;
+    assert_eq!(fav.status(), StatusCode::OK);
+    let font = answer(
+        &app,
+        get("/reference/fonts/JetBrainsMono-Regular.woff2", &[])?,
+    )
+    .await?;
+    assert_eq!(font.status(), StatusCode::OK);
 
     Ok(())
 }
@@ -1426,14 +1508,14 @@ async fn api_reference_required_badges_and_create_examples_match_create_schema_o
     Ok(())
 }
 
-/// Regression for mobile Lighthouse WCAG 2.2 `target-size` (#14398): top-bar links inside
+/// Regression for mobile Lighthouse WCAG 2.2 `target-size` (#14398): a resource page's top-bar links inside
 /// `.ref-header-actions` (including `<nav data-reference-site-links>` Home/Chat/Support/GitHub)
 /// must render as flex-laid-out targets at least 24x24px so adjacent mobile links never fail
 /// touch-target sizing or wrap-overflow the viewport.
 #[tokio::test]
 async fn api_reference_header_links_meet_mobile_target_size_css() -> TestResult {
     let engine = reference(false);
-    for slug in ["introduction", "monitor"] {
+    for slug in ["monitor"] {
         let html = engine
             .render_page_html("en", slug, None)
             .await
