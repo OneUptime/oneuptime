@@ -193,6 +193,12 @@ fn apply_record_content_row(row: &PgRow, content: &mut PageContent) {
         .ok()
         .flatten()
         .unwrap_or_default();
+    content.number = row.try_get::<Option<i32>, _>("plainNumber").ok().flatten();
+    content.number_with_prefix = row
+        .try_get::<Option<String>, _>("prefixedNumber")
+        .ok()
+        .flatten()
+        .filter(|number| !number.is_empty());
     content.record_description = row
         .try_get::<Option<String>, _>("description")
         .ok()
@@ -481,6 +487,7 @@ impl LiveNotificationDispatcher {
             let row = sqlx::query(
                 r#"SELECT i."title", i."description", i."rootCause",
                           COALESCE(NULLIF(BTRIM(i."incidentNumberWithPrefix"), ''), '#' || i."incidentNumber"::text) AS "num",
+                          i."incidentNumber" AS "plainNumber", i."incidentNumberWithPrefix" AS "prefixedNumber",
                           s."name" AS "sevName", s."color" AS "sevColor",
                           st."name" AS "stName", st."color" AS "stColor"
                    FROM "Incident" i
@@ -498,6 +505,7 @@ impl LiveNotificationDispatcher {
             let row = sqlx::query(
                 r#"SELECT a."title", a."description", a."rootCause",
                           COALESCE(NULLIF(BTRIM(a."alertNumberWithPrefix"), ''), '#' || a."alertNumber"::text) AS "num",
+                          a."alertNumber" AS "plainNumber", a."alertNumberWithPrefix" AS "prefixedNumber",
                           s."name" AS "sevName", s."color" AS "sevColor",
                           st."name" AS "stName", st."color" AS "stColor"
                    FROM "Alert" a
@@ -515,6 +523,7 @@ impl LiveNotificationDispatcher {
             let row = sqlx::query(
                 r#"SELECT e."title", e."description", e."rootCause",
                           COALESCE(NULLIF(BTRIM(e."episodeNumberWithPrefix"), ''), '#' || e."episodeNumber"::text) AS "num",
+                          e."episodeNumber" AS "plainNumber", e."episodeNumberWithPrefix" AS "prefixedNumber",
                           s."name" AS "sevName", s."color" AS "sevColor",
                           st."name" AS "stName", st."color" AS "stColor"
                    FROM "IncidentEpisode" e
@@ -532,6 +541,7 @@ impl LiveNotificationDispatcher {
             let row = sqlx::query(
                 r#"SELECT e."title", e."description", e."rootCause",
                           COALESCE(NULLIF(BTRIM(e."episodeNumberWithPrefix"), ''), '#' || e."episodeNumber"::text) AS "num",
+                          e."episodeNumber" AS "plainNumber", e."episodeNumberWithPrefix" AS "prefixedNumber",
                           s."name" AS "sevName", s."color" AS "sevColor",
                           st."name" AS "stName", st."color" AS "stColor"
                    FROM "AlertEpisode" e
@@ -637,6 +647,8 @@ impl LiveNotificationDispatcher {
             user_language,
             call_voice: chosen_voice,
             record_number: String::new(),
+            number: None,
+            number_with_prefix: None,
             record_title: message.to_string(),
             record_description: String::new(),
             root_cause: String::new(),
