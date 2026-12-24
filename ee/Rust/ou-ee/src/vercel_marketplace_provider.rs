@@ -26,6 +26,7 @@ use crate::marketplace_api::{iso_millis, marketplace_http_client, MARKETPLACE_HT
 use crate::marketplace_clients::{
     OidcJwtVerifier, OidcVerifyError, VERCEL_MARKETPLACE_ISSUER, VERCEL_MARKETPLACE_JWKS_URL,
 };
+use crate::new_account::tell_of_new_account;
 use crate::pg_marketplace::{
     insert_marketplace_project, refuse_taken_name, MarketplaceProject, NewProjects,
 };
@@ -267,6 +268,15 @@ impl VercelCaller {
             .as_ref()
             .ok_or_else(|| VercelRefusal::forbidden("This call needs a user token."))
     }
+}
+
+/// Who owns the project of a new resource.
+struct ResourceOwner {
+    id: Uuid,
+    /// The address Vercel vouches for.
+    email: String,
+    /// They had no account: this one is kept once the resource is.
+    is_new: bool,
 }
 
 // ============================================================================
@@ -855,7 +865,11 @@ impl VercelProvider {
         let resource_id = match earlier {
             Some(resource_id) => resource_id,
             None => {
-                let (owner, email) = self.owner(&mut tx, person).await?;
+                let ResourceOwner {
+                    id: owner,
+                    email,
+                    is_new,
+                } = self.owner(&mut tx, person).await?;
                 if let Some(taken) = refuse_taken_name(&mut *tx, owner, name).await? {
                     return Err(VercelRefusal::invalid(
                         CANNOT_BE_PROVISIONED,
@@ -903,6 +917,9 @@ impl VercelProvider {
                 .execute(&mut *tx)
                 .await?;
                 tx.commit().await?;
+                if let (Some(records), true) = (&self.records, is_new) {
+                    tell_of_new_account(records, owner).await;
+                }
                 self.notices
                     .subscription_changed(&self.pool, project_id, &[])
                     .await;
@@ -1023,7 +1040,7 @@ impl VercelProvider {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         person: &VercelPerson,
-    ) -> Result<(Uuid, String), VercelRefusal> {
+    ) -> Result<ResourceOwner, VercelRefusal> {
         let Some(email) = person.email.clone().filter(|_| person.is_email_verified) else {
             return Err(VercelRefusal::forbidden("The user's email address is not verified.")
                 .saying("OneUptime needs your verified email address. Verify the email address of your Vercel account, then add OneUptime again."));
@@ -1054,7 +1071,13 @@ impl VercelProvider {
                 return Err(VercelRefusal::forbidden("The OneUptime account's email address is not verified.")
                     .saying("A OneUptime account with your email address exists, but its email address is not verified. Sign in at oneuptime.com and verify it, then add OneUptime again."))
             }
-            Some((id, _, _)) => return Ok((id, email)),
+            Some((id, _, _)) => {
+                return Ok(ResourceOwner {
+                    id,
+                    email,
+                    is_new: false,
+                })
+            }
             None => {}
         }
         let is_sign_up_off: Option<bool> = sqlx::query_scalar(
@@ -1091,7 +1114,11 @@ impl VercelProvider {
         .bind(salt)
         .execute(&mut **tx)
         .await?;
-        Ok((id, email))
+        Ok(ResourceOwner {
+            id,
+            email,
+            is_new: true,
+        })
     }
 
     /// A new ingestion key for the resource (`createKey`), stored as every ingestion key is, so

@@ -15,6 +15,7 @@
 //! whoever leaves the project leaves its on-call duties, ownerships and settings.
 
 use crate::license::LicenseProvider;
+use crate::new_account::tell_of_new_account;
 use crate::pg_scim::{
     cap_scim_name, db_fail, parse_uuid_or_not_found, password_hash_fail, scim_email_update_by,
     slug_for, PgScimConnection, PgScimStore, PROJECT_AUTO_DEPROVISION_DISABLED,
@@ -548,6 +549,7 @@ impl PgScimStore {
                 .execute(self.pool())
                 .await
                 .map_err(db_fail)?;
+                tell_of_new_account(self.service(), id).await;
                 id
             }
         };

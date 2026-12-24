@@ -6,6 +6,8 @@
 
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
+#[path = "support/new_accounts.rs"]
+mod new_accounts;
 #[path = "support/new_project.rs"]
 mod new_project;
 
@@ -23,6 +25,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use fake_marketplace::{FakeMarketplace, Seen};
 use http_body_util::BodyExt;
+use new_accounts::AccountHearers;
 use new_project::{unlike_one_made_in_the_dashboard, Hearers};
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
@@ -1223,6 +1226,68 @@ async fn a_resources_project_starts_as_one_made_in_the_dashboard() -> TestResult
     let known = server.resolver.get_user_global_permissions(ada).await?;
     assert!(known.project_ids.iter().any(|project| project == blog));
     assert_eq!(unlike(blog.parse()?).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// Somebody without an account who buys through Vercel gets one, and it is told of as any other
+/// new one: the people who run the server read of it once, and it counts as a sign-up, whether
+/// Vercel sends the purchase again or the person buys more. A purchase that cannot be kept leaves
+/// no account, and tells of none (#18596).
+#[tokio::test]
+async fn an_account_made_for_a_purchase_is_told_of_once_the_purchase_is_kept() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut cloud = Cloud::new(&pool).await?;
+    let hearers = AccountHearers::default();
+    let (keys, api) = &cloud.vercel_at;
+    let provider = VercelProvider::from_env(
+        pool.clone(),
+        &EnvSource::from_pairs(settings()),
+        Arc::clone(&cloud.semaphore),
+        Arc::new(LocalCacheBackend::new(64)),
+    )
+    .with_vercel_at(keys, api)
+    .with_records(NewProjects {
+        records: hearers.records(&pool, SECRET).await?,
+        ..NewProjects::on(pool.clone())
+    });
+    cloud.router = build_vercel_marketplace_router(Arc::new(provider));
+    cloud.install().await?;
+    let path = format!("installations/{INSTALLATION}/resources");
+    let news = |key: &str| {
+        json!({ "name": "News", "productId": "iap_oneuptime", "billingPlanId": "growth",
+                "metadata": { "createStatusPage": false }, "key": key })
+    };
+
+    refuse(&cloud, "INSERT", "MarketplaceSubscription").await?;
+    let bos = with(adas(), "user_email", json!("bo@acme.test"));
+    let (status, answer) = cloud.call(&bos, Method::POST, &path, news("key-1")).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    cloud
+        .change(r#"DROP TRIGGER refused ON "MarketplaceSubscription""#)
+        .await?;
+
+    for (name, key) in [("Shop", "key-2"), ("Shop", "key-2"), ("Blog", "key-3")] {
+        cloud.add(name, key).await?;
+    }
+    let graces = with(adas(), "user_email", json!("grace@acme.test"));
+    let graces = with(graces, "user_name", json!("Grace Hopper"));
+    let (status, answer) = cloud
+        .call(&graces, Method::POST, &path, news("key-4"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let of = |email: &str, name: &str| {
+        format!(
+            "*New OneUptime User:*\n*Email:* {email}\n*Name:* {name}\n*Phone:* N/A\n*Company:* N/A"
+        )
+    };
+    let read = [
+        of("ada@acme.test", "Ada Lovelace"),
+        of("grace@acme.test", "Grace Hopper"),
+    ];
+    assert_eq!(hearers.read(2).await, read);
+    let signed_up = ["ada@acme.test", "grace@acme.test"];
+    assert_eq!(hearers.signed_up(2).await, signed_up);
     Ok(())
 }
 
