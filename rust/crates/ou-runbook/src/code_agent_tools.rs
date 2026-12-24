@@ -6,9 +6,12 @@
 //! server says them with each model answer (`CodeAgentRunLimits`).
 
 use crate::code_agent::{
-    describe_command_timeout, walk_files_in_workspace, CodeAgentError, CodeAgentWorkspaceGuard,
-    LlmToolDefinition,
+    describe_command_timeout, is_in_git_metadata, walk_files_in_workspace, CodeAgentError,
+    CodeAgentWorkspaceGuard, LlmToolDefinition,
 };
+use crate::code_fix_git::IGNORE_SUBMODULE_CHANGES;
+use crate::governance::SecretRedactor;
+use crate::runner_git::WorkingCopy;
 use regex_automata::meta::{Config, Regex};
 use regex_automata::nfa::thompson::WhichCaptures;
 use regex_automata::util::syntax;
@@ -17,8 +20,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path};
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Lines `read_file` reads at a time (Node's `READ_FILE_DEFAULT_LINES`).
@@ -900,45 +902,58 @@ fn relative_string(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// The repository's files git tracks or would add (never the ones `.gitignore` leaves
-/// out), by their path below `root`; every file but `.git`'s where `root` is no git
-/// repository. Links and files gone from the disk are left out.
-pub fn repository_files(root: &Path) -> Vec<String> {
-    if root.join(".git").exists() {
-        let listed = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args([
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ])
-            .stdin(Stdio::null())
-            .output();
-        if let Some(output) = listed.ok().filter(|output| output.status.success()) {
-            let mut files: Vec<String> = output
-                .stdout
-                .split(|byte| *byte == 0)
-                .filter(|entry| !entry.is_empty())
-                .map(|entry| String::from_utf8_lossy(entry).into_owned())
-                .filter(|relative| {
-                    fs::symlink_metadata(root.join(relative))
-                        .is_ok_and(|meta| meta.file_type().is_file())
-                })
-                .collect();
-            files.sort();
-            files.dedup();
-            return files;
-        }
+/// Whether `folder`, below `root`, is a folder there, reached through no link. `known` keeps
+/// the answers.
+fn is_own_folder(root: &Path, folder: &Path, known: &mut HashMap<PathBuf, bool>) -> bool {
+    let Some(parent) = folder.parent() else {
+        return true;
+    };
+    if let Some(is_own) = known.get(folder) {
+        return *is_own;
     }
-    let mut files = Vec::new();
-    walk_files_in_workspace(root, root, &mut |relative| {
-        files.push(relative_string(relative));
-    });
+    let is_own = is_own_folder(root, parent, known)
+        && fs::symlink_metadata(root.join(folder)).is_ok_and(|meta| meta.is_dir());
+    known.insert(folder.to_path_buf(), is_own);
+    is_own
+}
+
+/// The repository's files git tracks or would add (never the ones `.gitignore` leaves
+/// out), by their path below its root; every file where `copy` is no git repository. Links,
+/// what is behind one, and files gone from the disk are left out.
+pub async fn repository_files(
+    copy: &WorkingCopy,
+    redactor: &SecretRedactor,
+) -> Result<Vec<String>, CodeAgentError> {
+    let root = copy.path();
+    let mut files: Vec<String> = Vec::new();
+    if copy.is_repository() {
+        let list = [
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ];
+        let listed = copy.read_text(&list, redactor).await?;
+        let mut folders = HashMap::new();
+        files.extend(
+            listed
+                .split('\0')
+                .filter(|path| {
+                    let folder = Path::new(path).parent();
+                    folder.is_some_and(|folder| is_own_folder(root, folder, &mut folders))
+                        && fs::symlink_metadata(root.join(path)).is_ok_and(|meta| meta.is_file())
+                })
+                .map(str::to_string),
+        );
+    } else {
+        walk_files_in_workspace(root, root, &mut |relative| {
+            files.push(relative_string(relative));
+        });
+    }
     files.sort();
-    files
+    files.dedup();
+    Ok(files)
 }
 
 /// A folder argument as the prefix of the paths below it ("" for the root).
@@ -967,9 +982,11 @@ fn below<'a>(prefix: &str, path: &'a str) -> Option<&'a str> {
     path.strip_prefix(prefix)?.strip_prefix('/')
 }
 
-/// `list_directory`: a folder, `depth` levels deep, folders ending with `/`.
+/// `list_directory`: a folder of the repository of `files`, `depth` levels deep, folders
+/// ending with `/`.
 pub fn list_directory(
     guard: &CodeAgentWorkspaceGuard,
+    files: &[String],
     args: &Value,
 ) -> Result<String, CodeAgentError> {
     let depth = optional_int(args, "depth")
@@ -977,8 +994,8 @@ pub fn list_directory(
         .clamp(1, LIST_DIRECTORY_MAX_DEPTH) as usize;
     let prefix = folder_prefix(guard, Some(optional_str(args, "path").unwrap_or(".")))?;
     let mut entries: BTreeMap<Vec<String>, bool> = BTreeMap::new();
-    for file in repository_files(guard.root()) {
-        let Some(rest) = below(&prefix, &file) else {
+    for file in files {
+        let Some(rest) = below(&prefix, file) else {
             continue;
         };
         let parts: Vec<&str> = rest.split('/').collect();
@@ -1090,9 +1107,13 @@ fn glob_matches(glob: &Regex, by_path: bool, path: &str) -> bool {
     glob.is_match(if by_path { path } else { file_name(path) })
 }
 
-/// `find_files`: the repository's files whose name or path matches a glob, or whose path
-/// holds a text.
-pub fn find_files(guard: &CodeAgentWorkspaceGuard, args: &Value) -> Result<String, CodeAgentError> {
+/// `find_files`: those of the repository's `files` whose name or path matches a glob, or
+/// whose path holds a text.
+pub fn find_files(
+    guard: &CodeAgentWorkspaceGuard,
+    files: &[String],
+    args: &Value,
+) -> Result<String, CodeAgentError> {
     let pattern = required_str(args, "pattern")?.trim();
     if pattern.is_empty() {
         return Err(refuse("pattern must not be empty"));
@@ -1105,8 +1126,9 @@ pub fn find_files(guard: &CodeAgentWorkspaceGuard, args: &Value) -> Result<Strin
         None
     };
     let needle = pattern.to_lowercase();
-    let matched: Vec<String> = repository_files(guard.root())
-        .into_iter()
+    let matched: Vec<&str> = files
+        .iter()
+        .map(String::as_str)
         .filter(|file| {
             below(&prefix, file).is_some_and(|rest| match &glob {
                 Some(glob) => glob_matches(glob, pattern.contains('/'), rest),
@@ -1117,25 +1139,22 @@ pub fn find_files(guard: &CodeAgentWorkspaceGuard, args: &Value) -> Result<Strin
     if matched.is_empty() {
         return Ok(format!("No file matches {pattern}."));
     }
-    let total = matched.len();
-    let mut out: Vec<String> = matched
-        .into_iter()
-        .take(LIST_DIRECTORY_MAX_ENTRIES)
-        .collect();
-    if total > LIST_DIRECTORY_MAX_ENTRIES {
-        out.push(format!(
-            "[... {} more files match: narrow the pattern or the path.]",
-            total - LIST_DIRECTORY_MAX_ENTRIES
+    let mut out = matched[..matched.len().min(LIST_DIRECTORY_MAX_ENTRIES)].join("\n");
+    if matched.len() > LIST_DIRECTORY_MAX_ENTRIES {
+        out.push_str(&format!(
+            "\n[... {} more files match: narrow the pattern or the path.]",
+            matched.len() - LIST_DIRECTORY_MAX_ENTRIES
         ));
     }
-    Ok(out.join("\n"))
+    Ok(out)
 }
 
-/// `search_files`: lines of the repository's text files that match a regular expression
-/// (or hold a text), as `path:line:text`, with context lines as `path-line-text` and
-/// `--` between groups; or the paths alone.
+/// `search_files`: lines of the text files among the repository's `files` that match a
+/// regular expression (or hold a text), as `path:line:text`, with context lines as
+/// `path-line-text` and `--` between groups; or the paths alone.
 pub fn search_files(
     guard: &CodeAgentWorkspaceGuard,
+    files: &[String],
     args: &Value,
 ) -> Result<String, CodeAgentError> {
     let pattern = required_str(args, "pattern")?;
@@ -1168,18 +1187,18 @@ pub fn search_files(
     let files: Vec<String> = match optional_str(args, "path") {
         Some(path) => {
             let target = guard.resolve_for_read(path)?;
-            let relative = relative_string(&target.relative_path);
             if target.absolute_path.is_file() {
-                vec![relative]
+                vec![relative_string(&target.relative_path)]
             } else {
                 let prefix = folder_prefix(guard, Some(path))?;
-                repository_files(guard.root())
-                    .into_iter()
+                files
+                    .iter()
                     .filter(|file| below(&prefix, file).is_some())
+                    .cloned()
                     .collect()
             }
         }
-        None => repository_files(guard.root()),
+        None => files.to_vec(),
     };
     let mut out: Vec<String> = Vec::new();
     let mut stopped = false;
@@ -1259,23 +1278,17 @@ pub fn search_files(
     Ok(out.join("\n"))
 }
 
-/// A path for git: below the repository root, never `.git`, never an option.
-fn git_path(path: &str) -> Result<String, CodeAgentError> {
-    let trimmed = path.trim().trim_start_matches("./");
-    let refused = trimmed.is_empty()
-        || trimmed.starts_with('-')
-        || trimmed.contains('\0')
-        || Path::new(trimmed).components().any(|part| match part {
-            Component::Normal(name) => name.eq_ignore_ascii_case(".git"),
-            Component::CurDir => false,
-            _ => true,
-        });
-    if refused {
+/// A path for git: inside the repository, wherever its links lead, never `.git`, never an
+/// option. None for the root itself.
+fn git_path(guard: &CodeAgentWorkspaceGuard, path: &str) -> Result<Option<String>, CodeAgentError> {
+    let target = guard.resolve_for_read(path.trim())?;
+    let relative = relative_string(&target.relative_path);
+    if is_in_git_metadata(&target.relative_path) || relative.starts_with('-') {
         return Err(refuse(format!(
             "{path} is not a path inside the repository git may read."
         )));
     }
-    Ok(trimmed.to_string())
+    Ok(Some(relative).filter(|relative| relative != "."))
 }
 
 /// A revision for git: never an option.
@@ -1294,34 +1307,53 @@ fn git_revision(revision: &str) -> Result<String, CodeAgentError> {
 
 /// The read-only git command the `git` tool's arguments ask for, and for `diff` the one
 /// that lists the new files git does not show.
-pub fn git_command(args: &Value) -> Result<(Vec<String>, Option<Vec<String>>), CodeAgentError> {
+pub fn git_command(
+    guard: &CodeAgentWorkspaceGuard,
+    args: &Value,
+) -> Result<(Vec<String>, Option<Vec<String>>), CodeAgentError> {
     let action = required_str(args, "action")?.trim().to_ascii_lowercase();
-    let path = optional_str(args, "path").map(git_path).transpose()?;
+    let path = match optional_str(args, "path") {
+        Some(path) => git_path(guard, path)?,
+        None => None,
+    };
     let revision = optional_str(args, "revision")
         .map(git_revision)
         .transpose()?;
     let stat = flag(args, "stat");
-    let mut command: Vec<String> = ["--no-pager", "--literal-pathspecs", "-c", "color.ui=false"]
-        .iter()
-        .map(|part| part.to_string())
-        .collect();
+    let mut command = vec!["--literal-pathspecs".to_string()];
     let push = |command: &mut Vec<String>, parts: &[&str]| {
         command.extend(parts.iter().map(|part| part.to_string()));
     };
     let mut untracked = None;
     match action.as_str() {
-        "status" => push(&mut command, &["status", "--short", "--branch"]),
+        "status" => push(
+            &mut command,
+            &["status", "--short", "--branch", IGNORE_SUBMODULE_CHANGES],
+        ),
         "diff" => {
-            push(&mut command, &["diff", "--no-ext-diff", "--no-textconv"]);
+            push(
+                &mut command,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    IGNORE_SUBMODULE_CHANGES,
+                ],
+            );
             if stat {
                 push(&mut command, &["--stat"]);
             }
             command.push(revision.clone().unwrap_or_else(|| "HEAD".to_string()));
-            let mut list = vec![
-                "ls-files".to_string(),
-                "--others".to_string(),
-                "--exclude-standard".to_string(),
-            ];
+            let mut list = Vec::new();
+            push(
+                &mut list,
+                &[
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                ],
+            );
             if let Some(path) = &path {
                 list.push("--".to_string());
                 list.push(path.clone());
@@ -1355,7 +1387,7 @@ pub fn git_command(args: &Value) -> Result<(Vec<String>, Option<Vec<String>>), C
             if path.is_none() {
                 return Err(refuse("blame needs the path of a file."));
             }
-            push(&mut command, &["blame"]);
+            push(&mut command, &["blame", "--no-textconv"]);
             let start = optional_int(args, "start_line").filter(|line| *line >= 1);
             let end = optional_int(args, "end_line").filter(|line| *line >= 1);
             match (start, end) {

@@ -2,8 +2,8 @@
 //! read the workspace.
 
 use ou_runbook::{
-    CodeAgentError, CodeAgentWorkspaceGuard, ReproductionStateMachine, RunnerSandboxConfig,
-    RunnerSandboxDriver, SecretRedactor, WorkspaceToolRuntime,
+    CodeAgentError, ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver,
+    SecretRedactor, WorkingCopy, WorkspaceToolRuntime,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -15,12 +15,12 @@ use tempfile::TempDir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn runtime(dir: &Path) -> Result<WorkspaceToolRuntime, CodeAgentError> {
-    Ok(WorkspaceToolRuntime::new(
-        CodeAgentWorkspaceGuard::new(dir)?,
+async fn runtime(dir: &Path) -> Result<WorkspaceToolRuntime, CodeAgentError> {
+    WorkspaceToolRuntime::new(
+        WorkingCopy::open(dir).await?,
         RunnerSandboxDriver::new(RunnerSandboxConfig::default()),
         Arc::new(SecretRedactor::new()),
-    ))
+    )
 }
 
 async fn call(runtime: &mut WorkspaceToolRuntime, name: &str, args: Value) -> (String, bool) {
@@ -33,7 +33,7 @@ async fn a_file_operation_the_file_system_refuses_is_an_error_the_model_reads() 
     let dir = TempDir::new()?;
     fs::create_dir(dir.path().join("src"))?;
     fs::write(dir.path().join("notes.txt"), "a\n")?;
-    let mut runtime = runtime(dir.path())?;
+    let mut runtime = runtime(dir.path()).await?;
     for (tool, args, error) in [
         (
             "write_file",
@@ -89,7 +89,7 @@ async fn finding_and_searching_read_only_the_workspaces_own_files() -> TestResul
     // Not text.
     fs::write(dir.path().join("logo.png"), [0xff, 0xfe, 0x00, 0x6e])?;
     symlink(dir.path().join("src/app.ts"), dir.path().join("link.ts"))?;
-    let mut runtime = runtime(dir.path())?;
+    let mut runtime = runtime(dir.path()).await?;
     assert_eq!(
         call(&mut runtime, "find_files", json!({ "pattern": "src/*.ts" })).await,
         ("src/app.ts".to_string(), false)
@@ -124,7 +124,7 @@ async fn the_git_tool_passes_its_arguments_on() -> TestResult {
         "-m",
         "first change",
     ])?;
-    let mut runtime = runtime(dir.path())?;
+    let mut runtime = runtime(dir.path()).await?;
     let (log, is_error) = call(
         &mut runtime,
         "git",
