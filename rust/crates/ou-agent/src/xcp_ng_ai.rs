@@ -39,7 +39,6 @@ mod tests;
 mod transport_tests;
 
 use crate::cloud_ai::run::{system_now_ms, tokio_sleep, CloudSleep};
-use crate::cloud_ai::USER_AGENT_PREFIX;
 use crate::health::HealthState;
 use crate::posture::RawProbe;
 use crate::resource_ai::{
@@ -418,14 +417,6 @@ impl XoRuntime {
     }
 }
 
-fn user_agent_of(config: &ResourceAiConfig) -> String {
-    let version = config.agent_version.trim();
-    format!(
-        "{USER_AGENT_PREFIX}{}",
-        if version.is_empty() { "dev" } else { version }
-    )
-}
-
 /// The real seams.
 pub fn real_runtime(config: &ResourceAiConfig) -> XoRuntime {
     XoRuntime {
@@ -433,7 +424,7 @@ pub fn real_runtime(config: &ResourceAiConfig) -> XoRuntime {
         now_ms: Arc::new(system_now_ms),
         sleep: tokio_sleep(),
         poll_interval_ms: DEFAULT_TASK_POLL_INTERVAL_MS,
-        user_agent: user_agent_of(config),
+        user_agent: config.user_agent(),
     }
 }
 
@@ -591,7 +582,8 @@ fn suggest_instead(action: &str, power_state: &str) -> &'static str {
     }
 }
 
-fn is_loopback_host(host: &str) -> bool {
+/// Whether a host is, inside the agent's container, the container itself.
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     ["localhost", "::1"].contains(&host.to_lowercase().as_str())
         || host.starts_with("127.")
         || host == "0.0.0.0"

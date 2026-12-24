@@ -9,7 +9,7 @@ use crate::ai_agent::session::AgentIdentity;
 use crate::config::AgentRuntimeConfig;
 use crate::framework::build_http_client;
 use crate::health::HealthState;
-use crate::test_support::{joined, LogCapture};
+use crate::test_support::{joined, serve_https, LogCapture};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -2270,9 +2270,9 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
             },
         )
         .with_state(Arc::clone(&seen));
-    let pve = serve(api).await?;
+    let (port, _) = serve_https(api).await?;
     let env = EnvSource::from_pairs([
-        ("PVE_HOST", pve.as_str()),
+        ("PVE_HOST", format!("127.0.0.1:{port}").as_str()),
         ("ONEUPTIME_AI_PVE_API_TOKEN_ID", "oneuptime@pve!ai"),
         ("ONEUPTIME_AI_PVE_API_TOKEN_SECRET", "token-secret"),
     ]);
@@ -3926,10 +3926,6 @@ async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_ro
             get(|| async { Json(json!({"data": [{"type": "cluster", "quorate": 1}]})) }),
         )
         .route(
-            "/api2/json/nodes",
-            get(|| async { Json(json!({"data": [{"node": "pve1", "status": "online"}]})) }),
-        )
-        .route(
             "/rest/v0/pools",
             get(|| async { Json(json!([{"uuid": "pool-1", "name_label": "prod"}])) }),
         );
@@ -3946,8 +3942,13 @@ async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_ro
     ));
 
     // 4. Native Proxmox VE REST API executor works without `pvesh` binary!
+    let pve_api = Router::new().route(
+        "/api2/json/nodes",
+        get(|| async { Json(json!({"data": [{"node": "pve1", "status": "online"}]})) }),
+    );
+    let (pve_port, _) = serve_https(pve_api).await?;
     let pve_env = EnvSource::from_pairs([
-        ("PVE_HOST", base.as_str()),
+        ("PVE_HOST", format!("127.0.0.1:{pve_port}").as_str()),
         ("ONEUPTIME_AI_PVE_API_TOKEN_ID", "root@pam!ai"),
         ("ONEUPTIME_AI_PVE_API_TOKEN_SECRET", "sec"),
     ]);
@@ -3964,7 +3965,7 @@ async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_ro
         ),
         timeout_in_ms: 5_000,
     };
-    let pve_res = execute_proxmox_api_command(&pve_env, &pve_cmd).await;
+    let pve_res = crate::proxmox_ai::execute(&cfg, &pve_env, &pve_cmd).await;
     assert!(pve_res.success, "{pve_res:?}");
     assert!(pve_res.stdout.contains("pve1"));
 

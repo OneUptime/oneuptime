@@ -2,16 +2,17 @@
 //! Ceph/Podman/VMware/Cloud/XCP-ng/Database dispatch, and the loop's start).
 
 use super::super::agent::run_resource_ai_loop;
-use super::super::executor::{execute_proxmox_api_command, execute_resource_guarded_command};
+use super::super::executor::execute_resource_guarded_command;
 use super::super::*;
 use crate::ai_agent::jobs::StopRequest;
 use crate::framework::CollectorContext;
 use crate::health::HealthState;
+use crate::test_support::serve_https;
+use axum::http::{Method, StatusCode, Uri};
+use axum::{Json, Router};
 use ou_config::EnvSource;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -30,129 +31,113 @@ fn mk_guarded(rt: AiResourceType, cmd: &str) -> Result<GuardedCommand, String> {
     })
 }
 
+/// The task a fake Proxmox VE API makes of a reboot.
+const REBOOT_TASK: &str = "UPID:pve1:0001A2B3:0C4D5E6F:65A1B2C3:qmreboot:100:root@pam!agent:";
+
+/// A Proxmox VE API of one cluster, which carries out one reboot and knows no storage.
+async fn proxmox_api(method: Method, uri: Uri) -> (StatusCode, Json<Value>) {
+    let data = match (method.as_str(), uri.path()) {
+        ("GET", "/api2/json/cluster/status") => {
+            json!([{ "type": "cluster", "quorate": 1, "name": "pve-prod" }])
+        }
+        ("GET", "/api2/json/nodes/pve1/tasks") => json!([{ "upid": "UPID:1" }]),
+        ("POST", "/api2/json/nodes/pve1/qemu/100/status/reboot") => json!(REBOOT_TASK),
+        ("GET", path) if path.contains("/tasks/UPID") => {
+            json!({ "status": "stopped", "exitstatus": "OK" })
+        }
+        _ => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "data": null })),
+            )
+        }
+    };
+    (StatusCode::OK, Json(json!({ "data": data })))
+}
+
 #[tokio::test]
 async fn proxmox_api_executor_and_resource_dispatch_cover_all_branches() -> TestResult {
-    // 1. Proxmox API errors: missing PVE_HOST, bad CA file, denied pvesh command, --output-format text, unreachable node
+    let pve_cfg =
+        ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::ProxmoxCluster));
+    let token = [
+        ("PVE_API_TOKEN_ID", "root@pam!agent"),
+        ("PVE_API_TOKEN_SECRET", "tok-sec"),
+    ];
+    let pve_env = |more: &[(&str, &str)]| EnvSource::from_pairs(token.iter().chain(more).copied());
+
+    // 1. Proxmox API errors: missing PVE_HOST, an address without TLS, bad CA file, denied
+    // pvesh command, unreachable node
     let g_get = mk_guarded(
         AiResourceType::ProxmoxCluster,
         "pvesh get /cluster/status --output-format json",
     )?;
-    let r_nohost = execute_proxmox_api_command(&EnvSource::new(), &g_get).await;
-    assert!(!r_nohost.success);
-    assert!(r_nohost
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("PVE_HOST"));
-
-    let r_badca = execute_proxmox_api_command(
-        &EnvSource::from_pairs([
-            ("PVE_HOST", "https://127.0.0.1:8006"),
-            ("PVE_VERIFY_SSL", "true"),
-            ("PVE_CA_FILE", "/nonexistent/pve-ca.pem"),
-        ]),
-        &g_get,
-    )
-    .await;
-    assert!(!r_badca.success);
-
     let g_denied = mk_guarded(AiResourceType::ProxmoxCluster, "pvesh delete /nodes/pve1")?;
-    let r_denied = execute_proxmox_api_command(
-        &EnvSource::from_pairs([("PVE_HOST", "https://127.0.0.1:1")]),
-        &g_denied,
-    )
-    .await;
-    assert!(!r_denied.success);
+    for (more, guarded, why) in [
+        (vec![], &g_get, "PVE_HOST is not set"),
+        (
+            vec![("PVE_HOST", "http://127.0.0.1:1")],
+            &g_get,
+            "is served over HTTPS only",
+        ),
+        (
+            vec![
+                ("PVE_HOST", "https://127.0.0.1:8006"),
+                ("PVE_CA_FILE", "/nonexistent/pve-ca.pem"),
+            ],
+            &g_get,
+            "/nonexistent/pve-ca.pem",
+        ),
+        (
+            vec![("PVE_HOST", "https://127.0.0.1:1")],
+            &g_denied,
+            "its pvesh translation refuses",
+        ),
+        (
+            vec![("PVE_HOST", "https://127.0.0.1:1")],
+            &g_get,
+            "nothing is listening there",
+        ),
+    ] {
+        let refused = crate::proxmox_ai::execute(&pve_cfg, &pve_env(&more), guarded).await;
+        let error = refused.error.clone().unwrap_or_default();
+        assert_eq!(refused, never_ran(error.clone()));
+        assert!(error.contains(why), "{error}");
+    }
 
-    let g_text = mk_guarded(
-        AiResourceType::ProxmoxCluster,
-        "pvesh get /cluster/status --output-format text",
-    )?;
-    let r_text = execute_proxmox_api_command(
-        &EnvSource::from_pairs([("PVE_HOST", "https://127.0.0.1:1")]),
-        &g_text,
-    )
-    .await;
-    assert!(!r_text.success);
-    assert!(r_text
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("--output-format text"));
-
-    let r_unreach = execute_proxmox_api_command(
-        &EnvSource::from_pairs([("PVE_HOST", "http://127.0.0.1:1")]),
-        &g_get,
-    )
-    .await;
-    assert!(!r_unreach.success);
-    assert!(r_unreach.error.is_some());
-
-    // 2. Real mock Proxmox HTTP server: quorate GET with query params, POST form, and HTTP 500 error
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let pve_srv = tokio::spawn(async move {
-        loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let mut buf = [0u8; 8192];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let first = req.lines().next().unwrap_or_default();
-                let (status, body) = if first.contains("/api2/json/cluster/status") {
-                    (
-                        200,
-                        r#"{"data":[{"type":"cluster","quorate":1,"name":"pve-prod"}]}"#,
-                    )
-                } else if first.contains("/api2/json/nodes/pve1/qemu/100/status/reboot") {
-                    (200, r#"{"data":"UPID:pve1:reboot"}"#)
-                } else if first.contains("/api2/json/nodes/pve1/tasks") {
-                    (200, r#"{"data":[{"upid":"UPID:1"}]}"#)
-                } else {
-                    (500, r#"{"data":null,"message":"pve error"}"#)
-                };
-                let wire = format!(
-                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(wire.as_bytes()).await;
-            });
-        }
-    });
-    let pve_env = EnvSource::from_pairs([
-        ("PVE_HOST", format!("http://{addr}").as_str()),
-        ("PVE_API_TOKEN_ID", "root@pam!agent"),
-        ("PVE_API_TOKEN_SECRET", "tok-sec"),
-    ]);
-    let r_get = execute_proxmox_api_command(&pve_env, &g_get).await;
-    assert!(r_get.success, "{r_get:?}");
-    assert!(r_get.stdout.contains("pve-prod"));
-
-    let g_tasks = mk_guarded(
-        AiResourceType::ProxmoxCluster,
-        "pvesh get /nodes/pve1/tasks --limit 10 --output-format json-pretty",
-    )?;
-    let r_tasks = execute_proxmox_api_command(&pve_env, &g_tasks).await;
-    assert!(r_tasks.success, "{r_tasks:?}");
-    assert!(r_tasks.stdout.contains("UPID:1"));
-
-    let g_post = mk_guarded(
-        AiResourceType::ProxmoxCluster,
-        "pvesh create /nodes/pve1/qemu/100/status/reboot --timeout 30",
-    )?;
-    let r_post = execute_proxmox_api_command(&pve_env, &g_post).await;
-    assert!(r_post.success, "{r_post:?}");
-    assert!(r_post.stdout.contains("UPID:pve1:reboot"));
-
+    // 2. A real HTTPS server: GET as JSON and as text, with query params, a POST whose task is
+    // followed, and an HTTP 500 error
+    let (port, _) = serve_https(Router::new().fallback(proxmox_api)).await?;
+    let host = format!("https://127.0.0.1:{port}");
+    let env = pve_env(&[("PVE_HOST", &host)]);
+    for (command, printed) in [
+        (
+            "pvesh get /cluster/status --output-format json",
+            "[{\"name\":\"pve-prod\",\"quorate\":1,\"type\":\"cluster\"}]".to_string(),
+        ),
+        (
+            "pvesh get /cluster/status --output-format text",
+            "type     name      quorate\ncluster  pve-prod  1".to_string(),
+        ),
+        (
+            "pvesh get /nodes/pve1/tasks --limit 10 --output-format json-pretty",
+            "[\n  {\n    \"upid\": \"UPID:1\"\n  }\n]".to_string(),
+        ),
+        (
+            "pvesh create /nodes/pve1/qemu/100/status/reboot --timeout 30",
+            format!("\"{REBOOT_TASK}\"\n\nTask {REBOOT_TASK} finished: OK"),
+        ),
+    ] {
+        let guarded = mk_guarded(AiResourceType::ProxmoxCluster, command)?;
+        let done = crate::proxmox_ai::execute(&pve_cfg, &env, &guarded).await;
+        assert!(done.success, "{command}: {done:?}");
+        assert_eq!(done.stdout, printed, "{command}");
+    }
     let g_err = mk_guarded(
         AiResourceType::ProxmoxCluster,
         "pvesh get /nodes/pve1/storage --output-format json",
     )?;
-    let r_err = execute_proxmox_api_command(&pve_env, &g_err).await;
-    assert!(!r_err.success);
-    pve_srv.abort();
+    let r_err = crate::proxmox_ai::execute(&pve_cfg, &env, &g_err).await;
+    assert_eq!((r_err.success, r_err.exit_code), (false, 1));
 
     // 3. Dispatch branches in execute_resource_guarded_command
     let cfg = ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::Host));
