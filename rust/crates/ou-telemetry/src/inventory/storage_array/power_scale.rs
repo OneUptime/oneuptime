@@ -7,12 +7,15 @@ use super::{
 };
 use crate::inventory::snapshot::Reading;
 use crate::pipelines::trim_js;
+use ou_config::each_once;
 use regex_automata::meta::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
 const NODE: &str = "Node";
 const QUOTA: &str = "Quota";
+/// How many nodes a cluster may have. OneFS has 252 at most.
+const MAX_NODES: usize = 1_000;
 
 static ONEFS_VERSION: Pattern =
     LazyLock::new(|| Regex::new(r"(?i)\bOneFS\s+v?([0-9]+(?:\.[0-9]+)+)").ok());
@@ -34,14 +37,9 @@ fn digits(reading: &Reading<'_>, label: &str) -> Option<f64> {
 
 /// `parseNodeList`: the nodes "1,2, 3" lists, each once.
 fn node_list(nodes: Option<&str>) -> Vec<u64> {
-    let mut list = Vec::new();
-    for node in nodes.unwrap_or_default().split(',') {
-        if let Ok(node) = trim_js(node).parse() {
-            if !list.contains(&node) {
-                list.push(node);
-            }
-        }
-    }
+    let nodes = nodes.unwrap_or_default().split(',');
+    let mut list = each_once(nodes.filter_map(|node| trim_js(node).parse().ok()));
+    list.truncate(MAX_NODES);
     list
 }
 

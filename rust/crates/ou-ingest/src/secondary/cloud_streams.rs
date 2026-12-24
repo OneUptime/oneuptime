@@ -180,6 +180,7 @@ pub(super) async fn firehose_logs_ingest(
 struct FirehoseMetricSightingAccum {
     account_id: String,
     region: String,
+    /// Those of each resource, met again or not.
     namespaces: Vec<String>,
     newest_ms: Option<i64>,
 }
@@ -187,6 +188,7 @@ struct FirehoseMetricSightingAccum {
 struct FirehoseLogSightingAccum {
     account_id: String,
     region: String,
+    /// The one of each document, met again or not.
     log_groups: Vec<String>,
 }
 
@@ -659,9 +661,7 @@ async fn decode_firehose_records(
                                     log_groups: Vec::new(),
                                 }
                             });
-                            if !entry.log_groups.iter().any(|g| g == log_group) {
-                                entry.log_groups.push(log_group.to_string());
-                            }
+                            entry.log_groups.push(log_group.to_string());
                         }
                         let of_an_event = texts_bytes([log_group, log_stream, acct, arn_region]);
                         if let Err(err) = unpacked.records(events.len(), of_an_event) {
@@ -813,11 +813,7 @@ async fn ingest_and_note_firehose_batch(
                     newest_ms: None,
                 }
             });
-            for ns in facts.namespaces {
-                if !entry.namespaces.iter().any(|existing| existing == &ns) {
-                    entry.namespaces.push(ns);
-                }
-            }
+            entry.namespaces.extend(facts.namespaces);
             if let Some(ms) = facts.newest_ms {
                 if entry.newest_ms.is_none_or(|prev| ms > prev) {
                     entry.newest_ms = Some(ms);
@@ -905,7 +901,7 @@ async fn ingest_and_note_firehose_batch(
             sightings.push(CloudStreamSighting {
                 account_id: accum.account_id,
                 region: accum.region,
-                namespaces: accum.namespaces,
+                namespaces: ou_config::each_once(accum.namespaces),
                 log_groups: Vec::new(),
                 template_version: u32::try_from(stack.template_version).ok(),
                 every_metric: Some(stack.every_metric),
@@ -918,7 +914,7 @@ async fn ingest_and_note_firehose_batch(
                 account_id: accum.account_id,
                 region: accum.region,
                 namespaces: Vec::new(),
-                log_groups: accum.log_groups,
+                log_groups: ou_config::each_once(accum.log_groups),
                 template_version: None,
                 every_metric: None,
             });

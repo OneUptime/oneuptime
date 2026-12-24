@@ -3,6 +3,7 @@
 //! `name`" (a volume's source), which a sorted map would get wrong.
 
 use crate::js::{is_truthy, number_value};
+use ou_config::each_key_once;
 use serde_json::{Map, Value};
 
 /// A plain value: what Node's `convertOtlpValue` returned.
@@ -171,29 +172,27 @@ pub fn convert_otlp_value(wrapper: &Value) -> Plain {
 /// `kvListToPlainObject`: a kvlist as a plain object, keys in the order they came (a
 /// key given twice keeps its first place and its last value, as an assignment does).
 pub fn kv_list_to_plain(kv_list: Option<&Value>) -> Plain {
-    let mut entries: Vec<(String, Plain)> = Vec::new();
-    for entry in crate::otlp_kv::entries(kv_list) {
-        let key = entry.get("key").and_then(Value::as_str).unwrap_or_default();
-        let Some(value) = entry.get("value") else {
-            continue;
-        };
-        if key.is_empty() || !is_truthy(Some(value)) {
-            continue;
-        }
-        let plain = convert_otlp_value(value);
-        if let Some(existing) = entries.iter_mut().find(|(name, _)| name == key) {
-            existing.1 = plain;
-        } else {
-            entries.push((key.to_string(), plain));
-        }
-    }
-    Plain::Map(entries)
+    let entries = crate::otlp_kv::entries(kv_list).iter().filter_map(|entry| {
+        let key = entry.get("key").and_then(Value::as_str)?;
+        let value = entry.get("value").filter(|value| is_truthy(Some(value)))?;
+        let is_named = !key.is_empty();
+        is_named.then(|| (key.to_string(), convert_otlp_value(value)))
+    });
+    Plain::Map(each_key_once(entries.collect()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn many_keys_are_read_in_a_time_in_line_with_their_number() {
+        let entry = |n: usize| json!({"key": format!("key-{n}"), "value": {"intValue": n}});
+        let entries: Vec<Value> = (0..300_000).chain([0]).map(entry).collect();
+        let plain = kv_list_to_plain(Some(&json!({ "values": entries })));
+        assert_eq!(plain.entries().len(), 300_000);
+    }
 
     #[test]
     fn converts_a_kvlist_keeping_its_order() {
