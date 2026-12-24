@@ -43,9 +43,9 @@ use crate::account_links::{
     VERIFICATION_LINK_INVALID_MESSAGE, VERIFY_EMAIL_LINK_EXPIRY_DAYS,
 };
 use crate::account_mail::{
-    AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent, AccountSecurityMail,
-    ExtendedAccountMail, ExtendedAccountMailKind, SsoSignInProjectLink, StatusPageEmailDelivery,
-    UndeliveredAccountMailer, PRODUCT_NAME,
+    mask_email_address, AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent,
+    AccountSecurityMail, EmailAddressChanger, ExtendedAccountMail, ExtendedAccountMailKind,
+    SsoSignInProjectLink, StatusPageEmailDelivery, UndeliveredAccountMailer, PRODUCT_NAME,
 };
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
@@ -107,9 +107,10 @@ use crate::reauthentication::is_reauthentication_confirmed;
 use crate::request_fields::{self, present_password, typed_text, TextType};
 use crate::request_origin::{
     create_saml_sign_in_again_request_id, extract_device_info, judge_sign_in_again, read_auth_time,
-    read_saml_sign_in_again_request_id, read_state_requested_at, RequestDeviceInfo, RequestOrigin,
-    SecondFactor, SessionSignIn, SessionSignInAgain, SignInMethod, TrustedGeoHeaderNames,
-    UserAgentDevice, REAUTHENTICATION_WINDOW_IN_MINUTES,
+    read_saml_sign_in_again_request_id, read_state_requested_at, request_origin, EmailReader,
+    RequestDeviceInfo, RequestOrigin, RequestOriginEmailVars, SecondFactor, SessionSignIn,
+    SessionSignInAgain, SignInMethod, TrustedGeoHeaderNames, UserAgentDevice,
+    REAUTHENTICATION_WINDOW_IN_MINUTES,
 };
 use crate::request_transport::request_cookie_protocol;
 use crate::saml::{
@@ -504,7 +505,7 @@ impl FromRequestParts<Arc<IdentityAppState>> for RequestMeta {
         let cookie_protocol =
             request_cookie_protocol(&state.config, &parts.headers, Some(&parts.uri), hops);
         let client_ip = state.attempt_limits.resolve_client_ip(&parts.headers, peer);
-        let origin = RequestOrigin::from_headers(
+        let origin = request_origin(
             &parts.headers,
             client_ip.clone(),
             &state.trusted_geo_headers,

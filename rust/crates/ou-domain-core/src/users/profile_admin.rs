@@ -1,7 +1,7 @@
 //! UserAPI self and admin handlers.
 
 use super::*;
-use crate::account_emails::admin_profile_updated_email_content;
+use crate::account_emails::{admin_profile_updated_email_content, tell_owner};
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 
@@ -1329,6 +1329,10 @@ pub(super) async fn admin_set_password(
         return Err(DomainError::BadData(refusal.to_string()));
     }
     let mut user = require_user(&state, &target_uid).await?;
+    let had_password = user
+        .password_hash
+        .as_deref()
+        .is_some_and(|hash| !hash.is_empty());
     let salt = generate_password_salt();
     let hashed = hash_password(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
@@ -1339,33 +1343,14 @@ pub(super) async fn admin_set_password(
     user.reset_password_expires_at_ms = None;
     user.magic_link_token_hash = None;
     user.magic_link_expires_at_ms = None;
-    let user_email = user.email.clone();
-    state.store.upsert_user(user).await?;
+    state.store.upsert_user(user.clone()).await?;
     state
         .store
         .revoke_all_user_sessions(&target_uid, "Password changed")
         .await?;
-    if !user_email.trim().is_empty() {
-        if let Some(pool) = state.store.pg_pool() {
-            let env = EnvSource::from_process_env().unwrap_or_default();
-            let home = public_base_url_of(&state);
-            let mail =
-                build_live_mail_service(&state, pool, &env, state.config.billing_enabled, &home);
-            let _ = send_account_security_email(
-                &mail,
-                "PasswordChanged.hbs",
-                "Your password has been changed",
-                &AccountSecurityEmail {
-                    to_email: &user_email,
-                    home_url: &home,
-                    action_url: None,
-                    new_email: None,
-                    old_email: None,
-                    remaining_codes: None,
-                },
-            )
-            .await;
-        }
+    // A first password changes nothing; and where a server admin set it from is not said.
+    if had_password {
+        tell_owner(&state, &user, AccountSecurityEvent::PasswordChanged, None);
     }
     Ok(Json(json!({})))
 }

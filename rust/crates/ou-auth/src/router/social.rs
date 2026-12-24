@@ -790,11 +790,7 @@ impl IdentityAppState {
         let client_ip = self.attempt_limits.resolve_client_ip(headers, peer);
         let meta = RequestMeta {
             cookie_protocol: request_cookie_protocol(&self.config, headers, Some(uri), hops),
-            origin: RequestOrigin::from_headers(
-                headers,
-                client_ip.clone(),
-                &self.trusted_geo_headers,
-            ),
+            origin: request_origin(headers, client_ip.clone(), &self.trusted_geo_headers),
             client_ip,
         };
         let device = extract_device_info(headers, None);

@@ -685,6 +685,18 @@ pub(super) async fn backup_codes_if_none(
     Ok(generated.into_iter().map(|(display, _)| display).collect())
 }
 
+/// What an email in English tells `user` of the request it is about: when,
+/// in their own time zone and on their own clock, and from where.
+pub(super) fn written_for(user: &UserRecord, origin: &RequestOrigin) -> RequestOriginEmailVars {
+    RequestOriginEmailVars::written_for(user.email_reader(), Some(origin), Utc::now())
+}
+
+/// The same for whoever OneUptime knows no time zone of, a private page's
+/// reader: in UTC.
+pub(super) fn asked_from(origin: &RequestOrigin) -> RequestOriginEmailVars {
+    RequestOriginEmailVars::written_for(EmailReader::default(), Some(origin), Utc::now())
+}
+
 /// Emails `user` what was just done with their account from `origin`, after
 /// the answer: nothing about the email changes what the caller is told.
 pub(super) fn tell_owner(
@@ -696,7 +708,8 @@ pub(super) fn tell_owner(
     let mail = AccountSecurityMail {
         to: user.email.clone(),
         event,
-        origin: origin.to_email_vars(Utc::now()),
+        origin: written_for(user, origin),
+        language: None,
     };
     let mailer = Arc::clone(&state.mailer);
     state

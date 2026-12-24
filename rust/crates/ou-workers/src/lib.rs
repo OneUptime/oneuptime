@@ -26,7 +26,6 @@ pub mod kubernetes_compliance;
 pub mod monitor_destination;
 pub mod monitor_resources;
 pub mod network_settings;
-pub mod node_dates;
 pub mod not_ported;
 pub mod owner_dispatch;
 pub mod owner_words;
@@ -35,6 +34,9 @@ mod queue_clock;
 /// Whether a probe is behind, read by OneUptime Health too: kept in ou-admin,
 /// which the checks are in, and named here as the jobs have always named it.
 pub use ou_admin::probe_behind;
+/// Dates as Node writes them: kept in ou-i18n, which the emails about an account are written
+/// with too, and named here as the jobs have always named it.
+pub use ou_i18n::node_dates;
 pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;

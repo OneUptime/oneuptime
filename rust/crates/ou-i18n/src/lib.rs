@@ -5,6 +5,7 @@
 pub mod dates;
 pub mod figures;
 pub mod intl;
+pub mod node_dates;
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;

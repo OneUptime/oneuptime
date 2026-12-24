@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::Router;
 use http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
+use ou_auth::request_origin::RequestOriginReader;
 use ou_base_api::{
     BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, NotificationMethodAddLimit,
     ProjectAuthState, UserSessionClaims,
@@ -82,6 +83,7 @@ async fn server(
             mount_prefix: "/api".to_string(),
         },
         Arc::new(adds),
+        RequestOriginReader::default(),
     );
     Ok((router, token))
 }

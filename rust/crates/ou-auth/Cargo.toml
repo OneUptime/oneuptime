@@ -30,6 +30,7 @@ ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-testkit = { workspace = true, optional = true }
 ou-http-kit.workspace = true
+ou-i18n.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true
 ou-wire.workspace = true
