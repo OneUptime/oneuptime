@@ -8,11 +8,12 @@
 //!     wrong ID or key, a registration key that does not match, registration turned off). The
 //!     probe logs OneUptime's words and stops: only whoever runs it can fix what they name.
 //!   - Anything else: no answer at all, a server error, a proxy's answer while OneUptime
-//!     restarts, or a busy one (429). The probe tries again 30 seconds after the first
-//!     failure, twice as long after each failure after that, and every 5 minutes from then on,
-//!     for as long as it takes; a busy answer's `Retry-After` is waited out when it asks for
-//!     longer, to 15 minutes. The first two failures are warnings, while OneUptime may still be
-//!     starting, and the later ones errors.
+//!     restarts, or a busy one (429). The probe tries again half a minute after the first
+//!     failure, and about once a minute from then on, for as long as it takes; a busy answer's
+//!     `Retry-After` is waited out when it asks for longer, to 15 minutes. So a probe that was
+//!     started while OneUptime was away is registered before OneUptime calls it disconnected
+//!     (`ComesBack::SOON` of `ou-workers`, #18698). The first two failures are warnings, while
+//!     OneUptime may still be starting, and the later ones errors.
 //!
 //! Until the probe is registered, and while its last three heartbeats in a row failed,
 //! `/status/ready` says it is not ready, and why.
@@ -20,6 +21,7 @@
 use crate::client::ProbeClientError;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use parking_lot::Mutex;
+use rand::Rng;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,8 +32,12 @@ const FIRST_RETRY_WAIT_MS: u64 = 30 * 1000;
 /// OneUptime may still be starting or migrating.
 const STARTUP_WARN_ATTEMPTS: u32 = 2;
 
-/// The longest wait between two attempts: the wait doubles up to it.
-const MAX_RETRY_WAIT_MS: u64 = 5 * 60 * 1000;
+/// The longest wait between two attempts, before its random part.
+const MAX_RETRY_WAIT_MS: u64 = 60 * 1000;
+
+/// The longest wait between two attempts while OneUptime does not answer: with its random part of
+/// up to a fifth, which keeps probes that were started together from asking at one moment.
+pub const LONGEST_REGISTRATION_WAIT: Duration = Duration::from_millis(MAX_RETRY_WAIT_MS * 6 / 5);
 
 /// The longest a busy answer's `Retry-After` holds the next attempt back.
 const MAX_RETRY_AFTER_MS: i64 = 15 * 60 * 1000;
@@ -69,10 +75,17 @@ pub(crate) fn refusal(error: &ProbeClientError) -> Option<String> {
     ))
 }
 
-/// How long to wait before the next attempt after `failed_attempts` in a row, at `now`
-/// (`RegistrationRetry.getWaitMs`): 30 seconds, then twice as long after each failure, to 5
-/// minutes. A busy answer waits its `Retry-After` instead, when that is longer.
+/// How long to wait before the next attempt after `failed_attempts` in a row, at `now`:
+/// [`shortest_wait`] and up to a fifth more, at random.
 pub(crate) fn wait(failed_attempts: u32, error: &ProbeClientError, now: DateTime<Utc>) -> Duration {
+    let wait = shortest_wait(failed_attempts, error, now);
+    let at_most = (wait / 5).as_millis() as u64;
+    wait + Duration::from_millis(rand::thread_rng().gen_range(0..=at_most))
+}
+
+/// [`wait`] without its random part (`RegistrationRetry.getWaitMs`): 30 seconds, then a minute. A
+/// busy answer waits its `Retry-After` instead, when that is longer.
+fn shortest_wait(failed_attempts: u32, error: &ProbeClientError, now: DateTime<Utc>) -> Duration {
     let doublings = failed_attempts.saturating_sub(1).min(30);
     let back_off_ms = FIRST_RETRY_WAIT_MS
         .saturating_mul(1 << doublings)
@@ -455,13 +468,18 @@ mod tests {
     }
 
     #[test]
-    fn the_wait_doubles_from_30_seconds_to_5_minutes() -> TestResult {
+    fn the_wait_is_half_a_minute_and_then_about_one() -> TestResult {
         let now = at("2026-12-14T10:00:00Z")?;
-        let waits: Vec<u64> = [0, 1, 2, 3, 4, 5, 6, 31, u32::MAX]
-            .iter()
-            .map(|failed| wait(*failed, &no_answer(), now).as_secs())
-            .collect();
-        assert_eq!(waits, [30, 30, 60, 120, 240, 300, 300, 300, 300]);
+        for (failed, seconds) in [(0, 30), (1, 30), (2, 60), (3, 60), (31, 60), (u32::MAX, 60)] {
+            let shortest = Duration::from_secs(seconds);
+            assert_eq!(shortest_wait(failed, &no_answer(), now), shortest);
+            let waits: Vec<Duration> = (0..100).map(|_| wait(failed, &no_answer(), now)).collect();
+            let longest = LONGEST_REGISTRATION_WAIT.min(shortest * 6 / 5);
+            let is_near = |wait: &Duration| (shortest..=longest).contains(wait);
+            assert!(waits.iter().all(is_near), "{failed}: {waits:?}");
+            // Probes that were started together do not ask at one moment.
+            assert!(waits.iter().any(|wait| *wait != waits[0]), "{waits:?}");
+        }
         Ok(())
     }
 
@@ -472,13 +490,14 @@ mod tests {
                        status: u16,
                        value: Option<&str>|
          -> Result<u64, Box<dyn std::error::Error>> {
-            Ok(wait(failed, &answer(status, "", value)?, now).as_secs())
+            Ok(shortest_wait(failed, &answer(status, "", value)?, now).as_secs())
         };
         assert_eq!(seconds(1, 429, Some("600"))?, 600);
         assert_eq!(seconds(1, 429, Some("Mon, 14 Dec 2026 10:12:00 GMT"))?, 720);
         // The back-off when it is longer.
         assert_eq!(seconds(1, 429, Some("5"))?, 30);
-        assert_eq!(seconds(5, 429, Some("100"))?, 300);
+        assert_eq!(seconds(5, 429, Some("40"))?, 60);
+        assert_eq!(seconds(5, 429, Some("100"))?, 100);
         // At most 15 minutes.
         assert_eq!(seconds(1, 429, Some("86400"))?, 900);
         // A wait it cannot read, or none, or one another answer asks for, is the back-off.

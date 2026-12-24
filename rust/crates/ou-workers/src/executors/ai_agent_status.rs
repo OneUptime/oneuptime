@@ -31,7 +31,7 @@ use crate::execution::JobDeadline;
 use crate::executors::owner_notifications::{build_whatsapp_payload, resolve_resource_owners};
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
-use crate::receiving_coverage::ReceivingCoverage;
+use crate::receiving_coverage::{ComesBack, ReceivingCoverage};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -432,8 +432,10 @@ pub async fn update_ai_agent_connection_status_at(
     // Three minutes of the time OneUptime was receiving: with no gap, three minutes ago. While
     // that cannot be read no agent is called disconnected: the next run looks again (#17766).
     let coverage = ReceivingCoverage::new(deps.pool.clone());
-    let silent_before = coverage.get_heartbeat_cutoff(AI_AGENT_STALE_AFTER_MINUTES, now);
-    let silent_before = silent_before.await.map_err(failed)?;
+    let silent_before = coverage
+        .get_heartbeat_cutoff(AI_AGENT_STALE_AFTER_MINUTES, now, ComesBack::SOON)
+        .await
+        .map_err(failed)?;
     let mut run = AiAgentStatusRun::default();
     for status in [
         AiAgentConnectionStatus::Disconnected,
