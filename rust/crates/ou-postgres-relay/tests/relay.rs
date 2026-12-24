@@ -1,8 +1,8 @@
 //! The PostgreSQL driver and a server, with the relay between them.
 
-use ou_http_kit::testing::TestCa;
-use ou_postgres_relay::connect;
+use ou_http_kit::testing::{SilentAddress, TestCa};
 use ou_postgres_relay::testing::serve;
+use ou_postgres_relay::{connect, connect_at};
 use ou_testkit::block_on_a_server_thread;
 #[cfg(feature = "openssl")]
 use ou_testkit::{DatabaseProtocol, TlsDatabase};
@@ -353,6 +353,21 @@ async fn the_address_the_options_hold_is_the_one_connected_to() -> TestResult {
         .port(port)
         .ssl_mode(PgSslMode::Disable);
     connect(&by_name).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_first_approved_address_that_answers_is_connected_to() -> TestResult {
+    let port = serve(1, None).await?;
+    let silent = SilentAddress::on(port).await?;
+    let silent = silent.address().ip();
+    let approved = [silent, IpAddr::V4(Ipv4Addr::LOCALHOST)];
+    // The address the options hold counts for nothing beside them.
+    let options = options(port).hostaddr(silent);
+    tokio::time::timeout(Duration::from_secs(5), connect_at(&options, &approved)).await??;
+    // Nor is the host looked up when none is approved.
+    let refused = connect_at(&options.host("localhost"), &[]).await;
+    assert!(matches!(refused, Err(sqlx::Error::Io(_))), "{refused:?}");
     Ok(())
 }
 

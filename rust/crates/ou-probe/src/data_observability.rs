@@ -1501,24 +1501,16 @@ async fn collect_postgres_or_mysql(
 ) -> Result<TableHealthSnapshot, String> {
     let mut session = if is_postgres {
         let options = postgres_options(connection_string).await;
-        let mut options = options.map_err(|e| e.to_string())?;
-        let pinned_ips =
-            resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
-        if let Some(&ip) = pinned_ips.first() {
-            options = options.hostaddr(ip);
-        }
-        ReadOnlySession::open_postgres(options, postgres_error)
+        let options = options.map_err(|e| e.to_string())?;
+        let approved = resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
+        ReadOnlySession::open_postgres(options, Some(&approved), postgres_error)
             .await
             .map_err(|e| e.to_string())?
     } else {
         let options = mysql_options(connection_string).await;
-        let mut options = options.map_err(|e| e.to_string())?;
-        let pinned_ips =
-            resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
-        if let Some(&ip) = pinned_ips.first() {
-            options = options.host(&ip.to_string());
-        }
-        ReadOnlySession::open_mysql(options, mysql_error)
+        let options = options.map_err(|e| e.to_string())?;
+        let approved = resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
+        ReadOnlySession::open_mysql(options, Some(&approved), mysql_error)
             .await
             .map_err(|e| e.to_string())?
     };

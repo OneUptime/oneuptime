@@ -24,20 +24,21 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
 use ou_cache::CacheBackend;
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
-use ou_http_kit::{node_tls_config_reading, PresentedCertificate, TrustRoots};
+use ou_http_kit::{
+    connect_to_one_of, node_tls_config_with, tls_failure_code, CertificateCheck,
+    PresentedCertificate, TrustRoots,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
 use tokio::net::TcpStream;
-use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::TlsConnector;
 use x509_parser::extensions::GeneralName;
 use x509_parser::x509::AttributeTypeAndValue;
 
@@ -506,6 +507,9 @@ pub fn classify(
 /// Node's code for why a connection failed (`error.code`), where it has one.
 fn connection_error(error: &std::io::Error) -> String {
     use std::io::ErrorKind;
+    if let Some(code) = tls_failure_code(error) {
+        return code;
+    }
     match error.kind() {
         ErrorKind::ConnectionRefused => "ECONNREFUSED",
         ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof => "ECONNRESET",
@@ -528,14 +532,12 @@ async fn connect(target: &ServedCertificateTarget) -> Result<TcpStream, String> 
             Ok(addresses) => addresses.collect(),
             Err(_) => return Err("ENOTFOUND".to_string()),
         };
-    let mut last = "ENOTFOUND".to_string();
-    for address in addresses {
-        match TcpStream::connect(address).await {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last = connection_error(&error),
-        }
+    if addresses.is_empty() {
+        return Err("ENOTFOUND".to_string());
     }
-    Err(last)
+    connect_to_one_of(&addresses)
+        .await
+        .map_err(|error| connection_error(&error))
 }
 
 /// What the server at `target` presented, opened as a browser opens it: the
@@ -544,20 +546,14 @@ async fn presented_at(
     target: &ServedCertificateTarget,
     roots: &TrustRoots,
 ) -> Result<PresentedCertificate, String> {
-    let (config, presented) = node_tls_config_reading(roots)?;
-    let server_name = match target.hostname.parse::<IpAddr>() {
-        Ok(ip) => ServerName::IpAddress(ip.into()),
-        Err(_) => ServerName::try_from(target.hostname.clone())
-            .map_err(|_| format!("{} is not a name a certificate is for", target.hostname))?,
-    };
+    let tls = node_tls_config_with(CertificateCheck::Skipped, roots)?.offering(&[])?;
     let stream = connect(target).await?;
-    let tls = TlsConnector::from(Arc::new(config))
-        .connect(server_name, stream)
+    let secured = tls
+        .connect(&target.hostname, stream)
         .await
         .map_err(|error| connection_error(&error))?;
-    drop(tls);
-    presented
-        .take()
+    Some(secured.presented())
+        .filter(|presented| !presented.chain.is_empty())
         .ok_or_else(|| "it presented no certificate".to_string())
 }
 

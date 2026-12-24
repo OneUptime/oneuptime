@@ -1,20 +1,20 @@
 //! A client that reads whatever certificate a server presents, as Node's
 //! `tls.connect` with `rejectUnauthorized: false` reads it
-//! (`node_tls_config_reading`): the handshake goes on whatever the chain is,
-//! and what the server presented is kept with the code Node's
+//! (`CertificateCheck::Skipped`): the handshake goes on whatever the chain is,
+//! and the connection tells what the server presented, with the code Node's
 //! `TLSSocket.authorizationError` would have given it. Each server here is
 //! one this test starts, with certificates made as it runs.
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
-use ou_http_kit::{node_tls_config_reading, PresentedCertificate, TrustRoots};
+use ou_http_kit::{node_tls_config_with, CertificateCheck, PresentedCertificate, TrustRoots};
 use rcgen::{
     date_time_ymd, BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair,
 };
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_rustls::TlsAcceptor;
 
 type TestError = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), TestError>;
@@ -87,20 +87,9 @@ async fn read(
     name: &str,
     roots: &TrustRoots,
 ) -> Result<PresentedCertificate, TestError> {
-    let (config, presented) = node_tls_config_reading(roots)?;
-    assert!(
-        config.alpn_protocols.is_empty(),
-        "Node's tls.connect asks for no ALPN"
-    );
+    let tls = node_tls_config_with(CertificateCheck::Skipped, roots)?;
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
-    let server_name = ServerName::try_from(name.to_string())?;
-    let tls = TlsConnector::from(Arc::new(config))
-        .connect(server_name, stream)
-        .await?;
-    drop(tls);
-    Ok(presented
-        .take()
-        .ok_or("the handshake kept what the server presented")?)
+    Ok(tls.connect(name, stream).await?.presented())
 }
 
 #[tokio::test]
@@ -182,12 +171,5 @@ async fn whatever_a_server_presents_is_read_with_nodes_code_for_it() -> TestResu
             .as_deref(),
         Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE")
     );
-    Ok(())
-}
-
-#[test]
-fn nothing_is_kept_before_a_handshake() -> TestResult {
-    let (_config, presented) = node_tls_config_reading(&TrustRoots::web_pki())?;
-    assert_eq!(presented.take(), None);
     Ok(())
 }

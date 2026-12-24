@@ -883,8 +883,8 @@ pub async fn request_from_here(url: &str) -> AddressAnswer {
         Ok(tls) => tls,
         Err(message) => return failed("ERROR", message),
     };
-    let client = match reqwest::Client::builder()
-        .use_preconfigured_tls(tls)
+    let client = match tls
+        .onto(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .timeout(ADDRESS_TIMEOUT)

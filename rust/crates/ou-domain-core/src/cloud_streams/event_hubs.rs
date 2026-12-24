@@ -50,7 +50,6 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::Instant;
@@ -254,9 +253,8 @@ impl KafkaConnector for TlsKafkaConnector {
                 )));
             }
         }
-        let tcp = match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(&resolved[..]))
-            .await
-        {
+        let connecting = ou_http_kit::connect_to_one_of(&resolved);
+        let tcp = match tokio::time::timeout(timeout, connecting).await {
             Ok(Ok(tcp)) => tcp,
             Ok(Err(error)) => {
                 return Err(KafkaClientError::Connection(format!(
@@ -270,12 +268,9 @@ impl KafkaConnector for TlsKafkaConnector {
                 )))
             }
         };
-        let config = ou_http_kit::node_tls_config(ou_http_kit::CertificateCheck::Required)
+        let tls = ou_http_kit::node_tls_config(ou_http_kit::CertificateCheck::Required)
             .map_err(KafkaClientError::Connection)?;
-        let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|_| unreachable())?;
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-        match tokio::time::timeout(timeout, connector.connect(name, tcp)).await {
+        match tokio::time::timeout(timeout, tls.connect(host, tcp)).await {
             Ok(Ok(tls)) => Ok(Box::new(tls)),
             Ok(Err(error)) => Err(KafkaClientError::Connection(format!(
                 "{host} could not be reached: {error}"
@@ -959,6 +954,7 @@ mod coverage_push_tests {
     use axum::Router;
     use parking_lot::Mutex;
     use std::collections::VecDeque;
+    use std::sync::Arc;
     use tokio::net::TcpListener;
     use uuid::Uuid;
 

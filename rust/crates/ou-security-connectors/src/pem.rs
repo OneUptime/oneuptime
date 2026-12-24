@@ -3,12 +3,11 @@
 //! `CrowdSecCertificates.ts`).
 
 use crate::ConnectorError;
+use ou_http_kit::TrustRoots;
 use ou_security::log_parsers::js::js_len;
-use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::sign::CertifiedKey;
-use rustls::RootCertStore;
+use ou_tls::Identity;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::CertificateDer;
 
 /// The most one may hold: a bundle of a few certificates is a few kilobytes.
 const MAX_LENGTH: usize = 64 * 1024;
@@ -42,8 +41,8 @@ fn block<'a>(pem: &'a str, label: &str) -> Option<&'a str> {
     pem.get(start..start + length + end.len())
 }
 
-/// The certificates of `pem`, in order.
-pub(crate) fn certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>, Problem> {
+/// Checks that `pem` holds certificates and nothing else.
+pub(crate) fn check_certificates(pem: &str) -> Result<(), Problem> {
     if pem.contains("PRIVATE KEY-----") {
         return Err(Problem::HoldsAKey);
     }
@@ -53,21 +52,20 @@ pub(crate) fn certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>, Pr
     let certificates = CertificateDer::pem_slice_iter(pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| Problem::NotACertificate)?;
-    let is_read = |certificate: &CertificateDer<'static>| {
-        RootCertStore::empty().add(certificate.clone()).is_ok()
-    };
-    if certificates.is_empty() || !certificates.iter().all(is_read) {
-        return Err(Problem::NotACertificate);
+    // Those that cannot be read are left out.
+    let read = TrustRoots::of_pem(b"").with_extra(certificates.iter().cloned());
+    match certificates.is_empty() || read.len() != certificates.len() {
+        true => Err(Problem::NotACertificate),
+        false => Ok(()),
     }
-    Ok(certificates)
 }
 
-/// Checks that `pem`, the setting titled `title`, is the key of `certificates`' first, and one
-/// OneUptime can use.
+/// Checks that `pem`, the setting titled `title`, is the key of the first certificate of
+/// `certificates`, and one OneUptime can use.
 pub(crate) fn check_key(
     pem: &str,
     title: &str,
-    certificates: Vec<CertificateDer<'static>>,
+    certificates: &str,
     certificate_title: &str,
 ) -> Result<(), ConnectorError> {
     let refuse = |why: &str| Err(ConnectorError::new(format!("{title} {why}")));
@@ -89,12 +87,9 @@ pub(crate) fn check_key(
         return refuse("is not a private key in PEM. Paste the machine's key, from -----BEGIN PRIVATE KEY----- to -----END PRIVATE KEY-----.");
     };
     let unreadable = "is not a private key OneUptime can read. Paste the machine's key, from -----BEGIN PRIVATE KEY----- to -----END PRIVATE KEY-----, without a passphrase.";
-    let Ok(key) = PrivateKeyDer::from_pem_slice(block.as_bytes()) else {
-        return refuse(unreadable);
-    };
-    match CertifiedKey::from_der(certificates, key, &default_provider()) {
-        Ok(_) => Ok(()),
-        Err(rustls::Error::InconsistentKeys(_)) => refuse(&format!(
+    match Identity::from_pem(certificates.as_bytes(), block.as_bytes(), None) {
+        Ok(identity) if identity.is_a_pair() => Ok(()),
+        Ok(_) => refuse(&format!(
             "is not the key of the {certificate_title}. Paste the key the certificate was made with."
         )),
         Err(_) => refuse(unreadable),
@@ -110,37 +105,52 @@ mod tests {
     fn pem_validation_covers_oversized_encrypted_cert_in_key_and_mismatch_errors(
     ) -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
-            certificates("-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"),
+            check_certificates("-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"),
             Err(Problem::HoldsAKey)
         );
         let huge = "a".repeat(MAX_LENGTH + 1);
-        assert_eq!(certificates(&huge), Err(Problem::TooLong));
-        assert_eq!(certificates("not a cert"), Err(Problem::NotACertificate));
+        assert_eq!(check_certificates(&huge), Err(Problem::TooLong));
+        assert_eq!(
+            check_certificates("not a cert"),
+            Err(Problem::NotACertificate)
+        );
 
         let first = generate_simple_self_signed(vec!["one.example".to_owned()])?;
         let second = generate_simple_self_signed(vec!["two.example".to_owned()])?;
-        let first_certs = certificates(&first.cert.pem())
-            .map_err(|p| format!("unexpected cert problem: {p:?}"))?;
+        let first_certs = first.cert.pem();
+        assert_eq!(check_certificates(&first_certs), Ok(()));
+        // One of the old form, X.509 version 1, is one too; one that cannot be read is none, even
+        // beside one that can be (#17370).
+        let old = ou_tls::testing::Certificate::self_signed(ou_tls::testing::Wanted::version_1());
+        let old = old
+            .and_then(|old| old.pem())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(check_certificates(&old), Ok(()));
+        let broken = "-----BEGIN CERTIFICATE-----\nbm9uZQ==\n-----END CERTIFICATE-----\n";
+        assert_eq!(
+            check_certificates(&format!("{first_certs}{broken}")),
+            Err(Problem::NotACertificate)
+        );
 
         assert!(check_key(
             &first.signing_key.serialize_pem(),
             "Key",
-            first_certs.clone(),
+            &first_certs,
             "Certificate"
         )
         .is_ok());
-        assert!(check_key(&huge, "Key", first_certs.clone(), "Certificate").is_err());
+        assert!(check_key(&huge, "Key", &first_certs, "Certificate").is_err());
         assert!(check_key(
             "-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc\n-----END ENCRYPTED PRIVATE KEY-----",
             "Key",
-            first_certs.clone(),
+            &first_certs,
             "Certificate"
         )
         .is_err());
         assert!(check_key(
             "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nabc\n-----END RSA PRIVATE KEY-----",
             "Key",
-            first_certs.clone(),
+            &first_certs,
             "Certificate"
         )
         .is_err());
@@ -151,22 +161,22 @@ mod tests {
                 first.signing_key.serialize_pem()
             ),
             "Key",
-            first_certs.clone(),
+            &first_certs,
             "Certificate"
         )
         .is_err());
-        assert!(check_key("no key here", "Key", first_certs.clone(), "Certificate").is_err());
+        assert!(check_key("no key here", "Key", &first_certs, "Certificate").is_err());
         assert!(check_key(
             "-----BEGIN PRIVATE KEY-----\n!!!not-base64!!!\n-----END PRIVATE KEY-----",
             "Key",
-            first_certs.clone(),
+            &first_certs,
             "Certificate"
         )
         .is_err());
         let mismatch = check_key(
             &second.signing_key.serialize_pem(),
             "Key",
-            first_certs,
+            &first_certs,
             "Client certificate",
         );
         assert!(mismatch.is_err_and(|e| e.message().contains("Client certificate")));

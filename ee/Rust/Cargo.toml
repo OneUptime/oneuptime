@@ -52,7 +52,6 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 regex-automata = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
@@ -105,8 +104,9 @@ ou-workers = { path = "../../rust/crates/ou-workers" }
 ou-workflow = { path = "../../rust/crates/ou-workflow" }
 
 [patch.crates-io]
-# As in rust/Cargo.toml: the TLS of reqwest, sqlx, fred and tiberius.
+# As in rust/Cargo.toml: the TLS of reqwest, sqlx, fred and tiberius, and reqwest's connections.
 native-tls = { path = "../../rust/crates/native-tls" }
+hyper-tls = { path = "../../rust/crates/hyper-tls" }
 
 # rust/Cargo.toml's release profile, which must stay the same as it is
 # there. A profile is the building workspace's, not the built crate's, and
