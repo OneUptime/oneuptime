@@ -959,8 +959,8 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
         })
         .await?;
     assert_eq!(prom_ts.result_kind, "TimeSeries");
-    assert_eq!(prom_ts.result["data"].as_array().map(Vec::len), Some(2));
-    assert_eq!(prom_ts.result["truncated"], false);
+    assert_eq!(prom_ts.result["data"].as_array().map(<[_]>::len), Some(2));
+    assert_eq!(prom_ts.result["truncated"], json!(false));
 
     let prom_tbl = exec
         .execute_query(DataSourceQueryRequest {
@@ -977,7 +977,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
         })
         .await?;
     assert_eq!(prom_tbl.result_kind, "Table");
-    assert_eq!(prom_tbl.result["rows"].as_array().map(Vec::len), Some(1));
+    assert_eq!(prom_tbl.result["rows"].as_array().map(<[_]>::len), Some(1));
 
     // -- Loki --
     let loki_ds = DataSourceRecord {
@@ -1003,7 +1003,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             series_labels: None,
         })
         .await?;
-    assert_eq!(loki_ts.result["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(loki_ts.result["data"].as_array().map(<[_]>::len), Some(1));
     let loki_tbl = exec
         .execute_query(DataSourceQueryRequest {
             project_id: &loki_ds.project_id,
@@ -1045,8 +1045,8 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             series_labels: None,
         })
         .await?;
-    assert_eq!(es_ts.result["data"][0]["value"], 12.0);
-    assert_eq!(es_ts.result["data"][0]["attributes"]["series"], "api");
+    assert_eq!(es_ts.result["data"][0]["value"], json!(12));
+    assert_eq!(es_ts.result["data"][0]["attributes"]["by_service"], "api");
     let es_tbl = exec
         .execute_query(DataSourceQueryRequest {
             project_id: &es_ds.project_id,
@@ -1087,8 +1087,8 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
             series_labels: None,
         })
         .await?;
-    assert_eq!(rest_ts.result["data"].as_array().map(Vec::len), Some(2));
-    assert_eq!(rest_ts.result["data"][1]["value"], 21.0);
+    assert_eq!(rest_ts.result["data"].as_array().map(<[_]>::len), Some(2));
+    assert_eq!(rest_ts.result["data"][1]["value"], json!(21));
     assert_eq!(rest_ts.result["data"][1]["attributes"]["series"], "us-east");
 
     // Absolute URL in REST path is refused (SSRF protection).
@@ -1162,8 +1162,8 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
                 series_labels: None,
             })
             .await?;
-        assert_eq!(pg_tbl.result["rows"][0]["answer"], 42);
-        assert_eq!(pg_tbl.result["rows"][0]["range_s"], 3600);
+        assert_eq!(pg_tbl.result["rows"][0]["answer"], json!(42));
+        assert_eq!(pg_tbl.result["rows"][0]["range_s"], json!(3600));
 
         // Read-only SQL guard refuses destructive SQL before reaching PostgreSQL.
         let write_err = exec
@@ -1214,7 +1214,7 @@ async fn external_connectors_sql_guard_and_egress_guard_end_to_end() -> TestResu
                 series_labels: None,
             })
             .await?;
-        assert_eq!(ch_tbl.result["rows"][0]["lucky"], 7);
+        assert_eq!(ch_tbl.result["rows"][0]["lucky"], json!(7));
         assert!(validate_read_only_sql("DROP TABLE SloHistory").is_err());
     }
 

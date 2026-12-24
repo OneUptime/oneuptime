@@ -5,20 +5,16 @@
 //!   `START TRANSACTION READ ONLY`, `ROLLBACK`, `SqlQueryGuard`, SSRF egress block, error redaction;
 //! - Microsoft SQL Server (`tiberius` TDS 7.3): `test_connection`, `Table` & `TimeSeries` queries,
 //!   `BEGIN TRANSACTION`, `SET ROWCOUNT`, `IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION`,
-//!   T-SQL `SqlQueryGuard`, SSRF egress block, and `ColumnData` decoding.
+//!   T-SQL `SqlQueryGuard`, and SSRF egress block.
 use crate::common::TestResult;
 use chrono::{Duration, Utc};
-use ou_domain_platform::live_data_source::{
-    mssql_cell_to_json, sanitize_sql_error, LiveDataSourceExecutor,
-};
+use ou_domain_platform::live_data_source::{sanitize_sql_error, LiveDataSourceExecutor};
 use ou_domain_platform::state::{DataSourceExecutor, DataSourceQueryRequest, DataSourceRecord};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use parking_lot::Mutex;
-use serde_json::{json, Value};
-use std::borrow::Cow;
+use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tiberius::ColumnData;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -35,22 +31,22 @@ const MYSQL_TYPE_DATETIME: u8 = 0x0c;
 const MYSQL_TYPE_VAR_STRING: u8 = 0xfd;
 
 #[derive(Clone)]
-enum FakeAnswer {
+pub(crate) enum FakeAnswer {
     Done,
     Error(u16, String),
     Rows(Vec<(String, u8)>, Vec<Vec<Option<Vec<u8>>>>),
 }
 
-type FakeScript = Arc<dyn Fn(&str) -> FakeAnswer + Send + Sync>;
+pub(crate) type FakeScript = Arc<dyn Fn(&str) -> FakeAnswer + Send + Sync>;
 
-struct RunningFake {
-    addr: SocketAddr,
+pub(crate) struct RunningFake {
+    pub(crate) addr: SocketAddr,
     statements: Arc<Mutex<Vec<String>>>,
     task: JoinHandle<()>,
 }
 
 impl RunningFake {
-    fn recorded(&self) -> Vec<String> {
+    pub(crate) fn recorded(&self) -> Vec<String> {
         self.statements.lock().clone()
     }
 }
@@ -146,7 +142,7 @@ fn mysql_rows_packets(cols: &[(String, u8)], rows: &[Vec<Option<Vec<u8>>>]) -> V
     pkts
 }
 
-async fn start_fake_mysql(script: FakeScript) -> std::io::Result<RunningFake> {
+pub(crate) async fn start_fake_mysql(script: FakeScript) -> std::io::Result<RunningFake> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let statements = Arc::new(Mutex::new(Vec::new()));
@@ -244,7 +240,7 @@ async fn tds_write(socket: &mut TcpStream, payload: &[u8]) -> std::io::Result<()
     socket.flush().await
 }
 
-fn utf16le(s: &str) -> Vec<u8> {
+pub(crate) fn utf16le(s: &str) -> Vec<u8> {
     s.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
@@ -278,19 +274,19 @@ fn tds_error_token(code: u32, msg: &str) -> Vec<u8> {
 }
 
 #[derive(Clone)]
-struct TdsFakeCol {
-    name: String,
-    type_info: Vec<u8>,
+pub(crate) struct TdsFakeCol {
+    pub(crate) name: String,
+    pub(crate) type_info: Vec<u8>,
 }
 
 #[derive(Clone)]
-enum TdsFakeAnswer {
+pub(crate) enum TdsFakeAnswer {
     Done,
     Error(u32, String),
     Rows(Vec<TdsFakeCol>, Vec<Vec<Vec<u8>>>),
 }
 
-type TdsScript = Arc<dyn Fn(&str) -> TdsFakeAnswer + Send + Sync>;
+pub(crate) type TdsScript = Arc<dyn Fn(&str) -> TdsFakeAnswer + Send + Sync>;
 
 fn tds_result_set(cols: &[TdsFakeCol], rows: &[Vec<Vec<u8>>]) -> Vec<u8> {
     let mut out = vec![0x81];
@@ -311,7 +307,7 @@ fn tds_result_set(cols: &[TdsFakeCol], rows: &[Vec<Vec<u8>>]) -> Vec<u8> {
     out
 }
 
-async fn start_fake_mssql(script: TdsScript) -> std::io::Result<RunningFake> {
+pub(crate) async fn start_fake_mssql(script: TdsScript) -> std::io::Result<RunningFake> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let statements = Arc::new(Mutex::new(Vec::new()));
@@ -522,7 +518,7 @@ async fn mysql_connector_runs_read_only_queries_test_connection_and_guards() -> 
         })
         .await?;
     assert_eq!(tbl.result_kind, "Table");
-    assert_eq!(tbl.result["rows"].as_array().map(Vec::len), Some(2));
+    assert_eq!(tbl.result["rows"].as_array().map(<[_]>::len), Some(2));
     assert_eq!(tbl.result["rows"][0]["value"], json!(42.0));
     assert_eq!(tbl.result["rows"][0]["host"], json!("web-01"));
 
@@ -781,21 +777,7 @@ async fn sql_server_connector_runs_rolled_back_tds_queries_test_connection_and_g
     assert!(!err.contains("mssql-secret-pw"), "password leaked: {err}");
     assert!(!err.contains("127.0.0.1"), "host leaked: {err}");
 
-    // 7. Unit coverage for mssql_cell_to_json & sanitize_sql_error.
-    assert_eq!(mssql_cell_to_json(&ColumnData::U8(Some(7))), json!(7));
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::Bit(Some(true))),
-        json!(true)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::String(Some(Cow::Borrowed("ok")))),
-        json!("ok")
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::Binary(Some(Cow::Borrowed(&[1, 2])))),
-        json!("[binary]")
-    );
-    assert_eq!(mssql_cell_to_json(&ColumnData::I32(None)), Value::Null);
+    // 7. Unit coverage for sanitize_sql_error.
     let redacted = sanitize_sql_error(
         "failed connecting to 127.0.0.1 as sa (mssql-secret-pw)",
         &ds,

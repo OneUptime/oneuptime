@@ -1,13 +1,18 @@
-//! Live SQL, ClickHouse, MongoDB, and Snowflake query runners on `LiveDataSourceExecutor`.
+//! The queries of each kind of data source on `LiveDataSourceExecutor`.
 
-use super::instants;
+use super::answer::Cell;
+use super::elasticsearch::{
+    ask_for_buckets, ask_for_documents, elasticsearch_table, elasticsearch_time_series,
+};
+use super::prometheus_and_loki::{loki_table, loki_time_series};
+use super::rest_api::RestQuery;
 use super::rows_read::RowsRead;
-use super::sql_safety_and_net::*;
+use super::sql_cells::{mysql_row, postgres_row, sql_server_row};
 use super::*;
+use crate::calendar_feed_urls::encode_uri_component;
 use crate::state::{DataSourceQueryRequest, DataSourceQueryResult, DataSourceRecord};
 use axum::http::{HeaderName, HeaderValue, Method};
 use bytes::Bytes;
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt as _;
 use ou_database_agent::session::{connect_mysql, one_mysql_statement};
 use ou_database_agent::statements::SqlReadOnlyDialect;
@@ -15,23 +20,25 @@ use ou_http_kit::client::{HttpClientError, PinnedRequest, RetryConfig};
 use ou_http_kit::{
     behind_a_port, connect_to_one_of, AnswerSize, CertificateCheck, CountedAnswers, TlsOptions,
 };
-use serde_json::{Map, Value};
-use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
-use sqlx::{Column as _, Connection as _, Executor as _, Row, TypeInfo as _};
-use std::borrow::Cow;
+use serde_json::Value;
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlSslMode};
+use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::{Connection as _, Executor as _};
 use std::net::SocketAddr;
 use std::time::Duration;
-use tiberius::{
-    AuthMethod, Client, ColumnData, Config as TdsConfig, EncryptionLevel, FromSql as _,
-    Row as TdsRow,
-};
+use tiberius::{AuthMethod, Client, Config as TdsConfig, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt as _};
 
 // ============================================================================
 // External Connectors: Prometheus, Loki, Elasticsearch, REST API, ClickHouse, Postgres
 // ============================================================================
+
+/// The longest answer that is read of a data source, in bytes.
+const MAX_ANSWER_BYTES: usize = 20 * 1024 * 1024;
+
+/// The cursor that a query of PostgreSQL is read through.
+const CURSOR: &str = "oneuptime_data_source_cursor";
 
 /// A connection to a project's Microsoft SQL Server.
 type SqlServerClient = Client<Compat<CountedAnswers<TcpStream>>>;
@@ -100,6 +107,8 @@ impl LiveDataSourceExecutor {
         }
         let retry = RetryConfig {
             max_attempts: 1,
+            request_timeout: timeout,
+            max_response_bytes: MAX_ANSWER_BYTES,
             ..RetryConfig::default()
         };
         let request = PinnedRequest {
@@ -129,11 +138,8 @@ impl LiveDataSourceExecutor {
         let (status, body) = self
             .send_pinned(source, Method::GET, &url, &[], None, self.connect_timeout)
             .await?;
-        ensure_http_ok(status, &body, "Prometheus")?;
-        let json: Value = serde_json::from_slice(&body)
-            .map_err(|_| "Prometheus returned non-JSON response.".to_string())?;
-        let _ = assert_prometheus_success(&json)?;
-        Ok(())
+        let answer = answer_of_prometheus(source, status, &body)?;
+        prometheus_data(&answer).map(drop)
     }
 
     pub(super) async fn query_prometheus(
@@ -147,7 +153,7 @@ impl LiveDataSourceExecutor {
             .unwrap_or_else(|| default_step_in_seconds(req.start_date, req.end_date));
         let query =
             apply_grafana_interval_macros(req.query, req.start_date, req.end_date, step_secs);
-        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let is_table = is_table(req);
         let url = if is_table {
             build_url_with_query(
                 &base,
@@ -165,37 +171,21 @@ impl LiveDataSourceExecutor {
                     ("query", query),
                     ("start", format_unix_seconds(req.start_date)),
                     ("end", format_unix_seconds(req.end_date)),
-                    ("step", format!("{step_secs}s")),
+                    ("step", step_secs.to_string()),
                 ],
             )
         };
         let (status, body) = self
             .send_pinned(source, Method::GET, &url, &[], None, self.query_timeout)
             .await?;
-        ensure_http_ok(status, &body, "Prometheus")?;
-        let parsed: Value = serde_json::from_slice(&body)
-            .map_err(|_| "Prometheus returned non-JSON response.".to_string())?;
-        let data = assert_prometheus_success(&parsed)?;
-        let shaped = if is_table {
-            parse_prometheus_instant_table(data, req.series_labels, self.max_table_rows)?
+        let answer = answer_of_prometheus(source, status, &body)?;
+        let data = prometheus_data(&answer)?;
+        let result = if is_table {
+            prometheus_table(data, self.max_table_rows)?
         } else {
-            parse_prometheus_range_series(
-                data,
-                req.series_labels,
-                self.max_series,
-                self.max_time_series_rows,
-            )?
+            prometheus_time_series(data, None, self.most_of_a_chart())?
         };
-        Ok(DataSourceQueryResult {
-            result_kind: if is_table {
-                "Table".to_string()
-            } else {
-                "TimeSeries".to_string()
-            },
-            result: shaped,
-            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
-            narrowed_series_labels: req.series_labels.cloned(),
-        })
+        Ok(answer_to(req, result))
     }
 
     // -- Grafana Loki -------------------------------------------------------
@@ -206,7 +196,7 @@ impl LiveDataSourceExecutor {
         let (status, body) = self
             .send_pinned(source, Method::GET, &url, &[], None, self.connect_timeout)
             .await?;
-        ensure_http_ok(status, &body, "Loki")?;
+        ensure_http_ok(source, status, &body, "Loki")?;
         Ok(())
     }
 
@@ -221,60 +211,29 @@ impl LiveDataSourceExecutor {
             .unwrap_or_else(|| default_step_in_seconds(req.start_date, req.end_date));
         let start_ns = to_unix_nanoseconds(req.start_date);
         let end_ns = to_unix_nanoseconds(req.end_date);
-        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
         let mut params = vec![
             ("query", req.query.to_string()),
             ("start", start_ns),
             ("end", end_ns),
+            ("step", format!("{step_secs}s")),
         ];
-        if is_table {
-            params.push(("limit", self.max_table_rows.to_string()));
-        } else {
-            params.push(("step", format!("{step_secs}s")));
+        if is_table(req) {
+            // One more than are told, to know whether there are.
+            params.push(("limit", (self.max_table_rows + 1).to_string()));
         }
         let url = build_url_with_query(&base, "/loki/api/v1/query_range", &params);
         let (status, body) = self
             .send_pinned(source, Method::GET, &url, &[], None, self.query_timeout)
             .await?;
-        ensure_http_ok(status, &body, "Loki")?;
-        let parsed: Value = serde_json::from_slice(&body)
-            .map_err(|_| "Loki returned non-JSON response.".to_string())?;
-        let data = assert_prometheus_success(&parsed)?;
-        let result_type = data
-            .get("resultType")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-
-        let shaped = if is_table {
-            if result_type == "streams" {
-                parse_loki_streams_table(data, self.max_table_rows)?
-            } else {
-                parse_prometheus_instant_table(data, req.series_labels, self.max_table_rows)?
-            }
+        ensure_http_ok(source, status, &body, "Loki")?;
+        // What is no JSON is no answer of Loki, which is what the error is to say.
+        let answer: JsValue = js_json::from_slice(&body).unwrap_or_default();
+        let result = if is_table(req) {
+            loki_table(&answer, self.max_table_rows)?
         } else {
-            if result_type == "streams" {
-                return Err(
-                    "Loki returned raw log streams. Use a LogQL metric query (such as count_over_time or rate) for charts, or switch the widget to Table."
-                        .to_string(),
-                );
-            }
-            parse_prometheus_range_series(
-                data,
-                req.series_labels,
-                self.max_series,
-                self.max_time_series_rows,
-            )?
+            loki_time_series(&answer, self.most_of_a_chart())?
         };
-        Ok(DataSourceQueryResult {
-            result_kind: if is_table {
-                "Table".to_string()
-            } else {
-                "TimeSeries".to_string()
-            },
-            result: shaped,
-            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
-            narrowed_series_labels: req.series_labels.cloned(),
-        })
+        Ok(answer_to(req, result))
     }
 
     // -- Elasticsearch ------------------------------------------------------
@@ -285,7 +244,7 @@ impl LiveDataSourceExecutor {
         let (status, body) = self
             .send_pinned(source, Method::GET, &url, &[], None, self.connect_timeout)
             .await?;
-        ensure_http_ok(status, &body, "Elasticsearch")?;
+        ensure_http_ok(source, status, &body, "Elasticsearch")?;
         Ok(())
     }
 
@@ -296,10 +255,23 @@ impl LiveDataSourceExecutor {
     ) -> Result<DataSourceQueryResult, String> {
         let base = required_http_url(source, "Elasticsearch")?;
         let expanded = apply_elasticsearch_time_macros(req.query, req.start_date, req.end_date);
-        let dsl: Value = serde_json::from_str(&expanded)
-            .map_err(|err| format!("Elasticsearch query must be valid JSON Query DSL: {err}"))?;
-        if !dsl.is_object() {
-            return Err("Elasticsearch query must be a JSON object.".to_string());
+        let search: JsValue = js_json::from_str(&expanded).map_err(|err| {
+            format!(
+                "Query is not valid JSON: {err}. Elasticsearch queries must be a single Query DSL \
+                 JSON object."
+            )
+        })?;
+        let JsValue::Object(mut search) = search else {
+            return Err(
+                "Query must be a JSON object (Elasticsearch Query DSL), not an array or primitive \
+                 value."
+                    .to_string(),
+            );
+        };
+        if is_table(req) {
+            ask_for_documents(&mut search, self.max_table_rows);
+        } else {
+            ask_for_buckets(&mut search);
         }
 
         let index = source
@@ -308,13 +280,13 @@ impl LiveDataSourceExecutor {
             .and_then(|opts| opts.get("elasticsearchIndex"))
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let search_path = match index {
-            Some(idx) => format!("/{}/_search", idx.trim_matches('/')),
-            None => "/_search".to_string(),
-        };
-        let url = format!("{}{}", base.trim_end_matches('/'), search_path);
-        let payload = Bytes::from(dsl.to_string());
+            .filter(|index| !index.is_empty());
+        let url = format!(
+            "{}/{}/_search",
+            base.trim_end_matches('/'),
+            encode_uri_component(index.unwrap_or("*"))
+        );
+        let payload = Bytes::from(js_json::stringify(&search.into()));
         let (status, body) = self
             .send_pinned(
                 source,
@@ -325,25 +297,19 @@ impl LiveDataSourceExecutor {
                 self.query_timeout,
             )
             .await?;
-        ensure_http_ok(status, &body, "Elasticsearch")?;
-        let parsed: Value = serde_json::from_slice(&body)
-            .map_err(|_| "Elasticsearch returned non-JSON response.".to_string())?;
-        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
-        let shaped = if is_table {
-            parse_elasticsearch_table(&parsed, self.max_table_rows)
+        ensure_http_ok(source, status, &body, "Elasticsearch")?;
+        let answer: JsValue = js_json::from_slice(&body).map_err(|_| {
+            format!(
+                "Elasticsearch returned a non-JSON response (HTTP {status}): {}",
+                start_of_answer(source, &body, ERROR_TEXT_MAX_CHARS)
+            )
+        })?;
+        let result = if is_table(req) {
+            elasticsearch_table(&answer, self.max_table_rows)?
         } else {
-            parse_elasticsearch_time_series(&parsed, self.max_series, self.max_time_series_rows)?
+            elasticsearch_time_series(&answer, self.most_of_a_chart())?
         };
-        Ok(DataSourceQueryResult {
-            result_kind: if is_table {
-                "Table".to_string()
-            } else {
-                "TimeSeries".to_string()
-            },
-            result: shaped,
-            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
-            narrowed_series_labels: req.series_labels.cloned(),
-        })
+        Ok(answer_to(req, result))
     }
 
     // -- REST API -----------------------------------------------------------
@@ -353,7 +319,7 @@ impl LiveDataSourceExecutor {
         let (status, body) = self
             .send_pinned(source, Method::GET, &base, &[], None, self.connect_timeout)
             .await?;
-        ensure_http_ok(status, &body, "REST API")?;
+        ensure_http_ok(source, status, &body, "REST API")?;
         Ok(())
     }
 
@@ -363,145 +329,47 @@ impl LiveDataSourceExecutor {
         req: &DataSourceQueryRequest<'_>,
     ) -> Result<DataSourceQueryResult, String> {
         let base = required_http_url(source, "REST API")?;
-        let desc: Value = serde_json::from_str(req.query)
-            .map_err(|err| format!("REST API query must be a JSON request descriptor: {err}"))?;
-        let obj = desc
-            .as_object()
-            .ok_or_else(|| "REST API query must be a JSON object.".to_string())?;
-
-        let raw_path = obj
-            .get("path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if raw_path.to_ascii_lowercase().starts_with("http://")
-            || raw_path.to_ascii_lowercase().starts_with("https://")
-        {
-            return Err(
-                "REST API query path must be relative to the configured data source URL."
-                    .to_string(),
-            );
+        let query: JsValue = js_json::from_str(req.query).map_err(|err| {
+            format!("Query must be valid JSON (a request descriptor object): {err}")
+        })?;
+        let query = RestQuery::read(&query)?;
+        if !is_table(req) {
+            query.chart_fields()?;
         }
-        let expanded_path = apply_elasticsearch_time_macros(raw_path, req.start_date, req.end_date);
-        let url = if expanded_path.is_empty() {
-            base.clone()
-        } else if expanded_path.starts_with('/') {
-            format!("{}{}", base.trim_end_matches('/'), expanded_path)
-        } else {
-            format!("{}/{}", base.trim_end_matches('/'), expanded_path)
-        };
 
-        let method = match obj
-            .get("method")
-            .and_then(Value::as_str)
-            .map(|m| m.trim().to_ascii_uppercase())
-            .as_deref()
-        {
-            None | Some("") | Some("GET") => Method::GET,
-            Some("POST") => Method::POST,
-            Some(other) => {
-                return Err(format!(
-                    "REST API connector supports only GET and POST methods (got {other})."
-                ))
-            }
+        let with_times =
+            |text: &str| apply_elasticsearch_time_macros(text, req.start_date, req.end_date);
+        let url = format!("{}{}", base.trim_end_matches('/'), with_times(&query.path));
+        let sent = (query.body.as_deref())
+            .filter(|_| query.method == Method::POST)
+            .map(|body| Bytes::from(with_times(body)));
+        let headers: &[_] = match &sent {
+            Some(_) => &[("content-type", "application/json")],
+            None => &[],
         };
-
-        let mut extra_headers: Vec<(&str, &str)> = Vec::new();
-        let req_body = if method == Method::POST {
-            obj.get("body").map(|b| {
-                let raw = match b {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                extra_headers.push(("content-type", "application/json"));
-                Bytes::from(apply_elasticsearch_time_macros(
-                    &raw,
-                    req.start_date,
-                    req.end_date,
-                ))
-            })
-        } else {
-            None
-        };
-
         let (status, body) = self
             .send_pinned(
                 source,
-                method,
+                query.method.clone(),
                 &url,
-                &extra_headers,
-                req_body,
+                headers,
+                sent,
                 self.query_timeout,
             )
             .await?;
-        ensure_http_ok(status, &body, "REST API")?;
-        let parsed: Value = serde_json::from_slice(&body)
-            .map_err(|_| "REST API endpoint returned non-JSON response.".to_string())?;
-
-        let rows_path = obj
-            .get("rowsPath")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let rows_val = match rows_path {
-            Some(path) => traverse_json_path(&parsed, path)?,
-            None => &parsed,
-        };
-        let rows = rows_val.as_array().ok_or_else(|| {
-            "REST API response rowsPath did not resolve to a JSON array.".to_string()
+        ensure_http_ok(source, status, &body, "REST API")?;
+        let answer: JsValue = js_json::from_slice(&body).map_err(|_| {
+            format!(
+                "Data source did not return JSON (HTTP {status}). Response starts with: {}",
+                start_of_answer(source, &body, 200)
+            )
         })?;
-
-        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
-        let shaped = if is_table {
-            shape_json_rows_to_table(rows, self.max_table_rows)
+        let result = if is_table(req) {
+            query.table(&answer, self.max_table_rows)?
         } else {
-            let ts_field = obj
-                .get("timestampField")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let val_field = obj
-                .get("valueField")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let series_field = obj
-                .get("seriesField")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let label_fields: Vec<String> = obj
-                .get("labelFields")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            shape_json_rows_to_time_series(
-                rows,
-                ts_field,
-                val_field,
-                series_field,
-                &label_fields,
-                self.max_time_series_rows,
-            )?
+            query.time_series(&answer, self.max_time_series_rows)?
         };
-
-        Ok(DataSourceQueryResult {
-            result_kind: if is_table {
-                "Table".to_string()
-            } else {
-                "TimeSeries".to_string()
-            },
-            result: shaped,
-            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
-            narrowed_series_labels: req.series_labels.cloned(),
-        })
+        Ok(answer_to(req, result))
     }
 
     // -- External ClickHouse ------------------------------------------------
@@ -570,7 +438,7 @@ impl LiveDataSourceExecutor {
                 },
             )
             .await?;
-        ensure_http_ok(status, &body, "ClickHouse")?;
+        ensure_http_ok(source, status, &body, "ClickHouse")?;
         Ok(())
     }
 
@@ -582,12 +450,7 @@ impl LiveDataSourceExecutor {
         let sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
         validate_read_only_sql_for_dialect(&sql, SqlReadOnlyDialect::ClickHouse)?;
         let sql_clean = sql.trim().trim_end_matches(';');
-        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
-        let max_rows = if is_table {
-            self.max_table_rows
-        } else {
-            self.max_time_series_rows
-        };
+        let max_rows = self.most_rows(req);
 
         let base = self.clickhouse_http_url(source)?;
         let mut params = vec![
@@ -623,29 +486,22 @@ impl LiveDataSourceExecutor {
                 },
             )
             .await?;
-        ensure_http_ok(status, &body, "ClickHouse")?;
+        ensure_http_ok(source, status, &body, "ClickHouse")?;
         let text = String::from_utf8_lossy(&body);
-        let mut rows = Vec::new();
+        let mut rows = RowsRead::up_to(max_rows);
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let row: Value = serde_json::from_str(line)
+            let row: JsValue = js_json::from_str(line)
                 .map_err(|err| format!("ClickHouse returned invalid JSONEachRow line: {err}"))?;
-            rows.push(row);
+            let JsValue::Object(row) = row else {
+                return Err("ClickHouse returned a line that is no row.".to_string());
+            };
+            let cells = row.into_iter();
+            let cells = cells.map(|(name, value)| (name, Cell::Json(value)));
+            if !rows.keep(cells.collect()) {
+                break;
+            }
         }
-        let shaped = if is_table {
-            shape_json_rows_to_table(&rows, self.max_table_rows)
-        } else {
-            shape_json_rows_to_time_series(&rows, None, None, None, &[], self.max_time_series_rows)?
-        };
-        Ok(DataSourceQueryResult {
-            result_kind: if is_table {
-                "Table".to_string()
-            } else {
-                "TimeSeries".to_string()
-            },
-            result: shaped,
-            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
-            narrowed_series_labels: req.series_labels.cloned(),
-        })
+        answer_of_rows(req, rows.into_rows()?)
     }
 
     // -- External PostgreSQL ------------------------------------------------
@@ -724,49 +580,13 @@ impl LiveDataSourceExecutor {
         let sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
         let head = validate_read_only_sql_for_dialect(&sql, SqlReadOnlyDialect::Postgres)?;
         let sql_clean = sql.trim().trim_end_matches(';');
-        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
-        let max_rows = if is_table {
-            self.max_table_rows
-        } else {
-            self.max_time_series_rows
-        };
 
         let mut conn = self.connect_postgres(source).await?;
-        // `SHOW` and `EXPLAIN` cannot be wrapped in `FROM (...)`: they run as they are on the
-        // read-only connection, and each column of a row is decoded into JSON.
-        let can_wrap = matches!(head.as_str(), "SELECT" | "WITH");
-        let statement = if can_wrap {
-            Cow::Owned(format!(
-                "SELECT row_to_json(ou_q) AS row_json FROM ({sql_clean}) AS ou_q LIMIT {}",
-                max_rows + 1
-            ))
-        } else {
-            Cow::Borrowed(sql_clean)
-        };
-        let mut rows = RowsRead::up_to(max_rows + 1);
-        let read = async {
-            let query = sqlx::query(sqlx::AssertSqlSafe(&*statement)).persistent(false);
-            let mut stream = conn.fetch(query);
-            while let Some(row) = stream.try_next().await? {
-                let row: Value = if can_wrap {
-                    row.try_get("row_json")?
-                } else {
-                    pg_row_to_json(&row)
-                };
-                if !rows.keep(row) {
-                    break;
-                }
-            }
-            drop(stream);
-            if can_wrap {
-                instants::in_utc(rows.kept(), sql_clean, &mut conn).await;
-            }
-            Ok::<_, sqlx::Error>(())
-        };
+        let read = read_postgres(&mut conn, &head, sql_clean, self.most_rows(req));
         let res = tokio::time::timeout(self.query_timeout, read).await;
         let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
-        match res {
-            Ok(Ok(())) => {}
+        let rows = match res {
+            Ok(Ok(rows)) => rows,
             Ok(Err(err)) => {
                 return Err(format!(
                     "PostgreSQL query failed: {}",
@@ -774,24 +594,8 @@ impl LiveDataSourceExecutor {
                 ))
             }
             Err(_) => return Err("PostgreSQL query timed out.".to_string()),
-        }
-        let rows = rows.into_rows()?;
-
-        let shaped = if is_table {
-            shape_json_rows_to_table(&rows, self.max_table_rows)
-        } else {
-            shape_json_rows_to_time_series(&rows, None, None, None, &[], self.max_time_series_rows)?
         };
-        Ok(DataSourceQueryResult {
-            result_kind: if is_table {
-                "Table".to_string()
-            } else {
-                "TimeSeries".to_string()
-            },
-            result: shaped,
-            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
-            narrowed_series_labels: req.series_labels.cloned(),
-        })
+        answer_of_rows(req, rows.into_rows()?)
     }
 
     // -- MySQL (`sqlx::mysql`, read-only transaction + row limit) -----------
@@ -889,18 +693,13 @@ impl LiveDataSourceExecutor {
         let with_macros = apply_sql_time_macros(req.query, req.start_date, req.end_date);
         validate_read_only_sql_for_dialect(&with_macros, SqlReadOnlyDialect::MySql)?;
         let final_sql = with_macros.trim().trim_end_matches(';');
-        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
-        let max_rows = if is_table {
-            self.max_table_rows
-        } else {
-            self.max_time_series_rows
-        };
+        let max_rows = self.most_rows(req);
         let fetch_limit = max_rows + 1;
 
         let (mut conn, size) = self.connect_mysql(source).await?;
         let timeout_ms = self.query_timeout.as_millis();
 
-        let query_res: Result<(RowsRead, bool), String> = async {
+        let query_res: Result<RowsRead, String> = async {
             // Best-effort server-side timeout (unknown on MariaDB / older MySQL).
             let max_exec_sql = format!("SET SESSION MAX_EXECUTION_TIME = {timeout_ms}");
             let _ = tokio::time::timeout(
@@ -943,17 +742,17 @@ impl LiveDataSourceExecutor {
             let read_fut = async {
                 let statement = one_mysql_statement(&mut conn, final_sql).await?;
                 let mut stream = conn.fetch(statement);
-                let mut rows = RowsRead::up_to(fetch_limit);
+                let mut rows = RowsRead::up_to(max_rows);
                 while let Some(row) = stream.try_next().await? {
                     size.row_is_read();
-                    if !rows.keep(mysql_row_to_json(&row)) {
-                        return Ok::<_, sqlx::Error>((rows, true));
+                    if !rows.keep(mysql_row(&row)) {
+                        break;
                     }
                 }
-                Ok((rows, false))
+                Ok::<_, sqlx::Error>(rows)
             };
             match tokio::time::timeout(self.query_timeout, read_fut).await {
-                Ok(Ok(pair)) => Ok(pair),
+                Ok(Ok(rows)) => Ok(rows),
                 Ok(Err(err)) => Err(size.refusal().unwrap_or_else(|| {
                     format!(
                         "MySQL query failed: {}",
@@ -965,9 +764,9 @@ impl LiveDataSourceExecutor {
         }
         .await;
 
-        // Best-effort rollback and close unless stream was truncated early.
-        let truncated_early = matches!(&query_res, Ok((_, true)));
-        if !truncated_early {
+        // Best-effort rollback and close, unless there is much left to be read before them.
+        let is_broken_off = matches!(&query_res, Ok(rows) if rows.are_refused());
+        if !is_broken_off {
             let _ = tokio::time::timeout(
                 SQL_TEARDOWN_TIMEOUT,
                 conn.execute(sqlx::raw_sql("ROLLBACK")),
@@ -976,23 +775,7 @@ impl LiveDataSourceExecutor {
             let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
         }
 
-        let (rows, _) = query_res?;
-        let rows = rows.into_rows()?;
-        let shaped = if is_table {
-            shape_json_rows_to_table(&rows, self.max_table_rows)
-        } else {
-            shape_json_rows_to_time_series(&rows, None, None, None, &[], self.max_time_series_rows)?
-        };
-        Ok(DataSourceQueryResult {
-            result_kind: if is_table {
-                "Table".to_string()
-            } else {
-                "TimeSeries".to_string()
-            },
-            result: shaped,
-            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
-            narrowed_series_labels: req.series_labels.cloned(),
-        })
+        answer_of_rows(req, query_res?.into_rows()?)
     }
 
     // -- Microsoft SQL Server (`tiberius` TDS 7.3, rolled-back txn) ---------
@@ -1073,12 +856,12 @@ impl LiveDataSourceExecutor {
         &self,
         source: &DataSourceRecord,
         sql: &str,
-        row_fetch_limit: usize,
-    ) -> Result<Vec<Value>, String> {
+        max_rows: usize,
+    ) -> Result<Rows, String> {
         let (mut client, size) = self.connect_sql_server(source).await?;
         let mut txn_begun = false;
 
-        let res: Result<Vec<Value>, String> = async {
+        let res: Result<Rows, String> = async {
             tokio::time::timeout(self.connect_timeout, async {
                 let _ = client
                     .simple_query("BEGIN TRANSACTION")
@@ -1097,7 +880,8 @@ impl LiveDataSourceExecutor {
             })?;
             txn_begun = true;
 
-            let rowcount_sql = format!("SET ROWCOUNT {row_fetch_limit}");
+            // One more than are told, to know whether there are.
+            let rowcount_sql = format!("SET ROWCOUNT {}", max_rows + 1);
             tokio::time::timeout(self.connect_timeout, async {
                 let _ = client
                     .simple_query(rowcount_sql)
@@ -1117,11 +901,11 @@ impl LiveDataSourceExecutor {
 
             let rows = tokio::time::timeout(self.query_timeout, async {
                 let mut stream = client.simple_query(sql).await?.into_row_stream();
-                let mut rows = RowsRead::up_to(row_fetch_limit);
+                let mut rows = RowsRead::up_to(max_rows);
                 while let Some(row) = stream.try_next().await? {
                     size.row_is_read();
                     // The rows of the first result. What comes after it is only read to its end.
-                    if row.result_index() == 0 && !rows.keep(mssql_row_to_json(&row)) {
+                    if row.result_index() == 0 && !rows.keep(sql_server_row(&row)) {
                         break;
                     }
                 }
@@ -1160,7 +944,7 @@ impl LiveDataSourceExecutor {
 
     pub(super) async fn test_sql_server(&self, source: &DataSourceRecord) -> Result<(), String> {
         let _ = self
-            .execute_sql_server_readonly(source, "SELECT 1", 1)
+            .execute_sql_server_readonly(source, "SELECT 1", 0)
             .await?;
         Ok(())
     }
@@ -1172,33 +956,58 @@ impl LiveDataSourceExecutor {
     ) -> Result<DataSourceQueryResult, String> {
         let final_sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
         validate_read_only_sql_for_dialect(&final_sql, SqlReadOnlyDialect::MsSql)?;
-        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
-        let max_rows = if is_table {
-            self.max_table_rows
-        } else {
-            self.max_time_series_rows
-        };
-
         let rows = self
-            .execute_sql_server_readonly(source, final_sql.trim(), max_rows + 1)
+            .execute_sql_server_readonly(source, final_sql.trim(), self.most_rows(req))
             .await?;
-
-        let shaped = if is_table {
-            shape_json_rows_to_table(&rows, self.max_table_rows)
-        } else {
-            shape_json_rows_to_time_series(&rows, None, None, None, &[], self.max_time_series_rows)?
-        };
-        Ok(DataSourceQueryResult {
-            result_kind: if is_table {
-                "Table".to_string()
-            } else {
-                "TimeSeries".to_string()
-            },
-            result: shaped,
-            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
-            narrowed_series_labels: req.series_labels.cloned(),
-        })
+        answer_of_rows(req, rows)
     }
+}
+
+/// The answer of Prometheus as JSON.
+fn answer_of_prometheus(
+    source: &DataSourceRecord,
+    status: u16,
+    body: &[u8],
+) -> Result<JsValue, String> {
+    ensure_http_ok(source, status, body, "Prometheus")?;
+    js_json::from_slice(body).map_err(|_| {
+        format!(
+            "Prometheus returned a non-JSON response (HTTP {status}): {}",
+            start_of_answer(source, body, 200)
+        )
+    })
+}
+
+/// Reads up to `max_rows` rows of a query that begins with `head`. A cursor gives them as text,
+/// what PostgreSQL prints of a value whatever its type is. `SHOW` and `EXPLAIN`, whose cells are
+/// texts, have none.
+async fn read_postgres(
+    conn: &mut PgConnection,
+    head: &str,
+    sql: &str,
+    max_rows: usize,
+) -> Result<RowsRead, sqlx::Error> {
+    let mut read = if matches!(head, "SELECT" | "WITH") {
+        // The login may have a way of its own to write dates; how it reads them stays.
+        let start = "START TRANSACTION READ ONLY; SET LOCAL DateStyle TO ISO";
+        conn.execute(sqlx::raw_sql(start)).await?;
+        // Sent as one statement, so that it can hold no other.
+        let declare = format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR {sql}");
+        let declare = sqlx::query(sqlx::AssertSqlSafe(declare)).persistent(false);
+        conn.execute(declare).await?;
+        // One more than are told, to know whether there are.
+        let fetch = format!("FETCH FORWARD {} FROM {CURSOR}", max_rows + 1);
+        conn.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(fetch)))
+    } else {
+        conn.fetch(sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false))
+    };
+    let mut rows = RowsRead::up_to(max_rows);
+    while let Some(row) = read.try_next().await? {
+        if !rows.keep(postgres_row(&row)) {
+            break;
+        }
+    }
+    Ok(rows)
 }
 
 /// Builds `MySqlConnectOptions` preserving `host` for TLS SNI and certificate
@@ -1238,201 +1047,30 @@ pub(crate) fn build_mysql_connect_options(
     opts
 }
 
-pub(super) fn pg_row_to_json(row: &PgRow) -> Value {
-    let mut obj = Map::new();
-    for (idx, col) in row.columns().iter().enumerate() {
-        let val = match col.type_info().name() {
-            "BOOL" => row
-                .try_get::<Option<bool>, _>(idx)
-                .ok()
-                .flatten()
-                .map_or(Value::Null, Value::Bool),
-            "INT2" => row
-                .try_get::<Option<i16>, _>(idx)
-                .ok()
-                .flatten()
-                .map_or(Value::Null, Value::from),
-            "INT4" => row
-                .try_get::<Option<i32>, _>(idx)
-                .ok()
-                .flatten()
-                .map_or(Value::Null, Value::from),
-            "INT8" => row
-                .try_get::<Option<i64>, _>(idx)
-                .ok()
-                .flatten()
-                .map_or(Value::Null, Value::from),
-            "FLOAT4" => row
-                .try_get::<Option<f32>, _>(idx)
-                .ok()
-                .flatten()
-                .and_then(|v| serde_json::Number::from_f64(f64::from(v)))
-                .map_or(Value::Null, Value::Number),
-            "FLOAT8" => row
-                .try_get::<Option<f64>, _>(idx)
-                .ok()
-                .flatten()
-                .and_then(serde_json::Number::from_f64)
-                .map_or(Value::Null, Value::Number),
-            "JSON" | "JSONB" => row
-                .try_get::<Option<Value>, _>(idx)
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null),
-            "UUID" => row
-                .try_get::<Option<uuid::Uuid>, _>(idx)
-                .ok()
-                .flatten()
-                .map_or(Value::Null, |u| Value::String(u.to_string())),
-            "TIMESTAMPTZ" => row
-                .try_get::<Option<DateTime<Utc>>, _>(idx)
-                .ok()
-                .flatten()
-                .map_or(Value::Null, |dt| Value::String(dt.to_rfc3339())),
-            "TIMESTAMP" => row
-                .try_get::<Option<NaiveDateTime>, _>(idx)
-                .ok()
-                .flatten()
-                .map_or(Value::Null, |dt| Value::String(dt.and_utc().to_rfc3339())),
-            "DATE" => row
-                .try_get::<Option<NaiveDate>, _>(idx)
-                .ok()
-                .flatten()
-                .map_or(Value::Null, |d| Value::String(d.to_string())),
-            _ => row
-                .try_get::<Option<String>, _>(idx)
-                .ok()
-                .flatten()
-                .map_or(Value::Null, Value::String),
-        };
-        obj.insert(col.name().to_string(), val);
-    }
-    Value::Object(obj)
-}
-
 /// Redacts sensitive connection credentials from SQL driver errors before
 /// returning them to callers (`SqlResultShaper.sanitizeError`).
 pub fn sanitize_sql_error(raw: &str, source: &DataSourceRecord) -> String {
-    let mut cleaned = raw.to_string();
-    for secret in [
+    truncate_chars(&without_secrets(raw, source), ERROR_TEXT_MAX_CHARS)
+}
+
+/// `raw` without what `source` is connected to with.
+pub(super) fn without_secrets(raw: &str, source: &DataSourceRecord) -> String {
+    let settings = [
         source.password.as_deref(),
         source.api_token.as_deref(),
         source.database_host.as_deref(),
         source.username.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    ];
+    // A shorter one is no secret, and stands in many words.
+    let headers = source.custom_headers.values().map(String::as_str);
+    let headers = headers.filter(|value| value.len() >= 4);
+    let mut cleaned = raw.to_string();
+    for secret in settings.into_iter().flatten().chain(headers) {
         if !secret.is_empty() {
             cleaned = cleaned.replace(secret, "[REDACTED]");
         }
     }
-    truncate_chars(&cleaned, ERROR_TEXT_MAX_CHARS)
-}
-
-pub(super) fn mysql_row_to_json(row: &MySqlRow) -> Value {
-    let mut obj = Map::new();
-    for (idx, col) in row.columns().iter().enumerate() {
-        let bytes = row
-            .try_get_unchecked::<Option<Vec<u8>>, _>(idx)
-            .ok()
-            .flatten();
-        let val = mysql_cell_to_json(col.type_info().name(), bytes.as_deref());
-        obj.insert(col.name().to_string(), val);
-    }
-    Value::Object(obj)
-}
-
-pub(super) fn mysql_cell_to_json(type_name: &str, bytes: Option<&[u8]>) -> Value {
-    let Some(raw) = bytes else {
-        return Value::Null;
-    };
-    let text = String::from_utf8_lossy(raw);
-    match type_name.split(' ').next().unwrap_or_default() {
-        "BOOLEAN" | "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" | "FLOAT"
-        | "DOUBLE" => text
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .and_then(serde_json::Number::from_f64)
-            .map_or(Value::Null, Value::Number),
-        "DATE" => NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
-            .ok()
-            .and_then(|d| d.and_hms_opt(0, 0, 0))
-            .map_or_else(
-                || Value::String(text.into_owned()),
-                |dt| Value::String(dt.and_utc().to_rfc3339()),
-            ),
-        "DATETIME" | "TIMESTAMP" => {
-            NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M:%S%.f").map_or_else(
-                |_| Value::String(text.into_owned()),
-                |dt| Value::String(dt.and_utc().to_rfc3339()),
-            )
-        }
-        "JSON" => serde_json::from_slice::<Value>(raw).unwrap_or(Value::Null),
-        "BIT" | "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
-        | "GEOMETRY" => Value::String("[binary]".to_string()),
-        _ => Value::String(text.into_owned()),
-    }
-}
-
-pub(super) fn mssql_row_to_json(row: &TdsRow) -> Value {
-    let mut obj = Map::new();
-    for (col, data) in row.cells() {
-        obj.insert(col.name().to_string(), mssql_cell_to_json(data));
-    }
-    Value::Object(obj)
-}
-
-/// Converts a single `tiberius::ColumnData` cell into JSON for SQL result shaping.
-pub fn mssql_cell_to_json(data: &ColumnData<'static>) -> Value {
-    let iso_dt = |dt: Option<NaiveDateTime>| {
-        dt.map_or(Value::Null, |d| Value::String(d.and_utc().to_rfc3339()))
-    };
-    let finite_f64 = |n: f64| serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number);
-    match data {
-        ColumnData::U8(v) => v.map_or(Value::Null, Value::from),
-        ColumnData::I16(v) => v.map_or(Value::Null, Value::from),
-        ColumnData::I32(v) => v.map_or(Value::Null, Value::from),
-        ColumnData::I64(v) => v.map_or(Value::Null, Value::from),
-        ColumnData::F32(v) => v.map_or(Value::Null, |n| finite_f64(f64::from(n))),
-        ColumnData::F64(v) => v.map_or(Value::Null, finite_f64),
-        ColumnData::Bit(v) => v.map_or(Value::Null, Value::Bool),
-        ColumnData::String(v) => v
-            .as_ref()
-            .map_or(Value::Null, |s| Value::String(s.to_string())),
-        ColumnData::Guid(v) => {
-            v.map_or(Value::Null, |g| Value::String(g.to_string().to_uppercase()))
-        }
-        ColumnData::Binary(v) => v
-            .as_ref()
-            .map_or(Value::Null, |_| Value::String("[binary]".to_string())),
-        ColumnData::Numeric(v) => v.map_or(Value::Null, |n| finite_f64(n.into())),
-        ColumnData::Xml(v) => v
-            .as_ref()
-            .map_or(Value::Null, |xml| Value::String(xml.to_string())),
-        ColumnData::DateTime(_) | ColumnData::SmallDateTime(_) | ColumnData::DateTime2(_) => {
-            iso_dt(NaiveDateTime::from_sql(data).ok().flatten())
-        }
-        ColumnData::Date(_) => iso_dt(
-            NaiveDate::from_sql(data)
-                .ok()
-                .flatten()
-                .and_then(|d| d.and_hms_opt(0, 0, 0)),
-        ),
-        ColumnData::Time(_) => iso_dt(
-            NaiveTime::from_sql(data)
-                .ok()
-                .flatten()
-                .map(|t| NaiveDateTime::new(NaiveDate::default(), t)),
-        ),
-        ColumnData::DateTimeOffset(_) => DateTime::<FixedOffset>::from_sql(data)
-            .ok()
-            .flatten()
-            .map_or(Value::Null, |dt| {
-                Value::String(dt.with_timezone(&Utc).to_rfc3339())
-            }),
-    }
+    cleaned
 }
 
 #[cfg(test)]
@@ -1441,7 +1079,7 @@ mod tests {
     use crate::state::DataSourceExecutor as _;
     use axum::routing::{any, get, post};
     use axum::Router;
-    use chrono::TimeZone as _;
+    use chrono::{DateTime, TimeZone as _, Utc};
     use ou_http_kit::SsrfPolicy;
     use ou_testkit::{or_skip, CancelledOrders, FreshMySql, MySqlLogin, TestMySqlDatabase};
     use ou_tls::testing::{Certificate, Server, Speaks, Wanted};
@@ -1506,12 +1144,16 @@ mod tests {
                 "/bad-json/loki/api/v1/query_range",
                 get(|| async { "not-json" }),
             )
-            .route("/bad-json/_search", post(|| async { "not-json" }))
+            .route("/bad-json/{index}/_search", post(|| async { "not-json" }))
             .route(
                 "/rest/items",
                 get(|| async { r#"[{"t":1700000000,"v":1.5}]"# }),
             )
-            .route("/rest/bad", get(|| async { "plain-text" }))
+            .route("/rest/bad", get(|| async { "plain-text for ch_pass" }))
+            .route(
+                "/rest/large",
+                get(|| async { format!(r#"[{{"note":"{}"}}]"#, "x".repeat(4_000_000)) }),
+            )
             .route("/rest/obj", post(|| async { r#"{"not_an_array":1}"# }))
             .route("/ch/", post(|| async { "{bad-json-line\n" }))
             .route(
@@ -1564,7 +1206,7 @@ mod tests {
             .await;
         assert!(timed_out.is_err());
 
-        // Non-JSON responses from Prometheus, Loki, Elasticsearch.
+        // Responses that are no JSON, from Prometheus, Loki, Elasticsearch.
         let prom = base_source("Prometheus", &format!("{base}/bad-json"));
         assert!(exec.test_prometheus(&prom).await.is_err());
         assert!(exec
@@ -1582,16 +1224,18 @@ mod tests {
             .await
             .is_err());
 
-        // Elasticsearch default "/_search" path (no elasticsearchIndex option) + non-JSON.
+        // Elasticsearch: every index (no elasticsearchIndex option) + non-JSON.
         let es = base_source("Elasticsearch", &format!("{base}/bad-json"));
-        assert!(exec
+        let refused = exec
             .query_elasticsearch(&es, &query_req("{}", "Table", start, end))
-            .await
-            .is_err());
+            .await;
+        assert_eq!(
+            refused.err().as_deref(),
+            Some("Elasticsearch returned a non-JSON response (HTTP 200): not-json")
+        );
 
-        // REST API: invalid JSON, non-object JSON, relative path without leading '/',
-        // rowsPath = None resolving directly to root JSON array, non-JSON, string POST body,
-        // and non-array rowsPath error.
+        // REST API: invalid JSON, non-object JSON, rowsPath = None resolving directly to root
+        // JSON array, a long answer, non-JSON, string POST body, and non-array rowsPath error.
         let rest_root = base_source("REST API", &format!("{base}/rest"));
         assert!(exec
             .query_rest_api(&rest_root, &query_req("not-json", "Table", start, end))
@@ -1604,17 +1248,36 @@ mod tests {
         let rest_ok = exec
             .query_rest_api(
                 &rest_root,
-                &query_req(r#"{"path":"items","method":"GET"}"#, "Table", start, end),
+                &query_req(r#"{"path":"/items","method":"GET"}"#, "Table", start, end),
             )
             .await?;
         assert_eq!(rest_ok.result_kind, "Table");
-        assert!(exec
+        // As long as the documentation says that an answer may be.
+        let long = permissive_executor(15_000)
             .query_rest_api(
                 &rest_root,
-                &query_req(r#"{"path":"bad","method":"GET"}"#, "Table", start, end),
+                &query_req(r#"{"path":"/large"}"#, "Table", start, end),
             )
-            .await
-            .is_err());
+            .await?;
+        let note = long.result["rows"][0]["note"].as_str();
+        assert_eq!(note.map(str::len), Some(4_000_000));
+        let secret = DataSourceRecord {
+            password: Some("ch_pass".to_string()),
+            ..rest_root.clone()
+        };
+        let refused = exec
+            .query_rest_api(
+                &secret,
+                &query_req(r#"{"path":"/bad","method":"GET"}"#, "Table", start, end),
+            )
+            .await;
+        assert_eq!(
+            refused.err().as_deref(),
+            Some(
+                "Data source did not return JSON (HTTP 200). Response starts with: plain-text for \
+                 [REDACTED]"
+            )
+        );
         assert!(exec
             .query_rest_api(
                 &rest_root,
@@ -1734,18 +1397,18 @@ mod tests {
             Ok::<_, String>(read.result)
         };
         let table = read(CancelledOrders::QUERY, "Table").await?;
-        assert_eq!(table["rows"], json!([{ "cancelled": 1 }]));
+        assert_eq!(table["rows"], json!([{ "cancelled": "1" }]));
 
         let moments = "SELECT '2026-12-25 12:00+00'::timestamptz AS time, 2 AS value,
             '2026-12-25 12:00:00.25+00'::timestamptz AS \"paid at\",
             '2026-12-25T17:30:00+05:30' AS note, '2026-12-25 17:30'::timestamp AS made";
-        let paid_at = "2026-12-25T12:00:00.250+00:00";
+        let paid_at = "2026-12-25T12:00:00.250Z";
         let expected = json!([{
-            "time": "2026-12-25T12:00:00+00:00",
+            "time": "2026-12-25T12:00:00.000Z",
             "value": 2,
             "paid at": paid_at,
             "note": "2026-12-25T17:30:00+05:30",
-            "made": "2026-12-25T17:30:00",
+            "made": "2026-12-25T17:30:00.000Z",
         }]);
         assert_eq!(read(moments, "Table").await?["rows"], expected);
         let point = read(moments, "TimeSeries").await?["data"][0].clone();
@@ -1796,13 +1459,13 @@ mod tests {
             };
 
             let order = json!([{
-                "id": 1.0,
+                "id": 1,
                 "note": "a;b -- c",
                 "weight": 7.12345,
                 "took": "10:20:30.500",
                 "paid": "9.90",
-                "made": "2026-06-15T10:20:30.250+00:00",
-                "due": "2026-06-15T00:00:00+00:00",
+                "made": "2026-06-15T10:20:30.250Z",
+                "due": "2026-06-15T00:00:00.000Z",
             }]);
             for sql in [
                 "SELECT * FROM orders WHERE note = 'a;b -- c' -- the first",
@@ -1827,12 +1490,31 @@ mod tests {
                 assert!(rows(sql).await.is_err(), "{sql}");
             }
             assert_eq!(database.number("SELECT COUNT(*) FROM orders").await?, 1);
+
+            // A chart takes its time from either type, and the first number beside it.
+            for (time, at) in [("made", "10:20:30.250"), ("due", "00:00:00.000")] {
+                let sql = format!("SELECT note, {time} AS date, paid, id FROM orders");
+                let request = query_req(&sql, "TimeSeries", start, end);
+                let chart = exec.query_mysql(&source, &request).await?;
+                assert_eq!(
+                    chart.result,
+                    json!({
+                        "data": [{
+                            "timestamp": format!("2026-06-15T{at}Z"),
+                            "value": 9.9,
+                            "attributes": { "note": "a;b -- c", "id": "1" },
+                        }],
+                        "truncated": false,
+                    }),
+                    "{time}"
+                );
+            }
         }
         Ok(())
     }
 
     #[tokio::test]
-    async fn mysql_mssql_cell_decoders_and_error_paths_are_covered() -> TestResult {
+    async fn an_error_of_mysql_and_sql_server_names_no_secret() -> TestResult {
         // Closed TCP port to exercise immediate connect failures & error sanitization.
         let closed = TcpListener::bind("127.0.0.1:0").await?;
         let closed_port = closed.local_addr()?.port();
@@ -1892,100 +1574,6 @@ mod tests {
             .err()
             .ok_or("expected mssql err")?;
         assert!(!err.contains("s3cr3t_mssql_pw"));
-
-        // mysql_cell_to_json across all type families.
-        assert_eq!(mysql_cell_to_json("INT", None), Value::Null);
-        assert_eq!(mysql_cell_to_json("INT", Some(b"42")), json!(42.0));
-        assert_eq!(mysql_cell_to_json("DOUBLE", Some(b"3.5")), json!(3.5));
-        assert_eq!(mysql_cell_to_json("INT", Some(b"nan")), Value::Null);
-        assert_eq!(
-            mysql_cell_to_json("DATE", Some(b"2026-12-22")),
-            json!("2026-12-22T00:00:00+00:00")
-        );
-        assert_eq!(
-            mysql_cell_to_json("DATE", Some(b"not-date")),
-            json!("not-date")
-        );
-        assert!(mysql_cell_to_json("DATETIME", Some(b"2026-12-22 10:20:30"))
-            .as_str()
-            .is_some_and(|s| s.starts_with("2026-12-22T10:20:30")));
-        assert_eq!(
-            mysql_cell_to_json("TIMESTAMP", Some(b"bad-ts")),
-            json!("bad-ts")
-        );
-        assert_eq!(
-            mysql_cell_to_json("JSON", Some(b"{\"a\":1}")),
-            json!({"a": 1})
-        );
-        assert_eq!(mysql_cell_to_json("JSON", Some(b"{bad")), Value::Null);
-        assert_eq!(
-            mysql_cell_to_json("BLOB", Some(b"\x01\x02")),
-            json!("[binary]")
-        );
-        assert_eq!(
-            mysql_cell_to_json("VARCHAR", Some(b"hello")),
-            json!("hello")
-        );
-
-        // mssql_cell_to_json across ColumnData variants.
-        assert_eq!(mssql_cell_to_json(&ColumnData::U8(Some(7))), json!(7));
-        assert_eq!(mssql_cell_to_json(&ColumnData::U8(None)), Value::Null);
-        assert_eq!(mssql_cell_to_json(&ColumnData::I16(Some(-3))), json!(-3));
-        assert_eq!(mssql_cell_to_json(&ColumnData::I32(Some(99))), json!(99));
-        assert_eq!(
-            mssql_cell_to_json(&ColumnData::I64(Some(1000))),
-            json!(1000)
-        );
-        assert_eq!(mssql_cell_to_json(&ColumnData::F32(Some(1.5))), json!(1.5));
-        assert_eq!(
-            mssql_cell_to_json(&ColumnData::F64(Some(2.25))),
-            json!(2.25)
-        );
-        assert_eq!(
-            mssql_cell_to_json(&ColumnData::Bit(Some(true))),
-            json!(true)
-        );
-        assert_eq!(
-            mssql_cell_to_json(&ColumnData::String(Some("hi".into()))),
-            json!("hi")
-        );
-        assert_eq!(
-            mssql_cell_to_json(&ColumnData::Binary(Some(vec![1u8].into()))),
-            json!("[binary]")
-        );
-        assert_eq!(
-            mssql_cell_to_json(&ColumnData::Guid(Some(uuid::Uuid::nil()))),
-            json!("00000000-0000-0000-0000-000000000000")
-        );
-        assert_eq!(mssql_cell_to_json(&ColumnData::Date(None)), Value::Null);
-        assert_eq!(mssql_cell_to_json(&ColumnData::Time(None)), Value::Null);
-        assert_eq!(mssql_cell_to_json(&ColumnData::DateTime(None)), Value::Null);
-        assert_eq!(
-            mssql_cell_to_json(&ColumnData::DateTimeOffset(None)),
-            Value::Null
-        );
-
-        // Live Postgres row decoding (if OU_TEST_PG_URL is available) covering SHOW + pg_row_to_json.
-        if let Ok(pg_url) = std::env::var("OU_TEST_PG_URL") {
-            let pool = sqlx::PgPool::connect(&pg_url).await?;
-            let row = sqlx::query(
-                "SELECT true AS b, 1::int2 AS i2, 2::int4 AS i4, 3::int8 AS i8, \
-                 1.5::float4 AS f4, 2.5::float8 AS f8, '{\"k\":1}'::jsonb AS jb, \
-                 '00000000-0000-0000-0000-000000000000'::uuid AS u, \
-                 now() AS tz, '2026-12-22 10:00:00'::timestamp AS ts, \
-                 '2026-12-22'::date AS d, 'abc'::text AS t",
-            )
-            .fetch_one(&pool)
-            .await?;
-            let decoded = pg_row_to_json(&row);
-            assert_eq!(decoded["b"], json!(true));
-            assert_eq!(decoded["i2"], json!(1));
-            assert_eq!(decoded["i4"], json!(2));
-            assert_eq!(decoded["i8"], json!(3));
-            assert_eq!(decoded["jb"], json!({"k": 1}));
-            assert_eq!(decoded["t"], json!("abc"));
-            pool.close().await;
-        }
 
         Ok(())
     }

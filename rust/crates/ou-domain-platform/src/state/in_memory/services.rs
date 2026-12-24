@@ -29,10 +29,10 @@ impl DataSourceExecutor for InMemoryDataSourceExecutor {
         let result = if req.result_kind == "Table" {
             json!({
                 "columns": [
-                    { "name": "timestamp", "type": "date" },
-                    { "name": "source", "type": "string" },
-                    { "name": "query", "type": "string" },
-                    { "name": "value", "type": "number" }
+                    { "key": "timestamp", "title": "timestamp", "type": "Date" },
+                    { "key": "source", "title": "source", "type": "Text" },
+                    { "key": "query", "title": "query", "type": "Text" },
+                    { "key": "value", "title": "value", "type": "Number" }
                 ],
                 "rows": [{
                     "timestamp": req.start_date.to_rfc3339(),
@@ -61,7 +61,7 @@ impl DataSourceExecutor for InMemoryDataSourceExecutor {
         };
         Ok(DataSourceQueryResult {
             result_kind: req.result_kind.to_string(),
-            result,
+            result: result.into(),
             narrowed_service_ids: req.service_ids.map(<[String]>::to_vec),
             narrowed_series_labels: req.series_labels.cloned(),
         })
