@@ -655,7 +655,7 @@ While OneUptime cannot be reached, also when the probe starts before OneUptime d
 
 The probe also keeps what its checks find meanwhile, and sends it with the time of each check. A result waits until its monitor is due for its next check, at most a day, and is left out when a newer one follows. At most `PROBE_INGEST_MAX_QUEUE_SIZE` results wait, also only in the probe's memory.
 
-`PROBE_NAME` and `PROBE_DESCRIPTION` are read only by probes that register themselves with `REGISTER_PROBE_KEY`, such as the probes a self-hosted installation runs for every project. A custom probe takes its name and description from the dashboard.
+`PROBE_NAME` and `PROBE_DESCRIPTION` are read only by probes that register themselves with `REGISTER_PROBE_KEY`, such as the probes a self-hosted installation runs for every project. Such a probe sets its name and description again each time it starts, so they are changed in these variables, not in the Admin Dashboard. A custom probe takes its name and description from the dashboard.
 
 ## Troubleshooting
 

@@ -5137,6 +5137,7 @@
   "Show each language's voice": "顯示各語言的語音",
   "Twilio charges extra for these voices: under {{cents}} US cents for each page's call, in any language.": "Twilio 對這些語音額外收費：無論哪種語言，每通呼叫電話都不到 {{cents}} 美分。",
   "Set by {{variable}} in config.env ({{helmValue}} in the Helm chart's values). Change it there and restart OneUptime.": "由 config.env 中的 {{variable}} 設定（Helm chart 值中的 {{helmValue}}）。請在那裡變更並重新啟動 OneUptime。",
+  "Set by {{variable}}": "由 {{variable}} 設定",
   "Calls speak with your Twilio account's default voice until this environment variable is fixed:": "在此環境變數修正之前，通話使用您的 Twilio 帳戶的預設語音：",
   "Project Call Voices": "專案通話語音",
   "Whether each project chooses the voice of its own calls through this server's Twilio account.": "每個專案是否為經由此伺服器 Twilio 帳戶的自身通話選擇語音。",

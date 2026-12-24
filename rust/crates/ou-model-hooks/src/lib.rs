@@ -135,7 +135,7 @@ pub mod security_playbook;
 pub mod security_playbook_steps;
 pub mod service_ai_note;
 pub mod service_references;
-mod set_by_environment;
+pub mod set_by_environment;
 pub mod settings;
 pub mod settings_changes;
 mod settings_checks;

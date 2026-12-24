@@ -5,14 +5,13 @@
 
 use crate::{decrypt_stored, encrypt_column, error_text};
 use ou_config::js;
-use ou_config::setup::{EncryptionSettings, GlobalLlmProviderSettings};
+use ou_config::setup::{EncryptionSettings, GlobalLlmProviderSettings, GLOBAL_LLM_PROVIDER_ID};
 use ou_db_pg::Slug;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-/// The id of the provider this seeds (`seededGlobalLlmProviderId`).
-pub const SEEDED_GLOBAL_LLM_PROVIDER_ID: Uuid = Uuid::from_u128(1);
+const PROVIDER_ID: Uuid = Uuid::from_u128(GLOBAL_LLM_PROVIDER_ID);
 
 /// The LLM types a provider can be (`LlmType`), in their order.
 pub const LLM_TYPES: [&str; 7] = [
@@ -74,7 +73,7 @@ async fn find_seeded(
         "SELECT \"name\", \"description\", \"llmType\", \"modelName\", \"fastModelName\", \"baseUrl\", \"apiKey\" \
            FROM \"LlmProvider\" WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
     )
-    .bind(SEEDED_GLOBAL_LLM_PROVIDER_ID)
+    .bind(PROVIDER_ID)
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
@@ -203,7 +202,7 @@ pub async fn seed_global_llm_provider(
         LlmProviderAction::None | LlmProviderAction::Skip | LlmProviderAction::Unchanged => {}
         LlmProviderAction::Remove => {
             sqlx::query("DELETE FROM \"LlmProvider\" WHERE \"_id\" = $1")
-                .bind(SEEDED_GLOBAL_LLM_PROVIDER_ID)
+                .bind(PROVIDER_ID)
                 .execute(pool)
                 .await
                 .map_err(error_text)?;
@@ -224,7 +223,7 @@ pub async fn seed_global_llm_provider(
                         \"version\" = \"version\" + 1, \"updatedAt\" = now() \
                   WHERE \"_id\" = $1",
             )
-            .bind(SEEDED_GLOBAL_LLM_PROVIDER_ID)
+            .bind(PROVIDER_ID)
             .bind(name)
             .bind(&settings.description)
             .bind(llm_type)
@@ -251,7 +250,7 @@ pub async fn seed_global_llm_provider(
                     \"fastModelName\", \"baseUrl\", \"apiKey\", \"version\", \"createdByActorType\", \"createdAt\", \"updatedAt\") \
                  VALUES ($1, $2, $3, $4, true, false, $5, $6, $7, $8, $9, 1, 'System', now(), now())",
             )
-            .bind(SEEDED_GLOBAL_LLM_PROVIDER_ID)
+            .bind(PROVIDER_ID)
             .bind(name)
             .bind(Slug::get_slug(name, Some(MAX_SLUG_LENGTH)))
             .bind(llm_type)

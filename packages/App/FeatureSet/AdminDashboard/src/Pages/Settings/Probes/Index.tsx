@@ -1,6 +1,10 @@
+import useRowsSetByEnvironment, {
+  RowsSetByEnvironment,
+} from "../../../Components/SetByEnvironment/useRowsSetByEnvironment";
 import AdminModelAPI from "../../../Utils/ModelAPI";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import { GLOBAL_PROBE } from "../../../Utils/SetByEnvironment";
 import DashboardSideMenu from "../SideMenu";
 import Route from "Common/Types/API/Route";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
@@ -60,6 +64,12 @@ const Settings: FunctionComponent = (): ReactElement => {
   const [probeToAddToMonitors, setProbeToAddToMonitors] =
     useState<Probe | null>(null);
 
+  // The probes that register themselves, whose name or description is changed there.
+  const setByEnvironment: RowsSetByEnvironment = useRowsSetByEnvironment({
+    by: GLOBAL_PROBE,
+    route: "/probe/set-by-environment",
+  });
+
   return (
     <Page
       title={t("pages.settings.title")}
@@ -105,6 +115,9 @@ const Settings: FunctionComponent = (): ReactElement => {
         isDeleteable={true}
         isEditable={true}
         isCreateable={true}
+        onFetchSuccess={setByEnvironment.read}
+        rowLocksKey={setByEnvironment.key}
+        getPartialEditForm={setByEnvironment.getPartialEditForm}
         cardProps={{
           title: t("pages.settings.probes.cardTitle"),
           description: t("pages.settings.probes.cardDescription"),
@@ -292,7 +305,10 @@ const Settings: FunctionComponent = (): ReactElement => {
             // A mark beside the name: the name reads its own way, the cell the page's.
             getLineText: drawsItsOwnLines,
             getElement: (item: Probe): ReactElement => {
-              return <ProbeElement probe={item} />;
+              return setByEnvironment.withMark(
+                item,
+                <ProbeElement probe={item} />,
+              );
             },
           },
           {

@@ -655,7 +655,7 @@ Tant que OneUptime est injoignable, y compris quand la sonde démarre avant OneU
 
 La sonde garde aussi ce que ses vérifications constatent pendant ce temps, et l'envoie avec l'heure de chaque vérification. Un résultat attend jusqu'au moment de la prochaine vérification de son moniteur, un jour au plus, et il est laissé de côté si un plus récent le suit. Au plus `PROBE_INGEST_MAX_QUEUE_SIZE` résultats attendent, eux aussi seulement dans la mémoire de la sonde.
 
-`PROBE_NAME` et `PROBE_DESCRIPTION` ne sont lus que par les sondes qui s'enregistrent elles-mêmes avec `REGISTER_PROBE_KEY`, comme les sondes qu'une installation auto-hébergée exécute pour tous les projets. Une sonde personnalisée prend son nom et sa description dans le tableau de bord.
+`PROBE_NAME` et `PROBE_DESCRIPTION` ne sont lus que par les sondes qui s'enregistrent elles-mêmes avec `REGISTER_PROBE_KEY`, comme les sondes qu'une installation auto-hébergée exécute pour tous les projets. Une telle sonde définit à nouveau son nom et sa description à chaque démarrage ; on les modifie donc dans ces variables, et non dans l'Admin Dashboard. Une sonde personnalisée prend son nom et sa description dans le tableau de bord.
 
 ## Dépannage
 

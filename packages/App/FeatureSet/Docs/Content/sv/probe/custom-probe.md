@@ -655,7 +655,7 @@ Så länge OneUptime inte kan nås, även när sonden startar före OneUptime, b
 
 Sonden behåller också det som dess kontroller hittar under tiden, och skickar det med tidpunkten för varje kontroll. Ett resultat väntar tills det är dags för nästa kontroll av dess monitor, högst ett dygn, och utelämnas när ett nyare följer. Högst `PROBE_INGEST_MAX_QUEUE_SIZE` resultat väntar, även de bara i sondens minne.
 
-`PROBE_NAME` och `PROBE_DESCRIPTION` läses bara av sonder som registrerar sig själva med `REGISTER_PROBE_KEY`, som de sonder en självhostad installation kör för alla projekt. En anpassad sond hämtar sitt namn och sin beskrivning från instrumentpanelen.
+`PROBE_NAME` och `PROBE_DESCRIPTION` läses bara av sonder som registrerar sig själva med `REGISTER_PROBE_KEY`, som de sonder en självhostad installation kör för alla projekt. En sådan sond anger sitt namn och sin beskrivning på nytt varje gång den startar, så de ändras i de här variablerna och inte i Admin Dashboard. En anpassad sond hämtar sitt namn och sin beskrivning från instrumentpanelen.
 
 ## Felsökning
 

@@ -1,7 +1,8 @@
 //! `Probe` lifecycle hooks (`ProbeService`, `#16550`):
 //! - `on_before_create`: defaults `key` to a fresh UUID and `probeVersion` to `"1.0.0"`.
-//! - `on_before_update`: snapshots previous keys (for `ProbeKeyRefusals.rememberKeyReset`)
-//!   and detects `connectionStatus` transitions.
+//! - `on_before_update`: refuses a name or a description for a probe whose own environment sets
+//!   it, snapshots previous keys (for `ProbeKeyRefusals.rememberKeyReset`) and detects
+//!   `connectionStatus` transitions.
 //! - `on_update_success`: revokes `probe-auth-key-hash-<probeId>` with the `"revoked"`
 //!   sentinel (120s TTL) whenever `key`, `isGlobalProbe`, `projectId`, `project`, or
 //!   `deletedAt` changes; records `probe-key-reset-<probeId>` (7d TTL) on key rotation;
@@ -20,6 +21,7 @@ use super::*;
 use crate::monitor_probe::refresh_probe_flags;
 use crate::network_device_status::forget_polls_nobody_renews;
 use crate::probe_flags::{refresh_monitors_of_probe, tell_owners_of_given_monitors};
+use crate::set_by_environment::{is_held_to_the_environment, SetRecords};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -231,6 +233,11 @@ impl ModelHooks for ProbeHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        let is_held = is_held_to_the_environment(&update_by.props);
+        if let Some(pool) = ctx.service.primary_pool().filter(|_| is_held) {
+            let probes = SetRecords::global_probes(pool).await?;
+            probes.refuse_update(ctx, &mut update_by).await?;
+        }
         let mut carry = ProbeUpdateCarry::default();
 
         if update_by.data.contains_key("key") {

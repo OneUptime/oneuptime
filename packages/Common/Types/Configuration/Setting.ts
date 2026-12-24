@@ -191,8 +191,8 @@ export interface SettingDefinition {
   isReadOnce?: boolean | undefined;
   /*
    * While it is set, it decides over what the page of the Admin Dashboard
-   * at this path saved, and the page shows it without an Edit button
-   * (GLOBAL_EMAIL_*, GLOBAL_TWILIO_*).
+   * at this path saves. The page says so and offers no change of it, and a
+   * save of it is refused (GLOBAL_EMAIL_*, GLOBAL_LLM_PROVIDER_*).
    */
   overridesPage?: string | undefined;
   // A guide that says how to change it, where a change takes more than setting it.

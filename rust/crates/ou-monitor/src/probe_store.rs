@@ -156,6 +156,19 @@ pub struct GlobalProbeRegistration {
     pub description: Option<String>,
 }
 
+impl GlobalProbeRegistration {
+    /// The columns of the probe that it writes each time the probe starts, as the probe's row
+    /// keeps them: nobody is let change those, for it would not last (`ProbeHooks`).
+    fn columns(&self) -> Option<Vec<&'static str>> {
+        let sent = [("name", &self.name), ("description", &self.description)];
+        let columns: Vec<_> = sent
+            .into_iter()
+            .filter_map(|(column, value)| value.as_ref().map(|_| column))
+            .collect();
+        (!columns.is_empty()).then_some(columns)
+    }
+}
+
 /// The key is a credential: never printed.
 impl std::fmt::Debug for GlobalProbeRegistration {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1035,6 +1048,20 @@ impl PgProbeStore {
     /// which tells the owners of its monitors that it is back. The caller has
     /// checked `REGISTER_PROBE_KEY` and refused a missing or shipped probe key.
     pub async fn register_global_probe(
+        &self,
+        registration: &GlobalProbeRegistration,
+    ) -> Result<RegisteredProbe, ProbeStoreError> {
+        let registered = self.find_or_make_global_probe(registration).await?;
+        sqlx::query(r#"UPDATE "Probe" SET "setByItsEnvironment" = $2 WHERE "_id" = $1"#)
+            .bind(parse_id(&registered.id))
+            .bind(registration.columns())
+            .execute(&self.pool)
+            .await?;
+        Ok(registered)
+    }
+
+    /// The probe a registration is for, with what it sent of itself written to it.
+    async fn find_or_make_global_probe(
         &self,
         registration: &GlobalProbeRegistration,
     ) -> Result<RegisteredProbe, ProbeStoreError> {

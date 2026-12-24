@@ -5137,6 +5137,7 @@
   "Show each language's voice": "各言語の音声を表示",
   "Twilio charges extra for these voices: under {{cents}} US cents for each page's call, in any language.": "これらの音声には Twilio の追加料金がかかります。どの言語でも、呼び出しの電話 1 件あたり {{cents}} 米セント未満です。",
   "Set by {{variable}} in config.env ({{helmValue}} in the Helm chart's values). Change it there and restart OneUptime.": "config.env の {{variable}} で設定されています（Helm チャートの values では {{helmValue}}）。そこで変更してから OneUptime を再起動してください。",
+  "Set by {{variable}}": "{{variable}} で設定",
   "Calls speak with your Twilio account's default voice until this environment variable is fixed:": "この環境変数が修正されるまで、通話は Twilio アカウントのデフォルトの音声で話します:",
   "Project Call Voices": "プロジェクトの通話の音声",
   "Whether each project chooses the voice of its own calls through this server's Twilio account.": "各プロジェクトが、このサーバーの Twilio アカウントを通じた自分の通話の音声を選ぶかどうか。",

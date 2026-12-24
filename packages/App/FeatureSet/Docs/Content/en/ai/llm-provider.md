@@ -75,7 +75,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
 ```
 :::
 
-The sync is declarative: change a variable and the provider follows at the next restart; unset `GLOBAL_LLM_PROVIDER_TYPE` and the provider is removed. Global providers created by hand in the Admin Dashboard are never touched. A project can still add a provider of its own under **Project Settings → AI → LLM Providers**, and a provider the project owns always comes first.
+The sync is declarative: change a variable and the provider follows at the next restart; unset `GLOBAL_LLM_PROVIDER_TYPE` and the provider is removed. The Admin Dashboard marks this provider, and changes only what no variable sets, such as its response timeout. Global providers created by hand in the Admin Dashboard are never touched. A project can still add a provider of its own under **Project Settings → AI → LLM Providers**, and a provider the project owns always comes first.
 
 ## Supported Providers
 

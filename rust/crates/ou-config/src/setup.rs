@@ -141,6 +141,10 @@ pub struct ClickhouseCapacitySettings {
     pub pruning_target_percent: String,
 }
 
+/// The id of the LLM provider that `GLOBAL_LLM_PROVIDER_*` set up, by which the server knows it
+/// from those that people added.
+pub const GLOBAL_LLM_PROVIDER_ID: u128 = 1;
+
 /// The global LLM provider a server can start with
 /// (`StartupMigrations/SeedGlobalLlmProviderFromEnv.ts`).
 #[derive(Clone, PartialEq, Eq)]

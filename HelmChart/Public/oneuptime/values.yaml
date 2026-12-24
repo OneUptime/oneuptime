@@ -5143,9 +5143,9 @@ vllm:
   # Automatically register this vLLM server as a Global LLM Provider in
   # OneUptime, so AI features work for ALL projects with no dashboard setup.
   # Managed declaratively at startup: disabling this (or vllm.enabled) removes
-  # the auto-registered provider on the next deploy, and manual edits to its
-  # env-managed fields (name, description, type, model, base URL, API key) in the
-  # Admin Dashboard are overwritten (other fields, e.g. token cost, are kept).
+  # the auto-registered provider on the next deploy. Its name, description, type,
+  # model, base URL and API key come from here and are not changed in the Admin
+  # Dashboard; its other fields, e.g. token cost, are.
   # A project's own LLM Provider takes precedence; AI fix tasks fall back to
   # this one when a project has none. Works with billing.enabled=true and
   # outboundConnections.blockPrivateNetwork=true: they refuse private addresses

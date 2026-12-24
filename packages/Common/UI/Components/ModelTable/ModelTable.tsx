@@ -54,6 +54,10 @@ import {
   ModelFormOnBeforeUpdate,
 } from "../Forms/ModelForm";
 import ModelFormModal from "../ModelFormModal/ModelFormModal";
+import PartialEditForm, {
+  getPartialEditFormFields,
+  getStepsWithFields,
+} from "./PartialEditForm";
 import { getTwinRenameField } from "./TwinMarks";
 import BaseModelTable, {
   BaseTableProps,
@@ -662,14 +666,16 @@ const ModelTable: <TBaseModel extends BaseModel>(
 
   /*
    * What the rows' locks are worked out from that lands after the rows: the
-   * names of the labels a reason names, who owns each row, and the labels
-   * of the other records a part's rows name. The list draws its rows'
+   * names of the labels a reason names, who owns each row, the labels of
+   * the other records a part's rows name, and what the page's own reasons
+   * are worked out from (its rowLocksKey). The list draws its rows'
    * actions again when it changes (BaseModelTable's rowLocksKey), so a
    * row's menu says what its lock says now.
    */
   const rowLocksKey: string =
-    rowLabelLock || partRowRelations
+    rowLabelLock || partRowRelations || props.rowLocksKey
       ? JSON.stringify([
+          props.rowLocksKey,
           Array.from(rowLabelNames.entries()),
           rowOwnership.isRead,
           rowOwnership.result,
@@ -897,6 +903,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
             existingItems?: Array<TBaseModel> | undefined;
             editFormTitle?: string | undefined;
             duplicateValues?: FormValues<TBaseModel> | undefined;
+            partialEditForm?: PartialEditForm | undefined;
           }): ReactElement => {
             const {
               modalType,
@@ -908,6 +915,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
               existingItems,
               editFormTitle,
               duplicateValues,
+              partialEditForm,
             } = data;
 
             // The copy's form says what it does: "Duplicate Incident Owner Rule".
@@ -918,8 +926,12 @@ const ModelTable: <TBaseModel extends BaseModel>(
                 })
               : undefined;
 
-            const formFields: Array<ModelField<TBaseModel>> =
-              props.formFields || [];
+            const formFields: Array<ModelField<TBaseModel>> = partialEditForm
+              ? getPartialEditFormFields(
+                  props.formFields || [],
+                  partialEditForm.columnsLeftOut,
+                )
+              : props.formFields || [];
 
             const shownFormFields: Array<ModelField<TBaseModel>> =
               duplicateValues
@@ -968,7 +980,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
                     ? props.duplicateFormDescription
                     : modalType === ModalType.Create
                       ? props.createFormDescription
-                      : undefined
+                      : partialEditForm?.description
                 }
                 submitButtonStyleType={
                   modalType === ModalType.Create
@@ -1015,7 +1027,9 @@ const ModelTable: <TBaseModel extends BaseModel>(
                   modelType: props.modelType,
                   id: `create-${formKey}-from`,
                   fields: shownFormFields,
-                  steps: props.formSteps || [],
+                  steps: partialEditForm
+                    ? getStepsWithFields(props.formSteps || [], shownFormFields)
+                    : props.formSteps || [],
                   formType:
                     modalType === ModalType.Create
                       ? FormType.Create
@@ -1039,7 +1053,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
                   alsoReadColumns:
                     modalType === ModalType.Edit
                       ? [
-                          ...getColumnsLeftOffEditForm(props.formFields),
+                          ...getColumnsLeftOffEditForm(formFields),
                           ...editFormAlsoReads,
                         ]
                       : undefined,

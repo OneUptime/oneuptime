@@ -5137,6 +5137,7 @@
   "Show each language's voice": "Mostra la voce di ogni lingua",
   "Twilio charges extra for these voices: under {{cents}} US cents for each page's call, in any language.": "Twilio addebita un supplemento per queste voci: meno di {{cents}} centesimi di dollaro per ogni chiamata di reperibilità, in qualsiasi lingua.",
   "Set by {{variable}} in config.env ({{helmValue}} in the Helm chart's values). Change it there and restart OneUptime.": "Impostato da {{variable}} in config.env ({{helmValue}} nei valori del chart Helm). Modificalo lì e riavvia OneUptime.",
+  "Set by {{variable}}": "Impostato da {{variable}}",
   "Calls speak with your Twilio account's default voice until this environment variable is fixed:": "Le chiamate parlano con la voce predefinita del tuo account Twilio finché questa variabile d'ambiente non viene corretta:",
   "Project Call Voices": "Voci dei progetti",
   "Whether each project chooses the voice of its own calls through this server's Twilio account.": "Se ogni progetto sceglie la voce delle proprie chiamate tramite l'account Twilio di questo server.",

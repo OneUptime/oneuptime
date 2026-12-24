@@ -82,6 +82,7 @@ pub mod reauthentication;
 pub mod retired_cloud_metrics;
 pub mod saas_analytics;
 pub mod server_config;
+mod set_by_environment;
 mod set_up_with_record;
 pub mod setup_checklist;
 pub mod shown_image_access;
@@ -430,6 +431,7 @@ fn build_api_subrouter() -> Router<Arc<CoreDomainState>> {
         .merge(product_feedback::routes())
         .merge(telemetry_usage::routes())
         .merge(telemetry_ingestion_budget::routes())
+        .merge(set_by_environment::routes())
 }
 
 // ============================================================================

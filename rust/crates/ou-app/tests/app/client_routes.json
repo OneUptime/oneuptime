@@ -3022,6 +3022,13 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/api/llm-provider/set-by-environment",
+      "callers": [
+        "packages/App/FeatureSet/AdminDashboard/src/Components/SetByEnvironment/useRowsSetByEnvironment.tsx"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/llm-provider/test",
       "callers": [
@@ -4586,6 +4593,13 @@
         "packages/App/FeatureSet/Dashboard/src/Components/Network/useNetworkProbes.ts",
         "packages/App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorProbes.tsx",
         "packages/App/FeatureSet/Dashboard/src/Utils/Probe.ts"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/probe/set-by-environment",
+      "callers": [
+        "packages/App/FeatureSet/AdminDashboard/src/Components/SetByEnvironment/useRowsSetByEnvironment.tsx"
       ]
     },
     {

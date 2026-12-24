@@ -1,6 +1,10 @@
+import useRowsSetByEnvironment, {
+  RowsSetByEnvironment,
+} from "../../../Components/SetByEnvironment/useRowsSetByEnvironment";
 import AdminModelAPI from "../../../Utils/ModelAPI";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import { LLM_PROVIDER } from "../../../Utils/SetByEnvironment";
 import DashboardSideMenu from "../SideMenu";
 import Route from "Common/Types/API/Route";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
@@ -15,10 +19,12 @@ import {
 } from "Common/UI/Components/AI/LlmProviderFormFields";
 import { getLlmProviderShownModelName } from "Common/UI/Components/AI/LlmProviderFormCopy";
 import LlmProviderTypeLabel from "Common/UI/Components/AI/LlmProviderTypeLabel";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Page from "Common/UI/Components/Page/Page";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import LlmProvider from "Common/Models/DatabaseModels/LlmProvider";
 import React, { FunctionComponent, ReactElement, useState } from "react";
@@ -31,6 +37,12 @@ const Settings: FunctionComponent = (): ReactElement => {
 
   // The global provider whose Test dialog is open.
   const [testedProviderId, setTestedProviderId] = useState<string | null>(null);
+
+  // The provider of GLOBAL_LLM_PROVIDER_*, which is changed and removed there.
+  const setByEnvironment: RowsSetByEnvironment = useRowsSetByEnvironment({
+    by: LLM_PROVIDER,
+    route: "/llm-provider/set-by-environment",
+  });
 
   return (
     <Page
@@ -77,6 +89,10 @@ const Settings: FunctionComponent = (): ReactElement => {
         isDeleteable={true}
         isEditable={true}
         isCreateable={true}
+        onFetchSuccess={setByEnvironment.read}
+        rowLocksKey={setByEnvironment.key}
+        getDeleteDisabledReason={setByEnvironment.getReason}
+        getPartialEditForm={setByEnvironment.getPartialEditForm}
         actionButtons={[
           {
             title: "Test",
@@ -148,6 +164,17 @@ const Settings: FunctionComponent = (): ReactElement => {
             },
             title: "Name",
             type: FieldType.Text,
+            // A mark beside the name: the name reads its own way, the cell the page's.
+            getLineText: drawsItsOwnLines,
+            getElement: (item: LlmProvider): ReactElement => {
+              return setByEnvironment.withMark(
+                item,
+                <IsolatedLine
+                  text={item.name || ""}
+                  className="min-w-0 overflow-hidden text-ellipsis [overflow-wrap:anywhere]"
+                />,
+              );
+            },
           },
           {
             field: {

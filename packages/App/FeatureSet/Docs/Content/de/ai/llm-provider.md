@@ -75,7 +75,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
 ```
 :::
 
-Die Synchronisierung ist deklarativ: Ändern Sie eine Variable, und der Anbieter folgt beim nächsten Neustart; entfernen Sie `GLOBAL_LLM_PROVIDER_TYPE`, und der Anbieter wird entfernt. Von Hand im Admin Dashboard angelegte globale Anbieter werden nie angerührt. Ein Projekt kann trotzdem unter **Projekteinstellungen → KI → LLM-Anbieter** einen eigenen Anbieter hinzufügen, und ein Anbieter, der dem Projekt gehört, hat immer Vorrang.
+Die Synchronisierung ist deklarativ: Ändern Sie eine Variable, und der Anbieter folgt beim nächsten Neustart; entfernen Sie `GLOBAL_LLM_PROVIDER_TYPE`, und der Anbieter wird entfernt. Das Admin Dashboard kennzeichnet diesen Anbieter, und dort ändern Sie nur, was keine Variable festlegt, etwa das Antwort-Timeout. Von Hand im Admin Dashboard angelegte globale Anbieter werden nie angerührt. Ein Projekt kann trotzdem unter **Projekteinstellungen → KI → LLM-Anbieter** einen eigenen Anbieter hinzufügen, und ein Anbieter, der dem Projekt gehört, hat immer Vorrang.
 
 ## Unterstützte Anbieter
 

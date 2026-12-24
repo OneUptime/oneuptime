@@ -75,7 +75,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
 ```
 :::
 
-De synchronisatie is declaratief: wijzig een variabele en de provider volgt bij de volgende herstart; verwijder `GLOBAL_LLM_PROVIDER_TYPE` en de provider wordt verwijderd. Globale providers die met de hand in het Admin Dashboard zijn aangemaakt, worden nooit aangeraakt. Een project kan nog steeds een eigen provider toevoegen onder **Projectinstellingen → AI → LLM-providers**, en een provider die van het project is, gaat altijd voor.
+De synchronisatie is declaratief: wijzig een variabele en de provider volgt bij de volgende herstart; verwijder `GLOBAL_LLM_PROVIDER_TYPE` en de provider wordt verwijderd. Het Admin Dashboard markeert deze provider, en alleen wat geen variabele instelt, zoals de antwoordtime-out, wordt daar gewijzigd. Globale providers die met de hand in het Admin Dashboard zijn aangemaakt, worden nooit aangeraakt. Een project kan nog steeds een eigen provider toevoegen onder **Projectinstellingen → AI → LLM-providers**, en een provider die van het project is, gaat altijd voor.
 
 ## Ondersteunde providers
 

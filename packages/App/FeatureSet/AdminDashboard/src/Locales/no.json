@@ -5137,6 +5137,7 @@
   "Show each language's voice": "Vis stemmen for hvert språk",
   "Twilio charges extra for these voices: under {{cents}} US cents for each page's call, in any language.": "Twilio tar ekstra betalt for disse stemmene: under {{cents}} amerikanske cent per vaktanrop, på alle språk.",
   "Set by {{variable}} in config.env ({{helmValue}} in the Helm chart's values). Change it there and restart OneUptime.": "Angitt med {{variable}} i config.env ({{helmValue}} i Helm-chartets verdier). Endre det der og start OneUptime på nytt.",
+  "Set by {{variable}}": "Angitt med {{variable}}",
   "Calls speak with your Twilio account's default voice until this environment variable is fixed:": "Anrop snakker med standardstemmen til Twilio-kontoen din til denne miljøvariabelen er rettet:",
   "Project Call Voices": "Prosjektenes stemmer",
   "Whether each project chooses the voice of its own calls through this server's Twilio account.": "Om hvert prosjekt velger stemmen for sine egne anrop gjennom Twilio-kontoen til denne serveren.",
