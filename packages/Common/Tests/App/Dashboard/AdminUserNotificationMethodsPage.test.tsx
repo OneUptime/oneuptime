@@ -1385,6 +1385,48 @@ describe("removing a method", () => {
     expect(rowButtonLabels(webhookRow)).toEqual(["Remove"]);
     expect(moreButtonFor(webhookRow)).toBeNull();
   });
+
+  // The space in its name is written as an address writes one (#18759).
+  test("a Microsoft Teams method is removed, and the dialog says what that costs", async () => {
+    const teamsMethodId: string = "60000000-0000-4000-8000-000000000004";
+
+    respondWithMethods([
+      methodJson({
+        methodId: teamsMethodId,
+        methodType: "Microsoft Teams",
+        maskedIdentifier: "ja•••",
+        isVerified: true,
+        isAdminAddable: false,
+        leakedRawValue: RAW_EMAIL,
+      }),
+    ]);
+    await renderPage();
+
+    respondWithDeletionImpact({
+      rulesDeletedCount: 2,
+      coverageLostCount: 0,
+      verifiedMethodCountAfterDeletion: 1,
+      reachability: "Reachable",
+      isFallbackEnabled: true,
+      isTruncated: false,
+    });
+    fireEvent.click(within(rowFor("ja•••")).getByText("Remove"));
+
+    const preview: HTMLElement = await screen.findByTestId("deletion-preview");
+    expect(preview.textContent).toContain(
+      "2 notification rules will be deleted",
+    );
+
+    fireEvent.click(within(modal()).getByText("Remove"));
+
+    await waitFor((): void => {
+      expect(apiDeleteMock).toHaveBeenCalled();
+    });
+
+    expect(String(apiDeleteMock.mock.calls[0]![0].url)).toContain(
+      `/user/${TARGET_USER_ID_STRING}/Microsoft%20Teams/${teamsMethodId}`,
+    );
+  });
 });
 
 describe("resending a verification code", () => {

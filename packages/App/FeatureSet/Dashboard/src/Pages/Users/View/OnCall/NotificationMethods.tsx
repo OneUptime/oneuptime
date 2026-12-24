@@ -420,6 +420,13 @@ const UserViewNotificationMethods: FunctionComponent<
 
   const baseRoute: string = `/user-notification-method-admin/user/${userId.toString()}`;
 
+  // The kind can hold a space ("Microsoft Teams"), which a Route refuses (#18759).
+  const getMethodRoute: (method: AdminMethodWire) => string = (
+    method: AdminMethodWire,
+  ): string => {
+    return `${baseRoute}/${encodeURIComponent(method.methodType)}/${method.methodId}`;
+  };
+
   const loadMethods: () => Promise<void> = async (): Promise<void> => {
     try {
       setIsLoading(true);
@@ -551,7 +558,7 @@ const UserViewNotificationMethods: FunctionComponent<
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.put<JSONObject>({
           url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `${baseRoute}/${methodToReplace.methodType}/${methodToReplace.methodId}`,
+            getMethodRoute(methodToReplace),
           ),
           data: {
             value: values.value || "",
@@ -593,7 +600,7 @@ const UserViewNotificationMethods: FunctionComponent<
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.get<JSONObject>({
           url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `${baseRoute}/${method.methodType}/${method.methodId}/deletion-impact`,
+            `${getMethodRoute(method)}/deletion-impact`,
           ),
           headers: ModelAPI.getCommonHeaders(),
         });
@@ -629,7 +636,7 @@ const UserViewNotificationMethods: FunctionComponent<
       const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.delete<JSONObject>({
           url: URL.fromString(APP_API_URL.toString()).addRoute(
-            `${baseRoute}/${methodToDelete.methodType}/${methodToDelete.methodId}`,
+            getMethodRoute(methodToDelete),
           ),
           headers: ModelAPI.getCommonHeaders(),
         });
@@ -667,7 +674,7 @@ const UserViewNotificationMethods: FunctionComponent<
         const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
           await API.post<JSONObject>({
             url: URL.fromString(APP_API_URL.toString()).addRoute(
-              `${baseRoute}/${resendMethod.methodType}/${resendMethod.methodId}/resend-verification-code`,
+              `${getMethodRoute(resendMethod)}/resend-verification-code`,
             ),
             data: {},
             headers: ModelAPI.getCommonHeaders(),
