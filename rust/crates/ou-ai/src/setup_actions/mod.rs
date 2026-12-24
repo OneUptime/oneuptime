@@ -36,6 +36,7 @@ pub mod status_page;
 pub mod website;
 pub mod words;
 pub mod workflow;
+pub mod workflow_change;
 
 use std::sync::Arc;
 
@@ -52,6 +53,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::ask_ai::page_context::PageContext;
+use crate::ask_ai::records_seen::RecordSeen;
 use crate::llm::LLMToolDefinition;
 use crate::service::ProjectLlm;
 use words::{CardWords, Sentence};
@@ -95,6 +97,9 @@ pub struct SetupActionContext {
     /// The projects' AI service, which an investigation is started for; none while the server
     /// has none.
     pub project_llm: Option<Arc<dyn ProjectLlm>>,
+    /// What the conversation has shown the model of the records its actions change
+    /// (`ToolContext.recordsSeen`); none where nobody keeps that, outside Ask AI's chat.
+    pub records_seen: Option<Vec<RecordSeen>>,
 }
 
 /// The conversation an action is asked for in, with what the answer being written has read and
@@ -146,6 +151,19 @@ pub struct Prepared {
     pub arguments: Map<String, Value>,
     /// What its card says. Without a title of the prepare's own, the action's title stands.
     pub words: CardWords,
+    /// Set when it would undo what was saved after the model last saw the record: it is then
+    /// made only once a person approved it, whatever the permission mode
+    /// (`notRunWithoutApproval`).
+    pub not_run_without_approval: Option<NotRunWithoutApproval>,
+}
+
+/// Why an action was not made without a person's approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotRunWithoutApproval {
+    /// What the model is told instead of a result.
+    pub told_model: String,
+    /// What the answer's record of the action says of it.
+    pub summary: &'static str,
 }
 
 /// Why a call was refused (`AIToolRefusal`).
@@ -208,6 +226,8 @@ pub struct ActionResult {
     pub citation_target: Option<Value>,
     /// The card it leaves under the answer (`widget`, `WidgetBuilder.actionCard`).
     pub card: Option<cards::ActionCard>,
+    /// What the model has seen of the record it made or changed (`recordSeen`).
+    pub record_seen: Option<RecordSeen>,
 }
 
 /// Why an action failed when it ran.

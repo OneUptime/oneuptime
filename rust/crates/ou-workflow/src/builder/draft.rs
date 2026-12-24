@@ -7,7 +7,9 @@
 //! ([`check_workflow_draft`]): a graph with those in it cannot run. What it only leaves
 //! unfinished, such as a webhook URL to fill in, is for the Builder's own checks to say
 //! afterwards ([`super::lint`]). The graph is built in the shape the Builder saves, its steps
-//! laid out as a template's are ([`build_graph_from_draft`]).
+//! laid out as a template's are ([`build_graph_from_draft`]). Built over the graph it changes
+//! ([`build_graph_over`]), a step that stays keeps its card, and every setting the draft does
+//! not write.
 
 use std::collections::{HashMap, HashSet};
 
@@ -105,9 +107,94 @@ pub fn read_workflow_draft(args: &Map<String, Value>) -> WorkflowDraft {
     }
 }
 
-/// A step's outputs by its settings (`getStepOutputs`).
-fn step_outputs(component: &Component, step: &WorkflowDraftStep) -> Vec<Port> {
-    component_out_ports(component, step.arguments.as_ref().unwrap_or(&Map::new()))
+/// The steps of the graph a draft changes, by their ids, without what only stands in for a
+/// trigger (`readGraphNodes`), and its connections as they are saved.
+#[derive(Debug)]
+struct GraphChanged<'a> {
+    nodes_by_step_id: HashMap<&'a str, &'a Value>,
+    edges: &'a [Value],
+}
+
+impl<'a> GraphChanged<'a> {
+    fn read(graph: Option<&'a Value>) -> Self {
+        let list = |key: &str| {
+            graph
+                .and_then(|graph| graph.get(key))
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+        };
+        let nodes_by_step_id = list("nodes")
+            .iter()
+            .filter(|node| {
+                node.pointer("/data/nodeType").and_then(Value::as_str) != Some("PlaceholderNode")
+            })
+            .filter_map(|node| {
+                let step_id = node.pointer("/data/id").and_then(Value::as_str)?;
+                (!step_id.is_empty()).then_some((step_id, node))
+            })
+            .collect();
+        Self {
+            nodes_by_step_id,
+            edges: list("edges"),
+        }
+    }
+
+    /// The saved step a draft's step is: of the same id and the same component.
+    fn node_of(&self, step: &WorkflowDraftStep) -> Option<&'a Value> {
+        self.nodes_by_step_id
+            .get(step.id.as_str())
+            .copied()
+            .filter(|node| {
+                node.pointer("/data/metadataId").and_then(Value::as_str)
+                    == Some(step.component_id.as_str())
+            })
+    }
+
+    /// The settings that step is saved with.
+    fn settings_of(&self, step: &WorkflowDraftStep) -> Option<&'a Map<String, Value>> {
+        self.node_of(step)?
+            .pointer("/data/arguments")
+            .and_then(Value::as_object)
+    }
+
+    /// Where that step's card is.
+    fn place_of(&self, step: &WorkflowDraftStep) -> Option<(f64, f64)> {
+        let position = self.node_of(step)?.get("position")?;
+        Some((position.get("x")?.as_f64()?, position.get("y")?.as_f64()?))
+    }
+
+    /// The id of the connection that leaves `source` by `output` for `target`.
+    fn edge_id(&self, source: &str, output: &str, target: &str) -> Option<String> {
+        let is = |edge: &Value, key: &str, value: &str| {
+            edge.get(key).and_then(Value::as_str) == Some(value)
+        };
+        self.edges
+            .iter()
+            .find(|edge| {
+                is(edge, "source", source)
+                    && is(edge, "target", target)
+                    && is(edge, "sourceHandle", output)
+            })?
+            .get("id")?
+            .as_str()
+            .map(str::to_string)
+    }
+}
+
+/// A step's outputs by its settings (`getStepOutputs`): the ones the draft gives, or, left out
+/// of a step that exists, the ones it is `saved` with, which it keeps.
+fn step_outputs(
+    component: &Component,
+    step: &WorkflowDraftStep,
+    saved: &GraphChanged<'_>,
+) -> Vec<Port> {
+    let none = Map::new();
+    let settings = step
+        .arguments
+        .as_ref()
+        .or_else(|| saved.settings_of(step))
+        .unwrap_or(&none);
+    component_out_ports(component, settings)
 }
 
 /// The output a connection leaves by (`getConnectionOutput`): the one it names, or - naming
@@ -142,6 +229,13 @@ fn is_step_id(id: &str) -> bool {
 /// What is wrong with a draft, in words that say what to do instead
 /// (`checkWorkflowDraft`): its graph cannot be built until each is fixed. Empty when it can.
 pub fn check_workflow_draft(draft: &WorkflowDraft) -> Vec<String> {
+    check_workflow_draft_over(draft, None)
+}
+
+/// [`check_workflow_draft`] of a draft that changes `graph`: a step that leaves its settings out
+/// has the outputs of the ones it is saved with, a Switch / Case's cases among them.
+pub fn check_workflow_draft_over(draft: &WorkflowDraft, graph: Option<&Value>) -> Vec<String> {
+    let saved = GraphChanged::read(graph);
     let steps = &draft.steps;
     if steps.is_empty() {
         return vec![
@@ -236,7 +330,7 @@ pub fn check_workflow_draft(draft: &WorkflowDraft) -> Vec<String> {
         let Some(from_component) = components_by_step_id.get(from.id.as_str()) else {
             continue;
         };
-        let outputs = step_outputs(from_component, from);
+        let outputs = step_outputs(from_component, from, &saved);
         let output_names = names_of(outputs.iter().map(|port| port.id.as_str()));
         match connection_output(connection, &outputs) {
             None => problems.push(format!(
@@ -343,13 +437,15 @@ fn js_round(value: f64) -> f64 {
 
 /// Where the steps go, as a template's are (`layOutSteps`): from the trigger down, each under
 /// the output that leads to it, moved along its row when another card is there; a step
-/// nothing leads to under them all, where it can be seen and connected. Kept in the order
-/// each was placed, which decides the card that is in the way.
+/// nothing leads to under them all, where it can be seen and connected. The ones already
+/// `placed` stay where they are. Kept in the order each was placed, which decides the card that
+/// is in the way.
 fn lay_out_steps(
     draft: &WorkflowDraft,
     outputs_by_connection: &HashMap<usize, String>,
     metadata_id_by_step_id: &HashMap<&str, &str>,
     trigger_step_id: Option<&str>,
+    mut placed: Vec<(String, (f64, f64))>,
 ) -> Vec<(String, (f64, f64))> {
     let width_of = |step_id: &str| {
         template_card_shape(
@@ -360,7 +456,6 @@ fn lay_out_steps(
         )
         .width
     };
-    let mut placed: Vec<(String, (f64, f64))> = Vec::new();
     let place_of = |placed: &[(String, (f64, f64))], step_id: &str| {
         placed
             .iter()
@@ -379,7 +474,7 @@ fn lay_out_steps(
             })
             .map(|(other, place)| (other.clone(), *place))
     };
-    if let Some(trigger) = trigger_step_id {
+    if let Some(trigger) = trigger_step_id.filter(|id| place_of(&placed, id).is_none()) {
         placed.push((trigger.to_string(), TEMPLATE_START));
     }
     let mut queue: std::collections::VecDeque<String> = draft
@@ -449,16 +544,24 @@ fn is_read_back_hidden(value: &Value) -> bool {
     value.as_str() == Some(HIDDEN_SECRET_VALUE) || text.contains(REDACTED_VALUE_MARK)
 }
 
-/// A new step's settings as the Builder stores them (`getStoredArguments`): what is JSON as its
-/// editor's text, and nothing that only reads as it was hidden.
-fn stored_arguments(step: &WorkflowDraftStep, component: &Component) -> Map<String, Value> {
+/// A step's settings as the Builder stores them (`getStoredArguments`): what is JSON as its
+/// editor's text, and what only reads as it was hidden as it is `saved`, or left out where
+/// nothing is. A step that leaves its settings out keeps the saved ones.
+fn stored_arguments(
+    step: &WorkflowDraftStep,
+    component: &Component,
+    saved: Option<&Map<String, Value>>,
+) -> Map<String, Value> {
     let Some(arguments) = &step.arguments else {
-        return Map::new();
+        return saved.cloned().unwrap_or_default();
     };
     arguments
         .iter()
-        .filter(|(_, value)| !is_read_back_hidden(value))
-        .map(|(argument_id, value)| {
+        .filter_map(|(argument_id, value)| {
+            if is_read_back_hidden(value) {
+                let kept = saved.and_then(|saved| saved.get(argument_id))?;
+                return Some((argument_id.clone(), kept.clone()));
+            }
             let is_json_text = component.argument(argument_id).is_some_and(|argument| {
                 JSON_TEXT_INPUT_TYPES.contains(&argument.input_type.as_str())
             });
@@ -468,7 +571,7 @@ fn stored_arguments(step: &WorkflowDraftStep, component: &Component) -> Map<Stri
                 }
                 other => other.clone(),
             };
-            (argument_id.clone(), stored)
+            Some((argument_id.clone(), stored))
         })
         .collect()
 }
@@ -492,6 +595,20 @@ pub fn build_graph_from_draft(
     draft: &WorkflowDraft,
     generate_id: &mut dyn FnMut() -> String,
 ) -> Value {
+    build_graph_over(draft, None, generate_id)
+}
+
+/// The graph of a draft that has passed [`check_workflow_draft_over`], built over the `graph` it
+/// changes (`buildGraphFromDraft` with an `existingGraph`). A step of it with the same id and
+/// component keeps what the canvas knows it by, its place among it, and its settings where the
+/// draft leaves them out or writes them back hidden; every other step is new, and goes where no
+/// card is.
+pub fn build_graph_over(
+    draft: &WorkflowDraft,
+    graph: Option<&Value>,
+    generate_id: &mut dyn FnMut() -> String,
+) -> Value {
+    let saved = GraphChanged::read(graph);
     let mut metadata_id_by_step_id: HashMap<&str, &str> = HashMap::new();
     let mut trigger_step_id: Option<&str> = None;
     for step in &draft.steps {
@@ -510,15 +627,22 @@ pub fn build_graph_from_draft(
         if let (Some(from), Some(component)) = (from, component) {
             outputs_by_connection.insert(
                 index,
-                connection_output(connection, &step_outputs(component, from)).unwrap_or_default(),
+                connection_output(connection, &step_outputs(component, from, &saved))
+                    .unwrap_or_default(),
             );
         }
     }
+    let kept_places = draft
+        .steps
+        .iter()
+        .filter_map(|step| Some((step.id.clone(), saved.place_of(step)?)))
+        .collect();
     let placed = lay_out_steps(
         draft,
         &outputs_by_connection,
         &metadata_id_by_step_id,
         trigger_step_id,
+        kept_places,
     );
 
     let mut node_id_by_step_id: HashMap<&str, String> = HashMap::new();
@@ -527,8 +651,16 @@ pub fn build_graph_from_draft(
         let Some(component) = catalog().component(&step.component_id) else {
             continue;
         };
-        let node_id = generate_id();
-        let internal_id = generate_id();
+        let kept = |path: &str| {
+            saved
+                .node_of(step)
+                .and_then(|node| node.pointer(path))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+        };
+        let node_id = kept("/id").unwrap_or_else(&mut *generate_id);
+        let internal_id = kept("/data/internalId").unwrap_or_else(&mut *generate_id);
         node_id_by_step_id.insert(step.id.as_str(), node_id.clone());
         let (x, y) = placed
             .iter()
@@ -546,7 +678,11 @@ pub fn build_graph_from_draft(
                 "metadataId": step.component_id,
                 "internalId": internal_id,
                 "error": "",
-                "arguments": Value::Object(stored_arguments(step, component)),
+                "arguments": Value::Object(stored_arguments(
+                    step,
+                    component,
+                    saved.settings_of(step),
+                )),
                 "returnValues": {},
             },
         }));
@@ -568,8 +704,11 @@ pub fn build_graph_from_draft(
         if !seen.insert((source.clone(), source_handle.clone(), target.clone())) {
             continue;
         }
+        let edge_id = saved
+            .edge_id(source, &source_handle, target)
+            .unwrap_or_else(&mut *generate_id);
         edges.push(json!({
-            "id": generate_id(),
+            "id": edge_id,
             "source": source,
             "target": target,
             "sourceHandle": source_handle,
@@ -723,6 +862,137 @@ mod tests {
         assert_eq!(edges[0]["targetHandle"], "in");
         assert_eq!(edges[1]["sourceHandle"], "success");
         assert_eq!(edges[1]["id"], "id-10");
+    }
+
+    /// A saved workflow: a trigger, a step with a secret, and the one it leads to, whose cards
+    /// somebody moved.
+    fn saved_graph() -> Value {
+        let card = |node_id: &str, x: f64, y: i64, data: Value| {
+            let mut data = data;
+            data["nodeType"] = json!("Node");
+            data["internalId"] = json!(format!("internal-{node_id}"));
+            json!({ "id": node_id, "type": "node", "position": { "x": x, "y": y }, "data": data })
+        };
+        json!({
+            "nodes": [
+                card("n1", 40.5, 10, json!({ "id": "start", "metadataId": "manual", "arguments": {} })),
+                card("n2", 40.0, 230, json!({
+                    "id": "tell",
+                    "metadataId": "slack-send-message-to-channel",
+                    "arguments": { "webhook-url": "https://example.com/secret", "text": "Hello" }
+                })),
+                card("n3", 40.0, 450, json!({ "id": "note", "metadataId": "log", "arguments": { "value": "a" } }))
+            ],
+            "edges": [
+                { "id": "e1", "source": "n1", "target": "n2", "sourceHandle": "success", "targetHandle": "in" },
+                { "id": "e2", "source": "n2", "target": "n3", "sourceHandle": "success", "targetHandle": "in" }
+            ]
+        })
+    }
+
+    #[test]
+    fn a_step_that_stays_keeps_its_card_and_what_the_draft_does_not_write() {
+        let saved = saved_graph();
+        let read = draft(json!({
+            "steps": [
+                { "id": "start", "componentId": "manual" },
+                { "id": "tell", "componentId": "slack-send-message-to-channel", "arguments": {
+                    "webhook-url": "[hidden]", "text": "Good morning"
+                } },
+                { "id": "note", "componentId": "log" },
+                { "id": "more", "componentId": "log", "arguments": { "value": "b" } }
+            ],
+            "connections": [
+                { "from": "start", "to": "tell" },
+                { "from": "tell", "to": "note", "fromOutput": "success" },
+                { "from": "tell", "to": "more", "fromOutput": "error" }
+            ]
+        }));
+        assert!(check_workflow_draft_over(&read, Some(&saved)).is_empty());
+        let graph = build_graph_over(&read, Some(&saved), &mut ids());
+        for index in 0..3 {
+            assert_eq!(graph["nodes"][index]["id"], saved["nodes"][index]["id"]);
+            assert_eq!(
+                graph["nodes"][index]["position"]["y"],
+                saved["nodes"][index]["position"]["y"]
+            );
+            assert_eq!(
+                graph["nodes"][index]["data"]["internalId"],
+                saved["nodes"][index]["data"]["internalId"]
+            );
+        }
+        assert_eq!(graph["nodes"][0]["position"], json!({ "x": 40.5, "y": 10 }));
+        assert_eq!(
+            graph["nodes"][1]["data"]["arguments"],
+            json!({ "webhook-url": "https://example.com/secret", "text": "Good morning" })
+        );
+        assert_eq!(
+            graph["nodes"][2]["data"]["arguments"],
+            json!({ "value": "a" })
+        );
+        // The new step is the only one with an id of its own, and no card is under it.
+        assert_eq!(graph["nodes"][3]["id"], "id-1");
+        assert_eq!(graph["nodes"][3]["position"], json!({ "x": 336, "y": 450 }));
+        assert_eq!(graph["edges"][0]["id"], "e1");
+        assert_eq!(graph["edges"][1]["id"], "e2");
+        assert_eq!(graph["edges"][2]["id"], "id-3");
+        assert_eq!(graph["edges"][2]["source"], "n2");
+        assert_eq!(graph["edges"][2]["target"], "id-1");
+    }
+
+    #[test]
+    fn a_step_of_another_component_is_a_new_one() {
+        let saved = saved_graph();
+        let read = draft(json!({
+            "steps": [
+                { "id": "start", "componentId": "manual" },
+                { "id": "tell", "componentId": "log", "arguments": { "value": "[hidden]" } }
+            ],
+            "connections": [{ "from": "start", "to": "tell" }]
+        }));
+        let graph = build_graph_over(&read, Some(&saved), &mut ids());
+        assert_eq!(graph["nodes"][0]["id"], "n1");
+        assert_eq!(graph["nodes"][1]["id"], "id-1");
+        assert_eq!(graph["nodes"][1]["data"]["arguments"], json!({}));
+        assert_eq!(graph["edges"][0]["id"], "id-3");
+    }
+
+    #[test]
+    fn a_switch_whose_settings_are_left_out_keeps_the_outputs_of_its_cases() {
+        let saved = json!({
+            "nodes": [
+                { "id": "n1", "data": { "id": "start", "nodeType": "Node", "metadataId": "manual" } },
+                { "id": "n2", "data": {
+                    "id": "route", "nodeType": "Node", "metadataId": "switch",
+                    "arguments": { "value": "x", "cases": [
+                        { "id": "low", "comparison": "<", "value": "5" }
+                    ] }
+                } }
+            ],
+            "edges": []
+        });
+        let read = draft(json!({
+            "steps": [
+                { "id": "start", "componentId": "manual" },
+                { "id": "route", "componentId": "switch" },
+                { "id": "note", "componentId": "log" }
+            ],
+            "connections": [
+                { "from": "start", "to": "route" },
+                { "from": "route", "to": "note", "fromOutput": "low" }
+            ]
+        }));
+        assert_eq!(
+            check_workflow_draft(&read),
+            ["\"route\" has no output \"low\". It has: default."]
+        );
+        assert!(check_workflow_draft_over(&read, Some(&saved)).is_empty());
+        let graph = build_graph_over(&read, Some(&saved), &mut ids());
+        assert_eq!(graph["edges"][1]["sourceHandle"], "low");
+        assert_eq!(
+            graph["nodes"][1]["data"]["arguments"],
+            saved["nodes"][1]["data"]["arguments"]
+        );
     }
 
     #[test]

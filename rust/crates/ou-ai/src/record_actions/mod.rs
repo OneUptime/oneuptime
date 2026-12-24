@@ -205,6 +205,7 @@ impl SetupAction for RecordAction {
                         ..CardWords::default()
                     },
                     arguments: args,
+                    not_run_without_approval: None,
                 }
             }
         }
@@ -390,6 +391,7 @@ fn answer(
         citation,
         citation_target,
         card: Some(card),
+        record_seen: None,
     }
 }
 

@@ -5,6 +5,7 @@
 
 mod mcp_changes;
 mod pull_requests;
+mod workflow_changes;
 
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
@@ -179,7 +180,7 @@ impl ProjectLlm for ScriptedProjectLlm {
             Reply::Call(tool, arguments) => Ok(logged(
                 &request,
                 "",
-                Some(vec![scripted_call(tool, arguments)]),
+                Some(vec![scripted_call(&request, tool, arguments)]),
             )),
             Reply::Calls(calls) => Ok(logged(
                 &request,
@@ -187,7 +188,7 @@ impl ProjectLlm for ScriptedProjectLlm {
                 Some(
                     calls
                         .into_iter()
-                        .map(|(tool, arguments)| scripted_call(tool, arguments))
+                        .map(|(tool, arguments)| scripted_call(&request, tool, arguments))
                         .collect(),
                 ),
             )),
@@ -195,10 +196,20 @@ impl ProjectLlm for ScriptedProjectLlm {
     }
 }
 
-/// A call of `tool` the scripted model makes, with these arguments (JSON).
-fn scripted_call(tool: &str, arguments: &str) -> LLMToolCall {
+/// A call of `tool` the scripted model makes in answer to `request`, with these arguments
+/// (JSON). Its id is one no earlier call of the turn has: `call-<tool>`, then `call-<tool>-2`.
+fn scripted_call(request: &AiLogRequest, tool: &str, arguments: &str) -> LLMToolCall {
+    let earlier = request
+        .messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter().flatten())
+        .filter(|call| call.name == tool)
+        .count();
     LLMToolCall {
-        id: format!("call-{tool}"),
+        id: match earlier {
+            0 => format!("call-{tool}"),
+            _ => format!("call-{tool}-{}", earlier + 1),
+        },
         name: tool.to_string(),
         arguments: serde_json::from_str::<Value>(arguments)
             .ok()

@@ -27,6 +27,8 @@ use ou_db_pg::{
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::record_defaults::told;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const BASE_SHA: &str = "1111111111111111111111111111111111111111";
@@ -906,15 +908,16 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         json!("Completed")
     );
 
-    let wfs = call_json(
+    let wfs = told(
         &exec,
         project_id,
         "query_workflows",
         json!({ "workflowId": workflow_id.to_string(), "includeSteps": true }),
     )
     .await?;
-    assert_eq!(wfs["rows"][0]["stepCount"], json!(1));
-    assert_eq!(wfs["rows"][0]["recentRuns"][0]["status"], json!("Success"));
+    assert!(wfs.contains("name=Escalate P1"), "{wfs}");
+    assert!(wfs.contains("status=Success"), "{wfs}");
+    assert!(wfs.contains(r#""componentId":"webhook""#), "{wfs}");
 
     // query_teams: accepted members only
     let teams = call_json(
@@ -1135,9 +1138,10 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         call_json(&exec, project_id, "query_runbooks", json!({})).await?["count"],
         json!(1)
     );
-    assert_eq!(
-        call_json(&exec, project_id, "query_workflows", json!({})).await?["count"],
-        json!(1)
+    let workflows = told(&exec, project_id, "query_workflows", json!({})).await?;
+    assert!(
+        workflows.contains("name=Escalate P1") && workflows.contains("lastRunStatus=Success"),
+        "{workflows}"
     );
     assert_eq!(
         call_json(&exec, project_id, "query_teams", json!({})).await?["count"],
