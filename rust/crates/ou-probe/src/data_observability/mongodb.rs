@@ -543,6 +543,8 @@ async fn read_mongo_database(
                 seconds_since_read: None,
                 columns: None,
                 is_change_time_from_data: None,
+                columns_not_read: None,
+                entity_set_name: None,
             });
             continue;
         }
@@ -580,6 +582,8 @@ async fn read_mongo_database(
             seconds_since_read: None,
             columns: None,
             is_change_time_from_data: None,
+            columns_not_read: None,
+            entity_set_name: None,
         });
     }
     Ok((tables, columns, edges))
