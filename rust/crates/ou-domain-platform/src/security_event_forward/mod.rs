@@ -18,6 +18,8 @@ pub mod siems;
 use crate::security_arrivals::{
     iso, push_after_arrival_place, push_arrival_order, read_iso, read_page_end, ArrivalPlace,
 };
+use crate::security_data_arrivals::{Pipeline, SECURITY_EVENTS};
+use crate::security_project_turns::Turn;
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_ch::{
@@ -32,7 +34,7 @@ use send::{DestinationTransport, SendResult};
 use serde_json::{json, Map, Value};
 use siems::{DestinationSettings, Siem, UNKNOWN_PROVIDER_MESSAGE};
 use sqlx::Row;
-use std::time::Instant;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// Events younger than this wait for the next run.
@@ -228,7 +230,7 @@ impl StoppedAt {
 }
 
 /// One destination's run (`forwardDestination`): the events that arrived since its cursor sent,
-/// its cursor and result written.
+/// its cursor and result written. Also returns whether it stopped since its time was over.
 async fn forward_destination(
     deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
@@ -236,7 +238,7 @@ async fn forward_destination(
     destination: &Destination,
     deadline: Instant,
     now: DateTime<Utc>,
-) -> Result<SendResult, String> {
+) -> Result<(SendResult, bool), String> {
     let settings = &destination.settings;
     siems::validate_settings(settings)?;
     let until = now - Duration::seconds(FORWARD_SETTLE_IN_SECONDS);
@@ -265,6 +267,7 @@ async fn forward_destination(
     };
     let mut total = SendResult::default();
     let mut stopped = StoppedAt::default();
+    let mut is_out_of_time = false;
     let mut windows = 0;
     let mut read = 0;
     'windows: while cursor < until && windows < FORWARD_MAX_WINDOWS_PER_RUN {
@@ -283,7 +286,8 @@ async fn forward_destination(
                 processed,
                 after,
             };
-            if read >= FORWARD_MAX_EVENTS_PER_RUN || Instant::now() >= deadline {
+            is_out_of_time = Instant::now() >= deadline;
+            if read >= FORWARD_MAX_EVENTS_PER_RUN || is_out_of_time {
                 stopped = place(processed, after);
                 break 'windows;
             }
@@ -351,7 +355,7 @@ async fn forward_destination(
     .execute(&deps.pool)
     .await
     .map_err(|e| format!("Where the send got to could not be written: {e}"))?;
-    Ok(total)
+    Ok((total, is_out_of_time))
 }
 
 /// A JSON object, or the text of one, as a column holds it.
@@ -412,12 +416,22 @@ async fn record_failure(deps: &ExecutorDeps, id: Uuid, error: &str) {
     }
 }
 
-/// Sends each enabled destination the events that arrived since its last run, the longest
-/// untried first, until the budget runs out.
+/// The projects that send their security events to a SIEM.
+const PIPELINE: Pipeline = Pipeline {
+    name: "SecurityEventForwarder",
+    turned_on: r#"SELECT "projectId", '', "cursor", "lastAttemptAt"
+        FROM "SecurityEventDestination"
+        WHERE "isEnabled" = true AND "deletedAt" IS NULL
+        ORDER BY "lastAttemptAt" ASC NULLS FIRST, "_id" ASC"#,
+    table_of: |_| Some(SECURITY_EVENTS),
+};
+
+/// Sends each enabled destination the events that arrived since its last run, for every project
+/// that got any, until the budget runs out.
 ///
 /// # Errors
 ///
-/// When the destinations cannot be read, or ClickHouse is not reachable.
+/// When the projects cannot be read, or ClickHouse is not reachable.
 pub async fn forward_security_events(
     deps: &ExecutorDeps,
     transport: &dyn DestinationTransport,
@@ -427,70 +441,88 @@ pub async fn forward_security_events(
         .clickhouse
         .as_ref()
         .ok_or("ClickHouse is not reachable; no security event can be sent.")?;
-    let deadline = Instant::now() + budget;
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "provider", "config", "secrets", "sendScope", "cursor",
-                  "lastSendResult"
+    let turns = PIPELINE
+        .run_round(deps, budget, |project_id, until| {
+            forward_project(deps, clickhouse, transport, project_id, until)
+        })
+        .await?;
+    let mut all = ForwardSummary::default();
+    for one in turns {
+        all.destinations += one.destinations;
+        all.failed += one.failed;
+        all.sent += one.sent;
+        all.rejected += one.rejected;
+    }
+    Ok(all)
+}
+
+/// One project's turn, until `until`: a run of each of its enabled destinations, the longest
+/// untried first (`forwardProject`).
+async fn forward_project(
+    deps: &ExecutorDeps,
+    clickhouse: &ClickHouseClient,
+    transport: &dyn DestinationTransport,
+    project_id: Uuid,
+    until: Instant,
+) -> Turn<ForwardSummary> {
+    let mut turn = Turn::<ForwardSummary>::default();
+    let done = &mut turn.done;
+    let read = sqlx::query(
+        r#"SELECT "_id", "provider", "config", "secrets", "sendScope", "cursor", "lastSendResult"
            FROM "SecurityEventDestination"
-           WHERE "isEnabled" = true AND "deletedAt" IS NULL
-           ORDER BY "lastAttemptAt" ASC NULLS FIRST, "_id" ASC
-           LIMIT 1000"#,
+           WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL
+           ORDER BY "lastAttemptAt" ASC NULLS FIRST, "_id" ASC"#,
     )
+    .bind(project_id)
     .fetch_all(&deps.pool)
-    .await
-    .map_err(|e| format!("The destinations could not be read: {e}"))?;
-    let mut summary = ForwardSummary::default();
+    .await;
+    let rows = match read {
+        Ok(rows) => rows,
+        Err(error) => {
+            done.failed += 1;
+            tracing::error!(%project_id, %error, "SecurityEventForwarder: the project's destinations could not be read");
+            return turn;
+        }
+    };
     for row in &rows {
-        if Instant::now() >= deadline {
+        if done.destinations > 0 && Instant::now() >= until {
+            turn.has_more = true;
             break;
         }
-        let (Ok(id), Ok(project_id)) = (
-            row.try_get::<Uuid, _>("_id"),
-            row.try_get::<Uuid, _>("projectId"),
-        ) else {
+        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
             continue;
         };
-        summary.destinations += 1;
+        done.destinations += 1;
         let sent = match settings_of_row(deps, row) {
             Err(error) => Err(error),
             Ok(settings) => {
+                let scope: Option<String> = row.try_get("sendScope").ok().flatten();
                 let destination = Destination {
                     id,
                     project_id,
                     settings,
-                    findings_only: row
-                        .try_get::<Option<String>, _>("sendScope")
-                        .ok()
-                        .flatten()
-                        .as_deref()
-                        != Some("all-events"),
+                    findings_only: scope.as_deref() != Some("all-events"),
                     cursor: row.try_get("cursor").ok().flatten(),
                     last_send_result: object_of(row.try_get("lastSendResult").ok().flatten()),
                 };
-                forward_destination(
-                    deps,
-                    clickhouse,
-                    transport,
-                    &destination,
-                    deadline,
-                    Utc::now(),
-                )
-                .await
+                let now = Utc::now();
+                forward_destination(deps, clickhouse, transport, &destination, until, now).await
             }
         };
         match sent {
-            Ok(sent) => {
-                summary.sent += sent.sent;
-                summary.rejected += sent.rejected;
-                summary.failed += u64::from(!sent.failure.is_empty());
+            Ok((sent, is_out_of_time)) => {
+                done.sent += sent.sent;
+                done.rejected += sent.rejected;
+                done.failed += u64::from(!sent.failure.is_empty());
+                turn.has_more |= is_out_of_time;
             }
             Err(error) => {
-                summary.failed += 1;
+                done.failed += 1;
                 record_failure(deps, id, &error).await;
             }
         }
     }
-    Ok(summary)
+    turn
 }
 
 #[cfg(test)]

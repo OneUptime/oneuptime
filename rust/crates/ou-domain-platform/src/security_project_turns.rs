@@ -20,7 +20,7 @@ const LONGEST_TURN: Duration = Duration::from_secs(30);
 const TIME_BETWEEN_LOOKS: Duration = Duration::from_secs(60);
 
 /// A project's turn.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Turn<Done> {
     pub(crate) done: Done,
     /// Whether its time was over before its work was: the project gets in line again.

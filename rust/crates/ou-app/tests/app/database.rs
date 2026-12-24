@@ -1639,3 +1639,47 @@ async fn pg_service_with_access_changes_announces_project_usage_and_validates_te
     );
     Ok(())
 }
+
+/// #17337: the security pipelines look at a project once something arrived for it. The server
+/// that stores it notes that in Valkey, by itself.
+#[tokio::test]
+async fn the_server_notes_for_which_projects_it_stored_security_data() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let (_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    let env = services.env(&[]);
+    let mut datastores = Datastores::connect(&env, LIMIT).await?;
+    datastores.clickhouse = clickhouse.clone();
+    let _database = AppDatabase::new(&env, &datastores)?;
+    let valkey = datastores
+        .cache
+        .clone()
+        .ok_or("the environment names a Valkey")?;
+
+    let key = "security-data-arrivals:LogItemV3";
+    let kept = Duration::from_secs(600);
+    let [stored, other] = [(); 2].map(|()| Uuid::new_v4().to_string());
+    let began = chrono::Utc::now().timestamp_millis();
+    valkey
+        .note_latest(key, std::slice::from_ref(&other), began - 3_600_000, kept)
+        .await?;
+    let row = json!({ "projectId": stored, "body": "Accepted publickey for root" });
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3", row.to_string().as_bytes())
+        .await?;
+    let projects = [stored, other];
+    let noted = tokio::time::timeout(LIMIT, async {
+        loop {
+            let latest = valkey.latest_of(key, &projects, began, kept).await?;
+            if latest.first().is_some_and(|at| *at >= began) {
+                return Ok::<_, ou_cache::CacheError>(latest);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    assert_eq!(noted.get(1), Some(&(began - 3_600_000)));
+    Ok(())
+}

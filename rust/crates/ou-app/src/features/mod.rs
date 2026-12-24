@@ -35,6 +35,7 @@ use ou_base_api::{attach_permission_hash_headers, AuthResolver, PgAuthResolver};
 use ou_cache::CacheBackend;
 use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_db_ch::ClickHouseClient;
+use ou_domain_platform::security_data_arrivals::SecurityDataArrivals;
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{McpApiClient, McpApiResponse, PgMcpAuditStore};
@@ -177,6 +178,8 @@ struct WrittenBehind {
     clickhouse: ClickHouseClient,
     /// The metrics of incidents, alerts and scheduled maintenance.
     metrics: Option<MetricsBehind>,
+    /// The projects whose data it stored, which Valkey is told of.
+    arrivals: Option<SecurityDataArrivals>,
 }
 
 impl WrittenBehind {
@@ -188,6 +191,9 @@ impl WrittenBehind {
                 metrics.finish().await;
             }
             self.clickhouse.finish_behind().await;
+            if let Some(arrivals) = &self.arrivals {
+                arrivals.write().await;
+            }
         });
         if finished.await.is_err() {
             tracing::warn!(
@@ -355,6 +361,7 @@ impl Composition {
                 background.written_behind = Some(WrittenBehind {
                     clickhouse: self.datastores.clickhouse.clone(),
                     metrics: self.database.metrics_behind(),
+                    arrivals: self.database.security_data_arrivals(),
                 });
                 controller
             })
