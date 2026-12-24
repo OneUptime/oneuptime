@@ -1,5 +1,6 @@
 //! Server alert subject message wording, backups checks, and capacity-log dedup.
 
+use super::gone::gone_text;
 use super::planning::*;
 use super::signals::*;
 use super::*;
@@ -38,6 +39,10 @@ pub fn text(
     signals: &SubjectSignals,
     now: DateTime<Utc>,
 ) -> (String, String) {
+    if message.is_gone {
+        let count = message.about.as_ref().map_or(0, Vec::len);
+        return gone_text(message.subject, count, server, signals);
+    }
     let is_failing = message.condition == ServerAlertCondition::Failing;
     let (title, body) = match message.subject {
         ServerAlertSubject::Sms
@@ -362,6 +367,8 @@ pub(super) fn workspace_app_text(
 /// (`ServerAlertBackupsSignal`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupsSignal {
+    /// There is a backup, or a master admin's word that there is one.
+    pub is_set_up: bool,
     pub is_failing: bool,
     /// Out of date: no backup for longer than [`BACKUP_STALE_AFTER_DAYS`],
     /// or scheduled backups that stopped ([`Self::schedule_stop`]).
@@ -380,13 +387,14 @@ pub struct BackupsSignal {
 
 /// What the Backups step says, as the Outage Notifications tell it
 /// (`BackupAlerts.evaluate`): failing, or out of date; working, made or on a
-/// master admin's word; nothing to say while backups were never set up, or
-/// of a failed backup the server made itself, which the Enterprise
-/// Edition's own `BackupNotifications` emails. What restoring them proved is
-/// said by the step and OneUptime Health alone (`getBackupsCheck`).
+/// master admin's word; not set up while there is none; nothing to say of a
+/// failed backup the server made itself, which the Enterprise Edition's own
+/// `BackupNotifications` emails. What restoring them proved is said by the
+/// step and OneUptime Health alone (`getBackupsCheck`).
 pub fn backups_signal(facts: &BackupFacts, now: DateTime<Utc>) -> Option<BackupsSignal> {
     let check = evaluate_backups(facts, now);
     let signal = BackupsSignal {
+        is_set_up: true,
         is_failing: false,
         is_stale: false,
         reason: None,
@@ -418,7 +426,10 @@ pub fn backups_signal(facts: &BackupFacts, now: DateTime<Utc>) -> Option<Backups
             is_confirmed: true,
             ..signal
         }),
-        BackupsStatus::NotSetUp => None,
+        BackupsStatus::NotSetUp => Some(BackupsSignal {
+            is_set_up: false,
+            ..signal
+        }),
     }
 }
 
@@ -680,7 +691,9 @@ pub(super) fn global_runners_text(
             format!("Global Runners of {server} heartbeat again: none is offline."),
         );
     };
-    let total = outage.map_or(0, |outage| outage.total).max(offline.len());
+    let total = outage
+        .map_or(0, |outage| outage.ran.len())
+        .max(offline.len());
     let what_happens = if total > offline.len() {
         "runbook steps run on the other global Runners."
     } else {

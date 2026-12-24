@@ -59,6 +59,7 @@ use std::time::Duration as StdDuration;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod gone;
 mod projects;
 
 const SECRET: &str = "a webhook's shared secret";
@@ -603,7 +604,7 @@ async fn the_job_tells_each_destination_every_finding_and_resolves_what_cleared(
         {"id": "pd", "kind": "pagerDuty", "name": "PD", "key": "routing-key"},
     ]);
     // Kept encrypted, as the Admin Dashboard keeps it; push turned off, and
-    // nothing set up for email.
+    // nothing set up for email. This server cannot read ClickHouse's disk.
     sqlx::query(
         r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)
            ON CONFLICT ("_id") DO NOTHING"#,
@@ -622,7 +623,7 @@ async fn the_job_tells_each_destination_every_finding_and_resolves_what_cleared(
         &stored.to_string(),
         "an encryption secret",
     ))
-    .bind(json!({"email": {"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z"}}))
+    .bind(json!({"clickhouseDisk": {"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z"}}))
     .execute(&pool)
     .await?;
 
@@ -662,7 +663,7 @@ async fn the_job_tells_each_destination_every_finding_and_resolves_what_cleared(
         "oneuptime:status.example.com:self-heartbeat-not-taken"
     );
     let state = server_alert_state(&pool).await?;
-    assert_eq!(state["email"]["told"], "failing");
+    assert_eq!(state["clickhouseDisk"]["told"], "failing");
     assert_eq!(
         state["findings"]["self-heartbeat-not-taken"]["told"],
         "failing"
@@ -715,7 +716,7 @@ async fn the_job_tells_each_destination_every_finding_and_resolves_what_cleared(
     );
     let state = server_alert_state(&pool).await?;
     assert!(state.get("destinations").is_none(), "{state}");
-    assert_eq!(state["email"]["told"], "failing");
+    assert_eq!(state["clickhouseDisk"]["told"], "failing");
     Ok(())
 }
 
@@ -1571,7 +1572,7 @@ async fn global_runners_are_read_from_their_offline_marks() -> TestResult {
     global_runner(&pool, "us-east", Some(1), false).await?;
     let outage = read("").await.ok_or("outage")?;
     assert!(outage.is_failing());
-    assert_eq!(outage.total, 2);
+    assert_eq!(outage.ran.len(), 2);
     assert_eq!(
         outage
             .offline

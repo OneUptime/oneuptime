@@ -311,6 +311,8 @@ Et OneUptime-prosjekt får et varsel for hvert problem, med prosjektets mest alv
 
 Et mål som ikke tar imot en melding, hindrer ingen andre i å få den. Når ett mål har tatt imot den, får ikke hovedadministratorenes egen e-post den. En løsning som et mål ikke tar imot, sendes på nytt 5 minutter senere. **Send test** i raden til et mål sender det en test, som løses med en gang der den åpner en hendelse eller et varsel, og sier om den kom frem og, hvis ikke, hva mottakeren svarte. Den sier også når et varsel måtte åpnes uten etiketten sin eller uten vaktpolicyen sin, fordi den er arkivert eller borte. Et slikt varsel tilkaller kanskje ingen, så hovedadministratorenes egen e-post får også meldingen.
 
+Når du sletter eller slår av noe som ikke virker, for eksempel en global sonde, er problemet også over: hvert mål løser det det har åpent om det, og sier hvorfor. Ingen får beskjed om at det virker igjen.
+
 #### Hendelsene til en webhook
 
 Hver hendelse er en `POST` med JSON:

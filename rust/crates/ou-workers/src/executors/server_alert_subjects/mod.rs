@@ -9,7 +9,9 @@
 //! while it fails still; at most one message about it an hour, but the
 //! all-clear after a message that it stopped, which goes out on the next
 //! look; never through the channel it is about; and when no channel takes
-//! it, tried again an hour later. What was told is kept in
+//! it, tried again an hour later. What is deleted or switched off while it
+//! fails is over, but does not work again: the alert destinations close what
+//! they have open about it, and nobody else hears of it. What was told is kept in
 //! `GlobalConfig."serverAlertState"` under each subject's name, as Node kept
 //! it.
 //!
@@ -60,14 +62,18 @@
 //!   told again a day on, but scheduled backups a master admin turned off,
 //!   told once (#13089).
 
+mod gone;
 mod planning;
 mod signals;
+mod telling;
 #[cfg(test)]
 mod tests;
 mod wording;
 
+pub use gone::is_outage_over;
 pub use planning::*;
 pub use signals::*;
+pub use telling::*;
 pub use wording::*;
 
 use std::collections::BTreeMap;

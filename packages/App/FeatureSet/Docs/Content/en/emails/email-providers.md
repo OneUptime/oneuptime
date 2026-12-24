@@ -311,6 +311,8 @@ A OneUptime project gets an alert for each thing, at the project's most severe a
 
 A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered. It also says when an alert had to be opened without its label or without its on-call policy, because that is archived or gone. Such an alert may page nobody, so the master admins' own email gets the message too.
 
+When you delete or switch off something that is broken, such as a global probe, it is over too: each destination resolves what it has open about it and says why. Nobody is told that it works again.
+
 #### A webhook's events
 
 Each event is a `POST` of JSON:

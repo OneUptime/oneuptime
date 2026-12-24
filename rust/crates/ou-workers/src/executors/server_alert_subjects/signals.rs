@@ -283,8 +283,8 @@ pub struct StoppedNotice {
 /// once; once none is stopped, those named that report again are told of.
 /// Those named that are gone since - deleted, or a row left behind - are
 /// told of no more: a message that every probe is back would not be true of
-/// them. `told` is what the messages named while failing, none when not
-/// known.
+/// them (once all of them are gone, `is_gone` ends it). `told` is what the
+/// messages named while failing, none when not known.
 pub fn stopped_notice(
     facts: &GlobalProbesDisconnected,
     told_failing: bool,
@@ -319,8 +319,8 @@ pub fn stopped_notice(
             keep: Vec::new(),
         };
     }
-    // Told failing without the probes it named: said again, unnamed.
-    if told.is_none() {
+    // Told failing, and none it named is kept: said again, unnamed.
+    if named.is_empty() {
         return StoppedNotice {
             tell: Some(Vec::new()),
             keep: Vec::new(),
@@ -508,7 +508,7 @@ pub struct GlobalRunnersOutage {
     /// The global Runners marked offline, the one silent longest first.
     pub offline: Vec<GlobalRunner>,
     /// The global Runners that have ever heartbeated, marked or not.
-    pub total: usize,
+    pub ran: Vec<Uuid>,
 }
 
 impl GlobalRunnersOutage {
@@ -538,7 +538,7 @@ pub fn global_runners_outage(runners: &[GlobalRunner]) -> Option<GlobalRunnersOu
     offline.sort_by_key(|runner| runner.last_alive);
     Some(GlobalRunnersOutage {
         offline,
-        total: ran.len(),
+        ran: ran.iter().map(|runner| runner.id).collect(),
     })
 }
 
@@ -587,6 +587,9 @@ pub struct SubjectSignals {
     /// Where the server's backups stand; none when they could not be read,
     /// or there is nothing to say of them (`ServerAlertBackupsSignal`).
     pub backups: Option<BackupsSignal>,
+    /// The subjects this server does not have, or has switched off: read, and
+    /// not merely left unsaid.
+    pub absent: Vec<ServerAlertSubject>,
 }
 
 impl SubjectSignals {
@@ -609,6 +612,7 @@ impl SubjectSignals {
             probe_work_refusals: None,
             microsoft_teams_app: None,
             backups: None,
+            absent: Vec::new(),
         }
     }
 }
@@ -679,16 +683,11 @@ pub fn evaluate_postgres_connections(
 
 /// ClickHouse's fullest disk judged (`evaluateClickhouseDisk`): failing
 /// once it is critical on Health > Capacity, working again five points
-/// below that, nothing to say in between, nor when a master admin turned
-/// its notification off.
+/// below that, nothing to say in between.
 pub fn evaluate_clickhouse_disk(
     disks: &[ClickhouseDiskReading],
-    is_notification_on: bool,
     near_limit_percent: Option<f64>,
 ) -> Option<ClickhouseDiskSignal> {
-    if !is_notification_on {
-        return None;
-    }
     let near_limit = near_limit_percent
         .filter(|percent| percent.is_finite() && (1.0..=100.0).contains(percent))
         .unwrap_or(CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT);
@@ -804,14 +803,10 @@ pub(super) async fn read_postgres_connections(pool: &PgPool) -> Option<PostgresC
     evaluate_postgres_connections(backends?, usable)
 }
 
-/// ClickHouse's writable local disks, and what master admins chose for its
-/// notification (`readClickhouseDisks`, `readClickhouseDiskSettings`).
-pub(super) async fn read_clickhouse_disk(
-    pool: &PgPool,
-    clickhouse: Option<&ClickHouseClient>,
-    cluster: &str,
-) -> Option<ClickhouseDiskSignal> {
-    let clickhouse = clickhouse?;
+/// What master admins chose for the notification about ClickHouse's disk
+/// (`readClickhouseDiskSettings`): whether it is on, and from which share the
+/// disk is near its limit.
+pub(super) async fn read_clickhouse_disk_settings(pool: &PgPool) -> (bool, Option<f64>) {
     let settings: Option<(Option<bool>, Option<i32>)> = sqlx::query_as(
         r#"SELECT "clickhouseCapacityNotificationEnabled",
                   "clickhouseCapacityNotificationThresholdPercent"
@@ -824,9 +819,18 @@ pub(super) async fn read_clickhouse_disk(
     .ok()
     .flatten();
     let (is_on, near_limit) = settings.unwrap_or((None, None));
-    let disks = read_clickhouse_disks(clickhouse, cluster).await?;
-    let near_limit = near_limit.map(f64::from);
-    let signal = evaluate_clickhouse_disk(&disks.readings, is_on != Some(false), near_limit)?;
+    (is_on != Some(false), near_limit.map(f64::from))
+}
+
+/// ClickHouse's writable local disks, judged from `near_limit_percent`
+/// (`readClickhouseDisks`).
+pub(super) async fn read_clickhouse_disk(
+    clickhouse: Option<&ClickHouseClient>,
+    cluster: &str,
+    near_limit_percent: Option<f64>,
+) -> Option<ClickhouseDiskSignal> {
+    let disks = read_clickhouse_disks(clickhouse?, cluster).await?;
+    let signal = evaluate_clickhouse_disk(&disks.readings, near_limit_percent)?;
     // That all have room is not known until every replica answered.
     (signal.is_failing || !disks.is_partial).then_some(signal)
 }
@@ -904,7 +908,12 @@ pub async fn read_subject_signals(
     now: DateTime<Utc>,
 ) -> SubjectSignals {
     let server_products = env.get(SERVER_PRODUCTS_ENV_VAR).unwrap_or_default();
+    let mut absent = Vec::new();
     let global_probes = match read_global_probes(pool).await {
+        Ok(None) => {
+            absent.push(ServerAlertSubject::GlobalProbes);
+            None
+        }
         Ok(probes) => probes,
         Err(err) => {
             tracing::warn!(error = %err, "Could not count the global probes; master admins are told nothing of them this time.");
@@ -920,6 +929,10 @@ pub async fn read_subject_signals(
     };
     // Nothing while custom channels are not active (`readChannelsThatAreOn`'s null).
     let custom_channels = match read_custom_channels_that_are_on(pool, features).await {
+        Ok(None) => {
+            absent.push(ServerAlertSubject::CustomChannels);
+            None
+        }
         Ok(channels) => channels,
         Err(err) => {
             tracing::warn!(error = %err, "Could not read the custom channels; master admins are told nothing of them this time.");
@@ -929,7 +942,13 @@ pub async fn read_subject_signals(
     // Marked by `Runner:UpdateLiveStatus` (`readGlobalRunnersOutage`); none
     // while the products whose work they run are switched off.
     let global_runners = match read_global_runners(pool, server_products).await {
-        Ok(runners) => global_runners_outage(&runners),
+        Ok(runners) => {
+            let outage = global_runners_outage(&runners);
+            if outage.is_none() {
+                absent.push(ServerAlertSubject::GlobalRunners);
+            }
+            outage
+        }
         Err(err) => {
             tracing::warn!(error = %err, "Could not read the global Runners; master admins are told nothing of them this time.");
             None
@@ -979,6 +998,17 @@ pub async fn read_subject_signals(
             None
         }
     };
+    if valkey.is_none() {
+        absent.push(ServerAlertSubject::ValkeyPressure);
+    }
+    let (is_disk_watched, near_limit_percent) = read_clickhouse_disk_settings(pool).await;
+    let clickhouse_disk = if is_disk_watched {
+        let cluster = ClickHouseSettings::cluster_of(env);
+        read_clickhouse_disk(clickhouse, &cluster, near_limit_percent).await
+    } else {
+        absent.push(ServerAlertSubject::ClickhouseDisk);
+        None
+    };
     SubjectSignals {
         sending,
         backups,
@@ -993,13 +1023,9 @@ pub async fn read_subject_signals(
         valkey_pressure: read_valkey_pressure(valkey, env).await,
         clickhouse_backpressure: read_clickhouse_backpressure(cache).await,
         postgres_connections: read_postgres_connections(pool).await,
-        clickhouse_disk: read_clickhouse_disk(
-            pool,
-            clickhouse,
-            &ClickHouseSettings::cluster_of(env),
-        )
-        .await,
+        clickhouse_disk,
         extended_channels,
         custom_channels,
+        absent,
     }
 }

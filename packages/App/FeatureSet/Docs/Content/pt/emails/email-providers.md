@@ -311,6 +311,8 @@ Um projeto do OneUptime recebe um alerta para cada ocorrência, com a severidade
 
 Um destino que não aceita uma mensagem não impede nenhum outro de recebê-la. Quando um destino a aceitou, o próprio e-mail dos administradores mestres não a recebe. Uma resolução que um destino não aceita é enviada de novo 5 minutos depois. **Enviar teste**, na linha de um destino, envia a ele um teste, resolvido na hora onde ele abre um incidente ou um alerta, e diz se ele chegou e, se não, o que o receptor respondeu. Também diz quando um alerta teve de ser aberto sem o seu rótulo ou sem a sua política de plantão, porque está arquivada ou não existe mais. Um alerta assim pode não acionar ninguém, por isso o próprio e-mail dos administradores mestres também recebe a mensagem.
 
+Quando você exclui ou desativa algo que está com falha, como uma sonda global, a ocorrência também termina: cada destino resolve o que tem aberto sobre ela e diz por quê. Ninguém é informado de que aquilo voltou a funcionar.
+
 #### Os eventos de um webhook
 
 Cada evento é um `POST` de JSON:

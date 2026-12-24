@@ -311,6 +311,8 @@ Un progetto OneUptime riceve un avviso per ogni cosa, con la gravità di avviso 
 
 Una destinazione che non accetta un messaggio non impedisce a nessun'altra di riceverlo. Quando una destinazione l'ha accettato, l'email degli amministratori principali non lo riceve. Una risoluzione che una destinazione non accetta viene inviata di nuovo 5 minuti dopo. **Invia prova** sulla riga di una destinazione le invia una prova, risolta subito dove apre un incidente o un avviso, e dice se è arrivata e, se no, che cosa ha risposto il destinatario. Dice anche quando un avviso si è dovuto aprire senza la sua etichetta o senza la sua policy di reperibilità, perché è archiviata o non esiste più. Un avviso del genere potrebbe non chiamare nessuno, quindi anche l'email degli amministratori principali riceve il messaggio.
 
+Quando elimini o disattivi qualcosa che non funziona, come una sonda globale, anche quella cosa è finita: ogni destinazione risolve ciò che ha di aperto al riguardo e dice perché. A nessuno viene detto che funziona di nuovo.
+
 #### Gli eventi di un webhook
 
 Ogni evento è un `POST` di JSON:

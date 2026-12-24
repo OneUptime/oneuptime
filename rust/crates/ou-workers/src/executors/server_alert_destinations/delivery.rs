@@ -559,23 +559,24 @@ impl ServerAlertDestinationSender {
         }
     }
 
-    /// What the destination did not take when it cleared, resolved again
+    /// What the destination has open and is over, resolved
     /// (`ServerAlertDestinationSender.resolvePending`): what it has open now.
-    pub async fn resolve_pending(
+    pub async fn resolve_open(
         &self,
         destination: &ServerAlertDestination,
         open: &DestinationOpens,
+        is_over: &IsOver<'_>,
         server: &str,
         health_url: &str,
         now: DateTime<Utc>,
     ) -> DestinationOpens {
         let mut open = open.clone();
-        let pending: Vec<(String, String)> = open
+        let over: Vec<(String, String)> = open
             .iter()
-            .filter(|(_, one)| one.is_resolve_pending)
+            .filter(|(key, one)| is_over(key, one))
             .map(|(key, one)| (key.clone(), one.opened_at.clone()))
             .collect();
-        for (key, opened_at) in pending {
+        for (key, opened_at) in over {
             let event = DestinationEvent {
                 event: DestinationEventType::Cleared,
                 finding_key: key.clone(),
@@ -816,6 +817,9 @@ pub(super) fn keep_open(
 // Telling the destinations
 // ============================================================================
 
+/// Whether what a destination has open under a key is over.
+pub type IsOver<'a> = dyn Fn(&str, &DestinationOpen) -> bool + Send + Sync + 'a;
+
 /// The destinations, as `ServerAlerts:TellMasterAdmins` tells them
 /// (`TellDestinations`): what each has open, read from what was kept, and
 /// kept again once it changed.
@@ -875,17 +879,28 @@ impl<'a> TellDestinations<'a> {
     /// What a destination did not take when it cleared, resolved again
     /// (`TellDestinations.resolvePending`).
     pub async fn resolve_pending(&mut self) {
+        self.resolve_open(&|_, open| open.is_resolve_pending).await;
+    }
+
+    /// What a destination has open under a key that `is_over`, resolved.
+    pub async fn resolve_over(&mut self, is_over: &(dyn Fn(&str) -> bool + Send + Sync)) {
+        self.resolve_open(&|key, open| !open.is_resolve_pending && is_over(key))
+            .await;
+    }
+
+    async fn resolve_open(&mut self, is_over: &IsOver<'_>) {
         let health_url = self.links.health_url();
         for destination in &self.destinations {
             let Some(open) = self.state.get(&destination.id) else {
                 continue;
             };
-            if !open.values().any(|one| one.is_resolve_pending) {
+            if !open.iter().any(|(key, one)| is_over(key, one)) {
                 continue;
             }
+            let (server, now) = (&self.server, self.now);
             let open = self
                 .sender
-                .resolve_pending(destination, open, &self.server, &health_url, self.now)
+                .resolve_open(destination, open, is_over, server, &health_url, now)
                 .await;
             keep(&mut self.state, &destination.id, open);
         }
