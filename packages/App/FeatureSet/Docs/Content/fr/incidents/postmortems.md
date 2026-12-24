@@ -115,6 +115,7 @@ Avec **Rédiger un post-mortem quand un incident est résolu** activé, OneUptim
 
 - Il ne remplace jamais une note déjà rédigée.
 - Il n'écrit jamais dans un post-mortem déjà publié, où le brouillon atteindrait la page de statut sans relecture.
+- Si votre équipe rédige ou publie le post-mortem pendant que le brouillon se prépare, le post-mortem reste tel quel. Le brouillon est conservé dans son [historique des versions](#historique-des-versions) sous le nom **Draft by OneUptime AI**, à lire ou à restaurer, et le fil de l'incident le signale.
 - Il demande que l'IA soit activée pour le projet, et s'arrête pour la journée dès que le projet atteint ses limites quotidiennes d'IA. Voir [Post-mortem automatique](/docs/ai/ai-sre#post-mortem-automatique).
 - Quand la transcription de l'appel de l'incident est encore en route au moment où l'incident est résolu, il attend que OneUptime AI la lise, pour que le brouillon reprenne ce qui s'est dit pendant l'appel : jusqu'à six heures pendant que le fournisseur prépare la transcription. Voir [Enregistrer et transcrire chaque appel](/docs/workspace-connections/video-calls#enregistrer-et-transcrire-chaque-appel).
 

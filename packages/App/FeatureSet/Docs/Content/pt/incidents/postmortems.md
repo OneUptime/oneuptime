@@ -115,6 +115,7 @@ Com **Redigir um post-mortem quando um incidente é resolvido** ligado, o OneUpt
 
 - Ele nunca substitui uma nota que já foi escrita.
 - Ele nunca escreve em um post-mortem já publicado, onde o rascunho chegaria à página de status sem revisão.
+- Se a sua equipe escreve ou publica o post-mortem enquanto o rascunho é preparado, o post-mortem fica como está. O rascunho é guardado no [histórico de versões](#histórico-de-versões) como **Draft by OneUptime AI**, para ler ou restaurar, e o feed do incidente diz isso.
 - Ele exige que a IA esteja ligada para o projeto, e para pelo resto do dia assim que o projeto atinge os seus limites diários de IA. Veja [Post-mortem automático](/docs/ai/ai-sre#post-mortem-automático).
 - Quando a transcrição da chamada do incidente ainda está a caminho no momento em que o incidente é resolvido, ele espera até que o OneUptime AI a leia, para que o rascunho inclua o que foi dito na chamada: até seis horas enquanto o provedor prepara a transcrição. Veja [Gravar e transcrever todas as chamadas](/docs/workspace-connections/video-calls#gravar-e-transcrever-todas-as-chamadas).
 

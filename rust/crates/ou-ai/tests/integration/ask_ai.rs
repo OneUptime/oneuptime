@@ -1540,6 +1540,42 @@ async fn another_persons_conversation_is_not_found() -> TestResult {
     Ok(())
 }
 
+/// OneUptime AI names a chat only while nobody has: a name its person gives it, while the first
+/// answer is still being written, stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_its_person_renamed_is_not_named_by_oneuptime_ai() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let answers = vec![Reply::Answer("One is open."), Reply::Answer("An hour ago.")];
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::gated(answers, Arc::clone(&gate)),
+        None,
+    )
+    .await?;
+    let first = f.ask(the_question("Which incidents are open?")).await?;
+    let conversation = first.conversation.to_string();
+    let renamed = json!({ "conversationId": conversation, "title": "Checkout outage" });
+    let (status, reply) = f.post("rename-conversation", renamed).await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    gate.add_permits(2);
+    assert_eq!(f.finished(first.run).await?, "Completed");
+    for _ in 0..200 {
+        if !f.llm.calls_of(CHAT_TITLE_FEATURE).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(f.llm.calls_of(CHAT_TITLE_FEATURE).len(), 1);
+    // The next answer is done well after the name the model gave came back.
+    let second = f
+        .ask(json!({ "content": "Since when?", "conversationId": conversation }))
+        .await?;
+    assert_eq!(f.finished(second.run).await?, "Completed");
+    f.titled(first.conversation, "Checkout outage").await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rename_changes_only_the_title() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
