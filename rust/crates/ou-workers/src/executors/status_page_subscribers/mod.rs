@@ -65,6 +65,7 @@ mod field_pictures;
 mod own_email;
 mod own_texts;
 mod pages;
+mod public_note_reach;
 mod reports;
 mod rollup_email;
 mod rollups;
@@ -74,6 +75,9 @@ mod tests;
 mod webhook_body;
 
 pub use event_payload::run_subscriber_notification_job;
+pub use public_note_reach::{
+    why_a_public_note_tells_nobody, PublicNoteNothingSentReason, PublicNoteOn,
+};
 pub use reports::{
     build_test_status_page_report, compute_next_reminder_time, merge_time_intervals_secs,
     resolve_status_page_report_period, send_scheduled_maintenance_subscriber_reminders,
