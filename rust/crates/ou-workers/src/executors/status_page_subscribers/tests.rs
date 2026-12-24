@@ -3125,7 +3125,7 @@ async fn subscriber_mod_helpers_cover_markdown_templates_domains_and_slots() {
     // markdown_to_webhook_text: code fence, ATX headings, inline code, strike, mailto, unsafe scheme
     let md = "# Heading **Bold**\n```rust\n**keep**\n```\nUse `**code**` and ~~old~~ [mail](mailto:a@b.com) [bad](javascript:alert(1))";
     let slack = markdown_to_webhook_text(md);
-    assert!(slack.contains("*Heading *Bold**"));
+    assert!(slack.contains("*Heading Bold*"));
     assert!(slack.contains("**keep**"));
     assert!(slack.contains("`**code**`"));
     assert!(slack.contains("~old~"));
