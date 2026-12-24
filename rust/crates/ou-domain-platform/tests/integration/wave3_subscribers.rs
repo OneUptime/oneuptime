@@ -214,7 +214,8 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
     assert_eq!(realtime.events().len(), 1);
     assert_eq!(realtime.events()[0].event_type, "create");
 
-    // 6. Duplicate active email refused!
+    // 6. The address again while it waits for its confirmation: a link was sent, and when to
+    // come back for another.
     let dup = send_json(
         &router,
         Method::POST,
@@ -223,8 +224,12 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
         &json!({ "subscriberEmail": "ALICE@acme.test" }),
     )
     .await?;
-    assert_eq!(dup.status, StatusCode::BAD_REQUEST);
-    assert_eq!(dup.json()?["message"], ALREADY_SUBSCRIBED_MESSAGE);
+    assert_eq!(dup.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(dup.header("retry-after").is_some());
+    assert_eq!(
+        dup.json()?["message"],
+        "We already sent a link to confirm this subscription to this email address. Open it to subscribe, and check your spam folder if you cannot find it. The link works for 24 hours; after that, you can sign up again for a new one."
+    );
 
     // 7. Confirmation with bad token refused (404); valid uppercase token confirms + sends welcome ONCE!
     let bad_confirm = send(
