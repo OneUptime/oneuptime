@@ -25,8 +25,9 @@
 use crate::metadata::find_table;
 use crate::props::{DbError, InteractionProps, PermissionScope, UserPermission};
 use crate::service::PgService;
+use ou_config::each_once;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// Every value of Node's `Permission` enum that no team, API key or custom role may be given
 /// (`PermissionHelper.isAssignableToTenant` is false): OneUptime's own - Logged in User, User
@@ -1257,17 +1258,13 @@ pub fn provider_team_ids(teams: &Value) -> Result<Vec<String>, DbError> {
         Value::Array(items) => items.iter().collect(),
         other => vec![other],
     };
-    let mut ids: Vec<String> = Vec::new();
-    for item in items {
-        let id = crate::relation_id::read(item)
+    let ids = items.into_iter().map(|item| {
+        crate::relation_id::read(item)
             .map(|id| id.trim().to_ascii_lowercase())
             .filter(|id| uuid::Uuid::parse_str(id).is_ok())
-            .ok_or_else(|| DbError::BadData(TEAMS_NOT_REFERENCES_MESSAGE.to_string()))?;
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    Ok(ids)
+            .ok_or_else(|| DbError::BadData(TEAMS_NOT_REFERENCES_MESSAGE.to_string()))
+    });
+    Ok(each_once(ids.collect::<Result<Vec<String>, DbError>>()?))
 }
 
 /// The teams `team_ids` name, oldest first, each an id and a name, refused unless every one of
@@ -1388,22 +1385,15 @@ fn as_text(value: Option<&Value>) -> Option<String> {
     )
 }
 
-/// The ids a relation's value names, as a set.
-fn relation_ids(value: Option<&Value>) -> Option<Vec<String>> {
+/// The ids a relation's value names.
+fn relation_ids(value: Option<&Value>) -> Option<BTreeSet<String>> {
     let items: Vec<&Value> = match value {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(items)) => items.iter().collect(),
         Some(other) => vec![other],
     };
-    let mut ids: Vec<String> = Vec::new();
-    for item in items {
-        let id = crate::relation_id::read(item)?.to_ascii_lowercase();
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids.sort();
-    Some(ids)
+    let ids = items.into_iter().map(crate::relation_id::read);
+    ids.map(|id| Some(id?.to_ascii_lowercase())).collect()
 }
 
 /// Whether an update only switches a provider off (Node's `isOnlySwitchingOff`): it writes
@@ -2898,6 +2888,17 @@ mod tests {
             .await,
             Err(DbError::NotAuthorized(msg)) if msg.contains("Ops")
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn many_teams_of_a_provider_are_read_in_a_time_in_line_with_their_number(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ids = ou_testkit::very_many_ids();
+        let teams = json!([ids.as_slice(), &[ids[10].to_uppercase()]].concat());
+        assert_eq!(provider_team_ids(&teams)?, ids);
+        let held = relation_ids(Some(&teams)).ok_or("no ids")?;
+        assert_eq!(held.len(), ids.len());
         Ok(())
     }
 }

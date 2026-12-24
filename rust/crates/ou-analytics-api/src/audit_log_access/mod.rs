@@ -6,6 +6,7 @@
 pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub(super) use std::sync::{Arc, OnceLock};
 
+use ou_config::each_once;
 pub(super) use ou_db_pg::record_privacy::{
     service_narrowing, should_bypass_record_privacy, ServiceRequest,
 };
@@ -462,16 +463,13 @@ fn expand_spelling_list(items: &[Value]) -> Option<Vec<Value>> {
     let mut out: Vec<Value> = Vec::with_capacity(items.len());
     for item in items {
         if let Some(s) = item.as_str() {
-            for spelling in get_audit_log_resource_type_spellings(s) {
-                let v = Value::String(spelling);
-                if !out.contains(&v) {
-                    out.push(v);
-                }
-            }
-        } else if !out.contains(item) {
+            let spellings = get_audit_log_resource_type_spellings(s);
+            out.extend(spellings.into_iter().map(Value::String));
+        } else {
             out.push(item.clone());
         }
     }
+    let out = each_once(out);
     (out.len() > items.len()).then_some(out)
 }
 

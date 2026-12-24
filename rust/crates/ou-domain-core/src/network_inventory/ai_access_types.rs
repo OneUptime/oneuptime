@@ -5,6 +5,7 @@
 use crate::infra_inventory::assert_server_product_is_on;
 use crate::state::CoreDomainState;
 use crate::DomainError;
+use ou_config::each_once;
 use ou_db_pg::server_products::ProductKey;
 use serde_json::{json, Map, Value};
 
@@ -348,16 +349,9 @@ pub(super) fn normalize_allowlist(raw: Option<&Value>) -> Vec<String> {
     let Some(items) = raw.and_then(Value::as_array) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    for item in items {
-        if let Some(s) = item.as_str() {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
-                out.push(trimmed.to_string());
-            }
-        }
-    }
-    out
+    let texts = items.iter().filter_map(Value::as_str).map(str::trim);
+    let texts = each_once(texts.filter(|text| !text.is_empty()));
+    texts.into_iter().map(str::to_string).collect()
 }
 
 /// Computes `aiSettingsSource` (`"agent_configuration"` | `"agent_defaults"` | `"oneuptime"`),
@@ -698,7 +692,7 @@ pub(super) fn cloud_write_path_message(
 
 #[cfg(test)]
 mod tests {
-    use super::{split_command_argv, AiResourceKind};
+    use super::{normalize_allowlist, split_command_argv, AiResourceKind};
     use ou_resource_policy::{evaluate_argv, AiResourceType, ResourceCommandTier};
 
     /// An agent refuses a command that its policy reads in other words than it was sent, and one
@@ -737,5 +731,13 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn many_allowed_commands_are_read_in_a_time_in_line_with_their_number() {
+        let commands = ou_testkit::very_many_ids();
+        let twice =
+            serde_json::json!([commands.as_slice(), &[format!(" {} ", commands[0])]].concat());
+        assert_eq!(normalize_allowlist(Some(&twice)), commands);
     }
 }

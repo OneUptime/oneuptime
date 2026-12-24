@@ -3,6 +3,7 @@
 //! playbook's steps and detection rules. Each reader is the Node service's `getReferences`.
 
 use crate::project_references::{resolve_reference_id, ProjectScopedReference};
+use ou_config::each_once;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 
@@ -477,16 +478,12 @@ fn playbook_step_references(value: &Value) -> Vec<ProjectScopedReference> {
 /// to (`readIdList`).
 fn detection_rule_references(value: &Value) -> Vec<ProjectScopedReference> {
     let ids = parsed_list(value);
-    let mut kept: Vec<&str> = Vec::new();
-    for id in ids
+    let named = ids
         .iter()
         .map(|id| js_trim(id.as_str().unwrap_or_default()))
-    {
-        if !id.is_empty() && is_uuid(id) && !kept.contains(&id) {
-            kept.push(id);
-        }
-    }
-    kept.into_iter()
+        .filter(|id| !id.is_empty() && is_uuid(id));
+    each_once(named)
+        .into_iter()
         .map(|id| ProjectScopedReference::new("Detection Rule", id, "DetectionRule"))
         .collect()
 }
@@ -727,5 +724,12 @@ mod tests {
         );
         let text = Value::String(rules.to_string());
         assert_eq!(read("SecurityPlaybook", "detectionRuleIds", &text).len(), 2);
+    }
+
+    #[test]
+    fn many_detection_rules_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let twice = json!([ids.as_slice(), &[ids[0].clone()]].concat());
+        assert_eq!(detection_rule_references(&twice).len(), ids.len());
     }
 }

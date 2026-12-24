@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use ou_config::each_once;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceType};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -132,15 +133,10 @@ pub(crate) fn hash_of(text: &str) -> String {
 
 /// The strings of a list, each once.
 fn strings(json: Option<&Value>) -> Vec<String> {
-    let mut strings: Vec<String> = Vec::new();
-    for text in json.and_then(Value::as_array).into_iter().flatten() {
-        if let Some(text) = text.as_str().filter(|text| !text.trim().is_empty()) {
-            if !strings.iter().any(|known| known == text) {
-                strings.push(text.to_string());
-            }
-        }
-    }
-    strings
+    let texts = json.and_then(Value::as_array).into_iter().flatten();
+    let texts = texts.filter_map(Value::as_str);
+    let texts = each_once(texts.filter(|text| !text.trim().is_empty()));
+    texts.into_iter().map(str::to_string).collect()
 }
 
 /// A message kept to be edited.
@@ -813,5 +809,12 @@ mod tests {
             card("C1", json!({ "threadRootMessageId": "2.2" })).thread_root(),
             Some("2.2")
         );
+    }
+
+    #[test]
+    fn many_texts_of_a_card_are_read_in_a_time_in_line_with_their_number() {
+        let texts = ou_testkit::very_many_ids();
+        let twice = [texts.as_slice(), &[texts[0].clone(), " ".to_string()]].concat();
+        assert_eq!(strings(Some(&Value::from(twice))), texts);
     }
 }

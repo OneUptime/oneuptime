@@ -4280,3 +4280,30 @@ async fn multi_tenant_count_by_group_enforces_kept_columns_per_tenant(
 
     Ok(())
 }
+
+#[test]
+fn many_entries_of_a_list_are_read_in_a_time_in_line_with_their_number(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let ids = ou_testkit::very_many_ids();
+    let (first, others) = ids.split_first().ok_or("no ids")?;
+    let twice = [others, &[others[0].clone()]].concat();
+    let body = json!({
+        "addToList": { "labels": twice },
+        "removeFromList": { "labels": [first] },
+    });
+    let changes = parse_list_changes(incident, body.as_object().ok_or("body")?, None)?;
+    let changes = changes.ok_or("changes")?;
+    let labels = &changes["labels"];
+    assert_eq!(labels.add.len(), others.len());
+    assert_eq!(labels.remove.len(), 1);
+
+    let body = json!({ "addToList": { "labels": [first] }, "removeFromList": { "labels": ids } });
+    let refused = parse_list_changes(incident, body.as_object().ok_or("body")?, None);
+    let message = refused.err().ok_or("taken")?.to_string();
+    assert!(
+        message.contains("is both added to labels and taken off it"),
+        "{message}"
+    );
+    Ok(())
+}
