@@ -1,0 +1,887 @@
+{
+  "AIConversation": {
+    "projectId": null
+  },
+  "Alert": {
+    "description": "CPU usage has been above 90% for ten minutes."
+  },
+  "AlertEpisode": {
+    "title": "Checkout is failing"
+  },
+  "AlertEpisodeInternalNote": {
+    "note": "The deploy at 14:02 looks like the cause. We are rolling it back."
+  },
+  "AlertInternalNote": {
+    "note": "The deploy at 14:02 looks like the cause. We are rolling it back."
+  },
+  "AlertMeasurement": {
+    "name": "Impact to acknowledgement",
+    "endAlertStateRole": "Acknowledged"
+  },
+  "AlertNoteTemplate": {
+    "note": "**What we saw**\n\n**What we did**\n\n**What is next**"
+  },
+  "AlertReminderRule": {
+    "name": "Remind every half hour",
+    "reminderIntervalInMinutes": 30
+  },
+  "AlertSeverity": {
+    "color": "#f39c12",
+    "name": "Medium",
+    "description": "Look at it during working hours."
+  },
+  "AlertState": {
+    "color": "#f39c12",
+    "name": "Investigating",
+    "description": "Somebody is looking for the cause."
+  },
+  "AlertVideoCall": {
+    "title": "Checkout API is down",
+    "joinUrl": null
+  },
+  "ApiKey": {
+    "expiresAt": "2030-12-31T23:59:59.000Z"
+  },
+  "AuditLogV2": {
+    "resourceType": "Monitor",
+    "resourceName": "Production API Server",
+    "action": "Update",
+    "userName": "Jane Doe"
+  },
+  "ChangeEventV1": {
+    "time": "2026-01-15T10:30:00.000Z",
+    "title": "Deployed checkout 2.14.0"
+  },
+  "CloudBudget": {
+    "monthlyAmount": 5000
+  },
+  "CloudConnection": {
+    "name": "Production AWS",
+    "secrets": "{\"secretAccessKey\":\"your-secret-access-key\"}",
+    "config": {
+      "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+      "regions": "us-east-1"
+    }
+  },
+  "CloudCostLineItem": {
+    "amount": 1200,
+    "startDate": "2030-01-01T00:00:00.000Z",
+    "cloudCostGroupId": null
+  },
+  "CloudCostReport": {
+    "cloudCostViewId": null
+  },
+  "CloudCostV1": {
+    "day": "2026-01-15T00:00:00.000Z",
+    "service": "Amazon Elastic Compute Cloud - Compute",
+    "region": "us-east-1",
+    "cost": 182.4,
+    "currency": "USD"
+  },
+  "CloudResource": {
+    "resourceIdentifier": "aws_ecs|123456789012|us-east-1"
+  },
+  "CloudTagCoverageDay": {
+    "day": "2026-01-15T00:00:00.000Z",
+    "resourceCount": 240,
+    "coveredCount": 212
+  },
+  "CloudTagFinding": {
+    "creatorActor": "arn:aws:iam::123456789012:user/jane",
+    "foundAt": "2026-01-15T10:30:00.000Z"
+  },
+  "CloudTagSetting": {
+    "notifyPeople": true
+  },
+  "CodeRepository": {
+    "name": "Checkout",
+    "description": "The checkout service of the shop.",
+    "organizationName": "acme",
+    "repositoryName": "checkout"
+  },
+  "DashboardOIDC": {
+    "discoveryURL": "https://accounts.google.com/.well-known/openid-configuration",
+    "clientSecret": "your-client-secret"
+  },
+  "DashboardPrivateUser": {
+    "email": "jane.doe@example.com"
+  },
+  "DashboardSSO": {
+    "signOnURL": "https://idp.example.com/saml/sso"
+  },
+  "DataAlert": {
+    "detectedAfterInSeconds": 420,
+    "feedback": "Useful"
+  },
+  "DataAsset": {
+    "assetKey": "public.orders",
+    "name": "orders",
+    "description": "One row for each order, written by checkout."
+  },
+  "DatabaseServer": {
+    "serverAddress": "orders-db.internal",
+    "serverPort": 5432
+  },
+  "DatabaseServerEndpoint": {
+    "endpoint": "orders-db-replica.internal:5432"
+  },
+  "DataBiConnection": {
+    "baseUrl": "https://metabase.example.com"
+  },
+  "DataCheck": {
+    "name": "Orders are written",
+    "description": "Checkout writes orders all day: far fewer rows than usual means it has stopped.",
+    "checkType": "Row Count"
+  },
+  "DataIssueReport": {
+    "note": "Yesterday's orders are counted twice."
+  },
+  "DataObservabilitySetting": {
+    "maxGigabytesScannedPerCheck": 10
+  },
+  "DataPipeline": {
+    "jobNamespace": "airflow://prod",
+    "jobName": "orders_daily.load_orders",
+    "lastRunState": "Complete"
+  },
+  "DataPipelineRun": {
+    "state": "Complete",
+    "startedAt": "2026-01-15T10:30:00.000Z",
+    "durationInSeconds": 184
+  },
+  "DataProduct": {
+    "freshByTimeOfDay": "07:00"
+  },
+  "DataReconciliation": {
+    "tolerance": 0.5,
+    "sourceDataAssetId": null,
+    "targetDataAssetId": null
+  },
+  "DataSecurityCheckSetting": {
+    "checkId": "public-read",
+    "isEnabled": false
+  },
+  "DataSecurityComplianceSetting": {
+    "resourceType": "KubernetesCluster",
+    "resourceId": "kubernetes-cluster",
+    "isEnabled": false,
+    "note": "This cluster holds no personal data."
+  },
+  "DataSecurityCustomDataType": {
+    "name": "Customer number",
+    "pattern": "CUST-[0-9]{8}"
+  },
+  "DataSecurityIssuePullRequest": {
+    "pullRequestUrl": "https://github.com/acme/checkout/pull/482"
+  },
+  "DataSecurityResidencyRule": {
+    "name": "Personal data stays in the EU",
+    "allowedRegions": [
+      "eu-*",
+      "europe-*"
+    ]
+  },
+  "DataSecurityScan": {
+    "kind": "Configuration",
+    "status": "Succeeded",
+    "findingsFound": 3
+  },
+  "DataSecuritySetting": {
+    "isConfigurationScanEnabled": true
+  },
+  "DataSource": {
+    "url": "https://prometheus.example.com"
+  },
+  "DataStore": {
+    "name": "customer-uploads"
+  },
+  "DataStoreAccess": {
+    "principal": "arn:aws:iam::123456789012:role/reporting",
+    "principalType": "Role",
+    "accessLevel": "Read",
+    "isPublic": false
+  },
+  "DetectionRule": {
+    "name": "Failed sign-in as an administrator",
+    "sigmaRuleYaml": "title: Failed sign-in as an administrator\nlogsource:\n  category: authentication\ndetection:\n  selection:\n    principalUser: admin\n    statusName: Failure\n  condition: selection\nlevel: high\n"
+  },
+  "DetectionRuleException": {
+    "reason": "The backup account signs in from this host every night.",
+    "entityType": "User",
+    "value": "svc-backup"
+  },
+  "Domain": {
+    "domain": "example.com"
+  },
+  "ExceptionItemV3": {
+    "time": "2026-01-15T10:30:00.000Z",
+    "timeUnixNano": "1768473000000000000",
+    "exceptionType": "TypeError",
+    "message": "Cannot read properties of undefined (reading 'total')",
+    "fingerprint": "9f86d081884c7d65"
+  },
+  "ExceptionSavedView": {
+    "name": "Unresolved in checkout",
+    "query": {
+      "search": "checkout",
+      "exceptionStatus": "unresolved",
+      "pageSize": 50
+    }
+  },
+  "ExternalMcpServer": {
+    "name": "Issue tracker",
+    "url": "https://mcp.example.com/mcp"
+  },
+  "File": {
+    "name": "hello.txt",
+    "fileType": "text/plain",
+    "file": "SGVsbG8="
+  },
+  "FormOIDC": {
+    "discoveryURL": "https://accounts.google.com/.well-known/openid-configuration",
+    "clientSecret": "your-client-secret"
+  },
+  "FormPrivateUser": {
+    "email": "jane.doe@example.com"
+  },
+  "FormSSO": {
+    "signOnURL": "https://idp.example.com/saml/sso"
+  },
+  "HostCollectorConfigVersion": {
+    "versionNumber": 3,
+    "changeNote": "Changed"
+  },
+  "HostCredentialProfile": {
+    "authMethod": "SshPassword",
+    "username": "oneuptime",
+    "password": "your-password"
+  },
+  "Incident": {
+    "description": "The checkout service cannot reach its database."
+  },
+  "IncidentEpisode": {
+    "title": "Checkout is failing"
+  },
+  "IncidentEpisodeInternalNote": {
+    "note": "The deploy at 14:02 looks like the cause. We are rolling it back."
+  },
+  "IncidentEpisodePublicNote": {
+    "note": "We have found the cause and are rolling out a fix."
+  },
+  "IncidentInternalNote": {
+    "note": "The deploy at 14:02 looks like the cause. We are rolling it back."
+  },
+  "IncidentMeasurement": {
+    "name": "Impact to acknowledgement",
+    "endIncidentStateRole": "Acknowledged"
+  },
+  "IncidentNoteTemplate": {
+    "note": "**What we saw**\n\n**What we did**\n\n**What is next**"
+  },
+  "IncidentPostmortemComment": {
+    "note": "Can we add when the alert was acknowledged?"
+  },
+  "IncidentPostmortemStatus": {
+    "color": "#3498db"
+  },
+  "IncidentPostmortemTemplate": {
+    "templateName": "Critical incident",
+    "templateDescription": "What we write after every critical incident.",
+    "postmortemNote": "**What happened**\n\n**Why it happened**\n\n**What we change**"
+  },
+  "IncidentPostmortemVersion": {
+    "kind": "Saved"
+  },
+  "IncidentPublicNote": {
+    "note": "We have found the cause and are rolling out a fix."
+  },
+  "IncidentReminderRule": {
+    "name": "Remind every half hour",
+    "reminderIntervalInMinutes": 30
+  },
+  "IncidentRole": {
+    "color": "#9b59b6",
+    "name": "Scribe",
+    "description": "Writes down what happens and who does what."
+  },
+  "IncidentSeverity": {
+    "color": "#e74c3c"
+  },
+  "IncidentSlaRule": {
+    "name": "Answer within 15 minutes",
+    "responseTimeInMinutes": 15,
+    "resolutionTimeInMinutes": 240
+  },
+  "IncidentState": {
+    "color": "#f39c12",
+    "name": "Investigating",
+    "description": "The cause is being looked for."
+  },
+  "IncidentVideoCall": {
+    "title": null,
+    "joinUrl": null
+  },
+  "IncomingCallPolicy": {
+    "name": "Support hotline",
+    "greetingMessage": "Thank you for calling. We are connecting you to the person on call."
+  },
+  "IncomingCallPolicyEscalationRule": {
+    "name": "First responder",
+    "escalateAfterSeconds": 30,
+    "onCallDutyPolicyScheduleId": null
+  },
+  "IncomingCallPolicyPhoneNumber": {
+    "phoneNumber": "+15555550123",
+    "countryCode": "US"
+  },
+  "InventoryItem": {
+    "entityType": "external.service",
+    "displayName": "Stripe"
+  },
+  "KubernetesCostAllocationV1": {
+    "clusterName": "production-us-east",
+    "windowStart": "2026-01-15T10:00:00.000Z",
+    "windowEnd": "2026-01-15T11:00:00.000Z",
+    "namespace": "checkout",
+    "totalCost": 1.42
+  },
+  "Label": {
+    "color": "#32a852"
+  },
+  "LlmCostBudget": {
+    "name": "Daily AI spend",
+    "dailyBudgetInUSD": 50
+  },
+  "LlmModelPrice": {
+    "modelPrefix": "my-custom-finetune",
+    "inputPricePerMillionTokensInUSD": 2.5,
+    "outputPricePerMillionTokensInUSD": 10
+  },
+  "LlmObservabilityConnection": {
+    "name": "OpenAI organization",
+    "secrets": "{\"adminKey\":\"sk-admin-your-key\"}"
+  },
+  "LlmProvider": {
+    "name": "OpenAI"
+  },
+  "LogDropFilter": {
+    "name": "Drop debug logs",
+    "filterQuery": "severityText = 'Debug'"
+  },
+  "LogItemV3": {
+    "time": "2026-01-15T10:30:00.000Z",
+    "timeUnixNano": "1768473000000000000",
+    "severityText": "Error",
+    "severityNumber": 17,
+    "body": "The payment provider timed out after 30 seconds."
+  },
+  "LogPipeline": {
+    "name": "Read access logs"
+  },
+  "LogPipelineProcessor": {
+    "name": "Read access logs",
+    "configuration": {
+      "pattern": "%{IPORHOST:clientIp} %{WORD:method} %{NOTSPACE:path}"
+    }
+  },
+  "LogRecordingRule": {
+    "name": "Errors a minute",
+    "definition": {
+      "aggregationType": "Count",
+      "groupByAttributes": [],
+      "unit": "",
+      "filter": {
+        "telemetryServiceIds": [],
+        "severityTexts": [
+          "Error"
+        ],
+        "body": "",
+        "attributeFilters": []
+      }
+    }
+  },
+  "LogSavedView": {
+    "name": "Errors in checkout",
+    "pageSize": 100,
+    "query": {
+      "severityText": "Error"
+    }
+  },
+  "LogScrubRule": {
+    "name": "Mask email addresses"
+  },
+  "MetricItemV3": {
+    "name": "http.server.request.duration",
+    "time": "2026-01-15T10:30:00.000Z",
+    "timeUnixNano": "1768473000000000000",
+    "value": 0.184
+  },
+  "MetricPipelineRule": {
+    "name": "Keep only production"
+  },
+  "MetricRecordingRule": {
+    "name": "Error rate",
+    "definition": {
+      "sources": [
+        {
+          "alias": "A",
+          "metricName": "http.server.errors",
+          "aggregationType": "Sum"
+        },
+        {
+          "alias": "B",
+          "metricName": "http.server.requests",
+          "aggregationType": "Sum"
+        }
+      ],
+      "expression": "A / B * 100"
+    }
+  },
+  "MetricSavedView": {
+    "name": "Checkout latency",
+    "query": {
+      "search": "http.server.request.duration"
+    }
+  },
+  "MetricType": {
+    "name": "http.server.request.duration"
+  },
+  "Monitor": {
+    "monitorType": "API",
+    "monitoringInterval": "*/5 * * * *"
+  },
+  "MonitorStatus": {
+    "color": "#3498db",
+    "name": "Under Maintenance",
+    "description": "The monitor is being worked on, as planned."
+  },
+  "MonitorTemplate": {
+    "templateName": "Switches and routers",
+    "monitorType": "Network Device"
+  },
+  "NetworkDevice": {
+    "snmpVersion": null,
+    "snmpCommunityString": null
+  },
+  "NetworkDeviceAutoImportRule": {
+    "name": "Switches of the branch offices",
+    "ipMatchTarget": "10.0.0.0/8"
+  },
+  "NetworkDeviceDiagnostic": {
+    "probeId": null,
+    "diagnosticType": "SNMP Walk",
+    "snmpWalkRootOid": null
+  },
+  "NetworkDeviceNamingRule": {
+    "namePattern": "{site.code}-menu"
+  },
+  "NetworkDeviceRole": {
+    "name": "Door controller",
+    "description": "Opens and locks the doors of a site."
+  },
+  "NetworkSiteStatusTimeline": {
+    "startsAt": null
+  },
+  "NetworkSiteType": {
+    "name": "Warehouse",
+    "description": "A building where goods are kept and sent from."
+  },
+  "OnCallDutyPolicyCustomField": {
+    "name": "Escalation contact",
+    "description": "Who to call when nobody answers."
+  },
+  "OnCallDutyPolicyExecutionLog": {
+    "onCallDutyPolicyId": null
+  },
+  "OnCallDutyPolicyScheduleLayer": {
+    "name": "Primary",
+    "startsAt": "2030-01-07T09:00:00.000Z",
+    "handOffTime": "2030-01-14T09:00:00.000Z"
+  },
+  "OnCallDutyPolicyTimeLog": {
+    "startsAt": "2026-01-12T09:00:00.000Z"
+  },
+  "OnCallDutyPolicyUserOverride": {
+    "startsAt": "2030-02-01T09:00:00.000Z",
+    "endsAt": "2030-02-08T09:00:00.000Z"
+  },
+  "Project": {
+    "incidentNumberPrefix": "INC-",
+    "alertNumberPrefix": "ALT-",
+    "scheduledMaintenanceNumberPrefix": "SM-"
+  },
+  "ProjectCallSMSConfig": {
+    "twilioAccountSID": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "twilioAuthToken": "your-twilio-auth-token",
+    "twilioPrimaryPhoneNumber": "+15555550100"
+  },
+  "ProjectSMTPConfig": {
+    "hostname": "smtp.example.com",
+    "port": 587,
+    "fromEmail": "alerts@example.com"
+  },
+  "PublicNoteApprovalStep": {
+    "approverTeams": null
+  },
+  "RumApplication": {
+    "appIdentifier": "storefront-web"
+  },
+  "RumProductAnalyticsSavedView": {
+    "name": "Sign-up funnel",
+    "definition": {
+      "steps": [
+        {
+          "kind": "page",
+          "name": "/sign-up"
+        },
+        {
+          "kind": "custom",
+          "name": "Signed up"
+        }
+      ],
+      "windowMs": 604800000,
+      "filters": []
+    }
+  },
+  "RunbookExecution": {
+    "runbookNameSnapshot": "Database failover runbook"
+  },
+  "RunbookRule": {
+    "name": "Run the failover runbook"
+  },
+  "RunbookVariable": {
+    "name": "ORDERS_DB_HOST",
+    "description": "Address of the orders database",
+    "value": "10.0.4.21",
+    "isSecret": false
+  },
+  "ScheduledMaintenance": {
+    "description": "We move the database to new servers. The API answers more slowly meanwhile.",
+    "startsAt": "2030-01-15T02:00:00.000Z",
+    "endsAt": "2030-01-15T04:00:00.000Z"
+  },
+  "ScheduledMaintenanceMeasurement": {
+    "name": "Created to started",
+    "endScheduledMaintenanceStateRole": "Ongoing"
+  },
+  "ScheduledMaintenanceNoteTemplate": {
+    "note": "**What we saw**\n\n**What we did**\n\n**What is next**"
+  },
+  "ScheduledMaintenancePublicNote": {
+    "note": "The upgrade is running. We expect to finish by 04:00 UTC."
+  },
+  "ScheduledMaintenanceReminderRule": {
+    "name": "Remind every half hour",
+    "reminderIntervalInMinutes": 30
+  },
+  "ScheduledMaintenanceState": {
+    "name": "Verifying",
+    "color": "#3498db"
+  },
+  "SecurityAutomaticResponsePolicy": {
+    "name": "Known scanners",
+    "matchConditions": {
+      "requiresThreatIntel": true
+    }
+  },
+  "SecurityBlock": {
+    "state": "Lifted",
+    "liftReason": "The scan was our own."
+  },
+  "SecurityBlockCloudWaf": {
+    "cloudResourceId": null
+  },
+  "SecurityCase": {
+    "title": "Repeated failed sign-ins for one account"
+  },
+  "SecurityCaseEvidence": {
+    "fileId": null
+  },
+  "SecurityCaseNote": {
+    "note": "The address belongs to our office VPN."
+  },
+  "SecurityCaseNoteTemplate": {
+    "note": "What was contained, how, and what is still open."
+  },
+  "SecurityCasePriority": {
+    "color": "#e74c3c"
+  },
+  "SecurityCasePullRequest": {
+    "pullRequestUrl": "https://github.com/acme/checkout/pull/482"
+  },
+  "SecurityCaseStatus": {
+    "color": "#3498db"
+  },
+  "SecurityEntityCriticality": {
+    "value": "dc-*",
+    "criticality": "High"
+  },
+  "SecurityEventConnection": {
+    "name": "Microsoft Sentinel",
+    "secrets": "{\"clientSecret\":\"your-client-secret\"}",
+    "config": {
+      "tenantId": "contoso.onmicrosoft.com",
+      "clientId": "6f0a1c52-3f1e-4a51-9d8b-6c2f4b7d9e10",
+      "subscriptionId": "b7d1c9a4-52e3-4f7a-8c61-0e9d3a5f2b84",
+      "resourceGroup": "security",
+      "workspaceName": "contoso-sentinel"
+    }
+  },
+  "SecurityEventConnectionRun": {
+    "type": "poll",
+    "status": "success",
+    "startedAt": "2026-01-15T10:30:00.000Z"
+  },
+  "SecurityEventDestination": {
+    "name": "Splunk archive",
+    "secrets": "{\"hecToken\":\"your-hec-token\"}",
+    "provider": "splunk",
+    "config": {
+      "hecUrl": "https://splunk.example.com:8088"
+    }
+  },
+  "SecurityEventItemV1": {
+    "time": "2026-01-15T10:30:00.000Z",
+    "message": "Failed password for admin from 203.0.113.7",
+    "principalUser": "admin",
+    "principalIp": "203.0.113.7"
+  },
+  "SecurityHuntRun": {
+    "eventCount": 12,
+    "windowStartAt": "2026-01-15T09:30:00.000Z",
+    "windowEndAt": "2026-01-15T10:30:00.000Z"
+  },
+  "SecurityLogSource": {
+    "isEnabled": true
+  },
+  "SecurityPlaybook": {
+    "name": "Check a suspicious sign-in",
+    "steps": [
+      {
+        "action": "Add Case Note",
+        "config": {
+          "note": "Ask the account's owner whether this sign-in was theirs."
+        }
+      }
+    ]
+  },
+  "SecurityProtectedEntity": {
+    "value": "svc-backup"
+  },
+  "ServerlessFunction": {
+    "functionIdentifier": "checkout-handler"
+  },
+  "ServiceLevelObjective": {
+    "name": "Checkout availability",
+    "targetPercentage": 99.9
+  },
+  "ServiceLevelObjectiveBurnRateRule": {
+    "name": "Fast burn",
+    "burnRateThreshold": 14.4,
+    "longWindowInMinutes": 60,
+    "shortWindowInMinutes": 5
+  },
+  "ServiceLevelObjectiveErrorBudgetPolicyTier": {
+    "name": "Budget exhausted",
+    "thresholdPercentage": 0,
+    "whatWeDo": "Only reliability work and critical fixes ship."
+  },
+  "ServiceLevelObjectiveMonitorRule": {
+    "name": "Checkout monitors",
+    "monitorNamePattern": "checkout"
+  },
+  "SpanItemV3": {
+    "name": "GET /orders",
+    "startTime": "2026-01-15T10:30:00.000Z",
+    "endTime": "2026-01-15T10:30:00.184Z",
+    "startTimeUnixNano": "1768473000000000000",
+    "durationUnixNano": "184000000",
+    "endTimeUnixNano": "1768473000184000000",
+    "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "spanId": "00f067aa0ba902b7"
+  },
+  "StatusPageAnnouncement": {
+    "description": "We upgrade our database on Tuesday from 02:00 to 04:00 UTC.",
+    "showAnnouncementAt": "2030-01-14T09:00:00.000Z"
+  },
+  "StatusPageAnnouncementTemplate": {
+    "description": "We upgrade our systems on Tuesday from 02:00 to 04:00 UTC."
+  },
+  "StatusPageCustomField": {
+    "name": "Audience",
+    "description": "Who the status page is for."
+  },
+  "StatusPageFooterLink": {
+    "link": "https://example.com/privacy"
+  },
+  "StatusPageHeaderLink": {
+    "link": "https://docs.example.com/guides"
+  },
+  "StatusPageHistoryChartBarColorRule": {
+    "uptimePercentGreaterThanOrEqualTo": 99.9,
+    "barColor": "#2ecc71"
+  },
+  "StatusPageMonitorGroupRule": {
+    "name": "Every monitor group",
+    "monitorGroupNamePattern": ".*"
+  },
+  "StatusPageMonitorRule": {
+    "name": "Public services",
+    "monitorNamePattern": "^Public"
+  },
+  "StatusPageOIDC": {
+    "discoveryURL": "https://accounts.google.com/.well-known/openid-configuration",
+    "clientSecret": "your-client-secret"
+  },
+  "StatusPagePrivateUser": {
+    "email": "jane.doe@example.com"
+  },
+  "StatusPageResource": {
+    "monitorId": null
+  },
+  "StatusPageSCIM": {
+    "name": "Okta",
+    "bearerToken": "your-bearer-token"
+  },
+  "StatusPageSSO": {
+    "signOnURL": "https://idp.example.com/saml/sso"
+  },
+  "StatusPageSubscriber": {
+    "subscriberEmail": "jane.doe@example.com"
+  },
+  "StatusPageSubscriberNotificationTemplate": {
+    "templateName": "Welcome email",
+    "templateBody": "<p>Please confirm that you want to hear from us.</p>"
+  },
+  "TableView": {
+    "query": {
+      "monitorType": "API"
+    },
+    "sort": {
+      "name": "ASC"
+    },
+    "facets": {
+      "_isSharedWithProject": true
+    }
+  },
+  "TelemetryDsym": {
+    "symbols": "oneuptime-apple-symbols 1\n2000\n1000 main"
+  },
+  "TelemetryExceptionActivity": {
+    "telemetryExceptionId": null,
+    "activityType": "Resolved"
+  },
+  "TelemetryIngestionTeamLabelBudget": {
+    "logsDailyIngestionBudgetInGB": 50,
+    "teamId": null
+  },
+  "TelemetrySourceMap": {
+    "content": "{\"version\":3,\"file\":\"main.a8f1b2.js\",\"sources\":[\"../src/main.ts\"],\"names\":[],\"mappings\":\"AAAA\"}"
+  },
+  "ThreatIntelFeed": {
+    "name": "Botnet addresses",
+    "feedType": "list",
+    "listUrl": "https://intel.example.com/botnet.txt"
+  },
+  "ThreatIntelIndicatorItemV1": {
+    "indicatorType": "ipv4-addr",
+    "indicatorValue": "203.0.113.7",
+    "confidence": 85,
+    "validFrom": "2026-01-15T10:30:00.000Z"
+  },
+  "TraceDropFilter": {
+    "name": "Drop health checks",
+    "filterQuery": "name = 'GET /health'"
+  },
+  "TracePipeline": {
+    "name": "Read routes"
+  },
+  "TracePipelineProcessor": {
+    "name": "Rename the route"
+  },
+  "TraceRecordingRule": {
+    "name": "Checkout requests a minute",
+    "definition": {
+      "sources": [
+        {
+          "alias": "A",
+          "aggregationType": "Count",
+          "spanNameRegex": "^POST /checkout"
+        }
+      ],
+      "expression": "A"
+    }
+  },
+  "TraceSavedView": {
+    "name": "Slow requests",
+    "query": {
+      "search": "checkout",
+      "rootOnly": true
+    }
+  },
+  "TraceScrubRule": {
+    "name": "Mask email addresses"
+  },
+  "UserTotpAuth": {
+    "name": "Phone"
+  },
+  "UserTwoFactorBackupCode": {
+    "usedAt": "2026-01-15T10:30:00.000Z"
+  },
+  "UserWebAuthn": {
+    "name": "Security key"
+  },
+  "VideoCallConnection": {
+    "config": {
+      "accountId": "your-account-id",
+      "clientId": "your-client-id",
+      "hostEmail": "incidents@example.com"
+    },
+    "secrets": "{\"clientSecret\":\"your-client-secret\"}"
+  },
+  "VMwareHealthRuleOverride": {
+    "scope": "VCenter",
+    "rules": {
+      "hostCpuWarningPercent": 80
+    }
+  },
+  "VMwareHealthSetting": {
+    "hostCpuWarningPercent": 85
+  },
+  "WorkflowVariable": {
+    "name": "API_BASE_URL",
+    "content": "https://api.example.com"
+  },
+  "WorkspaceNotificationRule": {
+    "name": "Incidents to Slack",
+    "notificationRule": {
+      "_type": "IncidentNotificationRule",
+      "filterCondition": "Any",
+      "filters": [],
+      "shouldPostToExistingChannel": true,
+      "existingChannelNames": "incidents"
+    }
+  },
+  "WorkspaceNotificationSummary": {
+    "name": "Weekly incident summary",
+    "numberOfDaysOfData": 7,
+    "isEnabled": true,
+    "channelNames": [
+      "incidents"
+    ],
+    "summaryItems": [
+      "Total Count",
+      "List with Links"
+    ],
+    "recurringInterval": {
+      "_type": "Recurring",
+      "value": {
+        "intervalType": "Week",
+        "intervalCount": {
+          "_type": "PositiveNumber",
+          "value": 1
+        }
+      }
+    }
+  }
+}

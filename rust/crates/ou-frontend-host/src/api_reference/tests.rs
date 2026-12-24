@@ -92,10 +92,17 @@ fn keys_left_in(words: &str) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn every_guide_is_written_in_every_language() {
+async fn every_kind_of_page_is_written_in_every_language() {
     let engine = engine();
     let guides = super::guides::guides_of(false).map(|guide| guide.slug);
-    for page in guides.chain([NOT_FOUND_PAGE, "monitor-steps"]) {
+    let others = [
+        NOT_FOUND_PAGE,
+        "monitor-steps",
+        "monitor",
+        "logs",
+        "on-call-duty-policy-schedule",
+    ];
+    for page in guides.chain(others) {
         let mut drawn: Vec<(String, &str)> = Vec::new();
         for language in SUPPORTED_DOCS_LANGUAGES {
             let kept = engine.page(language.code, page, None).await;
@@ -160,13 +167,15 @@ fn the_guides_name_the_limits_the_server_keeps_to() {
     let engine = engine();
     for language in SUPPORTED_DOCS_LANGUAGES {
         let numbers = |key: &str| numbers_in(&engine.words.text(language.code, key));
-        let limits = numbers("pages.pagination.limitDescription");
-        for limit in [DEFAULT_LIMIT, LIMIT_MAX] {
-            assert!(
-                limits.contains(&(limit as usize)),
-                "{}: {limits:?}",
-                language.code
-            );
+        for page in ["pagination", "model"] {
+            let limits = numbers(&format!("pages.{page}.limitDescription"));
+            for limit in [DEFAULT_LIMIT, LIMIT_MAX] {
+                assert!(
+                    limits.contains(&(limit as usize)),
+                    "{page} in {}: {limits:?}",
+                    language.code
+                );
+            }
         }
         assert_eq!(
             numbers("pages.errors.status413"),

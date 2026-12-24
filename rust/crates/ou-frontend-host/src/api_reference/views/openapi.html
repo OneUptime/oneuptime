@@ -76,7 +76,7 @@
             {{ t("pages.openapi.importing") }}
         </h2>
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10">
-            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
                 <p>{{ t("pages.openapi.importingBody") | safe }}</p>
                 <div class="my-6">
                     <ol class="list-decimal ps-6">
@@ -118,7 +118,7 @@
                                 <dt class="sr-only">{{ t("ui.srEndpoint") }}</dt>
                                 <dd><code class="inline-code">{{ pageData.hostUrl }}api/openapi/spec</code></dd>
                                 <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+                                <dd class="w-full flex-none [&>:first-child]:mt-0 [&>:last-child]:mb-0">
                                     <p>{{ t("pages.openapi.specUrlDescription") | safe }}</p>
                                 </dd>
                             </dl>

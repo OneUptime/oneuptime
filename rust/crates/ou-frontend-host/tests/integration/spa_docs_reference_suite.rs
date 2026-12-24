@@ -6,8 +6,8 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Ur
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use ou_frontend_host::api_reference::{
-    generate_model_code_examples, if_none_match_matches, is_master_admin_api_table,
-    pascal_case_to_dashes, ApiReferenceEngine, ReferenceCatalog,
+    if_none_match_matches, is_master_admin_api_table, pascal_case_to_dashes, ApiReferenceEngine,
+    ReferenceCatalog,
 };
 use ou_frontend_host::docs::{
     add_english_anchor_aliases, apply_french_nbsp_in_html, docs_language_direction,
@@ -1012,8 +1012,7 @@ async fn api_reference_self_hosted_vs_billing_guides_datatypes_etag_and_static()
         assert!(dt_html.contains(dt.name));
     }
     if let Some(res) = engine.catalog.resources.first() {
-        let ex = generate_model_code_examples(res, "https://oneuptime.test");
-        assert!(!ex.js_create.is_empty());
+        assert!(!res.examples().is_empty());
         assert!(engine
             .render_page_html("en", &res.path, None)
             .await
