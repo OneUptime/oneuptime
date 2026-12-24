@@ -1350,7 +1350,7 @@ mod tests {
     use ou_database_agent::rows::{Cell, Row};
     use ou_http_kit::testing::{TestCa, TestError};
     use ou_security_connectors::transport::{HttpBody, HttpRequest, HttpResponse, TransportError};
-    use ou_testkit::{DatabaseProtocol, TlsDatabase};
+    use ou_testkit::{DatabaseProtocol, FreshMySql, MySqlLogin, TlsDatabase};
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use std::collections::BTreeMap;
@@ -1509,6 +1509,20 @@ mod tests {
             let read = collect_table_health(engine, &url, &approved, &options).await;
             let error = read.err().ok_or("the database let someone in")?;
             assert!(error.contains(expected), "{engine}?{settings}: {error}");
+        }
+        Ok(())
+    }
+
+    /// It remembers nobody's login yet, and speaks no TLS.
+    #[tokio::test]
+    async fn a_mysql_that_has_just_started_is_read() -> Result<(), TestError> {
+        let mut approved = ApprovedHosts::default();
+        approved.approve("127.0.0.1", vec![IpAddr::from([127, 0, 0, 1])]);
+        for account in [MySqlLogin::CachingSha2, MySqlLogin::Sha256] {
+            let database = FreshMySql::start(MySqlLogin::CachingSha2, account, None).await?;
+            let session = open_session("mysql", &database.url(), &approved).await;
+            assert!(session.is_ok(), "{account:?}: {:?}", session.err());
+            assert_eq!(database.signed_in(), 1);
         }
         Ok(())
     }
