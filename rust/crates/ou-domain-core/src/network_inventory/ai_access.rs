@@ -11,9 +11,9 @@ use super::ai_access_types::{
     assert_ai_resource_product_is_on, cloud_write_path_message, parse_cloud_write_path_output,
     parse_resource_ai_target, split_command_argv, AiResourceKind, AI_ACCESS_ADMIN_PERMISSIONS,
 };
+use super::ai_agent_reset::ResetAgent;
 use super::rbac::{
     assert_caller_may_read_row, assert_caller_may_update_row, holds_unblocked_admin_permission,
-    pg_service_for,
 };
 use super::{assert_server_product_is_on, auth_person_request, check_dynamic_model_permission};
 use crate::state::{CoreDomainState, ResourceAiAgentRecord};
@@ -24,7 +24,6 @@ use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LockLease;
-use ou_db_pg::metadata::find_table;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use ou_model_hooks::resource_ai_access::agent_keys::AccountAgentKeys;
@@ -729,38 +728,6 @@ async fn record_access_verification(
     }
 }
 
-/// Stamps the resource an AI agent works for with when the agent was reset, told in the resource's
-/// audit log by whoever reset it (`AiAgentResetAuditLog.record`): the agent's own row is what the
-/// agent reports, which the log leaves out. The agent is reset by then: a stamp that fails is
-/// logged.
-async fn stamp_agent_reset(
-    state: &CoreDomainState,
-    pool: &PgPool,
-    table_name: &str,
-    (record_id, project_id): (Uuid, Uuid),
-    props: &InteractionProps,
-) {
-    let Some(table) = find_table(table_name) else {
-        return;
-    };
-    let reset_at = json!(iso_ms(Utc::now()));
-    let stamped = pg_service_for(state, pool)
-        .update_columns_as_change_by(
-            table,
-            (record_id, project_id),
-            Map::from_iter([("aiAgentResetAt".to_string(), reset_at)]),
-            &["aiAgentResetAt"],
-            props,
-        )
-        .await;
-    if let Err(error) = stamped {
-        tracing::error!(
-            %project_id,
-            "AI agent reset: could not stamp the reset on {table_name} {record_id}: {error}"
-        );
-    }
-}
-
 /// `POST /kubernetes-cluster/ai-access/status`
 pub(super) async fn k8s_ai_access_status(
     State(state): State<Arc<CoreDomainState>>,
@@ -1106,7 +1073,13 @@ pub(super) async fn k8s_ai_access_reset_agent(
 
         invalidate_k8s_agent_auth_cache(&state, &agent_id.to_string()).await;
 
-        stamp_agent_reset(&state, pool, "KubernetesCluster", (cid, pid), &props).await;
+        let reset = ResetAgent {
+            agent_id,
+            kind: None,
+            resource_id: cid,
+            project_id: pid,
+        };
+        reset.tell(&state, pool, &props).await;
 
         let status = build_k8s_ai_access_status_pg(pool, pid, cid, state.config.billing_enabled)
             .await?
@@ -1573,7 +1546,13 @@ pub(super) async fn resource_ai_reset_agent(
 
         invalidate_resource_agent_auth_cache(&state, &agent_id.to_string()).await;
 
-        stamp_agent_reset(&state, pool, kind.table_name(), (rid, pid), &props).await;
+        let reset = ResetAgent {
+            agent_id,
+            kind: Some(kind),
+            resource_id: rid,
+            project_id: pid,
+        };
+        reset.tell(&state, pool, &props).await;
 
         let status =
             build_resource_ai_access_status_pg(pool, kind, pid, rid, state.config.billing_enabled)
