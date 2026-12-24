@@ -203,60 +203,64 @@ fn sanitize_custom_attributes(raw: Option<&Value>) -> BTreeMap<String, String> {
     out
 }
 
-fn dns_answer_fingerprint(dns: &Value) -> Option<(f64, String)> {
+/// The fingerprint of a check's DNS answer, and the answer in words; `None` when it got none
+/// (`DnsAnswerFingerprint.read`). The same records in another order are the same answer, and so
+/// are names in another case; how long a record may be kept is no part of it.
+pub(crate) fn dns_answer_fingerprint(dns: &Value) -> Option<(f64, String)> {
     if dns.get("isOnline") == Some(&Value::Bool(false)) {
         return None;
     }
-    let records = dns.get("records").and_then(Value::as_array)?;
-    let mut normalized: BTreeSet<String> = BTreeSet::new();
-    for rec in records {
-        let rtype = rec
-            .get("type")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("")
-            .to_ascii_uppercase();
-        let raw_val = rec
-            .get("value")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if raw_val.is_empty() {
-            continue;
-        }
-        let val = if matches!(
-            rtype.as_str(),
-            "A" | "AAAA" | "CNAME" | "MX" | "NS" | "PTR" | "SOA" | "SRV"
-        ) {
-            raw_val.to_ascii_lowercase()
-        } else {
-            raw_val.to_string()
-        };
-        let entry = if rtype.is_empty() {
-            val
-        } else {
-            format!("{rtype} {val}")
-        };
-        normalized.insert(entry);
-    }
-    if normalized.is_empty() {
+    let records: BTreeSet<String> = dns
+        .get("records")?
+        .as_array()?
+        .iter()
+        .filter_map(dns_answer_record)
+        .collect();
+    if records.is_empty() {
         return None;
     }
-    let ordered: Vec<String> = normalized.into_iter().collect();
-    let encoded = serde_json::to_string(&ordered).ok()?;
-    let digest = Sha256::digest(encoded.as_bytes());
-    let hex_str = data_encoding::HEXLOWER.encode(&digest);
-    let prefix = &hex_str[..12];
-    let num = u64::from_str_radix(prefix, 16).ok()? as f64;
-    let joined = ordered.join(", ");
-    let answer_attr = if joined.chars().count() > MAX_DNS_ANSWER_LEN {
-        let mut s: String = joined.chars().take(MAX_DNS_ANSWER_LEN - 1).collect();
-        s.push('…');
-        s
-    } else {
-        joined
+    // JavaScript's order, which an answer kept before the upgrade was hashed in.
+    let mut records: Vec<String> = records.into_iter().collect();
+    records.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+
+    let encoded = serde_json::to_string(&records).ok()?;
+    let digest = data_encoding::HEXLOWER.encode(&Sha256::digest(encoded.as_bytes()));
+    let fingerprint = u64::from_str_radix(&digest[..12], 16).ok()? as f64;
+    let mut answer = records.join(", ");
+    if ou_config::js::utf16_len(&answer) > MAX_DNS_ANSWER_LEN {
+        answer = format!(
+            "{}…",
+            ou_config::js::utf16_prefix(&answer, MAX_DNS_ANSWER_LEN - 1)
+        );
+    }
+    Some((fingerprint, answer))
+}
+
+/// One record as an answer holds it, "TYPE value"; `None` for one without a value
+/// (`DnsAnswer.getRecord`).
+fn dns_answer_record(record: &Value) -> Option<String> {
+    let text_of = |name: &str| {
+        let value = record.get(name).filter(|value| !value.is_null());
+        let text = value
+            .map(ou_config::js::value_to_string)
+            .unwrap_or_default();
+        ou_config::js::trim(&text).to_string()
     };
-    Some((num, answer_attr))
+    let (record_type, value) = (text_of("type"), text_of("value"));
+    if value.is_empty() {
+        return None;
+    }
+    // Names and numbers alone: case is not theirs.
+    let has_no_case = matches!(
+        record_type.as_str(),
+        "A" | "AAAA" | "CNAME" | "MX" | "NS" | "PTR" | "SOA" | "SRV"
+    );
+    let value = if has_no_case {
+        value.to_lowercase()
+    } else {
+        value
+    };
+    Some(format!("{record_type} {value}"))
 }
 
 fn collect_captured_metrics(

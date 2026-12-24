@@ -46,7 +46,7 @@ use crate::lock_renewal::{DistributedLockRenewer, EvaluationLockGuard, LockLease
 use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
 use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use crate::receiving_coverage::TELEMETRY_EVALUATION_MAX_DEFERRAL_MS;
-use crate::records::criteria_of_steps;
+use crate::records::{criteria_of_steps, steps_of_row};
 use crate::telemetry_monitor::ProbeStatusMonitorEvaluator;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -1196,9 +1196,7 @@ impl CheckHeartbeat {
                     Ok(SweptMonitor {
                         monitor_id: row.try_get("_id")?,
                         project_id: row.try_get("projectId")?,
-                        steps: row
-                            .try_get::<Option<Value>, _>("monitorSteps")?
-                            .unwrap_or(Value::Null),
+                        steps: steps_of_row(row)?,
                         as_received: row.try_get("incomingMonitorRequestAsReceived")?,
                         created_at: row.try_get("createdAt")?,
                         stored_key: row.try_get("incomingRequestSecretKey")?,

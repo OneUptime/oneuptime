@@ -1,0 +1,512 @@
+//! Which records a criteria opens for the series that met it, and which open record already
+//! speaks for a series.
+
+use super::series_rollup::MAX_SERIES_RECORDS_PER_EVALUATION;
+use super::store::OpenOneInput;
+use super::*;
+
+/// A series that met a criteria, or the monitor as a whole.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SeriesToOpen<'a> {
+    /// None for the monitor as a whole.
+    pub(super) fingerprint: Option<&'a str>,
+    pub(super) labels: Option<&'a Map<String, Value>>,
+    /// What else is known of the series: for the words of its records only.
+    pub(super) context: Option<&'a Map<String, Value>>,
+    /// Why the series met the criteria. Empty when that is the evaluation's own root cause.
+    pub(super) root_cause: &'a str,
+}
+
+impl<'a> SeriesToOpen<'a> {
+    pub(crate) fn new(
+        fingerprint: Option<&'a str>,
+        labels: Option<&'a Map<String, Value>>,
+        context: Option<&'a Map<String, Value>>,
+        root_cause: &'a str,
+    ) -> Self {
+        Self {
+            fingerprint: fingerprint_of_a_series(fingerprint),
+            labels: labels.filter(|labels| !labels.is_empty()),
+            context,
+            root_cause,
+        }
+    }
+}
+
+/// A fingerprint that names one series: not an empty one, nor the one of the whole monitor.
+fn fingerprint_of_a_series(fingerprint: Option<&str>) -> Option<&str> {
+    fingerprint
+        .map(str::trim)
+        .filter(|fingerprint| !fingerprint.is_empty() && *fingerprint != WHOLE_MONITOR_FINGERPRINT)
+}
+
+/// What a record a criteria opens is about.
+#[derive(Debug, Clone)]
+pub(super) enum About<'a> {
+    /// One series, or the monitor as a whole.
+    One(SeriesToOpen<'a>),
+    /// Every series past the ones that get a record of their own, in their order.
+    Rest(Vec<SeriesToOpen<'a>>),
+}
+
+/// A record a criteria opens, from one of its templates.
+#[derive(Debug, Clone)]
+pub(crate) struct RecordToOpen<'a> {
+    template: &'a Map<String, Value>,
+    template_id: Option<String>,
+    about: About<'a>,
+}
+
+impl<'a> RecordToOpen<'a> {
+    /// The series it is about; none for a record of the whole monitor or of many series.
+    fn series(&self) -> Option<&SeriesToOpen<'a>> {
+        match &self.about {
+            About::One(series) if series.fingerprint.is_some() => Some(series),
+            About::One(_) | About::Rest(_) => None,
+        }
+    }
+
+    /// The fingerprint of the series it is about.
+    pub(crate) fn series_fingerprint(&self) -> Option<&'a str> {
+        self.series()?.fingerprint
+    }
+
+    /// The labels of the series it is about, which name the resources it is linked to.
+    pub(crate) fn series_labels(&self) -> Option<&'a Map<String, Value>> {
+        self.series()?.labels
+    }
+}
+
+/// The open records of one criteria by the series they speak for: a series is looked up, not
+/// searched for in every open record.
+struct OpenRecordsBySeries<'a>(HashMap<Option<&'a str>, Vec<&'a OpenRecord>>);
+
+impl<'a> OpenRecordsBySeries<'a> {
+    fn of_criteria(open: &'a [OpenRecord], criteria_id: Option<&str>) -> Self {
+        let mut by_series: HashMap<Option<&str>, Vec<&OpenRecord>> = HashMap::new();
+        for record in open {
+            if record.created_criteria_id.as_deref() != criteria_id {
+                continue;
+            }
+            let own = fingerprint_of_a_series(record.series_fingerprint.as_deref());
+            let rolled_up = record.rolled_up_fingerprints.iter();
+            for series in std::iter::once(own).chain(rolled_up.map(|one| Some(one.as_str()))) {
+                by_series.entry(series).or_default().push(record);
+            }
+        }
+        Self(by_series)
+    }
+
+    /// Whether a record that `template_id` of the criteria would open for the series is open
+    /// already. An incident raised before its template had an id stands for every template of its
+    /// criteria, and so does every alert.
+    fn has(&self, kind: RecordKind, series: Option<&str>, template_id: Option<&str>) -> bool {
+        let records = self.0.get(&series).map_or(&[][..], Vec::as_slice);
+        records.iter().any(|record| match kind {
+            RecordKind::Alert => true,
+            RecordKind::Incident => {
+                let created = record.created_template_id.as_deref();
+                created.is_none() || created == template_id
+            }
+        })
+    }
+}
+
+/// What a report that some series recovered makes of an open record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AfterRecoveries {
+    /// It is about none of them.
+    Unchanged,
+    /// It stood for many series and still stands for these.
+    StandsFor(Vec<String>),
+    /// No series it speaks for is left.
+    Recovered,
+}
+
+/// Where series resolve only when something says so - a request, a log - and `is_recovered` says
+/// which did (`MonitorSeriesRollup.seriesLeftAfterRecoveries`): a record that stands for many
+/// recovers with the last of them.
+pub(super) fn after_recoveries(
+    record: &OpenRecord,
+    is_recovered: impl Fn(&str) -> bool,
+) -> AfterRecoveries {
+    let stood_for = &record.rolled_up_fingerprints;
+    if stood_for.is_empty() {
+        let own = record.series_fingerprint.as_deref();
+        return if own.is_some_and(is_recovered) {
+            AfterRecoveries::Recovered
+        } else {
+            AfterRecoveries::Unchanged
+        };
+    }
+    let left: Vec<String> = stood_for
+        .iter()
+        .filter(|series| !is_recovered(series))
+        .cloned()
+        .collect();
+    if left.is_empty() {
+        AfterRecoveries::Recovered
+    } else if left.len() < stood_for.len() {
+        AfterRecoveries::StandsFor(left)
+    } else {
+        AfterRecoveries::Unchanged
+    }
+}
+
+/// The records of `kind` the templates of a criteria open for `series`, in the order they are
+/// opened: from each template one for each series that has none open - `open` are the records
+/// still open - and, past [`MAX_SERIES_RECORDS_PER_EVALUATION`], one more that stands for the
+/// rest of them.
+fn plan_records<'a>(
+    kind: RecordKind,
+    criteria: &'a Map<String, Value>,
+    open: &[OpenRecord],
+    series: &[SeriesToOpen<'a>],
+) -> Vec<RecordToOpen<'a>> {
+    let criteria_id = stored_id(criteria.get("id"));
+    let open = OpenRecordsBySeries::of_criteria(open, criteria_id.as_deref());
+    let mut records = Vec::new();
+    for template in items(criteria.get(kind.templates_key())) {
+        let Some(template) = template.as_object() else {
+            tracing::error!(
+                criteria_id,
+                "One of the {} of a criteria is not a template: nothing is opened from it.",
+                kind.templates_key()
+            );
+            continue;
+        };
+        let template_id = template
+            .get("id")
+            .and_then(id_text)
+            .filter(|id| !id.is_empty());
+        let record = |about: About<'a>| RecordToOpen {
+            template,
+            template_id: template_id.clone(),
+            about,
+        };
+        let mut of_series = 0;
+        let mut rest = Vec::new();
+        for one in series {
+            if open.has(kind, one.fingerprint, template_id.as_deref()) {
+                continue;
+            }
+            if one.fingerprint.is_some() {
+                if of_series == MAX_SERIES_RECORDS_PER_EVALUATION {
+                    rest.push(*one);
+                    continue;
+                }
+                of_series += 1;
+            }
+            records.push(record(About::One(*one)));
+        }
+        if !rest.is_empty() {
+            records.push(record(About::Rest(rest)));
+        }
+    }
+    records
+}
+
+impl MonitorRecords {
+    /// The records of `kind` the criteria opens for `series`, all of which met it
+    /// ([`plan_records`]). None when it opens none of the kind, a switch turns them off or a
+    /// parent monitor suppresses them.
+    pub(crate) fn records_to_open<'a>(
+        &self,
+        kind: RecordKind,
+        criteria: &'a Map<String, Value>,
+        open: &[OpenRecord],
+        suppression: &DependencySuppression,
+        series: &[SeriesToOpen<'a>],
+    ) -> Vec<RecordToOpen<'a>> {
+        if !truthy(criteria.get(kind.creates_key())) || self.is_disabled(kind) {
+            return Vec::new();
+        }
+        if suppression.is_suppressed() {
+            let (noun, reason) = (kind.noun(), suppression.reason());
+            tracing::debug!("Skipping {noun} creation: {reason}.");
+            return Vec::new();
+        }
+        plan_records(kind, criteria, open, series)
+    }
+
+    /// Opens a record [`Self::records_to_open`] listed: its id, or `None` when it could not be
+    /// opened, which is logged: one series must not keep the others from having their record.
+    pub(crate) async fn open_planned_record(
+        &self,
+        kind: RecordKind,
+        opening: &Opening<'_>,
+        record: &RecordToOpen<'_>,
+        evidence: Option<&RecordEvidence<'_>>,
+    ) -> Option<Uuid> {
+        let criteria_id = stored_id(opening.criteria.get("id"));
+        let input = OpenOneInput {
+            kind,
+            opening,
+            template: record.template,
+            criteria_id: criteria_id.as_deref(),
+            template_id: record.template_id.as_deref(),
+            about: &record.about,
+            evidence,
+        };
+        match self.open_one(input).await {
+            Ok(id) => id,
+            Err(error) => {
+                let of_series = record
+                    .series_fingerprint()
+                    .map(|series| format!(" for series {series}"))
+                    .unwrap_or_default();
+                tracing::error!(
+                    "{} - Failed to create {}{of_series}: {error}",
+                    opening.monitor_id,
+                    kind.noun()
+                );
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A criteria that opens an incident and an alert from each of the templates.
+    fn criteria(templates: &[&str]) -> Map<String, Value> {
+        let templates: Vec<Value> = templates
+            .iter()
+            .map(|id| json!({ "id": id, "title": id }))
+            .collect();
+        Map::from_iter([
+            ("id".to_string(), json!("hot")),
+            ("incidents".to_string(), json!(templates)),
+            ("alerts".to_string(), json!(templates)),
+        ])
+    }
+
+    /// An open record of `template` of the criteria about `series`, or about the whole monitor.
+    fn open_record(template: Option<&str>, series: Option<&str>) -> OpenRecord {
+        OpenRecord {
+            id: Uuid::new_v4(),
+            created_criteria_id: Some("hot".to_string()),
+            created_template_id: template.map(str::to_string),
+            series_fingerprint: series.map(str::to_string),
+            rolled_up_fingerprints: Vec::new(),
+        }
+    }
+
+    /// An open record of `template` that stands for many series.
+    fn open_rollup(template: Option<&str>, series: &[&str]) -> OpenRecord {
+        OpenRecord {
+            rolled_up_fingerprints: series.iter().map(ToString::to_string).collect(),
+            ..open_record(template, Some("series-rollup:1"))
+        }
+    }
+
+    /// What opens for the series `fp-<number>`: how many records of their own from the first to
+    /// the last, then what the record for the rest stands for, for each template.
+    fn opened(kind: RecordKind, templates: &[&str], open: &[OpenRecord], series: usize) -> String {
+        let fingerprints: Vec<String> = (0..series).map(|number| format!("fp-{number}")).collect();
+        let series: Vec<SeriesToOpen<'_>> = fingerprints
+            .iter()
+            .map(|one| SeriesToOpen::new(Some(one), None, None, ""))
+            .collect();
+        let criteria = criteria(templates);
+        let mut words: Vec<String> = Vec::new();
+        let mut own: Vec<&str> = Vec::new();
+        for record in plan_records(kind, &criteria, open, &series) {
+            let id = record.template_id.clone().unwrap_or_default();
+            match &record.about {
+                About::One(one) => {
+                    own.push(one.fingerprint.unwrap_or("the monitor"));
+                    let first = own.first().copied().unwrap_or_default();
+                    let last = own.last().copied().unwrap_or_default();
+                    if own.len() > 1 {
+                        words.pop();
+                    }
+                    words.push(format!("{id}: {} from {first} to {last}", own.len()));
+                }
+                About::Rest(rest) => {
+                    let name = |one: Option<&SeriesToOpen<'_>>| {
+                        one.and_then(|one| one.fingerprint)
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    words.push(format!(
+                        "{id}: 1 for {} from {} to {}",
+                        rest.len(),
+                        name(rest.first()),
+                        name(rest.last())
+                    ));
+                    own.clear();
+                }
+            }
+        }
+        words.join(", ")
+    }
+
+    #[test]
+    fn the_series_past_fifty_share_one_record() {
+        for kind in [RecordKind::Incident, RecordKind::Alert] {
+            for (series, expected) in [
+                (0, ""),
+                (1, "page: 1 from fp-0 to fp-0"),
+                (50, "page: 50 from fp-0 to fp-49"),
+                (
+                    51,
+                    "page: 50 from fp-0 to fp-49, page: 1 for 1 from fp-50 to fp-50",
+                ),
+                (
+                    5_000,
+                    "page: 50 from fp-0 to fp-49, page: 1 for 4950 from fp-50 to fp-4999",
+                ),
+            ] {
+                assert_eq!(opened(kind, &["page"], &[], series), expected);
+            }
+        }
+    }
+
+    /// The first template has an incident open for thirty of the hundred series: they are not
+    /// counted, and what the second one opens does not depend on them.
+    #[test]
+    fn each_template_counts_the_series_it_opens_a_record_for() {
+        let open: Vec<OpenRecord> = (0..30)
+            .map(|number| open_record(Some("page"), Some(&format!("fp-{number}"))))
+            .collect();
+        assert_eq!(
+            opened(RecordKind::Incident, &["page"], &open, 100),
+            "page: 50 from fp-30 to fp-79, page: 1 for 20 from fp-80 to fp-99"
+        );
+        assert_eq!(
+            opened(RecordKind::Incident, &["ticket"], &open, 100),
+            "ticket: 50 from fp-0 to fp-49, ticket: 1 for 50 from fp-50 to fp-99"
+        );
+        let both = opened(RecordKind::Incident, &["page", "ticket"], &open, 100);
+        assert_eq!(
+            both,
+            "page: 50 from fp-30 to fp-79, page: 1 for 20 from fp-80 to fp-99, \
+             ticket: 50 from fp-0 to fp-49, ticket: 1 for 50 from fp-50 to fp-99"
+        );
+        // An open alert stands for every template of its criteria.
+        assert_eq!(
+            opened(RecordKind::Alert, &["ticket"], &open, 100),
+            "ticket: 50 from fp-30 to fp-79, ticket: 1 for 20 from fp-80 to fp-99"
+        );
+    }
+
+    #[test]
+    fn a_series_an_open_record_stands_for_opens_no_other() {
+        let mut open: Vec<OpenRecord> = (0..50)
+            .map(|number| open_record(Some("page"), Some(&format!("fp-{number}"))))
+            .collect();
+        open.push(open_rollup(Some("page"), &["fp-50", "fp-51"]));
+        for (kind, templates, series, expected) in [
+            // Nothing new breaches.
+            (RecordKind::Incident, ["page"], 52, ""),
+            (RecordKind::Alert, ["page"], 52, ""),
+            // One that breaches later opens its own.
+            (
+                RecordKind::Incident,
+                ["page"],
+                53,
+                "page: 1 from fp-52 to fp-52",
+            ),
+            (
+                RecordKind::Alert,
+                ["page"],
+                53,
+                "page: 1 from fp-52 to fp-52",
+            ),
+            // The incidents are another template's.
+            (
+                RecordKind::Incident,
+                ["ticket"],
+                52,
+                "ticket: 50 from fp-0 to fp-49, ticket: 1 for 2 from fp-50 to fp-51",
+            ),
+            (RecordKind::Alert, ["ticket"], 52, ""),
+        ] {
+            assert_eq!(opened(kind, &templates, &open, series), expected);
+        }
+        // A record of no template stands for all of them, one of another criteria for none.
+        let untold = [open_rollup(None, &["fp-0"])];
+        assert_eq!(opened(RecordKind::Incident, &["page"], &untold, 1), "");
+        let mut elsewhere = open_rollup(Some("page"), &["fp-0"]);
+        elsewhere.created_criteria_id = Some("cold".to_string());
+        assert_eq!(
+            opened(RecordKind::Incident, &["page"], &[elsewhere], 1),
+            "page: 1 from fp-0 to fp-0"
+        );
+    }
+
+    /// Neither held back for the series before it nor taken for one of them.
+    #[test]
+    fn the_monitor_as_a_whole_is_no_series() {
+        let labels = Map::new();
+        for fingerprint in [None, Some(""), Some("  "), Some(WHOLE_MONITOR_FINGERPRINT)] {
+            let one = SeriesToOpen::new(fingerprint, Some(&labels), None, "");
+            assert_eq!(one.fingerprint, None);
+            assert!(one.labels.is_none());
+        }
+        let fingerprints: Vec<String> = (0..51).map(|number| format!("fp-{number}")).collect();
+        let mut series: Vec<SeriesToOpen<'_>> = fingerprints
+            .iter()
+            .map(|one| SeriesToOpen::new(Some(one), None, None, ""))
+            .collect();
+        series.push(SeriesToOpen::new(None, None, None, ""));
+        let criteria = criteria(&["page"]);
+        let records = plan_records(RecordKind::Incident, &criteria, &[], &series);
+        assert_eq!(records.len(), 52);
+        let of_the_monitor = records
+            .iter()
+            .filter(|record| matches!(&record.about, About::One(one) if one.fingerprint.is_none()));
+        assert_eq!(of_the_monitor.count(), 1);
+        // It is open once, whichever way its record was written.
+        for own in [None, Some(WHOLE_MONITOR_FINGERPRINT)] {
+            let open = [open_record(Some("page"), own)];
+            let whole = [SeriesToOpen::new(None, None, None, "")];
+            assert!(plan_records(RecordKind::Incident, &criteria, &open, &whole).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_template_that_is_none_opens_nothing_and_keeps_none_from_opening() {
+        let mut criteria = criteria(&["page"]);
+        criteria.insert(
+            "incidents".to_string(),
+            json!(["not a template", { "title": "Down" }]),
+        );
+        let whole = [SeriesToOpen::new(None, None, None, "")];
+        let records = plan_records(RecordKind::Incident, &criteria, &[], &whole);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].template_id, None);
+        criteria.remove("incidents");
+        assert!(plan_records(RecordKind::Incident, &criteria, &[], &whole).is_empty());
+    }
+
+    /// `MonitorSeriesRollup.seriesLeftAfterRecoveries`.
+    #[test]
+    fn a_record_of_many_series_recovers_with_the_last_of_them() {
+        let record = open_rollup(None, &["fp-1", "fp-2", "fp-3"]);
+        for (recovered, expected) in [
+            (&["fp-9"][..], AfterRecoveries::Unchanged),
+            // Its own fingerprint is no series'.
+            (&["series-rollup:1"], AfterRecoveries::Unchanged),
+            (
+                &["fp-2"],
+                AfterRecoveries::StandsFor(vec!["fp-1".to_string(), "fp-3".to_string()]),
+            ),
+            (&["fp-3", "fp-1", "fp-2"], AfterRecoveries::Recovered),
+        ] {
+            let after = after_recoveries(&record, |series| recovered.contains(&series));
+            assert_eq!(after, expected, "{recovered:?}");
+        }
+        for (own, expected) in [
+            (Some("fp-1"), AfterRecoveries::Recovered),
+            (Some("fp-2"), AfterRecoveries::Unchanged),
+            (None, AfterRecoveries::Unchanged),
+        ] {
+            let after = after_recoveries(&open_record(None, own), |series| series == "fp-1");
+            assert_eq!(after, expected, "{own:?}");
+        }
+    }
+}

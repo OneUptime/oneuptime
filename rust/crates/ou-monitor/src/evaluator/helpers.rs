@@ -95,6 +95,7 @@ pub(super) fn build_agreed_verdict(
         first_met,
         status_met,
         met,
+        undecided_criteria_ids: reporting_verdict.undecided_criteria_ids.clone(),
         ..StepVerdict::default()
     }
 }
@@ -146,25 +147,19 @@ pub(super) fn build_state_change_log(judged: &Judged<'_>) -> Value {
     )
 }
 
-/// Builds `RecordEvidence` (`monitorSummary`, `evaluationDetails`, `telemetryQuery`,
-/// `rolledUpSeriesFingerprints`) matching Node's `MonitorSummarySnapshotUtil` and
-/// `MonitorEvaluationDetailsUtil` schemas (`#14433`).
+/// Builds `RecordEvidence` (`monitorSummary`, `telemetryQuery`) matching Node's
+/// `MonitorSummarySnapshotUtil` schema (`#14433`): what every record of the evaluation keeps of
+/// it. Its `evaluationDetails` are each criteria's own ([`build_evaluation_details`]).
 pub(super) fn build_record_evidence<'a>(
     judged: &'a Judged<'_>,
-    criteria: &Map<String, Value>,
     summary: &MonitorEvaluationSummary,
-    rolled_up_fingerprints: Option<Vec<String>>,
 ) -> RecordEvidence<'a> {
-    let monitor_summary = build_monitor_summary_snapshot(judged, summary);
-    let evaluation_details = build_evaluation_details(judged, criteria, summary);
-    let telemetry_query = extract_telemetry_query(judged.step);
     RecordEvidence {
         keep_response_content: judged.monitor.keep_response_content,
         configured_destination: judged.configured_destination.as_deref(),
-        monitor_summary,
-        evaluation_details,
-        telemetry_query,
-        rolled_up_fingerprints,
+        monitor_summary: build_monitor_summary_snapshot(judged, summary),
+        evaluation_details: None,
+        telemetry_query: extract_telemetry_query(judged.step),
         probe_name: judged.probe_name.as_deref(),
     }
 }
@@ -251,6 +246,7 @@ pub(super) fn build_monitor_summary_snapshot(
     Some(Value::Object(snap))
 }
 
+/// Why the criteria was met, as Node's `MonitorEvaluationDetailsUtil` keeps it.
 pub(super) fn build_evaluation_details(
     judged: &Judged<'_>,
     criteria: &Map<String, Value>,
@@ -462,8 +458,9 @@ pub(super) fn extract_telemetry_query(step: &Map<String, Value>) -> Option<Value
     None
 }
 
-/// Returns `true` when any enabled criteria on `step` configures recovery filters,
-/// so we only query `CriteriaInEffect` when needed.
+/// Returns `true` when any enabled criteria on `step` configures recovery filters
+/// or metric window coverage (`All Values` / `Average` on `Metric Value`), so
+/// `CriteriaInEffect` is loaded to hold already-firing incidents across brief gaps.
 pub(super) fn step_needs_criteria_in_effect(step: &Map<String, Value>) -> bool {
     step.get("monitorCriteria")
         .and_then(|mc| mc.pointer("/value/monitorCriteriaInstanceArray"))
@@ -471,7 +468,42 @@ pub(super) fn step_needs_criteria_in_effect(step: &Map<String, Value>) -> bool {
         .into_iter()
         .flatten()
         .filter_map(|inst| inst.get("value").and_then(Value::as_object))
-        .any(|c| c.get("isEnabled") != Some(&Value::Bool(false)) && has_recovery_condition(c))
+        .any(|c| {
+            if c.get("isEnabled") == Some(&Value::Bool(false)) {
+                return false;
+            }
+            if has_recovery_condition(c) {
+                return true;
+            }
+            c.get("filters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .any(|f| {
+                    f.get("checkOn").and_then(Value::as_str) == Some(extra_check_on::METRIC_VALUE)
+                        && waits_for_window(f)
+                })
+        })
+}
+
+/// Whether the monitor has its status from a criteria that could not be judged now. A criteria
+/// before that one decides on the status all the same.
+pub(super) fn is_status_undecided(
+    criteria: &[&Map<String, Value>],
+    verdict: &StepVerdict,
+    current_status: Option<&str>,
+) -> bool {
+    let deciding = verdict.status_met.as_ref();
+    criteria
+        .iter()
+        .map(|criteria| (stored_id(criteria.get("id")).unwrap_or_default(), criteria))
+        .take_while(|(id, _)| deciding.is_none_or(|deciding| deciding.criteria_id != *id))
+        .filter(|(id, criteria)| {
+            verdict.undecided_criteria_ids.contains(id) && changes_monitor_status(criteria)
+        })
+        .filter_map(|(_, criteria)| stored_id(criteria.get("monitorStatusId")))
+        .any(|status| same_id(current_status, &status))
 }
 
 /// Records structured outcome events and duration onto [`MonitorEvaluationSummary`].

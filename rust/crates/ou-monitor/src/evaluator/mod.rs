@@ -14,11 +14,14 @@
 
 use crate::check_secret_values::{hide_in_check, secret_values_to_hide, HiddenSecretValues};
 use crate::criteria::{
-    check_on, filter_type, judge_step_async, stored_id, AsyncJudgeContext, JudgedMonitor,
-    MetCriteria, NotJudged, PerSeriesMatch, StepVerdict,
+    changes_monitor_status, check_on, filter_type, judge_step_async, judge_step_async_read_only,
+    stored_id, AsyncJudgeContext, JudgedMonitor, MetCriteria, NotJudged, PerSeriesMatch,
+    StepVerdict,
 };
+use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::{
-    is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
+    extra_check_on, is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
+    waits_for_window,
 };
 use crate::evaluation_summary::{
     MonitorEvaluationEvent, MonitorEvaluationSummary, SkippedIncomingRequestsNote,
@@ -28,7 +31,6 @@ use crate::evidence_redaction::{
 };
 use crate::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,
-    WHOLE_MONITOR_FINGERPRINT,
 };
 use crate::heartbeat_state::{
     HeartbeatEvaluation, HeartbeatKind, HeartbeatWrite, MonitorHeartbeatState,
@@ -1220,7 +1222,9 @@ impl PgMonitorEvaluator {
         response: &Value,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
-        let Some(step) = find_step_to_judge(monitor_steps, step_id) else {
+        let mut monitor_steps = monitor_steps.clone();
+        read_criteria_values(&mut monitor_steps);
+        let Some(step) = find_step_to_judge(&monitor_steps, step_id) else {
             return Ok(json!({
                 "criteriaMetId": Value::Null,
                 "rootCause": Value::Null,
@@ -1238,13 +1242,14 @@ impl PgMonitorEvaluator {
             monitor_id,
             probe_id: id_in(response, "probeId"),
             monitoring_interval: None,
-            monitor_steps,
+            monitor_steps: &monitor_steps,
             keep_response_content: true,
             series_reader: self.series_reader.as_deref(),
             criteria_in_effect: None,
             receiving_coverage: self.receiving_coverage.as_ref(),
         };
-        let (verdict, summary) = judge_step_async(&async_ctx, step, response).await?;
+        // A test is no check of the monitor's: its history stays as it is.
+        let (verdict, summary) = judge_step_async_read_only(&async_ctx, step, response).await?;
         let criteria_met_id = verdict
             .first_met
             .as_ref()
@@ -1403,6 +1408,7 @@ impl PgMonitorEvaluator {
 
 mod held;
 mod helpers;
+mod opening;
 mod verdict;
 
 use helpers::*;

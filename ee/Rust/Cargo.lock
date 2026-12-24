@@ -4140,6 +4140,7 @@ dependencies = [
  "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
+ "ou-telemetry",
  "ou-tz",
  "ou-wire",
  "ou-workers",

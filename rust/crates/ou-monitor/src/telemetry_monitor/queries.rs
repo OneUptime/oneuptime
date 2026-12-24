@@ -1,13 +1,16 @@
 //! ClickHouse and PostgreSQL queries for logs, traces, and exceptions monitors.
 
+use super::count_baselines::CountedWindow;
 use super::*;
-use crate::criteria_types::{is_metric_backed_monitor_type, monitor_type};
+use crate::anomaly::count_history::CountedTelemetry;
+use crate::anomaly::exception_reads::CountedExceptions;
+use crate::anomaly::payload::{add_baselines, COUNT_BASELINES, EXCEPTION_BASELINES};
+use crate::criteria_types::{extra_check_on, is_metric_backed_monitor_type, monitor_type};
 use crate::evaluator::EvaluationError;
 use crate::grouping::compute_series_fingerprint;
 use crate::infra_scoping::{
-    ch_in_list, ch_quote, ch_ts, count_baseline_to_json, extract_lookback_seconds_with_default,
-    fetch_count_anomaly_baseline, non_empty_str, step_anomaly_window_days, string_list,
-    DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS, DEFAULT_LOGS_LOOKBACK_SECONDS,
+    ch_in_list, ch_quote, ch_ts, extract_lookback_seconds_with_default, non_empty_str, of_services,
+    string_list, DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS, DEFAULT_LOGS_LOOKBACK_SECONDS,
     DEFAULT_TRACES_LOOKBACK_SECONDS,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -15,6 +18,15 @@ use serde_json::{json, Map, Value};
 use sqlx::{Postgres, QueryBuilder};
 use std::collections::HashSet;
 use uuid::Uuid;
+
+/// All that a monitor filters what it counts by, when it filters by more than its rollup knows.
+fn narrowed_by(in_rollup: Option<String>, others: Vec<String>) -> Option<String> {
+    if others.is_empty() {
+        return None;
+    }
+    let clauses: Vec<String> = in_rollup.into_iter().chain(others).collect();
+    Some(clauses.join(" AND "))
+}
 
 struct ExceptionGroupCountQuery<'a> {
     project_id: Uuid,
@@ -65,11 +77,10 @@ impl TelemetryMonitorEvaluator {
         );
         let start = now - ChronoDuration::seconds(lookback);
 
-        let mut base_clauses = vec![
-            format!("projectId = {}", ch_quote(&project_id.to_string())),
-            format!("time >= {}", ch_ts(start)),
-            format!("time < {}", ch_ts(now)),
-        ];
+        // Whose logs they are, and which severities of them: the rollup of logs knows both.
+        let mut whose = vec![format!("projectId = {}", ch_quote(&project_id.to_string()))];
+        let mut of_severities: Option<String> = None;
+        let mut entity_clause: Option<String> = None;
         let mut problem_clauses = Vec::new();
         let mut group_by_attrs: Vec<String> = Vec::new();
         let mut resolved_by_attrs: Option<&Map<String, Value>> = None;
@@ -77,18 +88,18 @@ impl TelemetryMonitorEvaluator {
         if let Some(cfg) = cfg {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
-                base_clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+                whose.push(of_services(&service_ids));
             }
             let entity_keys = string_list(cfg.get("entityKeys"));
             if !entity_keys.is_empty() {
-                base_clauses.push(format!(
+                entity_clause = Some(format!(
                     "hasAny(entityKeys, [{}])",
                     ch_in_list(&entity_keys)
                 ));
             }
             let severities = string_list(cfg.get("severityTexts"));
             if !severities.is_empty() {
-                problem_clauses.push(format!("severityText IN ({})", ch_in_list(&severities)));
+                of_severities = Some(format!("severityText IN ({})", ch_in_list(&severities)));
             }
             if let Some(body_contains) = non_empty_str(cfg.get("body")) {
                 problem_clauses.push(format!(
@@ -108,10 +119,15 @@ impl TelemetryMonitorEvaluator {
                 .filter(|m| !m.is_empty());
         }
 
+        let mut base_clauses = whose.clone();
+        base_clauses.push(format!("time >= {}", ch_ts(start)));
+        base_clauses.push(format!("time < {}", ch_ts(now)));
+        base_clauses.extend(entity_clause.clone());
         let mut full_problem_clauses = base_clauses.clone();
+        full_problem_clauses.extend(of_severities.clone());
         full_problem_clauses.extend(problem_clauses.iter().cloned());
 
-        let mut payload = if !group_by_attrs.is_empty() {
+        let payload = if !group_by_attrs.is_empty() {
             let group_exprs: Vec<String> = group_by_attrs
                 .iter()
                 .enumerate()
@@ -141,7 +157,7 @@ impl TelemetryMonitorEvaluator {
                      ) \
                      GROUP BY {} \
                      ORDER BY isResolved ASC, groupCount DESC, {} \
-                     LIMIT {MAX_TELEMETRY_GROUPS} BY isResolved",
+                     LIMIT {MAX_RECOVERED_LOG_GROUPS} BY isResolved",
                     group_aliases.join(", "),
                     group_exprs.join(", "),
                     full_problem_clauses.join(" AND "),
@@ -165,8 +181,10 @@ impl TelemetryMonitorEvaluator {
                             "fingerprint": fp,
                             "labels": labels,
                         }));
-                    } else {
-                        total_count = total_count.saturating_add(cnt);
+                        continue;
+                    }
+                    total_count = total_count.saturating_add(cnt);
+                    if group_breakdown.len() < MAX_TELEMETRY_GROUPS {
                         group_breakdown.push(json!({
                             "fingerprint": fp,
                             "labels": labels,
@@ -221,32 +239,32 @@ impl TelemetryMonitorEvaluator {
                 full_problem_clauses.join(" AND ")
             );
             let count = self.query_single_u64(&sql, "cnt").await?;
-            json!({
+            let mut payload = json!({
                 "logCount": count,
                 "evaluatedAt": now.to_rfc3339(),
-            })
+            });
+            problem_clauses.extend(entity_clause);
+            let counted = CountedTelemetry {
+                rollup: "LogCountBaseline",
+                sum: match &of_severities {
+                    Some(severities) => format!("countMergeIf(logCountState, {severities})"),
+                    None => "countMerge(logCountState)".to_string(),
+                },
+                scope: whose.join(" AND "),
+                rows: "LogItemV3",
+                time: "time",
+                narrowed_by: narrowed_by(of_severities, problem_clauses),
+            };
+            let window = CountedWindow {
+                end: now,
+                seconds: lookback,
+            };
+            let normal = self
+                .read_count_baselines(step, extra_check_on::LOG_COUNT, &counted, window)
+                .await;
+            add_baselines(&mut payload, COUNT_BASELINES, &normal);
+            payload
         };
-
-        if let Some(days) = step_anomaly_window_days(step) {
-            if let Some(baseline) = fetch_count_anomaly_baseline(
-                &self.clickhouse,
-                "LogItemV3",
-                "time",
-                &full_problem_clauses,
-                lookback,
-                days,
-                now,
-            )
-            .await
-            {
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.insert(
-                        "countBaseline".to_string(),
-                        count_baseline_to_json(&baseline),
-                    );
-                }
-            }
-        }
 
         Ok(payload)
     }
@@ -266,27 +284,26 @@ impl TelemetryMonitorEvaluator {
         );
         let start = now - ChronoDuration::seconds(lookback);
 
-        let mut clauses = vec![
-            format!("projectId = {}", ch_quote(&project_id.to_string())),
-            format!("startTime >= {}", ch_ts(start)),
-            format!("startTime < {}", ch_ts(now)),
-        ];
+        // Whose spans they are, and with which status: the rollup of spans knows both.
+        let mut whose = vec![format!("projectId = {}", ch_quote(&project_id.to_string()))];
+        let mut of_statuses: Option<String> = None;
+        let mut other_clauses = Vec::new();
         let mut group_by_attrs: Vec<String> = Vec::new();
 
         if let Some(cfg) = cfg {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
-                clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+                whose.push(of_services(&service_ids));
             }
             let entity_keys = string_list(cfg.get("entityKeys"));
             if !entity_keys.is_empty() {
-                clauses.push(format!(
+                other_clauses.push(format!(
                     "hasAny(entityKeys, [{}])",
                     ch_in_list(&entity_keys)
                 ));
             }
             if let Some(span_name) = non_empty_str(cfg.get("spanName")) {
-                clauses.push(format!(
+                other_clauses.push(format!(
                     "positionCaseInsensitiveUTF8(ifNull(name, ''), {}) > 0",
                     ch_quote(span_name)
                 ));
@@ -294,7 +311,7 @@ impl TelemetryMonitorEvaluator {
             let statuses = parse_span_status_codes(cfg.get("spanStatuses"));
             if !statuses.is_empty() {
                 let list: Vec<String> = statuses.iter().map(i32::to_string).collect();
-                clauses.push(format!("statusCode IN ({})", list.join(", ")));
+                of_statuses = Some(format!("statusCode IN ({})", list.join(", ")));
             }
             if let Some(min_ms) = cfg
                 .get("minimumDurationInMs")
@@ -305,17 +322,22 @@ impl TelemetryMonitorEvaluator {
                 .filter(|&ms| ms.is_finite() && ms > 0.0)
             {
                 let min_ns = (min_ms * 1_000_000.0).round() as u64;
-                clauses.push(format!("durationUnixNano >= {min_ns}"));
+                other_clauses.push(format!("durationUnixNano >= {min_ns}"));
             }
-            push_attribute_clauses(&mut clauses, cfg.get("attributes"));
+            push_attribute_clauses(&mut other_clauses, cfg.get("attributes"));
 
             group_by_attrs = string_list(cfg.get("groupByAttributes"))
                 .into_iter()
                 .take(MAX_GROUP_BY_ATTRS)
                 .collect();
         }
+        let mut clauses = whose.clone();
+        clauses.push(format!("startTime >= {}", ch_ts(start)));
+        clauses.push(format!("startTime < {}", ch_ts(now)));
+        clauses.extend(of_statuses.clone());
+        clauses.extend(other_clauses.iter().cloned());
 
-        let mut payload = if !group_by_attrs.is_empty() {
+        let payload = if !group_by_attrs.is_empty() {
             let group_exprs: Vec<String> = group_by_attrs
                 .iter()
                 .enumerate()
@@ -458,32 +480,31 @@ impl TelemetryMonitorEvaluator {
                 clauses.join(" AND ")
             );
             let count = self.query_single_u64(&sql, "cnt").await?;
-            json!({
+            let mut payload = json!({
                 "spanCount": count,
                 "evaluatedAt": now.to_rfc3339(),
-            })
+            });
+            let counted = CountedTelemetry {
+                rollup: "SpanCountBaseline",
+                sum: match &of_statuses {
+                    Some(statuses) => format!("countMergeIf(spanCountState, {statuses})"),
+                    None => "countMerge(spanCountState)".to_string(),
+                },
+                scope: whose.join(" AND "),
+                rows: "SpanItemV3",
+                time: "startTime",
+                narrowed_by: narrowed_by(of_statuses, other_clauses),
+            };
+            let window = CountedWindow {
+                end: now,
+                seconds: lookback,
+            };
+            let normal = self
+                .read_count_baselines(step, extra_check_on::SPAN_COUNT, &counted, window)
+                .await;
+            add_baselines(&mut payload, COUNT_BASELINES, &normal);
+            payload
         };
-
-        if let Some(days) = step_anomaly_window_days(step) {
-            if let Some(baseline) = fetch_count_anomaly_baseline(
-                &self.clickhouse,
-                "SpanItemV3",
-                "startTime",
-                &clauses,
-                lookback,
-                days,
-                now,
-            )
-            .await
-            {
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.insert(
-                        "countBaseline".to_string(),
-                        count_baseline_to_json(&baseline),
-                    );
-                }
-            }
-        }
 
         Ok(payload)
     }
@@ -739,26 +760,18 @@ impl TelemetryMonitorEvaluator {
             "evaluatedAt": now.to_rfc3339(),
         });
 
-        if let Some(days) = step_anomaly_window_days(step) {
-            if let Some(baseline) = fetch_count_anomaly_baseline(
-                &self.clickhouse,
-                "ExceptionItemV3",
-                "time",
-                &[active_where],
-                lookback,
-                days,
-                now,
-            )
-            .await
-            {
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.insert(
-                        "countBaseline".to_string(),
-                        count_baseline_to_json(&baseline),
-                    );
-                }
-            }
-        }
+        let counted = CountedExceptions {
+            project_id,
+            service_ids: &service_ids,
+            filters: &active_where,
+            left_out: &excluded_fps,
+        };
+        let window = CountedWindow {
+            end: now,
+            seconds: lookback,
+        };
+        let normal = self.read_exception_baselines(step, &counted, window).await;
+        add_baselines(&mut payload, EXCEPTION_BASELINES, &normal);
 
         Ok(payload)
     }

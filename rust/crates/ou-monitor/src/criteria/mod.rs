@@ -11,8 +11,11 @@
 //!   Server, Incoming Email, Network Device, Probe Status, Telemetry, and Infrastructure;
 //!   re-exported at `crate::criteria_types` for backward compatibility).
 //! - `async_eval`: asynchronous evaluation adding `ou-sandbox` JavaScript expressions,
-//!   ClickHouse evaluate-over-time windows, match history, and recovery criteria.
-//! - `per_series`: per-series grouped criteria fan-out.
+//!   and recovery criteria.
+//! - `over_time`: filters judged with the checks before: a window of them, how many of them
+//!   matched, or the one before.
+//! - `per_series`: judging every disk, port, table row, metric series and log or trace group on
+//!   its own.
 //!
 //! What synchronous evaluation cannot judge on a single check alone (filters
 //! evaluated over time, counted over checks or compared with the previous check,
@@ -23,27 +26,36 @@
 pub mod types;
 
 use self::types::{
-    extra_check_on, find_disk_metric, interface_matches_scope, is_metric_backed_monitor_type,
-    monitor_type, normalize_snmp_oid, snmp_table_row_matches, to_agent_disk_path,
+    device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
+    interface_matches_scope, interfaces_with_utilization, is_anomaly_filter_type,
+    is_metric_backed_monitor_type, is_only_missed, judge_interface_anomaly, monitor_type,
+    normalize_snmp_oid, row_index_of_scope, snmp_table_row_matches, to_agent_disk_path,
+    EVERY_SERIES_TIMES,
 };
 use crate::active_hours::is_criteria_active;
+use crate::anomaly::hour_baseline::BaselineWindow;
+use crate::anomaly::settings::AnomalySettings;
 use crate::evaluation_summary::{
     MonitorEvaluationCriteriaResult, MonitorEvaluationFilterResult, MonitorEvaluationSeries,
     MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
 };
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::history::{
-    describe_recovered, describe_recovery_held, evaluate_over_time_filter_detailed,
-    has_match_history, judge_match_history_window, match_history_filter_key,
-    metric_name_for_filter, to_recovery_criteria, CriteriaInEffect, MonitorSeriesReader,
-    MonitorStepSeriesScope, OverTimeOutcome,
+    describe_minutes, describe_recovered, describe_recovery_held, has_match_history,
+    is_judged_check_by_check, judge_counted_checks, judge_match_history, judge_window,
+    match_history_filter_key, metric_name_for_filter, to_recovery_criteria, without_window,
+    CheckJudgement, CheckMatch, CriteriaInEffect, FilterWindow, InMemoryMonitorSeriesReader,
+    InterfaceHistoryQuery, JudgedCheck, MonitorSeriesReader, MonitorStepSeriesScope, NoDataPolicy,
+    OverTimeOutcome, OverTimeType, PreviousCheckComparison, DISK_PATH_ATTRIBUTE,
 };
 use crate::js_expression::evaluate_javascript_expression;
+use crate::monitor_metrics::dns_answer_fingerprint;
 use crate::receiving_coverage::{ReceivingCoverage, ReceivingSilence};
 use chrono::{DateTime, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The monitor types whose checks Node judges with `APIRequestCriteria`.
@@ -119,7 +131,8 @@ pub struct MetCriteria {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PerSeriesMatch {
     pub criteria_id: String,
-    pub criteria: Map<String, Value>,
+    /// The criteria as stored, shared by all the series that met it.
+    pub criteria: Arc<Map<String, Value>>,
     pub fingerprint: String,
     pub labels: Map<String, Value>,
     pub context: Option<Map<String, Value>>,
@@ -143,6 +156,10 @@ pub struct StepVerdict {
     /// When `Some(fps)` (Logs `resolvedByAttributes`), ONLY open records whose
     /// `seriesFingerprint` is in `fps` may auto-resolve; silence never auto-resolves.
     pub explicit_resolved_fingerprints: Option<Vec<String>>,
+    /// The criteria that were not met because the checks they look back over could not be read:
+    /// nobody knows whether they are, so what they opened and the status they set stay as they
+    /// are.
+    pub undecided_criteria_ids: Vec<String>,
 }
 
 /// The monitor a check is judged for, and when (certificate expiry is
@@ -301,9 +318,12 @@ fn compare_text(
     }
 }
 
-/// Whether Node judges the filter with what it stored of earlier checks.
+/// Whether Node judges the filter with what it stored of earlier checks. Never a metric's: the
+/// check read its window already, and the options only say how the values of it are compared.
 fn is_judged_over_time(filter: &Map<String, Value>) -> bool {
-    truthy(filter.get("evaluateOverTime")) && truthy(filter.get("evaluateOverTimeOptions"))
+    text_of(filter, "checkOn") != extra_check_on::METRIC_VALUE
+        && truthy(filter.get("evaluateOverTime"))
+        && truthy(filter.get("evaluateOverTimeOptions"))
 }
 
 /// What every synchronous filter needs before it is judged on the check alone.
@@ -760,6 +780,17 @@ pub fn judge_filter(
     response: &Value,
     filter: &Map<String, Value>,
 ) -> Result<Option<String>, NotJudged> {
+    judge_filter_with_in_effect(monitor, response, filter, false)
+}
+
+/// Same as [`judge_filter`] while propagating whether the enclosing criteria is already
+/// in effect for the evaluated monitor/series (`MetricWindowCoverage` hold).
+pub(crate) fn judge_filter_with_in_effect(
+    monitor: JudgedMonitor<'_>,
+    response: &Value,
+    filter: &Map<String, Value>,
+    criteria_already_in_effect: bool,
+) -> Result<Option<String>, NotJudged> {
     if REQUEST_MONITOR_TYPES.contains(&monitor.monitor_type) {
         return judge_request_filter(response, filter);
     }
@@ -769,7 +800,12 @@ pub fn judge_filter(
     if monitor.monitor_type == INCOMING_REQUEST {
         return judge_incoming_request_filter(response, filter, monitor.now);
     }
-    self::types::judge_extended_filter(monitor, response, filter)
+    self::types::judge_extended_filter_with_in_effect(
+        monitor,
+        response,
+        filter,
+        criteria_already_in_effect,
+    )
 }
 
 /// A criteria's filters on a check (`isMonitorInstanceCriteriaFiltersMet`):
@@ -1437,11 +1473,13 @@ pub async fn judge_incoming_request_filter_with_coverage(
 }
 
 mod async_eval;
+mod over_time;
 mod per_series;
 
 pub(crate) use async_eval::judge_step_async_read_only;
 use async_eval::*;
 pub use async_eval::{judge_step_async, AsyncJudgeContext};
+use over_time::*;
 use per_series::*;
 
 #[cfg(test)]

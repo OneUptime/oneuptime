@@ -26,11 +26,7 @@ use ou_monitor::grouping::{decide_for_matched_criteria, IncomingRequestRecoverie
 use ou_monitor::heartbeat_state::{
     HeartbeatEvaluation, HeartbeatKind, HeartbeatWrite, MonitorHeartbeatState,
 };
-use ou_monitor::history::{
-    evaluate_over_time_filter, has_match_history, metric_name_for_filter, CriteriaInEffect,
-    InMemoryMonitorSeriesReader, MonitorSeriesReader, MonitorStepSeriesScope, SeriesSample,
-    WindowAggregate,
-};
+use ou_monitor::history::{has_match_history, CriteriaInEffect};
 use ou_monitor::incoming_email_sweep::IncomingEmailOnlineStatusExecutor;
 use ou_monitor::incoming_jobs::{
     CheckHeartbeat, IncomingRequestJob, IncomingRequestPendingJob, MonitorIngestQueueSink,
@@ -101,7 +97,7 @@ use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -616,50 +612,6 @@ async fn async_js_expression_heartbeat_agreement_and_received_at_in_memory_tails
     Ok(())
 }
 
-#[derive(Debug)]
-struct FailingSeriesReader;
-
-#[async_trait]
-impl MonitorSeriesReader for FailingSeriesReader {
-    async fn read_window_aggregate(
-        &self,
-        _project_id: Uuid,
-        _monitor_id: Uuid,
-        _metric_name: &str,
-        _window_start: chrono::DateTime<Utc>,
-        _window_end: chrono::DateTime<Utc>,
-        _step_scope: Option<&MonitorStepSeriesScope>,
-        _percentile: Option<f64>,
-        _extra_attributes: &[(String, String)],
-    ) -> Result<WindowAggregate, String> {
-        Err("simulated clickhouse outage".to_string())
-    }
-
-    async fn read_window_samples(
-        &self,
-        _project_id: Uuid,
-        _monitor_id: Uuid,
-        _metric_name: &str,
-        _window_start: chrono::DateTime<Utc>,
-        _window_end: chrono::DateTime<Utc>,
-        _step_scope: Option<&MonitorStepSeriesScope>,
-        _extra_attributes: &[(String, String)],
-    ) -> Result<Vec<SeriesSample>, String> {
-        Err("simulated clickhouse outage".to_string())
-    }
-
-    async fn record_match_history(
-        &self,
-        _project_id: Uuid,
-        _monitor_id: Uuid,
-        _probe_id: Option<Uuid>,
-        _step_id: Option<&str>,
-        _checks: &[(String, bool, chrono::DateTime<Utc>)],
-    ) -> Result<(), String> {
-        Err("simulated clickhouse outage".to_string())
-    }
-}
-
 #[tokio::test]
 async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secrets_and_formula(
 ) -> TestResult {
@@ -848,129 +800,12 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
     );
     assert!(sl_row.is_object());
 
-    // 6. history.rs: has_match_history Ping/IP/Port + evaluate_over_time_filter branches + FailingSeriesReader
+    // 6. history.rs: has_match_history Ping/IP/Port
     assert!(has_match_history("Ping", "Is Request Timeout"));
     assert!(has_match_history("IP", "Is Request Timeout"));
     assert!(has_match_history("Port", "Is Request Timeout"));
-    let fail_reader = FailingSeriesReader;
-    let _ = fail_reader.write_monitor_metrics(&[]).await;
     let pid = Uuid::new_v4();
     let mid = Uuid::new_v4();
-    assert!(evaluate_over_time_filter(
-        &fail_reader,
-        pid,
-        mid,
-        &obj(json!({
-            "checkOn": "Response Time (in ms)",
-            "filterType": "Greater Than",
-            "value": 100,
-            "evaluateOverTime": true,
-            "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "Average" }
-        })),
-        None,
-        None,
-        now,
-    )
-    .await
-    .is_none());
-
-    let mem_reader = InMemoryMonitorSeriesReader::default();
-    // Empty samples -> Data(None)
-    assert!(evaluate_over_time_filter(
-        &mem_reader,
-        pid,
-        mid,
-        &obj(json!({
-            "checkOn": "Response Time (in ms)",
-            "filterType": "Not Equal To",
-            "value": 100,
-            "evaluateOverTime": true,
-            "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "UnknownAgg" }
-        })),
-        None,
-        None,
-        now,
-    )
-    .await
-    .is_none());
-    if let Some(rt_name) =
-        metric_name_for_filter(&obj(json!({ "checkOn": "Response Time (in ms)" })))
-    {
-        mem_reader.push(
-            mid,
-            rt_name,
-            SeriesSample {
-                time: now - ChronoDuration::minutes(2),
-                value: 150.0,
-                probe_id: None,
-            },
-            HashMap::new(),
-        );
-    }
-    if let Some(on_name) = metric_name_for_filter(&obj(json!({ "checkOn": "Is Online" }))) {
-        for mins_ago in [5, 4, 3, 2, 1, 0] {
-            mem_reader.push(
-                mid,
-                on_name.clone(),
-                SeriesSample {
-                    time: now - ChronoDuration::minutes(mins_ago),
-                    value: 1.0,
-                    probe_id: None,
-                },
-                HashMap::new(),
-            );
-        }
-    }
-    let neq = evaluate_over_time_filter(
-        &mem_reader,
-        pid,
-        mid,
-        &obj(json!({
-            "checkOn": "Response Time (in ms)",
-            "filterType": "Not Equal To",
-            "value": 100,
-            "evaluateOverTime": true,
-            "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "Average" }
-        })),
-        None,
-        None,
-        now,
-    )
-    .await;
-    assert!(neq.is_some());
-    let unk = evaluate_over_time_filter(
-        &mem_reader,
-        pid,
-        mid,
-        &obj(json!({
-            "checkOn": "Response Time (in ms)",
-            "filterType": "Not Equal To",
-            "value": 100,
-            "evaluateOverTime": true,
-            "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "UnknownAgg" }
-        })),
-        None,
-        None,
-        now,
-    )
-    .await;
-    assert!(unk.is_none());
-    let bool_true = evaluate_over_time_filter(
-        &mem_reader,
-        pid,
-        mid,
-        &obj(json!({
-            "checkOn": "Is Online",
-            "filterType": "True",
-            "evaluateOverTime": true,
-            "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "All Values" }
-        })),
-        None,
-        None,
-        now,
-    )
-    .await;
-    assert!(bool_true.is_some());
 
     // 7. probe_secrets.rs: read_totp_secret invalid/edge inputs + fill_secrets_in_request_body JSON & form + MonitorSecretCache
     assert!(read_totp_secret("").is_none());
@@ -2776,12 +2611,14 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
     .execute(&pool)
     .await?;
     let cie = CriteriaInEffect::load_for_monitor(&pool, project_id, web_mon, None).await?;
-    assert!(cie.is_in_effect(
-        &json!({ "id": "crit-down", "createAlerts": true })
+    let opens_alerts =
+        json!({ "id": "crit-down", "createAlerts": true, "alerts": [{ "title": "Down" }] })
             .as_object()
             .cloned()
-            .unwrap_or_default()
-    ));
+            .unwrap_or_default();
+    // For the series the alert is about, not for the whole monitor.
+    assert!(cie.is_in_effect_for_series(&opens_alerts, Some("fp-1")));
+    assert!(!cie.is_in_effect(&opens_alerts));
 
     // Telemetry monitors: Exceptions (unknown column sessionId fallback + excludeResolvedOnly/excludeArchivedOnly/neither),
     // AI / LLM (models + model), Security Events (securityEventMonitor alias), and unknown monitor type

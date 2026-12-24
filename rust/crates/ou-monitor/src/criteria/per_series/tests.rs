@@ -1,0 +1,390 @@
+//! Every part of what a monitor watches is judged, however many it has, and every one that meets
+//! a criteria is among the matches its records are opened from.
+
+use super::grouped::SeriesView;
+use super::*;
+use std::error::Error;
+use std::time::{Duration, Instant};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+/// The step of a monitor with these criteria, each its id, its status and its filters.
+fn step_with(criteria: &[(&str, &str, Value)]) -> Value {
+    let instances: Vec<Value> = criteria
+        .iter()
+        .map(|(id, status, filters)| {
+            json!({ "value": {
+                "id": id,
+                "name": id,
+                "filterCondition": "Any",
+                "changeMonitorStatus": true,
+                "monitorStatusId": status,
+                "filters": filters
+            } })
+        })
+        .collect();
+    json!({
+        "id": "step",
+        "monitorCriteria": { "value": { "monitorCriteriaInstanceArray": instances } }
+    })
+}
+
+/// Judges the step of a monitor whose default status is `online` on `response`.
+async fn judge(
+    monitor_type: &str,
+    step: &Value,
+    response: &Value,
+) -> Result<(StepVerdict, MonitorEvaluationSummary), Box<dyn Error>> {
+    let steps = json!({ "value": {
+        "defaultMonitorStatusId": "online",
+        "monitorStepsInstanceArray": [{ "value": step }]
+    } });
+    let ctx = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type,
+            now: Utc::now(),
+        },
+        project_id: Uuid::nil(),
+        monitor_id: Uuid::nil(),
+        probe_id: None,
+        monitoring_interval: Some("* * * * *"),
+        monitor_steps: &steps,
+        keep_response_content: false,
+        series_reader: None,
+        criteria_in_effect: None,
+        receiving_coverage: None,
+    };
+    let step = step.as_object().ok_or("a step")?;
+    Ok(judge_step_async(&ctx, step, response).await?)
+}
+
+/// A filter on a metric's value being above `limit`.
+fn above(limit: u32) -> Value {
+    json!([{ "checkOn": "Metric Value", "filterType": "Greater Than", "value": limit }])
+}
+
+/// What a metric query by host found: each host's points.
+fn metric_of_hosts(hosts: impl IntoIterator<Item = (String, Vec<f64>)>) -> Value {
+    let series: Vec<Value> = hosts
+        .into_iter()
+        .map(|(host, values)| {
+            let points: Vec<Value> = values
+                .into_iter()
+                .map(|value| json!({ "value": value }))
+                .collect();
+            json!({
+                "labels": { "host": host },
+                "aggregatedResults": [{ "data": points }]
+            })
+        })
+        .collect();
+    json!({
+        "metricViewConfig": { "queryConfigs": [{
+            "metricAliasData": { "metricVariable": "a" },
+            "metricQueryData": { "filterData": { "metricName": "host.cpu" } }
+        }] },
+        "metricResult": [{ "data": [{ "value": 1 }] }],
+        "seriesBreakdown": series
+    })
+}
+
+/// The hosts of the matches, each with the criteria it met, in the order of the matches.
+fn hosts_met(verdict: &StepVerdict) -> Vec<(&str, &str)> {
+    verdict
+        .series_matches
+        .iter()
+        .map(|one| {
+            let host = one.labels.get("host").and_then(Value::as_str);
+            (one.criteria_id.as_str(), host.unwrap_or_default())
+        })
+        .collect()
+}
+
+/// Issue #16965: of 160 hosts, the last ones were never judged, so nobody was told of them.
+#[tokio::test]
+async fn every_series_of_a_metric_query_is_judged() -> TestResult {
+    let step = step_with(&[
+        ("critical", "offline", above(90)),
+        ("warning", "degraded", above(70)),
+        ("fine", "online", above(0)),
+    ]);
+    let hosts = (1..=160).map(|n| {
+        let value = match n {
+            159 => 80.0,
+            160 => 95.0,
+            _ => 10.0,
+        };
+        (format!("host-{n}"), vec![value])
+    });
+    let (verdict, summary) = judge("Metrics", &step, &metric_of_hosts(hosts)).await?;
+
+    // By criteria in their order, and by series in the check's.
+    let met = hosts_met(&verdict);
+    assert_eq!(
+        met[..3],
+        [
+            ("critical", "host-160"),
+            ("warning", "host-159"),
+            ("warning", "host-160")
+        ]
+    );
+    assert_eq!(met.len(), 3 + 160);
+    assert_eq!(met.last(), Some(&("fine", "host-160")));
+    let deciding = verdict.status_met.as_ref().ok_or("a criteria")?;
+    assert_eq!(deciding.criteria_id, "critical");
+    assert!(deciding.root_cause.contains("host=host-160"));
+    assert_eq!(
+        verdict.evaluated_criteria_ids,
+        ["critical", "warning", "fine"]
+    );
+
+    // The Series card has the hosts a problem was found on first, and says how many there are.
+    assert_eq!(summary.series_judged, Some(160));
+    let card = summary.series.as_ref().ok_or("a Series card")?;
+    assert_eq!((card.count, card.rows.len()), (160, 50));
+    let listed: Vec<(&str, usize, Option<f64>)> = card
+        .rows
+        .iter()
+        .take(3)
+        .map(|row| {
+            let host = row.labels.get("host").map_or("", String::as_str);
+            (host, row.met_criteria_ids.len(), row.value)
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("host-159", 2, Some(80.0)),
+            ("host-160", 3, Some(95.0)),
+            ("host-1", 1, Some(10.0))
+        ]
+    );
+    // The log says of a criteria what it made of the first host that met it.
+    let of_critical = &summary.criteria_results[0];
+    assert!(of_critical.met, "{of_critical:?}");
+    assert_eq!(of_critical.filters.len(), 1);
+    assert!(of_critical.filters[0].met, "{of_critical:?}");
+    Ok(())
+}
+
+/// The groups a log search says are resolved each close a record: none is left out.
+#[tokio::test]
+async fn every_group_of_a_log_search_is_judged_and_every_resolved_one_is_kept() -> TestResult {
+    let many = json!([{ "checkOn": "Log Count", "filterType": "Greater Than", "value": 5 }]);
+    let step = step_with(&[("noisy", "offline", many)]);
+    let group =
+        |n: u32, count: u32| json!({ "labels": { "port": format!("eth{n}") }, "count": count });
+    let groups: Vec<Value> = (1..=130).map(|n| group(n, n / 13)).collect();
+    let resolved: Vec<Value> = (1001..=1400).map(|n| group(n, 0)).collect();
+    let response = json!({
+        "logCount": 700,
+        "groupBreakdown": groups,
+        "hasResolvedByAttributes": true,
+        "resolvedGroups": resolved
+    });
+    let (verdict, summary) = judge("Logs", &step, &response).await?;
+    // The 78th has six logs, and each after it as many or more.
+    assert_eq!(verdict.series_matches.len(), 130 - 77);
+    assert_eq!(summary.series_judged, Some(130));
+    let resolved = verdict
+        .explicit_resolved_fingerprints
+        .ok_or("resolved groups")?;
+    assert_eq!(resolved.len(), 400);
+    let last = Map::from_iter([("port".to_string(), json!("eth1400"))]);
+    assert_eq!(resolved.last(), Some(&compute_series_fingerprint(&last)));
+    Ok(())
+}
+
+/// A filter of a Network Device criteria, with what it is about.
+fn device_filter(check_on: &str, options: Value) -> Value {
+    json!({ "checkOn": check_on, "filterType": "True", "snmpMonitorOptions": options })
+}
+
+/// A switch with 120 ports, of which 119 are down, an optic that is gone from port 110 and a
+/// power supply that failed.
+fn large_switch() -> Value {
+    let ports: Vec<Value> = (1..=120)
+        .map(|n| {
+            json!({
+                "name": format!("Gi1/{n}"),
+                "isAdministrativelyUp": true,
+                "isOperationallyUp": n == 1
+            })
+        })
+        .collect();
+    let optics: Vec<Value> = (101..=112)
+        .map(|n| {
+            json!({
+                "interfaceIndex": n,
+                "interfaceName": format!("Gi1/{n}"),
+                "isPresent": n != 110,
+                "missingPolls": if n == 110 { 5 } else { 0 }
+            })
+        })
+        .collect();
+    json!({ "snmpResponse": {
+        "isOnline": true,
+        "interfaces": ports,
+        "transceivers": optics,
+        "tables": [{
+            "key": "psu",
+            "name": "Power Supplies",
+            "columns": [{ "oid": "1.2.3", "name": "Status", "healthyValues": ["1"] }],
+            "rows": [
+                { "index": "1", "label": "PSU 1", "cells": { "1.2.3": { "isHealthy": true } } },
+                { "index": "2", "label": "PSU 2", "cells": { "1.2.3": { "isHealthy": false } } }
+            ]
+        }]
+    } })
+}
+
+/// The parts of the matches of one criteria, each by the labels its records carry.
+fn parts_met<'a>(verdict: &'a StepVerdict, criteria_id: &str) -> Vec<&'a Map<String, Value>> {
+    let matches = verdict.series_matches.iter();
+    matches
+        .filter(|one| one.criteria_id == criteria_id)
+        .map(|one| &one.labels)
+        .collect()
+}
+
+/// Issue #16965: the ports of a large switch took the places of its optics and power supplies,
+/// whichever criteria named them.
+#[tokio::test]
+async fn each_criteria_of_a_device_is_judged_on_the_parts_it_names() -> TestResult {
+    let every_port = json!({ "interfaceName": "*" });
+    let down = device_filter(extra_check_on::SNMP_INTERFACE_IS_DOWN, every_port.clone());
+    let gone = device_filter(extra_check_on::SNMP_TRANSCEIVER_NOT_DETECTED, every_port);
+    let failed = device_filter(
+        extra_check_on::SNMP_TABLE_ROW_UNHEALTHY,
+        json!({ "tableKey": "PSU", "tableRow": "*" }),
+    );
+    let step = step_with(&[
+        ("port-down", "offline", json!([down.clone()])),
+        ("optic-gone", "degraded", json!([gone])),
+        ("power", "degraded", json!([failed.clone()])),
+        ("port-or-power", "degraded", json!([down, failed])),
+    ]);
+    let (verdict, summary) = judge("Network Device", &step, &large_switch()).await?;
+
+    // Of the ports the first hundred are judged, and one of those is up.
+    assert_eq!(parts_met(&verdict, "port-down").len(), 99);
+    assert_eq!(
+        parts_met(&verdict, "optic-gone"),
+        [json!({ "interfaceName": "Gi1/110" })
+            .as_object()
+            .ok_or("labels")?]
+    );
+    let power_supply = json!({
+        "snmpTable": "Power Supplies",
+        "snmpTableRow": "PSU 2",
+        "snmpTableRowIndex": "2"
+    });
+    let power_supply = power_supply.as_object().ok_or("labels")?;
+    assert_eq!(parts_met(&verdict, "power"), [power_supply]);
+    // A criteria on both kinds is judged on both, each counted on its own. A part is judged on
+    // the filters of its own kind alone, and on the others as the device meets them: a port that
+    // is up meets "a port is down or a power supply failed" by the power supply.
+    let of_both = parts_met(&verdict, "port-or-power");
+    assert_eq!(of_both.len(), 100 + 2);
+    assert_eq!(of_both.last(), Some(&power_supply));
+
+    // A port and the optic in it are one series: 100 ports, 12 optics in others, 2 rows.
+    assert_eq!(summary.series_judged, Some(100 + 12 + 2));
+    Ok(())
+}
+
+/// A criteria that names no "*" is about the device as a whole, beside one that does.
+#[tokio::test]
+async fn a_criteria_without_a_wildcard_is_judged_once_for_the_device() -> TestResult {
+    let step = step_with(&[
+        (
+            "one-port",
+            "offline",
+            json!([device_filter(
+                extra_check_on::SNMP_INTERFACE_IS_DOWN,
+                json!({ "interfaceName": "Gi1/7" })
+            )]),
+        ),
+        (
+            "every-port",
+            "degraded",
+            json!([device_filter(
+                extra_check_on::SNMP_INTERFACE_IS_DOWN,
+                json!({ "interfaceName": "*" })
+            )]),
+        ),
+    ]);
+    let (verdict, _) = judge("Network Device", &step, &large_switch()).await?;
+    let of_one: Vec<&PerSeriesMatch> = verdict
+        .series_matches
+        .iter()
+        .filter(|one| one.criteria_id == "one-port")
+        .collect();
+    assert_eq!(of_one.len(), 1);
+    assert_eq!(of_one[0].fingerprint, WHOLE_MONITOR_FINGERPRINT);
+    assert!(of_one[0].labels.is_empty());
+    assert_eq!(parts_met(&verdict, "every-port").len(), 99);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_is_judged_on_each_of_its_disks_once() -> TestResult {
+    let full = json!([{
+        "checkOn": "Disk Usage (in %)",
+        "filterType": "Greater Than",
+        "value": 90,
+        "serverMonitorOptions": { "diskPath": "*" }
+    }]);
+    let step = step_with(&[("full", "offline", full)]);
+    let disk = |path: &str, used: f64| json!({ "diskPath": path, "percentUsed": used });
+    let response = json!({ "basicInfrastructureMetrics": { "diskMetrics": [
+        disk("/", 20.0),
+        disk("/data", 95.0),
+        disk(" /data ", 95.0),
+        disk("/backup", 99.0)
+    ] } });
+    let (verdict, summary) = judge("Server", &step, &response).await?;
+    let paths: Vec<Option<&Value>> = parts_met(&verdict, "full")
+        .into_iter()
+        .map(|labels| labels.get("diskPath"))
+        .collect();
+    assert_eq!(paths, [Some(&json!("/data")), Some(&json!("/backup"))]);
+    assert_eq!(summary.series_judged, Some(3));
+    Ok(())
+}
+
+/// What the series share is in the view of each, and nothing of one is left in the next one's.
+#[test]
+fn a_series_sees_what_is_shared_and_what_is_its_own() -> TestResult {
+    let shared = json!({ "projectId": "project", "metricBaselines": [1] });
+    let shared = shared.as_object().ok_or("an object")?.clone();
+    let mut view = SeriesView::new(shared, &["metricResult", "metricBaselines"]);
+    let own = json!({ "metricResult": [7], "metricBaselines": [9] });
+    assert_eq!(
+        *view.of(|key| own.get(key).cloned()),
+        json!({ "projectId": "project", "metricResult": [7], "metricBaselines": [9] })
+    );
+    assert_eq!(
+        *view.of(|_| None),
+        json!({ "projectId": "project", "metricBaselines": [1] })
+    );
+    Ok(())
+}
+
+/// A check of thousands of series used to be copied whole for each of them: judging this one
+/// took minutes, in which the server judged nothing else.
+#[tokio::test]
+async fn thousands_of_series_are_judged_in_the_time_of_one_pass() -> TestResult {
+    let step = step_with(&[("critical", "offline", above(90))]);
+    let hosts = (1..=4_000).map(|n| {
+        let value = if n % 1_000 == 0 { 95.0 } else { 10.0 };
+        (format!("host-{n}"), vec![value; 60])
+    });
+    let response = metric_of_hosts(hosts);
+    let started = Instant::now();
+    let (verdict, _) = judge("Metrics", &step, &response).await?;
+    assert_eq!(verdict.series_matches.len(), 4);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(30), "{took:?}");
+    Ok(())
+}

@@ -1,0 +1,219 @@
+//! Opening the records of the criteria a check met: one for each series that met one and has
+//! none open, and no more at once than an evaluation opens.
+
+use super::*;
+use crate::criteria_bands::band_key;
+use crate::grouping::PerKeyMatch;
+use crate::records::{OpenRecord, RecordToOpen, SeriesToOpen};
+
+/// The series that met one criteria, in the order they were judged.
+pub(super) struct SeriesOfCriteria<'a> {
+    pub(super) criteria_id: &'a str,
+    pub(super) criteria: &'a Map<String, Value>,
+    pub(super) matches: Vec<&'a PerSeriesMatch>,
+}
+
+impl<'a> SeriesOfCriteria<'a> {
+    /// Whether the criteria opens records of the kind.
+    pub(super) fn opens(&self, kind: RecordKind) -> bool {
+        truthy(self.criteria.get(kind.creates_key()))
+    }
+
+    /// Why the first series met the criteria.
+    pub(super) fn root_cause(&self) -> &'a str {
+        self.matches.first().map_or("", |one| &one.root_cause)
+    }
+}
+
+/// The criteria that were met, in their order, each with the series that met it.
+pub(super) fn series_by_criteria<'a>(
+    judged: &Judged<'a>,
+    matches: &'a [PerSeriesMatch],
+) -> Vec<SeriesOfCriteria<'a>> {
+    let mut met: Vec<SeriesOfCriteria<'a>> = Vec::new();
+    for one in matches {
+        match met.last_mut() {
+            Some(last) if last.criteria_id == one.criteria_id => last.matches.push(one),
+            _ => met.push(SeriesOfCriteria {
+                criteria_id: &one.criteria_id,
+                criteria: judged
+                    .criteria
+                    .get(one.criteria_id.as_str())
+                    .copied()
+                    .unwrap_or(&one.criteria),
+                matches: vec![one],
+            }),
+        }
+    }
+    met
+}
+
+/// Which series have a record of an earlier band of a criteria, by band: a host that is past
+/// "critical" and "warning" of one check gets one record, from the first of them in the
+/// criteria's order. Criteria that check something else share no band with it.
+#[derive(Default)]
+pub(super) struct SeriesClaims<'a>(HashMap<String, HashSet<&'a str>>);
+
+impl<'a> SeriesClaims<'a> {
+    /// The series of `met` that no earlier band has claimed; they are claimed now.
+    pub(super) fn claim(&mut self, met: &SeriesOfCriteria<'a>) -> Vec<&'a PerSeriesMatch> {
+        let claimed = self.0.entry(band_key(met.criteria)).or_default();
+        let unclaimed = met.matches.iter().copied();
+        unclaimed
+            .filter(|one| claimed.insert(one.fingerprint.as_str()))
+            .collect()
+    }
+}
+
+/// The records of one kind a criteria opens for the series that met it.
+pub(super) struct ToOpen<'a> {
+    pub(super) kind: RecordKind,
+    pub(super) criteria: &'a Map<String, Value>,
+    /// Why the criteria was met, for a series that has no reason of its own.
+    pub(super) root_cause: &'a str,
+    pub(super) series: Vec<SeriesToOpen<'a>>,
+}
+
+/// What keeps a check from opening a record.
+pub(super) struct OpeningPass<'a> {
+    /// The records still open once those that ended are resolved.
+    pub(super) open_incidents: &'a [OpenRecord],
+    pub(super) open_alerts: &'a [OpenRecord],
+    pub(super) suppression: &'a DependencySuppression,
+    pub(super) maintenance: &'a MonitorMaintenanceSuppressionResult,
+    pub(super) guard: &'a EvaluationLockGuard,
+}
+
+/// A match as the records know the series it is about.
+pub(super) fn series_to_open(one: &PerSeriesMatch) -> SeriesToOpen<'_> {
+    SeriesToOpen::new(
+        Some(&one.fingerprint),
+        Some(&one.labels),
+        one.context.as_ref(),
+        &one.root_cause,
+    )
+}
+
+/// What a criteria judged on the check as a whole opens records for, and why: the monitor, or
+/// each value a request is grouped by.
+pub(super) fn opens_for(
+    grouping: Option<GroupingDecision>,
+    root_cause: &str,
+) -> Vec<(Option<PerKeyMatch>, String)> {
+    match grouping {
+        Some(GroupingDecision::NoNew) => Vec::new(),
+        Some(GroupingDecision::PerKeys(keys)) => keys
+            .into_iter()
+            .map(|key| {
+                let root_cause = format!("{root_cause} {}", key.root_cause);
+                (Some(key), root_cause)
+            })
+            .collect(),
+        Some(GroupingDecision::WholeMonitor {
+            root_cause_note: Some(note),
+        }) => vec![(None, format!("{root_cause} {note}"))],
+        Some(GroupingDecision::WholeMonitor {
+            root_cause_note: None,
+        })
+        | None => vec![(None, root_cause.to_string())],
+    }
+}
+
+impl PgMonitorEvaluator {
+    /// Opens the records in `to_open` that are not open yet, in their order, and notes them in
+    /// the evaluation and, by record, the series each is about. What a record keeps of the
+    /// evaluation is put together only when one opens: a monitor that stays down is checked
+    /// every minute with its incident open already.
+    pub(super) async fn open_records(
+        &self,
+        judged: &Judged<'_>,
+        pass: &OpeningPass<'_>,
+        to_open: &[ToOpen<'_>],
+        summary: &MonitorEvaluationSummary,
+        evaluation: &mut Evaluation,
+        record_fingerprints: &mut HashMap<Uuid, String>,
+    ) -> Result<(), EvaluationError> {
+        let mut planned: Vec<(&ToOpen<'_>, Vec<RecordToOpen<'_>>)> = Vec::new();
+        for one in to_open {
+            let open = match one.kind {
+                RecordKind::Incident => pass.open_incidents,
+                RecordKind::Alert => pass.open_alerts,
+            };
+            let records = self.records.records_to_open(
+                one.kind,
+                one.criteria,
+                open,
+                pass.suppression,
+                &one.series,
+            );
+            if !records.is_empty() {
+                planned.push((one, records));
+            }
+        }
+        if planned.is_empty() {
+            return Ok(());
+        }
+
+        // What the series are about is read for all of them together, one read for each kind of
+        // resource (Node's `SeriesResourcesOfEvaluation.resolve`, #10315, #15517).
+        let labels: Vec<&Map<String, Value>> = planned
+            .iter()
+            .flat_map(|(_, records)| records)
+            .filter_map(RecordToOpen::series_labels)
+            .collect();
+        if !labels.is_empty() {
+            let monitor = judged.monitor;
+            judged
+                .resources
+                .resolve_series(
+                    &self.pool,
+                    monitor.project_id,
+                    &monitor.identity.monitor_type,
+                    &labels,
+                )
+                .await;
+        }
+
+        let mut evidence = build_record_evidence(judged, summary);
+        for (one, records) in &planned {
+            evidence.evaluation_details = build_evaluation_details(judged, one.criteria, summary);
+            let opening = opening_of(judged, one.criteria, one.root_cause);
+            for record in records {
+                // A lost lock stops all of it: another server judges the monitor now.
+                ensure_lock_held(pass.guard)?;
+                let opened = self
+                    .records
+                    .open_planned_record(one.kind, &opening, record, Some(&evidence))
+                    .await;
+                let Some(id) = opened else {
+                    continue;
+                };
+                if let Some(series) = record.series_fingerprint() {
+                    record_fingerprints.insert(id, series.to_string());
+                }
+                match one.kind {
+                    RecordKind::Incident => evaluation.incidents_opened.push(id),
+                    RecordKind::Alert => evaluation.alerts_opened.push(id),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the records of a criteria are opened with.
+pub(super) fn opening_of<'a>(
+    judged: &'a Judged<'_>,
+    criteria: &'a Map<String, Value>,
+    root_cause: &'a str,
+) -> Opening<'a> {
+    Opening {
+        monitor: &judged.monitor.identity,
+        monitor_id: judged.monitor_id,
+        project_id: judged.monitor.project_id,
+        criteria,
+        root_cause,
+        check: judged.check,
+        resources: &judged.resources,
+    }
+}

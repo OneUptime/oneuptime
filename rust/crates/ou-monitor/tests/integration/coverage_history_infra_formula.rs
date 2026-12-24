@@ -1,33 +1,25 @@
 //! Coverage tests for `history.rs`, `infra_scoping.rs`, `metric_formula.rs`,
 //! `monitor_metrics.rs`, and `metric_eval.rs` (Issue #16233).
 
-use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_ch::testing::{fresh_clickhouse, TestingError};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_db_pg::testing::fresh_pool;
-use ou_monitor::criteria::{check_on, filter_type};
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::history::{
-    check_window_coverage, evaluate_over_time_filter, evaluate_over_time_filter_detailed,
-    expected_interval_ms, judge_match_history_window, match_history_filter_key,
     metric_name_for_filter, to_recovery_criteria, ClickHouseMonitorSeriesReader, CriteriaInEffect,
-    MonitorSeriesReader, MonitorStepSeriesScope, OverTimeOutcome, SeriesSample, WindowAggregate,
-    CRITERIA_FILTER_KEY_ATTRIBUTE, CRITERIA_FILTER_MATCH_METRIC_NAME, MONITOR_METRIC_TABLE,
+    MonitorSeriesReader, MonitorStepSeriesScope, CRITERIA_FILTER_KEY_ATTRIBUTE,
+    CRITERIA_FILTER_MATCH_METRIC_NAME, MONITOR_METRIC_TABLE,
 };
 use ou_monitor::infra_scoping::{
     aggregation_bucket_seconds, build_scalar_metric_sql, compile_security_watchlist_clauses,
     convert_value_for_legend, default_metric_lookback_seconds, extract_group_by_keys,
-    extract_lookback_seconds_with_default, fetch_count_anomaly_baseline,
-    fetch_kubernetes_finished_pod_uids, fetch_metric_anomaly_baseline, load_absent_series_labels,
-    metric_config_for_step, parse_rolling_time_seconds, resolve_infra_scope,
-    step_anomaly_window_days, string_list, AbsenceKind,
+    extract_lookback_seconds_with_default, fetch_kubernetes_finished_pod_uids,
+    load_absent_series_labels, metric_config_for_step, parse_rolling_time_seconds,
+    resolve_infra_scope, string_list, AbsenceKind,
 };
 use ou_monitor::metric_eval::{
-    build_baseline_from_samples, check_metric_window_coverage, convert_metric_unit,
-    evaluate_anomaly_value, evaluate_count_anomaly, evaluate_metric_forecast,
-    from_stored_hour_of_week, iso_hour_of_week, parse_learned_baseline, to_stored_hour_of_week,
-    unit_conversion_factor, LearnedBaseline,
+    convert_metric_unit, evaluate_metric_forecast, unit_conversion_factor, MetricForecastInput,
 };
 use ou_monitor::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, parse_promql_duration_secs,
@@ -41,7 +33,6 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::sync::Mutex;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
@@ -63,14 +54,14 @@ impl TestPg {
     }
 }
 
-struct TestClickHouse {
+pub(crate) struct TestClickHouse {
     _clustered: Option<ou_testkit::TestClickHouseDatabase>,
     _standalone_db: Option<(ClickHouseClient, String)>,
-    client: ClickHouseClient,
+    pub(crate) client: ClickHouseClient,
 }
 
 impl TestClickHouse {
-    async fn open() -> Result<Option<Self>, Box<dyn Error + Send + Sync>> {
+    pub(crate) async fn open() -> Result<Option<Self>, Box<dyn Error + Send + Sync>> {
         match fresh_clickhouse().await {
             Ok(Some((guard, client))) => Ok(Some(Self {
                 _clustered: Some(guard),
@@ -167,94 +158,16 @@ impl Drop for TestClickHouse {
     }
 }
 
-#[derive(Debug)]
-struct MockSeriesReader {
-    agg: Mutex<Result<WindowAggregate, String>>,
-    samples: Mutex<Result<Vec<SeriesSample>, String>>,
-}
-
-impl MockSeriesReader {
-    fn with_samples(samples: Vec<SeriesSample>) -> Self {
-        let count = samples.len() as u64;
-        let sum: f64 = samples.iter().map(|s| s.value).sum();
-        let avg = (count > 0).then(|| sum / count as f64);
-        let min = samples.iter().map(|s| s.value).reduce(f64::min);
-        let max = samples.iter().map(|s| s.value).reduce(f64::max);
-        let agg = WindowAggregate {
-            sample_count: count,
-            avg,
-            sum: (count > 0).then_some(sum),
-            min,
-            max,
-            percentile_value: max,
-            min_time: samples.first().map(|s| s.time),
-            max_time: samples.last().map(|s| s.time),
-        };
-        Self {
-            agg: Mutex::new(Ok(agg)),
-            samples: Mutex::new(Ok(samples)),
-        }
-    }
-
-    fn failing() -> Self {
-        Self {
-            agg: Mutex::new(Err("ch down".to_string())),
-            samples: Mutex::new(Err("ch down".to_string())),
-        }
-    }
-}
-
-#[async_trait]
-impl MonitorSeriesReader for MockSeriesReader {
-    async fn read_window_aggregate(
-        &self,
-        _project_id: Uuid,
-        _monitor_id: Uuid,
-        _metric_name: &str,
-        _window_start: DateTime<Utc>,
-        _window_end: DateTime<Utc>,
-        _step_scope: Option<&MonitorStepSeriesScope>,
-        _percentile: Option<f64>,
-        _extra_attributes: &[(String, String)],
-    ) -> Result<WindowAggregate, String> {
-        self.agg.lock().map_err(|_| "lock".to_string())?.clone()
-    }
-
-    async fn read_window_samples(
-        &self,
-        _project_id: Uuid,
-        _monitor_id: Uuid,
-        _metric_name: &str,
-        _window_start: DateTime<Utc>,
-        _window_end: DateTime<Utc>,
-        _step_scope: Option<&MonitorStepSeriesScope>,
-        _extra_attributes: &[(String, String)],
-    ) -> Result<Vec<SeriesSample>, String> {
-        self.samples.lock().map_err(|_| "lock".to_string())?.clone()
-    }
-
-    async fn record_match_history(
-        &self,
-        _project_id: Uuid,
-        _monitor_id: Uuid,
-        _probe_id: Option<Uuid>,
-        _step_id: Option<&str>,
-        _checks: &[(String, bool, DateTime<Utc>)],
-    ) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 fn as_obj(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
 }
 
 // =================================================================================================
-// 1. history.rs: all EvaluateOverTime aggregations, match history, window coverage, CriteriaInEffect
+// 1. history.rs: series names, step scopes, CriteriaInEffect
 // =================================================================================================
 
 #[tokio::test]
-async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhouse() -> TestResult {
+async fn history_series_names_step_scopes_criteria_in_effect_and_clickhouse() -> TestResult {
     let now = Utc::now();
     let pid = Uuid::now_v7();
     let mid = Uuid::now_v7();
@@ -301,7 +214,7 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
         assert_eq!(m.is_some(), expected_some, "{filter_json}");
     }
 
-    // 2. MonitorStepSeriesScope single vs multi step + expected_interval_ms + check_window_coverage
+    // 2. MonitorStepSeriesScope single vs multi step
     let single = MonitorStepSeriesScope::for_step(
         "s1",
         &json!({"value": {"monitorStepsInstanceArray": [{}]}}),
@@ -313,483 +226,14 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
     );
     assert_eq!(multi.step_values(), vec!["s1"]);
 
-    assert_eq!(expected_interval_ms(Some("*/2 * * * *"), now, &[]), 120_000);
-    assert_eq!(
-        expected_interval_ms(None, now, &[1_000, 31_000, 61_000]),
-        30_000
-    );
-    assert_eq!(expected_interval_ms(None, now, &[]), 60_000);
-
-    let ws_ms = (now - ChronoDuration::minutes(10)).timestamp_millis();
-    let we_ms = now.timestamp_millis();
-    assert!(!check_window_coverage(ws_ms, we_ms, &[], 60_000).is_covered);
-    assert!(!check_window_coverage(ws_ms, we_ms, &[ws_ms + 30_000], 60_000).is_covered);
-    assert!(!check_window_coverage(ws_ms, we_ms, &[we_ms - 30_000], 60_000).is_covered);
-    assert!(
-        !check_window_coverage(ws_ms, we_ms, &[ws_ms + 10_000, we_ms - 10_000], 60_000).is_covered
-    );
-
-    // 3. EvaluateOverTime across ALL modes: Average, Sum, Maximum Value, Minimum Value, Percentile,
-    // All Values (covered + uncovered), Any Value, Count, Percentage, Status Changes, Previous Check, Unknown
-    let samples = vec![
-        SeriesSample {
-            time: now - ChronoDuration::minutes(9),
-            value: 100.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(7),
-            value: 250.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(5),
-            value: 100.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(3),
-            value: 300.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(1),
-            value: 450.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-    ];
-    let reader = MockSeriesReader::with_samples(samples.clone());
-    let empty_reader = MockSeriesReader::with_samples(vec![]);
-    let fail_reader = MockSeriesReader::failing();
-
-    // Missing checkOn / missing opts / window <= 0 / unknown metric / unknown over-time type
-    assert!(
-        evaluate_over_time_filter(&reader, pid, mid, &as_obj(json!({})), None, None, now)
-            .await
-            .is_none()
-    );
-    assert!(evaluate_over_time_filter(
-        &reader,
-        pid,
-        mid,
-        &as_obj(json!({"checkOn": "Response Time (in ms)"})),
-        None,
-        None,
-        now
-    )
-    .await
-    .is_none());
-    assert!(evaluate_over_time_filter(&reader, pid, mid, &as_obj(json!({"checkOn": "Response Time (in ms)", "evaluateOverTimeOptions": {"timeValueInMinutes": 0}})), None, None, now).await.is_none());
-    assert!(evaluate_over_time_filter(
-        &reader,
-        pid,
-        mid,
-        &as_obj(
-            json!({"checkOn": "Unknown", "evaluateOverTimeOptions": {"timeValueInMinutes": 10}})
-        ),
-        None,
-        None,
-        now
-    )
-    .await
-    .is_none());
-    assert!(evaluate_over_time_filter(&reader, pid, mid, &as_obj(json!({"checkOn": "Response Time (in ms)", "evaluateOverTimeOptions": {"timeValueInMinutes": 10, "evaluateOverTimeType": "Bogus"}})), None, None, now).await.is_none());
-
-    for (eot_type, ft, val, extra_opts) in [
-        ("Average", filter_type::GREATER_THAN, json!(200), json!({})),
-        ("Sum", filter_type::GREATER_THAN, json!(1000), json!({})),
-        (
-            "Maximum Value",
-            filter_type::GREATER_THAN_OR_EQUAL_TO,
-            json!(450),
-            json!({}),
-        ),
-        (
-            "Minimum Value",
-            filter_type::EQUAL_TO,
-            json!(100),
-            json!({}),
-        ),
-        (
-            "Percentile",
-            filter_type::GREATER_THAN,
-            json!(400),
-            json!({"percentile": 95}),
-        ),
-        (
-            "All Values",
-            filter_type::GREATER_THAN_OR_EQUAL_TO,
-            json!(100),
-            json!({}),
-        ),
-        (
-            "Any Value",
-            filter_type::GREATER_THAN,
-            json!(400),
-            json!({}),
-        ),
-        (
-            "Count",
-            filter_type::GREATER_THAN,
-            json!(200),
-            json!({"countFilterType": "Greater Than", "countValue": 2}),
-        ),
-        (
-            "Percentage",
-            filter_type::GREATER_THAN,
-            json!(200),
-            json!({"countFilterType": "Greater Than Or Equal To", "countValue": 50}),
-        ),
-        (
-            "Status Changes",
-            filter_type::GREATER_THAN,
-            json!(200),
-            json!({"countFilterType": "Greater Than Or Equal To", "countValue": 3}),
-        ),
-    ] {
-        let mut opts = as_obj(extra_opts);
-        opts.insert("timeValueInMinutes".to_string(), json!(10));
-        opts.insert("evaluateOverTimeType".to_string(), json!(eot_type));
-        let filter = as_obj(json!({
-            "checkOn": check_on::RESPONSE_TIME,
-            "filterType": ft,
-            "value": val,
-            "evaluateOverTimeOptions": opts
-        }));
-        let res = evaluate_over_time_filter_detailed(
-            &reader,
-            pid,
-            mid,
-            &filter,
-            Some("*/2 * * * *"),
-            Some(&single),
-            &[],
-            now,
-        )
-        .await;
-        assert!(
-            matches!(res, OverTimeOutcome::Data(Some(_))),
-            "{eot_type}: {res:?}"
-        );
-        // Error path on fail_reader
-        let err_res = evaluate_over_time_filter_detailed(
-            &fail_reader,
-            pid,
-            mid,
-            &filter,
-            None,
-            None,
-            &[],
-            now,
-        )
-        .await;
-        assert!(
-            matches!(err_res, OverTimeOutcome::Error(ref msg) if msg.contains("ch down")),
-            "{eot_type} fail: {err_res:?}"
-        );
-    }
-
-    // NoData policies (Trigger, Treat As Zero for numeric & boolean, Ignore) + Expires In Hours scale (x24)
-    for (check_on_str, ft, val, policy, expect_some) in [
-        (
-            check_on::RESPONSE_TIME,
-            filter_type::LESS_THAN,
-            json!(10),
-            "Trigger",
-            true,
-        ),
-        (
-            check_on::RESPONSE_TIME,
-            filter_type::LESS_THAN,
-            json!(10),
-            "Treat As Zero",
-            true,
-        ),
-        (
-            check_on::RESPONSE_TIME,
-            filter_type::LESS_THAN,
-            json!(10),
-            "Ignore",
-            false,
-        ),
-        (
-            check_on::IS_ONLINE,
-            filter_type::FALSE,
-            Value::Null,
-            "Treat As Zero",
-            true,
-        ),
-        (
-            check_on::EXPIRES_IN_HOURS,
-            filter_type::LESS_THAN,
-            json!(24),
-            "Trigger",
-            true,
-        ),
-    ] {
-        for eot in ["Average", "All Values", "Count", "Previous Check"] {
-            let filter = as_obj(json!({
-                "checkOn": check_on_str,
-                "filterType": ft,
-                "value": val,
-                "evaluateOverTimeOptions": {
-                    "timeValueInMinutes": 10,
-                    "evaluateOverTimeType": eot,
-                    "onNoDataPolicy": policy
-                }
-            }));
-            let res = evaluate_over_time_filter_detailed(
-                &empty_reader,
-                pid,
-                mid,
-                &filter,
-                None,
-                None,
-                &[],
-                now,
-            )
-            .await;
-            assert_eq!(
-                res.into_option().is_some(),
-                expect_some,
-                "{eot}/{policy}/{check_on_str}"
-            );
-        }
-    }
-
-    // Uncovered window on All Values -> NoData with Trigger
-    let sparse_reader = MockSeriesReader::with_samples(vec![SeriesSample {
-        time: now - ChronoDuration::minutes(1),
-        value: 500.0,
-        probe_id: None,
-    }]);
-    let uncovered = evaluate_over_time_filter_detailed(
-        &sparse_reader,
-        pid,
-        mid,
-        &as_obj(json!({
-            "checkOn": check_on::RESPONSE_TIME,
-            "filterType": filter_type::GREATER_THAN,
-            "value": 100,
-            "evaluateOverTimeOptions": {
-                "timeValueInMinutes": 30,
-                "evaluateOverTimeType": "All Values",
-                "onNoDataPolicy": "Trigger"
-            }
-        })),
-        Some("* * * * *"),
-        None,
-        &[],
-        now,
-    )
-    .await;
-    assert!(matches!(uncovered, OverTimeOutcome::NoData(Some(_))));
-
-    // Previous Check: Node changeType Percentage & Absolute, legacy compareAsPercent, single sample TreatAsZero, boolean transition, prev==0 edge
-    for (opts, ft, val, rdr, expect_some) in [
-        (
-            json!({"changeType": "Percentage", "changeValue": 40}),
-            filter_type::GREATER_THAN,
-            Value::Null,
-            &reader,
-            true,
-        ),
-        (
-            json!({"changeType": "Absolute", "changeValue": 100}),
-            filter_type::GREATER_THAN_OR_EQUAL_TO,
-            Value::Null,
-            &reader,
-            true,
-        ),
-        (
-            json!({"changeType": "Absolute", "changeValue": 0}),
-            filter_type::NOT_EQUAL_TO,
-            Value::Null,
-            &reader,
-            true,
-        ),
-        (
-            json!({"changeType": "Absolute", "changeValue": 0}),
-            filter_type::EQUAL_TO,
-            Value::Null,
-            &reader,
-            false,
-        ),
-        (
-            json!({"compareAsPercent": true}),
-            filter_type::GREATER_THAN,
-            json!(25),
-            &reader,
-            true,
-        ),
-        (
-            json!({"compareAsPercent": false}),
-            filter_type::GREATER_THAN,
-            json!(100),
-            &reader,
-            true,
-        ),
-        (
-            json!({"changeType": "Percentage", "changeValue": 10, "onNoDataPolicy": "Treat As Zero"}),
-            filter_type::GREATER_THAN_OR_EQUAL_TO,
-            Value::Null,
-            &sparse_reader,
-            true,
-        ),
-    ] {
-        let mut o = as_obj(opts);
-        o.insert("timeValueInMinutes".to_string(), json!(10));
-        o.insert("evaluateOverTimeType".to_string(), json!("Previous Check"));
-        let filter = as_obj(json!({
-            "checkOn": check_on::RESPONSE_TIME,
-            "filterType": ft,
-            "value": val,
-            "evaluateOverTimeOptions": o
-        }));
-        let res = evaluate_over_time_filter(rdr, pid, mid, &filter, None, None, now).await;
-        assert_eq!(res.is_some(), expect_some, "{filter:?}");
-    }
-    // Boolean Previous Check transition (online 1 -> offline 0)
-    let bool_reader = MockSeriesReader::with_samples(vec![
-        SeriesSample {
-            time: now - ChronoDuration::minutes(2),
-            value: 1.0,
-            probe_id: None,
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(1),
-            value: 0.0,
-            probe_id: None,
-        },
-    ]);
-    let bool_prev = evaluate_over_time_filter(
-        &bool_reader,
-        pid,
-        mid,
-        &as_obj(json!({
-            "checkOn": check_on::IS_ONLINE,
-            "filterType": filter_type::FALSE,
-            "evaluateOverTimeOptions": {"timeValueInMinutes": 10, "evaluateOverTimeType": "Previous Check"}
-        })),
-        None,
-        None,
-        now,
-    )
-    .await;
-    assert!(bool_prev.is_some());
-
-    // 4. Match-history filter key & judge_match_history_window (all paths: window<=0, Any Value fast/history, All Values gap/mismatch/covered, error)
-    let mh_filter = as_obj(json!({
-        "checkOn": "Response Body",
-        "filterType": "Contains",
-        "value": "error",
-        "extra": {"nested": [1, true, null, ""], "flag": false},
-        "evaluateOverTimeOptions": {"timeValueInMinutes": 5, "evaluateOverTimeType": "All Values"}
-    }));
-    let fkey = match_history_filter_key("step-1", &mh_filter);
-    assert_eq!(fkey.len(), 32);
-
-    // window <= 0
-    let zero_win = as_obj(
-        json!({"checkOn": "Response Body", "evaluateOverTimeOptions": {"timeValueInMinutes": 0}}),
-    );
-    assert!(
-        judge_match_history_window(&reader, pid, mid, None, &fkey, &zero_win, true, None, now)
-            .await
-            .is_some()
-    );
-    // Any Value fast path & history path
-    let any_f = as_obj(
-        json!({"checkOn": "Response Body", "evaluateOverTimeOptions": {"timeValueInMinutes": 5, "evaluateOverTimeType": "Any Value"}}),
-    );
-    assert!(
-        judge_match_history_window(&reader, pid, mid, None, &fkey, &any_f, true, None, now)
-            .await
-            .is_some()
-    );
-    let mh_reader = MockSeriesReader::with_samples(vec![
-        SeriesSample {
-            time: now - ChronoDuration::minutes(4),
-            value: 1.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(2),
-            value: 1.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(1),
-            value: 1.0,
-            probe_id: None,
-        },
-    ]);
-    assert!(judge_match_history_window(
-        &mh_reader,
-        pid,
-        mid,
-        Some(probe_a),
-        &fkey,
-        &any_f,
-        false,
-        Some("*/2 * * * *"),
-        now
-    )
-    .await
-    .is_some());
-    // All Values covered, error, and non-matching break
-    assert!(judge_match_history_window(
-        &mh_reader,
-        pid,
-        mid,
-        Some(probe_a),
-        &fkey,
-        &mh_filter,
-        true,
-        Some("*/2 * * * *"),
-        now
-    )
-    .await
-    .is_some());
-    assert!(judge_match_history_window(
-        &fail_reader,
-        pid,
-        mid,
-        None,
-        &fkey,
-        &mh_filter,
-        true,
-        None,
-        now
-    )
-    .await
-    .is_none());
-    let broken_mh = MockSeriesReader::with_samples(vec![SeriesSample {
-        time: now - ChronoDuration::minutes(4),
-        value: 0.0,
-        probe_id: None,
-    }]);
-    assert!(judge_match_history_window(
-        &broken_mh,
-        pid,
-        mid,
-        None,
-        &fkey,
-        &mh_filter,
-        true,
-        Some("* * * * *"),
-        now
-    )
-    .await
-    .is_none());
-
-    // 5. CriteriaInEffect in-memory + to_recovery_criteria
+    // 3. CriteriaInEffect in-memory + to_recovery_criteria
     let cie = CriteriaInEffect::from_open_with_series(
         Some("st-1".to_string()),
         vec!["c-open".to_string()],
         vec![("c-open".to_string(), "fp-1".to_string())],
     );
-    let crit_alert = as_obj(json!({"id": "c-open", "createAlerts": true}));
+    let crit_alert =
+        as_obj(json!({"id": "c-open", "createAlerts": true, "alerts": [{"title": "Slow"}]}));
     let crit_status =
         as_obj(json!({"id": "c-st", "changeMonitorStatus": true, "monitorStatusId": "st-1"}));
     assert!(cie.is_in_effect(&crit_alert));
@@ -810,7 +254,7 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
         Some("Any")
     );
 
-    // 6. Real ClickHouse round-trip for ClickHouseMonitorSeriesReader
+    // 4. Real ClickHouse round-trip for ClickHouseMonitorSeriesReader
     let Some(ch) = TestClickHouse::open().await? else {
         return Ok(());
     };
@@ -839,7 +283,11 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
             mid,
             Some(probe_a),
             Some("s1"),
-            &[(fkey.clone(), true, now - ChronoDuration::seconds(20))],
+            &[(
+                "a-filter".to_string(),
+                true,
+                now - ChronoDuration::seconds(20),
+            )],
         )
         .await?;
     let agg = ch_reader
@@ -863,7 +311,10 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
             now - ChronoDuration::minutes(5),
             now,
             None,
-            &[(CRITERIA_FILTER_KEY_ATTRIBUTE.to_string(), fkey)],
+            &[(
+                CRITERIA_FILTER_KEY_ATTRIBUTE.to_string(),
+                "a-filter".to_string(),
+            )],
         )
         .await?;
     assert_eq!(read_mh.len(), 1);
@@ -991,17 +442,8 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     );
     assert!((convert_value_for_legend(1024.0, Some("KiB"), Some("MiB")) - 1.0).abs() < 1e-6);
     assert_eq!(convert_value_for_legend(5.0, None, Some("MiB")), 5.0);
-    assert_eq!(
-        step_anomaly_window_days(&as_obj(json!({
-            "monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [
-                {"value": {"isEnabled": false, "filters": [{"filterType": "Anomalously High", "anomalyOptions": {"windowDays": 30}}]}},
-                {"value": {"isEnabled": true, "recoveryFilters": [{"filterType": "Anomalous", "metricMonitorOptions": {"anomalyOptions": {"windowDays": 21}}}]}}
-            ]}}
-        }))),
-        Some(21)
-    );
 
-    // 3. metric_eval.rs: all unit families, anomaly high/low/flat/median-mad/count, forecast, coverage
+    // 3. metric_eval.rs: all unit families and the forecast
     for (val, from, to, expect) in [
         (1000.0, "B", "kB", 1.0),
         (1000.0, "kB", "MB", 1.0),
@@ -1032,123 +474,28 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     assert_eq!(convert_metric_unit(5.0, Some(""), Some("kB")), 5.0);
     assert_eq!(convert_metric_unit(5.0, Some("s"), Some("B")), 5.0);
     assert_eq!(unit_conversion_factor(Some("B"), Some("B")), 1.0);
-    let iso = iso_hour_of_week(now);
-    assert_eq!(from_stored_hour_of_week(to_stored_hour_of_week(iso)), iso);
 
-    let baseline = build_baseline_from_samples(&[10.0, 12.0, 11.0, 9.0, 10.0, 11.0], 2, 5);
-    assert!(!baseline.is_learning);
-    assert!(build_baseline_from_samples(&[1.0, 2.0], 1, 5).is_learning);
-    assert!(evaluate_anomaly_value(
-        "CPU",
-        50.0,
-        &baseline,
-        "Anomalously High",
-        Some("High"),
-        Some("MedianMad"),
-        Some(10.0),
-        true,
-        1.0
-    )
-    .is_some());
-    assert!(evaluate_anomaly_value(
-        "CPU",
-        -10.0,
-        &baseline,
-        "Anomalously Low",
-        Some("Low"),
-        Some("MeanStd"),
-        None,
-        true,
-        1.0
-    )
-    .is_some());
-    assert!(evaluate_anomaly_value(
-        "CPU",
-        50.0,
-        &baseline,
-        "Anomalous",
-        None,
-        None,
-        None,
-        true,
-        1.0
-    )
-    .is_some());
-    assert!(
-        evaluate_anomaly_value("CPU", 50.0, &baseline, "Other", None, None, None, true, 1.0)
-            .is_none()
-    );
-    let flat = build_baseline_from_samples(&[5.0, 5.0, 5.0, 5.0, 5.0], 2, 5);
-    assert!(
-        evaluate_anomaly_value("CPU", 5.0, &flat, "Anomalous", None, None, None, true, 1.0)
-            .is_none()
-    );
-    assert!(
-        evaluate_anomaly_value("CPU", 6.0, &flat, "Anomalous", None, None, None, true, 1.0)
-            .is_some()
-    );
-    assert!(evaluate_count_anomaly(
-        "Logs",
-        40.0,
-        &flat,
-        "Anomalously High",
-        Some("High"),
-        Some("MedianMad"),
-        None
-    )
-    .is_some());
-    assert!(evaluate_count_anomaly(
-        "Logs",
-        40.0,
-        &LearnedBaseline {
-            is_learning: true,
-            ..Default::default()
-        },
-        "Anomalously High",
-        None,
-        None,
-        None
-    )
-    .is_none());
     let pts: Vec<(i64, f64)> = (0..6)
         .map(|i| (now.timestamp_millis() + i * 60_000, 50.0 + i as f64 * 10.0))
         .collect();
-    let ts_only: Vec<i64> = pts.iter().map(|(t, _)| *t).collect();
-    assert!(evaluate_metric_forecast(
-        "Disk",
-        &pts,
-        now.timestamp_millis(),
-        now.timestamp_millis() + 300_000,
-        1.0,
-        95.0,
-        "Forecast Above",
-        60_000,
-        now.timestamp_millis() + 300_000
-    )
-    .is_some());
-    assert!(evaluate_metric_forecast(
-        "Disk",
-        &pts,
-        now.timestamp_millis(),
-        now.timestamp_millis() + 300_000,
-        1.0,
-        20.0,
-        "Forecast Below",
-        60_000,
-        now.timestamp_millis() + 300_000
-    )
-    .is_none());
-    assert!(check_metric_window_coverage(
-        "Average",
-        &ts_only,
-        now.timestamp_millis(),
-        now.timestamp_millis() + 300_000,
-        60_000,
-        Some(60_000),
-        now.timestamp_millis() + 300_000,
-        false
-    ));
-    assert!(parse_learned_baseline(Some(&serde_json::to_value(&baseline)?)).is_some());
+    let forecast = MetricForecastInput {
+        points: &pts,
+        window_start_ms: now.timestamp_millis(),
+        window_end_ms: now.timestamp_millis() + 300_000,
+        horizon_hours: 1.0,
+        threshold: 95.0,
+        filter_type: "Forecast Above",
+        data_point_ms: 60_000,
+        monitor_newest_data_point_ms: None,
+        arrival: None,
+    };
+    assert!(evaluate_metric_forecast("Disk", &forecast).is_some());
+    let forecast_below = MetricForecastInput {
+        threshold: 20.0,
+        filter_type: "Forecast Below",
+        ..forecast
+    };
+    assert!(evaluate_metric_forecast("Disk", &forecast_below).is_none());
 
     // 4. monitor_metrics.rs: extract points for HTTP/Port/Ping/SSL/DNS/NTP/DB/SQL/CustomCode/Synthetic/SNMP/Server/ProbeStatus
     let rich_probe_resp = json!({
@@ -1393,13 +740,13 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         assert!(!loaded_cie.is_in_effect(&as_obj(json!({"id": "none", "createAlerts": true}))));
     }
 
-    // 6. Live ClickHouse: PromQL range/scalar/agg/binary/unary + anomaly baselines + finished pods + metric formulas
+    // 6. Live ClickHouse: PromQL range/scalar/agg/binary/unary, finished pods and metric formulas
     let Some(ch) = TestClickHouse::open().await? else {
         return Ok(());
     };
     let start = now - ChronoDuration::minutes(10);
     let mut rows_ndjson = String::new();
-    // Insert current-window counter & gauge points for two hosts + finished pod phase + earlier-days baseline points
+    // Insert current-window counter & gauge points for two hosts and a finished pod's phase
     for (idx, val) in [(0, 10.0), (1, 20.0), (2, 5.0), (3, 35.0)] {
         let ts = start + ChronoDuration::minutes(idx * 2 + 1);
         for (host, mult) in [("h1", 1.0), ("h2", 2.0)] {
@@ -1440,22 +787,6 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         monitor_step_id: None,
         retention_days: 7,
     }]));
-    // Earlier-days baseline samples (same hour of week & other days)
-    for d in 1..=6 {
-        let ts = now - ChronoDuration::days(d);
-        rows_ndjson.push_str(&serialize_metric_points_ndjson(&[MonitorMetricPoint {
-            project_id: pid,
-            primary_entity_id: mid,
-            primary_entity_type: "Monitor",
-            name: "baseline_metric".to_string(),
-            point_type: "Gauge",
-            time: ts,
-            value: 10.0 + d as f64,
-            attributes: BTreeMap::new(),
-            monitor_step_id: None,
-            retention_days: 30,
-        }]));
-    }
     ch.client
         .insert_json_each_row_bytes(MONITOR_METRIC_TABLE, rows_ndjson.as_bytes())
         .await?;
@@ -1464,70 +795,6 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     let finished =
         fetch_kubernetes_finished_pod_uids(&ch.client, pid, Some("cl-1"), start, now).await;
     assert_eq!(finished, vec!["pod-uid-done".to_string()]);
-
-    // Metric anomaly baseline (raw earlier days + MV fallback on empty metric)
-    let b_raw = fetch_metric_anomaly_baseline(
-        &ch.client,
-        pid,
-        "baseline_metric",
-        &[
-            format!("projectId = '{}'", pid),
-            "name = 'baseline_metric'".to_string(),
-        ],
-        14,
-        now,
-    )
-    .await;
-    assert!(b_raw.is_some());
-    assert!(fetch_metric_anomaly_baseline(
-        &ch.client,
-        pid,
-        "no_such_metric",
-        &[
-            format!("projectId = '{}'", pid),
-            "name = 'no_such_metric'".to_string()
-        ],
-        14,
-        now
-    )
-    .await
-    .is_none());
-
-    // Count anomaly baseline against LogItemV3
-    let mut log_ndjson = String::new();
-    for d in 1..=6 {
-        let ts = now - ChronoDuration::days(d);
-        log_ndjson.push_str(&json!({
-            "_id": Uuid::now_v7().to_string(),
-            "createdAt": ts.format("%Y-%m-%d %H:%M:%S").to_string(),
-            "projectId": pid.to_string(),
-            "primaryEntityId": mid.to_string(),
-            "time": ts.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
-            "timeUnixNano": ts.timestamp_nanos_opt().unwrap_or(0).max(0) as u64,
-            "severityText": "ERROR",
-            "severityNumber": 17,
-            "body": "err",
-            "traceId": "",
-            "spanId": "",
-            "attributes": {},
-            "retentionDate": (now + ChronoDuration::days(7)).format("%Y-%m-%d %H:%M:%S").to_string()
-        }).to_string());
-        log_ndjson.push('\n');
-    }
-    ch.client
-        .insert_json_each_row_bytes("LogItemV3", log_ndjson.as_bytes())
-        .await?;
-    let cnt_bl = fetch_count_anomaly_baseline(
-        &ch.client,
-        "LogItemV3",
-        "time",
-        &[format!("projectId = '{}'", pid)],
-        300,
-        14,
-        now,
-    )
-    .await;
-    assert!(cnt_bl.is_some());
 
     // PromQL full expression matrix against live ClickHouse
     assert_eq!(parse_promql_duration_secs("5m"), Some(300));

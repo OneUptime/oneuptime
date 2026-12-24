@@ -2,6 +2,7 @@
 //! look for among every process it lists (`ServerProcessWatch`, #12655):
 //! what OneUptime answers the agent's key check with.
 
+use crate::criteria_filter_values::read_check_on;
 use crate::incoming_secrets::item_text;
 use ou_config::js::trim as js_trim;
 use serde::{Deserialize, Serialize};
@@ -10,10 +11,6 @@ use serde_json::Value;
 /// The most values of a kind an agent is asked to look for
 /// (`MAX_WATCHED_VALUES_PER_KIND`).
 pub const MAX_WATCHED_VALUES_PER_KIND: usize = 50;
-
-/// The longest text read as a filter's `checkOn` written another way
-/// (`MAX_VALUE_TEXT_LENGTH`), in UTF-16 units as JavaScript counts them.
-const MAX_VALUE_TEXT_LENGTH: usize = 128;
 
 /// What a Server monitor's process filters name (`WatchedProcesses`): each
 /// value once, trimmed and in lower case.
@@ -133,33 +130,12 @@ pub fn find_process(
     ProcessPresence::NotRunning
 }
 
-/// The kind of a filter (`kindOf`), its `checkOn` read as Node reads a
-/// stored criteria (`CriteriaFilterValues.readFilter`): as written, or in
-/// another case, with other spaces, underscores or dashes or none
-/// (`"ServerProcessName"`, `"server_process_pid"`). `None` for a filter
-/// that is not on a process.
+/// The kind of a filter (`kindOf`), its `checkOn` read as a stored one is
+/// ([`read_check_on`]): as written, or in another case, with other spaces,
+/// underscores or dashes or none (`"ServerProcessName"`,
+/// `"server_process_pid"`). `None` for a filter that is not on a process.
 fn kind_of(check_on: &Value) -> Option<ProcessFilterKind> {
-    let written = check_on.as_str()?;
-    if let Some(kind) = ProcessFilterKind::of_written(written) {
-        return Some(kind);
-    }
-    let trimmed = js_trim(written);
-    let length = trimmed.encode_utf16().count();
-    if length == 0 || length > MAX_VALUE_TEXT_LENGTH {
-        return None;
-    }
-    // Its letters and digits, in lower case (`lettersAndDigitsOf`).
-    let letters: String = trimmed
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        .collect();
-    match letters.as_str() {
-        "serverprocessname" => Some(ProcessFilterKind::Names),
-        "serverprocesscommand" => Some(ProcessFilterKind::Commands),
-        "serverprocesspid" => Some(ProcessFilterKind::Pids),
-        _ => None,
-    }
+    ProcessFilterKind::of_written(read_check_on(check_on)?)
 }
 
 /// `value[key]`, as `?.` reads it: nothing unless `value` is an object

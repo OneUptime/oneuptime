@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `ou-monitor` (#15509).
 
+mod anomalies;
 mod claimed_monitor;
 mod complete_monitoring;
 mod coverage_criteria_and_telemetry;
@@ -10,6 +11,7 @@ mod coverage_history_infra_formula;
 mod coverage_precision_push;
 mod coverage_snmp_and_probes;
 mod criteria;
+mod criteria_filter_values;
 mod edge;
 mod evaluator;
 mod incoming_jobs;
@@ -17,6 +19,8 @@ mod incoming_request;
 mod incoming_request_coalescing_and_sweep;
 mod ingest_jobs;
 mod ingest_loss_ledger;
+mod metric_trends_and_percentiles;
+mod metric_window_coverage;
 mod probe_scheduling_views;
 mod probe_store;
 mod probe_syslog_device_vendor;
@@ -24,6 +28,8 @@ mod probe_syslog_line_read_again;
 mod receiving_heartbeat;
 mod record_text;
 mod records;
+mod series_records;
+mod unread_windows;
 mod wave3_monitor_metrics_and_server;
 mod wave3_monitor_turn1;
 mod wave3_monitor_turn2;

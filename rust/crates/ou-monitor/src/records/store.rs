@@ -1,4 +1,11 @@
+use super::check_of_series::check_of_series;
+use super::series_pass::{after_recoveries, About, AfterRecoveries};
+use super::series_rollup::{new_rollup_fingerprint, resolved_root_cause};
 use super::*;
+
+/// The monitor types whose records each describe the one check that opened them, even when the
+/// criteria opens one for each value it groups by (`ONE_CHECK_PER_RECORD_MONITOR_TYPES`).
+const ONE_CHECK_PER_RECORD: [&str; 2] = [INCOMING_REQUEST, monitor_type::INCOMING_EMAIL];
 
 /// Parameters for appending an email reply internal note to an open incident or alert.
 #[derive(Debug)]
@@ -17,11 +24,42 @@ pub(super) struct OpenOneInput<'a> {
     pub(super) opening: &'a Opening<'a>,
     pub(super) template: &'a Map<String, Value>,
     pub(super) criteria_id: Option<&'a str>,
-    pub(super) template_id: Option<String>,
-    pub(super) series_fingerprint: Option<&'a str>,
-    pub(super) series_labels: Option<&'a Map<String, Value>>,
-    pub(super) series_context: Option<&'a Map<String, Value>>,
+    pub(super) template_id: Option<&'a str>,
+    pub(super) about: &'a About<'a>,
     pub(super) evidence: Option<&'a RecordEvidence<'a>>,
+}
+
+/// One pass over the open records of a kind: what it resolves them with, and what it has made of
+/// them so far.
+struct ResolvingPass<'a> {
+    kind: RecordKind,
+    resolving: Resolving<'a>,
+    resolved_state: Option<String>,
+    state_change_log: Option<&'a Value>,
+    resolution: Resolution,
+}
+
+/// Whether every series a record speaks for has stopped meeting the criteria that opened it, as
+/// the series that still do tell. One of a criteria that was not judged has not: that it is not
+/// among them says nothing.
+fn has_stopped_breaching(
+    record: &OpenRecord,
+    evaluated_criteria_ids: &HashSet<String>,
+    breaching_by_criteria_id: &HashMap<String, HashSet<String>>,
+) -> bool {
+    let Some(criteria_id) = record.created_criteria_id.as_deref() else {
+        return false;
+    };
+    let breaching = breaching_by_criteria_id.get(criteria_id);
+    let is_breaching = |series: &str| breaching.is_some_and(|breaching| breaching.contains(series));
+    let own = record.series_fingerprint.as_deref();
+    let stands_for = &record.rolled_up_fingerprints;
+    let is_still_breaching = if stands_for.is_empty() {
+        is_breaching(own.unwrap_or(WHOLE_MONITOR_FINGERPRINT))
+    } else {
+        stands_for.iter().any(|series| is_breaching(series))
+    };
+    !is_still_breaching && evaluated_criteria_ids.contains(criteria_id)
 }
 
 /// Reads and writes a monitor's incidents and alerts.
@@ -42,6 +80,24 @@ impl std::fmt::Debug for MonitorRecords {
             .field("alerts_disabled", &self.alerts_disabled)
             .finish_non_exhaustive()
     }
+}
+
+/// [`MonitorRecords::project_states`] for a caller with a database only.
+pub(crate) async fn read_project_states(
+    pool: &PgPool,
+    kind: RecordKind,
+    project_id: Uuid,
+) -> Result<ProjectStates, RecordsError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState"
+           FROM "{}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        kind.state_table()
+    )))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    let rows: Result<Vec<StateRow>, sqlx::Error> = rows.iter().map(state_row).collect();
+    Ok(ProjectStates::of(&rows?))
 }
 
 impl MonitorRecords {
@@ -124,16 +180,7 @@ impl MonitorRecords {
         kind: RecordKind,
         project_id: Uuid,
     ) -> Result<ProjectStates, RecordsError> {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "_id", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState"
-               FROM "{}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-            kind.state_table()
-        )))
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let rows: Result<Vec<StateRow>, sqlx::Error> = rows.iter().map(state_row).collect();
-        Ok(ProjectStates::of(&rows?))
+        read_project_states(&self.pool, kind, project_id).await
     }
 
     /// The monitor's records of `kind` in a state that is not resolved, the
@@ -156,7 +203,8 @@ impl MonitorRecords {
             RecordKind::Alert => (r#"NULL::varchar"#, r#"r."monitorId" = $1"#),
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT r."_id", r."createdCriteriaId", {template} AS "createdTemplateId", r."seriesFingerprint"
+            r#"SELECT r."_id", r."createdCriteriaId", {template} AS "createdTemplateId",
+                      r."seriesFingerprint", r."rolledUpSeriesFingerprints"
                FROM "{table}" r
                WHERE {of_monitor} AND r."{state}" = ANY($2) AND r."deletedAt" IS NULL
                ORDER BY r."createdAt" DESC LIMIT $3"#,
@@ -190,31 +238,80 @@ impl MonitorRecords {
         resolving: Resolving<'_>,
         state_change_log: Option<&Value>,
     ) -> Result<Resolution, RecordsError> {
-        let states = self.project_states(kind, resolving.project_id).await?;
-        let mut resolution = Resolution::default();
-        let open = self
-            .open_records(kind, resolving.monitor_id, &states.unresolved)
+        let (mut pass, open) = self
+            .start_resolving(kind, resolving, state_change_log)
             .await?;
         for record in open {
-            if !should_close(
+            if should_close(
                 kind,
                 &record,
                 resolving.templates,
                 resolving.criteria_id,
                 resolving.series_resolved_explicitly,
             ) {
-                resolution.open.push(record);
-                continue;
+                self.resolve_one(&mut pass, &record, resolving.root_cause)
+                    .await?;
+            } else {
+                pass.resolution.open.push(record);
             }
-            let resolved = states
-                .resolved
-                .as_deref()
-                .ok_or(RecordsError::NoResolvedState)?;
-            self.resolve_one(kind, record.id, resolving, resolved, state_change_log)
-                .await?;
-            resolution.resolved.push(record.id);
         }
-        Ok(resolution)
+        Ok(pass.resolution)
+    }
+
+    /// Starts a pass that resolves open records of `kind`, with the records it goes over.
+    async fn start_resolving<'a>(
+        &self,
+        kind: RecordKind,
+        resolving: Resolving<'a>,
+        state_change_log: Option<&'a Value>,
+    ) -> Result<(ResolvingPass<'a>, Vec<OpenRecord>), RecordsError> {
+        let states = self.project_states(kind, resolving.project_id).await?;
+        let open = self
+            .open_records(kind, resolving.monitor_id, &states.unresolved)
+            .await?;
+        let pass = ResolvingPass {
+            kind,
+            resolving,
+            resolved_state: states.resolved,
+            state_change_log,
+            resolution: Resolution::default(),
+        };
+        Ok((pass, open))
+    }
+
+    /// Makes of an open record what the series reported recovered leave of it: one that stood for
+    /// many stands for fewer, and resolves with the last of them. A record whose criteria does not
+    /// resolve on its own stays as it is.
+    async fn take_in_recoveries(
+        &self,
+        pass: &mut ResolvingPass<'_>,
+        mut record: OpenRecord,
+        recoveries: AfterRecoveries,
+    ) -> Result<(), RecordsError> {
+        let resolves = is_auto_resolve_enabled(pass.kind, &record, pass.resolving.templates);
+        match recoveries {
+            AfterRecoveries::Recovered if resolves => {
+                let root_cause = pass.resolving.root_cause;
+                return self.resolve_one(pass, &record, root_cause).await;
+            }
+            AfterRecoveries::StandsFor(left) if resolves => {
+                // OneUptime's own note of what the record stands for: nobody is told of it.
+                let name = pass.kind.table();
+                let table = find_table(name).ok_or(DbError::NotFound(name.to_string()))?;
+                let stands_for = ("rolledUpSeriesFingerprints".to_string(), json!(left));
+                self.service
+                    .update_columns_by_id_without_hooks(
+                        table,
+                        record.id,
+                        Map::from_iter([stands_for]),
+                    )
+                    .await?;
+                record.rolled_up_fingerprints = left;
+            }
+            _ => {}
+        }
+        pass.resolution.open.push(record);
+        Ok(())
     }
 
     /// Resolves open records matching recovered grouping keys (`IncomingRequestRecoveries`)
@@ -237,46 +334,26 @@ impl MonitorRecords {
         recoveries: &IncomingRequestRecoveries,
         state_change_log: Option<&Value>,
     ) -> Result<Resolution, RecordsError> {
-        let states = self.project_states(kind, resolving.project_id).await?;
-        let mut resolution = Resolution::default();
-        let open = self
-            .open_records(kind, resolving.monitor_id, &states.unresolved)
+        let (mut pass, open) = self
+            .start_resolving(kind, resolving, state_change_log)
             .await?;
         for record in open {
-            let should_resolve = match (
-                record.created_criteria_id.as_deref(),
-                record.series_fingerprint.as_deref(),
-            ) {
-                (Some(cid), Some(fp)) => {
-                    let recovered_for_criteria = recoveries
-                        .fingerprints_by_criteria_id
-                        .get(cid)
-                        .is_some_and(|list| list.iter().any(|r| r == fp));
-                    recovered_for_criteria
-                        && is_auto_resolve_enabled(kind, &record, resolving.templates)
-                }
-                (Some(cid), None) => {
-                    let whole_recovered = recoveries
-                        .whole_monitor_criteria_ids
-                        .iter()
-                        .any(|r| r == cid);
-                    whole_recovered && is_auto_resolve_enabled(kind, &record, resolving.templates)
-                }
-                _ => false,
+            // Each criteria reads its own recoveries.
+            let criteria_id = record.created_criteria_id.as_deref().unwrap_or_default();
+            let whole_monitor = &recoveries.whole_monitor_criteria_ids;
+            let left = if record.series_fingerprint.is_some() {
+                let recovered = recoveries.fingerprints_by_criteria_id.get(criteria_id);
+                after_recoveries(&record, |series| {
+                    recovered.is_some_and(|recovered| recovered.iter().any(|one| one == series))
+                })
+            } else if whole_monitor.iter().any(|one| one == criteria_id) {
+                AfterRecoveries::Recovered
+            } else {
+                AfterRecoveries::Unchanged
             };
-            if !should_resolve {
-                resolution.open.push(record);
-                continue;
-            }
-            let resolved = states
-                .resolved
-                .as_deref()
-                .ok_or(RecordsError::NoResolvedState)?;
-            self.resolve_one(kind, record.id, resolving, resolved, state_change_log)
-                .await?;
-            resolution.resolved.push(record.id);
+            self.take_in_recoveries(&mut pass, record, left).await?;
         }
-        Ok(resolution)
+        Ok(pass.resolution)
     }
 
     /// Reads open records of `kind` without resolving anything (used for event-only checks
@@ -331,58 +408,50 @@ impl MonitorRecords {
         explicit_resolved_only: Option<&HashSet<String>>,
         state_change_log: Option<&Value>,
     ) -> Result<Resolution, RecordsError> {
-        let states = self.project_states(kind, resolving.project_id).await?;
-        let mut resolution = Resolution::default();
-        let open = self
-            .open_records(kind, resolving.monitor_id, &states.unresolved)
+        let (mut pass, open) = self
+            .start_resolving(kind, resolving, state_change_log)
             .await?;
         for record in open {
-            let should_resolve = if let Some(explicit_fps) = explicit_resolved_only {
-                let fp_matches = record
-                    .series_fingerprint
-                    .as_deref()
-                    .is_some_and(|fp| explicit_fps.contains(fp));
-                fp_matches && is_auto_resolve_enabled(kind, &record, resolving.templates)
-            } else if let Some(cid) = record.created_criteria_id.as_deref() {
-                let fp = record
-                    .series_fingerprint
-                    .as_deref()
-                    .unwrap_or(WHOLE_MONITOR_FINGERPRINT);
-                let still_breaching = breaching_by_criteria_id
-                    .get(cid)
-                    .is_some_and(|fps| fps.contains(fp));
-                !still_breaching
-                    && evaluated_criteria_ids.contains(cid)
-                    && is_auto_resolve_enabled(kind, &record, resolving.templates)
-            } else {
-                false
-            };
-
-            if !should_resolve {
-                resolution.open.push(record);
+            if let Some(resolved) = explicit_resolved_only {
+                let left = after_recoveries(&record, |series| resolved.contains(series));
+                self.take_in_recoveries(&mut pass, record, left).await?;
                 continue;
             }
-            let resolved = states
-                .resolved
-                .as_deref()
-                .ok_or(RecordsError::NoResolvedState)?;
-            self.resolve_one(kind, record.id, resolving, resolved, state_change_log)
-                .await?;
-            resolution.resolved.push(record.id);
+            let is_over =
+                has_stopped_breaching(&record, evaluated_criteria_ids, breaching_by_criteria_id)
+                    && is_auto_resolve_enabled(kind, &record, resolving.templates);
+            if !is_over {
+                pass.resolution.open.push(record);
+                continue;
+            }
+            let of_many = (!record.rolled_up_fingerprints.is_empty()).then(|| {
+                let criteria_id = record.created_criteria_id.as_deref().unwrap_or_default();
+                let name = resolving.templates.criteria_names.get(criteria_id);
+                resolved_root_cause(
+                    record.rolled_up_fingerprints.len(),
+                    name.map(String::as_str),
+                )
+            });
+            let root_cause = of_many.as_deref().unwrap_or(resolving.root_cause);
+            self.resolve_one(&mut pass, &record, root_cause).await?;
         }
-        Ok(resolution)
+        Ok(pass.resolution)
     }
 
     /// `resolveOpen*`: the record moves to the project's resolved state.
-    pub(super) async fn resolve_one(
+    async fn resolve_one(
         &self,
-        kind: RecordKind,
-        record_id: Uuid,
-        resolving: Resolving<'_>,
-        resolved_state: &str,
-        state_change_log: Option<&Value>,
+        pass: &mut ResolvingPass<'_>,
+        record: &OpenRecord,
+        root_cause: &str,
     ) -> Result<(), RecordsError> {
-        let root_cause = resolving.root_cause;
+        let kind = pass.kind;
+        let record_id = record.id;
+        let resolving = pass.resolving;
+        let resolved_state = pass
+            .resolved_state
+            .as_deref()
+            .ok_or(RecordsError::NoResolvedState)?;
         let mut data = Map::new();
         data.insert(kind.timeline_record_column().to_string(), json!(record_id));
         data.insert(
@@ -396,23 +465,27 @@ impl MonitorRecords {
                 json!(format!("{}{root_cause}", kind.resolved_prefix())),
             );
         }
-        if let Some(log) = state_change_log.filter(|v| v.is_object()) {
-            data.insert(
-                "stateChangeLog".to_string(),
-                to_storable_json(&strip_screenshots_from_state_log(log.clone())),
-            );
+        if let Some(log) = pass.state_change_log.filter(|log| log.is_object()) {
+            let of_series = record
+                .series_fingerprint
+                .as_deref()
+                .filter(|_| record.rolled_up_fingerprints.is_empty())
+                .and_then(|series| check_of_series(log, series));
+            let log = strip_screenshots_from_state_log(of_series.unwrap_or_else(|| log.clone()));
+            data.insert("stateChangeLog".to_string(), to_storable_json(&log));
         }
         match self.create(kind.timeline_table(), data, Map::new()).await {
-            Ok(_) => Ok(()),
+            Ok(_) => {}
             Err(DbError::BadData(message)) if message == kind.same_state_message() => {
                 let noun = kind.table();
                 tracing::debug!(
                     "{record_id} - {noun} already in resolved state; skipping duplicate state timeline (concurrent race)."
                 );
-                Ok(())
             }
-            Err(error) => Err(error.into()),
+            Err(error) => return Err(error.into()),
         }
+        pass.resolution.resolved.push(record_id);
+        Ok(())
     }
 
     /// `criteriaMetCreate*AndUpdateMonitorStatus`: opens a record of `kind`
@@ -492,48 +565,15 @@ impl MonitorRecords {
         suppression: &DependencySuppression,
         series_fingerprint: Option<&str>,
     ) -> bool {
-        if !truthy(criteria.get(kind.creates_key()))
-            || self.is_disabled(kind)
-            || suppression.is_suppressed()
-        {
-            return false;
-        }
-        let criteria_id = stored_id(criteria.get("id"));
-        let normalized_fp = series_fingerprint
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != WHOLE_MONITOR_FINGERPRINT);
-        let of_criteria: Vec<&OpenRecord> = open
-            .iter()
-            .filter(|record| {
-                record.created_criteria_id == criteria_id
-                    && record.series_fingerprint.as_deref().filter(|s| {
-                        let t = s.trim();
-                        !t.is_empty() && t != WHOLE_MONITOR_FINGERPRINT
-                    }) == normalized_fp
-            })
-            .collect();
-        items(criteria.get(kind.templates_key()))
-            .iter()
-            .any(|template| {
-                let template_id = template
-                    .get("id")
-                    .and_then(id_text)
-                    .filter(|id| !id.is_empty());
-                let is_open = match kind {
-                    RecordKind::Incident => of_criteria.iter().any(|record| {
-                        record.created_template_id.is_none()
-                            || record.created_template_id == template_id
-                    }),
-                    RecordKind::Alert => !of_criteria.is_empty(),
-                };
-                !is_open
-            })
+        let series = SeriesToOpen::new(series_fingerprint, None, None, "");
+        !self
+            .records_to_open(kind, criteria, open, suppression, &[series])
+            .is_empty()
     }
 
     /// Opens a record of `kind` for each template of `opening.criteria`, attaching
     /// full monitor evidence (`createdStateLog`, `monitorSummary`, `evaluationDetails`,
-    /// `telemetryQuery`, `rolledUpSeriesFingerprints`), affected resources, and
-    /// network device owners (`#14433`).
+    /// `telemetryQuery`), affected resources, and network device owners (`#14433`).
     #[allow(clippy::too_many_arguments)]
     pub async fn open_for_criteria_with_evidence(
         &self,
@@ -546,71 +586,13 @@ impl MonitorRecords {
         series_context: Option<&Map<String, Value>>,
         evidence: Option<&RecordEvidence<'_>>,
     ) -> Vec<Uuid> {
-        let monitor_id = opening.monitor_id;
-        let noun = kind.noun();
-        if !truthy(opening.criteria.get(kind.creates_key())) || self.is_disabled(kind) {
-            return Vec::new();
-        }
-        if suppression.is_suppressed() {
-            let reason = suppression.reason();
-            tracing::debug!("{monitor_id} - Skipping {noun} creation: {reason}.");
-            return Vec::new();
-        }
-        let criteria_id = stored_id(opening.criteria.get("id"));
-        let normalized_fp = series_fingerprint
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != WHOLE_MONITOR_FINGERPRINT);
-        let of_criteria: Vec<&OpenRecord> = open
-            .iter()
-            .filter(|record| {
-                record.created_criteria_id == criteria_id
-                    && record.series_fingerprint.as_deref().filter(|s| {
-                        let t = s.trim();
-                        !t.is_empty() && t != WHOLE_MONITOR_FINGERPRINT
-                    }) == normalized_fp
-            })
-            .collect();
+        let series = SeriesToOpen::new(series_fingerprint, series_labels, series_context, "");
         let mut opened = Vec::new();
-        for template in items(opening.criteria.get(kind.templates_key())) {
-            let template_id = template
-                .get("id")
-                .and_then(id_text)
-                .filter(|id| !id.is_empty());
-            let is_open = match kind {
-                RecordKind::Incident => of_criteria.iter().any(|record| {
-                    record.created_template_id.is_none()
-                        || record.created_template_id == template_id
-                }),
-                RecordKind::Alert => !of_criteria.is_empty(),
-            };
-            if is_open {
-                continue;
-            }
-            let Some(template) = template.as_object() else {
-                tracing::error!("{monitor_id} - Failed to create {noun}.");
-                continue;
-            };
-            match self
-                .open_one(OpenOneInput {
-                    kind,
-                    opening: &opening,
-                    template,
-                    criteria_id: criteria_id.as_deref(),
-                    template_id,
-                    series_fingerprint: normalized_fp,
-                    series_labels,
-                    series_context,
-                    evidence,
-                })
-                .await
-            {
-                Ok(Some(id)) => opened.push(id),
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::error!("{monitor_id} - Failed to create {noun}.");
-                    tracing::error!("{error}");
-                }
-            }
+        for record in self.records_to_open(kind, opening.criteria, open, suppression, &[series]) {
+            let id = self
+                .open_planned_record(kind, &opening, &record, evidence)
+                .await;
+            opened.extend(id);
         }
         opened
     }
@@ -626,69 +608,67 @@ impl MonitorRecords {
             template,
             criteria_id,
             template_id,
-            series_fingerprint,
-            series_labels,
-            series_context,
+            about,
             evidence,
         } = input;
         let monitor_id = opening.monitor_id;
         let project_id = opening.project_id;
         let noun = kind.noun();
-        let criteria_name = opening.criteria_name();
-        let mut map = storage_map(opening.monitor, opening.check);
-        if let Some(labels) = series_labels {
-            inject_series_labels_into_storage_map(&mut map, &opening.monitor.monitor_type, labels);
-        }
-        if let Some(ctx) = series_context {
-            inject_flat_map_into_storage_map(&mut map, ctx);
-        }
-        let text = |key: &str| template.get(key).and_then(Value::as_str);
-        let title_map = title_storage_map(&opening.monitor.monitor_type, &map);
-        let title = render_title(text("title").unwrap_or_default(), &title_map);
-        if js_trim(&title.text).is_empty() {
-            tracing::error!(
-                "{monitor_id} - Cannot create {noun}: rendered {noun} title is blank for criteria \"{criteria_name}\". Skipping {noun} creation."
-            );
+        let Some(words) = words_of_record(kind, opening, template, about) else {
             return Ok(None);
-        }
-        let description = render_markdown(text("description"), &map);
-        let notes = text("remediationNotes")
-            .filter(|notes| !notes.is_empty())
-            .map(|notes| render_markdown(Some(notes), &map));
+        };
         let Some(severity) = self.severity(kind, opening, template).await? else {
             return Ok(None);
         };
+        let (series_fingerprint, series_labels) = match about {
+            About::One(series) => (series.fingerprint, series.labels),
+            About::Rest(_) => (None, None),
+        };
 
         let mut data = Map::new();
-        data.insert("title".to_string(), json!(title.text));
-        data.insert("description".to_string(), json!(description.text));
+        data.insert("title".to_string(), json!(words.title));
+        data.insert("description".to_string(), json!(words.description));
         data.insert(kind.severity_column().to_string(), json!(severity));
         match kind {
             RecordKind::Incident => data.insert("monitors".to_string(), json!([monitor_id])),
             RecordKind::Alert => data.insert("monitorId".to_string(), json!(monitor_id)),
         };
         data.insert("projectId".to_string(), json!(project_id));
-        data.insert("rootCause".to_string(), json!(opening.root_cause));
+        data.insert("rootCause".to_string(), json!(words.root_cause));
         if let Some(criteria_id) = criteria_id {
             data.insert("createdCriteriaId".to_string(), json!(criteria_id));
         }
         if let (RecordKind::Incident, Some(template_id)) = (kind, template_id) {
             data.insert("createdIncidentTemplateId".to_string(), json!(template_id));
         }
-        if let Some(fp) = series_fingerprint {
-            data.insert("seriesFingerprint".to_string(), json!(fp));
+        match about {
+            About::One(_) => {
+                if let Some(series) = series_fingerprint {
+                    data.insert("seriesFingerprint".to_string(), json!(series));
+                }
+            }
+            About::Rest(rest) => {
+                let stands_for: Vec<&str> = rest.iter().filter_map(|one| one.fingerprint).collect();
+                data.insert(
+                    "seriesFingerprint".to_string(),
+                    json!(new_rollup_fingerprint()),
+                );
+                data.insert("rolledUpSeriesFingerprints".to_string(), json!(stands_for));
+            }
         }
-        if let Some(labels) = series_labels.filter(|l| !l.is_empty()) {
+        if let Some(labels) = series_labels {
             data.insert("seriesLabels".to_string(), Value::Object(labels.clone()));
         }
 
         // Evidence columns (`#14433`): createdStateLog, monitorSummary, evaluationDetails,
-        // telemetryQuery, rolledUpSeriesFingerprints. Populated whenever evaluation evidence
-        // is attached (`open_for_criteria_with_evidence`); left absent for legacy fixture calls
-        // to `open_for_criteria(..., None)`.
+        // telemetryQuery. Populated whenever evaluation evidence is attached
+        // (`open_for_criteria_with_evidence`); left absent for legacy fixture calls to
+        // `open_for_criteria(..., None)`.
         if let Some(ev) = evidence {
+            let of_series =
+                series_fingerprint.and_then(|series| check_of_series(opening.check, series));
             let stored_check = strip_screenshots_from_state_log(to_stored_check(
-                opening.check,
+                of_series.as_ref().unwrap_or(opening.check),
                 Some(&opening.monitor.monitor_type),
                 ev.configured_destination,
                 ev.keep_response_content,
@@ -705,7 +685,11 @@ impl MonitorRecords {
                     data.insert("monitorSummary".to_string(), to_storable_json(summary));
                 }
             }
-            if let Some(details) = &ev.evaluation_details {
+            // The filters' findings are of the check as a whole: the root cause of a series'
+            // record says what was found of it.
+            let is_described = series_fingerprint.is_none()
+                || ONE_CHECK_PER_RECORD.contains(&opening.monitor.monitor_type.as_str());
+            if let Some(details) = ev.evaluation_details.as_ref().filter(|_| is_described) {
                 if details.is_object() {
                     data.insert("evaluationDetails".to_string(), to_storable_json(details));
                 }
@@ -715,21 +699,14 @@ impl MonitorRecords {
                     data.insert("telemetryQuery".to_string(), to_storable_json(tq));
                 }
             }
-            if let Some(rolled_up) = ev
-                .rolled_up_fingerprints
-                .as_ref()
-                .filter(|fps| !fps.is_empty())
-            {
-                data.insert("rolledUpSeriesFingerprints".to_string(), json!(rolled_up));
-            }
         }
 
         // What the record is about (`SeriesResourceLinker`, `MonitorResourceContext`): what its
         // series' labels name, what the monitor's configuration names and what it was linked
         // to by hand, merged, each once; and the owners of the network device its step watches,
         // beside the template's own.
-        let about = self.resources_of(opening, series_labels).await;
-        for (resource_kind, ids) in about.non_empty() {
+        let resources = self.resources_of(opening, series_labels).await;
+        for (resource_kind, ids) in resources.non_empty() {
             data.insert(resource_kind.relation().to_string(), json!(ids));
         }
         let (extra_owner_users, extra_owner_teams) =
@@ -753,7 +730,7 @@ impl MonitorRecords {
         // (`OpenStackAlertContext.describeSeries`), and what the rules on the projects and domains
         // it reaches add (`OpenStackScopedRules`): their labels beside the criteria's, now, so a
         // rule further along that matches on labels sees them; their owners once it exists.
-        let open_stack_cloud = about
+        let open_stack_cloud = resources
             .ids(ResourceKind::OpenStackCloud)
             .first()
             .and_then(|id| Uuid::parse_str(id).ok());
@@ -771,12 +748,12 @@ impl MonitorRecords {
             .map(AlertContext::to_markdown)
             .filter(|lines| !lines.is_empty())
         {
-            let combined = if description.text.is_empty() {
+            let combined = if words.description.is_empty() {
                 format!("{OPENSTACK_REACH_HEADING}\n\n{lines}")
             } else {
                 format!(
                     "{}\n\n{OPENSTACK_REACH_HEADING}\n\n{lines}",
-                    description.text
+                    words.description
                 )
             };
             data.insert("description".to_string(), json!(combined));
@@ -806,8 +783,8 @@ impl MonitorRecords {
         if let Some(probe_id) = stored_id(opening.check.get("probeId")) {
             data.insert("createdByProbeId".to_string(), json!(probe_id));
         }
-        if let Some(notes) = notes {
-            data.insert("remediationNotes".to_string(), json!(notes.text));
+        if let Some(notes) = words.notes {
+            data.insert("remediationNotes".to_string(), json!(notes));
         }
         // Whoever asked to hear about a project this reaches, once they have seen who that tells
         // (`OpenStackProjectNotices.prepareForIncident`): decided now, written down by the
@@ -929,7 +906,8 @@ impl MonitorRecords {
             RecordKind::Alert => (r#"NULL::varchar"#, r#"r."monitorId" = $1"#),
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT r."_id", r."createdCriteriaId", {template} AS "createdTemplateId", r."seriesFingerprint"
+            r#"SELECT r."_id", r."createdCriteriaId", {template} AS "createdTemplateId",
+                      r."seriesFingerprint", r."rolledUpSeriesFingerprints"
                FROM "{table}" r
                WHERE {of_monitor}
                  AND r."{state}" = ANY($2)
