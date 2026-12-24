@@ -12,7 +12,7 @@ use ou_runbook::{
     build_router, read_runbook_steps, InMemoryRunbookQueue, PgRunbookStore, Runbook,
     RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus, RunbookJobExecutor,
     RunbookServerState, RunbookStep, RunbookStepExecutionStatus, RunbookStepType,
-    RunbookTriggerType, RunnerJob, StartRunbookRequest,
+    RunbookTriggerType, RunbookVariableRecord, RunnerJob, StartRunbookRequest,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -20,16 +20,18 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct Runs {
-    engine: RunbookExecutionEngine,
+pub(crate) struct Runs {
+    pub(crate) engine: RunbookExecutionEngine,
+    pub(crate) project_id: Uuid,
     _queue: Arc<InMemoryRunbookQueue>,
     now: DateTime<Utc>,
 }
 
-fn runs() -> Runs {
+pub(crate) fn runs() -> Runs {
     let (engine, queue) = RunbookExecutionEngine::in_memory();
     Runs {
         engine,
+        project_id: Uuid::new_v4(),
         _queue: queue,
         now: Utc::now(),
     }
@@ -37,10 +39,10 @@ fn runs() -> Runs {
 
 impl Runs {
     /// Starts a runbook that holds `steps` as they are stored, and runs it as far as it goes.
-    async fn run(&self, steps: Value) -> TestResult<RunbookExecution> {
+    pub(crate) async fn run(&self, steps: Value) -> TestResult<RunbookExecution> {
         let runbook = Runbook {
             id: Uuid::new_v4(),
-            project_id: Uuid::new_v4(),
+            project_id: self.project_id,
             name: "Recover the API".to_string(),
             is_enabled: true,
             is_webhook_enabled: false,
@@ -69,7 +71,7 @@ impl Runs {
 
 impl Runs {
     /// The jobs a run's steps sent to Runners.
-    fn jobs_of(&self, run: &RunbookExecution) -> Vec<RunnerJob> {
+    pub(crate) fn jobs_of(&self, run: &RunbookExecution) -> Vec<RunnerJob> {
         run.step_executions
             .iter()
             .filter_map(|state| self.engine.get_job(state.runner_job_id?))
@@ -78,7 +80,7 @@ impl Runs {
 }
 
 /// Every step's status and error, in the order of the run.
-fn outcomes(run: &RunbookExecution) -> Vec<(RunbookStepExecutionStatus, Option<&str>)> {
+pub(crate) fn outcomes(run: &RunbookExecution) -> Vec<(RunbookStepExecutionStatus, Option<&str>)> {
     run.step_executions
         .iter()
         .map(|state| (state.status, state.error_message.as_deref()))
@@ -97,7 +99,7 @@ fn stored_step(step_type: &Value) -> Value {
             "agentId": Uuid::new_v4().to_string(),
             "host": "db.example.com",
             "username": "deploy",
-            "signIn": "{{variables.DEPLOY_KEY}}",
+            "signIn": "{{global.variables.DEPLOY_KEY}}",
             "clusterIdentifier": "prod",
             "resourceAiAgentId": Uuid::new_v4().to_string(),
             "resourceIdentifier": "db-1",
@@ -124,6 +126,18 @@ async fn a_run_carries_out_the_types_a_person_gives_a_step_and_no_other() -> Tes
         RunbookStepType::ResourceCommand,
     ];
     let runs = runs();
+    runs.engine.upsert_runbook_variable(RunbookVariableRecord {
+        id: Uuid::new_v4(),
+        project_id: runs.project_id,
+        runbook_id: None,
+        name: "DEPLOY_KEY".to_string(),
+        is_secret: true,
+        value: None,
+        secret_value: Some("a key".to_string()),
+        is_available_to_global_runners: false,
+        allow_all_project_runners: false,
+        runner_ids: Vec::new(),
+    });
     let (mut carried_out, mut sent) = (Vec::new(), Vec::new());
     for step_type in all {
         let name = step_type.name();

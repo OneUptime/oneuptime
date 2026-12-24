@@ -1,6 +1,7 @@
 //! A runbook's public webhook (`POST /runbook/webhook/:runbookId/:secretKey`)
 //! against Node's `packages/App/FeatureSet/Runbook/API/RunbookWebhook.ts`.
 
+use crate::server_api_operator_tests::refusal;
 use axum::{
     body::Body,
     extract::ConnectInfo,
@@ -319,7 +320,7 @@ async fn a_webhook_call_the_runbook_cannot_take_is_refused() -> TestResult {
         (status, body),
         (
             StatusCode::BAD_REQUEST,
-            json!({ "message": "Send a JSON object as the request body, or no body." })
+            refusal("Send a JSON object as the request body, or no body.")
         )
     );
 
@@ -329,7 +330,7 @@ async fn a_webhook_call_the_runbook_cannot_take_is_refused() -> TestResult {
         (status, body),
         (
             StatusCode::BAD_REQUEST,
-            json!({ "message": "Runbook has no steps to run" })
+            refusal("Runbook has no steps to run")
         )
     );
     Ok(())
@@ -525,10 +526,7 @@ async fn while_the_shared_counter_is_away_a_call_starts_nothing() -> TestResult 
     for _ in 0..2 {
         let (status, headers, body) = away.call(&["203.0.113.9"], None).await?;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            body,
-            json!({ "message": RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE })
-        );
+        assert_eq!(body, refusal(RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE));
         assert!(!headers.contains_key(header::RETRY_AFTER));
     }
     assert_eq!(
