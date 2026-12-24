@@ -666,9 +666,10 @@ async fn what_valkey_cannot_answer_fails_without_marking_anything_lost() -> Test
     Ok(())
 }
 
-/// A client no `VALKEY_COMMAND_TIMEOUT_MS` limits, as a server's is by default.
+/// Every change of a record's state takes a lock: a page of many alerts would otherwise wait at
+/// each of them for as long as Valkey is away.
 #[tokio::test]
-async fn a_lock_is_not_waited_for_as_long_as_valkey_is_away() -> TestResult {
+async fn a_lock_is_not_waited_for_while_valkey_is_away() -> TestResult {
     let Some(url) = valkey_url("away")? else {
         return Ok(());
     };
@@ -676,14 +677,50 @@ async fn a_lock_is_not_waited_for_as_long_as_valkey_is_away() -> TestResult {
         fred::types::Builder::from_config(fred::types::config::Config::from_url(&url)?).build()?;
     client.init().await?;
     let semaphore = Semaphore::new(client.clone());
+    let held = semaphore
+        .lock(LockRequest::new("ou-cache-test", "held as Valkey goes"))
+        .await?;
     client.quit().await?;
-    // Nothing else goes on: the clock jumps to when the lock is given up.
-    tokio::time::pause();
-    let asked = tokio::time::Instant::now();
-    let answer = semaphore.lock(LockRequest::new("ou-cache-test", "away"));
-    let answer = tokio::time::timeout(Duration::from_secs(60), answer).await?;
+    let asked = std::time::Instant::now();
+    let answer = semaphore
+        .lock(LockRequest::new("ou-cache-test", "away"))
+        .await;
     assert!(matches!(answer, Err(SemaphoreError::Valkey(_))));
-    assert_eq!(asked.elapsed().as_secs(), 10);
+    assert!(semaphore.release(&held).await.is_err());
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    Ok(())
+}
+
+/// A Valkey that is connected and does not answer holds a lock's taker up for ten seconds at
+/// most, also with a client whose commands have no limit.
+#[tokio::test]
+async fn a_lock_is_not_waited_for_as_long_as_valkey_does_not_answer() -> TestResult {
+    let Some(url) = valkey_url("silent")? else {
+        return Ok(());
+    };
+    let client =
+        fred::types::Builder::from_config(fred::types::config::Config::from_url(&url)?).build()?;
+    client.init().await?;
+    let semaphore = Semaphore::new(client.clone());
+    // What comes first on the connection is answered last: everything after it waits.
+    let blocked = client.clone();
+    let blocking = tokio::spawn(async move {
+        let command = CustomCommand::new_static("BLPOP", ClusterHash::FirstKey, false);
+        let key = format!("ou-cache-test:{}:never-filled", Uuid::new_v4());
+        blocked
+            .custom::<Option<Vec<String>>, _>(command, vec![key, "12".to_string()])
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let asked = std::time::Instant::now();
+    let answer = semaphore
+        .lock(LockRequest::new("ou-cache-test", "unanswered"))
+        .await;
+    assert!(matches!(answer, Err(SemaphoreError::Valkey(_))));
+    let took = asked.elapsed().as_secs();
+    assert!((9..12).contains(&took), "{took} s");
+    blocking.await??;
+    client.quit().await?;
     Ok(())
 }
 

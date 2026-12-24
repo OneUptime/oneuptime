@@ -273,7 +273,17 @@ async fn each_reconnection_of_the_servers_valkey_client_is_counted() -> TestResu
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(reconnects(), 1.0);
-    let _: Option<String> = valkey.client().get("test-reconnected").await?;
+    // Commands are refused until the server has seen that Valkey is back.
+    while let Err(error) = valkey
+        .client()
+        .get::<Option<String>, _>("test-reconnected")
+        .await
+    {
+        if Instant::now() > deadline {
+            return Err(error.into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(valkey.client().is_connected());
     assert_eq!(connected(), vec![(1.0, primary)]);
     Ok(())

@@ -47,7 +47,7 @@ use ou_billing::{
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::redis_semaphore::Semaphore;
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, LockWhileAwayToo};
 use ou_code_host::hosts::http::GuardedTransport;
 use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
 use ou_config::EnvSource;
@@ -477,6 +477,8 @@ pub(super) struct HookRelays {
     /// Relay notifying public form followers when an incident, alert, or scheduled maintenance
     /// moves to a new current state (`A4-T3-02`).
     pub(super) form_follow_up_state_changes: FormFollowUpStateChangeRelay,
+    /// The locks a monitor's status is changed under: a result's status change takes them too.
+    pub(super) status_locks: Option<Arc<LockWhileAwayToo>>,
 }
 
 fn build_hook_relays(env: &EnvSource, datastores: &Datastores) -> HookRelays {
@@ -499,6 +501,7 @@ fn build_hook_relays(env: &EnvSource, datastores: &Datastores) -> HookRelays {
         ),
         message_limits: Some(message_limits),
         analytics_sink: Some(analytics_sink),
+        status_locks: Some(datastores.lock_while_away_too()),
         ..HookRelays::default()
     }
 }
@@ -591,11 +594,9 @@ pub(super) fn register_model_hooks_inner(
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
-    // A monitor's status, changed under the lock a result's status change takes: the
-    // server's Valkey, or this process's own where none is set.
-    let status_locks = match &deps.cache {
-        Some(cache) => Arc::clone(cache) as Arc<dyn DistributedLock>,
-        None => Arc::new(LocalCacheBackend::new(1_000)) as Arc<dyn DistributedLock>,
+    let status_locks: Arc<dyn DistributedLock> = match &relays.status_locks {
+        Some(locks) => Arc::clone(locks) as Arc<dyn DistributedLock>,
+        None => Arc::new(LocalCacheBackend::new(1_000)),
     };
     ou_domain_core::monitor_status_hooks::register_monitor_status_hooks(
         registry,

@@ -83,6 +83,10 @@ struct RecordedState {
     primary_auths: Vec<Vec<String>>,
     selected_dbs: Vec<String>,
     kv: HashMap<String, String>,
+    /// Whether the primary has become a replica of another: it goes on, and changes nothing.
+    is_replica: bool,
+    /// The port the Sentinel names, once it is another than the first.
+    new_primary: Option<u16>,
 }
 
 async fn serve_sentinel_stream<S>(
@@ -135,7 +139,8 @@ async fn serve_sentinel_stream<S>(
                     let name = cmd.get(2).map(String::as_str).unwrap_or_default();
                     match sub.as_str() {
                         "get-master-addr-by-name" if name == expected_service_name => {
-                            let port_str = primary_port.to_string();
+                            let port = state.lock().new_primary.unwrap_or(primary_port);
+                            let port_str = port.to_string();
                             format!(
                                 "*2\r\n{}{}",
                                 bulk_string(&primary_host),
@@ -171,7 +176,11 @@ async fn serve_primary_stream<S>(
         let Some(verb) = cmd.first().map(|s| s.to_ascii_uppercase()) else {
             break;
         };
+        let is_replica = state.lock().is_replica;
         let reply = match verb.as_str() {
+            "SET" | "DEL" if is_replica => {
+                "-READONLY You can't write against a read only replica.\r\n".to_string()
+            }
             "AUTH" => {
                 state.lock().primary_auths.push(cmd[1..].to_vec());
                 let ok = match (&expected_auth, cmd.as_slice()) {
@@ -473,6 +482,56 @@ async fn connects_through_sentinel_with_separate_auth_db_and_failover() -> TestR
         .all(|args| args == &["app-user", "primary-pass"]));
     assert!(recorded.selected_dbs.iter().all(|db| db == "3"));
     assert!(!recorded.selected_dbs.is_empty());
+    Ok(())
+}
+
+/// A primary that another replaces while both run closes no connection: it answers that it is
+/// a replica now, to every change, for as long as the server stays with it.
+#[tokio::test]
+async fn the_new_primary_is_found_when_the_old_one_becomes_a_replica() -> TestResult {
+    let old = Arc::new(Mutex::new(RecordedState::default()));
+    let new = Arc::new(Mutex::new(RecordedState::default()));
+    let old_port = start_mock_primary(None, None, Arc::clone(&old)).await?;
+    let new_port = start_mock_primary(None, None, Arc::clone(&new)).await?;
+    let sentinel_port = start_mock_sentinel(
+        "mymaster",
+        None,
+        "127.0.0.1",
+        old_port,
+        None,
+        Arc::clone(&old),
+    )
+    .await?;
+    let env = EnvSource::from_pairs([
+        ("VALKEY_SENTINELS", format!("127.0.0.1:{sentinel_port}")),
+        ("VALKEY_SENTINEL_NAME", "mymaster".to_string()),
+    ]);
+    let CacheMode::Valkey { url, tls } = CacheMode::from_env(&env)? else {
+        return Err("expected Valkey mode for Sentinel settings".into());
+    };
+    let backend = timeout(
+        Duration::from_secs(10),
+        ValkeyCacheBackend::connect_with_tls(&url, &tls),
+    )
+    .await??;
+    let ttl = Duration::from_secs(30);
+    backend.set("key", "before".to_string(), ttl).await?;
+
+    {
+        let mut old = old.lock();
+        old.is_replica = true;
+        old.new_primary = Some(new_port);
+    }
+    let error = backend.set("key", "refused".to_string(), ttl).await.err();
+    assert!(error.is_some_and(|error| error.is_away()));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while let Err(error) = backend.set("key", "after".to_string(), ttl).await {
+        assert!(error.is_away(), "{error}");
+        assert!(tokio::time::Instant::now() < deadline, "{error}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let written = new.lock().kv.get("key").cloned();
+    assert_eq!(written.as_deref(), Some("after"));
     Ok(())
 }
 

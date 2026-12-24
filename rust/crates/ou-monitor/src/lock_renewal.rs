@@ -10,7 +10,6 @@
 //! further writes with [`MONITOR_EVALUATION_LOCK_LOST_MESSAGE`].
 
 use async_trait::async_trait;
-use fred::prelude::{Client, ClientLike, LuaInterface};
 use ou_cache::{DistributedLock, LockLease};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,16 +25,6 @@ pub const EVALUATION_LOCK_REFRESH_INTERVAL: Duration = Duration::from_millis(100
 /// (matching Node's `MONITOR_EVALUATION_LOCK_LOST_MESSAGE`).
 pub const MONITOR_EVALUATION_LOCK_LOST_MESSAGE: &str = "This monitor's evaluation lost its lock part way through, so it was stopped before writing anything more. It is run again from the start.";
 
-/// Atomic compare-and-expire Lua script: extends `KEYS[1]` to `ARGV[2]` ms only
-/// if its value still equals owner token `ARGV[1]`.
-const RENEW_LOCK_LUA: &str = r#"
-if redis.call("GET", KEYS[1]) == ARGV[1] then
-  return redis.call("PEXPIRE", KEYS[1], ARGV[2])
-else
-  return 0
-end
-"#;
-
 /// Pluggable backend capable of atomically renewing an acquired [`LockLease`].
 #[async_trait]
 pub trait LockLeaseRenewer: Send + Sync + fmt::Debug {
@@ -44,50 +33,10 @@ pub trait LockLeaseRenewer: Send + Sync + fmt::Debug {
     async fn renew(&self, lease: &LockLease, ttl: Duration) -> Result<bool, String>;
 }
 
-/// Valkey implementation of [`LockLeaseRenewer`] using an atomic Lua `GET` + `PEXPIRE`.
-#[derive(Clone)]
-pub struct ValkeyLockRenewer {
-    client: Client,
-}
-
-impl fmt::Debug for ValkeyLockRenewer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ValkeyLockRenewer")
-            .field("connected", &self.client.is_connected())
-            .finish()
-    }
-}
-
-impl ValkeyLockRenewer {
-    /// Creates a Valkey lease renewer backed by `client`.
-    pub fn new(client: Client) -> Self {
-        Self { client }
-    }
-}
-
-#[async_trait]
-impl LockLeaseRenewer for ValkeyLockRenewer {
-    async fn renew(&self, lease: &LockLease, ttl: Duration) -> Result<bool, String> {
-        if !self.client.is_connected() {
-            return Err("Valkey is not connected".to_string());
-        }
-        let ttl_ms = ttl.as_millis().clamp(1, i64::MAX as u128).to_string();
-        let renewed: i64 = self
-            .client
-            .eval(
-                RENEW_LOCK_LUA,
-                vec![lease.key.as_str()],
-                vec![lease.token.as_str(), ttl_ms.as_str()],
-            )
-            .await
-            .map_err(|err| err.to_string())?;
-        Ok(renewed == 1)
-    }
-}
-
 /// [`LockLeaseRenewer`] backed by any [`DistributedLock`] that supports
 /// compare-and-set lease extension ([`DistributedLock::extend`]), covering
-/// both Valkey (`ValkeyCacheBackend`) and single-node (`LocalCacheBackend`).
+/// Valkey (`ValkeyCacheBackend`), single-node (`LocalCacheBackend`) and a lock taken in this
+/// process while Valkey is away (`LockWhileAwayToo`).
 #[derive(Clone)]
 pub struct DistributedLockRenewer {
     lock: Arc<dyn DistributedLock>,
@@ -318,10 +267,6 @@ mod tests {
         let lock: Arc<dyn DistributedLock> = Arc::new(LocalCacheBackend::new(100));
         let dist = DistributedLockRenewer::new(Arc::clone(&lock));
         let _ = format!("{dist:?}");
-        if let Ok(cfg) = fred::prelude::Config::from_url("redis://127.0.0.1:1") {
-            let vk = ValkeyLockRenewer::new(fred::clients::Client::new(cfg, None, None, None));
-            let _ = format!("{vk:?}");
-        }
         let lease = lock
             .acquire("mutex:err-test", Duration::from_millis(200))
             .await?
