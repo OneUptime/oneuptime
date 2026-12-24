@@ -8,11 +8,11 @@
 //! rule waits for it.
 
 use crate::network_alert_policy_engine::MonitorPlanCheck;
-use crate::network_import::auto_import::{Attempts, AutoImporter};
-use crate::network_import::lock::{AdvisoryLock, LockSpace};
+use crate::network_import::auto_import::{Attempts, AutoImporter, AUTO_IMPORT_LOCK};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
+use ou_jobs::lock::SharedLock;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
@@ -49,8 +49,7 @@ pub async fn sweep(
     deadline: &JobDeadline,
     now: DateTime<Utc>,
 ) -> Result<(AutoImportSweep, Option<String>), sqlx::Error> {
-    let lock = AdvisoryLock::try_hold(importer.pool, LockSpace::AutoImportSweep, "").await?;
-    let Some(lock) = lock else {
+    let Some(lock) = SharedLock::try_hold(importer.pool, AUTO_IMPORT_LOCK).await? else {
         return Ok((AutoImportSweep::default(), None));
     };
     let swept = sweep_held(importer, deadline, now).await;
@@ -233,8 +232,8 @@ mod coverage_push_tests {
         };
         let deadline = JobDeadline::with_timeout(Duration::from_secs(30));
 
-        // 1. Advisory lock held -> sweep returns default immediately
-        let held = AdvisoryLock::try_hold(&pool, LockSpace::AutoImportSweep, "")
+        // 1. Lock held -> sweep returns default immediately
+        let held = SharedLock::try_hold(&pool, AUTO_IMPORT_LOCK)
             .await?
             .ok_or("expected lock")?;
         let (contended, err) = sweep(&importer, &deadline, Utc::now()).await?;

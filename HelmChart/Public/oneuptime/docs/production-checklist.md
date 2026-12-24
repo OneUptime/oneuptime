@@ -428,7 +428,9 @@ own, give the chart its limit so it can check, with
   `-pooler`, Supabase Supavisor) instead. In transaction mode it has to keep
   prepared statements, as PgBouncer does from 1.21 on with
   `max_prepared_statements` above 0: OneUptime does not start behind one that
-  keeps none.
+  keeps none. Give it the database's own address in `externalPostgres.direct`
+  too, or each background job starts up to 10 seconds late
+  ([why](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional)).
 - **Or raise `max_connections`**: see
   [Increasing max_connections](../../../Docs/Postgres.md#increasing-max_connections-for-postgres).
 
