@@ -10,7 +10,7 @@ use crate::state::{
     MonitorTemplateChangeSettings, PacketCaptureRecord, ProbeRecord, MANUAL_MONITOR_TYPE,
 };
 use crate::DomainError;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
@@ -474,52 +474,6 @@ pub(super) fn capture_from(row: &PgRow) -> Result<PacketCaptureRecord, sqlx::Err
         file_id: uuid_text(row, "fileId")?,
         stop_requested_at_ms: ms_of(row, "stopRequestedAt")?,
     })
-}
-
-/// Extracts the latest numeric `responseTimeInMs` from a `MonitorProbe.lastMonitoringLog` JSONB map.
-pub(super) fn extract_latest_response_time_ms(last_log: Option<&Value>) -> Option<f64> {
-    let map = last_log?.as_object()?;
-    let mut best_ts = i64::MIN;
-    let mut best_rt: Option<f64> = None;
-    for entry in map.values() {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let ts = obj
-            .get("monitoredAt")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.timestamp_millis())
-            .unwrap_or(0);
-        let rt = obj
-            .get("responseTimeInMs")
-            .and_then(Value::as_f64)
-            .or_else(|| {
-                obj.get("pingResponse")
-                    .and_then(Value::as_object)
-                    .and_then(|p| p.get("responseTimeInMs"))
-                    .and_then(Value::as_f64)
-            })
-            .or_else(|| {
-                obj.get("websiteResponse")
-                    .and_then(Value::as_object)
-                    .and_then(|w| w.get("responseTimeInMs"))
-                    .and_then(Value::as_f64)
-            })
-            .or_else(|| {
-                obj.get("portResponse")
-                    .and_then(Value::as_object)
-                    .and_then(|p| p.get("responseTimeInMs"))
-                    .and_then(Value::as_f64)
-            });
-        if let Some(ms) = rt {
-            if ts >= best_ts {
-                best_ts = ts;
-                best_rt = Some(ms);
-            }
-        }
-    }
-    best_rt
 }
 
 /// Writes `row` as an event of `monitor`'s timeline.

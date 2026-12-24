@@ -1,14 +1,14 @@
 //! Open-record series lookup, probe telemetry listing, and cloud resource suggestions
 //! for PostgreSQL `MonitorStore`.
 
-use super::super::{failed, flag, id_of, ms_of, text, PgCoreStore};
-use super::helpers::extract_latest_response_time_ms;
+use super::super::{failed, id_of, ms_of, PgCoreStore};
 use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid, is_access_refusal};
 use crate::state::{
     CloudEndpointName, CloudEndpointSuggestion, MonitorProbeTelemetry, SeriesOpenRecord,
 };
 use crate::DomainError;
 use chrono::DateTime;
+use ou_db_pg::last_checks::TIMES_OF_LAST_CHECKS;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -27,6 +27,52 @@ type CandidateSeriesRow = (Uuid, i64, Option<String>, Option<Value>);
 /// and without the "dualstack." that AWS puts before a load balancer's name in an alias.
 fn spellings_of(name: &str) -> [&str; 2] {
     [name, name.strip_prefix("dualstack.").unwrap_or(name)]
+}
+
+/// What the row of one probe says of a monitor's last checks.
+struct ProbeChecks {
+    is_enabled: bool,
+    pinged_ms: Option<i64>,
+    /// By step, when it was checked and how long the answer took (`ou_db_pg::last_checks`).
+    checks: Option<Value>,
+}
+
+/// A moment as JSON holds it, as its text alone or as `{"_type": "DateTime", "value": …}`.
+fn moment_ms(value: &Value) -> Option<i64> {
+    let text = value.get("value").unwrap_or(value).as_str()?;
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.timestamp_millis())
+}
+
+/// "Last checked" and "Response time" of a monitor in the list (`getProbeTelemetry`). Only its
+/// enabled probes count, unless none is. It was checked last at the latest of all their pings and
+/// checks, and its response time is that of the latest check which has one, whichever probe made
+/// it: a check without an answer takes away neither.
+fn checked_and_answered(probes: &[ProbeChecks]) -> (Option<i64>, Option<f64>) {
+    let is_one_enabled = probes.iter().any(|probe| probe.is_enabled);
+    let mut checked_ms = None;
+    let mut answered: Option<(i64, f64)> = None;
+    for probe in probes
+        .iter()
+        .filter(|probe| probe.is_enabled || !is_one_enabled)
+    {
+        checked_ms = checked_ms.max(probe.pinged_ms);
+        let steps = probe.checks.as_ref().and_then(Value::as_object);
+        for check in steps.into_iter().flat_map(Map::values) {
+            // A moment alone is what this server kept of a check before it kept both values.
+            let at = moment_ms(check.get("monitoredAt").unwrap_or(check)).or(probe.pinged_ms);
+            checked_ms = checked_ms.max(at);
+            let took = check.get("responseTimeInMs").and_then(Value::as_f64);
+            if let Some(took) = took.filter(|ms| *ms >= 0.0) {
+                let at = at.unwrap_or(0);
+                if answered.is_none_or(|(latest, _)| at >= latest) {
+                    answered = Some((at, took));
+                }
+            }
+        }
+    }
+    (checked_ms, answered.map(|(_, took)| took))
 }
 
 impl PgCoreStore {
@@ -322,92 +368,48 @@ impl PgCoreStore {
             return Ok(Vec::new());
         };
         let mids: Vec<Uuid> = monitor_ids.iter().filter_map(|s| id_of(s)).collect();
-        let type_rows = sqlx::query(
-            r#"SELECT "_id", "monitorType" FROM "Monitor"
-               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .bind(&mids)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        let mut monitor_types: HashMap<String, String> = HashMap::new();
-        for row in &type_rows {
-            let id = row.try_get::<Uuid, _>("_id").map_err(failed)?.to_string();
-            let mtype = text(row, "monitorType").map_err(failed)?;
-            monitor_types.insert(id, mtype);
-        }
-
-        let probe_rows = sqlx::query(
-            r#"SELECT "monitorId", "isEnabled", "lastPingAt", "lastCheckTimes", "lastMonitoringLog"
-               FROM "MonitorProbe"
-               WHERE "projectId" = $1 AND "monitorId" = ANY($2) AND "deletedAt" IS NULL"#,
-        )
+        // How long a synthetic check took is not the time of an answer: the list shows none.
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT mp."monitorId", mp."isEnabled", mp."lastPingAt",
+                      CASE
+                          WHEN m."monitorType" = 'Synthetic Monitor' THEN NULL
+                          WHEN jsonb_typeof(mp."lastCheckTimes") = 'object'
+                              THEN mp."lastCheckTimes"
+                          ELSE {TIMES_OF_LAST_CHECKS}
+                      END AS "checks"
+               FROM "MonitorProbe" mp
+               JOIN "Monitor" m ON m."_id" = mp."monitorId"
+               WHERE mp."projectId" = $1 AND mp."monitorId" = ANY($2) AND mp."deletedAt" IS NULL"#
+        )))
         .bind(pid)
         .bind(&mids)
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
 
-        let mut best: HashMap<String, (bool, Option<i64>, Option<f64>)> = HashMap::new();
-        for row in &probe_rows {
-            let mid = row
-                .try_get::<Uuid, _>("monitorId")
-                .map_err(failed)?
-                .to_string();
-            let is_enabled = flag(row, "isEnabled").map_err(failed)?;
-            let last_ping_ms = ms_of(row, "lastPingAt").map_err(failed)?;
-            let last_check_times: Option<Value> = row.try_get("lastCheckTimes").map_err(failed)?;
-            let last_log: Option<Value> = row.try_get("lastMonitoringLog").map_err(failed)?;
-
-            let mut checked_ms = last_ping_ms;
-            if let Some(Value::Object(map)) = &last_check_times {
-                for v in map.values() {
-                    let parsed = v
-                        .as_str()
-                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                        .map(|d| d.timestamp_millis())
-                        .or_else(|| v.as_i64());
-                    if let Some(ts) = parsed {
-                        if checked_ms.is_none_or(|cur| ts > cur) {
-                            checked_ms = Some(ts);
-                        }
-                    }
-                }
-            }
-
-            let is_synthetic = monitor_types
-                .get(&mid)
-                .is_some_and(|t| t == "Synthetic Monitor" || t == "SyntheticMonitor");
-            let response_ms = if is_synthetic {
-                None
-            } else {
-                extract_latest_response_time_ms(last_log.as_ref())
-            };
-
-            let replace = match best.get(&mid) {
-                None => true,
-                Some((prev_enabled, prev_ms, _)) => {
-                    if is_enabled != *prev_enabled {
-                        is_enabled
-                    } else {
-                        checked_ms.unwrap_or(i64::MIN) > prev_ms.unwrap_or(i64::MIN)
-                    }
-                }
-            };
-            if replace {
-                best.insert(mid, (is_enabled, checked_ms, response_ms));
-            }
+        let mut probes: HashMap<String, Vec<ProbeChecks>> = HashMap::new();
+        for row in &rows {
+            let monitor = row.try_get::<Uuid, _>("monitorId").map_err(failed)?;
+            let is_enabled: Option<bool> = row.try_get("isEnabled").map_err(failed)?;
+            probes
+                .entry(monitor.to_string())
+                .or_default()
+                .push(ProbeChecks {
+                    is_enabled: is_enabled.unwrap_or(true),
+                    pinged_ms: ms_of(row, "lastPingAt").map_err(failed)?,
+                    checks: row.try_get("checks").map_err(failed)?,
+                });
         }
 
         Ok(monitor_ids
             .iter()
             .map(|id| {
-                let norm = id.to_ascii_lowercase();
-                let (_, last_checked_at_ms, response_time_in_ms) =
-                    best.get(&norm).copied().unwrap_or((false, None, None));
+                let monitor_id = id.to_ascii_lowercase();
+                let (last_checked_at_ms, response_time_in_ms) = probes
+                    .get(&monitor_id)
+                    .map_or((None, None), |probes| checked_and_answered(probes));
                 MonitorProbeTelemetry {
-                    monitor_id: norm,
+                    monitor_id,
                     last_checked_at_ms,
                     response_time_in_ms,
                 }
