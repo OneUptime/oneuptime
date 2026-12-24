@@ -587,7 +587,7 @@ async fn aws_connection_read_keeps_oneuptime_right_sizing_beside_cloud_recommend
         &pool,
         project_id,
         "aws",
-        json!({"authMethod": "aws-access-key", "accessKeyId": "AKIATEST"}),
+        json!({"authMethod": "aws-access-key", "accessKeyId": "AKIATEST000000000001"}),
         json!({"secretAccessKey": "test-secret"}),
     )
     .await?;
