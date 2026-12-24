@@ -187,7 +187,7 @@ Hvert team har to lister:
 Begge ligger på teamets side **Tillatelser**. Få team trenger en blokkering, så blokkerte tillatelser er foldet sammen under **Flere innstillinger** nederst på siden.
 
 > [!WARNING]
-> **Blokkering vinner alltid.** En blokkeringsoppføring uten etiketter fjerner evnen helt for teamet. En blokkeringsoppføring med etiketter fjerner den bare for ressurser med de etikettene — nyttig for «dette teamet kan redigere overvåkere, unntatt dem med etiketten Production».
+> **Blokkering vinner alltid.** En blokkeringsoppføring uten etiketter fjerner evnen helt for teamet. En blokkeringsoppføring med etiketter fjerner den bare for ressurser med de etikettene — nyttig for «dette teamet kan redigere overvåkere, unntatt dem med etiketten Production». En kjøring av et runbook har ingen etiketter, så for å starte kjøringer og føre dem videre teller runbookets etiketter.
 
 En tillatelse kan ikke bære begrensningsetiketter i begge listene samtidig; OneUptime avviser den andre med en forklaring.
 

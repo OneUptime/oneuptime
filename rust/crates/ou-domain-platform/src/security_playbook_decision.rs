@@ -32,6 +32,7 @@ use ou_db_pg::{
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::member_name;
+use ou_model_hooks::runbook_access::{is_blocked_from_starting, RUNBOOK_RUN_REFUSED_MESSAGE};
 use ou_notifications::chat_members::{read_as_member, ChatRecordKind, ChatRefusal};
 use ou_notifications::playbook_approval::{
     action_of, action_title, read_run_approval, target_field, word_action_markdown,
@@ -659,6 +660,9 @@ pub async fn decide_step(
             return Err(PlatformError::BadData(APPROVAL_CHANGED_MESSAGE.to_owned()));
         }
     }
+    if decision.approved {
+        assert_may_start_runbook_of(step, decision.project_id, service, props).await?;
+    }
 
     let targets = if decision.approved {
         keep_targets(targets.as_ref(), decision.targets)?
@@ -857,6 +861,29 @@ pub async fn decide_step(
         status: new_status,
         kept,
     })
+}
+
+/// Approving a step that runs a runbook starts it, so a block that takes the runbook away from
+/// whoever decides refuses it, as it refuses the approval of a fix that starts one.
+async fn assert_may_start_runbook_of(
+    step: &Value,
+    project_id: Uuid,
+    service: &PgService,
+    props: &InteractionProps,
+) -> Result<(), PlatformError> {
+    let named = step.pointer("/config/runbookId").and_then(Value::as_str);
+    let Some(runbook) = named.and_then(|id| Uuid::parse_str(id.trim()).ok()) else {
+        return Ok(());
+    };
+    let is_blocked = is_blocked_from_starting(service, project_id, runbook, props)
+        .await
+        .map_err(crate::dashboards_integrations::map_db_error)?;
+    if is_blocked {
+        return Err(PlatformError::NotAuthorized(
+            RUNBOOK_RUN_REFUSED_MESSAGE.to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Reads the approval of the step a press is about, as the run stands now.

@@ -187,7 +187,7 @@ Chaque équipe possède deux listes :
 Les deux se trouvent sur la page **Autorisations** de l'équipe. Peu d'équipes ont besoin d'un blocage, c'est pourquoi les autorisations bloquées sont repliées sous **Plus de paramètres**, en bas de la page.
 
 > [!WARNING]
-> **Le blocage l'emporte toujours.** Une entrée de blocage sans étiquette retire purement et simplement la capacité à l'équipe. Une entrée de blocage avec étiquettes ne la retire que pour les ressources portant ces étiquettes — pratique pour « cette équipe peut modifier les moniteurs, sauf ceux étiquetés Production ».
+> **Le blocage l'emporte toujours.** Une entrée de blocage sans étiquette retire purement et simplement la capacité à l'équipe. Une entrée de blocage avec étiquettes ne la retire que pour les ressources portant ces étiquettes — pratique pour « cette équipe peut modifier les moniteurs, sauf ceux étiquetés Production ». Une exécution de runbook ne porte pas d'étiquettes : pour lancer des exécutions et les faire avancer, ce sont les étiquettes du runbook qui comptent.
 
 Une autorisation ne peut pas porter d'étiquettes de restriction dans les deux listes à la fois ; OneUptime rejette la seconde avec une explication.
 

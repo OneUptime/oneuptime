@@ -1,8 +1,8 @@
 //! A runbook is run, and its runs moved along, only by those whose grant to run it reaches it
 //! (Node's `RunbookRunAccess`, #14674): a Runbook Member limited to some labels runs the
-//! runbooks of those labels alone; a block on a label keeps a runbook of that label from a role
-//! that otherwise reaches every runbook; a granular grant to run runbooks reaches every runbook
-//! of the project. People are signed in from rows written as Node writes them.
+//! runbooks of those labels alone; a granular grant to run runbooks reaches every runbook of the
+//! project; a block for a label, on any of these, keeps a runbook of that label from either.
+//! People are signed in from rows written as Node writes them.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -954,32 +954,62 @@ async fn whoever_is_blocked_from_running_runbooks_runs_none_whatever_else_they_a
         Some(secret.as_str())
     );
 
-    // A block for some labels takes the runbooks of those labels away, and no others; runs
-    // carry no labels, so one on a permission that is about runs takes nothing away.
-    let labelled = |permission, labels| {
-        [
-            everywhere("ProjectMember", false),
-            Grant {
-                permission,
-                is_block: true,
-                labels,
-            },
-        ]
-    };
+    // A block for some labels takes the runbooks of those labels away, and no others, whichever
+    // permission it is on and whichever runs them. One on Edit Runbook Execution keeps their runs
+    // from being moved along, not from being started.
     let (its_label, another) = ([payments], [search]);
-    for (grants, is_refused) in [
-        (labelled("RunbookAdmin", &its_label), true),
-        (labelled("RunbookAdmin", &another), false),
-        (labelled("CreateRunbookExecution", &its_label), false),
+    for (allowed, blocked) in [
+        ("ProjectMember", "ProjectMember"),
+        ("ProjectMember", "RunbookAdmin"),
+        ("ProjectMember", "CreateRunbookExecution"),
+        ("ProjectMember", "EditRunbookExecution"),
+        ("RunbookAdmin", "CreateRunbookExecution"),
+        ("CreateRunbookExecution", "CreateRunbookExecution"),
+        ("CreateRunbookExecution", "RunbookMember"),
+        ("CreateRunbookExecution", "EditRunbookExecution"),
     ] {
-        for (header, value) in person_and_key(&pool, project, &grants).await? {
+        let with_block = |labels| {
+            [
+                everywhere(allowed, false),
+                Grant {
+                    permission: blocked,
+                    is_block: true,
+                    labels,
+                },
+            ]
+        };
+        let refused = |refusal| (StatusCode::UNPROCESSABLE_ENTITY, refusal);
+        let starts = blocked == "EditRunbookExecution";
+        for (header, value) in person_and_key(&pool, project, &with_block(&its_label)).await? {
+            let mut asked = vec![(
+                &run,
+                if starts {
+                    (StatusCode::OK, "")
+                } else {
+                    refused(RUN_REFUSED)
+                },
+            )];
+            asked.extend(steps.iter().map(|path| (path, refused(ADVANCE_REFUSED))));
+            if allowed == "RunbookAdmin" {
+                let urls = webhook_url.iter();
+                asked.extend(urls.map(|path| (path, refused(WEBHOOK_URL_REFUSED))));
+            }
+            for (path, expected) in asked {
+                let (status, body) = ask_with(&app, project, (header, &value), path).await?;
+                assert_eq!(
+                    (status, message(&body)),
+                    expected,
+                    "{allowed} without {blocked} by {header}: {path}"
+                );
+            }
+        }
+        for (header, value) in person_and_key(&pool, project, &with_block(&another)).await? {
             let (status, body) = ask_with(&app, project, (header, &value), &run).await?;
-            let expected = if is_refused {
-                (StatusCode::UNPROCESSABLE_ENTITY, RUN_REFUSED)
-            } else {
-                (StatusCode::OK, "")
-            };
-            assert_eq!((status, message(&body)), expected, "{header}: {body}");
+            assert_eq!(
+                (status, message(&body)),
+                (StatusCode::OK, ""),
+                "{allowed} without {blocked} by {header}"
+            );
         }
     }
 
