@@ -61,8 +61,14 @@ fn due_times(probe: &Probe) -> Vec<String> {
         .collect()
 }
 
+/// The job that only the replica `worker` has.
+fn own_job(worker: &str) -> String {
+    format!("Test:Own job of {worker}")
+}
+
 /// Starts a replica for each of `workers` on `pool`, each running `probe` as
-/// `Test:Daily` on `spec`.
+/// `Test:Daily` on `spec`, and as a job of its own, whose run it queues after
+/// that one's: a scheduler goes through its jobs by name.
 async fn start_replicas(
     pool: &PgPool,
     workers: &[&str],
@@ -74,6 +80,7 @@ async fn start_replicas(
         let runtime = runtime_on(pool, config(worker, &[]));
         booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
         schedule(&runtime, "Test:Daily", spec, Arc::clone(probe));
+        schedule(&runtime, &own_job(worker), spec, Arc::clone(probe));
         replicas.push(drive(&runtime, quick()));
     }
     Ok(replicas)
@@ -111,10 +118,18 @@ async fn a_due_run_is_queued_and_run_once_however_many_replicas_queue_it() -> Te
     let key = due_run_key("Test:Daily", due);
     let probe = Probe::new();
 
-    // Each replica queues the run as it starts, or finds it queued: stopped,
-    // both have.
-    let replicas = start_replicas(&pool, &["worker-a", "worker-b"], &daily, &probe).await?;
-    assert_eq!(stop_replicas(replicas).await?, (1, 0));
+    // Each replica queues the run as it starts, or finds it queued. Once its
+    // own job's run is queued too, it has.
+    let workers = ["worker-a", "worker-b"];
+    let replicas = start_replicas(&pool, &workers, &daily, &probe).await?;
+    for worker in workers {
+        let own = due_run_key(&own_job(worker), due);
+        eventually("queue the run of its own job", WITHIN, || async {
+            Ok(runs_of(&pool, &own).await? == ["queued"])
+        })
+        .await?;
+    }
+    assert_eq!(stop_replicas(replicas).await?, (3, 0));
     assert_eq!(runs_of(&pool, &key).await?, ["queued"]);
 
     // Its time comes. Replicas whose schedule never falls due queue nothing
