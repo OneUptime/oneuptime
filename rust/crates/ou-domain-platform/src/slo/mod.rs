@@ -1,7 +1,9 @@
 //! Complete Wave 5 SLO / SLI / Error Budget / Burn Rate / Policy Tier /
 //! Release Check / Monthly Report engine and Axum routes.
 
+mod recommended_adds;
 mod recommended_policy;
+mod recommended_rules;
 mod routes;
 
 pub(crate) use routes::measure_until_now;

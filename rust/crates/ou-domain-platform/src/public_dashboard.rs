@@ -757,6 +757,7 @@ mod tests {
     use super::*;
     use crate::state::{SloMultiMonitorMode, SloWindowType};
     use chrono::TimeZone;
+    use ou_db_ch::AggregationInterval;
 
     #[test]
     fn theme_type_checks_and_all_widget_settings_decisions_are_covered() {
@@ -1064,23 +1065,23 @@ mod tests {
         for (delta, expected_iv, expected_sql) in [
             (
                 Duration::hours(6),
-                SloHistoryInterval::FiveMinutes,
+                AggregationInterval::FiveMinutes,
                 "INTERVAL 5 MINUTE",
             ),
             (
                 Duration::days(2),
-                SloHistoryInterval::ThirtyMinutes,
+                AggregationInterval::ThirtyMinutes,
                 "INTERVAL 30 MINUTE",
             ),
             (
                 Duration::days(20),
-                SloHistoryInterval::Hour,
-                "INTERVAL 1 HOUR",
+                AggregationInterval::Hour,
+                "INTERVAL 1 hour",
             ),
             (
                 Duration::days(500),
-                SloHistoryInterval::Day,
-                "INTERVAL 1 DAY",
+                AggregationInterval::Day,
+                "INTERVAL 1 day",
             ),
         ] {
             let start = end - delta;
@@ -1093,7 +1094,9 @@ mod tests {
                 }),
             )?;
             assert_eq!(policy.interval, expected_iv);
-            assert_eq!(policy.interval.clickhouse_interval_sql(), expected_sql);
+            let point = policy.interval.build_utc_bucket_expr("bucketStart");
+            assert!(point.contains(expected_sql), "{point}");
+            assert_eq!(policy.timezone, None);
             assert_eq!(policy.metric_name, "error.budget.remaining.percent");
             if delta > Duration::days(400) {
                 assert_eq!((policy.end_date - policy.start_date).num_days(), 400);
@@ -1147,6 +1150,40 @@ mod tests {
             &extra_vars,
         )
         .is_err());
+
+        // The reader's time zone, under its current name
+        let in_zone = |timezone: Value| {
+            build_slo_history_policy(
+                &pinned_chart,
+                &vars,
+                &json!({
+                    "startTimestamp": (end - Duration::days(60)).to_rfc3339(),
+                    "endTimestamp": end.to_rfc3339(),
+                    "timezone": timezone,
+                }),
+            )
+        };
+        for (named, read) in [
+            (json!(null), None),
+            (json!("UTC"), Some("UTC")),
+            (json!("America/New_York"), Some("America/New_York")),
+            (json!("Asia/Calcutta"), Some("Asia/Kolkata")),
+        ] {
+            assert_eq!(in_zone(named)?.timezone.as_deref(), read);
+        }
+        for no_zone in [
+            json!(""),
+            json!("America/Nowhere"),
+            json!("America/New_York') OR 1=1 --"),
+            json!(5),
+            json!({ "value": "UTC" }),
+        ] {
+            let refused = in_zone(no_zone.clone()).map(|policy| policy.timezone);
+            assert!(
+                matches!(&refused, Err(PlatformError::BadData(said)) if said.starts_with("timezone must be a time zone name")),
+                "{no_zone}: {refused:?}"
+            );
+        }
 
         // Bad aggregateBy inputs
         assert!(build_slo_history_policy(&pinned_chart, &vars, &json!("bad")).is_err());

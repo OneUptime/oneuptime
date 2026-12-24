@@ -20,13 +20,13 @@ const BULK_ADD: &str =
     "/api/service-level-objective-error-budget-policy-tier/recommended-policy/bulk/add";
 
 /// The platform, and a project of its own.
-struct Served {
-    platform: HookedPlatform,
-    project_id: Uuid,
+pub(crate) struct Served {
+    pub(crate) platform: HookedPlatform,
+    pub(crate) project_id: Uuid,
 }
 
 impl Served {
-    async fn over(pool: &PgPool) -> TestResult<Self> {
+    pub(crate) async fn over(pool: &PgPool) -> TestResult<Self> {
         let project_id = Uuid::new_v4();
         ensure_project(pool, project_id).await?;
         Ok(Self {
@@ -36,7 +36,7 @@ impl Served {
     }
 
     /// An SLO of `project_id` that is not due to be evaluated for two hours.
-    async fn slo_of(&self, project_id: Uuid, name: &str) -> TestResult<Uuid> {
+    pub(crate) async fn slo_of(&self, project_id: Uuid, name: &str) -> TestResult<Uuid> {
         let slo_id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "ServiceLevelObjective" (
@@ -60,7 +60,7 @@ impl Served {
         Ok(slo_id)
     }
 
-    async fn slo(&self, name: &str) -> TestResult<Uuid> {
+    pub(crate) async fn slo(&self, name: &str) -> TestResult<Uuid> {
         self.slo_of(self.project_id, name).await
     }
 
@@ -166,11 +166,11 @@ fn whole_policy() -> Vec<(String, f64)> {
     ]
 }
 
-/// The names of the tiers an answer lists.
-fn names(tiers: &Value) -> Vec<&str> {
-    tiers
+/// The names of the tiers, or the rules, an answer lists.
+pub(crate) fn names(listed: &Value) -> Vec<&str> {
+    listed
         .as_array()
-        .map(|tiers| tiers.iter().filter_map(|tier| tier["name"].as_str()))
+        .map(|listed| listed.iter().filter_map(|row| row["name"].as_str()))
         .map(Iterator::collect)
         .unwrap_or_default()
 }
