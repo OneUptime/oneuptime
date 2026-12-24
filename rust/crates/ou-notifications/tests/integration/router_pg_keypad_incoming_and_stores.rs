@@ -1361,6 +1361,11 @@ impl OnCallKeypadAnswers for RecordedAnswers {
         Ok(true)
     }
 
+    async fn resolve(&self, timeline_id: Uuid) -> Result<Option<String>, DbError> {
+        self.asked.lock().push(("resolve", timeline_id));
+        Ok(None)
+    }
+
     async fn press(&self, _: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {
         Ok(None)
     }

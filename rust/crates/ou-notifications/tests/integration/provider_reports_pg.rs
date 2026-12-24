@@ -13,6 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::DeliveryConfig;
+use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::alt_callbacks::StoreSmppReceipts;
 use ou_notifications::router::{
     EmailEventSecrets, NotificationRouterState, PgNotificationDataStore,
@@ -24,6 +25,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::keys_reported_pg::Domain;
 use crate::provider_webhooks::{telnyx_public_key, PostTo, Webhook, PUBLIC_BASE};
 use crate::router_support::{counted_fields, router, send, BoxError, OwnLedger};
 use crate::telephony_support::{page_status, save_account, seed_page};
@@ -31,7 +33,7 @@ use crate::telephony_support::{page_status, save_account, seed_page};
 type TestResult = Result<(), BoxError>;
 
 /// The token in the address of a message's reports.
-const TOKEN: &str = "token-of-the-message";
+pub(super) const TOKEN: &str = "token-of-the-message";
 /// What every provider signs with.
 pub(super) const SECRET: &str = "the-secret-of-reports";
 /// Every provider that says what became of an SMS, and of a call. Twilio says in a report of its
@@ -218,9 +220,9 @@ fn log_table(is_call: bool) -> &'static str {
 
 /// An SMS or a call that pages somebody.
 #[derive(Clone, Copy)]
-struct Paged {
-    id: Uuid,
-    page: Uuid,
+pub(super) struct Paged {
+    pub(super) id: Uuid,
+    pub(super) page: Uuid,
     is_call: bool,
 }
 
@@ -229,6 +231,8 @@ pub(super) struct Installation {
     pub(super) pool: PgPool,
     service: Arc<PgService>,
     app: Router,
+    /// Stands in for the domain that a pressed key is handed to.
+    pub(super) domain: Arc<Domain>,
 }
 
 impl Installation {
@@ -253,7 +257,11 @@ impl Installation {
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig::default(),
         ));
+        let domain = Arc::new(Domain::default());
+        let keypad_answers = OnCallKeypadAnswersRelay::default();
+        assert!(keypad_answers.fill(Arc::clone(&domain) as Arc<dyn OnCallKeypadAnswers>));
         let state = NotificationRouterState {
+            keypad_answers,
             whatsapp_app_secret: Some(SECRET.to_owned()),
             whatsapp_statuses: Arc::new(PgWhatsAppStatusStore::new(pool.clone())),
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
@@ -270,12 +278,17 @@ impl Installation {
             app: router(state),
             pool,
             service,
+            domain,
         }))
     }
 
     /// Somebody of a new project was paged through its account with `provider`, or the server's
     /// with Twilio.
-    async fn paged_through(&self, provider: &str, is_call: bool) -> Result<Paged, BoxError> {
+    pub(super) async fn paged_through(
+        &self,
+        provider: &str,
+        is_call: bool,
+    ) -> Result<Paged, BoxError> {
         let [project, user, page, id] = std::array::from_fn(|_| Uuid::new_v4());
         seed_page(&self.pool, project, user, page).await?;
         if !provider.starts_with("Twilio") {
