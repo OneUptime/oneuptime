@@ -7,6 +7,7 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::{DbError, FindBy, InteractionProps, PgService};
+use ou_wire::OwnedByFilter;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -63,13 +64,7 @@ pub(super) fn read_home_overview_owners(
             r#""owners" is the Owner filter, sent as a list's query sends it: {"_type": "OwnedBy", "match": "AnyOf", "userIds": [...], "teamIds": [...]}."#.to_string(),
         ));
     }
-    if let Some(mode) = obj.get("match").and_then(Value::as_str) {
-        if !matches!(mode, "AnyOf" | "NoneOf" | "AnyOwner" | "NoOwner") {
-            return Err(PlatformError::BadData(format!(
-                "Unsupported OwnedBy match mode '{mode}'. Expected AnyOf, NoneOf, AnyOwner, or NoOwner."
-            )));
-        }
-    }
+    OwnedByFilter::read(obj).map_err(PlatformError::BadData)?;
     Ok(Some(raw.clone()))
 }
 
@@ -768,6 +763,10 @@ mod tests {
         assert!(read_home_overview_owners(Some(&json!({ "_type": "Other" }))).is_err());
         assert!(
             read_home_overview_owners(Some(&json!({ "_type": "OwnedBy", "match": "Bad" })))
+                .is_err()
+        );
+        assert!(
+            read_home_overview_owners(Some(&json!({ "_type": "OwnedBy", "match": "NoneOf" })))
                 .is_err()
         );
         let ok_owner = read_home_overview_owners(Some(&json!({

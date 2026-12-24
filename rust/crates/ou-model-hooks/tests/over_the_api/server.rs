@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const SECRET: &str = concat!("over-", "the-", "api-", "secret");
+pub const SECRET: &str = concat!("over-", "the-", "api-", "secret");
 
 /// A project's server: the project, and the routes it is asked through.
 pub struct Server {

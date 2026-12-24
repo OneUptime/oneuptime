@@ -3,6 +3,7 @@
 use super::*;
 use ou_config::each_once;
 use ou_db_pg::PgRow;
+use ou_wire::WireError;
 use std::cell::Cell;
 
 // ============================================================================
@@ -46,8 +47,12 @@ pub(super) fn parse_record_body(
 fn sanitized(read: serde_json::Result<Value>) -> Result<Map<String, Value>, DbError> {
     let mut raw = read.map_err(|e| DbError::BadData(format!("Invalid JSON body: {e}")))?;
     read_whole_numbers(&mut raw);
-    let wire = deserialize_value(&raw, false)
-        .map_err(|e| DbError::BadData(format!("Invalid wire payload: {e}")))?;
+    let wire = deserialize_value(&raw, false).map_err(|refused| {
+        DbError::BadData(match refused {
+            WireError::Filter(what_to_send) => what_to_send,
+            other => format!("Invalid wire payload: {other}"),
+        })
+    })?;
     drop(raw);
     match serialize_value(wire) {
         Value::Object(map) => Ok(map),
