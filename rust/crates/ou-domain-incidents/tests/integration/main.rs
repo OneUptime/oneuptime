@@ -36,6 +36,7 @@ mod owner_reminders_pg;
 mod page_again_pg;
 mod page_keys_pg;
 mod page_links_pg;
+mod page_voice_pg;
 mod pages_side_by_side_pg;
 mod paging_feed_pg;
 mod paging_ladder_pg;

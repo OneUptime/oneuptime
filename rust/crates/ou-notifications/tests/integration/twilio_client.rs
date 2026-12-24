@@ -108,7 +108,7 @@ async fn call_is_placed_with_fitted_twiml_and_machine_detection() -> TestResult 
     );
     assert_eq!(
         request.form_field("Twiml"),
-        r#"<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="Polly.Joanna" language="en-US">Incident #42 is open.</Say><Hangup/></Response>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><Response><Say>Incident #42 is open.</Say><Hangup/></Response>"#
     );
     assert_eq!(request.form_field("MachineDetection"), "DetectMessageEnd");
     assert_eq!(request.form_field("AsyncAmd"), "true");
