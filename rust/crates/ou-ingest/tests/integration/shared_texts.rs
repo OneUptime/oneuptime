@@ -425,7 +425,7 @@ async fn a_long_text_that_many_records_share_is_held_to_a_limit() -> TestResult 
         let said = if uri.starts_with("/pyroscope/") {
             "Profile payload is too large once decompressed."
         } else {
-            "This request would be stored as more than 256 MB of rows"
+            "This request comes to more than 256 MB once its records are unpacked"
         };
         assert!(answer.contains(said), "{uri}: {answer}");
         assert_eq!(rows, 0, "{uri}: a part is stored");

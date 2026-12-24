@@ -26,14 +26,10 @@ pub(super) use crate::correlation::{
     DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 pub(super) use crate::database_engine_readings::EngineReadingsBatch;
-pub(super) use crate::decode_budget::{
-    self, estimate_actual_decode_bytes, estimate_initial_decode_bytes,
-    DEFAULT_DECODE_BUDGET_TIMEOUT,
-};
+pub(super) use crate::decode_budget;
 pub(super) use crate::decompress::{
-    check_content_length_header, decompress_payload_with_limit, parse_content_encoding,
-    ContentEncoding, DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
-    MAX_ZSTD_WINDOW_BYTES, SUPPORTED_CONTENT_ENCODINGS,
+    check_content_length_header, parse_content_encoding, DecompressError,
+    MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES, SUPPORTED_CONTENT_ENCODINGS,
 };
 pub(super) use crate::discovery::cloud_apps::CloudAppChange;
 pub(super) use crate::discovery::cloud_monitored::MonitoredResources;
@@ -58,6 +54,7 @@ pub(super) use crate::inventory::snapshot_throttle::SnapshotThrottle;
 pub(super) use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 pub(super) use crate::metric_catalog::MetricTypeEntry;
 pub(super) use crate::openstack_log_defaults;
+use crate::otlp_body::{unpack_within_budget, BodyRefusal, UnpackedBody};
 pub(super) use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
     decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
@@ -613,20 +610,23 @@ async fn handle_otlp_post(
 
     let is_pb = is_protobuf_request(&headers);
 
-    // Step 11d: Reserve per-pod decode byte budget before decompressing, then shrink/adjust
-    // once the actual decompressed payload length is known (#14693).
-    let initial_estimate = estimate_initial_decode_bytes(
-        wire_bytes.len(),
-        encoding != ContentEncoding::Identity,
+    // Step 11d: Decompress under 64 MiB output cap + zstd windowLog 24 cap, within the per-pod
+    // decode byte budget (#14693).
+    let UnpackedBody {
+        bytes: decompressed,
+        lease: decode_lease,
+    } = match unpack_within_budget(
+        &decode_budget::global(),
+        signal,
         is_pb,
+        &wire_bytes,
+        encoding,
         svc.max_decompressed_bytes,
-    );
-    let mut decode_lease = match decode_budget::global()
-        .acquire(initial_estimate, Some(DEFAULT_DECODE_BUDGET_TIMEOUT))
-        .await
+    )
+    .await
     {
-        Ok(lease) => lease,
-        Err(err) => {
+        Ok(body) => body,
+        Err(BodyRefusal::NoRoom(err)) => {
             return build_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "application/json",
@@ -638,23 +638,11 @@ async fn handle_otlp_post(
                     .unwrap_or_default(),
             );
         }
+        Err(BodyRefusal::Packing(err)) => return decompress_error_response(&err),
+        Err(BodyRefusal::Records(err)) => {
+            return refused_records_response(&authorized.policy.project_id, signal, err)
+        }
     };
-
-    // Step 11e: Decompress under 64 MiB output cap + zstd windowLog 24 cap
-    let decompressed = match decompress_payload_with_limit(
-        &wire_bytes,
-        encoding,
-        svc.max_decompressed_bytes,
-        MAX_ZSTD_WINDOW_BYTES,
-    ) {
-        Ok(b) => b,
-        Err(err) => return decompress_error_response(&err),
-    };
-    decode_lease.adjust(estimate_actual_decode_bytes(
-        decompressed.len(),
-        is_pb,
-        svc.max_decompressed_bytes,
-    ));
 
     // Step 12: Ingestion budget hierarchy (project total -> project per-signal -> key per-signal)
     let authorized = match authorize_budget_after_body(
@@ -708,7 +696,18 @@ async fn handle_otlp_post(
                 )
             }
         }
-        Err(IngestProcessError::Decode(err)) => {
+        Err(err) => refused_records_response(&authorized.policy.project_id, signal, err),
+    }
+}
+
+/// The answer to a request of a project whose records were not taken.
+fn refused_records_response(
+    project_id: &str,
+    signal: BudgetSignal,
+    refusal: IngestProcessError,
+) -> Response {
+    match refusal {
+        IngestProcessError::Decode(err) => {
             let payload = serde_json::json!({
                 "error": "invalid-otlp-payload",
                 "message": err.to_string(),
@@ -720,9 +719,9 @@ async fn handle_otlp_post(
                 serde_json::to_vec(&payload).unwrap_or_default(),
             )
         }
-        Err(IngestProcessError::TooLarge(err)) => {
+        IngestProcessError::TooLarge(err) => {
             telemetry_ingest::count_rejected(signal.slug(), "otlp", "payload_too_large");
-            crate::unpacked::note_request_refused(&authorized.policy.project_id, &err);
+            crate::unpacked::note_request_refused(project_id, &err);
             let payload = serde_json::json!({
                 "error": "payload-too-large",
                 "message": err.to_string(),
@@ -734,7 +733,7 @@ async fn handle_otlp_post(
                 serde_json::to_vec(&payload).unwrap_or_default(),
             )
         }
-        Err(IngestProcessError::ScrubUnavailable(_)) => {
+        IngestProcessError::ScrubUnavailable(_) => {
             let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from_static("5"))];
             let payload = serde_json::json!({
                 "error": "scrub-rules-unavailable",
@@ -747,10 +746,10 @@ async fn handle_otlp_post(
                 serde_json::to_vec(&payload).unwrap_or_default(),
             )
         }
-        Err(IngestProcessError::Wal(WalWriterError::Backpressure {
+        IngestProcessError::Wal(WalWriterError::Backpressure {
             status_code,
             message,
-        })) => {
+        }) => {
             let status =
                 StatusCode::from_u16(status_code).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
             let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from_static("5"))];
@@ -765,7 +764,7 @@ async fn handle_otlp_post(
                 serde_json::to_vec(&payload).unwrap_or_default(),
             )
         }
-        Err(IngestProcessError::ServiceUnresolved(_)) => {
+        IngestProcessError::ServiceUnresolved(_) => {
             let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from_static("5"))];
             let payload = serde_json::json!({
                 "error": "service-unresolved",
@@ -778,7 +777,7 @@ async fn handle_otlp_post(
                 serde_json::to_vec(&payload).unwrap_or_default(),
             )
         }
-        Err(IngestProcessError::Wal(err)) => {
+        IngestProcessError::Wal(err) => {
             let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from_static("5"))];
             let payload = serde_json::json!({
                 "error": "telemetry-storage-unavailable",

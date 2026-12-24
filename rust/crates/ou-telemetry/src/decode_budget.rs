@@ -10,10 +10,10 @@
 //!
 //! [`TelemetryDecodeByteBudget`] enforces `TELEMETRY_DECODE_MAX_INFLIGHT_BYTES`
 //! (default 256 MiB) as a FIFO byte-weighted async semaphore:
-//! - Before decompression, each request reserves its estimated footprint.
+//! - Before decompression, each request reserves what it is unpacked to at most.
 //! - Immediately after decompression, the lease is adjusted via
-//!   [`DecodeByteLease::adjust`] to the actual decoded estimate, immediately
-//!   waking queued waiters when small payloads release their unused headroom.
+//!   [`DecodeByteLease::adjust`] to what the body and its records take, which
+//!   wakes queued waiters when small payloads release their unused headroom.
 //! - When nothing is currently in flight, a single payload larger than
 //!   `max_bytes` is still admitted so one oversized payload never deadlocks the
 //!   server.
@@ -91,21 +91,6 @@ pub fn estimate_initial_decode_bytes(
     } else {
         wire_len.saturating_mul(multiplier).min(cap)
     }
-}
-
-/// Estimates the in-memory footprint held after decompression finishes.
-pub fn estimate_actual_decode_bytes(
-    decompressed_len: usize,
-    is_protobuf: bool,
-    max_decompressed_bytes: usize,
-) -> usize {
-    let cap = max_decompressed_bytes.max(1);
-    let multiplier = if is_protobuf {
-        PROTOBUF_DECODED_BYTES_PER_BODY_BYTE
-    } else {
-        1
-    };
-    decompressed_len.saturating_mul(multiplier).min(cap)
 }
 
 /// Returned when [`TelemetryDecodeByteBudget::acquire`] times out waiting for
@@ -373,21 +358,18 @@ impl DecodeByteLease {
 
     /// Adjusts this lease's accounted size up or down once actual decompressed
     /// bytes are known, waking queued waiters immediately if the lease shrinks.
-    pub fn adjust(&mut self, new_bytes: usize) {
-        if self.released {
-            return;
-        }
+    /// `false`, with nothing changed, where the budget has no room for a larger one.
+    #[must_use]
+    pub fn adjust(&mut self, new_bytes: usize) -> bool {
         let mut state = self.inner.state.lock();
-        if new_bytes < self.held_bytes {
-            let delta = self.held_bytes - new_bytes;
-            self.held_bytes = new_bytes;
-            state.in_flight = state.in_flight.saturating_sub(delta);
-            self.inner.drain_waiters_locked(&mut state);
-        } else if new_bytes > self.held_bytes {
-            let delta = new_bytes - self.held_bytes;
-            self.held_bytes = new_bytes;
-            state.in_flight = state.in_flight.saturating_add(delta);
+        let others = state.in_flight.saturating_sub(self.held_bytes);
+        if new_bytes > self.held_bytes && !self.inner.can_admit(others, new_bytes) {
+            return false;
         }
+        state.in_flight = others.saturating_add(new_bytes);
+        self.held_bytes = new_bytes;
+        self.inner.drain_waiters_locked(&mut state);
+        true
     }
 
     /// Explicitly releases the lease's bytes back to the budget.
@@ -515,7 +497,7 @@ mod tests {
         assert_eq!(budget.waiting_count(), 2);
 
         // Shrinking lease1 from 80 -> 30 frees 50 bytes: wakes waiter2 (50) AND waiter3 (10) -> 30+50+10=90 <= 100!
-        lease1.adjust(30);
+        assert!(lease1.adjust(30));
         let lease2 = waiter2.await??;
         let lease3 = waiter3.await??;
         assert_eq!(lease1.bytes(), 30);
@@ -583,8 +565,6 @@ mod tests {
         assert_eq!(estimate_initial_decode_bytes(100, false, true, 1000), 300);
         assert_eq!(estimate_initial_decode_bytes(100, true, false, 1000), 400);
         assert_eq!(estimate_initial_decode_bytes(100, true, true, 1000), 1000);
-        assert_eq!(estimate_actual_decode_bytes(200, false, 1000), 200);
-        assert_eq!(estimate_actual_decode_bytes(200, true, 500), 500);
 
         let err = TelemetryDecodeBudgetTimeoutError {
             requested_bytes: 512,
@@ -604,8 +584,16 @@ mod tests {
         assert!(format!("{lease:?}").contains("DecodeByteLease"));
 
         // Grow lease from 60 -> 80, then wait with no timeout + cancelled head waiter.
-        lease.adjust(80);
+        assert!(lease.adjust(80));
         assert_eq!(budget.in_flight_bytes(), 80);
+
+        // A lease beside another grows no further than the budget, and keeps what it had.
+        let mut other = budget.acquire(10, None).await?;
+        assert!(!other.adjust(30));
+        assert_eq!((other.bytes(), budget.in_flight_bytes()), (10, 90));
+        assert!(other.adjust(20));
+        assert_eq!(budget.in_flight_bytes(), 100);
+        drop(other);
 
         let b_cancel = budget.clone();
         let cancel_handle = tokio::spawn(async move { b_cancel.acquire(50, None).await });

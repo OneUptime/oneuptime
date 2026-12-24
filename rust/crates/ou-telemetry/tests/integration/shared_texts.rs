@@ -166,7 +166,7 @@ async fn a_long_text_that_many_records_share_is_held_to_a_limit() -> TestResult 
         spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&harness.service)).await?;
     let text = "x".repeat(1024 * 1024);
     // How many MB is what the log on the disk holds.
-    let refusal = " MB of rows, more than is accepted at once. Send fewer records in a request";
+    let refusal = " MB once its records are unpacked, more than is accepted at once. Send fewer";
 
     // Three copies are nothing, 600 are 600 MB.
     for (records, status, grpc_status, said) in [
