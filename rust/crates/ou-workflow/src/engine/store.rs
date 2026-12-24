@@ -36,6 +36,8 @@ pub struct QueuedWorkflowJob {
     pub delay_ms: u64,
     /// Optional deduplication key.
     pub idempotency_key: Option<String>,
+    /// Whether the job wakes a run that waits (Node's `isResume`), rather than starts one.
+    pub is_resume: bool,
 }
 
 /// Queue abstraction decoupling `WorkflowEngine` from `PgJobQueue` vs in-memory queues.
@@ -67,7 +69,8 @@ impl PgWorkflowQueue {
     /// `WorkflowJobExecutor`.
     pub fn build_enqueue_job(job: &QueuedWorkflowJob) -> ou_jobs::EnqueueJob {
         // Text, flags and JSON values only, so the request always serializes.
-        let data = serde_json::to_value(&job.request).unwrap_or_default();
+        let mut data = serde_json::to_value(&job.request).unwrap_or_default();
+        data["isResume"] = Value::Bool(job.is_resume);
         let delay_i64 = i64::try_from(job.delay_ms).unwrap_or(i64::MAX);
         let due_at = Utc::now() + chrono::Duration::milliseconds(delay_i64);
         let payload = serde_json::json!({
@@ -172,11 +175,11 @@ pub trait WorkflowStore: Send + Sync + Debug {
     /// Fetches a `WorkflowLogRecord` by ID.
     async fn get_log(&self, log_id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError>;
 
-    /// Takes a run off its wait, to carry it on or to end it: from `Waiting` to `Running`, with
-    /// its resume state off its row. Returns the run as its row holds it now, with the resume
-    /// state it waited with; `None` when it waits no longer. Two that ask at once - an approval
-    /// decided as its time runs out, a late resume job as the sweeper ends the run - never both
-    /// get it, so neither writes over the other's log.
+    /// Takes a run off its wait, to carry it on or to end it: from `Waiting` to `Running`.
+    /// Returns the run as its row holds it now; `None` when it waits no longer. Two that ask at
+    /// once - an approval decided as its time runs out, a late resume job as the sweeper ends the
+    /// run - never both get it, so neither writes over the other's log. What it goes on with
+    /// stays on its row until it ends or waits again, for the case that its server stops first.
     async fn take_waiting_run(
         &self,
         log_id: &str,
@@ -418,6 +421,7 @@ pub async fn enqueue_workflow_run(
                 request,
                 delay_ms: 0,
                 idempotency_key: idempotency_key.or_else(|| Some(workflow_log_id.clone())),
+                is_resume: false,
             })
             .await?;
     }
@@ -693,14 +697,10 @@ impl WorkflowStore for InMemoryWorkflowStore {
             .get_mut(log_id)
             .filter(|log| log.workflow_status == WorkflowStatus::Waiting);
         Ok(waiting.map(|log| {
-            let resume_data = log.resume_data.take();
             log.resume_at = None;
             log.workflow_status = WorkflowStatus::Running;
             log.updated_at = now;
-            WorkflowLogRecord {
-                resume_data,
-                ..log.clone()
-            }
+            log.clone()
         }))
     }
 

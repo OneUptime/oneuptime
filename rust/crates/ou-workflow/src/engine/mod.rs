@@ -23,9 +23,11 @@
 //! catalogue this server does not have.
 
 mod run;
+mod run_job;
 mod store;
 mod sweeper;
 
+pub(crate) use run_job::RunJob;
 pub(crate) use store::admit_workflow_run;
 pub use store::{
     enqueue_workflow_run, EnqueuedWorkflowRun, PgWorkflowQueue, QueuedWorkflowJob, RunByHand,
@@ -311,6 +313,15 @@ impl WorkflowEngine {
         &self,
         req: ExecuteWorkflowRequest,
     ) -> BoxFuture<'_, Result<WorkflowLogRecord, WorkflowError>> {
+        self.execute_job(req, RunJob::default())
+    }
+
+    /// [`Self::execute`], as the queue's `job` for the run asks for it.
+    pub(crate) fn execute_job(
+        &self,
+        req: ExecuteWorkflowRequest,
+        job: RunJob,
+    ) -> BoxFuture<'_, Result<WorkflowLogRecord, WorkflowError>> {
         Box::pin(async move {
             let mode = if req.is_dry_run {
                 "dry_run"
@@ -321,7 +332,7 @@ impl WorkflowEngine {
             };
             let started = Instant::now();
             let mut cancelled = false;
-            let ran = self.run_request(req, &mut cancelled).await;
+            let ran = self.run_request(req, job, &mut cancelled).await;
             count_workflow_run(&ran, cancelled, mode, started);
             ran
         })
@@ -393,6 +404,7 @@ impl WorkflowEngine {
                     record.workflow_log_id,
                     now.timestamp_millis()
                 )),
+                is_resume: true,
             })
             .await
     }

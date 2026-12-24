@@ -695,31 +695,21 @@ impl WorkflowStore for PgWorkflowStore {
             return Ok(None);
         };
         // The second of two that ask at once waits for the row, and then finds it taken.
-        let taken: Option<Option<sqlx::types::Json<Value>>> = sqlx::query_scalar(
-            "WITH waiting AS ( \
-                 SELECT \"_id\", \"resumeData\" FROM \"WorkflowLog\" \
-                 WHERE \"_id\" = $1 AND \"workflowStatus\" = $2 FOR UPDATE \
-             ) \
-             UPDATE \"WorkflowLog\" AS run SET \"workflowStatus\" = $3, \"resumeData\" = NULL, \
-             \"resumeAt\" = NULL, \"updatedAt\" = $4 \
-             FROM waiting WHERE run.\"_id\" = waiting.\"_id\" \
-             RETURNING waiting.\"resumeData\"",
+        let taken = sqlx::query(
+            "UPDATE \"WorkflowLog\" SET \"workflowStatus\" = $3, \"resumeAt\" = NULL, \
+             \"updatedAt\" = $4 WHERE \"_id\" = $1 AND \"workflowStatus\" = $2",
         )
         .bind(id)
         .bind(status_text(WorkflowStatus::Waiting))
         .bind(status_text(WorkflowStatus::Running))
         .bind(now)
-        .fetch_optional(&self.pool)
+        .execute(&self.pool)
         .await
         .map_err(stored)?;
-        let Some(resume_data) = taken else {
+        if taken.rows_affected() == 0 {
             return Ok(None);
-        };
-        let resume_data = resume_data
-            .map(|data| data.0)
-            .filter(|data| !data.is_null());
-        let run = self.get_log(log_id).await?;
-        Ok(run.map(|run| WorkflowLogRecord { resume_data, ..run }))
+        }
+        self.get_log(log_id).await
     }
 
     async fn list_logs_for_workflow(
