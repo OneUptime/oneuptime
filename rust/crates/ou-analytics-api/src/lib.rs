@@ -44,12 +44,14 @@ pub mod telemetry_exception_ai;
 pub mod telemetry_exception_api;
 
 use axum::extract::Request;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::{Json, Router};
 use caller::CallerResolver;
-use ou_db_ch::{ClickHouseClient, ClickHouseError};
+use ou_db_ch::{
+    ClickHouseClient, ClickHouseError, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS,
+};
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
@@ -340,6 +342,12 @@ pub enum AnalyticsApiError {
     /// HTTP 504 Query Timeout.
     #[error("{0}")]
     Timeout(String),
+    /// HTTP 400: the query reads, or answers, more than one query may.
+    #[error("{0}")]
+    TooLarge(String),
+    /// HTTP 503 with `Retry-After`: ClickHouse does not answer.
+    #[error("{0}")]
+    Unavailable(String),
     /// HTTP 500 Internal Server Error.
     #[error("{0}")]
     Internal(String),
@@ -355,6 +363,8 @@ impl AnalyticsApiError {
             Self::NotFound(_) => ExceptionCode::NotFoundException,
             Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
             Self::Timeout(_) => ExceptionCode::QueryTimeoutException,
+            Self::TooLarge(_) => ExceptionCode::BadDataException,
+            Self::Unavailable(_) => ExceptionCode::ServiceUnavailableException,
             Self::Internal(_) => ExceptionCode::ServerException,
         }
     }
@@ -376,9 +386,12 @@ impl From<ScopeError> for AnalyticsApiError {
 impl From<ClickHouseError> for AnalyticsApiError {
     fn from(err: ClickHouseError) -> Self {
         match err {
-            ClickHouseError::Timeout(m) => Self::Timeout(format!(
-                "This query took longer than allowed and was stopped before it finished. Try a shorter time range or more specific filters. ({m})"
-            )),
+            ClickHouseError::Timeout(m) => Self::Timeout(m),
+            ClickHouseError::TooLarge { message, .. } => Self::TooLarge(message),
+            ClickHouseError::Away(detail) => {
+                tracing::warn!(error = %detail, "ClickHouse did not answer a read");
+                Self::Unavailable(CLICKHOUSE_AWAY_MESSAGE.to_string())
+            }
             ClickHouseError::BadQuery(m) => Self::BadData(m),
             other => Self::Internal(other.to_string()),
         }
@@ -392,7 +405,9 @@ impl IntoResponse for AnalyticsApiError {
     /// `next(err)` reaches Node's error handler.
     fn into_response(self) -> Response {
         let field = match self {
-            Self::Internal(_) | Self::Timeout(_) => ErrorField::Error,
+            Self::Internal(_) | Self::Timeout(_) | Self::TooLarge(_) | Self::Unavailable(_) => {
+                ErrorField::Error
+            }
             _ => ErrorField::Message,
         };
         let req_id = current_request_id();
@@ -423,11 +438,27 @@ impl AnalyticsApiError {
             }
             other => other.to_string(),
         };
-        let envelope =
-            build_error_response(code, &message, field, None, active_req_id.as_deref(), None);
+        let retry_after = matches!(self, Self::Unavailable(_))
+            .then_some(f64::from(CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS));
+        let envelope = build_error_response(
+            code,
+            &message,
+            field,
+            None,
+            active_req_id.as_deref(),
+            retry_after,
+        );
         let status =
             StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        (status, Json(Value::Object(envelope.body))).into_response()
+        let retry_after = envelope
+            .retry_after
+            .map(|after| (header::RETRY_AFTER, after));
+        (
+            status,
+            AppendHeaders(retry_after),
+            Json(Value::Object(envelope.body)),
+        )
+            .into_response()
     }
 }
 

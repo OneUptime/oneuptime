@@ -76,6 +76,8 @@ pub(crate) fn domain_error(error: AnalyticsApiError) -> DomainError {
         AnalyticsApiError::NotFound(message) => DomainError::NotFound(message),
         AnalyticsApiError::NotAuthorized(message) => DomainError::NotAuthorized(message),
         AnalyticsApiError::Timeout(message) => DomainError::QueryTimeout(message),
+        AnalyticsApiError::TooLarge(message) => DomainError::BadData(message),
+        AnalyticsApiError::Unavailable(message) => DomainError::ServiceUnavailable(message),
         AnalyticsApiError::Internal(message) => DomainError::Internal(message),
         AnalyticsApiError::Refused(code, message) => match code {
             ExceptionCode::NotAuthenticatedException => DomainError::NotAuthenticated(message),

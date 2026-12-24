@@ -81,7 +81,9 @@ pub const BACKPRESSURE_RECORD_INTERVAL: Duration = Duration::from_secs(10);
 /// reachability failure that should signal backpressure (`isRetryableInsertError`).
 pub fn is_retryable_clickhouse_insert_error(err: &ClickHouseError) -> bool {
     match err {
-        ClickHouseError::Timeout(_) | ClickHouseError::Backpressure { .. } => true,
+        ClickHouseError::Timeout(_)
+        | ClickHouseError::Backpressure { .. }
+        | ClickHouseError::Away(_) => true,
         ClickHouseError::Http(msg) => {
             if is_permanent_clickhouse_insert_error(err) {
                 return false;
@@ -101,6 +103,7 @@ pub fn is_retryable_clickhouse_insert_error(err: &ClickHouseError) -> bool {
             true
         }
         ClickHouseError::BadQuery(_)
+        | ClickHouseError::TooLarge { .. }
         | ClickHouseError::Schema(_)
         | ClickHouseError::Protocol(_) => false,
         ClickHouseError::Io(_) => false,

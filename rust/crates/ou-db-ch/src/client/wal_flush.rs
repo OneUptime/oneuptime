@@ -205,9 +205,12 @@ pub(super) fn extract_http_status_code(msg: &str) -> Option<u16> {
 /// without discarding data.
 pub fn is_permanent_clickhouse_insert_error(err: &ClickHouseError) -> bool {
     match err {
-        ClickHouseError::BadQuery(_) | ClickHouseError::Protocol(_) => true,
+        ClickHouseError::BadQuery(_)
+        | ClickHouseError::Protocol(_)
+        | ClickHouseError::TooLarge { .. } => true,
         ClickHouseError::Timeout(_)
         | ClickHouseError::Backpressure { .. }
+        | ClickHouseError::Away(_)
         | ClickHouseError::Io(_)
         | ClickHouseError::Schema(_) => false,
         ClickHouseError::Http(msg) => {

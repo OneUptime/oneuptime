@@ -377,6 +377,7 @@ pub(super) fn prom_eval_error_response(err: PromEvalError) -> Response {
             prom_error(StatusCode::UNPROCESSABLE_ENTITY, "execution", &m)
         }
         PromEvalError::Timeout(m) => prom_error(StatusCode::GATEWAY_TIMEOUT, "timeout", &m),
+        PromEvalError::Storage(refusal) => refusal.into_response(),
         PromEvalError::Internal(detail) => unexplained_failure(&detail, None),
     }
 }
