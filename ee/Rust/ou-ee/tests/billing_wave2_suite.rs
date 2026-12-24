@@ -4655,10 +4655,12 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     let _ = svc
         .update_by(mon_t, UpdateBy::new(Map::new(), upd_name, root_p.clone()))
         .await?;
-    // Enqueue warning path (ou_jobs table dropped):
+    // Enqueue warning path (ou_jobs table dropped). A plan this server does not know would pay for
+    // no monitor.
     cell.set(BillingHookRuntime {
         is_billing_enabled: true,
         pool: Some(pool.clone()),
+        plans: test_plans(),
         ..BillingHookRuntime::default()
     });
     let ms = insert_monitor_status(&pool, p_tel).await?;
@@ -4839,12 +4841,12 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     );
 
     // 7d. PgPayAsYouGoService: corrupt/wrong-gen/bad-verdict cache entries, mid-flight invalidation,
-    //     reseller without PromoCode, unknown plan ID, stale paymentProviderPaymentMethodReadAt!
+    //     reseller without PromoCode, stale paymentProviderPaymentMethodReadAt!
     let p_edge_payg = insert_project(
         &pool,
         "EdgePayg",
         Some("cus_edge_payg"),
-        Some("price_unknown_edge"),
+        Some("price_free_m"),
         None,
         None,
         None,
@@ -6951,6 +6953,105 @@ async fn only_an_ended_subscription_the_project_describes_is_created_again() -> 
         assert!(calls.iter().all(|call| call.method == "GET"), "{customer}");
         let asked_for_invoices = calls.iter().any(|call| call.path == "/invoices");
         assert_eq!(asked_for_invoices, status == "active", "{customer}");
+    }
+    Ok(())
+}
+
+/// After a payment Stripe is asked how both of the project's subscriptions are. One that cannot
+/// be read keeps the status it had, and the other is brought up to date all the same: it does not
+/// wait for the hourly check (`syncSubscriptions`, #17389).
+#[tokio::test]
+async fn a_subscription_that_cannot_be_read_does_not_hold_up_the_other() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let plan = Some("price_growth_m");
+    let project_id = insert_ended_project(&pool, "cus_half", plan, Some(2)).await?;
+    let mock = MockStripe::default();
+    let refused = refusal(400, "invalid_request_error", None, "Not now.");
+    mock.on("GET /subscriptions/cus_half_plan", vec![refused]);
+    let active = json!({ "id": "cus_half_usage", "customer": "cus_half", "status": "active" });
+    mock.on(
+        "GET /subscriptions/cus_half_usage",
+        vec![reply(200, active)],
+    );
+    let stripe = StripeBillingProvider::new("sk_test_half", Some(mock.serve().await?))?;
+    let store = Arc::new(PgBillingStore::new(pool.clone()));
+    let secret = "whsec_half";
+    let state = PgBillingApiState::new(true, secret, Some(Arc::new(stripe)), store);
+    let app = build_pg_billing_router(Arc::new(state), Identities::new().auth());
+
+    let paid = json!({
+        "id": "evt_half",
+        "type": "invoice.paid",
+        "data": { "object": { "id": "in_half", "customer": "cus_half" } }
+    });
+    let body = serde_json::to_vec(&paid)?;
+    let signature = sign_stripe_webhook_payload(&body, secret, Utc::now().timestamp())?;
+    let counted = || {
+        ou_runtime::app_metrics::access::BILLING_WEBHOOK_COUNT
+            .sum_of(&[("billing.event.type", "invoice.paid"), ("outcome", "error")])
+    };
+    let before = counted();
+    let request = Request::post("/billing/webhook")
+        .header("stripe-signature", signature)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))?;
+    let response = app.oneshot(request).await?;
+    // Stripe need not send it again: the hourly check reads the other one.
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(counted() > before);
+    let (_, _, plan, usage) = named_subscriptions(&pool, project_id).await?;
+    assert_eq!(
+        (plan.as_deref(), usage.as_deref()),
+        (Some("canceled"), Some("active"))
+    );
+    let both = [
+        "GET /subscriptions/cus_half_plan",
+        "GET /subscriptions/cus_half_usage",
+    ];
+    assert_eq!(mock.routes(), both);
+    Ok(())
+}
+
+/// What is billed by usage is for a project whose cloud marketplace purchase is in force, whatever
+/// its plan, or whose plan this server sells. A purchase that is suspended or ended pays for
+/// nothing, and neither does a plan the server does not know, whatever card is on file (#17389).
+#[tokio::test]
+async fn only_a_purchase_in_force_or_a_known_plan_pays_for_usage() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = Arc::new(PgBillingStore::new(pool.clone()));
+    let payg = PgPayAsYouGoService::new(store, None, test_plans());
+    let now = Utc::now();
+    let (free, growth) = (Some("price_free_m"), Some("price_growth_m"));
+    let unknown = Some("price_of_another_account");
+    let aws = Some("AWS");
+    for (plan, status, marketplace, verdict) in [
+        (growth, "active", aws, PaygVerdict::Marketplace),
+        (unknown, "past_due", aws, PaygVerdict::Marketplace),
+        (growth, "unpaid", aws, PaygVerdict::None),
+        (growth, "canceled", aws, PaygVerdict::None),
+        (growth, "active", None, PaygVerdict::PaidPlan),
+        (free, "active", None, PaygVerdict::PaymentMethod),
+        (unknown, "active", None, PaygVerdict::None),
+        (Some(""), "active", None, PaygVerdict::None),
+        (None, "active", None, PaygVerdict::None),
+    ] {
+        let name = format!("{plan:?} {status} {marketplace:?}");
+        let status = Some(status);
+        let id = insert_project(
+            &pool,
+            &name,
+            Some("cus_card"),
+            plan,
+            None,
+            None,
+            status,
+            status,
+            marketplace,
+        )
+        .await?;
+        payg.keep_payment_method(id, true, now).await?;
+        let answer = payg.evaluate_verdict(id, true, None, true, now).await?;
+        assert_eq!(answer, verdict, "{name}");
     }
     Ok(())
 }

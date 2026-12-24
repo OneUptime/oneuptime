@@ -3770,6 +3770,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
+ "ou-telemetry",
  "ou-telemetry-jobs",
  "ou-testkit",
  "ou-wire",

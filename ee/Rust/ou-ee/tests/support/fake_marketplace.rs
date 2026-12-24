@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// One request, as the fake received it.
 #[derive(Debug, Clone)]
@@ -79,6 +80,25 @@ impl FakeMarketplace {
     /// The last request received.
     pub fn last(&self) -> Option<Seen> {
         self.seen.lock().last().cloned()
+    }
+
+    /// The texts it was sent as a Slack webhook, once `count` have arrived (such posts go in the
+    /// background, each on its own), in order.
+    pub async fn slack_texts(&self, count: usize) -> Vec<String> {
+        for _ in 0..600 {
+            if self.seen.lock().len() >= count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let text = |seen: Seen| {
+            let message = seen.json();
+            let text = message["blocks"][0]["text"]["text"].as_str();
+            text.unwrap_or_default().to_string()
+        };
+        let mut texts: Vec<String> = self.seen().into_iter().map(text).collect();
+        texts.sort();
+        texts
     }
 
     /// Forgets what it saw.

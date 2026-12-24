@@ -28,7 +28,7 @@ use crate::pg_billing::{
     BillingMailer, PgBillingStore, PgPayAsYouGoService, INVOICE_LIST_LOCK_NAMESPACE,
 };
 use crate::pg_marketplace::PgMarketplaceStore;
-use crate::plan_change_notices::PlanChangeNotices;
+use crate::plan_change_notices::{PlanChangeNotices, SubscriptionNotices};
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_billing::VercelBilling;
 use async_trait::async_trait;
@@ -46,7 +46,6 @@ use ou_domain_core::billing_projects::{
     PlanChanged, ProjectBillingHooks as CoreProjectBillingHooks,
 };
 use ou_jobs::{EnqueueJob, PgJobQueue};
-use ou_notifications::slack::SlackClient;
 use ou_workers::queues::QueueName;
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
@@ -131,6 +130,8 @@ pub struct BillingHookRuntime {
     /// Vercel, on a server that sells through it: a resource whose project is deleted is
     /// deleted there too.
     pub vercel: Option<Arc<VercelHookAccess>>,
+    /// Who hears that a project's subscription changed.
+    pub notices: SubscriptionNotices,
 }
 
 /// How the hooks call Vercel for an installation: its API, and the secrets its access tokens
@@ -173,35 +174,26 @@ impl Default for BillingHookRuntime {
             billing_settings: BillingSettings::default(),
             marketplace_adapters: Arc::new(CloudMarketplaceAdapters::default()),
             vercel: None,
+            notices: SubscriptionNotices::default(),
         }
     }
 }
 
-/// What a plan change's notices are sent with on this server ([`PlanChangeNotices`]).
+/// What the owners' notice of a plan change is sent with on this server ([`PlanChangeNotices`]).
 #[derive(Clone, Default)]
 pub struct PlanChangeNoticeSettings {
     /// Where the owners' emails go out.
     pub mailer: Option<Arc<dyn BillingMailer>>,
     /// The Dashboard's address (`DashboardClientUrl`), the emails link to.
     pub dashboard_url: String,
-    /// The operator's Slack channel for subscription changes
-    /// (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`).
-    pub operator_slack_webhook: Option<String>,
-    /// What posts to it.
-    pub slack: SlackClient,
 }
 
-/// Never prints the webhook: its address is the channel's credential.
 impl fmt::Debug for PlanChangeNoticeSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PlanChangeNoticeSettings")
             .field("has_mailer", &self.mailer.is_some())
             .field("dashboard_url", &self.dashboard_url)
-            .field(
-                "has_operator_slack_webhook",
-                &self.operator_slack_webhook.is_some(),
-            )
-            .finish_non_exhaustive()
+            .finish()
     }
 }
 
