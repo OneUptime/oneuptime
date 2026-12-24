@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -67,6 +67,8 @@ pub struct Telephone {
     socket: Arc<UdpSocket>,
     /// The first byte of the sound of each packet it heard.
     heard: Arc<Mutex<Vec<u8>>>,
+    /// How many keys were pressed on it.
+    pressed: AtomicU32,
     task: JoinHandle<()>,
 }
 
@@ -92,6 +94,7 @@ impl Telephone {
         Ok(Self {
             socket,
             heard,
+            pressed: AtomicU32::new(0),
             task,
         })
     }
@@ -131,6 +134,7 @@ impl Telephone {
     }
 
     pub async fn presses(&self, key: &str, to: &str) -> TestResult {
+        let presses = self.pressed.fetch_add(1, Ordering::Relaxed);
         let packet = encode_rfc4733_event_packet(&Rfc4733Event {
             payload_type: 101,
             digit: key,
@@ -138,7 +142,7 @@ impl Telephone {
             volume: None,
             duration: None,
             sequence_number: 2,
-            timestamp: 320,
+            timestamp: 320 * (presses + 1),
             ssrc: 0xdead_beef,
         })?;
         self.socket.send_to(&packet, to).await?;
@@ -158,6 +162,11 @@ impl Telephone {
             }
         }
         Ok(false)
+    }
+
+    /// How many packets of sound it heard.
+    pub fn packets(&self) -> usize {
+        lock(&self.heard).len()
     }
 
     pub fn has_heard_something(&self) -> bool {

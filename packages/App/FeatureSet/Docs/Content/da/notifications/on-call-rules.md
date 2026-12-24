@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Trykker du på en tast, som opkaldet ikke tilbød, for eksempel 3, # eller *, siger opkaldet "That key does nothing." og beder igen om en tast. Det sker højst to gange, lige så mange gange som opkaldet siger tasterne, når du ikke trykker på nogen; derefter afslutter en forkert tast opkaldet, og tilkaldet forbliver ubekræftet. Tasterne 1 og 2 virker, som de altid har gjort.
+Trykker du på en tast, som opkaldet ikke tilbød, for eksempel 3, # eller *, siger opkaldet "That key does nothing." og beder igen om en tast. Det sker højst to gange, lige så mange gange som opkaldet siger tasterne, når du ikke trykker på nogen; derefter afslutter en forkert tast opkaldet, og tilkaldet forbliver ubekræftet. Tasterne 1 og 2 virker, som de altid har gjort. Et opkald gennem jeres egen [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) tilbyder også 3, som løser det, tilkaldet handler om.
 
 Opkaldet nævner dit projekt. Et opkald, der ikke hører til et projekt, for eksempel en bekræftelseskode, nævner OneUptime eller det navn, din selvhostede installation bruger. En titel på mere end cirka 100 tegn afkortes efter et helt ord, og OneUptime gemmer hele titlen. Bogstaverne i et nummer som `INC-42` siges ét ad gangen, så stemmen aldrig læser dem som et ord.
 

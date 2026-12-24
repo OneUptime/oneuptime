@@ -65,8 +65,26 @@ impl SpokenCall {
 }
 
 /// Writes a call in the translator's language: all of it but the question for a key, and step by
-/// step. The voice says the answer to a pressed key too.
-type WriteCall<'a> = dyn Fn(ServerTranslator, Option<&str>) -> (String, Vec<TwimlStep>) + Sync + 'a;
+/// step.
+type WriteCall<'a> = dyn Fn(ServerTranslator, Speaker) -> (String, Vec<TwimlStep>) + Sync + 'a;
+
+/// Who says a call.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Speaker {
+    /// The voice of a Twilio account. It says the answer to a pressed key too.
+    pub voice: Option<&'static str>,
+    /// Whether 3 resolves what a page is about: on a call of OneUptime's own gateway alone.
+    pub takes_resolve_key: bool,
+}
+
+impl Speaker {
+    fn with_voice(voice: Option<&'static str>) -> Self {
+        Self {
+            voice,
+            ..Self::default()
+        }
+    }
+}
 
 /// What a call says. It is written once it is known who places the call: the default voice of a
 /// Twilio account speaks English alone, and no language's words are given to another's voice.
@@ -86,12 +104,12 @@ impl std::fmt::Debug for CallWords<'_> {
 }
 
 impl CallWords<'_> {
-    fn written(&self, language: &'static str, voice: Option<&'static str>) -> SpokenCall {
-        let (plain, steps) = (self.write)(ServerTranslator::plain(Some(language)), voice);
+    fn written(&self, language: &'static str, speaker: Speaker) -> SpokenCall {
+        let (plain, steps) = (self.write)(ServerTranslator::plain(Some(language)), speaker);
         let brand = installation_brand();
         SpokenCall {
             language,
-            voice,
+            voice: speaker.voice,
             plain: brand.text(&plain).into_owned(),
             steps: brand.steps(&steps),
             in_language: None,
@@ -101,7 +119,7 @@ impl CallWords<'_> {
 
     /// In English, which every call has words in.
     pub fn in_english(&self) -> SpokenCall {
-        self.written(DEFAULT_LANGUAGE, None)
+        self.written(DEFAULT_LANGUAGE, Speaker::default())
     }
 
     /// As it is said when it goes out through `sender`: in the language of the person it calls
@@ -113,14 +131,17 @@ impl CallWords<'_> {
                 let chosen = get_call_voice(twilio.account.call_voice.as_deref());
                 let english = SpokenCall {
                     otherwise: chosen.map(|_| Box::new(self.in_english())),
-                    ..self.written(DEFAULT_LANGUAGE, chosen.map(|voice| voice.value))
+                    ..self.written(
+                        DEFAULT_LANGUAGE,
+                        Speaker::with_voice(chosen.map(|voice| voice.value)),
+                    )
                 };
                 let of_theirs = get_call_voice_for_language(chosen, Some(language))
                     .filter(|_| language != DEFAULT_LANGUAGE);
                 match of_theirs {
                     Some(voice) => SpokenCall {
                         otherwise: Some(Box::new(english)),
-                        ..self.written(language, Some(voice.value))
+                        ..self.written(language, Speaker::with_voice(Some(voice.value)))
                     },
                     None => english,
                 }
@@ -128,18 +149,24 @@ impl CallWords<'_> {
             Sender::Other(other) if other.kind == TelephonyProviderKind::Gateway => SpokenCall {
                 in_language: (language != DEFAULT_LANGUAGE).then(|| GatewayInLanguage {
                     language: language.to_owned(),
-                    message: self.written(language, None).plain,
+                    message: self.written(language, Speaker::default()).plain,
                 }),
                 ..self.in_english()
             },
             Sender::Other(other) if other.kind == TelephonyProviderKind::SipVoiceGateway => {
-                let is_english = language == DEFAULT_LANGUAGE;
+                let gateway = Speaker {
+                    takes_resolve_key: true,
+                    ..Speaker::default()
+                };
+                let english = || Box::new(self.written(DEFAULT_LANGUAGE, gateway));
                 SpokenCall {
-                    otherwise: (!is_english).then(|| Box::new(self.in_english())),
-                    ..self.written(language, None)
+                    otherwise: (language != DEFAULT_LANGUAGE).then(english),
+                    ..self.written(language, gateway)
                 }
             }
-            Sender::Other(other) if other.has_voice_for(language) => self.written(language, None),
+            Sender::Other(other) if other.has_voice_for(language) => {
+                self.written(language, Speaker::default())
+            }
             Sender::Other(_) => self.in_english(),
         }
     }
@@ -180,8 +207,12 @@ mod tests {
     }
 
     /// Words that are the language they are written in, and the voice they are written for.
-    fn write(translator: ServerTranslator, voice: Option<&str>) -> (String, Vec<TwimlStep>) {
-        let said = format!("{} by {}", translator.language(), voice.unwrap_or("none"));
+    fn write(translator: ServerTranslator, speaker: Speaker) -> (String, Vec<TwimlStep>) {
+        let said = format!(
+            "{} by {}",
+            translator.language(),
+            speaker.voice.unwrap_or("none")
+        );
         (said, vec![TwimlStep::Hangup])
     }
 

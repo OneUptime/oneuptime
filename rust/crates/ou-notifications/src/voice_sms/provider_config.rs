@@ -447,27 +447,41 @@ impl AlternativeProviderConfig {
             .get(..2)
             .is_some_and(|start| start.eq_ignore_ascii_case("en"));
         self.locale = (!language.is_empty() && !is_english).then(|| language.to_owned());
-        self.in_english = message.otherwise.map(|call| InEnglish {
-            said: call.plain.clone(),
-            question: AlternativeCallGather::of(&call.steps),
+        let keys = format!("{base}/notification/call/pressed-key/{log_id}/{token}");
+        let keys = hears_back.then_some(keys.as_str());
+        let asks = |steps: &[TwimlStep], language: Option<&str>| {
+            let question = AlternativeCallGather::of(steps).filter(|_| is_call);
+            question.map(|question| self.takes_keys_at(keys, question, language))
+        };
+        let in_english = message.otherwise.map(|english| InEnglish {
+            said: english.plain.clone(),
+            question: asks(&english.steps, None),
         });
-        self.dtmf_gather = AlternativeCallGather::of(message.steps).filter(|_| is_call);
-        if let Some(question) = self.dtmf_gather.as_mut().filter(|_| hears_back) {
-            let own = question.action_url.as_deref().and_then(|given| {
-                pressed_key_url(
-                    self.kind,
-                    given,
-                    &format!("{base}/notification/call/pressed-key/{log_id}/{token}"),
-                    self.locale.as_deref(),
-                    self.saved.setting("callVoice").as_deref(),
-                )
-            });
-            if own.is_some() {
-                question.action_url = own;
-            }
-        }
+        self.dtmf_gather = asks(message.steps, self.locale.as_deref());
+        self.in_english = in_english;
         self.call_id = Some(log_id);
         self
+    }
+
+    /// `question` in `language`, whose keys this provider brings to the address `keys` when a page
+    /// asks it. OneUptime's own gateway brings them to no other: it tells of them with the call.
+    fn takes_keys_at(
+        &self,
+        keys: Option<&str>,
+        question: AlternativeCallGather,
+        language: Option<&str>,
+    ) -> AlternativeCallGather {
+        let given = question.action_url.as_deref();
+        let voice = self.saved.setting("callVoice");
+        let own = keys.zip(given).and_then(|(keys, given)| {
+            pressed_key_url(self.kind, given, keys, language, voice.as_deref())
+        });
+        let is_gateway = self.kind == TelephonyProviderKind::SipVoiceGateway;
+        let given = question.action_url.clone().filter(|_| !is_gateway);
+        AlternativeCallGather {
+            action_url: own.or(given),
+            ..question
+        }
     }
 
     /// These settings with the installation's name in all that they have a call say.
