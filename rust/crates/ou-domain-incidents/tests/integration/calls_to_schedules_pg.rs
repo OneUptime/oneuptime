@@ -329,6 +329,40 @@ async fn a_call_outside_a_schedule_s_hours_goes_to_the_next_rule() -> TestResult
     Ok(())
 }
 
+/// The person of the night is on call around the clock, below the person of the day. A call in
+/// the last second before the day begins rings one of the two.
+#[tokio::test]
+async fn a_call_in_the_second_before_a_layer_takes_over_rings_somebody() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let below = Uuid::new_v4();
+    exec(
+        &world.pool,
+        r#"INSERT INTO "OnCallDutyPolicyScheduleLayer" ("_id", "projectId", "onCallDutyPolicyScheduleId",
+               "name", "order", "startsAt", "handOffTime", "rotation", "restrictionTimes", "version", "createdAt", "updatedAt")
+           SELECT $1, "projectId", "onCallDutyPolicyScheduleId", 'Layer 2', 2, "startsAt", "handOffTime", "rotation",
+               '{"_type": "RestrictionTimes", "value": {"restictionType": "None", "dayRestrictionTimes": null, "weeklyRestrictionTimes": []}}',
+               1, NOW(), NOW()
+           FROM "OnCallDutyPolicyScheduleLayer" WHERE "projectId" = $2"#,
+        &[below, world.project],
+    )
+    .await?;
+    exec(
+        &world.pool,
+        r#"INSERT INTO "OnCallDutyPolicyScheduleLayerUser" ("_id", "projectId", "onCallDutyPolicyScheduleId",
+               "onCallDutyPolicyScheduleLayerId", "userId", "order", "version", "createdAt", "updatedAt")
+           SELECT gen_random_uuid(), "projectId", "onCallDutyPolicyScheduleId", "_id", $1, 1, 1, NOW(), NOW()
+           FROM "OnCallDutyPolicyScheduleLayer" WHERE "_id" = $2"#,
+        &[world.night_person, below],
+    )
+    .await?;
+    let eight = world.noon - Duration::hours(4);
+    for (before, person) in [(1001, NIGHT_PERSON), (500, DAY_PERSON), (0, DAY_PERSON)] {
+        let at = eight - Duration::milliseconds(before);
+        assert_eq!(rung(&world.call(at).await?), [person], "{before}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_cover_takes_the_calls_a_page_to_the_schedule_would_give_them() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
