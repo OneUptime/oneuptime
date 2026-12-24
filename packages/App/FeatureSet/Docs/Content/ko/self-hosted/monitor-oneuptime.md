@@ -338,7 +338,7 @@ OneUptime이 자신에 대해 기록하는 모든 메트릭을 측정 대상별�
 
 메트릭은 OneUptime이 처음 기록할 때 나타납니다. 프로브의 메트릭은 프로브에만 나타나고, 작업의 메트릭은 작업이 실행된 뒤에 나타납니다.
 
-This release records all of them, but for those the note above a table leaves out.
+이 릴리스는 표 위의 참고에서 제외한 것을 빼고 모두 기록합니다.
 
 ### HTTP 요청
 
@@ -399,7 +399,7 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 
 ### Valkey, 캐시, 잠금
 
-`oneuptime.cache.rule_set.generation.count` stays empty: a Rust server keeps no project's rules between the incidents and alerts it creates, reading them each time, so no generation of them starts.
+`oneuptime.cache.rule_set.generation.count`는 비어 있습니다. Rust 서버는 자신이 만드는 인시던트와 경고 사이에 프로젝트의 규칙을 보관하지 않고 매번 읽으므로, 규칙의 새 세대가 시작되지 않습니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -416,7 +416,7 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 
 모든 OneUptime 프로세스가 이것들을 기록합니다. Prometheus 형식에서 `process.runtime.nodejs.eventloop.lag`는 자체 속성 대신 `quantile` 레이블을 가지며, 값은 `mean`, `p99` 또는 `max`입니다.
 
-The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+이름은 Node.js 릴리스의 이름 그대로이므로, 그 이름으로 만든 대시보드와 경고는 계속 작동합니다. Node.js에만 있는 다음 것들은 더 이상 기록되지 않습니다: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration`, `process.runtime.nodejs.active_resources`. 대신 `process.runtime.nodejs.memory.rss`를 컨테이너의 메모리 제한과 비교해 지켜보세요.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -533,7 +533,7 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 
 각 `notification.*` 메트릭이 무엇을 세는지와 속성의 값은 [알림 전달 메트릭](/docs/self-hosted/notification-delivery-metrics)에 나와 있습니다.
 
-This release records every metric of this table except `oneuptime.create_chain.unfinished_at_shutdown.count`, which stays empty: before a Rust server answers a create, it has run the record's rules, written its on-call policies' runs and queued the job that opens its channels, which runs even if that server stops, so nothing a create sets off is lost when a server stops.
+이 릴리스는 비어 있는 `oneuptime.create_chain.unfinished_at_shutdown.count`를 제외하고 이 표의 모든 메트릭을 기록합니다. Rust 서버는 생성에 응답하기 전에 이미 레코드의 규칙을 실행하고, 온콜 정책의 실행을 기록하고, 채널을 여는 작업을 큐에 넣었습니다. 이 작업은 그 서버가 멈춰도 실행되므로, 서버가 멈춰도 생성이 일으키는 일은 아무것도 사라지지 않습니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -555,7 +555,7 @@ This release records every metric of this table except `oneuptime.create_chain.u
 
 사람들이 열어 둔 페이지는 실시간 업데이트로 표시 중인 레코드를 따라갑니다.
 
-This release records the pages connected and what they follow, the requests to follow records, the connections by transport, the changes queued, told and dropped, and how long a write waited to learn who could read its records before it. `oneuptime.realtime.cluster.rpc.duration` and `oneuptime.realtime.cluster.rpc.timeout.count` stay empty: a Rust server does not look for the pages listening on the other servers. It sends each change to them all, and each tells its own pages; before a write that may take a record away from someone, it asks them all who among their own pages could read it.
+이 릴리스는 연결된 페이지와 그 페이지가 따라가는 것, 레코드를 따라가겠다는 요청, 전송 방식별 연결, 큐에 넣고 알리고 버린 변경, 그리고 쓰기가 그 전에 누가 해당 레코드를 읽을 수 있었는지 알기까지 기다린 시간을 기록합니다. `oneuptime.realtime.cluster.rpc.duration`과 `oneuptime.realtime.cluster.rpc.timeout.count`는 비어 있습니다. Rust 서버는 다른 서버에서 수신하는 페이지를 찾지 않습니다. 모든 서버에 변경을 보내고, 각 서버가 자기 페이지에 알립니다. 누군가 레코드를 더는 읽지 못하게 될 수 있는 쓰기 전에는, 각 서버의 페이지 중 누가 그 레코드를 읽을 수 있었는지 모든 서버에 묻습니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
