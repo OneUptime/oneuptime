@@ -7,12 +7,16 @@
 //! [`sampler`]), and writes what it found: a row per scan, a finding per data type and place, and
 //! the store's own summary ([`findings`]). The project's evaluation is queued then, so
 //! sensitivity, checks and issues follow from what was found.
+//!
+//! A database only a customer's probe reaches is sampled by that probe, and its report is
+//! recorded the same ([`probe_scan`]).
 
 pub mod bigquery;
 pub mod claim;
 pub mod findings;
 pub mod model_files;
 pub mod object_store;
+pub mod probe_scan;
 pub mod runner;
 pub mod sampler;
 pub mod search_store;

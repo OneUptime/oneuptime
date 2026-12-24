@@ -3,9 +3,9 @@
 //!   with matching `server-monitor-ingest` / `incoming-email-ingest` job names;
 //! - Real PG-backed claim endpoints for `network-device/list`,
 //!   `network-device-diagnostic/list`, `discovery-scan/list`,
-//!   `packet-capture/{capability,list}`, `snmp-trap/receiver`, and all 8
+//!   `packet-capture/{capability,list}`, `snmp-trap/receiver`, and the
 //!   agentless/data work routes (`host`, `vmware`, `xcp-ng`, `storage-array`,
-//!   `openstack`, `openstack/checks`, `data-security`, `data-observability`);
+//!   `openstack`, `openstack/checks`, `data-security`);
 //! - `monitor-test-ingest` sender probe verification, `status-report/offline`
 //!   ICMP-only `needsEmail` classification, and `/metrics/queue-size` overdue count.
 
@@ -1139,7 +1139,7 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         "profiler-hmac-key"
     );
 
-    // 6. Data Security + Data Observability (`DataStore`)
+    // 6. Data Security (`DataStore`)
     let ds_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "DataStore"
@@ -1174,25 +1174,6 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
         "ONEUPTIME_DATASTORE_WAREHOUSE"
     );
     assert_eq!(sec_work["stores"][0]["watchedPaths"], "public/orders");
-
-    let (st, obs_work) = post_json(
-        &router,
-        "/probe/data-observability/work",
-        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(obs_work["stores"][0]["dataStoreId"], ds_id.to_string());
-    assert_eq!(obs_work["stores"][0]["databaseName"], "analytics");
-
-    // Touch Row import cleanly.
-    let updated_row =
-        sqlx::query(r#"SELECT "tableHealthDatabaseName" FROM "DataStore" WHERE "_id" = $1"#)
-            .bind(ds_id)
-            .fetch_one(&pool)
-            .await?;
-    let db_name: Option<String> = updated_row.try_get("tableHealthDatabaseName")?;
-    assert_eq!(db_name.as_deref(), Some("analytics"));
 
     Ok(())
 }

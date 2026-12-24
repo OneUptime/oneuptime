@@ -2707,6 +2707,7 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
             project_id,
             data_store_id: s_content,
             started_at: now,
+            probe_id: None,
         },
         &setup,
         &scan_res,
