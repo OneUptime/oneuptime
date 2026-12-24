@@ -1,6 +1,7 @@
 mod corrections;
 mod coverage;
 mod engines;
+mod health;
 mod hours;
 mod price_metrics;
 mod prices;
@@ -797,6 +798,9 @@ fn issue_14471_cost_discovery_window_hold_corrections_and_503_health() -> TestRe
         now_ms: w_end,
         last_poll_error: Some("engine down"),
         last_ship_error: None,
+        windows_completed: 0,
+        windows_with_costs: 0,
+        lookback_windows: 2,
     });
     assert!(!ok);
     assert!(reasons.iter().any(|r| r.contains("3 consecutive times")));
@@ -813,6 +817,9 @@ fn issue_14471_cost_discovery_window_hold_corrections_and_503_health() -> TestRe
         now_ms: w_end,
         last_poll_error: None,
         last_ship_error: None,
+        windows_completed: 0,
+        windows_with_costs: 0,
+        lookback_windows: 2,
     });
     assert!(!ok_stale);
     assert!(stale_reasons.iter().any(|r| r.contains("stale")));
