@@ -3,9 +3,10 @@
 
 use crate::monitors::sql::{
     js_iso_string, json_cell, socket_error_message, validator::runnable_query, DbError, JsRow,
-    SqlConnectionConfig,
+    RowsRead, SqlConnectionConfig,
 };
 use chrono::DateTime;
+use futures::TryStreamExt;
 use serde_json::Value;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgSslMode};
 use sqlx::{Column, Connection, Executor, Row, TypeInfo};
@@ -148,11 +149,23 @@ impl PgSession {
 
     /// Runs a query and reads its rows.
     pub(crate) async fn fetch(&mut self, sql: &str) -> Result<Vec<JsRow>, DbError> {
-        let run = self
-            .connection
-            .fetch_all(sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false));
-        match tokio::time::timeout(self.query_timeout, run).await {
-            Ok(Ok(rows)) => Ok(rows.iter().map(pg_row).collect()),
+        self.fetch_into(sql, RowsRead::kept()).await
+    }
+
+    async fn fetch_into(&mut self, sql: &str, mut rows: RowsRead) -> Result<Vec<JsRow>, DbError> {
+        let connection = &mut self.connection;
+        let read = async {
+            let query = sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false);
+            let mut stream = connection.fetch(query);
+            while let Some(row) = stream.try_next().await? {
+                if let Err(refused) = rows.push(|| pg_row(&row)) {
+                    return Ok::<_, sqlx::Error>(Err(refused));
+                }
+            }
+            Ok(Ok(()))
+        };
+        match tokio::time::timeout(self.query_timeout, read).await {
+            Ok(Ok(read)) => read.map(|()| rows.into_rows()),
             Ok(Err(error)) => Err(pg_error(error, &self.host, self.port)),
             Err(_) => Err(DbError::new("Query read timeout")),
         }
@@ -201,8 +214,8 @@ impl PgSession {
             runnable_query(query)
         ))
         .await?;
-        self.fetch(&format!("FETCH FORWARD {} FROM {CURSOR}", max_rows + 1))
-            .await
+        let fetch = format!("FETCH FORWARD {} FROM {CURSOR}", max_rows + 1);
+        self.fetch_into(&fetch, RowsRead::counted()).await
     }
 }
 
