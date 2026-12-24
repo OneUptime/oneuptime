@@ -2,34 +2,23 @@
 //! value once its `{{...}}` are filled in, or text sent as it is written.
 
 use crate::js;
+use ou_config::placeholders::placeholders;
 use serde_json::{Map, Value};
 
 const BODY: &str = "requestBody";
 const NOT_JSON: &str = "This API monitor's request body is not valid JSON. Use an object, an array or a single value such as a string or a number, or leave the body empty.";
 
-/// A line break to JavaScript, which its `.` does not match.
-fn is_line_break(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
 /// A body with a value in the place of every `{{...}}`, which is legal wherever one stands: as
 /// a value, inside a string and as a key. A `{{` whose line closes it nowhere is text.
 fn with_placeholders_filled(body: &str) -> String {
     let mut filled = String::with_capacity(body.len());
-    let mut rest = body;
-    while let Some((before, opened)) = rest.split_once("{{") {
-        filled.push_str(before);
-        let line = opened.split(is_line_break).next().unwrap_or_default();
-        if let Some(close) = line.find("}}") {
-            filled.push('1');
-            rest = &opened[close + 2..];
-        } else {
-            filled.push_str("{{");
-            filled.push_str(line);
-            rest = &opened[line.len()..];
-        }
+    let mut from = 0;
+    for placeholder in placeholders(body) {
+        filled.push_str(&body[from..placeholder.start]);
+        filled.push('1');
+        from = placeholder.end;
     }
-    filled.push_str(rest);
+    filled.push_str(&body[from..]);
     filled
 }
 
