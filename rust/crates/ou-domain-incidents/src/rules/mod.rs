@@ -47,7 +47,7 @@ use crate::state::{
     StateTimelineRecordKind, StateTimelineRow,
 };
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::{find_table, CreateBy, InteractionProps, PgService, RecordChange};
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService, RecordChange};
 use ou_model_hooks::resource_rules::{OwnerNotAdded, OwnersAdded};
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
@@ -102,6 +102,7 @@ impl RuleApplication {
     pub fn on_create() -> Self {
         Self {
             may_tell_owners: true,
+            occasion: RuleOccasion::Created,
             ..Self::default()
         }
     }
@@ -116,6 +117,8 @@ pub struct RuleOutcome {
     pub added: usize,
     /// Whether one could not be added: the rules went on with the rest, and the log says why.
     pub has_failed: bool,
+    /// Whether another try may add one that could not be: nothing refused it.
+    pub may_yet_add: bool,
 }
 
 /// Monitor metadata hydrated for rule evaluation.

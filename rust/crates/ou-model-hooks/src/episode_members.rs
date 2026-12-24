@@ -99,7 +99,8 @@ async fn episode_mention(
 impl RecordFeeds {
     /// Writes in an episode's feed that records were added to it at once, posts it in its
     /// channels, whose topic follows a title that counts them, and writes in each record's own
-    /// feed which episode it is in.
+    /// feed which episode it is in. A failure is logged: false when the episode's feed does not
+    /// say it.
     pub async fn tell_members_added(
         &self,
         service: &PgService,
@@ -107,9 +108,9 @@ impl RecordFeeds {
         member_ids: &[String],
         added_by: Option<&str>,
         props: &InteractionProps,
-    ) {
+    ) -> bool {
         let Some(members) = members_of(episode.event_type) else {
-            return;
+            return true;
         };
         let told = async {
             let (member_ids, mentions) =
@@ -121,7 +122,7 @@ impl RecordFeeds {
                 .color(YELLOW_500)
                 .made_by(added_by, props)
                 .posted_with_author();
-            self.write(service, episode, entry).await;
+            self.write_checked(service, episode, entry).await?;
             let of_member = episode_of_member(false, &episode_mention(service, episode).await?);
             for id in &member_ids {
                 let member = WorkspaceRecord::new(
@@ -140,7 +141,9 @@ impl RecordFeeds {
         self.workspace_messaging
             .refresh_channel_topic(episode)
             .await;
+        let is_told = told.is_ok();
         log_failure(episode, told);
+        is_told
     }
 
     /// Whether an episode's feed says that these records were added to it at once

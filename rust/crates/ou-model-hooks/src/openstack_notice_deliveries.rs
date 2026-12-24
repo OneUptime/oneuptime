@@ -124,23 +124,24 @@ fn read_incident_notices(notices: &Map<String, Value>) -> Option<IncidentNotices
 }
 
 /// `recordPreparedForIncident`: writes down the notices a monitor decided on, once the incident
-/// exists, and says so in its feed. Never fails the incident: a failure is logged.
+/// exists, and says so in its feed. Never fails the incident: a failure is logged. False when they
+/// could not be written, and another try may do it.
 pub async fn record_prepared_for_incident(
     service: &PgService,
     pool: &PgPool,
     project_id: &str,
     incident_id: &str,
     notices: &Map<String, Value>,
-) {
+) -> bool {
     let (Ok(project), Ok(incident)) = (Uuid::parse_str(project_id), Uuid::parse_str(incident_id))
     else {
-        return;
+        return true;
     };
     let Some(notices) = read_incident_notices(notices) else {
         tracing::error!(
             "Could not write down who to tell about an OpenStack incident: what was handed over is not a notice"
         );
-        return;
+        return true;
     };
     let rows: Vec<DeliveryToRecord> = notices
         .told
@@ -162,7 +163,7 @@ pub async fn record_prepared_for_incident(
         .collect();
     if let Err(error) = record_if_new(pool, &rows).await {
         tracing::error!("Could not write down who to tell about an OpenStack incident: {error}");
-        return;
+        return false;
     }
     if let Some(line) = notices.line {
         create_feed_item_once(
@@ -179,4 +180,5 @@ pub async fn record_prepared_for_incident(
         )
         .await;
     }
+    true
 }
