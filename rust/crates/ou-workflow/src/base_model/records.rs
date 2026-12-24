@@ -664,7 +664,7 @@ pub(super) async fn create_many(
     logs: &mut Vec<String>,
 ) -> Result<Value, StepError> {
     let project_id = principal.project_id.as_str();
-    let Some(list) = args.get("json-array").filter(|list| js::is_truthy(list)) else {
+    let Some(list) = args.get("json-array").filter(js::is_truthy) else {
         return Err(StepError::Refused("json-array is undefined.".to_string()));
     };
     let list = match list {

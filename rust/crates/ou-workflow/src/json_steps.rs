@@ -21,7 +21,7 @@ fn bad_data(message: String) -> WorkflowError {
 /// it holds must be what JavaScript calls an object: an object, a list or
 /// null.
 fn read_object_arg(args: &JsObject, key: &str, name: &str) -> Result<JsValue, WorkflowError> {
-    let Some(value) = args.get(key).filter(|value| js::is_truthy(value)) else {
+    let Some(value) = args.get(key).filter(js::is_truthy) else {
         return Err(bad_data(format!("{name} is undefined.")));
     };
     let value = match value {
@@ -65,7 +65,7 @@ pub(crate) fn run_text_to_json(
     args: &JsObject,
     logs: &mut Vec<String>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
-    let text = match args.get("text").filter(|value| js::is_truthy(value)) {
+    let text = match args.get("text").filter(js::is_truthy) {
         None => return Err(bad_data("text is undefined.".to_string())),
         Some(JsValue::String(text)) => text,
         Some(_) => return Err(bad_data("text is should be of type string.".to_string())),

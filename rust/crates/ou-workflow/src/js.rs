@@ -326,7 +326,7 @@ pub(crate) fn to_string_unless_null<V: JsonValue>(value: Option<&V>) -> Option<S
 /// `value ? value.toString() : ""`.
 pub(crate) fn truthy_to_string<V: JsonValue>(value: Option<&V>) -> String {
     value
-        .filter(|value| is_truthy(value))
+        .filter(is_truthy)
         .map(value_to_string)
         .unwrap_or_default()
 }

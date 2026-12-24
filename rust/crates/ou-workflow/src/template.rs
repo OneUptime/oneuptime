@@ -998,7 +998,7 @@ fn deep_find_step<'a>(
         }?;
         // `list[index]` must be truthy: an item that is 0, "", false or
         // null is not found.
-        let item = items.get(position).filter(|item| js::is_truthy(item))?;
+        let item = items.get(position).filter(js::is_truthy)?;
         return Some((Found::Data(item), index + 1));
     }
     match read_own(record, key) {

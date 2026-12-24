@@ -1002,7 +1002,7 @@ async fn make_request(
         .await
         .map_err(|error| error.to_string())?;
 
-    if let Some(raw) = args.get("notify-channels").filter(|raw| js::is_truthy(raw)) {
+    if let Some(raw) = args.get("notify-channels").filter(js::is_truthy) {
         notify(raw, &mut record, step, logs).await?;
     }
 

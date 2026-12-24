@@ -52,7 +52,7 @@ async fn queue_child(
     invoker: &dyn ChildWorkflowInvoker,
     logs: &mut Vec<String>,
 ) -> Result<(), String> {
-    let child_id = match args.get("workflowId").filter(|value| js::is_truthy(value)) {
+    let child_id = match args.get("workflowId").filter(js::is_truthy) {
         None => return Err("Workflow ID is required.".to_string()),
         Some(JsValue::String(id)) if is_uuid(id) => id,
         Some(other) => {
@@ -66,7 +66,7 @@ async fn queue_child(
         return Err("A workflow cannot execute itself. Use a different workflow ID.".to_string());
     }
 
-    let payload = match args.get("arguments").filter(|value| js::is_truthy(value)) {
+    let payload = match args.get("arguments").filter(js::is_truthy) {
         None => JsObject::new().into(),
         Some(value @ (JsValue::Object(_) | JsValue::Array(_))) => value.clone(),
         Some(JsValue::String(text)) => crate::json_tolerant::parse_tolerant(text)

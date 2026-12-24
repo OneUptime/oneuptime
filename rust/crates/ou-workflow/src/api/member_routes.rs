@@ -275,7 +275,7 @@ pub(super) async fn manual_run(
     let data = request
         .body
         .get("data")
-        .filter(|data| crate::js::is_truthy(data))
+        .filter(crate::js::is_truthy)
         .cloned()
         .unwrap_or_else(|| JsObject::new().into());
     // A record trigger runs with a record, which a person may name by its number - INC-8 -

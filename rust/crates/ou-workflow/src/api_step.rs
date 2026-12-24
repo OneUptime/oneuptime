@@ -881,7 +881,7 @@ fn list_items(object: &JsObject) -> Option<&[JsValue]> {
     let items = object.get("data")?.as_array()?;
     ["count", "skip", "limit"]
         .iter()
-        .all(|key| object.contains_key(*key))
+        .all(|key| object.contains_key(key))
         .then_some(items)
 }
 
@@ -939,7 +939,7 @@ pub(crate) fn refusal_message(body: &JsValue) -> String {
     };
     ["data", "message", "error"]
         .iter()
-        .map(|key| coerce_to_message(object.get(*key)))
+        .map(|key| coerce_to_message(object.get(key)))
         .find(|message| !message.is_empty())
         .unwrap_or_default()
 }
