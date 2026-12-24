@@ -22,6 +22,7 @@ pub mod execution;
 pub mod external_calendars;
 pub mod job_failures;
 mod job_metrics;
+mod job_wakeups;
 pub mod kubernetes_compliance;
 pub mod monitor_destination;
 pub mod monitor_resources;

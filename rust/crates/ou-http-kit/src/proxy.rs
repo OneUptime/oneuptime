@@ -19,10 +19,11 @@ use crate::ssrf::SsrfError;
 
 /// The settings that name a host of one of OneUptime's own services, as `host` or `host:port`, or
 /// several of them with commas in between (`OWN_SERVICE_HOST_SETTINGS`).
-const OWN_SERVICE_HOST_SETTINGS: [&str; 8] = [
+const OWN_SERVICE_HOST_SETTINGS: [&str; 9] = [
     "SERVER_APP_HOSTNAME",
     "SERVER_HOME_HOSTNAME",
     "DATABASE_HOST",
+    "DATABASE_DIRECT_HOST",
     "DATABASE_READ_REPLICA_HOST",
     "CLICKHOUSE_HOST",
     "CLICKHOUSE_READ_HOST",
