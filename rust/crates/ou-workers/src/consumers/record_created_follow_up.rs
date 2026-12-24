@@ -41,7 +41,7 @@ use ou_model_hooks::created_entries::created_entry;
 use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::record_follow_up::{
-    are_privacy_rules_unread, CreateToGoOnWith, CREATE_TO_GO_ON_WITH, IS_LAST_TRY,
+    are_privacy_rules_unread, CreateToGoOnWith, CREATE_TO_GO_ON_WITH, IS_LAST_TRY, IS_QUIET,
 };
 use ou_model_hooks::state_changes::{RecordStates, StateChangePost};
 use ou_model_hooks::DashboardUrl;
@@ -296,7 +296,7 @@ const fn goes_on_with_create(record: WorkspaceEventType) -> bool {
 
 /// Who created a record whose job does not say, as its row has it: OneUptime itself, an API key or
 /// a person, without what they may do. A step that needs their permission is left out.
-fn creator_of(row: &PgRow, project_id: &str) -> InteractionProps {
+pub(crate) fn creator_of(row: &PgRow, project_id: &str) -> InteractionProps {
     let user_id = text(row, "createdByUserId");
     let actor = (
         text(row, "createdByActorType"),
@@ -414,7 +414,10 @@ impl RecordCreatedFollowUpConsumer {
         let record = WorkspaceRecord::new(project_id, kind, id.to_string());
         // One part that fails is run again; the others are not kept from the record.
         let mut created = Ok(());
-        let is_quiet = match data.get("isQuiet").and_then(Value::as_bool) {
+        let is_told_quiet = data.get(IS_QUIET).and_then(Value::as_bool);
+        // One that keeps the create beside it has yet to go on with that.
+        let has_ended = data.get(CREATE_TO_GO_ON_WITH).is_none();
+        let is_quiet = match is_told_quiet.filter(|_| has_ended) {
             Some(is_quiet) => is_quiet,
             // The create ended before it said so. It says so when it comes to its end now.
             None => {
@@ -435,6 +438,7 @@ impl RecordCreatedFollowUpConsumer {
                 }
             }
         };
+        let is_quiet = is_quiet || is_told_quiet == Some(true);
 
         let written = self.write_what_is_missing(&record, &row).await;
         let paged = self.start_on_call_policies(&record, is_quiet).await;
@@ -493,7 +497,9 @@ impl RecordCreatedFollowUpConsumer {
         );
         let create_by = after_its_request(create_by, is_last_try);
         // A Node.js release started the workflows of a new record as it wrote it, before this job.
-        let starts_workflows = data.get(CREATE_TO_GO_ON_WITH).is_some();
+        // A create of long ago starts none.
+        let is_of_long_ago = data.get(IS_QUIET) == Some(&json!(true));
+        let starts_workflows = data.get(CREATE_TO_GO_ON_WITH).is_some() && !is_of_long_ago;
         self.go_on(table, id, (create_by, handed_on), starts_workflows)
             .await
     }

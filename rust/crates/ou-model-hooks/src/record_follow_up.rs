@@ -48,6 +48,11 @@ const JOBS_AVAILABLE: &str = "ou_jobs_available";
 /// Where a job's data keeps what its create needs to go on.
 pub const CREATE_TO_GO_ON_WITH: &str = "create";
 
+/// Where a job's data says that no channel hears of the record by itself. Beside a create that is
+/// yet to be gone on with, and in what that create had handed on: that it is one of long ago, of
+/// which no workflow hears either.
+pub const IS_QUIET: &str = "isQuiet";
+
 /// What a create keeps in its `miscDataProps` while its project's privacy rules could not be read:
 /// until they are, the record is private and no channel hears of it.
 pub const PRIVACY_RULES_UNREAD: &str = "arePrivacyRulesUnread";
@@ -313,7 +318,7 @@ async fn try_let_go(
     is_quiet: bool,
 ) -> Result<(), sqlx::Error> {
     let mut payload = payload(record);
-    payload["data"]["isQuiet"] = json!(is_quiet);
+    payload["data"][IS_QUIET] = json!(is_quiet);
     let held = sqlx::query(
         r#"UPDATE "ou_jobs"
            SET "available_at" = LEAST("available_at", NOW()), "updated_at" = NOW(),
