@@ -4,6 +4,7 @@
 //! `IncidentPostmortemActionItemAPI`, `IncidentVideoCallAPI`, `AffectedResourceSearchAPI`,
 //! `WhoIsToldAPI`, `WhoWasToldAPI`, and `IncidentAlertAiActivityAPI`.
 
+mod affected_resources;
 mod ai_activity;
 mod episodes_alerts;
 mod incidents;
@@ -14,6 +15,7 @@ mod who_is_told_pg;
 mod who_is_told_serialize;
 mod who_was_told;
 
+use affected_resources::search_affected_resources;
 use ai_activity::*;
 pub use ai_activity::{read_ai_outcome_records, read_ai_outcomes, AiOutcomeRecordsRequest};
 use episodes_alerts::*;
@@ -56,12 +58,11 @@ use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
     assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
     assert_credentials_present, assert_tenant_scoped, authenticate_http, holds_any_permission,
-    json_no_cache, parse_uuid, AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus,
-    DomainError, DraftKind, DraftRequest, EpisodeKind, EpisodeMemberRecord,
-    IncidentVideoCallRecord, IncidentsDomainState, MonitorSummary, NoteAudience, NoteKind,
-    OnCallPolicyRecord, OnCallRuleKind, PostmortemActionItemRecord, PrivacyScope,
-    ProviderTranscriptResult, RootCauseSuggestionStatus, StartCodeTaskRequest,
-    StateTimelineRecordKind,
+    json_no_cache, parse_uuid, AiActivityLogEntry, CallSummaryStatus, DomainError, DraftKind,
+    DraftRequest, EpisodeKind, EpisodeMemberRecord, IncidentVideoCallRecord, IncidentsDomainState,
+    MonitorSummary, NoteAudience, NoteKind, OnCallPolicyRecord, OnCallRuleKind,
+    PostmortemActionItemRecord, PrivacyScope, ProviderTranscriptResult, RootCauseSuggestionStatus,
+    StartCodeTaskRequest, StateTimelineRecordKind,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};
@@ -75,7 +76,7 @@ use ou_ai::code_task::{
     CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE, CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_base_api::wire_response::encode_row_for_wire;
-use ou_db_pg::rbac::{RbacEngine, SUBSCRIPTION_UNPAID_MESSAGE};
+use ou_db_pg::rbac::SUBSCRIPTION_UNPAID_MESSAGE;
 use ou_db_pg::record_privacy::{
     private_parent_write_reason, ALERT as PRIV_ALERT, ALERT_EPISODE as PRIV_ALERT_EPISODE,
     INCIDENT as PRIV_INCIDENT, INCIDENT_EPISODE as PRIV_INCIDENT_EPISODE,

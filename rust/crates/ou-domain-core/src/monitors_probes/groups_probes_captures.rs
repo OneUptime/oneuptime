@@ -5,6 +5,9 @@ use crate::network_parity::iso_from_ms;
 use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::FindBy;
 
+/// `Probe` (`Models/DatabaseModels/Probe.ts`).
+const PROBE: ModelPermissions = ModelPermissions::from_ir(ou_schema_ir::table_permissions::PROBE);
+
 // ============================================================================
 // MonitorGroupAPI Handlers
 // ============================================================================
@@ -953,10 +956,13 @@ pub(super) async fn probe_work_status(
 /// `/:id/device-poll-capacity`, `/:id/self-checks`, `/:id/key-refusal` and
 /// `/:id/recent-problems`): a signed-in member of the project the request
 /// names - an API key is refused - holding one of the permissions of each
-/// of `required`'s lists, and a probe of that project. Another project's
-/// probe, a global probe (no project's row) and one that does not exist are
-/// refused alike, so the route tells nobody which ids exist elsewhere; a
-/// master administrator is held to the project the request names too.
+/// of `required`'s lists, and a probe of that project that their permissions
+/// reach, as the list of probes shows it to them: by its labels, and not one that
+/// a block with a label takes away. Owned limits which probes they change, not
+/// which they read. Another project's probe, a global probe (no project's row), one that
+/// does not exist and one they do not reach are refused alike, so the route
+/// tells nobody which ids exist elsewhere; a master administrator is held to
+/// the project the request names too.
 pub(super) async fn require_project_probe(
     state: &CoreDomainState,
     probe_id: &str,
@@ -971,7 +977,8 @@ pub(super) async fn require_project_probe(
     for (permissions, refusal) in required {
         assert_permitted_in_project(&props, &project_id, permissions, refusal)?;
     }
-    state
+    let refusal = || DomainError::NotAuthorized(NOT_THIS_PROJECTS_DATA_MESSAGE.to_string());
+    let probe = state
         .store
         .get_probe(&pid)
         .await?
@@ -981,7 +988,25 @@ pub(super) async fn require_project_probe(
                 .as_deref()
                 .is_some_and(|p| p.eq_ignore_ascii_case(&project_id))
         })
-        .ok_or_else(|| DomainError::NotAuthorized(NOT_THIS_PROJECTS_DATA_MESSAGE.to_string()))
+        .ok_or_else(refusal)?;
+    let can_reach = caller_can_reach_record(
+        state,
+        &props,
+        &project_id,
+        RecordReachTarget {
+            table_name: "Probe",
+            record_id: &probe.id,
+            op: DatabaseRequestType::Read,
+            fallback_model: &PROBE,
+            fallback_label_ids: &[],
+        },
+    )
+    .await?;
+    if can_reach {
+        Ok(probe)
+    } else {
+        Err(refusal())
+    }
 }
 
 pub(super) async fn probe_device_poll_capacity(
