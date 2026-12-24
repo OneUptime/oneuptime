@@ -211,6 +211,54 @@ impl ImportWorld {
         Ok((plan, self.work(&run_id).await?))
     }
 
+    /// The on-call schedules by name, each with its layers in their order, such as `Day: Ann, Bob`.
+    pub(crate) async fn schedules(&self) -> TestResult<Vec<(String, Vec<String>)>> {
+        let schedules = sqlx::query_as(
+            r#"SELECT s."name"::text,
+                      ARRAY(SELECT l."name" || ': ' || COALESCE(
+                                     (SELECT string_agg(u."name", ', ' ORDER BY p."order")
+                                        FROM "OnCallDutyPolicyScheduleLayerUser" p
+                                        JOIN "User" u ON u."_id" = p."userId"
+                                       WHERE p."onCallDutyPolicyScheduleLayerId" = l."_id"
+                                         AND p."deletedAt" IS NULL), 'nobody')
+                              FROM "OnCallDutyPolicyScheduleLayer" l
+                             WHERE l."onCallDutyPolicyScheduleId" = s."_id"
+                               AND l."deletedAt" IS NULL ORDER BY l."order")
+                 FROM "OnCallDutyPolicySchedule" s
+                WHERE s."projectId" = $1 AND s."deletedAt" IS NULL ORDER BY s."name""#,
+        )
+        .bind(self.project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(schedules)
+    }
+
+    /// Has the database refuse each new row of `table` that `condition` is true of, until
+    /// [`Self::refuse_nothing`].
+    pub(crate) async fn refuse(&self, table: &str, condition: &str) -> TestResult {
+        sqlx::raw_sql(
+            r#"CREATE OR REPLACE FUNCTION import_world_refuses() RETURNS trigger
+               LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'not now'; END $$"#,
+        )
+        .execute(&self.pool)
+        .await?;
+        let trigger = format!(
+            r#"CREATE TRIGGER import_world_refusal BEFORE INSERT ON "{table}"
+               FOR EACH ROW WHEN ({condition}) EXECUTE FUNCTION import_world_refuses()"#
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(trigger))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn refuse_nothing(&self) -> TestResult {
+        sqlx::raw_sql("DROP FUNCTION import_world_refuses() CASCADE")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// The escalation rules of the policy `name`, in their order.
     pub(crate) async fn rules(&self, name: &str) -> TestResult<Vec<Rule>> {
         let rows: Vec<(Option<i32>, Vec<String>, Vec<String>)> = sqlx::query_as(

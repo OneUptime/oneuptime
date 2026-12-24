@@ -257,6 +257,24 @@ describe("what a ticked item uses that will not come over", () => {
       }),
     ).toEqual([PRIMARY]);
   });
+
+  test("what an earlier import could not finish is used as it is when left unticked", () => {
+    const unfinished: ToolImportPlanItem = {
+      ...PRIMARY,
+      existingRecordId: "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d",
+    };
+
+    expect(
+      getLeftOutReferences({
+        item: ESCALATION,
+        itemsByKey: new Map<string, ToolImportPlanItem>(itemsByKey).set(
+          unfinished.key,
+          unfinished,
+        ),
+        selection: new Set<string>([PLATFORM.key]),
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe("the team new people are invited to", () => {
