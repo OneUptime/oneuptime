@@ -131,7 +131,7 @@ Die Ereignistypen sind `Incident`, `Announcement` und `Scheduled Event`.
 
 **Eine Monitorgruppe steht für jeden Monitor darin.** Eine Ressource auf der Seite ist entweder ein Monitor oder eine Monitorgruppe, und ein Abonnent, der eine Monitorgruppe wählt, erfährt von Vorfällen, Wartungsereignissen (einschließlich ihrer Notizen) und Ankündigungen zu jedem Monitor in der Gruppe, genau so, als hätte er diesen Monitor gewählt – so zeigt sie auch die Statusseite. Wer nur andere Ressourcen gewählt hat, erfährt nichts, und wer einen Monitor und die Gruppe gewählt hat, die ihn enthält, bekommt eine Benachrichtigung, nicht zwei.
 
-**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+**Wer jede Ressource einer Gruppe gewählt hat, bekommt, was Sie der Gruppe hinzufügen.** Das Abonnierformular listet die Ressourcen der Seite nach Gruppen auf. Ein Abonnent, der alle Ressourcen einer Gruppe hat, hört auch von einer, die Sie ihr später hinzufügen oder in sie verschieben, und muss nichts ändern. Ein Abonnent, der einige davon weggelassen hat, behält genau seine Auswahl, und eine Ressource ohne Gruppe kommt zu niemandes Auswahl hinzu.
 
 Die Auswahl landet im Abonnentendatensatz als **Hat alle Ressourcen abonniert** (`isSubscribedToAllResources`, Standard true), **Hat alle Ereignistypen abonniert** (`isSubscribedToAllEventTypes`, Standard true), **Abonnierte Ressourcen** und **Abonnierte Ereignistypen**.
 
