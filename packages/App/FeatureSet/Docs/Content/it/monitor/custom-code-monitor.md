@@ -234,7 +234,7 @@ Aggiungete un filtro per ogni campo da controllare; ognuno può avere la propria
 ## Aspetti da considerare
 
 - **Tempo limite.** Uno script che dura più di 60 secondi viene fermato e il controllo fallisce con "Script execution timed out". Su una sonda self-hosted, `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` modifica il limite.
-- **Memoria.** Ogni esecuzione ha la propria sandbox con un limite di memoria di 128 MB.
+- **Memoria.** Ogni esecuzione ha la propria sandbox con un limite di memoria di 128 MB. Un'esecuzione che ha bisogno di più di 2 MB prende il resto da quanto la sonda ha per tutti gli script, 512 MB. Quando altre esecuzioni la occupano, attende che finiscano, e l'attesa non conta nel suo tempo limite.
 - **Reindirizzamenti.** `axios` non li segue, quindi un URL che reindirizza fa fallire la richiesta. Usate l'URL finale.
 
 ## Risoluzione dei problemi

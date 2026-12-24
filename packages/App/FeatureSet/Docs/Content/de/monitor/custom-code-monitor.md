@@ -234,7 +234,7 @@ Fügen Sie pro Feld, das Sie prüfen möchten, einen Filter hinzu; jeder kann ei
 ## Zu beachten
 
 - **Zeitlimit.** Ein Skript, das länger als 60 Sekunden läuft, wird gestoppt, und die Prüfung schlägt mit "Script execution timed out" fehl. Auf einer selbst gehosteten Sonde ändert `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` die Grenze.
-- **Speicher.** Jeder Lauf erhält eine eigene Sandbox mit einem Speicherlimit von 128 MB.
+- **Speicher.** Jeder Lauf erhält eine eigene Sandbox mit einem Speicherlimit von 128 MB. Ein Lauf, der mehr als 2 MB braucht, nimmt den Rest aus dem, was die Sonde für alle Skripte hat, 512 MB. Wenn andere Läufe diesen Speicher belegen, wartet er, bis sie fertig sind, und das Warten zählt nicht zu seinem Zeitlimit.
 - **Weiterleitungen.** `axios` folgt ihnen nicht, eine URL mit Weiterleitung lässt die Anfrage also fehlschlagen. Verwenden Sie die endgültige URL.
 
 ## Fehlerbehebung

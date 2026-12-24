@@ -234,7 +234,7 @@ Ajoutez un filtre par champ à vérifier ; chacun peut avoir sa propre condition
 ## Points à considérer
 
 - **Temps limite.** Un script qui s'exécute plus de 60 secondes est arrêté et la vérification échoue avec "Script execution timed out". Sur une sonde auto-hébergée, `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` modifie la limite.
-- **Mémoire.** Chaque exécution a son propre bac à sable, avec une limite de mémoire de 128 Mo.
+- **Mémoire.** Chaque exécution a son propre bac à sable, avec une limite de mémoire de 128 Mo. Une exécution qui a besoin de plus de 2 Mo prend le reste sur ce que la sonde a pour tous les scripts, 512 Mo. Quand d'autres exécutions l'occupent, elle attend qu'elles se terminent, et cette attente ne compte pas dans son temps limite.
 - **Redirections.** `axios` ne les suit pas, donc une URL qui redirige fait échouer la requête. Utilisez l'URL finale.
 
 ## Dépannage

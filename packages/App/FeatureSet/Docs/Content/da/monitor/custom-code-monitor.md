@@ -234,7 +234,7 @@ Tilføj ét filter pr. felt, du vil tjekke; hvert filter kan have sin egen betin
 ## Ting at overveje
 
 - **Timeout.** Et script, der kører længere end 60 sekunder, stoppes, og kontrollen mislykkes med "Script execution timed out". På en selvhostet sonde ændrer `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` grænsen.
-- **Hukommelse.** Hver kørsel får sin egen sandkasse med en hukommelsesgrænse på 128 MB.
+- **Hukommelse.** Hver kørsel får sin egen sandkasse med en hukommelsesgrænse på 128 MB. En kørsel, der skal bruge mere end 2 MB, tager resten af det, sonden har til alle scripts, 512 MB. Når andre kørsler bruger det, venter den, til de er færdige, og ventetiden tæller ikke med i dens timeout.
 - **Omdirigeringer.** `axios` følger dem ikke, så en URL, der omdirigerer, får anmodningen til at mislykkes. Brug den endelige URL.
 
 ## Fejlfinding
