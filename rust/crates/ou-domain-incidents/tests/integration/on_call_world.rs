@@ -61,6 +61,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::messaging_push::ExpoPushClient;
 use ou_testkit::TestPgDatabase;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::WorkerJobContext;
@@ -621,7 +622,7 @@ async fn seed(pool: &PgPool) -> TestResult {
 impl OnCallWorld {
     /// `None` when there is no database to test on.
     pub(crate) async fn new() -> TestResult<Option<Self>> {
-        Self::with_pagers_pool(PgPool::clone).await
+        Self::made_with(PgPool::clone, None).await
     }
 
     /// [`Self::new`], with what starts pages reading and writing through the connections that
@@ -629,11 +630,24 @@ impl OnCallWorld {
     pub(crate) async fn with_pagers_pool(
         pool_of: impl FnOnce(&PgPool) -> PgPool,
     ) -> TestResult<Option<Self>> {
+        Self::made_with(pool_of, None).await
+    }
+
+    /// [`Self::new`], with `expo` for the pushes to phones.
+    pub(crate) async fn with_phones(expo: ExpoPushClient) -> TestResult<Option<Self>> {
+        Self::made_with(PgPool::clone, Some(expo)).await
+    }
+
+    async fn made_with(
+        pool_of: impl FnOnce(&PgPool) -> PgPool,
+        expo: Option<ExpoPushClient>,
+    ) -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
         let pagers = pool_of(&pool);
-        Ok(Some(Self::on(db, pool.clone(), pagers, pool).await?))
+        let pools = (db, pool.clone(), pagers, pool);
+        Ok(Some(Self::on_with(pools, expo).await?))
     }
 
     /// One on `db`, a fresh one, which it asks over `pool`, what starts pages over `pagers`, and
@@ -643,6 +657,14 @@ impl OnCallWorld {
         pool: PgPool,
         pagers: PgPool,
         mails: PgPool,
+    ) -> TestResult<Self> {
+        Self::on_with((db, pool, pagers, mails), None).await
+    }
+
+    /// [`Self::on`], with `expo` for the pushes to phones.
+    async fn on_with(
+        (db, pool, pagers, mails): (TestPgDatabase, PgPool, PgPool, PgPool),
+        expo: Option<ExpoPushClient>,
     ) -> TestResult<Self> {
         seed(&pool).await?;
         let dashboard = DashboardUrl::new(true, "oneuptime.example.com");
@@ -688,23 +710,25 @@ impl OnCallWorld {
         let feed = feed.with_workspace_messaging(Arc::new(chats.clone()));
         let mail = Mailbox::default();
         let dispatcher_on = |pool: PgPool| {
-            Arc::new(
-                LiveNotificationDispatcher::new(
-                    pool,
-                    Some(mail_service(&email_records, &mail)),
-                    Arc::new(InMemoryTwilioAccounts::new()),
-                    SECRET,
-                    None,
-                )
-                .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>)
-                .with_paging_feed(feed.clone())
-                .with_public_base_url("https://oneuptime.example.com")
-                .with_webhook_ssrf_policy(SsrfPolicy {
-                    allow_private_networks: true,
-                    allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
-                    ..SsrfPolicy::default()
-                }),
+            let dispatcher = LiveNotificationDispatcher::new(
+                pool,
+                Some(mail_service(&email_records, &mail)),
+                Arc::new(InMemoryTwilioAccounts::new()),
+                SECRET,
+                None,
             )
+            .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>)
+            .with_paging_feed(feed.clone())
+            .with_public_base_url("https://oneuptime.example.com")
+            .with_webhook_ssrf_policy(SsrfPolicy {
+                allow_private_networks: true,
+                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+                ..SsrfPolicy::default()
+            });
+            Arc::new(match &expo {
+                Some(expo) => dispatcher.with_expo_push_client(expo.clone()),
+                None => dispatcher,
+            })
         };
         let live = dispatcher_on(pool.clone());
         let pager = dispatcher_on(pagers);
