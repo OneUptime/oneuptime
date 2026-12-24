@@ -54,6 +54,9 @@ pub struct CliError {
 /// Where a project's API keys are made, reset and their expiry read (`KEYS_PAGE`).
 const KEYS_PAGE: &str = "Project Settings → Advanced → API Keys";
 
+/// How the message ends of an address that answered, but not as OneUptime does.
+const NOT_AS_ONEUPTIME: &str = ", not as OneUptime does.";
+
 impl CliError {
     /// Creates a general error with message only.
     pub fn new(message: impl Into<String>) -> Self {
@@ -81,6 +84,20 @@ impl CliError {
             context: ErrorContext::default(),
             retry_after: None,
         }
+    }
+
+    /// An address that took a request for a success, but did not answer it as OneUptime does:
+    /// another web site, or a proxy that asks for a sign-in first. `answered` says how, such as
+    /// `with a web page`. It exits as for a server that cannot be reached, whatever words the
+    /// address holds.
+    pub fn not_from_oneuptime(address: &str, answered: &str) -> Self {
+        Self::new(format!("{address} answered {answered}{NOT_AS_ONEUPTIME}"))
+            .with_exit_code(CliExitCode::GeneralError)
+    }
+
+    /// Whether this is what [`CliError::not_from_oneuptime`] says.
+    pub fn is_not_from_oneuptime(&self) -> bool {
+        self.message.ends_with(NOT_AS_ONEUPTIME)
     }
 
     /// Attaches resource/operation context.
@@ -239,6 +256,12 @@ impl CliError {
         {
             return Some(
                 "If the server's certificate comes from your own certificate authority, put the authority's certificate in a PEM file and set NODE_EXTRA_CA_CERTS to its path."
+                    .to_string(),
+            );
+        }
+        if self.is_not_from_oneuptime() {
+            return Some(
+                "Check the address: it is the one you open OneUptime at, such as https://oneuptime.com. If a proxy in front of it asks for a sign-in, let the CLI's requests through without one."
                     .to_string(),
             );
         }
