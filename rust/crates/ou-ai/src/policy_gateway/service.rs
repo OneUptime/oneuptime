@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_model_hooks::told_to_others::ToldRecord;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -348,7 +349,8 @@ impl PolicyGateway {
         project_id: Uuid,
     ) -> Result<Vec<PolicyActiveIncident>, sqlx::Error> {
         let rows = sqlx::query(
-            r#"SELECT i."_id", i."title", severity."_id" AS "severityId",
+            r#"SELECT i."_id", i."title", i."incidentNumber", i."incidentNumberWithPrefix",
+                      COALESCE(i."isPrivate", FALSE) AS "isPrivate", severity."_id" AS "severityId",
                       severity."name" AS "severityName", severity."slug" AS "severitySlug",
                       severity."order" AS "severityOrder",
                       ARRAY(SELECT link."serviceId" FROM "IncidentService" link
@@ -399,9 +401,18 @@ impl PolicyGateway {
             let ids = |ids: Vec<Uuid>| {
                 (!ids.is_empty()).then(|| ids.iter().map(Uuid::to_string).collect::<Vec<_>>())
             };
+            // The title goes into the reason of a change held back, which people read who may not
+            // read a private incident.
+            let incident = ToldRecord::numbered(
+                "Incident",
+                row.try_get::<Option<&str>, _>("incidentNumberWithPrefix")?,
+                row.try_get::<Option<i32>, _>("incidentNumber")?
+                    .map(i64::from),
+                row.try_get("isPrivate")?,
+            );
             incidents.push(PolicyActiveIncident {
                 id: id.to_string(),
-                title: row.try_get("title")?,
+                title: incident.instead_of_title().or(row.try_get("title")?),
                 severity_name,
                 is_critical: Some(true),
                 service_ids: ids(service_ids),

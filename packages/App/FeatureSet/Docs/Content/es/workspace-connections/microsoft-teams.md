@@ -143,7 +143,7 @@ En OneUptime Cloud, **Enviar prueba** junto a un canal o un chat también requie
 
 ## Resúmenes
 
-La pestaña **Resumen** de **Incidentes** > **Espacio de trabajo** > **Microsoft Teams** (y de **Alertas**) publica un resumen periódico en los canales que nombres: cuántos incidentes o alertas hubo, qué tan rápido se reconocieron y resolvieron, y una lista con enlaces. Un resumen nuevo sale cada semana y cubre los últimos 7 días. Deja **Enviar el primer informe a las** vacío y el primero sale a las 09:00 al comienzo de la semana, el día o el mes siguiente; el formulario dice cuándo.
+La pestaña **Resumen** de **Incidentes** > **Espacio de trabajo** > **Microsoft Teams** (y de **Alertas**) publica un resumen periódico en los canales que nombres: cuántos incidentes o alertas hubo, qué tan rápido se reconocieron y resolvieron, y una lista con enlaces. Un incidente, una alerta o un episodio privado cuenta como cualquier otro, pero la lista solo muestra su número con el enlace, como en `INC-7 (private incident)`: no todos en el canal pueden abrirlo. Un resumen nuevo sale cada semana y cubre los últimos 7 días. Deja **Enviar el primer informe a las** vacío y el primero sale a las 09:00 al comienzo de la semana, el día o el mes siguiente; el formulario dice cuándo.
 
 Un resumen sale según el reloj de su **Zona horaria**, que empieza en la tuya. Mantiene allí su hora del día todo el año: uno configurado para las 09:00 en Berlín sigue saliendo a las 09:00 en Berlín después del cambio de horario de verano, y las fechas de su mensaje también son las de Berlín. Mediante la API, envía `timezone` como nombre de zona horaria IANA, como `Europe/Berlin`. Un resumen creado sin zona horaria toma la del perfil de quien lo creó, o UTC cuando lo crea una clave de API.
 
