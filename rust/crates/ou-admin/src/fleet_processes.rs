@@ -431,7 +431,7 @@ pub struct FleetReading {
     pub own: Option<FleetProcess>,
     /// The global Runners.
     pub runners: Vec<FleetProcess>,
-    /// Valkey's release (`{engine, version}`).
+    /// Valkey's release (`{engine, version}`); `{configured: false}` on a server without one.
     pub valkey: Option<Value>,
 }
 
@@ -459,8 +459,8 @@ pub fn running_processes_answer(reading: FleetReading, now: DateTime<Utc>) -> Va
 }
 
 /// The entries of the hash at `key` (the processes' [`FLEET_PROCESSES_KEY`]),
-/// or why it could not be read; and the release of the Valkey it is in, where
-/// it is in one.
+/// or why it could not be read; and what is said of the Valkey it is in: its
+/// release, or that the server runs without one.
 pub async fn read_processes(
     cache: Option<&dyn CacheBackend>,
     key: &str,
@@ -469,7 +469,10 @@ pub async fn read_processes(
         return (Err("Valkey is not connected.".to_string()), None);
     };
     let release = async {
-        let info = within_time(cache.as_valkey()?.server_info()).await;
+        let Some(valkey) = cache.as_valkey() else {
+            return Some(json!({ "configured": false }));
+        };
+        let info = within_time(valkey.server_info()).await;
         let release = info.ok().and_then(|info| server_release(&info));
         if release.is_none() {
             tracing::debug!("OneUptime Health: could not read the release of Valkey");

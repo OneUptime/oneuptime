@@ -237,6 +237,31 @@ describe("the Enterprise overview's tiles", () => {
     expect(statusOf("/admin/health/redis")).toHaveTextContent("Unreachable");
   });
 
+  test("a server that runs without Valkey has no tile for it, and is never told that one is Unreachable", async () => {
+    mockApiGet.mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          summary: {
+            ...(OVERVIEW["summary"] as JSONObject),
+            redis: { connected: false, configured: false },
+          },
+        },
+        {},
+      ),
+    );
+
+    await renderWith({ kind: "answer", findings: [], isWithoutValkey: true });
+
+    expect(document.querySelector('a[href="/admin/health/redis"]')).toBeNull();
+    expect(screen.getAllByRole("link")).toHaveLength(7);
+
+    cleanup();
+    await renderWith({ kind: "failed" });
+
+    expect(statusOf("/admin/health/redis")).toHaveTextContent("Not known");
+  });
+
   test.each([
     ["outside the landing page", null],
     ["when what needs attention could not be read", { kind: "failed" }],
