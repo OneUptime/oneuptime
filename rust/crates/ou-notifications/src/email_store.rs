@@ -23,6 +23,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::email_log::{js_slice, EmailLogRow, MAX_EMAIL_STATUS_MESSAGE_LENGTH};
+use crate::email_logos::MAX_LOGO_FILE_BYTES;
 use crate::email_settings::ServerEmailSettings;
 use crate::email_templates::EmailBranding;
 use crate::handlebars::is_js_space;
@@ -104,9 +105,9 @@ pub trait EmailStore: NotificationRecords {
         false
     }
 
-    /// Reads a status page's logo bytes (`StatusPage.logoFileId` -> `File.file`) when the
-    /// status page is not archived and the file belongs to the same project
-    /// (`StatusPageEmailLogo.isLogoServed` + `StatusPageCarriedLogo`, `A4-T3-11`).
+    /// The file of a status page's logo as it was uploaded, when the status page is not archived
+    /// and the file belongs to the same project (`StatusPageEmailLogo.isLogoServed` +
+    /// `StatusPageCarriedLogo`, `A4-T3-11`).
     async fn status_page_logo_bytes(
         &self,
         _status_page_id: &str,
@@ -529,7 +530,7 @@ impl EmailStore for PgEmailStore {
         let Ok(page_uuid) = Uuid::parse_str(status_page_id.trim()) else {
             return Ok(None);
         };
-        let bytes: Option<Vec<u8>> = sqlx::query_scalar(
+        sqlx::query_scalar(
             r#"
             SELECT f."file"
             FROM "StatusPage" sp
@@ -540,14 +541,15 @@ impl EmailStore for PgEmailStore {
             WHERE sp."_id" = $1
               AND sp."deletedAt" IS NULL
               AND COALESCE(sp."isArchived", false) = false
+              AND octet_length(f."file") BETWEEN 1 AND $2
             LIMIT 1
             "#,
         )
         .bind(page_uuid)
+        .bind(MAX_LOGO_FILE_BYTES as i64)
         .fetch_optional(pool)
         .await
-        .map_err(|err| DbError::Database(err.to_string()))?;
-        Ok(bytes.filter(|b| !b.is_empty() && b.len() <= MAX_CARRIED_LOGO_BYTES))
+        .map_err(|err| DbError::Database(err.to_string()))
     }
 }
 

@@ -29,6 +29,7 @@ ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-home.workspace = true
 ou-jobs.workspace = true
+ou-notifications = { version = "18.8.0", path = "../../crates/ou-notifications" }
 ou-ops.workspace = true
 ou-oracle-reader.workspace = true
 ou-probe.workspace = true
