@@ -5240,6 +5240,7 @@ dependencies = [
  "bytes",
  "chrono",
  "fred",
+ "futures",
  "hex",
  "hmac 0.12.1",
  "ou-blob",

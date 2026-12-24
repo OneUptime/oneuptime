@@ -12,6 +12,7 @@ workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 fred.workspace = true
+futures.workspace = true
 hex.workspace = true
 hmac.workspace = true
 ou-blob.workspace = true
@@ -35,6 +36,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
+ou-cache = { workspace = true, features = ["testing"] }
 # What a test seeds and reads to see that a resource it makes took its project's rules.
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 # The tests run over Node's PostgreSQL tables, each in a database of its own
