@@ -12,6 +12,7 @@ use crate::email_service::EmailSendError;
 use crate::messaging_push::{is_whatsapp_not_now, MessagingError, SignedWebhookDelivery};
 use crate::slack::SlackError;
 use crate::teams::TeamsError;
+use crate::tries::Failure;
 use crate::voice_sms::{twilio_error_code, TelephonyError};
 use crate::webhook_target::RefusedTarget;
 
@@ -29,11 +30,19 @@ pub enum AnotherTry {
 impl AnotherTry {
     /// After an answer with the HTTP status `status`.
     pub const fn after_status(status: u16) -> Self {
-        match status {
-            // What stands between was given no answer in time: the provider may have taken it.
-            504 => Self::Seldom,
-            408 | 425 | 429 | 500..=599 => Self::Soon,
-            _ => Self::Never,
+        match Failure::of_status(status) {
+            Some(failure) => Self::after(failure),
+            None => Self::Never,
+        }
+    }
+
+    /// After the last of the tries at once ([`WayOut`](crate::tries::WayOut)) ended with
+    /// `failure`.
+    pub const fn after(failure: Failure) -> Self {
+        match failure {
+            Failure::NotTaken | Failure::Failed => Self::Soon,
+            // It may have been taken.
+            Failure::TimedOut | Failure::Unanswered => Self::Seldom,
         }
     }
 
@@ -205,10 +214,6 @@ impl TeamsError {
             | Self::InvalidBotToken(_)
             | Self::TokenExchange(_) => AnotherTry::Never,
             Self::SignInNotAnswered(_) => AnotherTry::Soon,
-            // Two messages to one conversation at the same moment: the second has to wait.
-            Self::Api {
-                status_code: 412, ..
-            } => AnotherTry::Soon,
             Self::Api { status_code, .. } => AnotherTry::after_status(*status_code),
             Self::Transport(_) => AnotherTry::Seldom,
         }

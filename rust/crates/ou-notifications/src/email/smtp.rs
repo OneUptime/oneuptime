@@ -569,9 +569,10 @@ pub struct SmtpRetries {
 
 impl Default for SmtpRetries {
     fn default() -> Self {
+        let tries = WayOut::Smtp.tries();
         Self {
-            attempts: 3,
-            base_delay: Duration::from_secs(1),
+            attempts: tries.most,
+            base_delay: tries.first_wait,
         }
     }
 }
