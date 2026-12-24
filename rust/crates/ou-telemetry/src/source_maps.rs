@@ -1389,20 +1389,26 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_section_is_read_wherever_it_starts() -> Result<(), Box<dyn std::error::Error>> {
-        let sections = [0, 1_000_000]
-            .map(|line| json!({ "offset": { "line": line, "column": 0 }, "map": fixture_map() }));
-        let map = json!({ "version": 3, "sections": sections });
+        let map_until = |line: u32| {
+            let sections = [0, line].map(
+                |line| json!({ "offset": { "line": line, "column": 0 }, "map": fixture_map() }),
+            );
+            json!({ "version": 3, "sections": sections })
+        };
+        // The code that reads a map is loaded by the first one, and is no memory that the map takes.
+        parsed("main.abc123.js", &map_until(1))?;
+        let map = map_until(4_000_000);
         let before = ou_testkit::most_memory_kb()?;
         let maps = [parsed("main.abc123.js", &map)?];
         let took = ou_testkit::most_memory_kb()? - before;
         assert!(took < 8_000, "{took} kB");
 
-        for line in [1, 1_000_001] {
+        for line in [1, 4_000_001] {
             let resolved = resolve_one(frame("main.abc123.js", line, Some(46)), &maps)?;
             assert_eq!(resolved.original_line_number, Some(6), "{line}");
         }
         // The lines between the sections, and those after the last, have no mapping.
-        for line in [2, 1_000_000, 1_000_002, u32::MAX] {
+        for line in [2, 4_000_000, 4_000_002, u32::MAX] {
             let resolved = resolve_one(frame("main.abc123.js", line, Some(46)), &maps)?;
             assert!(!resolved.resolved, "{line}");
         }
