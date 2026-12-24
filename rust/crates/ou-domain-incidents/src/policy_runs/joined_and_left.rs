@@ -327,8 +327,8 @@ async fn read_memberships(
     Ok(memberships.collect())
 }
 
-/// Every rule that pages them now, the rules of a policy together and in their order. Who is on
-/// call is read off each schedule's roster, as its hand-offs keep it.
+/// Every rule that pages them now, the rules of a policy together and in their order; an archived
+/// policy pages nobody. Who is on call is read off each schedule's roster, as its hand-offs keep it.
 async fn read_rules_that_page(
     pool: &PgPool,
     joined: &MemberJoined,
@@ -362,6 +362,7 @@ async fn read_rules_that_page(
              ON rule."_id" = path."ruleId" AND rule."deletedAt" IS NULL
            JOIN "OnCallDutyPolicy" policy
              ON policy."_id" = rule."onCallDutyPolicyId" AND policy."deletedAt" IS NULL
+            AND NOT policy."isArchived"
            ORDER BY policy."name", policy."_id", rule."order" NULLS LAST, rule."_id",
                     path."scheduleName""#,
     )
