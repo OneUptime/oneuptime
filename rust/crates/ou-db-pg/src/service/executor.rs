@@ -8,10 +8,10 @@ use crate::metadata::{find_column, find_relation, join_table_columns};
 use crate::metrics::{record_pg_query_result, PgPoolWaiters};
 use crate::props::{DbError, InteractionProps};
 use crate::query::{
-    compile_m2m_batch_read, decode_bytea_value, decode_pg_bytea_hex, encode_bytea_wire,
-    extract_uuid, is_virtual_column, quote_ident, quote_table_ident, select_column_sql,
-    unwrap_typed_wire_scalar, validate_uuid, CompiledSql, ParamBinder, ScopedQueryBranch,
-    SelectPlan, SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS,
+    compile_m2m_batch_read, decode_bytea_value, decode_pg_bytea_hex, extract_uuid,
+    is_virtual_column, quote_ident, quote_table_ident, select_column_sql, unwrap_typed_wire_scalar,
+    validate_uuid, CompiledSql, ParamBinder, ScopedQueryBranch, SelectPlan, SortItem, SqlParam,
+    COUNT_BY_GROUP_MAX_GROUPS,
 };
 use crate::query_timeout::{CancelOnTimeoutPool, TimedTransaction};
 use crate::read_replica::ReplicaReads;
@@ -23,7 +23,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures::TryStreamExt as _;
 use ou_runtime::app_metrics::database::DbPoolRole;
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
-use ou_wire::read_stored_json;
+use ou_wire::{hold_bytes, read_stored_json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Connection, PgPool};
@@ -649,9 +649,8 @@ pub fn bind_sqlx_params<'q>(
     q
 }
 
-/// Converts PostgreSQL `row_to_json` hex-encoded `bytea` values (`"\\x..."`) back into Node's
-/// `JSONFunctions` `Buffer` wire form (`{"_type": "Buffer", "value": {"type": "Buffer", "data": [...]}}`)
-/// (#14303).
+/// Converts PostgreSQL `row_to_json` hex-encoded `bytea` values (`"\\x..."`) into a `Buffer` as the
+/// server holds it ([`hold_bytes`]).
 fn decode_bytea_row(table: &PgTableDescriptor, row: &mut PgRow) {
     for col in table.columns() {
         if col.sql_type != "bytea" {
@@ -661,13 +660,12 @@ fn decode_bytea_row(table: &PgTableDescriptor, row: &mut PgRow) {
             continue;
         };
         if let Some(bytes) = decode_pg_bytea_hex(raw) {
-            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+            row.insert(col.name.to_string(), hold_bytes(&bytes));
         }
     }
 }
 
-/// Converts valid non-empty base64 string values on `bytea` columns into Node's `JSONFunctions`
-/// `Buffer` wire form before hooks run so scanning hooks (`FileHooks`) scan the exact decoded
+/// Converts valid non-empty base64 string values on `bytea` columns into a `Buffer` before hooks run so scanning hooks (`FileHooks`) scan the exact decoded
 /// bytes that `PgService` will store (#14303). Empty strings and malformed values are left as-is
 /// for hooks and `bind_column_value` to handle.
 pub(super) fn normalize_bytea_base64_for_hooks(table: &PgTableDescriptor, row: &mut PgRow) {
@@ -682,7 +680,7 @@ pub(super) fn normalize_bytea_base64_for_hooks(table: &PgTableDescriptor, row: &
             continue;
         }
         if let Ok(bytes) = decode_bytea_value(col.name, &Value::String(encoded.to_string())) {
-            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+            row.insert(col.name.to_string(), hold_bytes(&bytes));
         }
     }
 }
@@ -695,8 +693,7 @@ pub(super) fn is_rule_switch_on(table: &PgTableDescriptor, data: &PgRow) -> bool
 }
 
 /// Normalizes any remaining valid string values on `bytea` columns (such as `""` or base64 written
-/// by a hook) into Node's `JSONFunctions` `Buffer` wire form right before storage so the returned
-/// record matches what Postgres reads back (#14303).
+/// by a hook) into a `Buffer` right before storage so the returned record matches what Postgres reads back (#14303).
 pub(super) fn normalize_bytea_for_wire(table: &PgTableDescriptor, row: &mut PgRow) {
     for col in table.columns() {
         if col.sql_type != "bytea" {
@@ -706,7 +703,7 @@ pub(super) fn normalize_bytea_for_wire(table: &PgTableDescriptor, row: &mut PgRo
             continue;
         };
         if let Ok(bytes) = decode_bytea_value(col.name, &Value::String(encoded.to_string())) {
-            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+            row.insert(col.name.to_string(), hold_bytes(&bytes));
         }
     }
 }

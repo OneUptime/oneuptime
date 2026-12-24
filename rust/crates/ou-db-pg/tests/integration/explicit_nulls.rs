@@ -5,11 +5,12 @@
 //! was written on fit for the next value.
 
 use ou_db_pg::{
-    bind_sqlx_params, compile_insert, compile_update, encode_bytea_wire, is_virtual_column,
-    InteractionProps, PgRow, PgService, PgServiceConfig, PlanType, ScopedQueryBranch,
-    SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    bind_sqlx_params, compile_insert, compile_update, is_virtual_column, InteractionProps, PgRow,
+    PgService, PgServiceConfig, PlanType, ScopedQueryBranch, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_schema_ir::{find_pg_table, pg_tables, PgTableDescriptor};
+use ou_wire::hold_bytes;
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
@@ -154,7 +155,7 @@ async fn one_connection_stores_a_null_and_a_value_in_turn() -> TestResult {
             "decimal" => json!(4.5),
             "timestamptz" => json!("2026-01-02T03:04:05.000Z"),
             "jsonb" => json!({ "a": [1] }),
-            "bytea" => encode_bytea_wire(b"text"),
+            "bytea" => hold_bytes(b"text"),
             "varchar" | "text" => json!("text"),
             other => return Err(format!("no value for a column of type {other}").into()),
         };

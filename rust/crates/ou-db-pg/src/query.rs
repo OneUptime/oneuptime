@@ -39,8 +39,8 @@ mod where_clause;
 use values::value_to_plain_string;
 use values::{bind_column_array, bind_compared_value};
 pub use values::{
-    bind_column_value, decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex,
-    encode_bytea_wire, unwrap_typed_wire_scalar, written_boolean,
+    bind_column_value, decode_bytea_value, decode_pg_bytea_hex, unwrap_typed_wire_scalar,
+    written_boolean,
 };
 pub use where_clause::{
     compile_branches_where, OwnerTables, ScopePredicate, ScopedQueryBranch, WhereOptions,
@@ -3084,14 +3084,10 @@ mod tests {
 
         // 1. JSONFunctions Buffer form -> SqlParam::Bytes
         let png_bytes: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-        let buffer_wire = encode_bytea_wire(&png_bytes);
-        assert_eq!(
-            buffer_wire,
-            json!({
-                "_type": "Buffer",
-                "value": { "type": "Buffer", "data": [137, 80, 78, 71, 13, 10, 26, 10] }
-            })
-        );
+        let buffer_wire = json!({
+            "_type": "Buffer",
+            "value": { "type": "Buffer", "data": [137, 80, 78, 71, 13, 10, 26, 10] }
+        });
         let mut b = ParamBinder::new();
         assert_eq!(bind_column_value(file_col, &buffer_wire, &mut b)?, "$1");
         // 2. Standard base64 with padding, unpadded, whitespace-wrapped, URL-safe, and empty.
@@ -3104,10 +3100,7 @@ mod tests {
             "$3"
         );
         assert_eq!(bind_column_value(file_col, &json!(""), &mut b)?, "$4");
-        assert_eq!(
-            bind_column_value(file_col, &encode_bytea_wire(&[]), &mut b)?,
-            "$5"
-        );
+        assert_eq!(bind_column_value(file_col, &hold_bytes(&[]), &mut b)?, "$5");
         assert_eq!(bind_column_value(file_col, &Value::Null, &mut b)?, "$6");
         assert_eq!(
             b.into_params(),
