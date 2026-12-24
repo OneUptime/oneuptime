@@ -21,6 +21,7 @@ export interface ComponentProps {
   highlightedUserId: string | null;
   onToggleHighlight: (userId: string) => void;
   showOverrideKey: boolean;
+  showPolicyKey: boolean;
   showGapKey: boolean;
 }
 
@@ -125,6 +126,17 @@ const TimelineLegend: FunctionComponent<ComponentProps> = (
             </span>
             {translator.translateText(
               "Covering someone else's shift (the struck-through name underneath)",
+            )}
+          </span>
+        )}
+        {props.showPolicyKey && (
+          <span
+            className="inline-flex items-center gap-1.5"
+            data-testid="timeline-policy-key"
+          >
+            <span className="inline-block h-2 w-4 rounded-sm bg-indigo-50 ring-1 ring-inset ring-indigo-200" />
+            {translator.translateText(
+              "Paged by the named policy only, because of an override of its own",
             )}
           </span>
         )}

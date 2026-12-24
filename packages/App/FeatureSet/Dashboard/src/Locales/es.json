@@ -36330,6 +36330,7 @@
   "Paged as observers: their answer only says they've seen it": "Avisados como observadores: su respuesta solo dice que lo han visto",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "Se avisa en cuanto se activa esta política. Puedes añadir más niveles de escalado más adelante.",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "Se notifica automáticamente cuando se activan las reglas de consumo rápido o lento de este SLO. Déjalo en blanco para configurarlo más adelante.",
+  "Paged by the named policy only, because of an override of its own": "Solo recibe avisos de la política indicada, por una sustitución propia de esa política",
   "Paged by {{policy}}": "Avisado por {{policy}}",
   "Paged directly": "Avisado directamente",
   "Paged first": "Avisados primero",

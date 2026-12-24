@@ -36330,6 +36330,7 @@
   "Paged as observers: their answer only says they've seen it": "استُدعوا كمتابعين: يفيد ردهم فقط بأنهم رأوه",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "يُستدعى فور تشغيل هذه السياسة. يمكنك إضافة مزيد من مستويات التصعيد لاحقًا.",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "يتم الاستدعاء تلقائيًا عند تفعيل قواعد معدل الاستهلاك السريع أو البطيء لهذا الـ SLO. اتركه فارغًا للتكوين لاحقًا.",
+  "Paged by the named policy only, because of an override of its own": "يُستدعى من السياسة المذكورة وحدها، بسبب تجاوز خاص بها",
   "Paged by {{policy}}": "استدعته {{policy}}",
   "Paged directly": "استُدعي مباشرة",
   "Paged first": "يُستدعون أولًا",

@@ -36330,6 +36330,7 @@
   "Paged as observers: their answer only says they've seen it": "Opgeroepen als waarnemers: hun antwoord zegt alleen dat ze het hebben gezien",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "Worden opgeroepen zodra dit beleid wordt geactiveerd. U kunt later meer escalatieniveaus toevoegen.",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "Wordt automatisch opgeroepen wanneer de snelle of langzame verbruikssnelheidsregels van deze SLO afgaan. Laat leeg om oproepen later in te stellen.",
+  "Paged by the named policy only, because of an override of its own": "Wordt alleen door het genoemde beleid opgeroepen, vanwege een eigen overschrijving van dat beleid",
   "Paged by {{policy}}": "Opgeroepen door {{policy}}",
   "Paged directly": "Direct opgeroepen",
   "Paged first": "Eerst opgeroepen",

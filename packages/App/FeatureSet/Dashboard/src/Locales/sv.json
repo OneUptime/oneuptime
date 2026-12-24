@@ -36330,6 +36330,7 @@
   "Paged as observers: their answer only says they've seen it": "Larmade som observatörer: deras svar säger bara att de har sett det",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "Larmas så snart den här policyn utlöses. Du kan lägga till fler eskaleringsnivåer senare.",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "Larmas automatiskt när denna SLO:s snabba eller långsamma förbrukningstaktsregler utlöses. Lämna tomt för att konfigurera senare.",
+  "Paged by the named policy only, because of an override of its own": "Larmas bara av den angivna policyn, på grund av policyns egen åsidosättning",
   "Paged by {{policy}}": "Larmad av {{policy}}",
   "Paged directly": "Larmad direkt",
   "Paged first": "Larmas först",

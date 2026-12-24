@@ -36330,6 +36330,7 @@
   "Paged as observers: their answer only says they've seen it": "पर्यवेक्षकों के रूप में बुलाए गए: उनका जवाब केवल बताता है कि उन्होंने इसे देख लिया है",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "यह नीति ट्रिगर होते ही इन्हें सूचित किया जाता है। आप बाद में और एस्केलेशन स्तर जोड़ सकते हैं।",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "इस SLO के तेज़ या धीमे बर्न रेट नियम सक्रिय होने पर स्वचालित रूप से पेज किया जाता है। बाद में सेट करने के लिए खाली छोड़ें।",
+  "Paged by the named policy only, because of an override of its own": "केवल बताई गई नीति इन्हें पेज करती है, उसके अपने ओवरराइड के कारण",
   "Paged by {{policy}}": "{{policy}} द्वारा पेज किया गया",
   "Paged directly": "सीधे पेज किया गया",
   "Paged first": "पहले पेज किए जाते हैं",

@@ -36330,6 +36330,7 @@
   "Paged as observers: their answer only says they've seen it": "관찰자로 호출됨: 응답은 봤다는 뜻일 뿐입니다",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "이 정책이 트리거되면 바로 알림을 받습니다. 에스컬레이션 단계는 나중에 더 추가할 수 있습니다.",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "이 SLO의 빠른 또는 느린 소진율 규칙이 발동하면 자동으로 호출합니다. 나중에 구성하려면 비워 두세요.",
+  "Paged by the named policy only, because of an override of its own": "표시된 정책에서만 호출(해당 정책의 재정의 때문)",
   "Paged by {{policy}}": "{{policy}} 정책으로 호출됨",
   "Paged directly": "직접 호출됨",
   "Paged first": "먼저 호출",

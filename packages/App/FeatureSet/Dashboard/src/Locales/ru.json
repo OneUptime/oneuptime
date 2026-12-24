@@ -36330,6 +36330,7 @@
   "Paged as observers: their answer only says they've seen it": "Вызваны как наблюдатели: их ответ лишь говорит, что они это видели",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "Оповещаются сразу, как только срабатывает эта политика. Другие уровни эскалации можно добавить позже.",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "Вызывается автоматически при срабатывании быстрых или медленных правил скорости расхода этого SLO. Оставьте пустым, чтобы настроить позже.",
+  "Paged by the named policy only, because of an override of its own": "Вызывается только указанной политикой из-за её собственного переопределения",
   "Paged by {{policy}}": "Вызван через {{policy}}",
   "Paged directly": "Вызван напрямую",
   "Paged first": "Вызываются первыми",

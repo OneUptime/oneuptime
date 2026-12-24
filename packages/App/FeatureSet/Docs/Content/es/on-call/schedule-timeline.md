@@ -32,6 +32,7 @@ Un equipo es propietario de una programación cuando figura en la página **Prop
 | Una barra | Un turno: quién está de guardia, desde cuándo y hasta cuándo. Una persona tiene el mismo color en todas las programaciones. |
 | Una barra atenuada | Un turno pasado. |
 | Una barra marcada con **⇄** | Una sustitución: alguien cubre un turno. El carril fino de debajo nombra a la persona cuyo turno se cubre, tachada. |
+| Una barra fina con el nombre de una política | Varias políticas de guardia usan esta programación y esa política tiene una sustitución propia: avisa a esta persona, mientras que las demás avisan a quien está de guardia en la fila. |
 | Un bloque ámbar rayado | Un hueco de cobertura: nadie está de guardia. Una alerta que escala a esa programación no avisa entonces a nadie. Una programación que cubre solo las horas activas de sus capas tiene huecos solo dentro de esas horas. |
 | La línea roja | Ahora. |
 | La línea bajo el nombre de una programación | Quién está de guardia ahora, o **Nadie de guardia ahora**. Una programación fuera de su [horario de guardia](/docs/on-call/schedules#horario-de-guardia) dice **Fuera de horario**. |
@@ -61,7 +62,7 @@ Debajo de la cuadrícula, **De guardia esta semana** (**De guardia este mes** en
 | Se aplica a | Regla |
 | --- | --- |
 | Permisos | Los mismos permisos y restricciones por etiqueta que **Programaciones de guardia**, además del permiso para leer las capas de las programaciones. |
-| Sustituciones | A quién cubre una sustitución solo lo ven quienes pueden leer las sustituciones de usuario. Los demás siguen viendo a quién se avisa. |
+| Sustituciones | A quién cubre una sustitución solo lo ven quienes pueden leer las sustituciones de usuario. La barra fina de una política requiere además permiso para leer esa política. Los demás siguen viendo quién está de guardia. |
 | Número de programaciones | Hasta 250 programaciones a la vez, ordenadas por nombre. La página **Programaciones de guardia** de un equipo la limita a las programaciones de ese equipo. |
 | Plan | En OneUptime Cloud, la línea de tiempo necesita el plan **Growth**, como las programaciones de guardia. |
 

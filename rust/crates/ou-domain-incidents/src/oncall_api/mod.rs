@@ -82,8 +82,8 @@ use crate::schedule_layers_save::{
     parse_save_layers_request, plan_save_layers, unchanged_request, ScheduleLayersSavePlan,
 };
 use crate::schedule_math::{
-    group_events_into_timeline_shifts, schedule_on_call_hours, ScheduleLayersSaveUtil,
-    ScheduleResolution, TimelineShift, UserOverrideRecord, UtcInterval,
+    schedule_on_call_hours, ScheduleLayersSaveUtil, ScheduleResolution, TimelineShift,
+    UserOverrideRecord, UtcInterval,
 };
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
