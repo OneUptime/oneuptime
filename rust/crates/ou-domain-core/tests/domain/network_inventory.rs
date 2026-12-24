@@ -485,7 +485,7 @@ fn every_route() -> Vec<Route> {
         post_route("/api/network-traffic/usage-appliances", json!({}), false),
         post_route(
             "/api/network-traffic/link-appliance",
-            json!({ "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE }),
+            json!({ "deviceSerial": "Q2XX-0001", "networkDeviceId": DEVICE_CORE }),
             true,
         ),
         post_route(
@@ -729,6 +729,7 @@ const INVENTORY_SUMMARIES: [(&str, &str); 7] = [
 fn reads_postgres_inventory(uri: &str) -> bool {
     uri.starts_with("/api/kubernetes-resource/")
         || uri == "/api/cloud-resource/app-platforms-summary"
+        || uri == "/api/network-traffic/usage-appliances"
         || uri.starts_with("/api/proxmox-resource/remove-node/")
         || (uri.starts_with("/api/host/")
             && (uri.ends_with("/try-collector-config-again")
@@ -2022,105 +2023,46 @@ async fn the_traffic_read_from_clickhouse_is_not_answered_here() -> TestResult {
     Ok(())
 }
 
-/// The linked appliances are offered per project, by their ids in lower
-/// case.
+/// What a request about a device's appliance has to name, asked before anything is read
+/// (`appliance_link_pg_ch` tests the rest).
 #[tokio::test]
-async fn the_linked_appliances_are_the_projects_own() -> TestResult {
+async fn an_appliance_is_named_by_its_serial_number_and_a_device_by_its_id() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    for (project, appliance, linked) in [
-        (PROJECT, "Q2XX-0001", DEVICE_CORE),
-        (PROJECT, "Q2XX-0002", DEVICE_EDGE),
-        (OTHER_PROJECT, "Q2XX-0009", DEVICE_ELSEWHERE),
-    ] {
-        fx.store
-            .set_linked_appliance(project, appliance, Some(linked.to_string()))
-            .await?;
-    }
-    let appliances = fx
-        .post("/api/network-traffic/usage-appliances")
-        .by_member()
-        .send()
-        .await?;
-    appliances.assert_ok();
-    let serials: Vec<String> = by("serial", &appliances.json["appliances"])
-        .into_iter()
-        .filter_map(|v| v["serial"].as_str().map(str::to_string))
-        .collect();
-    assert_eq!(
-        serials,
-        vec!["Q2XX-0001".to_string(), "Q2XX-0002".to_string()]
-    );
-    assert_eq!(appliances.json["total"], 2);
-    assert_eq!(appliances.json["matching"], 2);
-    Ok(())
-}
-
-/// Linking files an appliance under a device of the project; unlinking
-/// forgets it, whatever the case of its id.
-#[tokio::test]
-async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    let link = fx
-        .post("/api/network-traffic/link-appliance")
-        .by_owner()
-        .json(json!({ "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE.to_uppercase() }))
-        .send()
-        .await?;
-    link.assert_ok();
-    assert_eq!(
-        link.json,
-        json!({ "deviceSerial": "Q2XX-0001", "isRefiled": true })
-    );
-    assert_eq!(
-        fx.store.list_linked_appliances(PROJECT).await?,
-        [json!({ "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE })]
-    );
-    let unlink = fx
-        .post("/api/network-traffic/unlink-appliance")
-        .by_owner()
-        .json(json!({ "networkDeviceId": DEVICE_CORE }))
-        .send()
-        .await?;
-    unlink.assert_ok();
-    assert_eq!(
-        unlink.json,
-        json!({ "deviceSerial": "Q2XX-0001", "isRefiled": true })
-    );
-    assert!(fx.store.list_linked_appliances(PROJECT).await?.is_empty());
-
+    let no_device = "networkDeviceId is not a valid ID";
+    let no_serial = "deviceSerial is not a serial number";
     for (route, body, message) in [
-        ("link-appliance", json!({}), "networkDeviceId is required."),
+        ("usage-appliances", json!({}), no_device),
+        (
+            "usage-appliances",
+            json!({ "networkDeviceId": DEVICE_CORE, "search": 5 }),
+            "search must be text",
+        ),
         (
             "link-appliance",
             json!({ "deviceSerial": "Q2XX-0001" }),
-            "networkDeviceId is required.",
+            no_device,
         ),
         (
             "link-appliance",
             json!({ "deviceSerial": "Q2XX-0001", "networkDeviceId": "x" }),
-            "Invalid networkDeviceId.",
+            no_device,
         ),
         (
             "link-appliance",
             json!({ "deviceSerial": "  ", "networkDeviceId": DEVICE_CORE }),
-            "deviceSerial is not a serial number",
+            no_serial,
         ),
         (
             "link-appliance",
             json!({ "deviceSerial": "bad serial!", "networkDeviceId": DEVICE_CORE }),
-            "deviceSerial is not a serial number",
+            no_serial,
         ),
-        (
-            "unlink-appliance",
-            json!({}),
-            "networkDeviceId is required.",
-        ),
+        ("unlink-appliance", json!({}), no_device),
         (
             "unlink-appliance",
             json!({ "networkDeviceId": "x" }),
-            "Invalid networkDeviceId.",
+            no_device,
         ),
     ] {
         fx.post(&format!("/api/network-traffic/{route}"))
@@ -2130,25 +2072,6 @@ async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
             .await?
             .assert_error(StatusCode::BAD_REQUEST, message);
     }
-    Ok(())
-}
-
-/// An appliance is linked only to a device of the caller's project: Node
-/// reads the device by project and id first
-/// (`NetworkControllerApplianceLink.findDevice`).
-#[tokio::test]
-async fn an_appliance_is_never_linked_to_another_projects_device() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    for missing in [DEVICE_ELSEWHERE, "0d000000-0000-4000-8000-0000000000ff"] {
-        fx.post("/api/network-traffic/link-appliance")
-            .by_owner()
-            .json(json!({ "applianceId": "Q2XX-0001", "networkDeviceId": missing }))
-            .send()
-            .await?
-            .assert_error(StatusCode::NOT_FOUND, "Network device not found");
-    }
-    assert!(fx.store.list_linked_appliances(PROJECT).await?.is_empty());
     Ok(())
 }
 

@@ -30,6 +30,7 @@ use crate::custom_domains::LiveDomainVerifier;
 use crate::github::LiveGitHubClient;
 use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 use crate::monitor_uptime::{Span, StatusPeriod};
+use crate::network_controller::store::cluster_of;
 #[cfg(any(test, feature = "testkit"))]
 use crate::not_served::NotServed;
 #[cfg(any(test, feature = "testkit"))]
@@ -160,6 +161,8 @@ pub struct CoreDomainConfig {
     pub open_source_deployment_webhook_url: Option<String>,
     /// Operator Slack incoming webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_*`, #14691).
     pub operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks,
+    /// The cluster the telemetry's tables are on (`CLICKHOUSE_CLUSTER_NAME`).
+    pub clickhouse_cluster: String,
 }
 
 /// What `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` hold (Node's
@@ -259,6 +262,7 @@ impl std::fmt::Debug for CoreDomainConfig {
                     .map(|_| REDACTED),
             )
             .field("operator_slack", &self.operator_slack)
+            .field("clickhouse_cluster", &self.clickhouse_cluster)
             .finish()
     }
 }
@@ -294,6 +298,7 @@ impl Default for CoreDomainConfig {
             sending_environment: SendingEnvironment::from_env(&EnvSource::new(), true),
             open_source_deployment_webhook_url: None,
             operator_slack: ou_notifications::operator_slack::OperatorSlackWebhooks::default(),
+            clickhouse_cluster: cluster_of(&EnvSource::new()),
         }
     }
 }

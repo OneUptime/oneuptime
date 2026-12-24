@@ -945,8 +945,6 @@ pub trait NetworkInventoryStore: Send + Sync {
         project_id: &str,
         device_id: &str,
     ) -> Result<Option<NetworkDeviceRecord>, DomainError>;
-    /// Saves a network device.
-    async fn upsert_network_device(&self, device: NetworkDeviceRecord) -> Result<(), DomainError>;
     /// Lists network sites in a project.
     async fn list_network_sites(
         &self,
@@ -1010,13 +1008,6 @@ pub trait NetworkInventoryStore: Send + Sync {
         }
         Ok(deleted)
     }
-    /// Maps `NetworkControllerConnection._id` -> `name` for `project_id` (`#14157`).
-    async fn list_controller_connection_names(
-        &self,
-        _project_id: &str,
-    ) -> Result<HashMap<String, String>, DomainError> {
-        Ok(HashMap::new())
-    }
     /// The cloud VM a host is (`CloudHostMachineJSON`, `#14156`): Postgres links them as Node's
     /// `CloudHostLinks` does (`cloud_host_links`); a store without the cloud inventory knows only
     /// the resource a host record names.
@@ -1065,15 +1056,6 @@ pub trait NetworkInventoryStore: Send + Sync {
     async fn upsert_discovery_import(
         &self,
         job: NetworkDiscoveryImportRecord,
-    ) -> Result<(), DomainError>;
-    /// Lists linked traffic appliances in a project.
-    async fn list_linked_appliances(&self, project_id: &str) -> Result<Vec<Value>, DomainError>;
-    /// Links or unlinks a traffic appliance in a project.
-    async fn set_linked_appliance(
-        &self,
-        project_id: &str,
-        appliance_id: &str,
-        device_id: Option<String>,
     ) -> Result<(), DomainError>;
     /// Lists hosts in a project.
     async fn list_hosts(&self, project_id: &str) -> Result<Vec<HostRecord>, DomainError>;
@@ -1463,7 +1445,7 @@ mod coverage_push_tests {
             .await?
             .is_empty());
 
-        // NetworkInventoryStore defaults (empty sites sorting, controller names, cloud streaming NotFound, metrics context)
+        // NetworkInventoryStore defaults (empty sites sorting, cloud streaming NotFound, metrics context)
         let s1 = NetworkSiteRecord {
             id: "site-b".to_string(),
             project_id: pid.to_string(),
@@ -1487,10 +1469,6 @@ mod coverage_push_tests {
         let empty_sites = store.list_empty_network_sites(pid).await?;
         assert_eq!(empty_sites.len(), 2);
         assert_eq!(empty_sites[0].1, "Alpha");
-        assert!(store
-            .list_controller_connection_names(pid)
-            .await?
-            .is_empty());
 
         // Cloud streaming NotFound defaults
         assert!(store
@@ -2004,12 +1982,6 @@ mod coverage_push_tests {
         ) -> Result<Option<NetworkDeviceRecord>, DomainError> {
             self.0.get_network_device(project_id, device_id).await
         }
-        async fn upsert_network_device(
-            &self,
-            device: NetworkDeviceRecord,
-        ) -> Result<(), DomainError> {
-            self.0.upsert_network_device(device).await
-        }
         async fn list_network_sites(
             &self,
             project_id: &str,
@@ -2040,22 +2012,6 @@ mod coverage_push_tests {
             job: NetworkDiscoveryImportRecord,
         ) -> Result<(), DomainError> {
             self.0.upsert_discovery_import(job).await
-        }
-        async fn list_linked_appliances(
-            &self,
-            project_id: &str,
-        ) -> Result<Vec<Value>, DomainError> {
-            self.0.list_linked_appliances(project_id).await
-        }
-        async fn set_linked_appliance(
-            &self,
-            project_id: &str,
-            appliance_id: &str,
-            device_id: Option<String>,
-        ) -> Result<(), DomainError> {
-            self.0
-                .set_linked_appliance(project_id, appliance_id, device_id)
-                .await
         }
         async fn list_hosts(&self, project_id: &str) -> Result<Vec<HostRecord>, DomainError> {
             self.0.list_hosts(project_id).await
@@ -2412,14 +2368,6 @@ mod coverage_push_tests {
             .request_packet_capture_stop(pid, "pc1", 1_700_000_000_000)
             .await?;
 
-        bare.upsert_network_device(NetworkDeviceRecord {
-            id: "nd1".into(),
-            project_id: pid.into(),
-            name: "sw1".into(),
-            ip_address: "10.0.0.1".into(),
-            ..NetworkDeviceRecord::default()
-        })
-        .await?;
         let _ = bare.list_network_devices(pid).await?;
         let _ = bare.get_network_device(pid, "nd1").await?;
         let _ = bare.list_network_sites(pid).await?;
@@ -2433,8 +2381,6 @@ mod coverage_push_tests {
         .await?;
         let _ = bare.get_discovery_import("imp1").await?;
         let _ = bare.list_discovery_imports(pid).await?;
-        let _ = bare.list_linked_appliances(pid).await?;
-        bare.set_linked_appliance(pid, "a1", None).await?;
         let _ = bare.list_hosts(pid).await?;
         let _ = bare.get_host(pid, "h1").await?;
         let _ = bare.get_host_log_session(pid, "hls1").await?;

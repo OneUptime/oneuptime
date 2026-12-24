@@ -75,18 +75,7 @@ pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
             post(device_management_connection_read_now),
         )
         // Traffic: the routes analytics does not serve.
-        .route(
-            "/network-traffic/usage-appliances",
-            post(traffic_usage_appliances),
-        )
-        .route(
-            "/network-traffic/link-appliance",
-            post(traffic_link_appliance),
-        )
-        .route(
-            "/network-traffic/unlink-appliance",
-            post(traffic_unlink_appliance),
-        )
+        .merge(super::appliance_link::routes())
         // Network Rules
         .route(
             "/network-site-assignment-rule/{ruleId}/run",
@@ -687,307 +676,6 @@ pub(super) fn ask_refusal(refusal: AskRefusal) -> DomainError {
     }
 }
 
-pub(super) async fn traffic_usage_appliances(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, payload) =
-        auth_project_request(&state, &headers, qp, &body, false).await?;
-    let visible_devices =
-        rbac::visible_ids_for_caller(&state, "NetworkDevice", &project_id, &props, None, 20_000)
-            .await?;
-    let visible_connections = rbac::visible_ids_for_caller(
-        &state,
-        "NetworkControllerConnection",
-        &project_id,
-        &props,
-        None,
-        5_000,
-    )
-    .await?;
-    let target_device_id = payload
-        .get("networkDeviceId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| parse_uuid(s, "Invalid networkDeviceId."))
-        .transpose()?;
-    let search = payload.get("search").and_then(Value::as_str);
-
-    let mut devices = state.store.list_network_devices(&project_id).await?;
-    if let Some(ref allowed) = visible_devices {
-        devices.retain(|d| Uuid::parse_str(&d.id).is_ok_and(|u| allowed.contains(&u)));
-    }
-    // Backfill serial_number from linked_appliances map for in-memory fixtures.
-    let linked_raw = state.store.list_linked_appliances(&project_id).await?;
-    for entry in &linked_raw {
-        if let (Some(app_id), Some(dev_id)) = (
-            entry.get("applianceId").and_then(Value::as_str),
-            entry.get("networkDeviceId").and_then(Value::as_str),
-        ) {
-            if let Some(dev) = devices
-                .iter_mut()
-                .find(|d| d.id.eq_ignore_ascii_case(dev_id))
-            {
-                if dev.serial_number.is_none() {
-                    dev.serial_number = Some(app_id.to_ascii_uppercase());
-                }
-            }
-        }
-    }
-
-    let target_device = target_device_id
-        .as_deref()
-        .and_then(|tid| devices.iter().find(|d| d.id.eq_ignore_ascii_case(tid)));
-
-    let rows = if let Some(ch) = state.clickhouse.as_ref() {
-        let conn_names = state
-            .store
-            .list_controller_connection_names(&project_id)
-            .await?;
-        let mut ch_rows =
-            query_usage_appliances_from_clickhouse(ch, &project_id, state.now_ms()).await?;
-        if let Some(ref allowed_conns) = visible_connections {
-            ch_rows.retain(|r| {
-                r.connection_id.as_deref().is_none_or(|cid| {
-                    Uuid::parse_str(cid).is_ok_and(|u| allowed_conns.contains(&u))
-                })
-            });
-        }
-        for row in &mut ch_rows {
-            if let Some(cid) = &row.connection_id {
-                if let Some(cname) = conn_names.get(&cid.to_ascii_lowercase()) {
-                    row.connection_name = cname.clone();
-                }
-            }
-        }
-        ch_rows
-    } else {
-        linked_raw
-            .into_iter()
-            .filter_map(|entry| {
-                let serial = entry
-                    .get("applianceId")
-                    .and_then(Value::as_str)?
-                    .trim()
-                    .to_ascii_uppercase();
-                if serial.is_empty() {
-                    return None;
-                }
-                Some(TrafficUsageApplianceRow {
-                    serial,
-                    name: String::new(),
-                    controller_network_id: String::new(),
-                    controller_network_name: String::new(),
-                    connection_id: None,
-                    connection_name: String::new(),
-                    last_seen_at: String::new(),
-                    octets: 0,
-                })
-            })
-            .collect()
-    };
-
-    Ok(Json(rank_and_filter_usage_appliances(
-        rows,
-        &devices,
-        target_device,
-        search,
-    )))
-}
-
-pub(super) async fn traffic_link_appliance(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, payload) =
-        auth_project_request(&state, &headers, qp, &body, true).await?;
-    assert_server_product_is_on(&state, ProductKey::Network).await?;
-    let device_id = parse_uuid(
-        payload
-            .get("networkDeviceId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| DomainError::BadData("networkDeviceId is required.".to_string()))?,
-        "Invalid networkDeviceId.",
-    )?;
-    let raw_serial = payload
-        .get("deviceSerial")
-        .or_else(|| payload.get("applianceId"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let serial = validate_appliance_serial(raw_serial)?;
-
-    check_model_permissions(&NETWORK_DEVICE, &props, DatabaseRequestType::Update)?;
-    rbac::assert_caller_may_update_row(
-        &state,
-        "NetworkDevice",
-        &device_id,
-        &project_id,
-        &props,
-        "Network device not found",
-        "You do not have permission to edit this network device.",
-    )
-    .await?;
-    let mut device = state
-        .store
-        .get_network_device(&project_id, &device_id)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Network device not found".to_string()))?;
-
-    // Check if target device already holds a different serial number.
-    if let Some(existing) = device.serial_number.as_deref() {
-        if !existing.trim().is_empty() && !existing.trim().eq_ignore_ascii_case(&serial) {
-            return Err(DomainError::BadData(
-                "This network device is already linked to another appliance serial number. Unlink it first."
-                    .to_string(),
-            ));
-        }
-    }
-
-    // Check if another device in the project already holds this serial number.
-    let all_devices = state.store.list_network_devices(&project_id).await?;
-    let linked_raw = state.store.list_linked_appliances(&project_id).await?;
-    let conflicting_device = all_devices.iter().find(|d| {
-        !d.id.eq_ignore_ascii_case(&device_id)
-            && (d
-                .serial_number
-                .as_deref()
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case(&serial))
-                || linked_raw.iter().any(|e| {
-                    e.get("applianceId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|a| a.eq_ignore_ascii_case(&serial))
-                        && e.get("networkDeviceId")
-                            .and_then(Value::as_str)
-                            .is_some_and(|did| did.eq_ignore_ascii_case(&d.id))
-                }))
-    });
-    if let Some(conflict) = conflicting_device {
-        let can_read_conflict =
-            rbac::caller_can_read_row(&state, "NetworkDevice", &conflict.id, &project_id, &props)
-                .await
-                .unwrap_or(false);
-        let msg = if can_read_conflict && !conflict.name.is_empty() {
-            format!(
-                "Appliance {serial} is already linked to network device \"{}\". Unlink it there first.",
-                conflict.name
-            )
-        } else {
-            format!(
-                "Appliance {serial} is already linked to another network device in this project."
-            )
-        };
-        return Err(DomainError::BadData(msg));
-    }
-
-    // When ClickHouse is attached, verify the appliance reported traffic in the last 7 days.
-    if let Some(ch) = state.clickhouse.as_ref() {
-        if !has_appliance_reported_in_7d(ch, &project_id, &serial, state.now_ms()).await? {
-            return Err(DomainError::BadData(format!(
-                "Appliance {serial} has not reported traffic in the last 7 days."
-            )));
-        }
-    }
-
-    device.serial_number = Some(serial.clone());
-    state.store.upsert_network_device(device).await?;
-    state
-        .store
-        .set_linked_appliance(&project_id, &serial, Some(device_id.clone()))
-        .await?;
-
-    let is_refiled = if let Some(ch) = state.clickhouse.as_ref() {
-        refile_appliance_traffic_in_clickhouse(ch, &project_id, &serial, &device_id, state.now_ms())
-            .await
-    } else {
-        true
-    };
-
-    Ok(Json(json!({
-        "deviceSerial": serial,
-        "isRefiled": is_refiled,
-    })))
-}
-
-pub(super) async fn traffic_unlink_appliance(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, payload) =
-        auth_project_request(&state, &headers, qp, &body, true).await?;
-    assert_server_product_is_on(&state, ProductKey::Network).await?;
-    let device_id = parse_uuid(
-        payload
-            .get("networkDeviceId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| DomainError::BadData("networkDeviceId is required.".to_string()))?,
-        "Invalid networkDeviceId.",
-    )?;
-    check_model_permissions(&NETWORK_DEVICE, &props, DatabaseRequestType::Update)?;
-    rbac::assert_caller_may_update_row(
-        &state,
-        "NetworkDevice",
-        &device_id,
-        &project_id,
-        &props,
-        "Network device not found",
-        "You do not have permission to edit this network device.",
-    )
-    .await?;
-    let mut device = state
-        .store
-        .get_network_device(&project_id, &device_id)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Network device not found".to_string()))?;
-
-    let serial = device
-        .serial_number
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            payload
-                .get("deviceSerial")
-                .or_else(|| payload.get("applianceId"))
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_uppercase())
-                .filter(|s| !s.is_empty())
-        })
-        .ok_or_else(|| {
-            DomainError::BadData("This network device is not linked to an appliance.".to_string())
-        })?;
-    let serial = validate_appliance_serial(&serial)?;
-
-    device.serial_number = None;
-    state.store.upsert_network_device(device).await?;
-    state
-        .store
-        .set_linked_appliance(&project_id, &serial, None)
-        .await?;
-
-    let is_refiled = if let Some(ch) = state.clickhouse.as_ref() {
-        refile_appliance_traffic_in_clickhouse(
-            ch,
-            &project_id,
-            &serial,
-            &project_id,
-            state.now_ms(),
-        )
-        .await
-    } else {
-        true
-    };
-
-    Ok(Json(json!({
-        "deviceSerial": serial,
-        "isRefiled": is_refiled,
-    })))
-}
-
 /// A body flag read as Node's `readBooleanFlag` (`NetworkRuleRun.ts`) reads
 /// one: absent or `null` is `false`, a boolean is itself, and anything else
 /// is refused - a `"true"` string must never run for real what its caller
@@ -1171,8 +859,7 @@ pub(super) async fn run_auto_import_rule(
 mod coverage_push_tests {
     use super::*;
     use crate::pg_store::PgCoreStore;
-    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore, NetworkDeviceRecord};
-    use crate::NetworkInventoryStore;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore};
     use axum::http::HeaderValue;
     use ou_base_api::{
         AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
@@ -1231,14 +918,12 @@ mod coverage_push_tests {
     }
 
     #[tokio::test]
-    async fn coverage_push_traffic_link_unlink_add_devices_and_rules() -> TestResult {
+    async fn coverage_push_add_devices_and_rules() -> TestResult {
         let pid = Uuid::new_v4();
         let uid = Uuid::new_v4();
-        let dev1 = Uuid::new_v4();
-        let dev2 = Uuid::new_v4();
         let conn_id = Uuid::new_v4();
 
-        // 1. In-memory traffic link/unlink/usage + read_boolean_flag + ask_refusal
+        // 1. read_boolean_flag + ask_refusal
         assert!(read_boolean_flag(
             &json!({"flag": "true"})
                 .as_object()
@@ -1256,96 +941,11 @@ mod coverage_push_tests {
             DomainError::NotAuthorized(_)
         ));
 
-        let mem = Arc::new(InMemoryCoreStore::new());
-        mem.upsert_network_device(NetworkDeviceRecord {
-            id: dev1.to_string(),
-            project_id: pid.to_string(),
-            name: "MX-1".to_string(),
-            ip_address: "10.0.0.1".to_string(),
-            status: "Up".to_string(),
-            ..NetworkDeviceRecord::default()
-        })
-        .await?;
-        mem.upsert_network_device(NetworkDeviceRecord {
-            id: dev2.to_string(),
-            project_id: pid.to_string(),
-            name: "MX-2".to_string(),
-            ip_address: "10.0.0.2".to_string(),
-            status: "Up".to_string(),
-            serial_number: Some("Q2HP-2222-2222".to_string()),
-            ..NetworkDeviceRecord::default()
-        })
-        .await?;
-        mem.set_linked_appliance(&pid.to_string(), "Q2HP-2222-2222", Some(dev2.to_string()))
-            .await?;
         let (mem_state, headers) = owner_state_and_headers(
             &pid.to_string(),
             &uid.to_string(),
-            mem as Arc<dyn CoreStore>,
+            Arc::new(InMemoryCoreStore::new()) as Arc<dyn CoreStore>,
         )?;
-
-        // traffic_usage_appliances
-        let Json(usage) = traffic_usage_appliances(
-            State(Arc::clone(&mem_state)),
-            headers.clone(),
-            Query(HashMap::new()),
-            Bytes::from(json!({"networkDeviceId": dev1.to_string()}).to_string()),
-        )
-        .await?;
-        assert!(usage.is_object());
-
-        // traffic_link_appliance: conflict with dev2 -> BadData; valid link on dev1 -> OK; relink different serial -> BadData
-        assert!(traffic_link_appliance(
-            State(Arc::clone(&mem_state)),
-            headers.clone(),
-            Query(HashMap::new()),
-            Bytes::from(
-                json!({"networkDeviceId": dev1.to_string(), "deviceSerial": "Q2HP-2222-2222"})
-                    .to_string()
-            ),
-        )
-        .await
-        .is_err());
-        let Json(linked) = traffic_link_appliance(
-            State(Arc::clone(&mem_state)),
-            headers.clone(),
-            Query(HashMap::new()),
-            Bytes::from(
-                json!({"networkDeviceId": dev1.to_string(), "deviceSerial": "Q2HP-1111-1111"})
-                    .to_string(),
-            ),
-        )
-        .await?;
-        assert_eq!(linked["deviceSerial"], "Q2HP-1111-1111");
-        assert!(traffic_link_appliance(
-            State(Arc::clone(&mem_state)),
-            headers.clone(),
-            Query(HashMap::new()),
-            Bytes::from(
-                json!({"networkDeviceId": dev1.to_string(), "deviceSerial": "Q2HP-9999-9999"})
-                    .to_string()
-            ),
-        )
-        .await
-        .is_err());
-
-        // traffic_unlink_appliance: valid -> OK, second unlink -> BadData
-        let Json(unlinked) = traffic_unlink_appliance(
-            State(Arc::clone(&mem_state)),
-            headers.clone(),
-            Query(HashMap::new()),
-            Bytes::from(json!({"networkDeviceId": dev1.to_string()}).to_string()),
-        )
-        .await?;
-        assert_eq!(unlinked["deviceSerial"], "Q2HP-1111-1111");
-        assert!(traffic_unlink_appliance(
-            State(Arc::clone(&mem_state)),
-            headers.clone(),
-            Query(HashMap::new()),
-            Bytes::from(json!({"networkDeviceId": dev1.to_string()}).to_string()),
-        )
-        .await
-        .is_err());
 
         // In-memory rules fallback + controller_connection_add_devices without PG -> ServiceUnavailable
         let _ = run_site_assignment_rule(

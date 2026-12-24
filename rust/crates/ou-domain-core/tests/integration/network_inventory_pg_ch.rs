@@ -3,9 +3,6 @@
 //! - `#14156`: PG latency matrix, Host <-> CloudResource 1-to-1 matching, 10-condition
 //!   Host `needs-attention`, Discovery Import retry (`retryOfImportId`), and a `HostLogSession`'s
 //!   lines as a Logcat file from ClickHouse's `LogItemV3` (`GET` & `POST`)
-//! - `#14157`: Meraki `NetworkControllerApplianceLink` (`usage-appliances` from ClickHouse
-//!   `NetworkTrafficUsageV1`, likeness scoring, `link-appliance`, `unlink-appliance`,
-//!   conflict refusal, and 32d `NetworkTrafficUsageV1Local` refile)
 //! - `#13942`: Network naming preview `ruleId`/`ruleName` redaction
 
 use axum::body::Body;
@@ -37,7 +34,7 @@ use ou_domain_core::network_parity::{
 };
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
-use ou_testkit::{or_skip, TestClickHouseDatabase};
+use ou_testkit::or_skip;
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -261,43 +258,10 @@ async fn build_live_app(
     Ok((build_router(Arc::new(state)), owner_jwt, viewer_jwt))
 }
 
-async fn fresh_network_clickhouse(
-) -> Result<Option<(TestClickHouseDatabase, ClickHouseClient)>, Box<dyn std::error::Error>> {
-    let Some((db, client)) = fresh_clickhouse_tables(&["LogItemV3"]).await? else {
-        return Ok(None);
-    };
-    client
-        .execute(
-            "CREATE TABLE NetworkTrafficUsageV1Local ( \
-                projectId String, \
-                networkDeviceId String, \
-                connectionId String, \
-                kind LowCardinality(String), \
-                controllerNetworkId LowCardinality(String), \
-                controllerNetworkName LowCardinality(String), \
-                deviceSerial LowCardinality(String), \
-                deviceName LowCardinality(String), \
-                interfaceName LowCardinality(String), \
-                sentOctets UInt64, \
-                receivedOctets UInt64, \
-                windowStartAt DateTime64(9), \
-                windowEndAt DateTime64(9), \
-                ingestedAt DateTime64(9), \
-                _id String, \
-                createdAt DateTime \
-            ) ENGINE = MergeTree() ORDER BY (projectId, kind, windowStartAt)",
-        )
-        .await?;
-    client
-        .execute("CREATE VIEW NetworkTrafficUsageV1 AS SELECT * FROM NetworkTrafficUsageV1Local")
-        .await?;
-    Ok(Some((db, client)))
-}
-
 #[tokio::test]
 async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity() -> TestResult {
     let (_pg_db, pool) = or_skip!(fresh_pool().await?);
-    let (_ch_db, ch) = or_skip!(fresh_network_clickhouse().await?);
+    let (_ch_db, ch) = or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
 
     let project_id = Uuid::new_v4();
     let owner_id = Uuid::new_v4();
@@ -864,137 +828,7 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     }
 
     // -----------------------------------------------------------------------
-    // 5. #14157 — Live ClickHouse + PG Meraki NetworkControllerApplianceLink
-    // -----------------------------------------------------------------------
-    let conn_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "NetworkControllerConnection" ("_id", "projectId", "name", "provider", "secrets", "version")
-           VALUES ($1, $2, 'HQ Meraki Org', 'Meraki', '{}'::jsonb, 1)"#,
-    )
-    .bind(conn_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-
-    let fw_a = Uuid::new_v4();
-    let fw_b = Uuid::new_v4();
-    for (did, name, hostname) in [
-        (fw_a, "berlin-hq-fw", "berlin-hq-fw.lan"),
-        (fw_b, "paris-branch-fw", "paris-branch-fw.lan"),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "hostname", "slug", "version")
-               VALUES ($1, $2, $3, $4, $5, 1)"#,
-        )
-        .bind(did)
-        .bind(project_id)
-        .bind(name)
-        .bind(hostname)
-        .bind(format!("dev-{did}"))
-        .execute(&pool)
-        .await?;
-    }
-
-    let win_start = format_clickhouse_datetime64(now - Duration::hours(1));
-    let win_end = format_clickhouse_datetime64(now);
-    ch.execute(&format!(
-        "INSERT INTO NetworkTrafficUsageV1Local \
-         (projectId, networkDeviceId, connectionId, kind, controllerNetworkId, \
-          controllerNetworkName, deviceSerial, deviceName, interfaceName, \
-          sentOctets, receivedOctets, windowStartAt, windowEndAt, ingestedAt, _id, createdAt) VALUES \
-         ('{project_id}', '{project_id}', '{conn_id}', 'uplink', 'L_100', 'Berlin Office', \
-          'Q2QN-BERLIN-01', 'berlin-hq-fw', 'wan1', 1000, 2500, \
-          '{win_start}', '{win_end}', '{win_end}', '{}', '{created_str}')",
-        Uuid::new_v4()
-    ))
-    .await?;
-
-    let (st, usage_json) = send_json(
-        &app,
-        Method::POST,
-        "/api/network-traffic/usage-appliances",
-        viewer_token,
-        project_id,
-        Some(json!({ "networkDeviceId": fw_a })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "usage-appliances failed: {usage_json}");
-    assert_eq!(usage_json["total"], 1);
-    assert_eq!(usage_json["appliances"][0]["serial"], "Q2QN-BERLIN-01");
-    assert_eq!(
-        usage_json["appliances"][0]["connectionName"],
-        "HQ Meraki Org"
-    );
-    assert_eq!(usage_json["appliances"][0]["isLikely"], true);
-    assert_eq!(usage_json["appliances"][0]["octets"], 3500);
-
-    // Link appliance to fw_a -> updates PG serialNumber + refiles ClickHouse rows!
-    let (st, link_json) = send_json(
-        &app,
-        Method::POST,
-        "/api/network-traffic/link-appliance",
-        owner_token,
-        project_id,
-        Some(json!({ "networkDeviceId": fw_a, "deviceSerial": "q2qn-berlin-01" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "link-appliance failed: {link_json}");
-    assert_eq!(
-        link_json,
-        json!({ "deviceSerial": "Q2QN-BERLIN-01", "isRefiled": true })
-    );
-
-    let pg_serial: Option<String> =
-        sqlx::query_scalar(r#"SELECT "serialNumber" FROM "NetworkDevice" WHERE "_id" = $1"#)
-            .bind(fw_a)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(pg_serial.as_deref(), Some("Q2QN-BERLIN-01"));
-
-    // Conflict refusal when trying to link the same serial to fw_b!
-    let (st, conflict_json) = send_json(
-        &app,
-        Method::POST,
-        "/api/network-traffic/link-appliance",
-        owner_token,
-        project_id,
-        Some(json!({ "networkDeviceId": fw_b, "deviceSerial": "Q2QN-BERLIN-01" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    let conflict_msg = conflict_json["message"]
-        .as_str()
-        .ok_or("no conflict message")?;
-    assert!(
-        conflict_msg.contains("berlin-hq-fw"),
-        "expected readable device name in conflict: {conflict_msg}"
-    );
-
-    // Unlink appliance from fw_a -> clears PG serialNumber!
-    let (st, unlink_json) = send_json(
-        &app,
-        Method::POST,
-        "/api/network-traffic/unlink-appliance",
-        owner_token,
-        project_id,
-        Some(json!({ "networkDeviceId": fw_a })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "unlink-appliance failed: {unlink_json}");
-    assert_eq!(
-        unlink_json,
-        json!({ "deviceSerial": "Q2QN-BERLIN-01", "isRefiled": true })
-    );
-
-    let cleared_serial: Option<String> =
-        sqlx::query_scalar(r#"SELECT "serialNumber" FROM "NetworkDevice" WHERE "_id" = $1"#)
-            .bind(fw_a)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(cleared_serial, None);
-
-    // -----------------------------------------------------------------------
-    // 6. #14156 — Discovery import retry queues a new import of the hosts that failed, with
+    // 5. #14156 — Discovery import retry queues a new import of the hosts that failed, with
     //    retryOfImportId, for the import job to run (Node's `DiscoveryImportRunner.retry`)
     // -----------------------------------------------------------------------
     ou_jobs::PgJobQueue::new(pool.clone())
