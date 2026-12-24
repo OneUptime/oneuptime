@@ -25,6 +25,7 @@ use ou_db_pg::{
     CarryForward, CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy, HookContext,
     InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgRow, PgService, UpdateBy,
 };
+use ou_model_hooks::connections::name_connection;
 use ou_security::log_parsers::js::{js_prefix, js_trim};
 use rand::RngCore;
 use serde_json::{json, Value};
@@ -653,15 +654,7 @@ impl ModelHooks for SecurityBlocklistFeedHooks {
         let firewall = text_of(&create_by.data, "firewall")
             .unwrap_or_default()
             .to_string();
-        if text_of(&create_by.data, "name")
-            .map(js_trim)
-            .is_none_or(str::is_empty)
-        {
-            create_by.data.insert(
-                "name".to_string(),
-                Value::String(blocklist_feed_default_name(&firewall)),
-            );
-        }
+        name_connection(&mut create_by, blocklist_feed_default_name(&firewall));
         // What its firewall's maker documents: IPv4 for Check Point, both for the rest.
         if is_unsaid(create_by.data.get("family")) {
             create_by.data.insert(

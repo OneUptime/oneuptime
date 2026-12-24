@@ -2,13 +2,15 @@
 //! time it can wait, matches on its own signal, runs on a Runner the project set up, and never
 //! changes production without a person (Node's `AutoRemediationRuleService`).
 
-use ou_db_pg::InteractionProps;
-use serde_json::{json, Value};
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{DbError, InteractionProps, ListChange, ListChanges, UpdateBy};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::support::{refusal, TestResult, World};
 
 const RULE: &str = "AutoRemediationRule";
+const POSTMORTEM_RULE: &str = "AIPostmortemRule";
 
 /// `base` with `more` written over it.
 fn with(mut base: Value, more: &Value) -> Value {
@@ -44,6 +46,35 @@ impl World {
     /// Whether OneUptime AI's commands run on each of these Runners.
     async fn runs_ai_commands(&self, runners: &[Uuid]) -> TestResult<Vec<Value>> {
         self.stored("Runner", "canRunAiCommands", runners).await
+    }
+
+    /// Adds templates to the list of a postmortem rule and takes others off it, by their ids.
+    async fn change_templates(
+        &self,
+        rule: Uuid,
+        add: &[Uuid],
+        remove: &[Uuid],
+    ) -> Result<u64, DbError> {
+        let table = find_table(POSTMORTEM_RULE)
+            .ok_or_else(|| DbError::Database("there are no postmortem rules".to_string()))?;
+        let mut update_by = UpdateBy::by_id(rule, Map::new(), self.as_owner());
+        let change = ListChange {
+            add: add.to_vec(),
+            remove: remove.to_vec(),
+        };
+        let list = "postmortemTemplates".to_string();
+        update_by.list_changes = Some(ListChanges::from([(list, change)]));
+        self.svc.update_by(table, update_by).await
+    }
+
+    /// The templates a postmortem rule names, by their names.
+    async fn templates_of(&self, rule: Uuid) -> TestResult<Vec<Uuid>> {
+        let templates = sqlx::query_scalar(
+            r#"SELECT t."_id" FROM "AIPostmortemRuleIncidentPostmortemTemplate" named
+                 JOIN "IncidentPostmortemTemplate" t ON t."_id" = named."incidentPostmortemTemplateId"
+                WHERE named."aiPostmortemRuleId" = $1 ORDER BY t."templateName""#,
+        );
+        Ok(templates.bind(rule).fetch_all(&self.pool).await?)
     }
 }
 
@@ -295,6 +326,72 @@ async fn a_rule_names_only_so_many_servers_and_repositories() -> TestResult {
             refused
         );
     }
+    Ok(())
+}
+
+/// A postmortem rule names at most ten templates, each counted once, however its list is sent.
+/// One saved with more before it was held to that keeps them, and can be saved with fewer.
+#[tokio::test]
+async fn a_postmortem_rule_names_at_most_ten_templates() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let mut templates = Vec::new();
+    for at in 10..23 {
+        let template = json!({
+            "templateName": format!("Template {at}"),
+            "templateDescription": "An outage",
+            "postmortemNote": "## What happened",
+        });
+        let template = world.insert("IncidentPostmortemTemplate", template).await?;
+        templates.push(template);
+    }
+    let named = |templates: &[Uuid]| json!({"postmortemTemplates": templates});
+    let new = |list: &Value| {
+        let rule = json!({"name": Uuid::new_v4(), "projectId": world.project});
+        with(rule, list)
+    };
+    let refused = "A postmortem rule can name at most 10 templates. Split the incidents it matches between two rules, or name fewer templates.";
+
+    let eleven = named(&templates[..11]);
+    let created = world.create(POSTMORTEM_RULE, new(&eleven), &owner).await;
+    assert_eq!(refusal(created), refused);
+    // Ten, one of them named twice.
+    let mut ten: Vec<Value> = templates[..10]
+        .iter()
+        .map(|id| json!({"_id": id}))
+        .collect();
+    ten.push(json!(templates[0].to_string().to_uppercase()));
+    let ten = new(&json!({"postmortemTemplates": ten}));
+    let rule = world.create(POSTMORTEM_RULE, ten, &owner).await?;
+    assert_eq!(world.templates_of(rule).await?, templates[..10]);
+    let update = world.update(POSTMORTEM_RULE, &[rule], eleven, &owner).await;
+    assert_eq!(refusal(update), refused);
+    let (first, another) = (&templates[..1], &templates[10..11]);
+    let added = world.change_templates(rule, another, &[]).await;
+    assert_eq!(refusal(added), refused);
+    // One in the place of another leaves ten.
+    world.change_templates(rule, another, first).await?;
+    assert_eq!(world.templates_of(rule).await?, templates[1..11]);
+
+    let twelve = named(&templates[..12]);
+    let saved_before = world.insert(POSTMORTEM_RULE, new(&twelve)).await?;
+    let renamed = with(twelve, &json!({"name": "Database outages"}));
+    world
+        .update(POSTMORTEM_RULE, &[saved_before], renamed, &owner)
+        .await?;
+    assert_eq!(world.templates_of(saved_before).await?, templates[..12]);
+    let others = named(&templates[1..13]);
+    let updated = world
+        .update(POSTMORTEM_RULE, &[saved_before], others, &owner)
+        .await;
+    assert_eq!(refusal(updated), refused);
+    world.change_templates(saved_before, &[], first).await?;
+    assert_eq!(world.templates_of(saved_before).await?, templates[1..12]);
+    let two = named(&templates[1..3]);
+    world
+        .update(POSTMORTEM_RULE, &[saved_before], two, &owner)
+        .await?;
+    assert_eq!(world.templates_of(saved_before).await?, templates[1..3]);
     Ok(())
 }
 

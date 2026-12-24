@@ -114,7 +114,7 @@ export const OnCallDutyPolicyEscalationRuleScheduleDescriptor: DatabaseModelDesc
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     onCallDutyPolicyEscalationRuleId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     onCallDutyPolicyId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    onCallDutyPolicyScheduleId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    onCallDutyPolicyScheduleId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     pageNextInRotation: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

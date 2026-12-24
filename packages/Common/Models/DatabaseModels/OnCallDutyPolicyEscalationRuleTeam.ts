@@ -253,6 +253,7 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
   })
   @TableColumn({
     type: TableColumnType.ObjectID,
+    required: true,
     title: "Team ID",
     description: "ID of the team the escalation rule pages",
   })

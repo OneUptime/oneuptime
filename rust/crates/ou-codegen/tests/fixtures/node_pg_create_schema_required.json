@@ -1079,11 +1079,13 @@
   ],
   "OnCallDutyPolicyEscalationRuleSchedule": [
     "onCallDutyPolicyEscalationRuleId",
-    "onCallDutyPolicyId"
+    "onCallDutyPolicyId",
+    "onCallDutyPolicyScheduleId"
   ],
   "OnCallDutyPolicyEscalationRuleTeam": [
     "onCallDutyPolicyEscalationRuleId",
-    "onCallDutyPolicyId"
+    "onCallDutyPolicyId",
+    "teamId"
   ],
   "OnCallDutyPolicyEscalationRuleUser": [
     "onCallDutyPolicyEscalationRuleId",

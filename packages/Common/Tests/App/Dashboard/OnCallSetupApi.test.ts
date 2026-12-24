@@ -61,6 +61,7 @@ import Project from "../../../Models/DatabaseModels/Project";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
 import UserCall from "../../../Models/DatabaseModels/UserCall";
 import UserSMS from "../../../Models/DatabaseModels/UserSMS";
+import NotNull from "../../../Types/BaseDatabase/NotNull";
 import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
 import ObjectID from "../../../Types/ObjectID";
 import {
@@ -486,6 +487,46 @@ describe("a policy, read back", () => {
     });
 
     expect((await OnCallSetupApi.loadPolicy(POLICY_ID))!.repeatTimes).toBe(0);
+  });
+
+  /*
+   * A row saved without a person, team or schedule pages nobody. The server
+   * leaves it out of a read that asks for rows that name one.
+   */
+  test("a level whose rows name nobody has no responders", async () => {
+    seedPolicy();
+    const namedBy: Map<unknown, string> = new Map<unknown, string>([
+      [OnCallDutyPolicyEscalationRuleUser, "userId"],
+      [OnCallDutyPolicyEscalationRuleTeam, "teamId"],
+      [OnCallDutyPolicyEscalationRuleSchedule, "onCallDutyPolicyScheduleId"],
+    ]);
+    getListSpy.mockImplementation((async (args: {
+      modelType: { new (): unknown };
+      query: Record<string, unknown>;
+    }) => {
+      if (args.modelType === OnCallDutyPolicyEscalationRule) {
+        return list([
+          model(OnCallDutyPolicyEscalationRule, { _id: LEVEL_1, order: 1 }),
+        ]);
+      }
+
+      const column: string | undefined = namedBy.get(args.modelType);
+
+      return column && !(args.query[column] instanceof NotNull)
+        ? list([
+            model(args.modelType, {
+              onCallDutyPolicyEscalationRuleId: new ObjectID(LEVEL_1),
+            }),
+          ])
+        : list([]);
+    }) as unknown as (...args: Array<never>) => Promise<unknown>);
+
+    const policy: OnCallPolicyRecord | null =
+      await OnCallSetupApi.loadPolicy(POLICY_ID);
+
+    expect(policy!.levels).toEqual([
+      expect.objectContaining({ id: LEVEL_1, names: [], responderCount: 0 }),
+    ]);
   });
 
   test("a policy deleted since is null", async () => {

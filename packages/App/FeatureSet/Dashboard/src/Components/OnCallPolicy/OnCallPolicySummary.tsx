@@ -19,6 +19,7 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
 import OneUptimeDate from "Common/Types/Date";
 import ScheduleOnCallHours from "Common/Types/OnCallDutyPolicy/ScheduleOnCallHours";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -268,9 +269,16 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
           },
           sort: { order: SortOrder.Ascending },
         }),
+        /*
+         * A row saved without a person, team or schedule pages nobody, so it
+         * is no responder of its level.
+         */
         ModelAPI.getList<OnCallDutyPolicyEscalationRuleUser>({
           modelType: OnCallDutyPolicyEscalationRuleUser,
-          query: { onCallDutyPolicyId: props.onCallDutyPolicyId },
+          query: {
+            onCallDutyPolicyId: props.onCallDutyPolicyId,
+            userId: new NotNull(),
+          },
           limit: LIMIT_PER_PROJECT,
           skip: 0,
           select: {
@@ -282,7 +290,10 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
         }),
         ModelAPI.getList<OnCallDutyPolicyEscalationRuleTeam>({
           modelType: OnCallDutyPolicyEscalationRuleTeam,
-          query: { onCallDutyPolicyId: props.onCallDutyPolicyId },
+          query: {
+            onCallDutyPolicyId: props.onCallDutyPolicyId,
+            teamId: new NotNull(),
+          },
           limit: LIMIT_PER_PROJECT,
           skip: 0,
           select: {
@@ -294,7 +305,10 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
         }),
         ModelAPI.getList<OnCallDutyPolicyEscalationRuleSchedule>({
           modelType: OnCallDutyPolicyEscalationRuleSchedule,
-          query: { onCallDutyPolicyId: props.onCallDutyPolicyId },
+          query: {
+            onCallDutyPolicyId: props.onCallDutyPolicyId,
+            onCallDutyPolicyScheduleId: new NotNull(),
+          },
           limit: LIMIT_PER_PROJECT,
           skip: 0,
           select: {

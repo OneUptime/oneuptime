@@ -17,7 +17,7 @@ mod conditions;
 mod data_security;
 mod savings;
 
-use super::project_id_of;
+use super::{project_id_of, records_named};
 use crate::feed::is_uuid;
 use crate::js;
 use crate::runbook_access::{check_runbooks_of_changed_rules, check_runbooks_of_new_rule};
@@ -31,7 +31,6 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
 use uuid::Uuid;
 
 /// `Fix With`: OneUptime AI, or the rule's runbooks (`AutoRemediationAction`).
@@ -93,13 +92,6 @@ fn once_written<'a>(
 // What a rule says
 // ============================================================================
 
-/// How many records a list names, each once, whether by id or as records.
-fn records_named(list: &Value) -> usize {
-    let ids = resolve_reference_ids(list).into_iter();
-    let ids: HashSet<String> = ids.map(|id| js::trim(&id).to_lowercase()).collect();
-    ids.len()
-}
-
 /// Answered before any record the lists name is read.
 fn check_lists_fit(written: &PgRow) -> Result<(), DbError> {
     for (list, most, records) in [
@@ -110,7 +102,7 @@ fn check_lists_fit(written: &PgRow) -> Result<(), DbError> {
             "code repositories",
         ),
     ] {
-        if given(written, list).is_some_and(|list| records_named(list) > most) {
+        if given(written, list).is_some_and(|list| records_named(list).len() > most) {
             return Err(refused(format!(
                 "A rule can name at most {most} {records}. Leave the list empty to let OneUptime AI use all of them."
             )));
