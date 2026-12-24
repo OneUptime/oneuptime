@@ -24,8 +24,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
+use ou_config::js_json;
 use ou_http_kit::CLUSTER_KEY_HEADER;
 use ou_monitor::edge::EdgeKeys;
+use ou_monitor::incoming_request::queued_body;
 use ou_monitor::incoming_request_stores::{
     IncomingRequestPendingStore, IncomingRequestReceivedAtStore, PendingRequestLimits,
 };
@@ -42,15 +44,16 @@ use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
+use ou_security::request_body::read_webhook_body;
 use ou_security::{
     count_rate_limit_refusal, count_rate_limit_unavailable, get_ipv6_network_rate_limit,
     seconds_until_window_end, window_index_for, CacheRateLimitStore, ClientIpResolver,
     DistinctRefusal, InMemoryRateLimitStore, RateLimitClient, RateLimitGranularity, RateLimitStore,
-    RATE_LIMIT_TTL_MULTIPLIER,
+    RequestBodyLimit, RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -70,10 +73,6 @@ pub const MAX_VERIFICATION_TOKEN_LEN: usize = 512;
 pub const MAX_VERIFICATION_ORIGIN_LEN: usize = 253;
 /// Redacted sentinel for masked third-party webhook signature headers.
 pub const REDACTED_VALUE: &str = "[REDACTED]";
-
-/// Node's answer to an `application/json` body that is not a JSON object or
-/// array (RequestBodyRefusal's invalidJson).
-pub const INVALID_JSON_BODY_MESSAGE: &str = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
 
 /// Node's answer to a key check whose key names no Server monitor of an
 /// active project (`ExceptionMessages.MonitorNotFound`).
@@ -857,7 +856,7 @@ async fn ingest_server_monitor_response(
         Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.to_string()),
     };
 
-    let mut payload: Value = match serde_json::from_slice(&decoded) {
+    let mut payload: Value = match js_json::from_slice(&decoded) {
         Ok(Value::Object(obj)) => Value::Object(obj),
         Ok(_) => {
             return json_refusal(
@@ -1294,14 +1293,16 @@ async fn handle_incoming_request(
         Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.to_string()),
     };
 
-    let Some(parsed_body) = parse_incoming_body(&headers, &decoded) else {
-        return json_refusal(StatusCode::BAD_REQUEST, INVALID_JSON_BODY_MESSAGE);
+    let sent = match read_webhook_body(&headers, &decoded, RequestBodyLimit::large()) {
+        Ok(sent) => sent,
+        Err(refusal) => return refusal.into_response(),
     };
+    let (body_field, body_text) = queued_body(&sent);
     let raw_empty = decoded.is_empty();
     let sanitized = sanitize_incoming_headers(&headers);
 
     let verification =
-        recognize_webhook_verification(&method, &headers, &query, &parsed_body, raw_empty);
+        recognize_webhook_verification(&method, &headers, &query, &sent.into(), raw_empty);
 
     // A project that requires a secret refuses a request without one here,
     // before anything about it is recorded; a request the endpoint cannot
@@ -1361,11 +1362,11 @@ async fn handle_incoming_request(
         let mut data = json!({
             "secretKey": trimmed_key,
             "requestHeaders": sanitized.safe_headers,
-            "requestBody": parsed_body,
             "requestMethod": method.as_str(),
             "ingestionTimestamp": received_at.to_rfc3339_opts(SecondsFormat::Millis, true),
             "presentedSecretHashes": all_hashes,
         });
+        data[body_field] = json!(body_text);
         if let Some(probe_id) = &probe_id {
             data["receivedViaProbeId"] = json!(probe_id);
         }
@@ -1629,51 +1630,4 @@ async fn decide_at_edge(
         signature_problem: signature_problem.filter(|_| signed_with_secret_hash.is_none()),
         signed_with_secret_hash,
     })
-}
-
-/// The body as Node's parsers leave it for the monitor: StartServer's JSON
-/// and form parsers, then WebhookRequestBody for `text/plain` and
-/// `application/*+json`; a body of any other type, or of none, is `{}`.
-/// `None` for an `application/json` body that is not a JSON object or
-/// array, which Node's JSON parser refuses.
-fn parse_incoming_body(headers: &HeaderMap, bytes: &[u8]) -> Option<Value> {
-    let content_type = header_str(headers, "content-type").unwrap_or("");
-    let media_type = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if bytes.is_empty() {
-        return Some(Value::Object(Map::new()));
-    }
-    let is_json_suffix = media_type.starts_with("application/") && media_type.ends_with("+json");
-    match media_type.as_str() {
-        "application/json" => serde_json::from_slice::<Value>(bytes)
-            .ok()
-            .filter(|v| v.is_object() || v.is_array()),
-        "application/x-www-form-urlencoded" => {
-            let form = url::form_urlencoded::parse(bytes)
-                .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())));
-            Some(Value::Object(form.collect()))
-        }
-        "text/plain" => Some(webhook_text_body(bytes)),
-        _ if is_json_suffix => Some(webhook_text_body(bytes)),
-        _ => Some(Value::Object(Map::new())),
-    }
-}
-
-/// Node's WebhookRequestBody.fromText: without a byte order mark, a blank
-/// body is `{}`, a JSON object or array is read as JSON (how Amazon SNS
-/// posts), anything else is the text.
-fn webhook_text_body(bytes: &[u8]) -> Value {
-    let text = String::from_utf8_lossy(bytes);
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    if text.trim().is_empty() {
-        return Value::Object(Map::new());
-    }
-    match serde_json::from_str::<Value>(text) {
-        Ok(json @ (Value::Object(_) | Value::Array(_))) => json,
-        _ => Value::String(text.to_string()),
-    }
 }

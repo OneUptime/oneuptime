@@ -3,6 +3,7 @@
 use super::*;
 use crate::criteria::{check_on, stored_id};
 use crate::criteria_types::{is_metric_backed_monitor_type, monitor_type};
+use crate::email_addresses::{mask_inbound_addresses, OwnAddress};
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{
     refusals, Evaluation, EvaluationError, NotEvaluatedRecord, PgMonitorEvaluator,
@@ -10,6 +11,7 @@ use crate::evaluator::{
 use crate::evidence_redaction::strip_agent_credentials;
 use crate::heartbeat_state::{HeartbeatArrivalKind, MonitorHeartbeatState};
 use crate::incoming_jobs::settle;
+use crate::incoming_request::{iso_time, object_id_json};
 use crate::infra_scoping::{
     default_metric_lookback_seconds, extract_lookback_seconds_with_default, metric_config_for_step,
     DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS, DEFAULT_LLM_LOOKBACK_SECONDS,
@@ -463,6 +465,7 @@ pub fn should_process_server_monitor(steps: &Value) -> bool {
 pub struct IncomingEmailIngestJob {
     evaluator: PgMonitorEvaluator,
     keys: MonitorKeys,
+    inbound_domain: Option<String>,
     billing_enabled_override: Option<bool>,
     subscription_plans: Option<Vec<WorkflowSubscriptionPlan>>,
     quota_cache_override: Option<WorkflowEmailQuotaCache>,
@@ -474,10 +477,20 @@ impl IncomingEmailIngestJob {
         Self {
             evaluator,
             keys,
+            inbound_domain: None,
             billing_enabled_override: None,
             subscription_plans: None,
             quota_cache_override: None,
         }
+    }
+
+    /// Says which domain the monitors' addresses are on (`INBOUND_EMAIL_DOMAIN`): the name of a
+    /// custom address is hidden on it alone, and on every domain while none is said.
+    #[must_use]
+    pub fn with_inbound_domain(mut self, domain: Option<String>) -> Self {
+        let domain = domain.map(|domain| domain.trim().to_string());
+        self.inbound_domain = domain.filter(|domain| !domain.is_empty());
+        self
     }
 
     /// Configures explicit billing enforcement and subscription plans (primarily for tests
@@ -541,16 +554,14 @@ impl IngestJob for IncomingEmailIngestJob {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let (found, presented) = if let Some(custom_part) = custom_local_part {
-            let found = self
+        let retry = |error: sqlx::Error| IngestError::Retry(error.to_string());
+        let found = match (custom_local_part, secret_key) {
+            (Some(name), _) => self
                 .keys
-                .find_incoming_email_monitor_by_custom_local_part(custom_part)
+                .find_incoming_email_monitor_by_custom_local_part(name)
                 .await
-                .map_err(|e| IngestError::Retry(e.to_string()))?
-                .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
-            (found, None)
-        } else if let Some(key) = secret_key {
-            let found = self
+                .map_err(retry)?,
+            (None, Some(key)) => self
                 .keys
                 .find_monitor(
                     MonitorKeyColumn::IncomingEmail,
@@ -558,79 +569,89 @@ impl IngestJob for IncomingEmailIngestJob {
                     monitor_type::INCOMING_EMAIL,
                 )
                 .await
-                .map_err(|e| IngestError::Retry(e.to_string()))?
-                .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
-            // Giving a monitor a custom address retires its generated address
-            // (`ProcessProbeIngest.ts:991`).
-            if self
-                .keys
-                .has_custom_incoming_email_local_part(found.monitor_id)
-                .await
-                .map_err(|e| IngestError::Retry(e.to_string()))?
-            {
-                tracing::debug!(
-                    monitor_id = %found.monitor_id,
-                    "ignoring email to generated address because monitor uses a custom address"
-                );
-                return Ok(None);
-            }
-            (
-                found,
-                Some(PresentedKey {
-                    column: MonitorKeyColumn::IncomingEmail,
-                    key,
-                    secrets: self.keys.secrets(),
-                }),
-            )
-        } else {
-            return Err(IngestError::Dropped(
-                refusals::MONITOR_NOT_FOUND.to_string(),
-            ));
+                .map_err(retry)?,
+            (None, None) => None,
         };
-
-        let mut payload = data
-            .get("incomingEmailMonitorRequest")
-            .cloned()
-            .unwrap_or_else(|| data.clone());
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert(
-                "monitorId".to_string(),
-                Value::String(found.monitor_id.to_string()),
+        let found =
+            found.ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
+        let address = self
+            .keys
+            .incoming_email_address(found.monitor_id)
+            .await
+            .map_err(retry)?;
+        let presented_key = secret_key.filter(|_| custom_local_part.is_none());
+        if presented_key.is_some() && address.custom_name.is_some() {
+            tracing::debug!(
+                monitor_id = %found.monitor_id,
+                "ignoring email to generated address because monitor uses a custom address"
             );
-            obj.insert(
-                "projectId".to_string(),
-                Value::String(found.project_id.to_string()),
-            );
-        }
-        let now = Utc::now();
-        if let Some(reason) = found.pause_reason {
-            self.evaluator
-                .record_not_evaluated(NotEvaluatedRecord {
-                    project_id: found.project_id,
-                    monitor_id: found.monitor_id,
-                    monitor_type: monitor_type::INCOMING_EMAIL,
-                    keep_response_content: found.keep_response_content,
-                    check_payload: &payload,
-                    reason,
-                    now,
-                })
-                .await;
             return Ok(None);
         }
-        let received_at = parse_optional_timestamp(
-            data.get("ingestionTimestamp")
-                .or_else(|| data.get("receivedAt"))
-                .or_else(|| payload.get("receivedAt")),
+
+        // The address is what lets anyone send to the monitor, and an email repeats it in its
+        // headers and texts: it is hidden before anything keeps the email or judges it.
+        let email = mask_inbound_addresses(
+            data,
+            OwnAddress {
+                key: address.key.as_deref().or(presented_key),
+                custom_name: address.custom_name.as_deref(),
+                domain: self.inbound_domain.as_deref(),
+            },
         );
-        let eval_res = OnCallPageTiming::run_with_check_received_at(
+        let now = Utc::now();
+        let received_at = parse_optional_timestamp(data.get("receivedAt"));
+        let request =
+            incoming_email_request(&email, found.monitor_id, found.project_id, received_at, now);
+        let presented = presented_key.map(|key| PresentedKey {
+            column: MonitorKeyColumn::IncomingEmail,
+            key,
+            secrets: self.keys.secrets(),
+        });
+        let evaluated = OnCallPageTiming::run_with_check_received_at(
             received_at,
             now,
             self.evaluator
-                .evaluate_incoming_email(&payload, presented, now),
+                .evaluate_incoming_email(&request, presented, now),
         )
         .await;
-        settle(eval_res)
+        settle(evaluated)
     }
+}
+
+/// The check of an email as Node's `IncomingEmailMonitorRequest` has it: what a monitor keeps of
+/// its last email, and what its criteria are judged on.
+fn incoming_email_request(
+    email: &Value,
+    monitor_id: Uuid,
+    project_id: Uuid,
+    received_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Value {
+    let mut request = json!({
+        "monitorId": object_id_json(monitor_id),
+        "projectId": object_id_json(project_id),
+        "emailReceivedAt": iso_time(now),
+        "checkedAt": iso_time(now),
+        "onlyCheckForIncomingEmailReceivedAt": false,
+    });
+    if received_at.is_some() {
+        let received_at = OnCallPageTiming::get_due_moment(received_at, now);
+        request["dataReceivedAt"] = json!(iso_time(received_at));
+    }
+    for field in [
+        "emailFrom",
+        "emailTo",
+        "emailSubject",
+        "emailBody",
+        "emailBodyHtml",
+        "emailHeaders",
+        "attachments",
+    ] {
+        if let Some(value) = email.get(field) {
+            request[field] = value.clone();
+        }
+    }
+    request
 }
 
 impl IncomingEmailIngestJob {

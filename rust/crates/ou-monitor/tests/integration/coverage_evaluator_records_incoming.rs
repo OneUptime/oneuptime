@@ -51,8 +51,8 @@ use ou_monitor::probe_agreement::{
     CacheProbeVerdictStore, CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeAgreementInput,
     ProbeVerdictStore,
 };
-use ou_monitor::record_text::Json;
-use ou_monitor::records::{EmailReplyNote, MonitorRecords, RecordKind};
+use ou_monitor::record_text::{deep_find, Json};
+use ou_monitor::records::MonitorRecords;
 use ou_monitor::schedule::{
     interval_in_ms, next_execution, normalize_interval, resolve_next_ping_at,
 };
@@ -221,20 +221,25 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
         "a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6
     });
     let smap = build_expression_storage_map("API", &check_for_js);
-    assert_eq!(smap["responseStatusCode"].as_f64(), Some(200.0));
-    assert_eq!(smap["requestBody"]["items"][1], json!(2));
+    assert_eq!(
+        deep_find(&smap, "responseStatusCode"),
+        Some(Json::Number(200.0))
+    );
+    assert_eq!(
+        deep_find(&smap, "requestBody.items[1]"),
+        Some(Json::Number(2.0))
+    );
 
     let refs = extract_expression_references(
         "{{#each x}} {{a}} {{a}} {{@index}} {{/each}} {{unclosed\n{{b}}",
     );
     assert_eq!(refs, vec!["a", "b"]);
 
-    let storage_json: Json = serde_json::from_value(smap.clone())?;
-    let desc_no_vals = describe_met_expression("{{a}} == 1", &storage_json, false);
+    let desc_no_vals = describe_met_expression("{{a}} == 1", &smap, false);
     assert!(!desc_no_vals.contains("Values:"));
     let desc_rich = describe_met_expression(
         "{{missingPath}} || {{requestBody.secret}} || {{longField}} || {{a}} || {{b}} || {{c}}",
-        &storage_json,
+        &smap,
         true,
     );
     assert!(desc_rich.contains("was not found"));
@@ -698,7 +703,7 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
 }
 
 // ============================================================================
-// 2. Live PG + CH: records/store email helpers, MonitorSweepEvaluationJob,
+// 2. Live PG + CH: MonitorSweepEvaluationJob,
 //    MonitorKeys custom/workflow lookups, monitor_log persistence & ClickHouse write
 // ============================================================================
 
@@ -768,7 +773,7 @@ impl Drop for TestCh4 {
 }
 
 #[tokio::test]
-async fn records_email_helpers_sweep_job_keys_and_monitor_log_live_pg_ch() -> TestResult {
+async fn sweep_job_keys_and_monitor_log_live_pg_ch() -> TestResult {
     let Some((_pg_guard, pool)) = fresh_pool().await? else {
         return Ok(());
     };
@@ -779,10 +784,6 @@ async fn records_email_helpers_sweep_job_keys_and_monitor_log_live_pg_ch() -> Te
 
     let project_id = Uuid::new_v4();
     let op_id = Uuid::new_v4();
-    let inc_state_id = Uuid::new_v4();
-    let inc_sev_id = Uuid::new_v4();
-    let alert_state_id = Uuid::new_v4();
-    let alert_sev_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'CovM4', $2)"#,
     )
@@ -792,14 +793,6 @@ async fn records_email_helpers_sweep_job_keys_and_monitor_log_live_pg_ch() -> Te
     .await?;
     sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState") VALUES ($1, 1, $2, 'Op', $3, '#00ff00', 1, true, false)"#)
         .bind(op_id).bind(project_id).bind(format!("op-{}", op_id.simple())).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived") VALUES ($1, 1, $2, 'Sev1', $3, '#ff0000', 1, false)"#)
-        .bind(inc_sev_id).bind(project_id).bind(format!("sev1-{}", inc_sev_id.simple())).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState") VALUES ($1, 1, $2, 'Open', $3, '#ff0000', 1, true, false, false)"#)
-        .bind(inc_state_id).bind(project_id).bind(format!("open-{}", inc_state_id.simple())).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived") VALUES ($1, 1, $2, 'ASev1', $3, '#ff0000', 1, false)"#)
-        .bind(alert_sev_id).bind(project_id).bind(format!("asev1-{}", alert_sev_id.simple())).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState") VALUES ($1, 1, $2, 'Triggered', '#ff0000', 1, true, false, false)"#)
-        .bind(alert_state_id).bind(project_id).execute(&pool).await?;
 
     let mon_id = Uuid::new_v4();
     let probe_id = Uuid::new_v4();
@@ -828,112 +821,16 @@ async fn records_email_helpers_sweep_job_keys_and_monitor_log_live_pg_ch() -> Te
             .map(|m| m.monitor_id),
         Some(mon_id)
     );
-    assert!(keys.has_custom_incoming_email_local_part(mon_id).await?);
     assert!(keys
         .find_workflow_by_incoming_email_key("not-a-uuid")
         .await?
         .is_none());
 
-    // Records email helpers (Incident + Alert)
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
     let records = MonitorRecords::new(pool.clone(), service, &EnvSource::new());
-
-    let inc_id = Uuid::new_v4();
-    let alert_id = Uuid::new_v4();
-    let fp_email = "email:msg-123";
-    sqlx::query(r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "seriesFingerprint", "incidentNumber", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Mail Inc', $3, $4, $5, $6, 1, NOW(), NOW())"#)
-        .bind(inc_id).bind(project_id).bind(format!("mail-inc-{}", inc_id.simple())).bind(inc_state_id).bind(inc_sev_id).bind(fp_email)
-        .execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
-        .bind(inc_id)
-        .bind(mon_id)
-        .execute(&pool)
-        .await?;
-    sqlx::query(r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "monitorId", "currentAlertStateId", "alertSeverityId", "seriesFingerprint", "alertNumber", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Mail Alert', $3, $4, $5, $6, 1, NOW(), NOW())"#)
-        .bind(alert_id).bind(project_id).bind(mon_id).bind(alert_state_id).bind(alert_sev_id).bind(fp_email)
-        .execute(&pool).await?;
-
-    for (kind, rec_id, state_id) in [
-        (RecordKind::Incident, inc_id, inc_state_id),
-        (RecordKind::Alert, alert_id, alert_state_id),
-    ] {
-        assert!(
-            records
-                .has_any_record_for_fingerprint(kind, mon_id, fp_email)
-                .await?
-        );
-        assert!(
-            !records
-                .has_any_record_for_fingerprint(kind, mon_id, "email:nope")
-                .await?
-        );
-        assert!(records
-            .find_open_records_by_fingerprints(kind, mon_id, &[], &[fp_email.to_string()])
-            .await?
-            .is_empty());
-        let open = records
-            .find_open_records_by_fingerprints(
-                kind,
-                mon_id,
-                &[state_id.to_string()],
-                &[fp_email.to_string()],
-            )
-            .await?;
-        assert_eq!(open.len(), 1);
-        assert_eq!(
-            records
-                .count_email_opened_in_last_hour(kind, mon_id, now)
-                .await?,
-            1
-        );
-        records
-            .add_email_reply_internal_note(&EmailReplyNote {
-                kind,
-                project_id,
-                record_id: rec_id,
-                email_from: Some("a@b.com"),
-                email_subject: Some("Re: Hi"),
-                email_body: Some("body"),
-                now,
-            })
-            .await?;
-        records
-            .add_email_reply_internal_note(&EmailReplyNote {
-                kind,
-                project_id,
-                record_id: rec_id,
-                email_from: Some("a@b.com"),
-                email_subject: None,
-                email_body: None,
-                now,
-            })
-            .await?;
-        records
-            .add_email_reply_internal_note(&EmailReplyNote {
-                kind,
-                project_id,
-                record_id: rec_id,
-                email_from: None,
-                email_subject: Some("Sub"),
-                email_body: None,
-                now,
-            })
-            .await?;
-        records
-            .add_email_reply_internal_note(&EmailReplyNote {
-                kind,
-                project_id,
-                record_id: rec_id,
-                email_from: None,
-                email_subject: None,
-                email_body: None,
-                now,
-            })
-            .await?;
-    }
 
     // MonitorLog persistence & ClickHouse write
     let log_writer = ClickHouseMonitorLogWriter::new(ch.client.clone());

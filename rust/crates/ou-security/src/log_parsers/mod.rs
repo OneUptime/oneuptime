@@ -29,7 +29,6 @@ pub mod google_cloud_audit;
 pub mod haproxy;
 pub mod helpers;
 pub mod js;
-pub mod json;
 pub mod kubernetes_audit;
 pub mod leef;
 pub mod log_line;
@@ -56,6 +55,7 @@ pub use format::{
     SECURITY_LOG_ID_ATTRIBUTE, SECURITY_LOG_SOURCE_ATTRIBUTE, SECURITY_LOG_SOURCE_VALUE,
 };
 pub use log_line::SecurityLogLine;
+pub use ou_config::js_json as json;
 
 use crate::normalized_event::NormalizedEvent;
 

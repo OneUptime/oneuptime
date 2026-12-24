@@ -25,6 +25,7 @@
 //!   - Leaves non-key metrics as `Summary` (keeping account/namespace totals with no resource).
 
 use chrono::{DateTime, Utc};
+use ou_config::js_json;
 use ou_telemetry::aws_catalog::{
     is_key_metric_series, is_key_metric_streamable, key_metric_of_stored_name, stored_metric_name,
     StoredAwsKeyMetric,
@@ -203,7 +204,7 @@ pub fn decode_json_metric_record(text: &str) -> Vec<ResourceMetrics> {
         if line.is_empty() {
             continue;
         }
-        let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(line) else {
+        let Ok(Value::Object(parsed)) = js_json::from_str::<Value>(line) else {
             continue;
         };
         let Some(update) = read_json_metric_update(&parsed) else {
@@ -331,7 +332,7 @@ pub fn read_concatenated_json(text: &str) -> Vec<Value> {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
                         if let Some(s) = start.take() {
-                            if let Ok(val) = serde_json::from_str::<Value>(&text[s..=i]) {
+                            if let Ok(val) = js_json::from_str::<Value>(&text[s..=i]) {
                                 docs.push(val);
                             }
                         }

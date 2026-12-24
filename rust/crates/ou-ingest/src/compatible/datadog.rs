@@ -305,7 +305,7 @@ pub(super) fn datadog_log_entries(body: &[u8]) -> Result<Vec<Value>, Response> {
     if text.trim_matches(js_is_space).is_empty() {
         return Ok(Vec::new());
     }
-    if let Ok(document) = serde_json::from_str::<Value>(&text) {
+    if let Ok(document) = js_json::from_str::<Value>(&text) {
         return match document {
             Value::Array(entries) => Ok(entries),
             Value::Object(_) => Ok(vec![document]),
@@ -322,7 +322,7 @@ pub(super) fn datadog_log_entries(body: &[u8]) -> Result<Vec<Value>, Response> {
         .map(|line| line.trim_matches(js_is_space))
         .filter(|line| !line.is_empty())
     {
-        match serde_json::from_str::<Value>(line) {
+        match js_json::from_str::<Value>(line) {
             Ok(Value::Array(logs)) => {
                 readable += 1;
                 entries.extend(logs);
@@ -360,7 +360,7 @@ pub(super) fn datadog_series_to_otlp(
         });
     }
 
-    let payload: Value = serde_json::from_slice(body)
+    let payload: Value = js_json::from_slice(body)
         .map_err(|_| datadog_error(StatusCode::BAD_REQUEST, "The body is not valid JSON."))?;
     let entries = match &payload {
         Value::Array(entries) => entries,
@@ -583,7 +583,7 @@ pub(super) async fn datadog_sketches(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let now = Utc::now();
     let now_ns = datetime_to_unix_nano(now);
-    let req = if let Ok(val) = serde_json::from_slice::<Value>(&decoded) {
+    let req = if let Ok(val) = js_json::from_slice::<Value>(&decoded) {
         let mut metrics = Vec::new();
         if let Some(sketches) = val.get("sketches").and_then(Value::as_array) {
             for sk in sketches {
@@ -664,7 +664,7 @@ pub(super) async fn datadog_check_run(
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Metrics)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded)
+    let val: Value = js_json::from_slice(&decoded)
         .map_err(|_| datadog_error(StatusCode::BAD_REQUEST, "The body is not valid JSON."))?;
     let checks: Vec<Value> = match val {
         Value::Array(arr) => arr,

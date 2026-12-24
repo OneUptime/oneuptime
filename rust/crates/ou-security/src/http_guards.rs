@@ -885,6 +885,16 @@ impl IntoResponse for GzipBodyError {
     }
 }
 
+/// Refuses JSON of more values than `limit` allows, before it is parsed.
+pub(crate) fn count_json_values(json: &[u8], limit: RequestBodyLimit) -> Result<(), GzipBodyError> {
+    let mut tally = JsonElementTally::new(limit);
+    if tally.add(json) {
+        Ok(())
+    } else {
+        Err(too_many_json_values(&tally))
+    }
+}
+
 /// The refusal of a body whose tally passed one of its ceilings: the one it passed.
 fn too_many_json_values(tally: &JsonElementTally) -> GzipBodyError {
     let (passed, limit) = match tally.count().passed {

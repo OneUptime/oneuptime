@@ -51,6 +51,7 @@ use crate::history::{
 use crate::js_expression::evaluate_javascript_expression;
 use crate::monitor_metrics::dns_answer_fingerprint;
 use crate::receiving_coverage::{ReceivingCoverage, ReceivingSilence};
+use crate::record_text::REQUEST_BODY_TEXT;
 use chrono::{DateTime, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Map, Value};
@@ -457,6 +458,9 @@ pub fn minutes_between(earlier: DateTime<Utc>, later: DateTime<Utc>) -> i64 {
 /// its JSON, nothing as empty text. Node fails on a body that is another
 /// JSON value (a number has no `includes`); it is searched as its text here.
 fn request_body_text(request: &Value) -> String {
+    if let Some(sent) = request.get(REQUEST_BODY_TEXT).and_then(Value::as_str) {
+        return sent.to_string();
+    }
     match request.get("requestBody") {
         Some(Value::String(text)) => text.clone(),
         Some(body @ (Value::Object(_) | Value::Array(_))) => body.to_string(),

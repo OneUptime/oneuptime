@@ -4,7 +4,7 @@ use super::*;
 use crate::compatible_decoders::normalize_hex_id;
 use crate::otlp_fields::push_fields;
 use chrono::{Duration as ChronoDuration, NaiveDate};
-use ou_config::js;
+use ou_config::{js, js_json};
 
 /// The service of the records of a request that names none (`x-oneuptime-service-name`).
 const DEFAULT_SERVICE_NAME: &str = "Fluentd";
@@ -107,14 +107,17 @@ fn read_records(content_type: &str, text: &str) -> Result<Vec<Map<String, Value>
         push_lines(text, &mut records);
     } else if content_type.contains("ndjson") || content_type.contains("json-lines") {
         for line in text.lines() {
-            match serde_json::from_str(line) {
+            match js_json::from_str(line) {
                 Ok(value) => push_records(value, &mut records),
                 Err(_) => push_lines(line, &mut records),
             }
         }
     } else {
-        for value in serde_json::Deserializer::from_str(text).into_iter::<Value>() {
-            let value = value.map_err(|_| "Invalid JSON body on /fluentd/v1/logs (expected JSON object, array, stream, or NDJSON).")?;
+        let (values, refusal) = js_json::documents(text);
+        if refusal.is_some() {
+            return Err("Invalid JSON body on /fluentd/v1/logs (expected JSON object, array, stream, or NDJSON).");
+        }
+        for value in values {
             push_records(value, &mut records);
         }
     }

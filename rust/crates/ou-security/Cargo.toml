@@ -13,6 +13,8 @@ axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+# A webhook's text in the character set its Content-Type names.
+encoding_rs.workspace = true
 flate2.workspace = true
 fred.workspace = true
 hex.workspace = true

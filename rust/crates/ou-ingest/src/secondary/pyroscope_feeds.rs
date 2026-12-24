@@ -330,7 +330,7 @@ pub(super) type PyroscopePushItem = (String, Vec<(String, String)>, Vec<u8>);
 
 pub(super) fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<PyroscopePushItem>, String> {
     let val: Value =
-        serde_json::from_slice(bytes).map_err(|_| "invalid Connect JSON push".to_string())?;
+        js_json::from_slice(bytes).map_err(|_| "invalid Connect JSON push".to_string())?;
     let mut out = Vec::new();
     if let Some(series) = val.get("series").and_then(Value::as_array) {
         for s in series {
@@ -451,7 +451,7 @@ pub(super) async fn change_events_ingest(
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded)
+    let val: Value = js_json::from_slice(&decoded)
         .map_err(|_| json_refusal(StatusCode::BAD_REQUEST, "Change events body must be JSON."))?;
 
     let candidates = match val {
@@ -600,7 +600,7 @@ pub(super) async fn openlineage_ingest(
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded)
+    let val: Value = js_json::from_slice(&decoded)
         .map_err(|_| json_refusal(StatusCode::BAD_REQUEST, "Invalid OpenLineage JSON."))?;
 
     let list: Vec<Value> = match val {
@@ -676,7 +676,7 @@ pub(super) async fn dbt_artifacts_ingest(
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded)
+    let val: Value = js_json::from_slice(&decoded)
         .map_err(|_| json_refusal(StatusCode::BAD_REQUEST, "Invalid dbt artifacts JSON."))?;
     let Some(obj) = val.as_object() else {
         return Err(json_refusal(
@@ -859,7 +859,7 @@ pub(super) async fn kubernetes_cost_ingest(
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded).map_err(|_| {
+    let val: Value = js_json::from_slice(&decoded).map_err(|_| {
         json_refusal(
             StatusCode::BAD_REQUEST,
             "Request body must be a JSON object.",
@@ -1011,7 +1011,7 @@ pub(super) async fn fivetran_webhook_ingest(
     )
     .await?;
 
-    let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let payload: Value = js_json::from_slice(&body).unwrap_or_else(|_| json!({}));
     if let Some(ref feed_store) = state.feed_store {
         let outcome = feed_store
             .record_fivetran_webhook(&policy.project_id, &payload)
@@ -1054,7 +1054,7 @@ pub(super) async fn airbyte_webhook_ingest(
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let payload: Value = serde_json::from_slice(&decoded).unwrap_or_else(|_| json!({}));
+    let payload: Value = js_json::from_slice(&decoded).unwrap_or_else(|_| json!({}));
     if let Some(ref feed_store) = state.feed_store {
         let outcome = feed_store
             .record_airbyte_webhook(&policy.project_id, &payload)
@@ -1266,7 +1266,7 @@ pub(super) async fn android_agent_log_sessions(
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded).map_err(|_| {
+    let val: Value = js_json::from_slice(&decoded).map_err(|_| {
         json_error(
             StatusCode::BAD_REQUEST,
             "Send the device's host name (hostName) and the sessions it has, as JSON.",

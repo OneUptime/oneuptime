@@ -12,11 +12,11 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
-use ou_wire::read_stored_json;
+use ou_wire::{read_stored_json, storable_json, storable_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::PgListener;
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{Acquire as _, PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 use thiserror::Error;
@@ -630,8 +630,14 @@ impl PgJobQueue {
     /// Returns `None` if an active job with the same `(queue, idempotency_key)` already exists,
     /// or `Some(id)` when inserted (or when updating an already-waiting `waiting_dedup_key` job).
     /// Counted in `queue.enqueue.count` by how it went.
+    ///
+    /// What PostgreSQL stores in no column, a null character, is replaced in the job's texts
+    /// ([`storable_json`]), here and in [`Self::enqueue_many`], so that no caller has to.
     pub async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, JobError> {
         let delay_secs = job.delay.as_secs_f64();
+        let payload = storable_json(&job.payload);
+        let idempotency_key = job.idempotency_key.as_deref().map(storable_text);
+        let waiting_dedup_key = job.waiting_dedup_key.as_deref().map(storable_text);
         let inserted = if job.waiting_dedup_key.is_some() && job.idempotency_key.is_none() {
             sqlx::query(
                 r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "available_at")
@@ -646,11 +652,11 @@ impl PgJobQueue {
                    RETURNING "id", (xmax = 0) AS "was_inserted""#,
             )
             .bind(&job.queue)
-            .bind(&job.payload)
+            .bind(&*payload)
             .bind(job.priority)
             .bind(job.max_attempts.max(1))
-            .bind(&job.idempotency_key)
-            .bind(&job.waiting_dedup_key)
+            .bind(&idempotency_key)
+            .bind(&waiting_dedup_key)
             .bind(delay_secs)
             .fetch_optional(&self.pool)
             .await
@@ -666,11 +672,11 @@ impl PgJobQueue {
                    RETURNING "id""#,
             )
             .bind(&job.queue)
-            .bind(&job.payload)
+            .bind(&*payload)
             .bind(job.priority)
             .bind(job.max_attempts.max(1))
-            .bind(&job.idempotency_key)
-            .bind(&job.waiting_dedup_key)
+            .bind(&idempotency_key)
+            .bind(&waiting_dedup_key)
             .bind(delay_secs)
             .fetch_optional(&self.pool)
             .await
@@ -703,6 +709,10 @@ impl PgJobQueue {
     /// earliest `delay`, even when mixed with non-deduped jobs in the same batch. Answers how
     /// many new rows were inserted; each input job is counted in `queue.enqueue.count` by how it
     /// went.
+    ///
+    /// All of them are queued or, when PostgreSQL cannot be reached, none is, so a batch that is
+    /// sent again repeats no job. One that PostgreSQL refuses for what it holds is logged and
+    /// left out, and the others are queued.
     pub async fn enqueue_many(&self, jobs: &[EnqueueJob]) -> Result<u64, JobError> {
         if jobs.is_empty() {
             return Ok(0);
@@ -719,41 +729,15 @@ impl PgJobQueue {
         }
 
         let waiting_dedup = collapse_waiting_dedup_jobs(&waiting_dedup_refs);
-        let batch_result: Result<(Vec<String>, BTreeSet<String>), sqlx::Error> = async {
-            let mut tx = self.pool.begin().await?;
-            let mut inserted = Vec::new();
-            let mut notify_queues: BTreeSet<String> = BTreeSet::new();
-
-            if !waiting_dedup.is_empty() {
-                let rows = insert_waiting_dedup_batch(&mut tx, &waiting_dedup).await?;
-                for (queue, was_inserted) in rows {
-                    notify_queues.insert(queue.clone());
-                    if was_inserted {
-                        inserted.push(queue);
-                    }
-                }
+        let batch = match self.insert_together(&waiting_dedup, &regular_refs).await {
+            // One job that is refused refuses the statement, and every other job with it.
+            Err(error) if is_refused_for_its_content(&error) => {
+                self.insert_each(&waiting_dedup, &regular_refs).await
             }
-            if !regular_refs.is_empty() {
-                let rows = insert_regular_batch(&mut tx, &regular_refs).await?;
-                for queue in rows {
-                    notify_queues.insert(queue.clone());
-                    inserted.push(queue);
-                }
-            }
-            for queue in &notify_queues {
-                sqlx::query("SELECT pg_notify($1, $2)")
-                    .bind(JOBS_NOTIFY_CHANNEL)
-                    .bind(queue)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            tx.commit().await?;
-            Ok((inserted, notify_queues))
-        }
-        .await;
-
-        let (inserted, _notify_queues) = match batch_result {
-            Ok(outcome) => outcome,
+            batch => batch,
+        };
+        let BulkInsert { inserted, refused } = match batch {
+            Ok(batch) => batch,
             Err(error) => {
                 for job in jobs {
                     count_enqueue(&job.queue, Enqueued::Error);
@@ -762,25 +746,96 @@ impl PgJobQueue {
             }
         };
 
-        // How many each queue took, and so how many of its jobs were left out.
-        let mut taken: BTreeMap<String, u64> = BTreeMap::new();
-        for queue in &inserted {
-            *taken.entry(queue.clone()).or_default() += 1;
-        }
+        // How many each queue took and refused, and so how many of its jobs were left out.
+        let count_of = |queues: &[String]| {
+            let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+            for queue in queues {
+                *counts.entry(queue.clone()).or_default() += 1;
+            }
+            counts
+        };
+        let (taken, refused) = (count_of(&inserted), count_of(&refused));
         let mut sent: BTreeMap<&str, u64> = BTreeMap::new();
         for job in jobs {
             *sent.entry(job.queue.as_str()).or_default() += 1;
         }
         for (queue, count) in sent {
             let took = taken.get(queue).copied().unwrap_or(0).min(count);
+            let failed = refused.get(queue).copied().unwrap_or(0).min(count - took);
             for _ in 0..took {
                 count_enqueue(queue, Enqueued::Enqueued);
             }
-            for _ in took..count {
+            for _ in 0..failed {
+                count_enqueue(queue, Enqueued::Error);
+            }
+            for _ in took + failed..count {
                 count_enqueue(queue, Enqueued::Deduplicated);
             }
         }
         Ok(u64::try_from(inserted.len()).unwrap_or(u64::MAX))
+    }
+
+    /// Inserts the jobs in one transaction, those of each kind in one statement.
+    async fn insert_together(
+        &self,
+        waiting: &[EnqueueJob],
+        regular: &[&EnqueueJob],
+    ) -> Result<BulkInsert, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let mut rows = Vec::new();
+        if !waiting.is_empty() {
+            rows.extend(insert_waiting_dedup_batch(&mut tx, waiting).await?);
+        }
+        if !regular.is_empty() {
+            rows.extend(insert_regular_batch(&mut tx, regular).await?);
+        }
+        let inserted = wake_queues(&mut tx, rows).await?;
+        tx.commit().await?;
+        Ok(BulkInsert {
+            inserted,
+            refused: Vec::new(),
+        })
+    }
+
+    /// Inserts the jobs in one transaction, each in a statement of its own, without those that
+    /// PostgreSQL refuses for what they hold.
+    async fn insert_each(
+        &self,
+        waiting: &[EnqueueJob],
+        regular: &[&EnqueueJob],
+    ) -> Result<BulkInsert, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let mut rows = Vec::new();
+        let mut refused = Vec::new();
+        let waiting = waiting.iter().map(|job| (job, true));
+        let regular = regular.iter().map(|job| (*job, false));
+        for (job, waits_once) in waiting.chain(regular) {
+            let mut savepoint = tx.begin().await?;
+            let inserted = if waits_once {
+                insert_waiting_dedup_batch(&mut savepoint, std::slice::from_ref(job)).await
+            } else {
+                insert_regular_batch(&mut savepoint, &[job]).await
+            };
+            match inserted {
+                Ok(inserted) => {
+                    savepoint.commit().await?;
+                    rows.extend(inserted);
+                }
+                Err(error) if is_refused_for_its_content(&error) => {
+                    savepoint.rollback().await?;
+                    tracing::error!(
+                        queue = %job.queue,
+                        %error,
+                        "PostgreSQL does not take a job for what it holds: it is not queued."
+                    );
+                    refused.push(job.queue.clone());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let inserted = wake_queues(&mut tx, rows).await?;
+        tx.commit().await?;
+        Ok(BulkInsert { inserted, refused })
     }
 
     /// Atomically claims the highest-priority ready job on `queue` using `FOR UPDATE SKIP LOCKED`.
@@ -1394,6 +1449,43 @@ fn collapse_waiting_dedup_jobs<'a>(jobs: &[&'a EnqueueJob]) -> Vec<EnqueueJob> {
     collapsed
 }
 
+/// What became of the jobs inserted together, by their queues' names.
+struct BulkInsert {
+    /// Those that are new rows.
+    inserted: Vec<String>,
+    /// Those PostgreSQL refused for what they hold.
+    refused: Vec<String>,
+}
+
+/// Whether PostgreSQL refused a statement for a value in it, as it would at every attempt: one
+/// its column does not take (class 22), or one too large or nested too deep (class 54).
+fn is_refused_for_its_content(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .is_some_and(|code| code.starts_with("22") || code.starts_with("54"))
+}
+
+/// Wakes the workers of each queue that took a job, new or in the place of a waiting one:
+/// the queue of every new row.
+async fn wake_queues(
+    conn: &mut PgConnection,
+    rows: Vec<(String, bool)>,
+) -> Result<Vec<String>, sqlx::Error> {
+    let queues: BTreeSet<&String> = rows.iter().map(|(queue, _)| queue).collect();
+    for queue in queues {
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(JOBS_NOTIFY_CHANNEL)
+            .bind(queue)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(rows
+        .into_iter()
+        .filter_map(|(queue, is_new)| is_new.then_some(queue))
+        .collect())
+}
+
 struct BulkJobColumns {
     queues: Vec<String>,
     payloads: Vec<Value>,
@@ -1419,11 +1511,13 @@ where
     };
     for job in jobs {
         cols.queues.push(job.queue.clone());
-        cols.payloads.push(job.payload.clone());
+        cols.payloads.push(storable_json(&job.payload).into_owned());
         cols.priorities.push(job.priority);
         cols.max_attempts.push(job.max_attempts.max(1));
-        cols.keys.push(job.idempotency_key.clone());
-        cols.waiting_keys.push(job.waiting_dedup_key.clone());
+        let storable =
+            |key: &Option<String>| key.as_deref().map(|key| storable_text(key).into_owned());
+        cols.keys.push(storable(&job.idempotency_key));
+        cols.waiting_keys.push(storable(&job.waiting_dedup_key));
         cols.delays.push(job.delay.as_secs_f64());
     }
     cols
@@ -1465,9 +1559,9 @@ async fn insert_waiting_dedup_batch(
 async fn insert_regular_batch(
     conn: &mut PgConnection,
     jobs: &[&EnqueueJob],
-) -> Result<Vec<String>, sqlx::Error> {
+) -> Result<Vec<(String, bool)>, sqlx::Error> {
     let cols = build_bulk_columns(jobs.iter().copied());
-    sqlx::query_scalar::<_, String>(
+    sqlx::query_as::<_, (String, bool)>(
         r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "available_at")
            SELECT "queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key",
                   NOW() + make_interval(secs => "delay")
@@ -1475,7 +1569,7 @@ async fn insert_regular_batch(
              WITH ORDINALITY AS "job"("queue", "payload", "priority", "max_attempts", "idempotency_key", "waiting_dedup_key", "delay", "at")
            ORDER BY "at"
            ON CONFLICT DO NOTHING
-           RETURNING "queue""#,
+           RETURNING "queue", TRUE"#,
     )
     .bind(&cols.queues)
     .bind(&cols.payloads)
@@ -1749,6 +1843,116 @@ mod tests {
         assert_eq!(counted("Bulk:Worker", "deduplicated"), 2.0);
         assert_eq!(counted("Bulk:Other", "enqueued"), 1.0);
         assert_eq!(queue.enqueue_many(&[]).await?, 0);
+        Ok(())
+    }
+
+    /// #17019: PostgreSQL takes no null character, and refused every job of a batch for one in one
+    /// of them. It is replaced, wherever it stands, and a job refused for anything else it holds
+    /// is left out alone.
+    #[tokio::test]
+    async fn a_batch_is_queued_whatever_one_of_its_jobs_holds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use ou_runtime::app_metrics::worker::ENQUEUE_COUNT;
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        let keyed = |queue: &str, key: String, payload: Value| EnqueueJob {
+            idempotency_key: Some(key),
+            ..EnqueueJob::new(queue, payload)
+        };
+        let waiting = |key: &str, payload: Value| EnqueueJob {
+            waiting_dedup_key: Some(key.to_string()),
+            ..EnqueueJob::new("Held:Batch", payload)
+        };
+
+        // A job of its own.
+        let sent = json!({ "body\0": ["one\0two"] });
+        let stored = json!({ "body\u{FFFD}": ["one\u{FFFD}two"] });
+        for (job, again) in [
+            (keyed("Held:One", "a\0b".to_string(), sent.clone()), None),
+            (
+                EnqueueJob {
+                    queue: "Held:One".to_string(),
+                    ..waiting("c\0d", sent.clone())
+                },
+                Some(()),
+            ),
+        ] {
+            assert!(queue.enqueue(&job).await?.is_some());
+            assert_eq!(queue.enqueue(&job).await?.map(|_| ()), again);
+        }
+        let payloads: Vec<Value> =
+            sqlx::query_scalar(r#"SELECT "payload" FROM "ou_jobs" WHERE "queue" = 'Held:One'"#)
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(payloads, [stored.clone(), stored.clone()]);
+
+        // One of several, beside one whose key is longer than its column.
+        let inserted = queue
+            .enqueue_many(&[
+                keyed("Held:Batch", "a\0b".to_string(), sent.clone()),
+                keyed("Held:Batch", "x".repeat(201), json!("refused")),
+                keyed("Held:Batch", "last".to_string(), json!("last")),
+                waiting("c\0d", sent.clone()),
+                waiting(&"y".repeat(201), json!("refused")),
+            ])
+            .await?;
+        assert_eq!(inserted, 3);
+        let mut payloads: Vec<Value> =
+            sqlx::query_scalar(r#"SELECT "payload" FROM "ou_jobs" WHERE "queue" = 'Held:Batch'"#)
+                .fetch_all(&pool)
+                .await?;
+        payloads.sort_by_key(|payload| payload.is_object());
+        assert_eq!(payloads, [json!("last"), stored.clone(), stored]);
+        let counted = |outcome: &str| {
+            ENQUEUE_COUNT.sum_of(&[
+                ("messaging.system", "bullmq"),
+                ("messaging.destination.name", "Held:Batch"),
+                ("outcome", outcome),
+            ])
+        };
+        assert_eq!(counted("enqueued"), 3.0);
+        assert_eq!(counted("error"), 2.0);
+        assert_eq!(counted("deduplicated"), 0.0);
+        Ok(())
+    }
+
+    /// #17019: a batch PostgreSQL could not take in full leaves nothing behind, so that it can be
+    /// sent again.
+    #[tokio::test]
+    async fn a_batch_that_fails_queues_none_of_its_jobs() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION "no_room"() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN
+                 IF NEW."payload"->>'check' = 'second' THEN
+                   RAISE EXCEPTION 'no space left on device' USING ERRCODE = '53100';
+                 END IF;
+                 RETURN NEW;
+               END $$;
+               CREATE TRIGGER "no_room" BEFORE INSERT ON "ou_jobs"
+               FOR EACH ROW EXECUTE FUNCTION "no_room"();"#,
+        )
+        .execute(&pool)
+        .await?;
+        let batch: Vec<EnqueueJob> = ["first", "second", "third"]
+            .into_iter()
+            .map(|check| EnqueueJob::new("Failed:Batch", json!({ "check": check })))
+            .collect();
+        let queued =
+            || sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "ou_jobs""#).fetch_one(&pool);
+        assert!(queue.enqueue_many(&batch).await.is_err());
+        assert_eq!(queued().await?, 0);
+        sqlx::raw_sql(r#"DROP TRIGGER "no_room" ON "ou_jobs""#)
+            .execute(&pool)
+            .await?;
+        assert_eq!(queue.enqueue_many(&batch).await?, 3);
+        assert_eq!(queued().await?, 3);
         Ok(())
     }
 

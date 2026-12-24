@@ -1,6 +1,7 @@
 //! OTLP JSON decoders (camelCase + snake_case).
 
 use super::*;
+use ou_config::js_json;
 
 // ============================================================================
 // 5. OTLP JSON Decoders (camelCase + snake_case + stringified int64)
@@ -176,7 +177,7 @@ pub(super) fn parse_scope_json(v: Option<&JsonValue>) -> Option<InstrumentationS
 /// Decodes an OTLP/JSON `ExportLogsServiceRequest`.
 pub fn decode_logs_json(bytes: &[u8]) -> Result<OtlpLogsRequest, CodecError> {
     let root: JsonValue =
-        serde_json::from_slice(bytes).map_err(|e| CodecError::InvalidJson(e.to_string()))?;
+        js_json::from_slice(bytes).map_err(|e| CodecError::InvalidJson(e.to_string()))?;
     let obj = root
         .as_object()
         .ok_or_else(|| CodecError::InvalidJson("expected JSON object".to_string()))?;
@@ -322,7 +323,7 @@ pub(super) fn parse_span_status_code_json(v: Option<&JsonValue>) -> i32 {
 /// Decodes an OTLP/JSON `ExportTraceServiceRequest`.
 pub fn decode_traces_json(bytes: &[u8]) -> Result<OtlpTracesRequest, CodecError> {
     let root: JsonValue =
-        serde_json::from_slice(bytes).map_err(|e| CodecError::InvalidJson(e.to_string()))?;
+        js_json::from_slice(bytes).map_err(|e| CodecError::InvalidJson(e.to_string()))?;
     let obj = root
         .as_object()
         .ok_or_else(|| CodecError::InvalidJson("expected JSON object".to_string()))?;
@@ -536,7 +537,7 @@ pub(super) fn parse_number_dps_json(v: Option<&JsonValue>) -> Vec<NumberDataPoin
 /// Decodes an OTLP/JSON `ExportMetricsServiceRequest`.
 pub fn decode_metrics_json(bytes: &[u8]) -> Result<OtlpMetricsRequest, CodecError> {
     let root: JsonValue =
-        serde_json::from_slice(bytes).map_err(|e| CodecError::InvalidJson(e.to_string()))?;
+        js_json::from_slice(bytes).map_err(|e| CodecError::InvalidJson(e.to_string()))?;
     let obj = root
         .as_object()
         .ok_or_else(|| CodecError::InvalidJson("expected JSON object".to_string()))?;
@@ -816,7 +817,7 @@ pub fn decode_metrics_json(bytes: &[u8]) -> Result<OtlpMetricsRequest, CodecErro
 /// Decodes an OTLP/JSON `ExportProfilesServiceRequest`.
 pub fn decode_profiles_json(bytes: &[u8]) -> Result<OtlpProfilesRequest, CodecError> {
     let root: JsonValue =
-        serde_json::from_slice(bytes).map_err(|e| CodecError::InvalidJson(e.to_string()))?;
+        js_json::from_slice(bytes).map_err(|e| CodecError::InvalidJson(e.to_string()))?;
     let obj = root
         .as_object()
         .ok_or_else(|| CodecError::InvalidJson("expected JSON object".to_string()))?;

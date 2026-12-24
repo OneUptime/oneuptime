@@ -1592,10 +1592,10 @@ async fn try_incident_io(
     if matches!(code, 401 | 403 | 404) || code >= 500 {
         return ProviderAttempt::NotThisProvider;
     }
-    let Some(body) = res.response_body.as_ref() else {
+    let Some(body) = res.json() else {
         return ProviderAttempt::NotThisProvider;
     };
-    let Some(contents) = parse_incident_io_checked(body) else {
+    let Some(contents) = parse_incident_io_checked(&body) else {
         return ProviderAttempt::NotThisProvider;
     };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -1634,10 +1634,10 @@ async fn try_atlassian_statuspage(
     if matches!(status_code, 401 | 403 | 404) || status_code >= 500 {
         return ProviderAttempt::NotThisProvider;
     }
-    let Some(status_json) = status_res.response_body.as_ref() else {
+    let Some(status_json) = status_res.json() else {
         return ProviderAttempt::NotThisProvider;
     };
-    let Some(page_overall_status) = parse_atlassian_page_status(status_json) else {
+    let Some(page_overall_status) = parse_atlassian_page_status(&status_json) else {
         return ProviderAttempt::NotThisProvider;
     };
 
@@ -1649,8 +1649,8 @@ async fn try_atlassian_statuspage(
         let comp_res =
             execute_http_monitor(&build_subrequest_cfg(config, components_url, rem_comp)).await;
         if comp_res.is_online && comp_res.response_code.unwrap_or(500) < 400 {
-            if let Some(comp_json) = comp_res.response_body.as_ref() {
-                let (parsed_comps, id_map) = parse_atlassian_components(comp_json);
+            if let Some(comp_json) = comp_res.json() {
+                let (parsed_comps, id_map) = parse_atlassian_components(&comp_json);
                 components = parsed_comps;
                 comp_id_to_name = id_map;
             }
@@ -1664,8 +1664,8 @@ async fn try_atlassian_statuspage(
         let inc_res =
             execute_http_monitor(&build_subrequest_cfg(config, incidents_url, rem_inc)).await;
         if inc_res.is_online && inc_res.response_code.unwrap_or(500) < 400 {
-            if let Some(inc_json) = inc_res.response_body.as_ref() {
-                active_incidents = parse_atlassian_incidents(inc_json, &comp_id_to_name);
+            if let Some(inc_json) = inc_res.json() {
+                active_incidents = parse_atlassian_incidents(&inc_json, &comp_id_to_name);
             }
         }
     }
@@ -1742,10 +1742,10 @@ async fn try_oneuptime_status_page(
     if code != 200 {
         return ProviderAttempt::NotThisProvider;
     }
-    let Some(body) = res.response_body.as_ref() else {
+    let Some(body) = res.json() else {
         return ProviderAttempt::NotThisProvider;
     };
-    let Some(contents) = parse_oneuptime_summary_checked(body) else {
+    let Some(contents) = parse_oneuptime_summary_checked(&body) else {
         return ProviderAttempt::NotThisProvider;
     };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -1864,11 +1864,7 @@ async fn fetch_status_page(
         return (response, None);
     }
 
-    let body_text = match res.response_body.as_ref() {
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
-        None => String::new(),
-    };
+    let body_text = res.response_body.clone().unwrap_or_default();
 
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     match parse_status_page_payload_classified(

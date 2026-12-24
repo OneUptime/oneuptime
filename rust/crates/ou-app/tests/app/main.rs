@@ -27,6 +27,7 @@ mod healthcheck;
 mod hooks_and_backends;
 mod http;
 mod identity;
+mod incoming_emails;
 mod keys;
 mod licensing;
 mod mcp_docs;

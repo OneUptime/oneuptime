@@ -49,6 +49,38 @@ fn a_reported_diagram_fence_is_broken_as_node_broke_it() {
     }
 }
 
+/// A title has a body's fields in the order they were sent (#17101).
+#[test]
+fn a_title_has_a_bodys_fields_in_the_order_they_were_sent() {
+    let body = r#"{"status":"failed","job":"nightly","result":{"files":12,"bytes":0}}"#;
+    let sorted =
+        json!({ "status": "failed", "job": "nightly", "result": { "files": 12, "bytes": 0 } });
+    for (monitor_type, template, check) in [
+        ("API", "{{responseBody}}", json!({ "responseBody": body })),
+        (
+            "Incoming Request",
+            "{{requestBody}}",
+            json!({ "requestBody": body }),
+        ),
+        (
+            "Incoming Request",
+            "{{requestBody}}",
+            json!({ "requestBody": sorted, "requestBodyText": body }),
+        ),
+    ] {
+        let monitor = MonitorIdentity {
+            monitor_type: monitor_type.to_string(),
+            ..MonitorIdentity::default()
+        };
+        let title = render_title(template, &storage_map(&monitor, &check)).text;
+        assert_eq!(
+            title,
+            "{\n  \"status\": \"failed\",\n  \"job\": \"nightly\",\n  \"result\": {\n    \"files\": 12,\n    \"bytes\": 0\n  }\n}",
+            "{monitor_type}"
+        );
+    }
+}
+
 fn entry(key: &str, value: Json) -> (String, Json) {
     (key.to_string(), value)
 }

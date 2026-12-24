@@ -8,12 +8,13 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheError, DistributedLock, LocalCacheBackend, LockLease};
+use ou_config::js_json::{self, JsValue};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_pg::testing::fresh_pool;
 use ou_monitor::criteria::{judge_incoming_request_filter, judge_step, JudgedMonitor};
 use ou_monitor::incoming_request::{
-    object_id_json, readers_copy, redact_monitor_secret, to_storable_json, IncomingMonitorRequest,
-    IncomingRequestJobData, INCOMING_REQUEST, INVALID_SECRET_KEY_MESSAGE,
+    object_id_json, queued_body, readers_copy, redact_monitor_secret, to_storable_json,
+    IncomingMonitorRequest, IncomingRequestJobData, INCOMING_REQUEST, INVALID_SECRET_KEY_MESSAGE,
 };
 use ou_monitor::incoming_secrets::{
     bearer_token, decide, hash_secret, take_presented_secrets, without_secret_in_authorization,
@@ -22,6 +23,7 @@ use ou_monitor::incoming_secrets::{
 use ou_monitor::monitor_keys::{
     KeySecrets, MonitorKeyColumn, MonitorKeys, PauseReason, PROTECTED_AT_REST_MARKER,
 };
+use ou_monitor::record_text::REQUEST_BODY_TEXT;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::error::Error;
@@ -209,7 +211,7 @@ fn stored_request(name: &str) -> Result<IncomingMonitorRequest, Box<dyn Error>> 
         project_id: id(PROJECT),
         monitor_id: id(MONITOR),
         request_headers: Map::new(),
-        request_body: Some(json!("text")),
+        request_body: Some(JsValue::String("text".to_string())),
         request_method: "GET",
         received_at: at("2026-12-13T11:59:30.000Z")?,
         checked_at,
@@ -220,7 +222,8 @@ fn stored_request(name: &str) -> Result<IncomingMonitorRequest, Box<dyn Error>> 
         "full" => {
             request.request_headers =
                 object(json!({ "Content-Type": "application/json", "X-Nul": "a\u{0}b" }));
-            request.request_body = Some(json!({ "k\u{0}": "v\u{0}", "list": ["\u{0}"] }));
+            let body = json!({ "k\u{0}": "v\u{0}", "list": ["\u{0}"] });
+            request.request_body = Some(JsValue::from(&body));
             request.request_method = "POST";
             request.received_at = at("2026-12-13T11:59:30.123Z")?;
             request.received_via_probe_id = Some(id(PROBE));
@@ -230,7 +233,8 @@ fn stored_request(name: &str) -> Result<IncomingMonitorRequest, Box<dyn Error>> 
             request.request_headers = object(
                 json!({ "Content-Type": "application/json", "Authorization": "Bearer abc" }),
             );
-            request.request_body = Some(json!({ "status": "ok", "password": "p" }));
+            let body = json!({ "status": "ok", "password": "p" });
+            request.request_body = Some(JsValue::from(&body));
             request.request_method = "POST";
             request.received_at = at("2026-12-13T11:59:30.123Z")?;
             request.received_via_probe_id = Some(id(PROBE));
@@ -250,11 +254,16 @@ fn keeps_a_request_as_node_keeps_it() -> TestResult {
     for case in &cases[..2] {
         let name = case["name"].as_str().ok_or("a name")?;
         let request = stored_request(name)?;
-        assert_eq!(
-            to_storable_json(&request.to_json()),
-            case["stored"],
-            "{name}"
-        );
+        // Beside what Node keeps, the text of a JSON body: a `jsonb` column has another order.
+        let mut stored = case["stored"].clone();
+        if let Some(body) = request
+            .request_body
+            .as_ref()
+            .filter(|body| body.is_object_like())
+        {
+            stored[REQUEST_BODY_TEXT] = json!(js_json::stringify(body));
+        }
+        assert_eq!(to_storable_json(&request.to_json()), stored, "{name}");
     }
     let colliding = json!({ "a\u{0}": 1, "a\u{FFFD}": 2, "b\u{0}": 3 });
     assert_eq!(to_storable_json(&colliding), cases[2]["stored"]);
@@ -419,7 +428,7 @@ fn reads_a_queued_request_as_node_does() -> TestResult {
     assert_eq!(job.presented_secret_hashes, vec!["h1", "h2"]);
     assert_eq!(job.signature_problem.as_deref(), Some("Expired Signature"));
     assert_eq!(job.answered_verification(), Some("Okta"));
-    assert_eq!(job.request_body, Some(json!("body")));
+    assert_eq!(job.request_body, Some(JsValue::String("body".to_string())));
     // What does not read as Node writes it.
     let job = IncomingRequestJobData::read(&json!({
         "secretKey": "key",
@@ -439,6 +448,18 @@ fn reads_a_queued_request_as_node_does() -> TestResult {
         .map_err(|message| message.to_string())?;
     assert_eq!(job.received_at(now), millisecond);
     assert_eq!(job.answered_verification(), None);
+    // The body as it is queued: the fields of its JSON in the order they were sent, or its text.
+    for (sent, field) in [
+        (r#"{"b":[2,1],"a":{"d":1,"c":2}}"#, REQUEST_BODY_TEXT),
+        (r#""{\"b\":1}""#, "requestBody"),
+    ] {
+        let sent = js_json::parse(sent).ok_or("the sent body")?;
+        let (queued_as, text) = queued_body(&sent);
+        assert_eq!(queued_as, field);
+        let job = IncomingRequestJobData::read(&json!({ "secretKey": "key", field: text }))
+            .map_err(|message| message.to_string())?;
+        assert_eq!(job.request_body, Some(sent));
+    }
     Ok(())
 }
 

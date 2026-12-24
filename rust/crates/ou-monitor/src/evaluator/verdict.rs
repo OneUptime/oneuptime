@@ -1,9 +1,9 @@
 use super::opening::{
-    opening_of, opens_for, record_kept_by_parents, series_by_criteria, series_to_open, OpeningPass,
+    opens_for, record_kept_by_parents, series_by_criteria, series_to_open, OpeningPass,
     SeriesClaims, SeriesOfCriteria, ToOpen,
 };
 use super::*;
-use crate::records::{steps_of_row, EmailReplyNote, SeriesToOpen};
+use crate::records::{steps_of_row, SeriesToOpen};
 
 impl PgMonitorEvaluator {
     pub(super) async fn apply_verdict(
@@ -703,15 +703,17 @@ impl PgMonitorEvaluator {
         if is_open_for_every_email {
             let mut evidence = build_record_evidence(judged, summary);
             evidence.evaluation_details = build_evaluation_details(judged, criteria, summary);
-            self.open_for_every_email(
-                judged,
-                criteria,
-                &met.root_cause,
-                &suppression,
-                &evidence,
-                evaluation,
-            )
-            .await?;
+            let events = self
+                .open_for_every_email(
+                    judged,
+                    criteria,
+                    &met.root_cause,
+                    &suppression,
+                    &evidence,
+                    evaluation,
+                )
+                .await?;
+            summary.events.extend(events);
             return Ok(());
         }
 
@@ -748,136 +750,6 @@ impl PgMonitorEvaluator {
             &mut series_of_records,
         )
         .await
-    }
-
-    /// Implements `IncomingEmailOpenForEveryEmail` (`#14433`):
-    /// - skips automated replies / bounces (`Auto-Submitted`, `Precedence: bulk|auto_reply`, etc.)
-    /// - computes `email:<sha256>` fingerprint from `Message-ID` (or deterministic fallback)
-    /// - deduplicates redeliveries against ANY existing record (open or resolved)
-    /// - threads replies (`In-Reply-To` / `References`) as private internal notes onto open records
-    /// - enforces `MAX_OPENED_FROM_EMAILS_PER_HOUR` per monitor & record kind
-    /// - opens an independent record for each distinct incoming email.
-    pub(super) async fn open_for_every_email(
-        &self,
-        judged: &Judged<'_>,
-        criteria: &Map<String, Value>,
-        root_cause: &str,
-        suppression: &DependencySuppression,
-        evidence: &RecordEvidence<'_>,
-        evaluation: &mut Evaluation,
-    ) -> Result<(), EvaluationError> {
-        let headers = judged.check.get("emailHeaders");
-        if is_auto_reply_email(headers) {
-            tracing::debug!(
-                monitor_id = %judged.monitor_id,
-                "skipping openForEveryEmail for auto-reply / bounce email"
-            );
-            return Ok(());
-        }
-        let (msg_fp, ancestor_fps) = extract_email_thread_fingerprints(headers);
-        let email_from = judged.check.get("emailFrom").and_then(Value::as_str);
-        let email_subject = judged.check.get("emailSubject").and_then(Value::as_str);
-        let email_body = judged.check.get("emailBody").and_then(Value::as_str);
-        let email_received_at = judged
-            .check
-            .get("emailReceivedAt")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let fallback_key = format!(
-            "{}|{}|{}",
-            email_from.unwrap_or_default(),
-            email_subject.unwrap_or_default(),
-            email_received_at
-        );
-        let Some(fp) = msg_fp.or_else(|| email_message_fingerprint(&fallback_key)) else {
-            return Ok(());
-        };
-
-        let opening = opening_of(judged, criteria, root_cause);
-
-        for kind in [RecordKind::Incident, RecordKind::Alert] {
-            if !truthy(criteria.get(kind.creates_key())) {
-                continue;
-            }
-            if self
-                .records
-                .has_any_record_for_fingerprint(kind, judged.monitor_id, &fp)
-                .await?
-            {
-                continue;
-            }
-            if !ancestor_fps.is_empty() {
-                let states = self
-                    .records
-                    .project_states(kind, judged.monitor.project_id)
-                    .await?;
-                let thread_open = self
-                    .records
-                    .find_open_records_by_fingerprints(
-                        kind,
-                        judged.monitor_id,
-                        &states.unresolved,
-                        &ancestor_fps,
-                    )
-                    .await?;
-                if !thread_open.is_empty() {
-                    for existing in thread_open {
-                        if let Err(err) = self
-                            .records
-                            .add_email_reply_internal_note(&EmailReplyNote {
-                                kind,
-                                project_id: judged.monitor.project_id,
-                                record_id: existing.id,
-                                email_from,
-                                email_subject,
-                                email_body,
-                                now: judged.now,
-                            })
-                            .await
-                        {
-                            tracing::warn!(
-                                monitor_id = %judged.monitor_id,
-                                record_id = %existing.id,
-                                error = %err,
-                                "failed adding email reply note to open thread record"
-                            );
-                        }
-                    }
-                    continue;
-                }
-            }
-            let recent_count = self
-                .records
-                .count_email_opened_in_last_hour(kind, judged.monitor_id, judged.now)
-                .await?;
-            if recent_count >= MAX_OPENED_FROM_EMAILS_PER_HOUR {
-                tracing::warn!(
-                    monitor_id = %judged.monitor_id,
-                    recent_count,
-                    limit = MAX_OPENED_FROM_EMAILS_PER_HOUR,
-                    "skipping openForEveryEmail: hourly rate limit reached"
-                );
-                continue;
-            }
-            let opened = self
-                .records
-                .open_for_criteria_with_evidence(
-                    kind,
-                    opening,
-                    &[],
-                    suppression,
-                    Some(&fp),
-                    None,
-                    None,
-                    Some(evidence),
-                )
-                .await;
-            match kind {
-                RecordKind::Incident => evaluation.incidents_opened.extend(opened),
-                RecordKind::Alert => evaluation.alerts_opened.extend(opened),
-            }
-        }
-        Ok(())
     }
 
     /// Node's path for a check that met no criteria, with a default status:

@@ -13,6 +13,7 @@ use crate::otlp_bridge::{
 };
 use crate::wire::{gunzip_bounded, is_gzip_magic, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
+use ou_config::js_json;
 use ou_db_ch::generate_time_ordered_id;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
@@ -836,7 +837,7 @@ pub fn mqtt_payload_to_otlp_metrics(
 
     if topic.ends_with("/status") {
         let up = parse_mqtt_status_value(text).or_else(|| {
-            serde_json::from_str::<Value>(text).ok().and_then(|val| {
+            js_json::from_str::<Value>(text).ok().and_then(|val| {
                 let obj = val.as_object()?;
                 time_ns = parse_mqtt_timestamp_ns(obj.get("timestamp"), now_ns);
                 extra_attrs = read_mqtt_custom_attributes(obj);
@@ -857,7 +858,7 @@ pub fn mqtt_payload_to_otlp_metrics(
             if num.is_finite() {
                 points.push((metric_name, num));
             }
-        } else if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(text) {
+        } else if let Ok(Value::Object(obj)) = js_json::from_str::<Value>(text) {
             time_ns = parse_mqtt_timestamp_ns(obj.get("timestamp"), now_ns);
             extra_attrs = read_mqtt_custom_attributes(&obj);
             if let Some(num) = obj.get("value").and_then(json_to_finite_f64) {
@@ -869,7 +870,7 @@ pub fn mqtt_payload_to_otlp_metrics(
             let metric_name = parts.last().copied().unwrap_or("mqtt_value").to_string();
             points.push((metric_name, num));
         }
-    } else if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(text) {
+    } else if let Ok(Value::Object(obj)) = js_json::from_str::<Value>(text) {
         time_ns = parse_mqtt_timestamp_ns(obj.get("timestamp"), now_ns);
         extra_attrs = read_mqtt_custom_attributes(&obj);
         if let Some(metrics_obj) = obj.get("metrics").and_then(Value::as_object) {

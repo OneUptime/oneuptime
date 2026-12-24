@@ -1,4 +1,4 @@
-//! JSON the server stored, read back however deep it nests.
+//! JSON the server stores: made so that PostgreSQL takes it, and read back however deep it nests.
 //!
 //! serde_json reads 127 levels and refuses the next. A request's body may use nearly all of
 //! them and is then stored inside something else (a queue job's payload, a row): a document
@@ -7,6 +7,7 @@
 
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
+use std::borrow::Cow;
 use std::fmt;
 
 /// How many levels of a stored document are read: what the last of them nests reads as
@@ -30,6 +31,60 @@ pub fn read_stored_json(text: &str) -> Result<Value, serde_json::Error> {
     let value = Levels(STORED_JSON_LEVELS).deserialize(&mut json)?;
     json.end()?;
     Ok(value)
+}
+
+/// What stands for a character PostgreSQL cannot store (`UNSTORABLE_CHARACTER_REPLACEMENT`).
+const REPLACEMENT: &str = "\u{FFFD}";
+
+/// `text` as PostgreSQL stores it (`toStorableText`): it takes no null character, in a `text`
+/// column or in a `jsonb` one, and refuses the whole statement that holds one. (Half of a
+/// surrogate pair, which it does not take either, is never in a Rust text.)
+pub fn storable_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\0') {
+        Cow::Owned(text.replace('\0', REPLACEMENT))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// `value` as a `jsonb` column stores it (`toStorableJson`): every text and every key
+/// [`storable_text`]. A key that was sent so wins over one that only becomes it.
+pub fn storable_json(value: &Value) -> Cow<'_, Value> {
+    if is_storable(value) {
+        Cow::Borrowed(value)
+    } else {
+        Cow::Owned(made_storable(value))
+    }
+}
+
+fn is_storable(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.contains('\0'),
+        Value::Array(items) => items.iter().all(is_storable),
+        Value::Object(fields) => fields
+            .iter()
+            .all(|(key, value)| !key.contains('\0') && is_storable(value)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => true,
+    }
+}
+
+fn made_storable(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(storable_text(text).into_owned()),
+        Value::Array(items) => Value::Array(items.iter().map(made_storable).collect()),
+        Value::Object(fields) => {
+            let mut stored = Map::new();
+            for (key, value) in fields {
+                let name = storable_text(key);
+                let gives_way = matches!(name, Cow::Owned(_)) && fields.contains_key(&*name);
+                if !gives_way && !stored.contains_key(&*name) {
+                    stored.insert(name.into_owned(), made_storable(value));
+                }
+            }
+            Value::Object(stored)
+        }
+        other => other.clone(),
+    }
 }
 
 /// Reads a value whose lists and objects may nest this many levels.
@@ -153,6 +208,28 @@ mod tests {
         assert_eq!(read["near"], json!([1]));
         assert!(read["deep"].is_array());
         Ok(())
+    }
+
+    #[test]
+    fn a_null_character_is_replaced_in_texts_and_keys_at_any_depth() {
+        let sent = json!({
+            "query\0": "line one\0line two",
+            "keep\u{FFFD}": "original",
+            "keep\0": "colliding",
+            "nested": [{ "a\0b": ["c\0d", 1, null, true] }],
+        });
+        assert_eq!(
+            *storable_json(&sent),
+            json!({
+                "query\u{FFFD}": "line one\u{FFFD}line two",
+                "keep\u{FFFD}": "original",
+                "nested": [{ "a\u{FFFD}b": ["c\u{FFFD}d", 1, null, true] }],
+            })
+        );
+        // What PostgreSQL takes as it is, is not copied.
+        let plain = json!({ "a": ["\u{FFFD}", 1.5, { "b": null }] });
+        assert!(matches!(storable_json(&plain), Cow::Borrowed(_)));
+        assert!(matches!(storable_text("plain"), Cow::Borrowed(_)));
     }
 
     #[test]

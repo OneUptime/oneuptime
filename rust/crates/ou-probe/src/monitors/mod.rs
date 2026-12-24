@@ -1140,7 +1140,7 @@ fn apply_http_outcome(resp: &mut ProbeMonitorResponse, out: website_api::HttpMon
     } else {
         Some(out.response_headers)
     };
-    resp.response_body = out.response_body;
+    resp.response_body = out.response_body.map(Value::String);
     resp.http_timings = out.http_timings;
     resp.failure_cause = out.failure_cause;
     resp.request_failed_details = out.request_failed_details;
@@ -1948,13 +1948,52 @@ mod tests {
         )
         .await?;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
-        let echoed = res.response_body.ok_or("missing body")?;
+        let echoed = answered(&res).ok_or("missing body")?;
         assert_eq!(echoed["method"], json!("PUT"));
         assert_eq!(echoed["headers"]["x-test"], json!("1"));
         assert_eq!(echoed["headers"]["x-number"], Value::Null);
         // The generated TOTP code reached the server and is redacted from the result.
         assert_eq!(echoed["headers"]["x-otp"], json!("******"));
         assert_eq!(echoed["body"], json!(r#"{"a":1}"#));
+        Ok(())
+    }
+
+    /// The JSON a check reports it was answered with.
+    fn answered(res: &ProbeMonitorResponse) -> Option<Value> {
+        serde_json::from_str(res.response_body.as_ref()?.as_str()?).ok()
+    }
+
+    /// People paste a piece of the answer they know into "Contains": an API's JSON is reported
+    /// with its fields in the order of the answer, and a website's page as it came (#17101).
+    #[tokio::test]
+    async fn an_answer_is_reported_in_its_own_order() -> TestResult {
+        let health = r#"{"status":"ok","version":"2.1","checks":{"redis":{"up":true,"ms":3},"db":{"up":false,"ms":900}}}"#;
+        let spaced = r#"{ "b" : 1.0, "a" : [ "\ud83d" ] }"#;
+        let app = Router::new()
+            .route("/health", get(move || async move { health }))
+            .route("/spaced", get(move || async move { spaced }))
+            .route("/text", get(|| async { "\u{feff}one \"line\"\nand two" }))
+            .route("/empty", get(|| async { "" }));
+        let base = format!("http://{}", serve(app).await?);
+        let exec = executor()?;
+        for (kind, path, reported) in [
+            ("API", "/health", Some(health)),
+            ("API", "/spaced", Some("{\"b\":1,\"a\":[\"\u{fffd}\"]}")),
+            ("API", "/text", Some("one \"line\"\nand two")),
+            ("API", "/empty", Some("{}")),
+            ("Website", "/spaced", Some(spaced)),
+            ("Website", "/empty", None),
+        ] {
+            let step = json!({
+                "monitorDestination": format!("{base}{path}"),
+                "requestType": "GET",
+                "useHeadRequest": false,
+            });
+            let res = run_step(&exec, kind, step).await?;
+            assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+            let body = res.response_body.as_ref().and_then(Value::as_str);
+            assert_eq!(body, reported, "{kind} {path}");
+        }
         Ok(())
     }
 
@@ -1974,7 +2013,7 @@ mod tests {
             }),
         )
         .await?;
-        let text_echoed = text_res.response_body.ok_or("missing body")?;
+        let text_echoed = answered(&text_res).ok_or("missing body")?;
         assert_eq!(text_echoed["method"], json!("POST"));
         assert_eq!(text_echoed["body"], json!("plain text"));
         assert_eq!(
@@ -2008,7 +2047,7 @@ mod tests {
                 }),
             )
             .await?;
-            let echoed = res.response_body.ok_or("missing body")?;
+            let echoed = answered(&res).ok_or("missing body")?;
             assert_eq!(echoed["method"], json!("POST"));
             assert_eq!(echoed["body"], json!(""));
             assert_eq!(

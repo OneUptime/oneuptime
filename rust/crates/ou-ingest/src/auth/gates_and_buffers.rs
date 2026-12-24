@@ -392,6 +392,9 @@ pub trait JobEnqueuer: Send + Sync + std::fmt::Debug {
     /// Enqueues a durable background job, returning `Ok(Some(id))` on insert
     /// or `Ok(None)` if deduplicated by `idempotency_key`.
     async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, JobEnqueueError>;
+    /// Enqueues the jobs of one request together: all of them or, when the queue cannot be
+    /// reached, none, so that a request that is sent again repeats no job.
+    async fn enqueue_many(&self, jobs: &[EnqueueJob]) -> Result<(), JobEnqueueError>;
     /// The jobs on [`INGEST_JOB_QUEUES`] still waiting for a worker, as
     /// Node's `Queue.getQueueBacklogSize` counts them for the autoscaler:
     /// waiting and delayed (a retry waiting out its backoff), never one a
@@ -419,7 +422,12 @@ impl PgJobEnqueuer {
 #[async_trait]
 impl JobEnqueuer for PgJobEnqueuer {
     async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, JobEnqueueError> {
-        Ok(self.queue.enqueue(job).await?)
+        self.queue.enqueue(job).await.map_err(not_queued)
+    }
+
+    async fn enqueue_many(&self, jobs: &[EnqueueJob]) -> Result<(), JobEnqueueError> {
+        self.queue.enqueue_many(jobs).await.map_err(not_queued)?;
+        Ok(())
     }
 
     async fn backlog_size(&self) -> Result<u64, JobEnqueueError> {
@@ -435,6 +443,12 @@ impl JobEnqueuer for PgJobEnqueuer {
         .map_err(JobError::from)?;
         Ok(u64::try_from(count).unwrap_or(0))
     }
+}
+
+/// Logs why a job could not be queued: who sent it is told only to send it again.
+fn not_queued(error: JobError) -> JobEnqueueError {
+    tracing::error!(%error, "What was sent to OneUptime could not be queued: its sender is told to send it again.");
+    error.into()
 }
 
 /// Thread-safe in-memory `JobEnqueuer` for unit/integration tests and single-node fallback.
@@ -502,6 +516,13 @@ impl JobEnqueuer for MemoryJobEnqueuer {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) as i64;
         self.jobs.lock().push(job.clone());
         Ok(Some(id))
+    }
+
+    async fn enqueue_many(&self, jobs: &[EnqueueJob]) -> Result<(), JobEnqueueError> {
+        for job in jobs {
+            self.enqueue(job).await?;
+        }
+        Ok(())
     }
 
     /// Every job held waits, as none is ever claimed: those on the ingest

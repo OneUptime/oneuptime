@@ -6,7 +6,8 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -15,24 +16,49 @@ use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgService,
     PgServiceConfig, SqlxPgExecutor,
 };
-use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
+use ou_ingest::auth::{
+    MemoryIngestBuffer, PgJobEnqueuer, TelemetryKeyPolicy, TelemetryState, INGEST_JOB_QUEUES,
+};
 use ou_ingest::compatible;
+use ou_ingest::monitor_ingest::{self, MonitorIngestState, PgMonitorKeys};
+use ou_ingest::probe_ingest::{self, ProbeIngestState, ProbeRecord};
+use ou_jobs::PgJobQueue;
+use ou_monitor::edge::EdgeKeys;
 use ou_monitor::evaluator::{
     EvaluationError, MonitorStatusWriter, PgMonitorEvaluator, StatusChange, StatusWrite,
 };
+use ou_monitor::incoming_jobs::{
+    CheckHeartbeat, IncomingRequestJob, IncomingRequestPendingJob, PgMonitorIngestQueueSink,
+    CHECK_HEARTBEAT,
+};
+use ou_monitor::incoming_request_stores::{IncomingRequestPendingStore, PendingRequestLimits};
+use ou_monitor::incoming_secrets::SecretGate;
+use ou_monitor::ingest_jobs::{IngestError, IngestJob, ProbeCheckJob};
+use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
+use ou_monitor::monitor_log::{MonitorLogRecord, MonitorLogWriter};
+use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::records::MonitorRecords;
-use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
-use serde_json::{json, Value};
+use ou_monitor::snmp_trap_routing::process_snmp_trap;
+use ou_monitor::telemetry_monitor::{
+    IncomingEmailIngestJob, ServerMonitorIngestJob, TelemetryMonitorEvaluator,
+};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use ou_workers::queues::QueueName;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// Gives a new incident the state a project's incidents start in, as the server's hooks do.
+/// Gives a new incident or alert the state its project's start in, as the server's hooks do.
 #[derive(Debug)]
 struct StartingState {
+    column: &'static str,
     state: Uuid,
 }
 
@@ -45,7 +71,7 @@ impl ModelHooks for StartingState {
     ) -> Result<OnCreate, DbError> {
         create_by
             .data
-            .insert("currentIncidentStateId".to_string(), json!(self.state));
+            .insert(self.column.to_string(), json!(self.state));
         Ok(OnCreate::new(create_by))
     }
 }
@@ -84,20 +110,36 @@ impl MonitorStatusWriter for Statuses {
     }
 }
 
-/// A project whose monitors open incidents, and what judges them.
+/// Keeps what each check of a monitor writes to its Monitoring Logs.
+#[derive(Debug, Default)]
+struct MonitoringLogs {
+    rows: Mutex<Vec<Value>>,
+}
+
+#[async_trait]
+impl MonitorLogWriter for MonitoringLogs {
+    async fn write_log(&self, record: &MonitorLogRecord) -> Result<(), String> {
+        self.rows.lock().push(record.to_clickhouse_row());
+        Ok(())
+    }
+}
+
+/// A project whose monitors open incidents and alerts, and what judges them.
 struct Project {
     pool: PgPool,
     id: Uuid,
     operational: Uuid,
     offline: Uuid,
     severity: Uuid,
+    alert_severity: Uuid,
     evaluator: PgMonitorEvaluator,
+    /// The incoming requests kept for their monitors.
+    waiting: IncomingRequestPendingStore,
 }
 
 impl Project {
     async fn new(pool: PgPool) -> TestResult<Self> {
-        let [id, operational, offline, severity, created, resolved] =
-            [(); 6].map(|()| Uuid::new_v4());
+        let [id, operational, offline, severity, alert_severity] = [(); 5].map(|()| Uuid::new_v4());
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
                VALUES ($1, 1, 'Shop', 'shop-' || $1::text)"#,
@@ -120,30 +162,51 @@ impl Project {
             .execute(&pool)
             .await?;
         }
-        sqlx::query(
-            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug",
-                   "color", "order")
-               VALUES ($1, 1, $2, 'Critical', 'critical-' || $1::text, '#dc2626', 1)"#,
-        )
-        .bind(severity)
-        .bind(id)
-        .execute(&pool)
-        .await?;
-        for (state, name, order) in [(created, "Created", 1_i16), (resolved, "Resolved", 2)] {
-            sqlx::query(
-                r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug",
-                       "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState")
-                   VALUES ($1, 1, $2, $3, $3 || $1::text, '#ef4444', $4, $4 = 1, FALSE, $4 = 2)"#,
-            )
-            .bind(state)
-            .bind(id)
-            .bind(name)
-            .bind(order)
-            .execute(&pool)
-            .await?;
-        }
         let mut hooks = PgHookRegistry::new();
-        hooks.register("Incident", Arc::new(StartingState { state: created }))?;
+        for (kind, severity, column, slug) in [
+            (
+                "Incident",
+                severity,
+                "currentIncidentStateId",
+                r#", "slug""#,
+            ),
+            ("Alert", alert_severity, "currentAlertStateId", ""),
+        ] {
+            let sql = format!(
+                r#"INSERT INTO "{kind}Severity" ("_id", "version", "projectId", "name", "slug",
+                       "color", "order")
+                   VALUES ($1, 1, $2, 'Critical', 'critical-' || $1::text, '#dc2626', 1)"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(severity)
+                .bind(id)
+                .execute(&pool)
+                .await?;
+            for (name, order) in [("Resolved", 2_i16), ("Created", 1)] {
+                // An alert's state has no slug.
+                let sql = format!(
+                    r#"INSERT INTO "{kind}State" ("_id", "version", "projectId", "name", "color",
+                           "order", "isCreatedState", "isAcknowledgedState", "isResolvedState"{slug})
+                       VALUES ($1, 1, $2, $3, '#ef4444', $4, $4 = 1, FALSE, $4 = 2{})"#,
+                    if slug.is_empty() {
+                        ""
+                    } else {
+                        ", $3 || $1::text"
+                    },
+                );
+                let state = Uuid::new_v4();
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(state)
+                    .bind(id)
+                    .bind(name)
+                    .bind(order)
+                    .execute(&pool)
+                    .await?;
+                if name == "Created" {
+                    hooks.register(kind, Arc::new(StartingState { column, state }))?;
+                }
+            }
+        }
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
@@ -163,13 +226,52 @@ impl Project {
             operational,
             offline,
             severity,
+            alert_severity,
             evaluator,
+            waiting: IncomingRequestPendingStore::in_memory(PendingRequestLimits::default()),
         })
     }
 
     /// A monitor that goes offline and opens an incident when `filters` are met, its step
     /// configured with `step`.
     async fn monitor(&self, kind: &str, step: Value, filters: Value) -> TestResult<Uuid> {
+        self.monitor_titled(kind, step, filters, "Down").await
+    }
+
+    /// [`Self::monitor`], whose incidents get their title from the template `title`.
+    async fn monitor_titled(
+        &self,
+        kind: &str,
+        step: Value,
+        filters: Value,
+        title: &str,
+    ) -> TestResult<Uuid> {
+        let criteria = json!({
+            "id": Uuid::new_v4(),
+            "name": "Down",
+            "filterCondition": "All",
+            "filters": filters,
+            "changeMonitorStatus": true,
+            "monitorStatusId": self.offline,
+            "createIncidents": true,
+            "incidents": [{
+                "id": "incident",
+                "title": title,
+                "description": "",
+                "incidentSeverityId": self.severity,
+                "autoResolveIncident": true,
+            }],
+        });
+        self.monitor_judged_by(kind, step, criteria).await
+    }
+
+    /// A monitor whose step, configured with `step`, has the one `criteria`.
+    async fn monitor_judged_by(
+        &self,
+        kind: &str,
+        step: Value,
+        criteria: Value,
+    ) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         let mut step = step;
         step["id"] = json!("step");
@@ -177,22 +279,7 @@ impl Project {
             "_type": "MonitorCriteria",
             "value": { "monitorCriteriaInstanceArray": [{
                 "_type": "MonitorCriteriaInstance",
-                "value": {
-                    "id": Uuid::new_v4(),
-                    "name": "Down",
-                    "filterCondition": "All",
-                    "filters": filters,
-                    "changeMonitorStatus": true,
-                    "monitorStatusId": self.offline,
-                    "createIncidents": true,
-                    "incidents": [{
-                        "id": "incident",
-                        "title": "Down",
-                        "description": "",
-                        "incidentSeverityId": self.severity,
-                        "autoResolveIncident": true,
-                    }],
-                },
+                "value": criteria,
             }] },
         });
         sqlx::query(
@@ -216,19 +303,199 @@ impl Project {
         Ok(id)
     }
 
+    /// Gives the monitor a key, kept in `column` as it is.
+    async fn give_key(&self, monitor: Uuid, column: &str) -> TestResult<Uuid> {
+        let key = Uuid::new_v4();
+        let sql = format!(r#"UPDATE "Monitor" SET "{column}" = $2 WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(monitor)
+            .bind(key.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(key)
+    }
+
+    /// A probe of the server's own, which takes the checks of every project, its key `probe-key`.
+    async fn probe(&self) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe")
+               VALUES ($1, 1, 'probe-key', 'Probe', 'probe-' || $1::text, '1.0.0', TRUE)"#,
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// The routes probes and agents report to, queueing on the project's database. An incoming
+    /// request is kept with the others of its monitor, or queued on its own (`is_kept`).
+    async fn report_routes(&self, probe: Uuid, is_kept: bool) -> TestResult<Router> {
+        PgJobQueue::new(self.pool.clone()).ensure_schema().await?;
+        let queue = Arc::new(PgJobEnqueuer::new(self.pool.clone()));
+        let probes = ProbeIngestState::new(queue.clone(), Arc::new(MemoryIngestBuffer::new()));
+        probes.set_inbound_email(
+            Some(EMAIL_DOMAIN.to_string()),
+            Some(EMAIL_WEBHOOK_SECRET.to_string()),
+        );
+        probes.register_probe(ProbeRecord {
+            id: probe.to_string(),
+            key: "probe-key".to_string(),
+            project_id: None,
+            name: "Probe".to_string(),
+            description: None,
+            is_global_probe: true,
+            last_alive: None,
+        });
+        let edge = EdgeKeys::new(self.pool.clone(), key_secrets(), None, None);
+        let limits = PendingRequestLimits::default();
+        let monitors = MonitorIngestState::with_lookup(Arc::new(PgMonitorKeys::new(edge)), queue)
+            .with_pending_store(self.waiting.clone(), is_kept, limits);
+        Ok(Router::new()
+            .nest("/probe-ingest", probe_ingest::router(probes))
+            .nest("/monitors", monitor_ingest::router(monitors)))
+    }
+
+    /// Judges every report that waits on the project's database, as the workers do, and says how
+    /// many those were.
+    async fn judge_reports(&self) -> TestResult<usize> {
+        let keys = MonitorKeys::new(self.pool.clone(), key_secrets());
+        let gate = SecretGate::new(self.pool.clone(), key_secrets(), None);
+        let requests = IncomingRequestJob::new(self.evaluator.clone(), keys.clone(), gate);
+        let kept = IncomingRequestPendingJob::new(
+            self.pool.clone(),
+            requests.clone(),
+            self.waiting.clone(),
+            Arc::new(PgMonitorIngestQueueSink::new(self.pool.clone())),
+        );
+        let named: [Arc<dyn IngestJob>; 5] = [
+            Arc::new(ProbeCheckJob::new(self.evaluator.clone())),
+            Arc::new(ServerMonitorIngestJob::new(
+                self.evaluator.clone(),
+                keys.clone(),
+            )),
+            Arc::new(
+                IncomingEmailIngestJob::new(self.evaluator.clone(), keys)
+                    .with_inbound_domain(Some(EMAIL_DOMAIN.to_string())),
+            ),
+            Arc::new(requests),
+            Arc::new(kept),
+        ];
+        let queue = PgJobQueue::new(self.pool.clone());
+        let mut judged = 0;
+        for name in INGEST_JOB_QUEUES {
+            while let Some(job) = queue
+                .claim_next(name, "worker", Duration::from_secs(30))
+                .await?
+            {
+                let report = &job.payload;
+                let probe = || Uuid::parse_str(report["probeId"].as_str().unwrap_or_default());
+                match name {
+                    "probe-snmp-trap" => {
+                        let trap = report["snmpTrap"].clone();
+                        process_snmp_trap(&self.pool, None, &self.evaluator, probe()?, trap)
+                            .await?;
+                    }
+                    "probe-network-device-poll" => {
+                        process_network_device_poll(
+                            &self.pool,
+                            None,
+                            &self.evaluator,
+                            probe()?,
+                            report["payload"].clone(),
+                            Utc::now(),
+                            None,
+                        )
+                        .await?;
+                    }
+                    _ => {
+                        let handler = named
+                            .iter()
+                            .find(|handler| report["jobName"] == handler.job_name())
+                            .ok_or("a report no worker of the test's takes")?;
+                        match handler.apply(&report["data"]).await {
+                            // As the workers do with a report of nothing they know.
+                            Ok(_) | Err(IngestError::Dropped(_)) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                }
+                assert!(queue.ack(job.id, "worker").await?);
+                judged += 1;
+            }
+        }
+        Ok(judged)
+    }
+
     /// How many incidents the project has.
     async fn incidents(&self) -> TestResult<i64> {
-        Ok(
-            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Incident" WHERE "projectId" = $1"#)
-                .bind(self.id)
-                .fetch_one(&self.pool)
-                .await?,
-        )
+        self.rows("Incident").await
     }
+
+    /// How many rows of `table` the project has.
+    async fn rows(&self, table: &str) -> TestResult<i64> {
+        let sql = format!(r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1"#);
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(self.id)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    /// How many of its monitors are offline.
+    async fn offline_monitors(&self) -> TestResult<i64> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "Monitor" WHERE "currentMonitorStatusId" = $1"#,
+        )
+        .bind(self.offline)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// The titles of its incidents, in the order they were opened.
+    async fn titles(&self) -> TestResult<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "title" FROM "Incident" WHERE "projectId" = $1 ORDER BY "createdAt""#,
+        )
+        .bind(self.id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+/// The domain the monitors' addresses are on, and the secret the email webhook's address ends with.
+const EMAIL_DOMAIN: &str = "in.example.com";
+const EMAIL_WEBHOOK_SECRET: &str = "email-webhook-of-the-test";
+
+/// The secret the monitors' keys would be encrypted with: the tests' are stored as they are.
+fn key_secrets() -> KeySecrets {
+    KeySecrets::new("monitor-key-secret", None)
 }
 
 async fn answered(app: &Router, request: Request<Body>) -> TestResult<StatusCode> {
     Ok(app.clone().oneshot(request).await?.status())
+}
+
+/// The status and the JSON a body of JSON is answered with.
+async fn posted(app: &Router, uri: &str, body: String) -> TestResult<(StatusCode, Value)> {
+    posted_as(app, uri, "application/json", body).await
+}
+
+/// The status and the JSON a body of the type `content_type` is answered with.
+async fn posted_as(
+    app: &Router,
+    uri: &str,
+    content_type: &str,
+    body: String,
+) -> TestResult<(StatusCode, Value)> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("content-type", content_type)
+        .body(Body::from(body))?;
+    let response = app.clone().oneshot(request).await?;
+    let status = response.status();
+    let body = response.into_body().collect().await?.to_bytes();
+    Ok((status, serde_json::from_slice(&body)?))
 }
 
 /// A log monitor on the level Error opens its incident for an error line Promtail sent, whose
@@ -284,6 +551,699 @@ async fn a_log_monitor_on_errors_opens_an_incident_for_a_line_pushed_the_loki_wa
             .evaluate_monitor(monitor, sent + ChronoDuration::seconds(1))
             .await?;
         assert_eq!(project.incidents().await?, incidents, "{line}");
+    }
+    Ok(())
+}
+
+/// A null character, which PostgreSQL stores nowhere, keeps neither the report that holds it from
+/// being judged nor the others of its batch, which may be another project's (#17019).
+#[tokio::test]
+async fn reports_are_judged_whatever_characters_they_hold() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let project = Project::new(pool.clone()).await?;
+    let probe = project.probe().await?;
+    let app = project.report_routes(probe, true).await?;
+    let from_the_probe = |mut report: Value| {
+        report["probeId"] = json!(probe);
+        report["probeKey"] = json!("probe-key");
+        // What JavaScript writes of a text cut in an emoji, and of a number past any double.
+        report
+            .to_string()
+            .replace("CUT", r"\ud83d")
+            .replace(r#""PAST""#, "1e400")
+    };
+    let is_offline = json!([{ "checkOn": "Is Online", "filterType": "False" }]);
+    let mut websites = Vec::new();
+    for _ in 0..3 {
+        let website = project
+            .monitor("Website", json!({}), is_offline.clone())
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorProbe" ("version", "projectId", "probeId", "monitorId", "isEnabled")
+               VALUES (1, $1, $2, $3, TRUE)"#,
+        )
+        .bind(project.id)
+        .bind(probe)
+        .bind(website)
+        .execute(&pool)
+        .await?;
+        websites.push(website);
+    }
+    let check = |website: usize, is_online: bool, body: &str| {
+        json!({
+            "monitorId": websites[website],
+            "monitorStepId": "step",
+            "isOnline": is_online,
+            "responseTimeInMs": "PAST",
+            "responseCode": if is_online { 200 } else { 0 },
+            "responseBody": body,
+            "failureCause": if is_online { "" } else { "connect ECONNREFUSED" },
+        })
+    };
+
+    // A batch PostgreSQL cannot take leaves nothing behind, and is taken once it can.
+    let batch = from_the_probe(json!({ "probeMonitorResponses": [
+        check(0, true, "a file\0with zero bytes"),
+        check(1, false, "CUT"),
+        check(2, false, ""),
+    ] }));
+    let batches = "/probe-ingest/probe/response/ingest-batch";
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION "no_room"() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+             IF NEW."payload"::text LIKE '%zero bytes%' THEN RETURN NEW; END IF;
+             RAISE EXCEPTION 'no space left on device' USING ERRCODE = '53100';
+           END $$;
+           CREATE TRIGGER "no_room" BEFORE INSERT ON "ou_jobs"
+           FOR EACH ROW EXECUTE FUNCTION "no_room"();"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (status, _) = posted(&app, batches, batch.clone()).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    sqlx::raw_sql(r#"DROP TRIGGER "no_room" ON "ou_jobs""#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        posted(&app, batches, batch).await?,
+        (
+            StatusCode::OK,
+            json!({ "result": "processing", "accepted": 3 })
+        )
+    );
+    assert_eq!(project.judge_reports().await?, 3, "each check once");
+    assert_eq!(project.incidents().await?, 2);
+
+    // A check of its own.
+    let single = from_the_probe(json!({ "probeMonitorResponse": check(0, false, "zero\0") }));
+    let (status, _) = posted(&app, "/probe-ingest/probe/response/ingest", single).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(project.judge_reports().await?, 1);
+    assert_eq!(project.incidents().await?, 3);
+
+    // A server's agent.
+    let server = project
+        .monitor(
+            "Server",
+            json!({}),
+            json!([{ "checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 90 }]),
+        )
+        .await?;
+    let key = project.give_key(server, "serverMonitorSecretKey").await?;
+    let report = json!({ "serverMonitorResponse": {
+        "hostname": "web-1",
+        "basicInfrastructureMetrics": {
+            "cpuMetrics": { "percentUsed": 99, "cores": 4 },
+            "memoryMetrics": { "percentUsed": 10, "total": 8, "free": 7, "used": 1 },
+            "diskMetrics": [],
+        },
+        "processes": [{ "pid": 7, "name": "java\0", "command": "java -jar app.jar" }],
+    } });
+    let agents = format!("/monitors/server-monitor/response/ingest/{key}");
+    let (status, _) = posted(&app, &agents, report.to_string()).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(project.judge_reports().await?, 1);
+    assert_eq!(project.incidents().await?, 4);
+
+    // A network device: what its poll reads, and the trap it sends.
+    let device = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname",
+               "probeId", "isPollingEnabled")
+           VALUES ($1, 1, $2, 'Switch', 'switch-' || $1::text, '198.51.100.7', $3, TRUE)"#,
+    )
+    .bind(device)
+    .bind(project.id)
+    .bind(probe)
+    .execute(&pool)
+    .await?;
+    for (check_on, options) in [
+        ("SNMP Interface Is Down", json!({ "interfaceName": "*" })),
+        ("SNMP Trap Received (Trap OID)", json!({})),
+    ] {
+        let filter = if check_on == "SNMP Interface Is Down" {
+            json!({ "checkOn": check_on, "filterType": "True", "snmpMonitorOptions": options })
+        } else {
+            json!({ "checkOn": check_on, "filterType": "Equal To", "value": "1.3.6.1.4.1.999.1" })
+        };
+        let monitor = project
+            .monitor("Network Device", json!({}), json!([filter]))
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorNetworkDevice" ("_id", "version", "projectId", "monitorId", "networkDeviceId")
+               VALUES (gen_random_uuid(), 1, $1, $2, $3)"#,
+        )
+        .bind(project.id)
+        .bind(monitor)
+        .bind(device)
+        .execute(&pool)
+        .await?;
+    }
+    let poll = from_the_probe(json!({
+        "networkDeviceId": device,
+        "pingResponse": { "isReachable": true },
+        "snmpResponse": {
+            "isOnline": true,
+            "systemInfo": { "sysDescr": "Switch OS\0", "sysName": "sw-1" },
+            "interfaces": [{
+                "index": 1,
+                "name": "Gi1/0/1\0",
+                "isAdministrativelyUp": true,
+                "isOperationallyUp": false,
+            }],
+        },
+    }));
+    let polls = "/probe-ingest/probe/network-device/response/ingest";
+    let (status, _) = posted(&app, polls, poll).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(project.judge_reports().await?, 1);
+    assert_eq!(project.incidents().await?, 5);
+    let description: Option<String> =
+        sqlx::query_scalar(r#"SELECT "sysDescr" FROM "NetworkDevice" WHERE "_id" = $1"#)
+            .bind(device)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(description.as_deref(), Some("Switch OS\u{fffd}"));
+    let trap = json!({
+        "sourceIpAddress": "198.51.100.7",
+        "version": "2c",
+        "trapOid": "1.3.6.1.4.1.999.1",
+        "varbinds": [{ "oid": "1.3.6.1.4.1.999.2", "value": "door open\0" }],
+    });
+    let traps = from_the_probe(json!({ "snmpTraps": [trap] }));
+    assert_eq!(
+        posted(&app, "/probe-ingest/probe/snmp-trap/batch", traps).await?,
+        (
+            StatusCode::OK,
+            json!({ "result": "processing", "accepted": 1 })
+        )
+    );
+    assert_eq!(project.judge_reports().await?, 1);
+    assert_eq!(project.incidents().await?, 6);
+    Ok(())
+}
+
+/// An alert sent as a form is judged as the object its names say: `alert[name]` is
+/// `requestBody.alert.name` to a criterion and to a title (#17027).
+#[tokio::test]
+async fn an_alert_sent_as_a_form_is_judged_by_its_nested_fields() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let project = Project::new(pool).await?;
+    let probe = project.probe().await?;
+    let app = project.report_routes(probe, true).await?;
+    let monitor = project
+        .monitor_titled(
+            "Incoming Request",
+            json!({}),
+            json!([{
+                "checkOn": "JavaScript Expression",
+                "filterType": "Evaluates To True",
+                "value": r#""{{requestBody.alert.name}}" === "CPU""#,
+            }]),
+            "CPU alert: {{requestBody.alert.name}} on {{requestBody.alert.host}}",
+        )
+        .await?;
+    let key = project
+        .give_key(monitor, "incomingRequestSecretKey")
+        .await?;
+    let uri = format!("/monitors/incoming-request/{key}");
+    let form = "application/x-www-form-urlencoded";
+    for (sent, titles) in [
+        ("alert[name]=Disk&alert[host]=web-1", vec![]),
+        (
+            "alert[name]=CPU&alert[host]=web-1&tags[]=a&tags[]=b",
+            vec!["CPU alert: CPU on web-1"],
+        ),
+    ] {
+        let (status, _) = posted_as(&app, &uri, form, sent.to_string()).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(project.judge_reports().await?, 1);
+        assert_eq!(project.titles().await?, titles, "{sent}");
+    }
+    Ok(())
+}
+
+/// A backup job's heartbeat is searched, and written into a title, as it was sent: neither the
+/// queue nor the sweep that judges it again changes the order of its fields (#17101).
+#[tokio::test]
+async fn a_heartbeat_is_judged_with_its_fields_in_the_order_they_were_sent() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let project = Project::new(pool.clone()).await?;
+    let probe = project.probe().await?;
+    let sent = r#"{"status":"failed","job":"nightly-backup","result":{"files":12,"bytes":0}}"#;
+    let piece = r#""status":"failed","job""#;
+    for is_kept in [true, false] {
+        let app = project.report_routes(probe, is_kept).await?;
+        for (filter_type, title) in [
+            ("Contains", "Backup failed: {{requestBody.result}}"),
+            ("Not Contains", "All is well"),
+        ] {
+            let monitor = project
+                .monitor_titled(
+                    "Incoming Request",
+                    json!({}),
+                    json!([
+                        { "checkOn": "Incoming Request", "filterType": "Recieved In Minutes", "value": "30" },
+                        { "checkOn": "Request Body", "filterType": filter_type, "value": piece },
+                    ]),
+                    title,
+                )
+                .await?;
+            let key = project
+                .give_key(monitor, "incomingRequestSecretKey")
+                .await?;
+            let uri = format!("/monitors/incoming-request/{key}");
+            let (status, _) = posted(&app, &uri, sent.to_string()).await?;
+            assert_eq!(status, StatusCode::OK);
+        }
+        assert_eq!(project.judge_reports().await?, 2);
+    }
+    let title = "Backup failed: {\n  \"files\": 12,\n  \"bytes\": 0\n}";
+    assert_eq!(project.titles().await?, [title, title]);
+    assert_eq!(project.offline_monitors().await?, 2);
+
+    let sweep = CheckHeartbeat::new(
+        pool,
+        project.evaluator.clone(),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(LocalCacheBackend::new(100)),
+    );
+    let ctx = WorkerJobContext::new(
+        CHECK_HEARTBEAT,
+        QueueName::WorkerCritical,
+        json!({}),
+        JobDeadline::none(),
+    );
+    assert_eq!(sweep.sweep(&ctx, Utc::now()).await?.judged, 4);
+    assert_eq!(project.offline_monitors().await?, 2);
+    assert_eq!(project.incidents().await?, 2);
+    Ok(())
+}
+
+/// An email as SendGrid's Inbound Parse posts it: a form of its `fields`, the headers as one text.
+/// The type of the body and the body.
+fn sendgrid_form(fields: &[(&str, &str)]) -> (&'static str, String) {
+    let part = |(name, value): &(&str, &str)| {
+        format!("--mail\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+    };
+    let parts: String = fields.iter().map(part).collect();
+    (
+        "multipart/form-data; boundary=mail",
+        format!("{parts}--mail--\r\n"),
+    )
+}
+
+fn email_webhook() -> String {
+    format!("/probe-ingest/incoming-email/sendgrid/{EMAIL_WEBHOOK_SECRET}")
+}
+
+/// What the last Node server made of emails posted to it: the jobs it queued, and what the monitor
+/// then kept of its last email.
+const NODE_EMAILS: &str = include_str!("../fixtures/node_inbound_emails.json");
+
+/// A monitor keeps of its last email what Node kept: bare addresses, the headers by name, what the
+/// attachments are called, and `[REDACTED]` for its own address (#17129, #17212).
+#[tokio::test]
+async fn an_email_is_kept_as_node_keeps_it() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let project = Project::new(pool.clone()).await?;
+    let probe = project.probe().await?;
+    let app = project.report_routes(probe, true).await?;
+    let is_down =
+        json!([{ "checkOn": "Email Subject", "filterType": "Equal To", "value": "down" }]);
+    let monitor = project
+        .monitor("Incoming Email", json!({}), is_down)
+        .await?;
+    let id_json = |id: Uuid| json!({ "_type": "ObjectID", "value": id });
+
+    let emails: Vec<Value> = serde_json::from_str(NODE_EMAILS)?;
+    let mut compared = 0;
+    // A monitor that is paused keeps its last email all the same: the first is sent to one, too.
+    let to_a_paused_monitor = emails.iter().take(1).map(|email| (email, true));
+    for (email, is_paused) in emails
+        .iter()
+        .map(|email| (email, false))
+        .chain(to_a_paused_monitor)
+    {
+        let name = &email["name"];
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "incomingEmailSecretKey" = $2,
+                   "incomingEmailCustomLocalPart" = $3, "disableActiveMonitoring" = $4,
+                   "incomingEmailMonitorRequest" = NULL, "incomingEmailMonitorLastEmailReceivedAt" = NULL
+               WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .bind(email["monitor"]["key"].as_str())
+        .bind(email["monitor"]["name"].as_str())
+        .bind(is_paused)
+        .execute(&pool)
+        .await?;
+        let of = |field: &str| email[field].as_str().unwrap_or_default().to_string();
+        let sent_at = Utc::now();
+        let (status, _) = posted_as(&app, &email_webhook(), &of("type"), of("body")).await?;
+        assert_eq!(status.as_u16(), email["status"], "{name}");
+        let jobs = email["jobs"].as_array().ok_or("the jobs of the email")?;
+        assert_eq!(project.judge_reports().await?, jobs.len(), "{name}");
+
+        let node = jobs.iter().find_map(|job| job.get("stored"));
+        let (kept, last_email_at): (Option<Value>, Option<DateTime<Utc>>) = sqlx::query_as(
+            r#"SELECT "incomingEmailMonitorRequest", "incomingEmailMonitorLastEmailReceivedAt"
+               FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(last_email_at.is_some(), node.is_some(), "{name}");
+        let mut kept: Option<Map<String, Value>> = kept.map(serde_json::from_value).transpose()?;
+        if let Some(kept) = &mut kept {
+            for (field, value) in [
+                ("projectId", id_json(project.id)),
+                ("monitorId", id_json(monitor)),
+                ("onlyCheckForIncomingEmailReceivedAt", json!(false)),
+            ] {
+                assert_eq!(kept.remove(field), Some(value), "{name}: {field}");
+            }
+            for field in ["emailReceivedAt", "checkedAt", "dataReceivedAt"] {
+                let at = kept.remove(field).ok_or("a time of the email")?;
+                let at: DateTime<Utc> = serde_json::from_value(at)?;
+                assert!((at - sent_at).num_seconds().abs() < 30, "{name}: {field}");
+            }
+            compared += 1;
+        }
+        assert_eq!(kept.map(Value::Object).as_ref(), node, "{name}");
+    }
+    assert!(compared > 15, "{compared} emails were kept");
+    Ok(())
+}
+
+/// What an email opened, and what Monitoring Logs say of an email that opened nothing.
+const OPENED: &str = "";
+const DELIVERED_BEFORE: &str = "This email was delivered before and already opened this incident.";
+const ANSWER: &str = "This email is a reply in the thread that opened this incident, so it was added to the incident as a private note instead of opening a new one.";
+const ANSWER_DELIVERED_BEFORE: &str =
+    "This reply was delivered before and was already added as a note, so it opened no incident.";
+const AUTOMATIC_ANSWER: &str =
+    "This email is an automatic reply, such as an out-of-office message, so it opened no incident.";
+const TOO_MANY: &str = "This monitor opened 20 incidents from emails in the past hour, the most it opens in an hour, so this email opened none.";
+
+/// An Incoming Email monitor that opens an incident and an alert for every email, and what is
+/// sent to it.
+struct Mailbox {
+    project: Project,
+    app: Router,
+    monitor: Uuid,
+    address: String,
+    logs: Arc<MonitoringLogs>,
+}
+
+impl Mailbox {
+    async fn new(pool: PgPool) -> TestResult<Self> {
+        let logs = Arc::new(MonitoringLogs::default());
+        let mut project = Project::new(pool).await?;
+        project.evaluator = project
+            .evaluator
+            .with_cache(Arc::new(LocalCacheBackend::new(100)))
+            .with_monitor_log_writer(logs.clone());
+        let probe = project.probe().await?;
+        let app = project.report_routes(probe, true).await?;
+        let title = "{{emailSubject}} from {{emailFrom}}";
+        let criteria = json!({
+            "id": Uuid::new_v4(),
+            "name": "Every email",
+            "filterCondition": "All",
+            "filters": [{ "checkOn": "Email From Address", "filterType": "Contains", "value": "@" }],
+            "openForEveryEmail": true,
+            "createIncidents": true,
+            "incidents": [{
+                "id": "incident",
+                "title": title,
+                "description": "",
+                "incidentSeverityId": project.severity,
+            }],
+            "createAlerts": true,
+            "alerts": [{
+                "id": "alert",
+                "title": title,
+                "description": "",
+                "alertSeverityId": project.alert_severity,
+            }],
+        });
+        let monitor = project
+            .monitor_judged_by("Incoming Email", json!({}), criteria)
+            .await?;
+        let key = project.give_key(monitor, "incomingEmailSecretKey").await?;
+        Ok(Self {
+            project,
+            app,
+            monitor,
+            address: format!("monitor-{key}@{EMAIL_DOMAIN}"),
+            logs,
+        })
+    }
+
+    /// Sends an email with these `headers` through the webhook and judges it: what the
+    /// monitor's log says of it, the same of the incident and of the alert.
+    async fn receive(
+        &self,
+        from: &str,
+        subject: &str,
+        headers: &str,
+        text: &str,
+    ) -> TestResult<String> {
+        let (content_type, body) = sendgrid_form(&[
+            ("headers", headers),
+            ("to", &self.address),
+            ("from", from),
+            ("subject", subject),
+            ("text", text),
+        ]);
+        let (status, _) = posted_as(&self.app, &email_webhook(), content_type, body).await?;
+        assert_eq!(status, StatusCode::OK);
+        self.logs.rows.lock().clear();
+        assert_eq!(self.project.judge_reports().await?, 1);
+
+        let row = self.logs.rows.lock().pop().ok_or("a row of its log")?;
+        let log: Value = serde_json::from_str(row["logBody"].as_str().unwrap_or_default())?;
+        let said = |kind: &str| {
+            let events = log["evaluationSummary"]["events"].as_array();
+            let events = events.into_iter().flatten();
+            let skipped = events.filter(|event| event["type"] == format!("{kind}-skipped"));
+            let messages: Vec<&str> = skipped
+                .filter_map(|event| event["message"].as_str())
+                .collect();
+            messages.join(" ")
+        };
+        let of_incident = said("incident");
+        assert_eq!(of_incident.replace("incident", "alert"), said("alert"));
+        Ok(of_incident)
+    }
+
+    /// How many incidents there are and how many notes of them, the same of the alerts.
+    async fn opened(&self) -> TestResult<(i64, i64)> {
+        let mut opened = Vec::new();
+        for kind in ["Incident", "Alert"] {
+            let records = self.project.rows(kind).await?;
+            let notes = self.project.rows(&format!("{kind}InternalNote")).await?;
+            opened.push((records, notes));
+        }
+        assert_eq!(opened[0], opened[1]);
+        Ok(opened[0])
+    }
+
+    /// Resolves all that is open.
+    async fn resolve_all(&self) -> TestResult {
+        for kind in ["Incident", "Alert"] {
+            let sql = format!(
+                r#"UPDATE "{kind}" SET "current{kind}StateId" = (SELECT "_id" FROM "{kind}State"
+                       WHERE "projectId" = $1 AND "isResolvedState") WHERE "projectId" = $1"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(self.project.id)
+                .execute(&self.project.pool)
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+/// With "Open a new incident for every email" on, a new email opens an incident and an alert. A
+/// second delivery of it, an answer and an out-of-office message open nothing: an answer is kept
+/// as a note, and Monitoring Logs say why nothing was opened (#17160).
+#[tokio::test]
+async fn every_new_email_opens_an_incident_and_no_answer_to_one_does() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let mailbox = Mailbox::new(pool.clone()).await?;
+    let printer = "Message-ID: <printer@shop.example>";
+    let answer = "Message-ID: <answer@shop.example>\nIn-Reply-To: <printer@shop.example>";
+    let fixed =
+        "It is fixed\n\nOn Wed, 23 Dec 2026 at 02:00, Sam <sam@shop.example> wrote:\n> Paper jam\n";
+    // Who sent an email, what about, its headers and its text; what the log says of it; and how
+    // many incidents, and notes on them, there are then.
+    for (from, subject, headers, text, said, opened) in [
+        (
+            "Sam <sam@shop.example>",
+            "Printer broken",
+            printer,
+            "Paper jam",
+            OPENED,
+            (1, 0),
+        ),
+        // A mail server sends an email again when it got no answer in time.
+        (
+            "Sam <sam@shop.example>",
+            "Printer broken",
+            printer,
+            "Paper jam",
+            DELIVERED_BEFORE,
+            (1, 0),
+        ),
+        (
+            "\"Doe, Jane\" <Jane@Shop.Example>",
+            "Re: Printer broken",
+            answer,
+            fixed,
+            ANSWER,
+            (1, 1),
+        ),
+        (
+            "\"Doe, Jane\" <Jane@Shop.Example>",
+            "Re: Printer broken",
+            answer,
+            fixed,
+            ANSWER_DELIVERED_BEFORE,
+            (1, 1),
+        ),
+        // An answer to the answer, which names that alone.
+        (
+            "sam@shop.example",
+            "Re: Printer broken",
+            "Message-ID: <thanks@shop.example>\nIn-Reply-To: <answer@shop.example>",
+            "Thanks",
+            ANSWER,
+            (1, 2),
+        ),
+        (
+            "jane@shop.example",
+            "Out of office: Printer broken",
+            "In-Reply-To: <printer@shop.example>\nAuto-Submitted: auto-replied",
+            "Back on Monday",
+            AUTOMATIC_ANSWER,
+            (1, 2),
+        ),
+        // What tools and mailing lists say of their emails makes none an answer.
+        (
+            "CRON <Cron@Shop.Example>",
+            "Nightly report",
+            "Auto-Submitted: auto-generated",
+            "",
+            OPENED,
+            (2, 2),
+        ),
+        (
+            "\"Cron, Night\" <cron@shop.example>",
+            "Backup",
+            "Precedence: bulk\nReturn-Path: <>",
+            "",
+            OPENED,
+            (3, 2),
+        ),
+        (
+            "cron@shop.example",
+            "Digest",
+            "Precedence: list\nX-Auto-Response-Suppress: All",
+            "",
+            OPENED,
+            (4, 2),
+        ),
+    ] {
+        let log = mailbox.receive(from, subject, headers, text).await?;
+        assert_eq!(log, said, "{subject}: {headers}");
+        assert_eq!(mailbox.opened().await?, opened, "{subject}: {headers}");
+    }
+    assert_eq!(
+        mailbox.project.titles().await?,
+        [
+            "Printer broken from sam@shop.example",
+            "Nightly report from cron@shop.example",
+            "Backup from cron@shop.example",
+            "Digest from cron@shop.example",
+        ]
+    );
+    let notes: Vec<String> =
+        sqlx::query_scalar(r#"SELECT "note" FROM "IncidentInternalNote" ORDER BY "createdAt""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(
+        notes,
+        [
+            "**jane@shop.example** replied by email:\n\nIt is fixed",
+            "**sam@shop.example** replied by email:\n\nThanks",
+        ]
+    );
+
+    // An answer opens its own once all its thread opened is resolved.
+    mailbox.resolve_all().await?;
+    let again = "In-Reply-To: <answer@shop.example>\nReferences: <printer@shop.example>\n\t<answer@shop.example>";
+    let log = mailbox
+        .receive("sam@shop.example", "Re: Printer broken", again, "Again")
+        .await?;
+    assert_eq!((log.as_str(), mailbox.opened().await?), (OPENED, (5, 2)));
+    Ok(())
+}
+
+/// An answer to an email that Node opened an incident for, before the upgrade, is added to it.
+#[tokio::test]
+async fn an_answer_is_added_to_the_incident_that_node_opened() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let mailbox = Mailbox::new(pool.clone()).await?;
+    // As Node writes them: the fingerprint is the one it gives to the email `<a@b>`.
+    let project = mailbox.project.id;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "seriesFingerprint",
+               "incidentSeverityId", "currentIncidentStateId")
+           SELECT gen_random_uuid(), 1, '{project}', 'Old', 'old-{project}', 'email:e7d53def71314a59', '{severity}', "_id"
+           FROM "IncidentState" WHERE "projectId" = '{project}' AND "isCreatedState";
+           INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
+           SELECT "_id", '{monitor}' FROM "Incident" WHERE "projectId" = '{project}';
+           INSERT INTO "Alert" ("_id", "version", "projectId", "title", "seriesFingerprint", "monitorId",
+               "alertSeverityId", "currentAlertStateId")
+           SELECT gen_random_uuid(), 1, '{project}', 'Old', 'email:e7d53def71314a59', '{monitor}', '{alert_severity}', "_id"
+           FROM "AlertState" WHERE "projectId" = '{project}' AND "isCreatedState";"#,
+        severity = mailbox.project.severity,
+        alert_severity = mailbox.project.alert_severity,
+        monitor = mailbox.monitor,
+    )))
+    .execute(&pool)
+    .await?;
+    let log = mailbox
+        .receive(
+            "sam@shop.example",
+            "Re: Old",
+            "In-Reply-To: <a@b>",
+            "Still so",
+        )
+        .await?;
+    assert_eq!((log.as_str(), mailbox.opened().await?), (ANSWER, (1, 1)));
+
+    // Emails open twenty in an hour, then no more: a mail loop does not page all night.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Incident" ("version", "projectId", "title", "slug", "seriesFingerprint",
+               "incidentSeverityId", "currentIncidentStateId")
+           SELECT 1, "projectId", 'Loop', 'loop-' || n || "projectId"::text, 'email:' || n, "incidentSeverityId",
+               "currentIncidentStateId" FROM "Incident", generate_series(1, 18) n WHERE "projectId" = '{project}';
+           INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
+           SELECT "_id", '{monitor}' FROM "Incident" WHERE "projectId" = '{project}' AND "title" = 'Loop';
+           INSERT INTO "Alert" ("version", "projectId", "title", "seriesFingerprint", "monitorId",
+               "alertSeverityId", "currentAlertStateId")
+           SELECT 1, "projectId", 'Loop', 'email:' || n, "monitorId", "alertSeverityId", "currentAlertStateId"
+           FROM "Alert", generate_series(1, 18) n WHERE "projectId" = '{project}';"#,
+        monitor = mailbox.monitor,
+    )))
+    .execute(&pool)
+    .await?;
+    for (said, opened) in [(OPENED, (20, 1)), (TOO_MANY, (20, 1))] {
+        let log = mailbox.receive("a@shop.example", "Loop", "", "").await?;
+        assert_eq!((log.as_str(), mailbox.opened().await?), (said, opened));
     }
     Ok(())
 }

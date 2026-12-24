@@ -548,6 +548,20 @@ impl PgMonitorEvaluator {
         if monitor.identity.monitor_type != monitor_type::INCOMING_EMAIL {
             return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
         }
+        let only_check =
+            request.get("onlyCheckForIncomingEmailReceivedAt") == Some(&Value::Bool(true));
+        // Kept for a paused monitor too: once it is checked again, the time without an email is
+        // counted from its last one.
+        if !only_check {
+            persist_incoming_email_request(
+                &self.pool,
+                monitor_id,
+                request,
+                monitor.keep_response_content,
+                now,
+            )
+            .await?;
+        }
         if let Some(reason) = monitor.pause_reason {
             self.record_not_evaluated(NotEvaluatedRecord {
                 project_id: monitor.project_id,
@@ -569,18 +583,8 @@ impl PgMonitorEvaluator {
         if self.is_project_blocked(monitor.project_id).await? {
             return Ok(evaluation);
         }
-        let only_check =
-            request.get("onlyCheckForIncomingEmailReceivedAt") == Some(&Value::Bool(true));
         if !only_check {
             self.stamp_first_measured(&monitor, monitor_id, now).await;
-            persist_incoming_email_request(
-                &self.pool,
-                monitor_id,
-                request,
-                monitor.keep_response_content,
-                now,
-            )
-            .await?;
         }
         let result = self
             .judge_check_with_options(JudgeCheckRequest {

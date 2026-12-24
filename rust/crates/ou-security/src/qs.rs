@@ -9,7 +9,7 @@
 //! (`comma`, `allowDots`, a charset sentinel, `throwOnLimitExceeded`) are not carried, and both
 //! parsers allow prototype names, so no key is dropped for being one but `__proto__`.
 
-use serde_json::{Map, Value};
+use ou_config::js_json::{JsObject, JsValue};
 
 /// How deep, how long and how many qs reads.
 #[derive(Debug, Clone, Copy)]
@@ -39,7 +39,7 @@ const FORM_FIELD_LIMIT: usize = 1000;
 
 /// A form body-parser refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FormRefusal {
+pub enum FormRefusal {
     /// More than 1,000 fields (`parameters.too.many`).
     TooManyFields,
     /// A key nested deeper than 32 bracket groups (`querystring.parse.rangeError`).
@@ -47,7 +47,7 @@ pub(crate) enum FormRefusal {
 }
 
 /// `req.query`, as Express reads a query string.
-pub(crate) fn parse_query(query: &str) -> Value {
+pub fn parse_query(query: &str) -> JsObject {
     // Not strict about depth, so nothing is refused.
     parse(query, EXPRESS_QUERY).unwrap_or_default()
 }
@@ -55,7 +55,7 @@ pub(crate) fn parse_query(query: &str) -> Value {
 /// A form body, as body-parser's extended reader reads it (`extendedparser`): one of more than
 /// 1,000 fields, or with a key nested deeper than 32 groups, is refused; its arrays reach as far
 /// as it has fields, and at least to 100.
-pub(crate) fn parse_form(body: &str) -> Result<Value, FormRefusal> {
+pub fn parse_form(body: &str) -> Result<JsObject, FormRefusal> {
     let fields = body.matches('&').count() + 1;
     if fields > FORM_FIELD_LIMIT {
         return Err(FormRefusal::TooManyFields);
@@ -84,9 +84,60 @@ enum Js {
 
 #[derive(Debug, Clone, Default)]
 struct Arr {
-    /// `None` is a hole.
-    items: Vec<Option<Js>>,
+    items: Items,
     conflict: Option<f64>,
+}
+
+/// An array's items, its holes only counted: a name of a few bytes (`a[999][999]`) makes arrays
+/// of a thousand places for one value each.
+#[derive(Debug, Clone, Default)]
+struct Items {
+    length: usize,
+    /// The items that are there, by their index, in its order.
+    held: Vec<(usize, Js)>,
+}
+
+impl Items {
+    /// `count` holes, then `item`.
+    fn after_holes(count: usize, item: Js) -> Self {
+        Self {
+            length: count + 1,
+            held: vec![(count, item)],
+        }
+    }
+
+    fn of(items: impl IntoIterator<Item = Js>) -> Self {
+        let mut all = Self::default();
+        items.into_iter().for_each(|item| all.push(item));
+        all
+    }
+
+    fn push(&mut self, item: Js) {
+        self.held.push((self.length, item));
+        self.length += 1;
+    }
+
+    fn append(&mut self, more: Self) {
+        let start = self.length;
+        self.held.extend(
+            more.held
+                .into_iter()
+                .map(|(index, item)| (start + index, item)),
+        );
+        self.length += more.length;
+    }
+
+    fn get_mut(&mut self, index: usize) -> Option<&mut Js> {
+        let at = self.held.binary_search_by_key(&index, |(at, _)| *at).ok()?;
+        self.held.get_mut(at).map(|(_, item)| item)
+    }
+
+    /// Puts `item` at an `index` where there is none.
+    fn fill(&mut self, index: usize, item: Js) {
+        let at = self.held.partition_point(|(at, _)| *at < index);
+        self.held.insert(at, (index, item));
+        self.length = self.length.max(index + 1);
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -222,7 +273,7 @@ fn parse_values(input: &str, options: QsOptions) -> Obj {
             Some(existing) => {
                 let had = std::mem::replace(existing, Js::Str(String::new()));
                 let mut items = spread(had);
-                items.push(Some(Js::Str(value)));
+                items.push(Js::Str(value));
                 *existing = Js::Arr(Arr {
                     items,
                     conflict: None,
@@ -235,20 +286,18 @@ fn parse_values(input: &str, options: QsOptions) -> Obj {
 }
 
 /// What `concat` adds of a value: an array's items, holes and all, or the value itself.
-fn spread(value: Js) -> Vec<Option<Js>> {
+fn spread(value: Js) -> Items {
     match value {
         Js::Arr(arr) => arr.items,
-        other => vec![Some(other)],
+        other => Items::of([other]),
     }
 }
 
 /// `utils.arrayToObject`: an array's items at their indices, its holes left out.
-fn array_to_object(items: Vec<Option<Js>>) -> Obj {
+fn array_to_object(items: Items) -> Obj {
     let mut obj = Obj::default();
-    for (index, item) in items.into_iter().enumerate() {
-        if let Some(item) = item {
-            obj.set(index.to_string(), item);
-        }
+    for (index, item) in items.held {
+        obj.set(index.to_string(), item);
     }
     obj
 }
@@ -312,14 +361,10 @@ fn parse_object(chain: &[String], value: Js, options: QsOptions) -> Js {
                 .unwrap_or(root);
             let index = array_index_of(root, clean);
             match index {
-                Some(index) if index < options.array_limit as f64 => {
-                    let mut items = vec![None; index as usize];
-                    items.push(Some(leaf));
-                    Js::Arr(Arr {
-                        items,
-                        conflict: None,
-                    })
-                }
+                Some(index) if index < options.array_limit as f64 => Js::Arr(Arr {
+                    items: Items::after_holes(index as usize, leaf),
+                    conflict: None,
+                }),
                 Some(index) => {
                     let mut obj = Obj {
                         overflow: Some(index),
@@ -376,15 +421,14 @@ fn merge(target: Js, source: Js, limit: usize) -> Js {
 fn merge_text(target: Js, text: String, limit: usize) -> Js {
     match target {
         Js::Arr(mut arr) => {
-            if arr.items.len() >= limit {
-                let max = arr.items.len() as f64;
-                arr.items.push(Some(Js::Str(text)));
+            let max = arr.items.length;
+            arr.items.push(Js::Str(text));
+            if max >= limit {
                 return Js::Obj(Obj {
-                    overflow: Some(max),
+                    overflow: Some(max as f64),
                     ..array_to_object(arr.items)
                 });
             }
-            arr.items.push(Some(Js::Str(text)));
             Js::Arr(arr)
         }
         Js::Obj(mut obj) => {
@@ -397,7 +441,7 @@ fn merge_text(target: Js, text: String, limit: usize) -> Js {
             } else {
                 // `limitedPair`, marked as a conflict.
                 return Js::Arr(Arr {
-                    items: vec![Some(Js::Obj(obj)), Some(Js::Str(text))],
+                    items: Items::of([Js::Obj(obj), Js::Str(text)]),
                     conflict: Some(1.0),
                 });
             }
@@ -405,7 +449,7 @@ fn merge_text(target: Js, text: String, limit: usize) -> Js {
         }
         // `limitedPair`, unmarked.
         Js::Str(had) => Js::Arr(Arr {
-            items: vec![Some(Js::Str(had)), Some(Js::Str(text))],
+            items: Items::of([Js::Str(had), Js::Str(text)]),
             conflict: None,
         }),
     }
@@ -433,24 +477,19 @@ fn merge_collection(target: Js, source: Collection, limit: usize) -> Js {
             Js::Obj(result)
         }
         (Js::Str(text), source) => {
-            let mut items = vec![Some(Js::Str(text))];
-            items.extend(spread(source.into_js()));
+            let mut items = Items::of([Js::Str(text)]);
+            items.append(spread(source.into_js()));
             within_limit(items, None, limit)
         }
         (Js::Arr(mut target), Collection::Arr(source)) => {
-            for (i, item) in source.items.into_iter().enumerate() {
-                let Some(item) = item else { continue };
+            for (i, item) in source.items.held {
                 match target.items.get_mut(i) {
-                    Some(Some(had)) if is_collection(had) && is_collection(&item) => {
+                    Some(had) if is_collection(had) && is_collection(&item) => {
                         let taken = std::mem::replace(had, Js::Str(String::new()));
                         *had = merge(taken, item, limit);
                     }
-                    Some(Some(_)) => target.items.push(Some(item)),
-                    Some(slot) => *slot = Some(item),
-                    None => {
-                        target.items.resize(i, None);
-                        target.items.push(Some(item));
-                    }
+                    Some(_) => target.items.push(item),
+                    None => target.items.fill(i, item),
                 }
             }
             within_limit(target.items, target.conflict, limit)
@@ -458,7 +497,7 @@ fn merge_collection(target: Js, source: Collection, limit: usize) -> Js {
         (Js::Arr(target), Collection::Obj(source)) => {
             let conflict = target
                 .conflict
-                .map(|_| target.items.len().saturating_sub(1) as f64);
+                .map(|_| target.items.length.saturating_sub(1) as f64);
             let obj = Obj {
                 conflict,
                 ..array_to_object(target.items)
@@ -468,9 +507,9 @@ fn merge_collection(target: Js, source: Collection, limit: usize) -> Js {
         (Js::Obj(target), Collection::Arr(source)) => {
             let entries = source
                 .items
+                .held
                 .into_iter()
-                .enumerate()
-                .filter_map(|(i, item)| item.map(|item| (i.to_string(), item)))
+                .map(|(i, item)| (i.to_string(), item))
                 .collect();
             merge_entries(target, entries, None, limit)
         }
@@ -481,9 +520,9 @@ fn merge_collection(target: Js, source: Collection, limit: usize) -> Js {
 }
 
 /// An array, or - longer than `limit` - the object qs makes of it (`markOverflow`).
-fn within_limit(items: Vec<Option<Js>>, conflict: Option<f64>, limit: usize) -> Js {
-    if items.len() > limit {
-        let max = (items.len() - 1) as f64;
+fn within_limit(items: Items, conflict: Option<f64>, limit: usize) -> Js {
+    if items.length > limit {
+        let max = (items.length - 1) as f64;
         return Js::Obj(Obj {
             overflow: Some(max),
             ..array_to_object(items)
@@ -539,40 +578,51 @@ const fn is_collection(value: &Js) -> bool {
 }
 
 /// `utils.compact`: every array's holes taken out, as JSON has none.
-fn into_value(value: Js) -> Value {
+fn into_value(value: Js) -> JsValue {
     match value {
-        Js::Str(text) => Value::String(text),
-        Js::Arr(arr) => Value::Array(arr.items.into_iter().flatten().map(into_value).collect()),
-        Js::Obj(obj) => Value::Object(
-            obj.entries
-                .into_iter()
-                .map(|(key, value)| (key, into_value(value)))
-                .collect::<Map<String, Value>>(),
-        ),
+        Js::Str(text) => JsValue::String(text),
+        Js::Arr(arr) => {
+            let items = arr.items.held.into_iter();
+            JsValue::Array(items.map(|(_, item)| into_value(item)).collect())
+        }
+        Js::Obj(obj) => JsValue::Object(into_object(obj)),
     }
 }
 
+fn into_object(obj: Obj) -> JsObject {
+    let mut object = JsObject::new();
+    for (key, value) in obj.entries {
+        object.insert(key, into_value(value));
+    }
+    object
+}
+
 /// qs's `parse`, for the options given.
-fn parse(input: &str, options: QsOptions) -> Result<Value, TooDeep> {
-    let mut obj = Js::Obj(Obj::default());
+fn parse(input: &str, options: QsOptions) -> Result<JsObject, TooDeep> {
+    let mut read = Js::Obj(Obj::default());
     for (key, value) in parse_values(input, options).entries {
         // `parseKeys` drops a key that is empty.
         if key.is_empty() {
             continue;
         }
         let chain = split_key_into_segments(&key, options)?;
-        obj = merge(
-            obj,
+        read = merge(
+            read,
             parse_object(&chain, value, options),
             options.array_limit,
         );
     }
-    Ok(into_value(obj))
+    Ok(match read {
+        Js::Obj(obj) => into_object(obj),
+        // An object that something is merged into stays one.
+        _ => JsObject::new(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_config::js_json::stringify;
 
     type Expected = (
         &'static str,
@@ -771,31 +821,45 @@ mod tests {
         ),
     ];
 
+    fn written(object: JsObject) -> String {
+        stringify(&JsValue::Object(object))
+    }
+
     #[test]
-    fn strings_are_read_as_qs_reads_them() -> Result<(), serde_json::Error> {
+    fn strings_are_read_as_qs_reads_them() {
         for (input, query, form) in READ_AS_QS_READS {
-            let query: Value = serde_json::from_str(query)?;
-            assert_eq!(parse_query(input), query, "{input}");
-            let form = match form {
-                Ok(form) => Ok(serde_json::from_str::<Value>(form)?),
-                Err(refusal) => Err(*refusal),
-            };
-            assert_eq!(parse_form(input), form, "{input}");
+            assert_eq!(written(parse_query(input)), *query, "{input}");
+            let form = form.map(str::to_owned);
+            assert_eq!(parse_form(input).map(written), form, "{input}");
         }
-        Ok(())
     }
 
     /// A query reads its first 1,000 parameters; a form of more is refused.
     #[test]
     fn a_thousand_parameters_are_read_and_no_more() {
         let fields = |n: usize| vec!["a=x"; n].join("&");
-        let thousand = Value::Array(vec![Value::String("x".to_string()); 1000]);
-        let read = |value: &Value| value.get("a").cloned();
-        assert_eq!(read(&parse_query(&fields(1001))), Some(thousand.clone()));
+        let thousand = JsValue::Array(vec![JsValue::String("x".to_string()); 1000]);
+        let query = parse_query(&fields(1001));
+        assert_eq!(query.get("a"), Some(&thousand));
+        let form = parse_form(&fields(1000));
         assert_eq!(
-            parse_form(&fields(1000)).ok().as_ref().and_then(read),
-            Some(thousand)
+            form.as_ref().ok().and_then(|form| form.get("a")),
+            Some(&thousand)
         );
         assert_eq!(parse_form(&fields(1001)), Err(FormRefusal::TooManyFields));
+    }
+
+    /// A few kilobytes that name the last place of 32,000 arrays hold a value each, not the
+    /// thousand places before it.
+    #[test]
+    fn a_name_far_into_many_arrays_makes_only_its_value() {
+        let field = |n: usize| format!("a{n}{}=x", "[999]".repeat(32));
+        let form = parse_form(&(0..1000).map(field).collect::<Vec<_>>().join("&"));
+        assert_eq!(form.map(|form| form.len()), Ok(1000));
+        let nested = format!("a{}=x", "[99]".repeat(3));
+        assert_eq!(
+            parse_form(&nested).map(written),
+            Ok(r#"{"a":[[["x"]]]}"#.to_string())
+        );
     }
 }

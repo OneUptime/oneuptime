@@ -29,8 +29,9 @@ use crate::heartbeat_state::{
     MonitorHeartbeatState, CHECK_STAMP_WRITE_EVERY_SECONDS,
 };
 use crate::incoming_request::{
-    iso_time, object_id_json, redact_monitor_secret, to_millisecond, IncomingMonitorRequest,
-    IncomingRequestJobData, INCOMING_REQUEST,
+    from_kept_text, iso_time, object_id_json, redact_monitor_secret,
+    redact_monitor_secret_in_order, to_millisecond, IncomingMonitorRequest, IncomingRequestJobData,
+    INCOMING_REQUEST,
 };
 use crate::incoming_request_stores::{
     IncomingRequestLatestPayloadStore, IncomingRequestPendingStore, IncomingRequestReceivedAtStore,
@@ -326,7 +327,7 @@ impl IncomingRequestJob {
             request_body: job
                 .request_body
                 .as_ref()
-                .map(|body| redact_monitor_secret(body, &job.secret_key)),
+                .map(|body| redact_monitor_secret_in_order(body, &job.secret_key)),
             request_method: job.http_method(),
             received_at,
             checked_at,
@@ -1009,7 +1010,8 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, heartbeat: Chec
 /// The enabled Incoming Request monitors of active projects after `after`,
 /// by id (`runMonitorSweep`'s page).
 const SWEEP_PAGE_SQL: &str = r#"
-    SELECT m."_id", m."projectId", m."monitorSteps", m."incomingMonitorRequestAsReceived", m."createdAt",
+    SELECT m."_id", m."projectId", m."monitorSteps", m."createdAt",
+           m."incomingMonitorRequestAsReceived"::text AS "asReceived",
            m."incomingRequestSecretKey", m."currentMonitorStatusId"
     FROM "Monitor" m
     JOIN "Project" p ON p."_id" = m."projectId"
@@ -1197,7 +1199,10 @@ impl CheckHeartbeat {
                         monitor_id: row.try_get("_id")?,
                         project_id: row.try_get("projectId")?,
                         steps: steps_of_row(row)?,
-                        as_received: row.try_get("incomingMonitorRequestAsReceived")?,
+                        as_received: row
+                            .try_get::<Option<String>, _>("asReceived")?
+                            .as_deref()
+                            .and_then(from_kept_text),
                         created_at: row.try_get("createdAt")?,
                         stored_key: row.try_get("incomingRequestSecretKey")?,
                         current_status_id: row.try_get("currentMonitorStatusId")?,

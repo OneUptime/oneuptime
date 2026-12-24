@@ -7,8 +7,7 @@
 //! (omitting values when `Monitor.keepResponseContent` is `false`).
 
 use crate::evidence_redaction::{is_sensitive_name, redact_json, EVIDENCE_REDACTED};
-use crate::json::js_number_text;
-use crate::record_text::{deep_find, storage_map, Json, MonitorIdentity};
+use crate::record_text::{deep_find, storage_map, write_text, Json, MonitorIdentity};
 use ou_sandbox::{
     BoundedJsDriver, SandboxOptions, ScriptEngineDriver, DEFAULT_FUEL_LIMIT,
     DEFAULT_SCRIPT_TIMEOUT_MS,
@@ -35,8 +34,9 @@ pub struct ExpressionFieldValue {
 }
 
 /// Builds the full storage map exposed to JavaScript expressions for `monitor_type`
-/// and `check` (`JavaScriptExpressionValues.getStorageMap`).
-pub fn build_expression_storage_map(monitor_type: &str, check: &Value) -> Value {
+/// and `check` (`JavaScriptExpressionValues.getStorageMap`), a body with its fields in
+/// the order they were sent.
+pub fn build_expression_storage_map(monitor_type: &str, check: &Value) -> Json {
     let identity = MonitorIdentity {
         id: String::new(),
         name: None,
@@ -44,8 +44,15 @@ pub fn build_expression_storage_map(monitor_type: &str, check: &Value) -> Value 
         slug: None,
         monitor_type: monitor_type.to_string(),
     };
-    let base = storage_map(&identity, check);
-    let mut map = json_to_serde_map(&base);
+    let mut map = match storage_map(&identity, check) {
+        Json::Object(entries) => entries,
+        _ => Vec::new(),
+    };
+    let mut expose = |name: &str, value: Option<Json>| {
+        if let Some(value) = value.filter(|_| !map.iter().any(|(known, _)| known == name)) {
+            map.push((name.to_string(), value));
+        }
+    };
 
     // Enrich with additional check payloads (Incoming Request, Incoming Email, DNS,
     // Server, Custom Code, Synthetic, etc.) so expressions can read any field Node exposes.
@@ -84,26 +91,21 @@ pub fn build_expression_storage_map(monitor_type: &str, check: &Value) -> Value 
             "securityEventCount",
             "metricResult",
         ] {
-            if !map.contains_key(key) {
-                if let Some(val) = obj.get(key) {
-                    if key == "requestBody" {
-                        map.insert(key.to_string(), parse_json_if_string(val));
-                    } else {
-                        map.insert(key.to_string(), val.clone());
-                    }
-                }
+            let value = obj.get(key);
+            if key == "requestBody" {
+                expose(key, value.map(parse_json_if_string));
+            } else {
+                expose(key, value.map(Json::from));
             }
         }
-        if !map.contains_key("responseStatusCode") {
-            if let Some(code) = obj.get("responseCode") {
-                map.insert("responseStatusCode".to_string(), code.clone());
-            }
-        }
-        if !map.contains_key("responseBody") {
-            if let Some(body) = obj.get("responseBody") {
-                map.insert("responseBody".to_string(), parse_json_if_string(body));
-            }
-        }
+        expose(
+            "responseStatusCode",
+            obj.get("responseCode").map(Json::from),
+        );
+        expose(
+            "responseBody",
+            obj.get("responseBody").map(parse_json_if_string),
+        );
         // Expose Node `JavaScriptExpressionValues.ts` top-level bindings for SQL Query and Database
         // monitors from the probe's wire fields (`sqlQueryMonitorResponse` / `databaseMonitorResponse`,
         // with fallback to legacy aliases).
@@ -120,15 +122,12 @@ pub fn build_expression_storage_map(monitor_type: &str, check: &Value) -> Value 
                     ("executionTimeInMs", "responseTimeInMs"),
                     ("queryError", "queryError"),
                 ] {
-                    if !map.contains_key(target_key) {
-                        if let Some(v) = sql.get(source_key).or_else(|| {
-                            (target_key == "executionTimeInMs")
-                                .then(|| sql.get("executionTimeInMs"))
-                                .flatten()
-                        }) {
-                            map.insert(target_key.to_string(), v.clone());
-                        }
-                    }
+                    let value = sql.get(source_key).or_else(|| {
+                        (target_key == "executionTimeInMs")
+                            .then(|| sql.get("executionTimeInMs"))
+                            .flatten()
+                    });
+                    expose(target_key, value.map(Json::from));
                 }
             }
         }
@@ -145,25 +144,18 @@ pub fn build_expression_storage_map(monitor_type: &str, check: &Value) -> Value 
                     "unavailableGroups",
                     "metrics",
                 ] {
-                    if !map.contains_key(key) {
-                        if let Some(v) = db.get(key) {
-                            map.insert(key.to_string(), v.clone());
-                        }
-                    }
+                    expose(key, db.get(key).map(Json::from));
                 }
             }
         }
     }
 
-    Value::Object(map)
+    Json::Object(map)
 }
 
-fn parse_json_if_string(val: &Value) -> Value {
-    if let Some(s) = val.as_str() {
-        serde_json::from_str::<Value>(s).unwrap_or_else(|_| Value::String(s.to_string()))
-    } else {
-        val.clone()
-    }
+fn parse_json_if_string(value: &Value) -> Json {
+    let sent = value.as_str().and_then(Json::parse);
+    sent.unwrap_or_else(|| Json::from(value))
 }
 
 fn json_to_serde_value(j: &Json) -> Value {
@@ -185,13 +177,6 @@ fn json_to_serde_value(j: &Json) -> Value {
     }
 }
 
-fn json_to_serde_map(j: &Json) -> Map<String, Value> {
-    match json_to_serde_value(j) {
-        Value::Object(m) => m,
-        _ => Map::new(),
-    }
-}
-
 /// Evaluates a `JavaScript Expression` filter using `ou-sandbox` (`BoundedJsDriver`)
 /// and returns `Some(finding_sentence)` when truthy, or `None` when falsy/error.
 pub async fn evaluate_javascript_expression(
@@ -204,23 +189,22 @@ pub async fn evaluate_javascript_expression(
         return None;
     }
 
-    let storage_val = build_expression_storage_map(monitor_type, check);
-    let storage_json = Json::from(&storage_val);
+    let storage = build_expression_storage_map(monitor_type, check);
 
     // Substitute `{{path}}` placeholders in a lexically context-aware manner so
     // untrusted response bodies/headers can never break out of string literals,
     // regex literals, comments, or bare expressions to inject JavaScript (`#16105`).
-    let (rendered, bare_placeholders) =
-        render_safe_js_expression(written_expression, &storage_json);
+    let (rendered, bare_placeholders) = render_safe_js_expression(written_expression, &storage);
 
     // Expose top-level storageMap keys as JS bindings (matching Node's `vm.runInNewContext`
     // sandbox globals) so expressions work both with `{{path}}` placeholders and direct
-    // identifier references like `responseBody.status === 'degraded'`.
+    // identifier references like `responseBody.status === 'degraded'`. Both arrive as JSON text:
+    // the sandbox's own arguments do not keep the order of an object's fields.
     let mut preamble = String::from(
-        "const __ou_placeholders = args[\"placeholders\"];\nconst __ou_storage = args[\"storage\"];\n",
+        "const __ou_placeholders = JSON.parse(args[\"placeholders\"]);\nconst __ou_storage = JSON.parse(args[\"storage\"]);\n",
     );
-    if let Some(obj) = storage_val.as_object() {
-        for key in obj.keys() {
+    if let Json::Object(entries) = &storage {
+        for (key, _) in entries {
             if is_safe_js_binding_ident(key) {
                 if let Ok(key_lit) = serde_json::to_string(key) {
                     preamble.push_str("const ");
@@ -235,11 +219,18 @@ pub async fn evaluate_javascript_expression(
     // Newlines around `{rendered}` ensure a trailing `//` comment never swallows `);`.
     let code = format!("{preamble}return Boolean(\n{rendered}\n);");
 
+    let (storage_text, placeholders_text) = match (
+        serde_json::to_string(&storage),
+        serde_json::to_string(&bare_placeholders),
+    ) {
+        (Ok(storage), Ok(placeholders)) => (storage, placeholders),
+        (Err(error), _) | (_, Err(error)) => {
+            tracing::warn!(%error, "A JavaScript expression's values cannot be written as JSON");
+            return None;
+        }
+    };
     let options = SandboxOptions {
-        args: json!({
-            "storage": storage_val,
-            "placeholders": bare_placeholders,
-        }),
+        args: json!({ "storage": storage_text, "placeholders": placeholders_text }),
         script_timeout_ms: DEFAULT_SCRIPT_TIMEOUT_MS,
         remaining_workflow_ms: None,
         fuel_limit: DEFAULT_FUEL_LIMIT,
@@ -276,7 +267,7 @@ pub async fn evaluate_javascript_expression(
 
     Some(describe_met_expression(
         written_expression,
-        &storage_json,
+        &storage,
         include_values,
     ))
 }
@@ -374,18 +365,6 @@ fn is_placeholder_reference(inner: &str) -> bool {
         && !inner.starts_with('@')
 }
 
-fn format_json_as_text(value: &Json) -> String {
-    match value {
-        Json::Null => "null".to_string(),
-        Json::Bool(flag) => flag.to_string(),
-        Json::Number(n) => js_number_text(*n),
-        Json::String(text) => text.clone(),
-        Json::Array(_) | Json::Object(_) => {
-            serde_json::to_string_pretty(&json_to_serde_value(value)).unwrap_or_default()
-        }
-    }
-}
-
 fn escape_js_string_fragment(text: &str, delimiter: char) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -447,7 +426,7 @@ fn expand_quoted_placeholder(
     let (inner, end) = find_placeholder_at(expression, start)?;
     if is_placeholder_reference(inner) {
         if let Some(found) = deep_find(storage, inner) {
-            let text = format_json_as_text(&found);
+            let text = write_text(&found);
             out.push_str(&escape_js_string_fragment(&text, delimiter));
             return Some(end);
         }
@@ -466,7 +445,7 @@ fn expand_regex_placeholder(
     let (inner, end) = find_placeholder_at(expression, start)?;
     if is_placeholder_reference(inner) {
         if let Some(found) = deep_find(storage, inner) {
-            let text = format_json_as_text(&found);
+            let text = write_text(&found);
             out.push_str(&escape_js_regex_fragment(&text, in_char_class));
             return Some(end);
         }
@@ -479,7 +458,7 @@ fn expand_bare_placeholder(
     expression: &str,
     start: usize,
     storage: &Json,
-    bare_values: &mut Vec<Value>,
+    bare_values: &mut Vec<Json>,
     bare_indices: &mut HashMap<String, usize>,
     out: &mut String,
 ) -> Option<usize> {
@@ -488,7 +467,7 @@ fn expand_bare_placeholder(
         if let Some(found) = deep_find(storage, inner) {
             let idx = *bare_indices.entry(inner.to_string()).or_insert_with(|| {
                 let next_idx = bare_values.len();
-                bare_values.push(json_to_serde_value(&found));
+                bare_values.push(found);
                 next_idx
             });
             out.push_str("(__ou_placeholders[");
@@ -505,7 +484,7 @@ struct JsExprScanner<'a> {
     expression: &'a str,
     storage: &'a Json,
     out: String,
-    bare_values: Vec<Value>,
+    bare_values: Vec<Json>,
     bare_indices: HashMap<String, usize>,
     stack: Vec<JsScanContext>,
     regex_allowed: bool,
@@ -722,7 +701,7 @@ impl<'a> JsExprScanner<'a> {
         }
     }
 
-    fn run(mut self) -> (String, Vec<Value>) {
+    fn run(mut self) -> (String, Vec<Json>) {
         while self.pos < self.expression.len() {
             let ctx = *self.stack.last().unwrap_or(&JsScanContext::Code);
             match ctx {
@@ -762,7 +741,7 @@ impl<'a> JsExprScanner<'a> {
 /// - Outside strings/comments/regexes (bare code), resolved values are bound in
 ///   `__ou_placeholders[idx]` rather than spliced into source text.
 /// - Missing paths remain literal `{{path}}` (matching Node's documented behavior).
-fn render_safe_js_expression(expression: &str, storage: &Json) -> (String, Vec<Value>) {
+fn render_safe_js_expression(expression: &str, storage: &Json) -> (String, Vec<Json>) {
     JsExprScanner::new(expression, storage).run()
 }
 
@@ -950,6 +929,34 @@ mod tests {
             evaluate_javascript_expression("API", &check, "{{responseStatusCode}} === 200", true)
                 .await;
         assert!(falsy.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_body_keeps_its_fields_in_the_order_they_were_sent() {
+        let body = r#"{"status":"failed","job":"nightly","result":{"files":12,"bytes":0}}"#;
+        let read = serde_json::from_str::<Value>(body).unwrap_or_default();
+        for (monitor_type, name, check) in [
+            ("API", "responseBody", json!({ "responseBody": body })),
+            (
+                "Incoming Request",
+                "requestBody",
+                json!({ "requestBody": read, "requestBodyText": body }),
+            ),
+        ] {
+            for expression in [
+                r#"JSON.stringify({{BODY}}).startsWith('{"status":"failed","job":')"#,
+                r#"JSON.stringify(BODY.result) === '{"files":12,"bytes":0}'"#,
+                r#""{{BODY.result}}" === '{\n  "files": 12,\n  "bytes": 0\n}'"#,
+            ] {
+                let expression = expression.replace("BODY", name);
+                assert!(
+                    evaluate_javascript_expression(monitor_type, &check, &expression, false)
+                        .await
+                        .is_some(),
+                    "{expression}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -1261,8 +1268,11 @@ mod tests {
                 }
             }),
         );
-        assert_eq!(sql_map["rowCount"].as_f64(), Some(5.0));
-        assert_eq!(sql_map["executionTimeInMs"].as_f64(), Some(12.5));
+        assert_eq!(deep_find(&sql_map, "rowCount"), Some(Json::Number(5.0)));
+        assert_eq!(
+            deep_find(&sql_map, "executionTimeInMs"),
+            Some(Json::Number(12.5))
+        );
 
         let db_map = build_expression_storage_map(
             "Database",
@@ -1276,9 +1286,12 @@ mod tests {
                 }
             }),
         );
-        assert_eq!(db_map["engineVersion"], json!("16.2"));
+        assert_eq!(
+            deep_find(&db_map, "engineVersion"),
+            Some(Json::String("16.2".to_string()))
+        );
 
-        assert_eq!(parse_json_if_string(&json!(123)), json!(123));
+        assert_eq!(parse_json_if_string(&json!(123)), Json::Number(123.0));
         let j_all = Json::Object(vec![
             ("n".to_string(), Json::Null),
             ("b".to_string(), Json::Bool(true)),
@@ -1286,8 +1299,10 @@ mod tests {
             ("s".to_string(), Json::String("hi".to_string())),
             ("arr".to_string(), Json::Array(vec![Json::Number(1.0)])),
         ]);
-        assert!(!json_to_serde_map(&j_all).is_empty());
-        assert!(json_to_serde_map(&Json::Null).is_empty());
+        assert_eq!(
+            json_to_serde_value(&j_all),
+            json!({"n": null, "b": true, "num": 3.5, "s": "hi", "arr": [1.0]})
+        );
         assert!(!is_safe_js_binding_ident(""));
         assert!(!is_safe_js_binding_ident("return"));
         assert!(!is_safe_js_binding_ident("1bad"));

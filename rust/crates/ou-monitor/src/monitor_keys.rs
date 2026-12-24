@@ -237,6 +237,15 @@ pub struct MonitorOfKey {
     pub pause_reason: Option<PauseReason>,
 }
 
+/// What the address of an Incoming Email monitor is made of: who knows it can send to it.
+#[derive(Default)]
+pub(crate) struct IncomingEmailAddress {
+    /// The key of the generated address.
+    pub key: Option<String>,
+    /// The name somebody gave the address, which retires the generated one.
+    pub custom_name: Option<String>,
+}
+
 /// The flags a monitor is paused by, as `MonitorPauseState` reads them; a
 /// flag that is not `true` does not pause it.
 pub fn pause_reason_of(row: &PgRow) -> Result<Option<PauseReason>, sqlx::Error> {
@@ -388,21 +397,24 @@ impl MonitorKeys {
         }))
     }
 
-    /// Returns `true` when `monitor_id` has a non-empty `incomingEmailCustomLocalPart`,
-    /// which retires its generated `monitor-<secretKey>` address (`ProcessProbeIngest.ts:991`).
-    pub async fn has_custom_incoming_email_local_part(
+    /// The address of the Incoming Email monitor `monitor_id`, its key decrypted.
+    pub(crate) async fn incoming_email_address(
         &self,
         monitor_id: Uuid,
-    ) -> Result<bool, sqlx::Error> {
-        let custom: Option<Option<String>> = sqlx::query_scalar(
-            r#"SELECT "incomingEmailCustomLocalPart"
+    ) -> Result<IncomingEmailAddress, sqlx::Error> {
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "incomingEmailSecretKey", "incomingEmailCustomLocalPart"
                FROM "Monitor"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(monitor_id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(custom.flatten().is_some_and(|s| !s.trim().is_empty()))
+        let (key, custom_name) = row.unwrap_or_default();
+        Ok(IncomingEmailAddress {
+            key: key.and_then(|stored| self.secrets.reveal(&stored)),
+            custom_name: custom_name.filter(|name| !name.trim().is_empty()),
+        })
     }
 
     /// Finds the workflow owning `presented` in `"Workflow"."incomingEmailSecretKey"`,

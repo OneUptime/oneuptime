@@ -1,0 +1,140 @@
+//! The incidents and alerts that emails opened, found by the fingerprint each carries of the email
+//! that opened it, and the notes that replies leave on them (`IncomingEmailOpenForEveryEmail`).
+
+use super::*;
+
+/// The most records of a kind read for one email (`MAX_RECORDS_READ_FOR_AN_EMAIL`).
+const RECORDS_READ: i64 = 100;
+
+/// An incident or an alert that an email opened.
+#[derive(Debug)]
+pub(crate) struct EmailRecord {
+    pub kind: RecordKind,
+    pub id: Uuid,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+    /// The fingerprint of the email that opened it.
+    pub fingerprint: Option<String>,
+    /// Whether it is in a state that is not resolved.
+    pub is_open: bool,
+}
+
+/// The records read for an email.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EmailRecords<'a> {
+    /// Those that the emails with these fingerprints opened.
+    OpenedBy(&'a [String]),
+    /// Those with these ids.
+    WithIds(&'a [Uuid]),
+}
+
+impl RecordKind {
+    /// Whether the record `r` is the monitor `$1`'s.
+    const fn is_of_monitor_sql(self) -> &'static str {
+        match self {
+            Self::Incident => {
+                r#"EXISTS (SELECT 1 FROM "IncidentMonitor" m WHERE m."incidentId" = r."_id" AND m."monitorId" = $1)"#
+            }
+            Self::Alert => r#"r."monitorId" = $1"#,
+        }
+    }
+}
+
+impl MonitorRecords {
+    /// The monitor's `records` of `kind`, open and resolved, the newest first.
+    pub(crate) async fn email_records(
+        &self,
+        kind: RecordKind,
+        project_id: Uuid,
+        monitor_id: Uuid,
+        records: EmailRecords<'_>,
+    ) -> Result<Vec<EmailRecord>, RecordsError> {
+        let column = match records {
+            EmailRecords::OpenedBy(_) => "seriesFingerprint",
+            EmailRecords::WithIds(_) => "_id",
+        };
+        let sql = format!(
+            r#"SELECT r."_id", r."title", r."createdAt", r."seriesFingerprint", r."{state}" AS "stateId"
+               FROM "{table}" r
+               WHERE {of_monitor} AND r."projectId" = $2 AND r."{column}" = ANY($3)
+                 AND r."deletedAt" IS NULL
+               ORDER BY r."createdAt" DESC LIMIT {RECORDS_READ}"#,
+            state = kind.current_state_column(),
+            table = kind.table(),
+            of_monitor = kind.is_of_monitor_sql(),
+        );
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(monitor_id)
+            .bind(project_id);
+        let query = match records {
+            EmailRecords::OpenedBy(fingerprints) => query.bind(fingerprints),
+            EmailRecords::WithIds(ids) => query.bind(ids),
+        };
+        let rows = query.fetch_all(&self.pool).await?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let states = self.project_states(kind, project_id).await?;
+        let mut found = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let state: Option<Uuid> = row.try_get("stateId")?;
+            let state = state.map(|state| state.to_string());
+            found.push(EmailRecord {
+                kind,
+                id: row.try_get("_id")?,
+                title: non_empty(row, "title")?.unwrap_or_default(),
+                created_at: row.try_get("createdAt")?,
+                fingerprint: non_empty(row, "seriesFingerprint")?,
+                is_open: state.is_some_and(|state| states.unresolved.contains(&state)),
+            });
+        }
+        Ok(found)
+    }
+
+    /// How many of the monitor's records of `kind` emails opened in the hour before `now`.
+    pub(crate) async fn opened_by_emails_in_the_hour(
+        &self,
+        kind: RecordKind,
+        project_id: Uuid,
+        monitor_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<i64, RecordsError> {
+        let opened: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "{table}" r
+               WHERE {of_monitor} AND r."projectId" = $2 AND r."seriesFingerprint" LIKE 'email:%'
+                 AND r."createdAt" >= $3 AND r."deletedAt" IS NULL"#,
+            table = kind.table(),
+            of_monitor = kind.is_of_monitor_sql(),
+        )))
+        .bind(monitor_id)
+        .bind(project_id)
+        .bind(now - ChronoDuration::hours(1))
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(opened)
+    }
+
+    /// Adds `note`, Markdown, to an incident or alert as a private note.
+    pub(crate) async fn add_private_note(
+        &self,
+        project_id: Uuid,
+        record: &EmailRecord,
+        note: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), RecordsError> {
+        let table = match record.kind {
+            RecordKind::Incident => "IncidentInternalNote",
+            RecordKind::Alert => "AlertInternalNote",
+        };
+        let mut data = Map::new();
+        data.insert("projectId".to_string(), json!(project_id));
+        data.insert(
+            record.kind.timeline_record_column().to_string(),
+            json!(record.id),
+        );
+        data.insert("note".to_string(), json!(note));
+        data.insert("postedAt".to_string(), json!(now.to_rfc3339()));
+        self.create(table, data, Map::new()).await?;
+        Ok(())
+    }
+}

@@ -97,9 +97,13 @@ impl MonitorExecutor {
         cfg.retry_slow_responses = retry_hints.retry_slow_responses;
         cfg.monitor_id = (!ctx.monitor_id.is_empty()).then(|| ctx.monitor_id.to_string());
         cfg.head_refusals = Some(Arc::clone(&self.head_refusals));
-        let out = execute_http_monitor(&cfg).await;
+        let mut out = execute_http_monitor(&cfg).await;
         if !self.is_reportable(&out).await {
             return None;
+        }
+        if out.is_online {
+            // As Node reports an empty answer: "Not Contains" is met by it.
+            out.response_body.get_or_insert_with(|| "{}".to_string());
         }
         apply_http_outcome(resp, out);
         Some(())

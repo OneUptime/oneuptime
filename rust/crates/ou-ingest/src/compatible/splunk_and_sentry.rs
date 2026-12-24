@@ -91,7 +91,7 @@ pub(super) async fn splunk_hec_events(
     }
 
     let events: Vec<Value> = if trimmed.starts_with('[') {
-        match serde_json::from_str::<Vec<Value>>(trimmed) {
+        match js_json::from_str::<Vec<Value>>(trimmed) {
             Ok(arr) if arr.is_empty() => {
                 return Ok(splunk_json(StatusCode::BAD_REQUEST, "No data", 5))
             }
@@ -99,17 +99,11 @@ pub(super) async fn splunk_hec_events(
             Err(_) => return Ok(splunk_invalid_event("Invalid data format", 6, 0)),
         }
     } else {
-        let mut out = Vec::new();
-        for (idx, item) in serde_json::Deserializer::from_str(trimmed)
-            .into_iter::<Value>()
-            .enumerate()
-        {
-            match item {
-                Ok(v) => out.push(v),
-                Err(_) => return Ok(splunk_invalid_event("Invalid data format", 6, idx)),
-            }
+        let (events, refusal) = js_json::documents(trimmed);
+        if refusal.is_some() {
+            return Ok(splunk_invalid_event("Invalid data format", 6, events.len()));
         }
-        out
+        events
     };
 
     let now = Utc::now();
@@ -961,7 +955,7 @@ pub(super) async fn sentry_store(
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let ev: Value = serde_json::from_slice(&decoded)
+    let ev: Value = js_json::from_slice(&decoded)
         .ok()
         .filter(Value::is_object)
         .ok_or_else(|| sentry_failure("The body is not a JSON event.".to_string()))?;
@@ -999,7 +993,7 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
         .iter()
         .position(|&b| b == b'\n')
         .unwrap_or(bytes.len());
-    let env_hdr: Value = serde_json::from_slice(&bytes[..first_nl])
+    let env_hdr: Value = js_json::from_slice(&bytes[..first_nl])
         .ok()
         .filter(Value::is_object)
         .ok_or_else(|| "The envelope header (its first line) is not a JSON object.".to_string())?;
@@ -1024,7 +1018,7 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
             .position(|&b| b == b'\n')
             .map_or(bytes.len(), |i| pos + i);
         item_number += 1;
-        let item_hdr: Value = serde_json::from_slice(&bytes[pos..hdr_end])
+        let item_hdr: Value = js_json::from_slice(&bytes[pos..hdr_end])
             .ok()
             .filter(Value::is_object)
             .ok_or_else(|| format!("The header of item {item_number} is not a JSON object."))?;
@@ -1054,8 +1048,7 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
             slice
         };
 
-        let Ok(item_json @ Value::Object(_)) = serde_json::from_slice::<Value>(payload_slice)
-        else {
+        let Ok(item_json @ Value::Object(_)) = js_json::from_slice::<Value>(payload_slice) else {
             continue;
         };
         match item_type {

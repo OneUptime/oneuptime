@@ -13,7 +13,7 @@ use ou_ingest::monitor_ingest::{
     self, recognize_webhook_verification, sanitize_incoming_headers, IncomingRequestMonitorPolicy,
     MonitorIngestState, ServerMonitorRecord, VerificationAnswer, VerificationProvider,
     INCOMING_REQUEST_SECRET_MISSING_MESSAGE, INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
-    INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE, INVALID_JSON_BODY_MESSAGE, REDACTED_VALUE,
+    INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE, REDACTED_VALUE,
 };
 use ou_ingest::probe_ingest::{
     self, parse_probe_report_opening, read_probe_key_headers, ProbeIngestState, ProbeRecord,
@@ -27,8 +27,10 @@ use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_ingest::wire::sha256_hex;
+use ou_monitor::incoming_request::IncomingRequestJobData;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::server_process_watch::WatchedProcesses;
+use ou_security::request_body::BodyRefusal;
 use ou_security::ClientIpResolver;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -578,7 +580,10 @@ async fn probe_all_19_route_groups_queue_503_and_incoming_email() -> TestResult 
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(serde_json::from_slice::<Value>(&b)?["ingested"], 2);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?,
+        json!({ "result": "processing", "accepted": 2 })
+    );
     // A probe's checks go to the worker's MonitorIngest queue, as the job
     // ou-monitor runs, tried as often as Node's MonitorIngest queue tries one.
     let checks: Vec<ou_jobs::EnqueueJob> = jobs
@@ -2424,68 +2429,116 @@ async fn probe_flow_batches_are_refused_in_nodes_words() -> TestResult {
     Ok(())
 }
 
+/// What the last Node server made of emails posted to it: its answer and the jobs it queued.
+const NODE_EMAILS: &str = include_str!("../fixtures/node_inbound_emails.json");
+
 #[tokio::test]
-async fn inbound_email_recipients_are_read_as_node_reads_them() -> TestResult {
+async fn inbound_emails_are_read_as_node_reads_them() -> TestResult {
     let (state, jobs, _buf) = ProbeIngestState::in_memory();
     state.set_inbound_email(
-        Some(" In.Example ".to_string()),
+        Some(" In.Example.COM ".to_string()),
         Some("email-secret".to_string()),
     );
     let app = probe_ingest::router(state);
-    let email = |to: &str| {
+    let post = |content_type: &str, body: String| {
         Request::builder()
             .method(Method::POST)
             .uri("/incoming-email/sendgrid/email-secret")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                json!({"from": "a@b.com", "to": to, "subject": "s", "text": "t"}).to_string(),
-            ))
+            .header("content-type", content_type)
+            .body(Body::from(body))
     };
-
-    // Node's parseRecipient: the address in the first <...> holding no other
-    // bracket, else the whole text; a well-formed name or a workflow's
-    // before the last "@"; the inbound domain in any case. parseRecipients
-    // keeps each recipient once.
-    let workflow = "workflow-0f8fad5b-d9cb-469f-a165-70867728950e";
-    let to = format!(
-        "Bob <bob@other.example>, Carl <carl@in.example, @in.example, -x@in.example, \
-         a..b@in.example, {long}@in.example, A <<a@in.example>, a@IN.example, \
-         mon-1@in.example.evil, mon-1@in.example, {workflow} @in.example, {workflow}@in.example, \
-         workflow-0f8fad5b @in.example",
-        long = "a".repeat(65)
-    );
-    let (status, _, _) = send(&app, email(&to)?).await?;
-    assert_eq!(status, StatusCode::OK);
-    let read: Vec<(Value, Value)> = jobs
-        .snapshot()
-        .iter()
-        .map(|job| {
+    // The data of each job that waits, and the moments they say the email came at.
+    let queued = || {
+        let mut moments = Vec::new();
+        let mut emails = Vec::new();
+        for job in jobs.snapshot() {
             assert_eq!(job.queue, "MonitorIngest");
             assert_eq!(job.payload["jobName"], "incoming-email-ingest");
-            (
-                job.payload["data"]["recipient"].clone(),
-                job.payload["data"]["localPart"].clone(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        read,
-        [
-            (json!("a@in.example"), json!("a")),
-            (json!("mon-1@in.example"), json!("mon-1")),
-            (
-                json!(format!("{workflow} @in.example")),
-                json!(format!("{workflow} "))
-            ),
-        ]
-    );
+            let mut email = job.payload["data"].clone();
+            moments.extend(
+                email
+                    .as_object_mut()
+                    .and_then(|email| email.remove("receivedAt")),
+            );
+            emails.push(email);
+        }
+        jobs.clear();
+        (emails, moments)
+    };
 
-    let (status, _, answer) = send(&app, email("@in.example, x@other.example")?).await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let node: Vec<Value> = serde_json::from_str(NODE_EMAILS)?;
+    for email in &node {
+        let name = &email["name"];
+        let of = |field: &str| email[field].as_str().unwrap_or_default();
+        let (status, _, answer) = send(&app, post(of("type"), of("body").to_string())?).await?;
+        assert_eq!(status.as_u16(), email["status"], "{name}");
+        let answer: Value = serde_json::from_slice(&answer)?;
+        assert_eq!(answer["message"], email["message"], "{name}");
+        let (ours, moments) = queued();
+        let node_queued: Vec<&Value> = email["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|job| &job["data"])
+            .collect();
+        assert_eq!(ours.iter().collect::<Vec<_>>(), node_queued, "{name}");
+        // A page an email leads to is timed from when it came, the same for all it was sent to.
+        assert_eq!(moments.len(), ours.len(), "{name}");
+        assert!(moments.windows(2).all(|two| two[0] == two[1]), "{name}");
+    }
+
+    // The same fields are taken as JSON too, which Node does not read.
+    let email = json!({
+        "to": ["Ops <OPS@in.example.com>", "x"], "from": "A <A@Shop.Example>", "subject": 42, "html": null,
+        "headers": "A: b", "envelope": { "to": ["ops@in.example.com", 5, null] },
+        "attachments": 1, "attachment-info": r#"{"attachment1":{"filename":"a.txt","content-length":3}}"#,
+    });
+    let (status, _, _) = send(&app, post("application/json", email.to_string())?).await?;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        serde_json::from_slice::<Value>(&answer)?["message"],
-        INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE
+        queued().0,
+        [json!({
+            "customLocalPart": "ops",
+            "emailFrom": "a@shop.example",
+            "emailTo": "ops@in.example.com",
+            "emailToAddresses": ["ops@in.example.com"],
+            "emailCcAddresses": [],
+            "emailSubject": "42",
+            "emailBody": "",
+            "emailHeaders": { "A": "b" },
+            "attachments": [{ "filename": "a.txt", "contentType": "application/octet-stream", "size": 3 }],
+        })]
     );
+    let nobody = json!({ "to": "ops@other.example" }).to_string();
+    let (status, _, answer) = send(&app, post("application/json", nobody)?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let answer: Value = serde_json::from_slice(&answer)?;
+    assert_eq!(answer["message"], INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE);
+
+    // SendGrid says no size of an attachment: it is that of what was uploaded, which is not kept.
+    let with_files = |files: usize| {
+        let files: String = (1..=files)
+            .map(|n| format!("--sg\r\nContent-Disposition: form-data; name=\"attachment{n}\"; filename=\"{n}.log\"\r\n\r\nsecret\r\n"))
+            .collect();
+        format!(
+            "--sg\r\nContent-Disposition: form-data; name=\"to\"\r\n\r\nops@in.example.com\r\n\
+             --sg\r\nContent-Disposition: form-data; name=\"attachments\"\r\n\r\n1\r\n\
+             --sg\r\nContent-Disposition: form-data; name=\"attachment-info\"\r\n\r\n\
+             {{\"attachment1\":{{\"filename\":\"1.log\",\"type\":\"text/plain\"}}}}\r\n{files}--sg--\r\n"
+        )
+    };
+    let form = "multipart/form-data; boundary=sg";
+    let (status, _, _) = send(&app, post(form, with_files(1))?).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (emails, _) = queued();
+    assert_eq!(
+        emails[0]["attachments"],
+        json!([{ "filename": "1.log", "contentType": "text/plain", "size": 6 }])
+    );
+    assert!(!emails[0].to_string().contains("secret"));
+    let (status, _, _) = send(&app, post(form, with_files(51))?).await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(queued().0.is_empty());
     Ok(())
 }
 
@@ -2499,6 +2552,14 @@ impl ou_ingest::auth::JobEnqueuer for DownQueue {
         &self,
         _job: &ou_jobs::EnqueueJob,
     ) -> Result<Option<i64>, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+    async fn enqueue_many(
+        &self,
+        _jobs: &[ou_jobs::EnqueueJob],
+    ) -> Result<(), ou_ingest::auth::JobEnqueueError> {
         Err(ou_ingest::auth::JobEnqueueError::Unavailable(
             "down".to_string(),
         ))
@@ -2546,64 +2607,94 @@ async fn incoming_request_bodies_are_read_as_node_reads_them() -> TestResult {
     let app = monitor_ingest::router(state);
     // (Content-Type, body, what the monitor gets): StartServer's JSON and
     // form parsers, WebhookRequestBody for text/plain and +json, else {}.
-    let cases: [(Option<&str>, &str, Value); 11] = [
+    let form = "application/x-www-form-urlencoded";
+    let cases: [(Option<&str>, &[u8], Value); 14] = [
         (
             Some("application/json; charset=utf-8"),
-            r#"{"a":1}"#,
+            br#"{"a":1}"#,
             json!({"a": 1}),
         ),
+        (Some(form), b"a=1&b=x+y", json!({"a": "1", "b": "x y"})),
         (
-            Some("application/x-www-form-urlencoded"),
-            "a=1&b=x+y",
-            json!({"a": "1", "b": "x y"}),
+            Some(form),
+            b"alert[name]=CPU&alert[host]=web-1&tags[]=a&tags[]=b&items[0][id]=7",
+            json!({
+                "alert": {"name": "CPU", "host": "web-1"},
+                "tags": ["a", "b"],
+                "items": [{"id": "7"}],
+            }),
         ),
-        (Some("text/plain"), "{ nope", json!("{ nope")),
-        (Some("text/plain"), "  \n", json!({})),
-        (Some("text/plain"), "\u{feff}[1]", json!([1])),
-        (Some("text/plain"), "5", json!("5")),
+        (
+            Some(form),
+            b"x=1&x=2&__proto__[admin]=1",
+            json!({"x": ["1", "2"]}),
+        ),
+        (Some("text/plain"), b"{ nope", json!("{ nope")),
+        (Some("text/plain"), b"  \n", json!({})),
+        (Some("text/plain"), "\u{feff}[1]".as_bytes(), json!([1])),
+        (Some("text/plain"), b"5", json!("5")),
+        (
+            Some("text/plain; charset=iso-8859-1"),
+            b"caf\xe9",
+            json!("caf\u{e9}"),
+        ),
         (
             Some("application/cloudevents+json"),
-            r#"{"id":"e"}"#,
+            br#"{"id":"e"}"#,
             json!({"id": "e"}),
         ),
         (
             Some("application/cloudevents+json"),
-            "not json",
+            b"not json",
             json!("not json"),
         ),
-        (Some("application/xml"), "<a/>", json!({})),
-        (None, "hello", json!({})),
-        (Some("application/json"), "", json!({})),
+        (Some("application/xml"), b"<a/>", json!({})),
+        (None, b"hello", json!({})),
+        (Some("application/json"), b"", json!({})),
     ];
-    for (content_type, body, read) in cases {
-        jobs.clear();
+    let request = |content_type: Option<&str>, body: Vec<u8>| {
         let mut req = Request::builder()
             .method(Method::POST)
             .uri("/incoming-request/any-key");
         if let Some(content_type) = content_type {
             req = req.header("content-type", content_type);
         }
-        let (status, _, _) = send(&app, req.body(Body::from(body))?).await?;
-        assert_eq!(status, StatusCode::OK, "{content_type:?} {body}");
+        req.body(Body::from(body))
+    };
+    for (content_type, body, read) in cases {
+        jobs.clear();
+        let sent = String::from_utf8_lossy(body).into_owned();
+        let (status, _, _) = send(&app, request(content_type, body.to_vec())?).await?;
+        assert_eq!(status, StatusCode::OK, "{content_type:?} {sent}");
         let job = jobs.snapshot().pop().ok_or("expected a job")?;
+        let queued = IncomingRequestJobData::read(&job.payload["data"])?;
         assert_eq!(
-            job.payload["data"]["requestBody"], read,
-            "{content_type:?} {body}"
+            queued.request_body.map(Value::from),
+            Some(read),
+            "{content_type:?} {sent}"
         );
     }
-    // Node's JSON parser refuses what is not a JSON object or array.
-    for body in ["not json", "5"] {
+    // What those parsers refuse is refused in the same words, and not queued.
+    let json = "application/json";
+    let latin_form = "application/x-www-form-urlencoded; charset=iso-8859-1";
+    for (content_type, body, refusal) in [
+        (json, "not json".to_string(), BodyRefusal::NotJson),
+        (json, "5".to_string(), BodyRefusal::NotJson),
+        (form, "a=1&".repeat(1000), BodyRefusal::TooManyFields),
+        (
+            form,
+            format!("a{}=1", "[b]".repeat(33)),
+            BodyRefusal::TooDeep,
+        ),
+        (latin_form, "a=1".to_string(), BodyRefusal::CharacterSet),
+    ] {
         jobs.clear();
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/incoming-request/any-key")
-            .header("content-type", "application/json")
-            .body(Body::from(body))?;
+        let req = request(Some(content_type), body.into_bytes())?;
         let (status, _, answer) = send(&app, req).await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(status, refusal.status(), "{refusal:?}");
         assert_eq!(
             serde_json::from_slice::<Value>(&answer)?,
-            json!({ "error": INVALID_JSON_BODY_MESSAGE })
+            json!({ "error": refusal.to_string() })
         );
         assert!(jobs.snapshot().is_empty());
     }

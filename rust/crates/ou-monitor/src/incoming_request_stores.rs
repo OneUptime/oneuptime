@@ -14,13 +14,13 @@
 //!   skipped-request accounting (`skippedOverLimit`, `skippedOverRequestLimit`,
 //!   `skippedOverByteLimit`, `skippedAfterFailures`), and per-request failure counting.
 
+use crate::incoming_request::{from_kept_text, to_kept_text};
 use chrono::{DateTime, Utc};
 use fred::clients::Client;
 use fred::cmd;
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::Value as FredValue;
 use ou_config::{ConfigWarning, EnvSource};
-use ou_wire::read_stored_json;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -684,7 +684,7 @@ impl IncomingRequestLatestPayloadStore {
                         "Redis not connected; cannot reach the incoming request store".to_string(),
                     );
                 }
-                let serialized = serde_json::to_string(payload).map_err(|err| err.to_string())?;
+                let serialized = to_kept_text(payload).map_err(|err| err.to_string())?;
                 let _: i64 = client
                     .eval(
                         LATEST_STORE_LUA,
@@ -745,21 +745,14 @@ impl IncomingRequestLatestPayloadStore {
                 let (Some(payload_id), Some(payload_json)) = (payload_id, payload_json) else {
                     return Ok(None);
                 };
-                match read_stored_json(&payload_json) {
-                    Ok(payload) if payload.is_object() => Ok(Some(LatestIncomingRequestPayload {
+                match from_kept_text(&payload_json) {
+                    Some(payload) => Ok(Some(LatestIncomingRequestPayload {
                         payload_id,
                         payload,
                     })),
-                    Ok(_) => {
+                    None => {
                         tracing::error!(
-                            "IncomingRequestLatestPayloadStore: stored payload is not an object; skipping."
-                        );
-                        Ok(None)
-                    }
-                    Err(err) => {
-                        tracing::error!(
-                            error = %err,
-                            "IncomingRequestLatestPayloadStore: could not read the stored incoming request. It is skipped."
+                            "IncomingRequestLatestPayloadStore: the stored incoming request is not a JSON object. It is skipped."
                         );
                         Ok(None)
                     }
@@ -1169,7 +1162,7 @@ impl IncomingRequestPendingStore {
     ) -> Result<PushedIncomingRequest, String> {
         let hash = Self::get_secret_key_hash(secret_key);
         let limits = limits.unwrap_or(self.default_limits);
-        let serialized = serde_json::to_string(payload).map_err(|err| err.to_string())?;
+        let serialized = to_kept_text(payload).map_err(|err| err.to_string())?;
         match &self.backend {
             PendingBackend::Valkey(client) => {
                 if !client.is_connected() {
@@ -1701,30 +1694,19 @@ impl IncomingRequestPendingStore {
             let Some((request_id, payload_json, failures, waiting, skipped)) = candidate else {
                 return Ok(None);
             };
-            match read_stored_json(&payload_json) {
-                Ok(payload) if payload.is_object() => {
-                    return Ok(Some(PendingIncomingRequest {
-                        request_id,
-                        payload,
-                        failures,
-                        waiting,
-                        skipped,
-                    }));
-                }
-                Ok(_) => {
-                    tracing::error!(
-                        "IncomingRequestPendingStore: stored request is not an object. It is skipped."
-                    );
-                    let _ = self.skip_after_failures(secret_key_hash, &request_id).await;
-                }
-                Err(err) => {
-                    tracing::error!(
-                        error = %err,
-                        "IncomingRequestPendingStore: could not read a waiting incoming request. It is skipped."
-                    );
-                    let _ = self.skip_after_failures(secret_key_hash, &request_id).await;
-                }
+            if let Some(payload) = from_kept_text(&payload_json) {
+                return Ok(Some(PendingIncomingRequest {
+                    request_id,
+                    payload,
+                    failures,
+                    waiting,
+                    skipped,
+                }));
             }
+            tracing::error!(
+                "IncomingRequestPendingStore: a waiting incoming request is not a JSON object. It is skipped."
+            );
+            let _ = self.skip_after_failures(secret_key_hash, &request_id).await;
         }
     }
 }
@@ -1913,7 +1895,26 @@ mod tests {
         let deep = deepest_request();
         store.store(&key, "p3", &deep).await?;
         let got = store.get_latest(&key).await?.ok_or("p3")?;
-        assert_eq!(got.payload, deep);
+        assert_eq!(got.payload["requestBody"], deep["requestBody"]);
+        Ok(())
+    }
+
+    /// A request is kept as Node's servers keep it, and its body's fields stay in the order they
+    /// were sent (#17101).
+    #[test]
+    fn a_kept_request_has_its_bodys_fields_in_the_order_they_were_sent() -> TestResult {
+        let body = r#"{"status":"failed","job":"nightly","result":{"files":12,"bytes":0}}"#;
+        let queued = json!({ "secretKey": "k", "requestBodyText": body });
+        let kept = to_kept_text(&queued)?;
+        assert_eq!(kept, format!(r#"{{"requestBody":{body},"secretKey":"k"}}"#));
+
+        let read = from_kept_text(&kept).ok_or("a request")?;
+        assert_eq!(read["requestBodyText"], body);
+        assert_eq!(read["requestBody"]["result"]["files"], 12);
+        assert_eq!(to_kept_text(&read)?, kept);
+        let of_text = json!({ "requestBody": "down" });
+        assert_eq!(from_kept_text(&to_kept_text(&of_text)?), Some(of_text));
+        assert_eq!(from_kept_text("[1]"), None);
         Ok(())
     }
 
@@ -2021,7 +2022,7 @@ mod tests {
         let deep = deepest_request();
         store.push(&key, "deep", &deep, None).await?;
         let waiting = store.peek_oldest(&hash).await?.ok_or("deep")?;
-        assert_eq!(waiting.payload, deep);
+        assert_eq!(waiting.payload["requestBody"], deep["requestBody"]);
         assert!(store.remove(&hash, "deep").await?);
         Ok(())
     }

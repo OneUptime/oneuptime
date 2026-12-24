@@ -6,7 +6,9 @@
 //! takes JSON (`toStorableJson`).
 
 use crate::evidence_redaction::to_stored_latest_request;
+use crate::record_text::REQUEST_BODY_TEXT;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_config::js_json::{self, JsObject, JsValue};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -21,14 +23,10 @@ pub const INVALID_SECRET_KEY_MESSAGE: &str = "Invalid Secret Key";
 
 /// A monitor key shorter than this is too likely to occur in a request by
 /// chance to be swept out of it (`MIN_SWEEPABLE_SECRET_LENGTH`).
-const MIN_SWEEPABLE_SECRET_LENGTH: usize = 8;
+pub(crate) const MIN_SWEEPABLE_SECRET_LENGTH: usize = 8;
 
 /// How deep a request is swept; anything deeper is dropped (`MAX_DEPTH`).
 const MAX_DEPTH: usize = 12;
-
-/// What a stored text holds in place of a character Postgres cannot keep
-/// (`UNSTORABLE_CHARACTER_REPLACEMENT`).
-pub const UNSTORABLE_CHARACTER_REPLACEMENT: char = '\u{FFFD}';
 
 /// The webhook senders whose verification handshake the endpoint answers
 /// (`WebhookVerificationProvider`).
@@ -47,8 +45,8 @@ pub struct IncomingRequestJobData {
     pub secret_key: String,
     /// The request's headers, without the secrets the endpoint took out.
     pub request_headers: Value,
-    /// The request's body; `None` when the request had none.
-    pub request_body: Option<Value>,
+    /// The request's body, its fields in the order they were sent; `None` when it had none.
+    pub request_body: Option<JsValue>,
     pub request_method: Option<String>,
     /// When the endpoint received the request.
     pub ingestion_timestamp: Option<Value>,
@@ -68,6 +66,51 @@ fn text(data: &Value, key: &str) -> Option<String> {
     data.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
+/// The field a request is queued with for its body: the text it is, or the text of its JSON
+/// ([`REQUEST_BODY_TEXT`]).
+pub fn queued_body(body: &JsValue) -> (&'static str, String) {
+    match body {
+        JsValue::String(text) => ("requestBody", text.clone()),
+        json => (REQUEST_BODY_TEXT, js_json::stringify(json)),
+    }
+}
+
+/// A queued request as the JSON Node's servers keep of it in Valkey: its body among its fields,
+/// in the order it was sent.
+pub(crate) fn to_kept_text(request: &Value) -> Result<String, serde_json::Error> {
+    let Some(fields) = request.as_object() else {
+        return serde_json::to_string(request);
+    };
+    let mut kept = Vec::with_capacity(fields.len());
+    for (name, value) in fields {
+        match value.as_str() {
+            Some(body) if name == REQUEST_BODY_TEXT => {
+                kept.push(format!(r#""requestBody":{body}"#));
+            }
+            _ if name == "requestBody" && fields.contains_key(REQUEST_BODY_TEXT) => {}
+            _ => kept.push(format!("{}:{value}", serde_json::to_string(name)?)),
+        }
+    }
+    Ok(format!("{{{}}}", kept.join(",")))
+}
+
+/// The request kept as the JSON object `kept`, with its body's text ([`REQUEST_BODY_TEXT`]) in the
+/// order it has there; `None` when that is no JSON object.
+pub(crate) fn from_kept_text(kept: &str) -> Option<Value> {
+    let JsValue::Object(request) = js_json::parse(kept)? else {
+        return None;
+    };
+    let body = request
+        .get("requestBody")
+        .filter(|body| body.is_object_like() && !request.contains_key(REQUEST_BODY_TEXT))
+        .map(js_json::stringify);
+    let mut request = Map::from(request);
+    if let Some(body) = body {
+        request.insert(REQUEST_BODY_TEXT.to_string(), Value::String(body));
+    }
+    Some(Value::Object(request))
+}
+
 impl IncomingRequestJobData {
     /// The request queued as `data`; one that names no monitor key is
     /// refused as Node refuses it ([`INVALID_SECRET_KEY_MESSAGE`]).
@@ -78,7 +121,11 @@ impl IncomingRequestJobData {
         Ok(Self {
             secret_key,
             request_headers: data.get("requestHeaders").cloned().unwrap_or(Value::Null),
-            request_body: data.get("requestBody").cloned(),
+            request_body: data
+                .get(REQUEST_BODY_TEXT)
+                .and_then(Value::as_str)
+                .and_then(js_json::parse)
+                .or_else(|| data.get("requestBody").map(JsValue::from)),
             request_method: text(data, "requestMethod"),
             ingestion_timestamp: data.get("ingestionTimestamp").cloned(),
             received_via_probe_id: text(data, "receivedViaProbeId"),
@@ -161,7 +208,7 @@ pub struct IncomingMonitorRequest {
     pub project_id: Uuid,
     pub monitor_id: Uuid,
     pub request_headers: Map<String, Value>,
-    pub request_body: Option<Value>,
+    pub request_body: Option<JsValue>,
     pub request_method: &'static str,
     pub received_at: DateTime<Utc>,
     pub checked_at: DateTime<Utc>,
@@ -171,7 +218,8 @@ pub struct IncomingMonitorRequest {
 
 impl IncomingMonitorRequest {
     /// The request as Node writes it, with `onlyCheckForIncomingRequestReceivedAt`
-    /// false: a request that arrived, not a check of when one last did.
+    /// false: a request that arrived, not a check of when one last did. A JSON body's text
+    /// ([`REQUEST_BODY_TEXT`]) is beside it.
     pub fn to_json(&self) -> Value {
         let mut request = Map::new();
         request.insert("projectId".to_string(), object_id_json(self.project_id));
@@ -181,7 +229,11 @@ impl IncomingMonitorRequest {
             Value::Object(self.request_headers.clone()),
         );
         if let Some(body) = &self.request_body {
-            request.insert("requestBody".to_string(), body.clone());
+            if body.is_object_like() {
+                let text = Value::String(js_json::stringify(body));
+                request.insert(REQUEST_BODY_TEXT.to_string(), text);
+            }
+            request.insert("requestBody".to_string(), body.clone().into());
         }
         request.insert(
             "incomingRequestReceivedAt".to_string(),
@@ -225,7 +277,7 @@ pub fn readers_copy(stored: &Value) -> Value {
     let mut copy = Map::new();
     let mut is_content_omitted = false;
     for (key, value) in fields {
-        if key == "requestHeaders" || key == "requestBody" {
+        if key == "requestHeaders" || key == "requestBody" || key == REQUEST_BODY_TEXT {
             is_content_omitted = true;
             continue;
         }
@@ -249,32 +301,9 @@ pub fn readers_copy_for(stored: &Value, keep_response_content: bool) -> Value {
     to_stored_latest_request(stored, keep_response_content)
 }
 
-/// A text as Postgres keeps it (`toStorableText`): `NUL`, which it cannot
-/// keep in JSON, is replaced.
-pub fn storable_text(text: &str) -> String {
-    text.replace('\0', &UNSTORABLE_CHARACTER_REPLACEMENT.to_string())
-}
-
-/// A JSON value as Postgres keeps it (`toStorableJson`): its texts and keys
-/// storable, a key made storable giving way to one that already was.
+/// A JSON value as Postgres keeps it (`toStorableJson`).
 pub fn to_storable_json(value: &Value) -> Value {
-    match value {
-        Value::String(text) => Value::String(storable_text(text)),
-        Value::Array(items) => Value::Array(items.iter().map(to_storable_json).collect()),
-        Value::Object(fields) => {
-            let mut copy = Map::new();
-            for (key, child) in fields {
-                let storable = storable_text(key);
-                let gives_way = storable != *key && fields.contains_key(&storable);
-                if gives_way || copy.contains_key(&storable) {
-                    continue;
-                }
-                copy.insert(storable, to_storable_json(child));
-            }
-            Value::Object(copy)
-        }
-        other => other.clone(),
-    }
+    ou_wire::storable_json(value).into_owned()
 }
 
 /// `payload` with every text holding the monitor's key `secret`, in any
@@ -285,78 +314,86 @@ pub fn to_storable_json(value: &Value) -> Value {
 /// The key is found case-insensitively, and exactly the characters it
 /// matched are cut.
 pub fn redact_monitor_secret(payload: &Value, secret: &str) -> Value {
+    redact_monitor_secret_in_order(&payload.into(), secret).into()
+}
+
+/// [`redact_monitor_secret`], of a payload whose fields keep their order.
+pub(crate) fn redact_monitor_secret_in_order(payload: &JsValue, secret: &str) -> JsValue {
     if secret.encode_utf16().count() < MIN_SWEEPABLE_SECRET_LENGTH {
         return payload.clone();
     }
-    let needle: Vec<char> = secret.chars().flat_map(char::to_lowercase).collect();
-    sweep(payload, &needle, 0)
+    let secret = lower_cased(secret);
+    redact_texts(payload, &|text| {
+        mask_places(text, |_, rest| length_in_any_case(rest, &secret))
+    })
 }
 
-fn sweep(value: &Value, needle: &[char], depth: usize) -> Value {
+/// `payload` with each text in it, the names of its fields too, as `redact` makes it, to the
+/// depth Node sweeps.
+pub(crate) fn redact_texts(payload: &JsValue, redact: &dyn Fn(&str) -> String) -> JsValue {
+    sweep(payload, redact, 0)
+}
+
+fn sweep(value: &JsValue, redact: &dyn Fn(&str) -> String, depth: usize) -> JsValue {
     if depth > MAX_DEPTH {
-        return Value::Null;
+        return JsValue::Null;
     }
     match value {
-        Value::String(text) => Value::String(replace_all_insensitive(text, needle)),
-        Value::Array(items) => Value::Array(
+        JsValue::String(text) => JsValue::String(redact(text)),
+        JsValue::Array(items) => JsValue::Array(
             items
                 .iter()
-                .map(|item| sweep(item, needle, depth + 1))
+                .map(|item| sweep(item, redact, depth + 1))
                 .collect(),
         ),
-        Value::Object(fields) => Value::Object(
-            fields
-                .iter()
-                .map(|(key, child)| {
-                    (
-                        replace_all_insensitive(key, needle),
-                        sweep(child, needle, depth + 1),
-                    )
-                })
-                .collect(),
-        ),
+        JsValue::Object(fields) => {
+            let mut swept = JsObject::new();
+            for (key, child) in fields.iter() {
+                swept.insert(redact(&key), sweep(child, redact, depth + 1));
+            }
+            JsValue::Object(swept)
+        }
         other => other.clone(),
     }
 }
 
-/// `haystack` with each place it holds `needle` (lower-cased), in any case,
-/// replaced by [`REDACTED`], left to right and without overlapping.
-fn replace_all_insensitive(haystack: &str, needle: &[char]) -> String {
-    let original: Vec<char> = haystack.chars().collect();
-    // Each lower-cased character, with the character of `haystack` it came from.
-    let lowered: Vec<(char, usize)> = original
-        .iter()
-        .enumerate()
-        .flat_map(|(index, character)| character.to_lowercase().map(move |lower| (lower, index)))
-        .collect();
-    let mut found: Vec<(usize, usize)> = Vec::new();
-    let mut at = 0;
-    while let Some(window) = lowered.get(at..at + needle.len()) {
-        let is_key = window
-            .iter()
-            .map(|(lower, _)| *lower)
-            .eq(needle.iter().copied());
-        match (is_key, window.first(), window.last()) {
-            (true, Some((_, first)), Some((_, last))) => {
-                found.push((*first, *last));
-                at += needle.len();
-            }
-            _ => at += 1,
+/// `text` with [`REDACTED`] in place of each secret in it, left to right. `secret_at` says how long
+/// the secret is that begins at a place, given the text before the place and the text from it on.
+pub(crate) fn mask_places(text: &str, secret_at: impl Fn(&str, &str) -> Option<usize>) -> String {
+    let mut masked = String::new();
+    let (mut copied, mut at) = (0, 0);
+    while let Some(character) = text[at..].chars().next() {
+        if let Some(length) = secret_at(&text[..at], &text[at..]) {
+            masked.push_str(&text[copied..at]);
+            masked.push_str(REDACTED);
+            at += length;
+            copied = at;
+        } else {
+            at += character.len_utf8();
         }
     }
-    if found.is_empty() {
-        return haystack.to_string();
+    masked.push_str(&text[copied..]);
+    masked
+}
+
+/// `text` in lower case, character by character, for [`length_in_any_case`].
+pub(crate) fn lower_cased(text: &str) -> Vec<char> {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// How much of `text` is `secret` ([`lower_cased`]) in any case, when it begins with it: whole
+/// characters, also when a character's lower case is longer than what is left of the secret.
+pub(crate) fn length_in_any_case(text: &str, secret: &[char]) -> Option<usize> {
+    let mut left = secret.iter();
+    for (start, character) in text.char_indices() {
+        for lower in character.to_lowercase() {
+            if left.next().is_some_and(|next| *next != lower) {
+                return None;
+            }
+        }
+        if left.len() == 0 {
+            return Some(start + character.len_utf8());
+        }
     }
-    // A key spans at least two characters of `haystack` (no character
-    // lower-cases to more than two), so each place found ends past the one
-    // before it, though it may begin in the character that one ended in.
-    let mut result = String::with_capacity(haystack.len());
-    let mut cursor = 0;
-    for (first, last) in found {
-        result.extend(original.get(cursor..first.max(cursor)).unwrap_or_default());
-        result.push_str(REDACTED);
-        cursor = last + 1;
-    }
-    result.extend(original.get(cursor..).unwrap_or_default());
-    result
+    None
 }

@@ -4,6 +4,11 @@ use super::*;
 use crate::monitor_types::is_metric_backed_monitor_type;
 use serde_json::{Map, Value};
 
+/// Where an incoming request has its JSON body as text, the fields in the order they were sent.
+/// What reads the body as text reads this: neither `serde_json`'s objects nor a `jsonb` column
+/// keep an order. Its secrets are not masked, so no copy that people read has it.
+pub const REQUEST_BODY_TEXT: &str = "requestBodyText";
+
 /// The monitor a record is written for, as its templates read it
 /// (`setMonitorIdentity`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -54,6 +59,20 @@ pub(super) fn response_body(body: Option<&Value>) -> Json {
         Json::String(text) if text.is_empty() => Json::Object(Vec::new()),
         other => other,
     }
+}
+
+/// The body of an incoming request, the JSON in it read; `None` when the request had none.
+fn request_body(check: &Value) -> Option<Json> {
+    let sent = check.get(REQUEST_BODY_TEXT).and_then(Value::as_str);
+    if let Some(body) = sent.and_then(Json::parse) {
+        return Some(body);
+    }
+    Some(match check.get("requestBody")? {
+        Value::String(text) if !text.is_empty() => {
+            Json::parse(text).unwrap_or_else(|| Json::String(text.clone()))
+        }
+        other => Json::from(other),
+    })
 }
 
 /// Truncates `text` to one line of at most `MAX_EMAIL_VALUE_LENGTH_IN_TITLE` UTF-16 units
@@ -693,14 +712,8 @@ pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
             copy_entry(&mut entries, "isOnline", check.get("isOnline"));
         }
         "Incoming Request" => {
-            if let Some(body) = check.get("requestBody") {
-                let parsed_body = match body {
-                    Value::String(s) if !s.is_empty() => {
-                        Json::parse(s).unwrap_or_else(|| Json::String(s.clone()))
-                    }
-                    other => Json::from(other),
-                };
-                entries.push(("requestBody".to_string(), parsed_body));
+            if let Some(body) = request_body(check) {
+                entries.push(("requestBody".to_string(), body));
             }
             copy_entry(&mut entries, "requestHeaders", check.get("requestHeaders"));
             copy_entry(&mut entries, "requestMethod", check.get("requestMethod"));
