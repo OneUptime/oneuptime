@@ -1,6 +1,7 @@
 //! `OnCallPagePassOnAPI` and `OnCallReadinessAPI`.
 
 use super::*;
+use crate::call_keypad::is_half_acknowledged;
 
 // ============================================================================
 // 5. OnCallPagePassOnAPI (`pass-on`, `acknowledge`, `seen`)
@@ -227,8 +228,8 @@ pub(super) async fn post_pass_on(
 /// `POST /on-call-page/acknowledge/:recordType/:recordId`: answers the caller's own open pages
 /// about the record that nobody has answered, and says how many they were
 /// (`OnCallAcknowledgementTimeout.acknowledgePagesAgainForRecord`, behind "Acknowledge again").
-/// Never an observer's, which is marked seen instead, and none of a record that is resolved or
-/// gone: they are over.
+/// So does it with one whose answer got no further than the page. Never an observer's, which is
+/// marked seen instead, and none of a record that is resolved or gone: they are over.
 pub(super) async fn post_acknowledge_page(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
@@ -237,28 +238,38 @@ pub(super) async fn post_acknowledge_page(
     let (project_id, user_id, kind, rid) =
         page_write_caller(&state, &headers, &record_type, &record_id).await?;
     let store = &state.oncall_store;
-    let mut open_pages = store
+    let mut pages = store
         .list_pages_of_person_about(&project_id, kind, &rid, &user_id)
         .await?;
-    open_pages.retain(|page| {
+    let is_open = |page: &UserOnCallLogRecord| {
         matches!(
             page.status,
             UserNotificationExecutionStatus::Scheduled
                 | UserNotificationExecutionStatus::Started
                 | UserNotificationExecutionStatus::Executing
         )
-    });
+    };
+    pages.retain(|page| is_open(page) || page.acknowledged_at.is_some());
     let mut acknowledged = 0_usize;
     let mut answered_runs: HashSet<String> = HashSet::new();
-    let is_over = open_pages.is_empty()
+    let is_over = pages.is_empty()
         || store
             .is_triggered_record_taken(&project_id, kind, &rid, true)
             .await?;
-    for page in open_pages.iter().filter(|_| !is_over) {
+    for page in pages.iter().filter(|_| !is_over) {
         // One answer ends every page of theirs in the run.
         if !answered_runs.contains(&page.execution_log_id) {
             let run = store.get_execution_log(&page.execution_log_id).await?;
-            if !run.is_some_and(|run| !run.is_observer_page && run.acknowledged_at.is_none()) {
+            let Some(run) = run.filter(|run| !run.is_observer_page) else {
+                continue;
+            };
+            let is_unanswered = match page.acknowledged_at {
+                Some(answered_at) if !is_open(page) => {
+                    is_half_acknowledged(&state, &run, answered_at).await?
+                }
+                _ => run.acknowledged_at.is_none(),
+            };
+            if !is_unanswered {
                 continue;
             }
             state

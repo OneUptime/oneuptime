@@ -581,12 +581,11 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
         if self.delayed_users.read().contains(&lower) {
             if let Some(store) = &self.pages {
                 if let Some(mut page) = store
-                    .list_user_on_call_logs(project_id)
+                    .list_pages_of_run(execution_log_id)
                     .await?
                     .into_iter()
                     .find(|p| {
-                        p.execution_log_id.eq_ignore_ascii_case(execution_log_id)
-                            && p.user_id.eq_ignore_ascii_case(user_id)
+                        p.user_id.eq_ignore_ascii_case(user_id)
                             && p.status
                                 == crate::escalation::UserNotificationExecutionStatus::Scheduled
                     })
@@ -603,14 +602,13 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
         if let Some(store) = &self.pages {
             // The page this dispatch is for: the person's page in the run that has no
             // notification yet, a scheduled one first.
-            let messages = store.list_user_on_call_log_timelines(project_id).await?;
+            let messages = store.list_notifications_of_run(execution_log_id).await?;
             let page = store
-                .list_user_on_call_logs(project_id)
+                .list_pages_of_run(execution_log_id)
                 .await?
                 .into_iter()
                 .filter(|page| {
-                    page.execution_log_id.eq_ignore_ascii_case(execution_log_id)
-                        && page.user_id.eq_ignore_ascii_case(user_id)
+                    page.user_id.eq_ignore_ascii_case(user_id)
                         && !messages
                             .iter()
                             .any(|m| m.user_on_call_log_id.eq_ignore_ascii_case(&page.id))

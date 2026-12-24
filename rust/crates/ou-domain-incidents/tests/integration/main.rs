@@ -7,6 +7,7 @@ mod ai_insights_names_pg;
 mod ai_outcomes_pg;
 mod alert_incident_rules_pg;
 mod alert_owner_rules_pg;
+mod answering_a_page_pg;
 mod archived_policies_pg;
 mod audit4_regressions_pg;
 mod audit5_regressions_pg;

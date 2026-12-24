@@ -241,7 +241,7 @@ async fn a_read_only_credential_sends_no_test_page_and_saves_no_ladder() -> Test
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {answer}");
         assert_eq!(message_of(&answer), READ_ONLY, "{uri}");
     }
-    assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
+    assert_eq!(w.runs_started().await?, 0);
     assert!(w.dispatcher.sent().is_empty());
     assert!(w
         .store
@@ -493,8 +493,7 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
-    assert!(w.store.list_execution_logs(OTHER_PROJ).await?.is_empty());
+    assert_eq!(w.runs_started().await?, 0);
     assert!(w.dispatcher.sent().is_empty());
 
     // A project member may edit policies, so tests one, and drills it: the policy of another
@@ -525,7 +524,7 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["startedByUserId"], MEMBER);
-    assert!(w.store.list_execution_logs(OTHER_PROJ).await?.is_empty());
+    assert_eq!(w.runs_started_in(OTHER_PROJ).await?, 0);
     Ok(())
 }
 
@@ -779,17 +778,17 @@ struct PagerThatSaysWhy {
 impl NotificationDispatcher for PagerThatSaysWhy {
     async fn dispatch_page(
         &self,
-        project_id: &str,
+        _project_id: &str,
         execution_log_id: &str,
         user_id: &str,
         _message: &str,
     ) -> Result<bool, DomainError> {
         let mut page = self
             .store
-            .list_user_on_call_logs(project_id)
+            .list_pages_of_run(execution_log_id)
             .await?
             .into_iter()
-            .find(|page| page.execution_log_id == execution_log_id && page.user_id == user_id)
+            .find(|page| page.user_id == user_id)
             .ok_or_else(|| DomainError::Internal("The page is not written.".to_string()))?;
         page.status = UserNotificationExecutionStatus::Started;
         self.store.upsert_user_on_call_log(page).await?;
