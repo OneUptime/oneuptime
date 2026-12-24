@@ -7,7 +7,8 @@ use crate::governance::{
 };
 use crate::help_and_support::{
     build_help_and_support_answer, read_help_and_support_seed, to_seeded_help_and_support_json,
-    validate_product_name, validate_website_url, BrandingImageKind, HelpAndSupportAnswerJson,
+    unapplied_seed_variables, validate_product_name, validate_website_url, BrandingImageKind,
+    HelpAndSupportAnswerJson, HelpAndSupportSeed,
 };
 use chrono::{DateTime, Utc};
 use ou_auth::server_sending::{can_send_email_publicly, ServerEmailConfig};
@@ -302,30 +303,63 @@ impl PgGovernanceStore {
         Ok(())
     }
 
-    /// Seeds `"GlobalConfig"."helpAndSupport"` from `HELP_AND_SUPPORT_*` environment variables
-    /// on first boot when the column is still `NULL`, returning `true` if a row was seeded.
-    pub async fn seed_help_and_support_from_env(
-        &self,
-        env: &EnvSource,
-    ) -> Result<bool, sqlx::Error> {
+    /// Takes the `HELP_AND_SUPPORT_*` variables over while nothing is saved, and says in the log
+    /// which of them are not used and why (`HelpAndSupportSeeding.seed`). Returns whether it took
+    /// them over. What fails is said in the log too: the server starts all the same.
+    pub async fn seed_help_and_support_from_env(&self, env: &EnvSource) -> bool {
         let seed = read_help_and_support_seed(env);
-        let Some(seeded_json) = to_seeded_help_and_support_json(&seed) else {
+        for refused in &seed.problems {
+            tracing::warn!(
+                "{} in this server's configuration was not used for Admin Dashboard > Settings > Help and Support: {}",
+                refused.variable,
+                refused.problem
+            );
+        }
+        if seed.changes.is_empty() {
+            return false;
+        }
+        match self.take_over_help_and_support(&seed).await {
+            Ok(taken_over) => taken_over,
+            Err(error) => {
+                tracing::error!(%error, "Could not set Admin Dashboard > Settings > Help and Support from this server's configuration; it is tried again when the server next starts.");
+                false
+            }
+        }
+    }
+
+    /// Writes what `seed` asks for while nothing is saved, or else says what of it differs from
+    /// what is saved.
+    async fn take_over_help_and_support(
+        &self,
+        seed: &HelpAndSupportSeed,
+    ) -> Result<bool, sqlx::Error> {
+        if let Some(settings) = to_seeded_help_and_support_json(seed) {
+            let written = sqlx::query(
+                r#"UPDATE "GlobalConfig"
+                   SET "helpAndSupport" = $2, "updatedAt" = NOW()
+                   WHERE _id = $1 AND "helpAndSupport" IS NULL"#,
+            )
+            .bind(Uuid::nil())
+            .bind(&settings)
+            .execute(&self.pool)
+            .await?;
+            if written.rows_affected() > 0 {
+                self.help_cache
+                    .write()
+                    .keep_saved(Some(settings), Utc::now().timestamp_millis());
+                tracing::info!("Admin Dashboard > Settings > Help and Support was set from this server's configuration. Changes made on that page are kept from now on.");
+                return Ok(true);
+            }
+        }
+        let Some(saved) = self.load_help_and_support_fresh().await? else {
             return Ok(false);
         };
-        let res = sqlx::query(
-            r#"UPDATE "GlobalConfig"
-               SET "helpAndSupport" = $2, "updatedAt" = NOW()
-               WHERE _id = $1 AND "helpAndSupport" IS NULL"#,
-        )
-        .bind(Uuid::nil())
-        .bind(&seeded_json)
-        .execute(&self.pool)
-        .await?;
-        if res.rows_affected() > 0 {
-            self.help_cache
-                .write()
-                .keep_saved(Some(seeded_json), Utc::now().timestamp_millis());
-            return Ok(true);
+        let unapplied = unapplied_seed_variables(seed, &saved);
+        if !unapplied.is_empty() {
+            tracing::info!(
+                "Not applied from this server's configuration: {}. Admin Dashboard > Settings > Help and Support holds other values since it was first saved. Change them on that page.",
+                unapplied.join(", ")
+            );
         }
         Ok(false)
     }
