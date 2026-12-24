@@ -290,7 +290,7 @@ fn partition_summary_maintenances(
     }
 }
 
-/// Cuts down a full `shown_overview` payload into Node's documented `StatusPageSummary`
+/// Cuts down what [`read_overview`] reads into Node's documented `StatusPageSummary`
 /// shape (`StatusPageSummaryBuilder.fromOverview` + `StatusPageSummaryUtil.toJSON`).
 pub fn build_status_page_summary_from_overview(overview: &Value) -> Value {
     let monitor_statuses = overview
@@ -503,30 +503,35 @@ pub fn build_status_page_summary_from_overview(overview: &Value) -> Value {
 
 /// `GET|POST /status-page/summary/:statusPageIdOrDomain` (PostgreSQL full payload).
 pub(crate) async fn summary(
-    state: &PlatformDomainState,
+    state: &Arc<PlatformDomainState>,
     method: &Method,
     headers: &RequestHeaders,
     id_or_domain: &str,
 ) -> Result<Response, PlatformError> {
     let page = readable_page(state, headers, id_or_domain).await?;
-    let overview_payload = shown_overview(state, page.id, None).await?;
-    let summary_payload = build_status_page_summary_from_overview(&overview_payload);
-    Ok(status_page_json(
+    let overview = shared_overview(state, page.id, &page.project_id).await?;
+    Ok(status_page_answer(
         method,
         headers,
         page.is_open_to_everyone,
-        &summary_payload,
+        &overview.summary,
     ))
+}
+
+/// The name and color of the status on the SVG badge of the page `page_id` of `project_id`.
+pub(crate) async fn badge_status(
+    state: &Arc<PlatformDomainState>,
+    page_id: Uuid,
+    project_id: &str,
+) -> Result<(String, String), PlatformError> {
+    let overview = shared_overview(state, page_id, project_id).await?;
+    Ok(overview.badge.clone())
 }
 
 /// Computes `(status_name, status_color)` for the status page SVG badge from the
 /// PostgreSQL content engine, applying all group status aggregation rules and
 /// `Not monitored` / `Not monitored yet` fallbacks.
-pub(crate) async fn badge_status(
-    state: &PlatformDomainState,
-    page_id: Uuid,
-) -> Result<(String, String), PlatformError> {
-    let overview_payload = shown_overview(state, page_id, None).await?;
+pub(super) fn badge_of_overview(overview_payload: &Value) -> (String, String) {
     let resources = overview_payload
         .get("statusPageResources")
         .and_then(Value::as_array)
@@ -548,7 +553,7 @@ pub(crate) async fn badge_status(
         } else {
             "Not monitored"
         };
-        return Ok((label.to_string(), "#6b7280".to_string()));
+        return (label.to_string(), "#6b7280".to_string());
     }
     if let Some(overall) = overview_payload
         .get("overallStatus")
@@ -562,14 +567,14 @@ pub(crate) async fn badge_status(
             .to_string();
         let color =
             extract_color_string(overall.get("color")).unwrap_or_else(|| "#808080".to_string());
-        return Ok((name, color));
+        return (name, color);
     }
-    Ok(("Unknown".to_string(), "#808080".to_string()))
+    ("Unknown".to_string(), "#808080".to_string())
 }
 
 /// `GET|POST /status-page/overview/:statusPageIdOrDomain` (PostgreSQL full payload).
 pub(crate) async fn overview(
-    state: &PlatformDomainState,
+    state: &Arc<PlatformDomainState>,
     method: &Method,
     headers: &RequestHeaders,
     id_or_domain: &str,
@@ -577,20 +582,20 @@ pub(crate) async fn overview(
     body: &Bytes,
 ) -> Result<Response, PlatformError> {
     let page = readable_page(state, headers, id_or_domain).await?;
-    // A4-T3-06 (`StatusPageAPI.ts:2784-2793`): ignore JSON request body timezone on `GET`
-    // so CDN / reverse-proxy caches keyed by URL cannot be poisoned by a body timezone.
-    let tz_body = if *method == Method::GET {
-        Bytes::new()
-    } else {
-        body.clone()
-    };
-    let tz = extract_overview_timezone(query, &tz_body);
-    let payload = shown_overview(state, page.id, tz.as_deref()).await?;
-    Ok(status_page_json(
+    let asked = OverviewAsked::read(method, query, body);
+    let overview = shared_overview(state, page.id, &page.project_id).await?;
+    let answer = shared_answer(
+        state,
+        overview,
+        asked.timezone.as_deref(),
+        asked.with_timeline_rows,
+    )
+    .await?;
+    Ok(status_page_answer(
         method,
         headers,
         page.is_open_to_everyone,
-        &payload,
+        &answer.json,
     ))
 }
 
@@ -1169,13 +1174,13 @@ mod tests {
         let in_mem = PlatformDomainState::in_memory();
         let cfg = PlatformConfig::default();
         let store = Arc::new(PgPlatformStore::new(pool.clone(), &cfg));
-        let state = PlatformDomainState::with_components(
+        let state = Arc::new(PlatformDomainState::with_components(
             cfg,
             store,
             in_mem.data_source_executor.clone(),
             in_mem.oauth_provider.clone(),
             in_mem.health_probe.clone(),
-        );
+        ));
 
         let ov = overview(
             &state,

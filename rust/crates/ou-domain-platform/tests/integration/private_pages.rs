@@ -11,11 +11,13 @@ use crate::common::{
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{Duration, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::state::{
     FormRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
     PlatformConfig, PlatformDomainState, PlatformStore, StatusPageDomainRecord, StatusPageRecord,
 };
+use ou_domain_platform::status_page_content::StatusPageGenerations;
 use ou_domain_platform::testing::TwinStore;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -31,15 +33,23 @@ struct Platform {
 }
 
 fn platform(pool: &PgPool) -> Platform {
+    composed(pool, |state| state)
+}
+
+/// The platform over a database, composed further by `compose`.
+fn composed(
+    pool: &PgPool,
+    compose: impl FnOnce(PlatformDomainState) -> PlatformDomainState,
+) -> Platform {
     let config = PlatformConfig::default();
     let store = TwinStore::over(pool.clone(), &config);
-    let state = Arc::new(PlatformDomainState::with_components(
+    let state = Arc::new(compose(PlatformDomainState::with_components(
         config,
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-    ));
+    )));
     Platform {
         router: common::router(Arc::clone(&state)),
         store,
@@ -309,6 +319,64 @@ async fn a_pages_allow_list_decides_who_reads_every_part_of_it() -> TestResult {
         .header("cache-control")
         .unwrap_or_default()
         .contains("public"));
+    Ok(())
+}
+
+/// What is kept of a page for its readers is shown to nobody else while it is kept: a private
+/// page's to who is signed in now, and one with an allow list to the addresses on it (#17109).
+#[tokio::test]
+async fn what_is_kept_of_a_page_is_shown_only_to_who_may_read_it() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let platform = composed(&pool, |state| {
+        state.with_shared_status_page_reads(Arc::new(StatusPageGenerations::new(cache, None)))
+    });
+    let project = id();
+    let (private, limited) = (id(), id());
+    platform
+        .store
+        .seed_status_page(status_page(&private, &project, false))
+        .await?;
+    platform
+        .store
+        .seed_status_page(StatusPageRecord {
+            ip_allowlist: vec![ALLOWED.to_string()],
+            ..status_page(&limited, &project, true)
+        })
+        .await?;
+    let read = |part: &str| format!("/api/status-page/{part}/{private}");
+    let sign_in_to_view = "You do not have access to this status page. Please sign in to view it.";
+    for email in ["first@example.com", "second@example.com"] {
+        let cookie = platform
+            .sign_in(&PAGE_READERS, &project, &private, email, json!({}))
+            .await?;
+        for part in ["overview", "summary"] {
+            let signed_in = platform.get(&read(part), &[("cookie", &cookie)]).await?;
+            assert_eq!(signed_in.status, StatusCode::OK, "{part}");
+            let kept_nowhere = signed_in.header("cache-control").unwrap_or_default();
+            assert!(kept_nowhere.contains("no-store"), "{part}: {kept_nowhere}");
+            let signed_out = platform.get(&read(part), &[]).await?;
+            assert_eq!(message(&signed_out)?, sign_in_to_view, "{part}");
+        }
+        sqlx::query(r#"UPDATE "StatusPagePrivateUserSession" SET "isRevoked" = true"#)
+            .execute(&pool)
+            .await?;
+        for part in ["overview", "summary"] {
+            let revoked = platform.get(&read(part), &[("cookie", &cookie)]).await?;
+            assert_eq!(message(&revoked)?, sign_in_to_view, "{part}");
+        }
+    }
+    for part in ["overview", "summary"] {
+        let uri = format!("/api/status-page/{part}/{limited}");
+        for (address, status) in [
+            (ALLOWED, StatusCode::OK),
+            (ELSEWHERE, StatusCode::FORBIDDEN),
+            (ALLOWED, StatusCode::OK),
+        ] {
+            let answer = platform.get(&uri, &[("x-forwarded-for", address)]).await?;
+            assert_eq!(answer.status, status, "{part} from {address}");
+        }
+    }
     Ok(())
 }
 
