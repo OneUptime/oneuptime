@@ -50,9 +50,11 @@ impl StepCheck {
             }
             let filter_key = match_history_filter_key(step_id, filter);
             if let Entry::Vacant(is_matched) = check.matches.entry(filter_key) {
-                let judgement =
-                    judge_filter_instantaneous(ctx, step_scope, response, filter, false).await?;
-                is_matched.insert(judgement.is_met);
+                let judged = judge_filter_alone(ctx, step_scope, response, filter, false).await?;
+                // What was not read did neither match nor fail to: the window is without it.
+                if !judged.is_unread {
+                    is_matched.insert(judged.is_met);
+                }
             }
         }
         Ok(check)
@@ -104,6 +106,29 @@ fn keeps_match_history(monitor_type: &str, filter: &Map<String, Value>) -> bool 
         && FilterWindow::of_filter(filter, monitor_type).minutes > 0.0
 }
 
+/// What a filter comes to on one check alone.
+async fn judge_filter_alone(
+    ctx: &AsyncJudgeContext<'_>,
+    step_scope: &MonitorStepSeriesScope,
+    response: &Value,
+    filter: &Map<String, Value>,
+    criteria_already_in_effect: bool,
+) -> Result<CheckJudgement, NotJudged> {
+    let judged = judge_filter_instantaneous(
+        ctx,
+        step_scope,
+        response,
+        filter,
+        criteria_already_in_effect,
+    )
+    .await?;
+    let is_of_a_device = ctx.monitor.monitor_type == monitor_type::NETWORK_DEVICE;
+    if judged.is_met || judged.is_unread || !is_of_a_device {
+        return Ok(judged);
+    }
+    Ok(why_not_read(response, filter).map_or(judged, CheckJudgement::unread))
+}
+
 /// Judges one filter, with the checks before this one where it asks for them.
 pub(super) async fn judge_filter_async(
     ctx: &AsyncJudgeContext<'_>,
@@ -111,7 +136,7 @@ pub(super) async fn judge_filter_async(
     filter: &Map<String, Value>,
 ) -> Result<CheckJudgement, NotJudged> {
     if !is_judged_over_time(filter) {
-        return judge_filter_instantaneous(
+        return judge_filter_alone(
             ctx,
             criteria.step_scope,
             criteria.response,
@@ -188,10 +213,12 @@ impl OverTimeJudge<'_> {
             if !has_window {
                 return self.judge_alone(self.filter).await;
             }
-            let this_check = self.match_of_this_check(&filter_key).await?;
-            return Ok(
-                judge_match_history(&self.check, self.filter, self.window, this_check).await,
-            );
+            return Ok(match self.match_of_this_check(&filter_key).await? {
+                Ok(this_check) => {
+                    judge_match_history(&self.check, self.filter, self.window, this_check).await
+                }
+                Err(not_read) => not_read,
+            });
         }
         // A DNS answer is kept to be compared with the next one, and measures nothing.
         let is_measured = self.check_on != extra_check_on::DNS_RECORD_VALUE
@@ -208,7 +235,10 @@ impl OverTimeJudge<'_> {
     async fn judge_each_disk(&self, question: Question) -> Result<CheckJudgement, NotJudged> {
         let filter_key = self.match_history_key();
         let matched = match &filter_key {
-            Some(filter_key) => Some(self.match_of_this_check(filter_key).await?),
+            Some(filter_key) => match self.match_of_this_check(filter_key).await? {
+                Ok(matched) => Some(matched),
+                Err(not_read) => return Ok(not_read),
+            },
             None => None,
         };
         let disks: Vec<Option<String>> = if self.check_on == extra_check_on::DISK_USAGE_PERCENT {
@@ -334,7 +364,13 @@ impl OverTimeJudge<'_> {
             return Ok(comparison.judge_yes_or_no(is_met_now, matched.is_some()));
         }
         let finding = match comparison.filter_for_this_check(disk_path) {
-            Some(filter) => self.judge_alone(&filter).await?.finding(),
+            Some(filter) => {
+                let judged = self.judge_alone(&filter).await?;
+                if judged.is_unread {
+                    return Ok(judged);
+                }
+                judged.finding()
+            }
             None => None,
         };
         Ok(comparison.judge_value(finding))
@@ -346,24 +382,31 @@ impl OverTimeJudge<'_> {
             .then(|| match_history_filter_key(self.criteria.step_id, self.filter))
     }
 
-    /// Whether this check matched the filter whose matches are kept under `filter_key`.
+    /// Whether this check matched the filter whose matches are kept under `filter_key`, or, as an
+    /// error, that it did not read what the filter asks for.
     async fn match_of_this_check<'k>(
         &self,
         filter_key: &'k str,
-    ) -> Result<CheckMatch<'k>, NotJudged> {
+    ) -> Result<Result<CheckMatch<'k>, CheckJudgement>, NotJudged> {
         let matched = match self.criteria.check.matches.get(filter_key) {
             Some(matched) => *matched,
-            None => self.judge_alone(self.filter).await?.is_met,
+            None => {
+                let judged = self.judge_alone(self.filter).await?;
+                if judged.is_unread {
+                    return Ok(Err(judged));
+                }
+                judged.is_met
+            }
         };
-        Ok(CheckMatch {
+        Ok(Ok(CheckMatch {
             filter_key,
             matched,
-        })
+        }))
     }
 
-    /// What `filter` finds on this check alone.
+    /// What `filter` comes to on this check alone.
     async fn judge_alone(&self, filter: &Map<String, Value>) -> Result<CheckJudgement, NotJudged> {
-        judge_filter_instantaneous(
+        judge_filter_alone(
             self.ctx,
             self.criteria.step_scope,
             self.criteria.response,
