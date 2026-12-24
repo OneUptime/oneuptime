@@ -611,7 +611,7 @@ pub async fn ingest_otlp_logs_raw(
         let stats = svc
             .ingest_typed_logs(&auth, req, service_name_override)
             .await
-            .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+            .map_err(|e| WireCodecError::NotStored(e.to_string()))?;
         return Ok(stats.accepted_rows);
     }
     let rows =
@@ -650,7 +650,7 @@ pub async fn ingest_otlp_logs_into(
         let stats = svc
             .ingest_typed_logs(&auth, req, service_name_override)
             .await
-            .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+            .map_err(|e| WireCodecError::NotStored(e.to_string()))?;
         return Ok(stats.accepted_rows);
     }
     let rows =
@@ -782,7 +782,7 @@ pub async fn ingest_otlp_metrics_raw(
             let stats = svc
                 .ingest_typed_metrics(&auth, req, service_name_override)
                 .await
-                .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+                .map_err(|e| WireCodecError::NotStored(e.to_string()))?;
             return Ok(stats.accepted_rows);
         }
     }

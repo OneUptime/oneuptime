@@ -195,7 +195,7 @@ OneUptime 在 CONNECT 阶段以返回码 4（bad username or password）拒绝�
 
 ### 使用 Last Will 检测离线
 
-在 `oneuptime/<fleet>/<device>/status` 上注册一个负载为 `offline` 的 MQTT Last Will。如果设备宕掉或从网络中掉线，OneUptime 会在其会话结束的那一刻为它发布 `iot_device_up = 0`，从而触发内置的 Device Offline 警报模板，并在清单中把该设备标记为宕机，无需轮询。连接后向同一主题发布 `online`，设备就会再次显示为在线。设备发布的任何读数也都算作在线，因此持续发送读数的设备无需再次发布状态即可保持在线。
+在 `oneuptime/<fleet>/<device>/status` 上注册一个负载为 `offline` 的 MQTT Last Will。如果设备宕掉或从网络中掉线，OneUptime 会在其会话结束的那一刻为它发布 `iot_device_up = 0`，从而触发内置的 Device Offline 警报模板，并在清单中把该设备标记为宕机，无需轮询。如果到那时设备已带着这个 Last Will 重新连接，就不会被报告为离线。连接后向同一主题发布 `online`，设备就会再次显示为在线。设备发布的任何读数也都算作在线，因此持续发送读数的设备无需再次发布状态即可保持在线。
 
 ### 示例
 
@@ -265,6 +265,8 @@ client.publish(
 ### 限制和投递
 
 - 该端点只接收读数：订阅会被拒绝（SUBACK 失败），保留消息也不会被保存。
+- 该端点支持 MQTT 3.1 和 3.1.1。设置为 MQTT 5 的客户端会在 CONNECT 阶段以返回码 1 被拒绝（unacceptable protocol version）。
+- 请为每个客户端指定自己的客户端 ID：客户端连接时，使用相同 ID 的较早连接会被关闭。
 - 摄取至少一次。使用 QoS 1 可让 OneUptime 确认每次发布；在确认丢失后，QoS 1 或 2 的重发可能会产生重复的数据点。
 - 超过 128 KB 或包含超过 100 个指标的发布会被丢弃，而声明超过这一大小的数据包会导致连接关闭。
 - 发布到这些主题之外的消息或负载格式错误的消息会被接受然后丢弃，因为 MQTT 3.1.1 没有针对单条消息的错误。OneUptime 会记录一条带有原因的警告（`MQTT: dropped publish to …`）。
@@ -332,7 +334,7 @@ exporters:
 :::
 
 :::details MQTT 连接被拒绝，提示 "bad username or password"
-OneUptime 在 CONNECT 阶段以返回码 4 拒绝错误的凭据。请检查密码是否为未被禁用或过期的有效摄取密钥；对于已注册的设备，则检查是否为该凭据的密钥，并以其 **MQTT Username** 作为用户名。浏览器密钥在 MQTT 上会被拒绝。
+OneUptime 在 CONNECT 阶段以返回码 4 拒绝错误的凭据。请检查密码是否为未被禁用或过期的有效摄取密钥；对于已注册的设备，则检查是否为该凭据的密钥，并以其 **MQTT Username** 作为用户名。浏览器密钥在 MQTT 上会被拒绝。在自托管实例上，OneUptime 的日志会给出客户端和原因（`MQTT: CONNECT rejected for client …`）。
 :::
 
 :::details 设备在运行时变为离线
