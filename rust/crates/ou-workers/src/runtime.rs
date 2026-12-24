@@ -417,6 +417,8 @@ pub struct WorkerRuntime {
     pub(crate) named_queues: Mutex<Vec<NamedQueueBinding>>,
     pub(crate) rounds: driver::Rounds,
     pub(crate) shutdown_begun: tokio::sync::watch::Sender<bool>,
+    /// Ends with `shutdown_begun`, for the jobs that stop then.
+    pub(crate) shutdown: execution::JobDeadline,
     pub(crate) node_workers: Option<NodeWorkers>,
 }
 
@@ -461,6 +463,7 @@ impl WorkerRuntime {
             named_queues: Mutex::new(Vec::new()),
             rounds: driver::Rounds::default(),
             shutdown_begun: tokio::sync::watch::Sender::new(false),
+            shutdown: execution::JobDeadline::none(),
             node_workers: None,
         }
     }
@@ -1200,6 +1203,7 @@ impl WorkerRuntime {
             queue,
             payload,
             deadline,
+            shutdown: self.shutdown.clone(),
             report: report.clone(),
             attempt: claimed.attempts,
             max_attempts: claimed.max_attempts,
