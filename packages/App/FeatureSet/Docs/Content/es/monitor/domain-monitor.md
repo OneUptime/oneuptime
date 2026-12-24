@@ -183,7 +183,7 @@ RDAP pasa por los ajustes de proxy de la sonda, WHOIS no. Permita el puerto TCP 
 :::
 
 :::details La fecha de caducidad está vacía, y los criterios de caducidad nunca se disparan
-El registro no publica fecha de caducidad, o la publica en un formato que no se puede analizar. Los criterios de caducidad no pueden decidir sin fecha, así que no saltan. **En línea** le sigue diciendo si el registro se puede leer.
+El registro no publica fecha de caducidad, o la publica en un formato que no se puede analizar. Los registros de `.at`, `.be`, `.de` y `.eu`, por ejemplo, no publican ninguna. Los criterios de caducidad no pueden decidir sin fecha, así que no saltan. **En línea** le sigue diciendo si el registro se puede leer.
 :::
 
 ## Próximos pasos

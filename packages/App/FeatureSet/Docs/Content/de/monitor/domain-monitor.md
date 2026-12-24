@@ -183,7 +183,7 @@ RDAP läuft über die Proxy-Einstellungen der Sonde, WHOIS nicht. Erlauben Sie a
 :::
 
 :::details Das Ablaufdatum ist leer, und die Ablaufkriterien schlagen nie an
-Die Registry veröffentlicht kein Ablaufdatum oder eines in einer Form, die sich nicht auswerten lässt. Ablaufkriterien können ohne Datum nicht entscheiden, daher bleiben sie still. **Ist online** sagt Ihnen weiterhin, ob der Eintrag gelesen werden kann.
+Die Registry veröffentlicht kein Ablaufdatum oder eines in einer Form, die sich nicht auswerten lässt. Die Registries von `.at`, `.be`, `.de` und `.eu` etwa veröffentlichen keines. Ablaufkriterien können ohne Datum nicht entscheiden, daher bleiben sie still. **Ist online** sagt Ihnen weiterhin, ob der Eintrag gelesen werden kann.
 :::
 
 ## Nächste Schritte

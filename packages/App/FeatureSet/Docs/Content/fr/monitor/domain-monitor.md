@@ -183,7 +183,7 @@ RDAP passe par les réglages de proxy de la sonde, WHOIS non. Autorisez le port 
 :::
 
 :::details La date d'expiration est vide, et les critères d'expiration ne se déclenchent jamais
-Le registre ne publie aucune date d'expiration, ou une date sous une forme impossible à analyser. Les critères d'expiration ne peuvent pas trancher sans date, ils restent donc silencieux. **En ligne** vous dit toujours si l'enregistrement peut être lu.
+Le registre ne publie aucune date d'expiration, ou une date sous une forme impossible à analyser. Les registres de `.at`, `.be`, `.de` et `.eu`, par exemple, n'en publient pas. Les critères d'expiration ne peuvent pas trancher sans date, ils restent donc silencieux. **En ligne** vous dit toujours si l'enregistrement peut être lu.
 :::
 
 ## Étapes suivantes
