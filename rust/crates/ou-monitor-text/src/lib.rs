@@ -16,6 +16,7 @@
 //! code ([`totp_secret`]).
 
 pub mod cloud_totals;
+pub mod evaluation_sentence;
 pub mod evidence_redaction;
 pub mod infrastructure;
 pub mod json;
