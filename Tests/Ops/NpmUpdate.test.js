@@ -3549,6 +3549,44 @@ describe("defaults a release changed on purpose (#12836)", () => {
     );
   });
 
+  test("the release that runs still has its queued jobs in Valkey: this update leaves VALKEY_HOST, and the next one empties it (#16933)", () => {
+    // The checkout a git pull has moved already, as this Update.js runs.
+    return inWorkspace(
+      "18.8.0",
+      "HOST=oneuptime.example.com\nVALKEY_HOST=valkey\n",
+      async (directory) => {
+        const valkeyHost = () => {
+          return readSettings(contentsIn(directory)).get("VALKEY_HOST");
+        };
+        const first = await runUpdate(directory, { running: "18.7.6" });
+
+        expect(first.code).toBe(0);
+        expect(first.out.text()).toContain(
+          "  ✓ Left VALKEY_HOST in config.env at valkey for this update: ",
+        );
+        expect(valkeyHost()).toBe("valkey");
+
+        const next = await runUpdate(directory, { running: "18.8.0" });
+
+        expect(next.code).toBe(0);
+        expect(valkeyHost()).toBe("");
+      },
+    );
+  });
+
+  test("with nothing running, VALKEY_HOST is emptied at once: no Valkey would run for the app to reach", () => {
+    return inWorkspace(
+      "18.8.0",
+      "HOST=oneuptime.example.com\nAPP_TAG=18.7.6\nVALKEY_HOST=valkey\n",
+      async (directory) => {
+        const result = await runUpdate(directory, {});
+
+        expect(result.code).toBe(0);
+        expect(readSettings(contentsIn(directory)).get("VALKEY_HOST")).toBe("");
+      },
+    );
+  });
+
   test("run names the release the checkout is at, and hands on this update's ONEUPTIME_KEEP_OLD_DEFAULTS", () => {
     return inWorkspace(
       "18.3.0",

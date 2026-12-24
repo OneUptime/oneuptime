@@ -346,6 +346,13 @@ function fixesOn(
     }
   }
 
+  // And the one only the server itself finds: no facts here bring it up (#16933).
+  fixes[InstallationHealthFindingId.EarlierReleaseJobsNotRead] =
+    InstallationHealthUtil.getFix(
+      InstallationHealthFindingId.EarlierReleaseJobsNotRead,
+      installKind,
+    );
+
   return fixes;
 }
 
@@ -536,6 +543,8 @@ describe("OneUptime Health's fixes", () => {
         InstallationHealthFindingId.ValkeyRestarted,
         // #16934: the browser-runner service, or the probe pod's sidecar.
         InstallationHealthFindingId.ProbePlaywrightUnavailable,
+        // #16933: VALKEY_HOST in config.env; the chart names it, and removes the queue Valkey.
+        InstallationHealthFindingId.EarlierReleaseJobsNotRead,
       ].sort(),
     );
   });
@@ -877,6 +886,7 @@ const QUICKSTART_WORDED: Array<InstallationHealthFindingId> = [
   InstallationHealthFindingId.TwilioCallbacksNotReaching,
   InstallationHealthFindingId.ValkeyRestarted,
   InstallationHealthFindingId.ProbePlaywrightUnavailable,
+  InstallationHealthFindingId.EarlierReleaseJobsNotRead,
   // Words for the quickstart alone: every other install reads those for both.
   InstallationHealthFindingId.UpgradeStuck,
   InstallationHealthFindingId.StartupMigrationFailed,

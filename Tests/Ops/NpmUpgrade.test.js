@@ -205,6 +205,8 @@ describe("npm run upgrade's script", () => {
       "node ./Scripts/Install/MissingValkey.js",
       // Before anything is stopped: the pooler this release cannot use (#17259).
       "node ./Scripts/Install/CheckConnectionPooler.js",
+      // Waits for the jobs of a release written in Node.js (#16933).
+      "node ./Scripts/Install/WaitForNodeQueues.js",
       // Stops the containers of services config.env turns off (#13069).
       "node ./Scripts/Install/StopTurnedOffServices.js",
       "node ./Scripts/Install/CheckIngressPorts.js",
