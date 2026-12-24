@@ -26,6 +26,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Request};
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
 use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
+use ou_http_kit::content_negotiation::accepts_gzip;
 use ou_schema_ir::ChTableDescriptor;
 use ou_wire::HEADER_API_KEY;
 use serde_json::Value;
@@ -281,6 +282,11 @@ impl RequestCaller {
     pub(crate) fn user_agent(&self) -> Option<String> {
         let name = self.request.headers.get(USER_AGENT)?;
         Some(String::from_utf8_lossy(name.as_bytes()).into_owned())
+    }
+
+    /// Whether the program that sent the request takes an answer compressed with gzip.
+    pub(crate) fn accepts_gzip(&self) -> bool {
+        accepts_gzip(&self.request.headers)
     }
 
     /// Underlying PostgreSQL pool if available from state or caller resolver.
