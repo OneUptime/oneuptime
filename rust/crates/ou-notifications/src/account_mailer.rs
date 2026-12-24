@@ -20,6 +20,7 @@ use ou_db_pg::private_user_invitations::PrivateUserAddressChanger;
 use ou_i18n::ServerTranslator;
 use serde_json::{json, Map, Value};
 
+use crate::email_address::to_email;
 use crate::email_service::{
     EmailSendError, EmailSendOptions, MailService, OutgoingEmail, EMAIL_SERVER_NOT_FOUND_MESSAGE,
 };
@@ -336,6 +337,7 @@ impl NotificationAccountMailer {
                         })
                     })
                     .collect();
+                vars.insert("productName".to_string(), Value::from(PRODUCT_NAME));
                 vars.insert("projects".to_string(), Value::Array(projects));
                 vars.insert(
                     "hasMoreProjects".to_string(),
@@ -647,12 +649,20 @@ impl AccountMailer for NotificationAccountMailer {
         let options = self
             .send_options(mail.project_id.clone(), mail.status_page_delivery.as_ref())
             .await;
+        let email = OutgoingEmail {
+            to_email: to_email(&mail.to).unwrap_or(mail.to),
+            envelope: EmailEnvelope {
+                subject: mail.subject,
+                is_subject_literal: true,
+                template_type: Some(template.to_string()),
+                vars,
+                language: mail.language,
+                ..EmailEnvelope::default()
+            },
+            ..OutgoingEmail::default()
+        };
 
-        if let Err(error) = self
-            .mail_service
-            .send_template_with_options(&mail.to, &mail.subject, template, vars, &options)
-            .await
-        {
+        if let Err(error) = self.mail_service.send(&email, &options).await {
             // Never log `mail.link` (it carries a credential token).
             tracing::warn!(
                 kind = ?mail.kind,
