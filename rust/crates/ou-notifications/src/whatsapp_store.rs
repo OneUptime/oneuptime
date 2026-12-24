@@ -41,8 +41,8 @@ pub struct WhatsAppStatusMoved {
     pub from: Option<WhatsAppDeliveryStatus>,
     /// The project it was sent for.
     pub project_id: Option<Uuid>,
-    /// Whether it was a notification of an on-call page.
-    pub is_on_call_page: bool,
+    /// The notification of the on-call page it was sent for.
+    pub page: Option<Uuid>,
     /// When its log was written, as Meta took it: how long its final status took.
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -52,7 +52,12 @@ pub struct WhatsAppStatusMoved {
 pub enum WhatsAppStatusTransition {
     /// The message record was found and atomically advanced to the new status.
     Updated(WhatsAppStatusMoved),
-    /// The message record was found, but the transition was stale or already at/past this state.
+    /// The log says this already: the report came again.
+    Repeated {
+        /// The notification of the on-call page it was sent for.
+        page: Option<Uuid>,
+    },
+    /// The log says more than this, or kept changing under each try.
     Stale,
     /// No record exists for the given Meta WhatsApp message ID.
     NotFound,
@@ -238,6 +243,49 @@ pub fn build_whatsapp_status_message(payload: &Value) -> Option<String> {
     Some(truncate_status_message(&message))
 }
 
+/// What a page says of its WhatsApp message `message_id` once Meta reports that it arrived, was
+/// read or, in Meta's words, could not be delivered: "Delivery status: Failed. Message ID: wamid.1.
+/// Provider error: Message undeliverable (code 131026)."
+pub(crate) fn whatsapp_page_line(
+    message_id: &str,
+    status: WhatsAppDeliveryStatus,
+    report: &Value,
+) -> String {
+    let status_name = whatsapp_status_db_value(status);
+    let mut line = format!("Delivery status: {status_name}. Message ID: {message_id}.");
+    if status == WhatsAppDeliveryStatus::Failed {
+        if let Some(why) = why_undelivered(report) {
+            line.push_str(&format!(" Provider error: {why}."));
+        }
+    }
+    line
+}
+
+/// Meta's words for a message that it could not deliver: "Message undeliverable (code 131026)".
+fn why_undelivered(report: &Value) -> Option<String> {
+    let error = report.pointer("/errors/0")?;
+    let said = |place: &str| {
+        let words = value_as_non_empty_string(error.pointer(place)?)?;
+        let words = words.trim();
+        let words = words.strip_suffix('.').unwrap_or(words).trim_end();
+        (!words.is_empty()).then(|| words.to_owned())
+    };
+    let title = said("/title").or_else(|| said("/message"));
+    let details = said("/error_data/details").or_else(|| said("/detail"));
+    // The details often say the title again.
+    let details = details.filter(|details| {
+        !title
+            .as_ref()
+            .is_some_and(|title| title.to_lowercase() == details.to_lowercase())
+    });
+    let named = match (title, said("/code")) {
+        (Some(title), Some(code)) => Some(format!("{title} (code {code})")),
+        (title, code) => title.or_else(|| code.map(|code| format!("code {code}"))),
+    };
+    let words: Vec<String> = named.into_iter().chain(details).collect();
+    (!words.is_empty()).then(|| words.join(": "))
+}
+
 fn value_as_non_empty_string(value: &Value) -> Option<String> {
     let text = match value {
         Value::String(s) => s.clone(),
@@ -332,6 +380,9 @@ impl WhatsAppStatusStore for InMemoryWhatsAppStatusStore {
         let Some(&current) = guard.get(message_id) else {
             return Ok(WhatsAppStatusTransition::NotFound);
         };
+        if current == next {
+            return Ok(WhatsAppStatusTransition::Repeated { page: None });
+        }
         if can_transition_whatsapp_status(Some(current), next) {
             guard.insert(message_id.to_owned(), next);
             Ok(WhatsAppStatusTransition::Updated(WhatsAppStatusMoved {
@@ -542,11 +593,14 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
             .fetch_optional(&self.pool)
             .await?;
 
-            let Some((log_id, current_raw, project_id, timeline_id, created_at)) = row else {
+            let Some((log_id, current_raw, project_id, page, created_at)) = row else {
                 return Ok(WhatsAppStatusTransition::NotFound);
             };
 
             let current_parsed = parse_whatsapp_db_status(&current_raw);
+            if current_parsed == Some(next) {
+                return Ok(WhatsAppStatusTransition::Repeated { page });
+            }
             if !can_transition_whatsapp_status(current_parsed, next) {
                 return Ok(WhatsAppStatusTransition::Stale);
             }
@@ -573,7 +627,7 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
                 return Ok(WhatsAppStatusTransition::Updated(WhatsAppStatusMoved {
                     from: current_parsed,
                     project_id,
-                    is_on_call_page: timeline_id.is_some(),
+                    page,
                     created_at,
                 }));
             }
@@ -660,6 +714,43 @@ mod whatsapp_store_unit_tests {
             MAX_WHATSAPP_STATUS_MESSAGE_LENGTH
         );
         assert!(truncated.ends_with("..."));
+
+        // What a page says of it, in Meta's words.
+        for (errors, says) in [
+            (
+                json!([{ "code": 131_026, "title": "Message undeliverable", "message": "(#131026) Message undeliverable",
+                    "error_data": { "details": "Message Undeliverable." } }]),
+                " Provider error: Message undeliverable (code 131026).",
+            ),
+            (
+                json!([{ "code": 131_047, "title": "Re-engagement message",
+                    "error_data": { "details": "More than 24 hours have passed since the customer last replied." } }]),
+                " Provider error: Re-engagement message (code 131047): More than 24 hours have passed since the customer last replied.",
+            ),
+            (
+                json!([{ "code": "131049", "message": "Message not delivered. " }]),
+                " Provider error: Message not delivered (code 131049).",
+            ),
+            (json!([{ "title": "Undeliverable" }]), " Provider error: Undeliverable."),
+            (json!([{ "code": 131_000, "detail": "Try later" }]), " Provider error: code 131000: Try later."),
+            (json!([{}]), ""),
+            (json!([]), ""),
+            (json!(null), ""),
+        ] {
+            let report = json!({ "errors": errors });
+            assert_eq!(
+                whatsapp_page_line("wamid.1", WhatsAppDeliveryStatus::Failed, &report),
+                format!("Delivery status: Failed. Message ID: wamid.1.{says}")
+            );
+        }
+        assert_eq!(
+            whatsapp_page_line(
+                "wamid.1",
+                WhatsAppDeliveryStatus::Read,
+                &json!({ "errors": [{ "code": 1 }] })
+            ),
+            "Delivery status: Read. Message ID: wamid.1."
+        );
 
         let mem = InMemoryWhatsAppStatusStore::new();
         mem.insert("m1", WhatsAppDeliveryStatus::Sent);
