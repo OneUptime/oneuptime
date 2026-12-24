@@ -10,6 +10,7 @@ use axum::{
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_config::EnvSource;
+use ou_db_pg::InteractionProps;
 use ou_http_kit::TrustRoots;
 use ou_runbook::runner_runtime::{DefaultJsStepEvaluator, JsStepEvaluator as _};
 use ou_runbook::{
@@ -787,7 +788,12 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
         .ok_or("claimed")?;
     // Cancel execution right after claim so pre-spawn heartbeat gets 404 (cancelled) -> LeaseLost!
     engine
-        .cancel_execution(cancel_exec.id, project_id, None, Utc::now())
+        .cancel_execution(
+            cancel_exec.id,
+            project_id,
+            &InteractionProps::root(),
+            Utc::now(),
+        )
         .await?;
     assert_eq!(
         client

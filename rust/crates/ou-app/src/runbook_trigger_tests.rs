@@ -1,5 +1,6 @@
 //! What started a run, from each thing that starts one to the script that reads it (#16982): the
 //! run says it in Node's words, its script is told it, and working the run changes nothing of it.
+//! The audit log is told of each start once, and whose doing it was (#17318).
 
 use super::PgWorkflowRunbookBackend;
 use axum::body::Body;
@@ -8,7 +9,7 @@ use axum::Router;
 use chrono::{Duration, SecondsFormat, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{AuditUpdate, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor};
 use ou_domain_incidents::rules::{apply_runbook_rules, RuleRecordKind};
 use ou_domain_security::playbook::engine::execute_run;
 use ou_runbook::{
@@ -52,6 +53,7 @@ async fn row(pool: &PgPool, table: &str, columns: Value) -> TestResult<Uuid> {
 struct World {
     pool: PgPool,
     service: Arc<PgService>,
+    audit: Arc<RecordingAuditEmitter>,
     project: Uuid,
     runbook: Uuid,
     runner: Uuid,
@@ -97,12 +99,16 @@ impl World {
         let (engine, _queue) = RunbookExecutionEngine::in_memory();
         let engine = Arc::new(engine);
         let state = RunbookServerState::new(Arc::clone(&engine)).with_pg_store(store);
+        let audit = Arc::new(RecordingAuditEmitter::default());
+        let config = PgServiceConfig {
+            audit_emitter: Some(audit.clone()),
+            ..PgServiceConfig::default()
+        };
+        let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
         Ok(Self {
             pool: pool.clone(),
-            service: Arc::new(PgService::new(
-                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-                PgServiceConfig::default(),
-            )),
+            service: Arc::new(PgService::new(executor, config)),
+            audit,
             project,
             runbook,
             runner: runner.id,
@@ -210,9 +216,35 @@ impl World {
         Ok(answer)
     }
 
+    /// Every start of a run in the audit log, the first first: the run, and the person whose doing
+    /// it was, or none where it was OneUptime's.
+    fn starts_in_audit_log(&self) -> Vec<(String, Option<String>)> {
+        let entries = self.audit.events().into_iter();
+        let starts = entries.filter(|entry| entry.table_name == "RunbookExecution");
+        starts
+            .map(|entry| {
+                assert_eq!(entry.operation, "create", "{entry:?}");
+                assert_eq!(entry.tenant_id, Some(self.project.to_string()), "{entry:?}");
+                let kind = if entry.user_id.is_some() {
+                    "User"
+                } else {
+                    "System"
+                };
+                assert_eq!(entry.actor_type, kind, "{entry:?}");
+                (entry.record_id, entry.user_id)
+            })
+            .collect()
+    }
+
     /// Works the run that was just started, by `trigger`: its row says so, with `details`, before
-    /// and after, and its script is told.
-    async fn started_by(&self, trigger: &str, details: Option<Value>) -> TestResult {
+    /// and after, and its script is told. In the audit log it is the doing of `person`, or of
+    /// OneUptime, and stays the last start there: that the run went on is in no entry.
+    async fn started_by(
+        &self,
+        trigger: &str,
+        details: Option<Value>,
+        person: Option<Uuid>,
+    ) -> TestResult {
         let run: Uuid = sqlx::query_scalar(
             r#"SELECT "_id" FROM "RunbookExecution" WHERE "status" = 'Scheduled'"#,
         )
@@ -220,6 +252,9 @@ impl World {
         .await?;
         let start = (Some(trigger.to_string()), details);
         assert_eq!(self.start_of(run).await?, start);
+        let starts = self.starts_in_audit_log();
+        let whose = person.map(|person| person.to_string());
+        assert_eq!(starts.last(), Some(&(run.to_string(), whose)), "{trigger}");
 
         self.engine.run_execution(run, Utc::now()).await?;
         let taken = self.answer_runner("claim-next-job", json!({})).await?;
@@ -231,6 +266,9 @@ impl World {
         let ended = self.engine.run_execution(run, Utc::now()).await?;
         assert_eq!(ended.status, RunbookExecutionStatus::Completed);
         assert_eq!(self.start_of(run).await?, start);
+        assert_eq!(self.starts_in_audit_log(), starts, "{trigger}");
+        let went_on = |entry: &AuditUpdate| entry.event.table_name == "RunbookExecution";
+        assert!(!self.audit.updates().iter().any(went_on), "{trigger}");
         Ok(())
     }
 }
@@ -244,33 +282,52 @@ async fn whatever_starts_a_run_is_what_its_script_and_its_row_say() -> TestResul
 
     // A runbook rule, for an incident that was created.
     let incident = world.incident_with_a_rule().await?;
-    let started = apply_runbook_rules(&pool, RuleRecordKind::Incident, project, incident).await?;
+    let started = apply_runbook_rules(
+        &pool,
+        &world.service,
+        RuleRecordKind::Incident,
+        project,
+        incident,
+    )
+    .await?;
     assert_eq!(started, 1);
-    world.started_by("Rule", None).await?;
+    world.started_by("Rule", None, None).await?;
 
-    // Auto-remediation, by itself or once a person approved it; and OneUptime AI, for a person.
-    for trigger in ["AutoRemediation", "AI"] {
+    // Auto-remediation, by itself and once a person approved it; and OneUptime AI, for a person.
+    let user = json!({ "email": "ann@example.com", "slug": "ann" });
+    let ann = row(&pool, "User", user).await?;
+    for (trigger, person) in [
+        ("AutoRemediation", None),
+        ("AutoRemediation", Some(ann)),
+        ("AI", Some(ann)),
+    ] {
         ou_ai::start_runbook_execution_in_pg(
-            &pool,
+            (&pool, Some(&world.service)),
             project,
             runbook,
             Some(incident),
             None,
             trigger,
-            None,
+            person,
         )
         .await?;
-        world.started_by(trigger, None).await?;
+        world.started_by(trigger, None, person).await?;
     }
 
     // A step of a security playbook.
     let (case, playbook_run) = world.case_with_a_playbook_run().await?;
+    sqlx::query(r#"UPDATE "SecurityPlaybookRun" SET "triggeredByUserId" = $1"#)
+        .bind(ann)
+        .execute(&pool)
+        .await?;
     execute_run(&world.deps(), playbook_run).await?;
     let details = json!({
         "securityCaseId": case, "caseNumber": "CASE-12",
         "playbookName": "Contain host", "playbookRunId": playbook_run,
     });
-    world.started_by("SecurityPlaybook", Some(details)).await?;
+    world
+        .started_by("SecurityPlaybook", Some(details), Some(ann))
+        .await?;
 
     // A step of a workflow.
     let workflow = Uuid::new_v4().to_string();
@@ -286,7 +343,7 @@ async fn whatever_starts_a_run_is_what_its_script_and_its_row_say() -> TestResul
         .await?;
     assert!(asked.started, "{asked:?}");
     let details = json!({ "workflowId": workflow });
-    world.started_by("Workflow", Some(details)).await?;
+    world.started_by("Workflow", Some(details), None).await?;
 
     // The runbook's schedule, for a time no server was there to start it at.
     let due = Utc::now() - Duration::minutes(30);
@@ -308,6 +365,7 @@ async fn whatever_starts_a_run_is_what_its_script_and_its_row_say() -> TestResul
     registry.resolve(spec).execute(spec, &context).await?;
     let scheduled_for = due.to_rfc3339_opts(SecondsFormat::Millis, true);
     let details = json!({ "scheduledFor": scheduled_for, "isCatchUp": true });
-    world.started_by("Schedule", Some(details)).await?;
+    world.started_by("Schedule", Some(details), None).await?;
+    assert_eq!(world.starts_in_audit_log().len(), 7);
     Ok(())
 }

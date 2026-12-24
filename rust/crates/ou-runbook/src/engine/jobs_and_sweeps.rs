@@ -4,13 +4,14 @@ use super::*;
 const CANCEL_TRIES: usize = 10;
 
 impl RunbookExecutionEngine {
-    /// Cancels a run that has not ended, and calls its jobs back from their Runners. The worker that
-    /// is at the run finds it cancelled when it writes next, and does nothing more for it.
+    /// Cancels a run that has not ended for `by`, and calls its jobs back from their Runners. The
+    /// worker that is at the run finds it cancelled when it writes next, and does nothing more for
+    /// it.
     pub async fn cancel_execution(
         &self,
         execution_id: Uuid,
         project_id: Uuid,
-        actor_user_id: Option<Uuid>,
+        by: &InteractionProps,
         now: DateTime<Utc>,
     ) -> Result<RunbookExecution, EngineError> {
         for _try in 0..CANCEL_TRIES {
@@ -24,7 +25,7 @@ impl RunbookExecutionEngine {
                     run.status
                 )));
             }
-            let read_at = run.version;
+            let before = run.clone();
             run.status = RunbookExecutionStatus::Cancelled;
             run.completed_at = Some(now);
             run.next_look_at = None;
@@ -35,18 +36,11 @@ impl RunbookExecutionEngine {
                 }
             }
             // A run that went on since it was read is read again: what its steps brought is kept.
-            if !self.save_run(&mut run, Some(read_at), now).await? {
+            if !self.save_run(&mut run, Some(before.version), now).await? {
                 continue;
             }
+            self.record_cancel(&before, &run, by).await;
             self.call_back_jobs(execution_id, now).await?;
-            self.record_audit(RunbookAuditEntry {
-                timestamp: now,
-                project_id,
-                resource_id: execution_id,
-                actor_user_id,
-                action: "runbook.cancel".to_string(),
-                details: json!({}),
-            });
             return Ok(run);
         }
         Err(EngineError::Conflict(RUN_CHANGED_MESSAGE.to_string()))
@@ -480,10 +474,6 @@ impl RunbookExecutionEngine {
             }
         }
         summary
-    }
-
-    pub(super) fn record_audit(&self, entry: RunbookAuditEntry) {
-        self.audit_logs.write().push(entry);
     }
 }
 

@@ -157,6 +157,7 @@ pub(super) async fn run_runbook(
             trigger_details: Map::new(),
             triggered_by_user_id: Some(user_id),
             inputs: Map::new(),
+            records: Some(&ctx.service),
         },
         Utc::now(),
     )

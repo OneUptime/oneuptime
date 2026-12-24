@@ -517,6 +517,8 @@ async fn a_rule_that_fixes_without_asking_starts_the_runbook_it_named_and_picked
     };
     assert_eq!((*runbook, trigger.as_str()), (restart, "AutoRemediation"));
     assert_eq!(fix["runbookExecutionId"], json!(execution.to_string()));
+    // Nobody asked for it: in the audit log it is OneUptime's own.
+    assert_eq!(world.runs_started_by(), [("System".to_string(), None)]);
     // Its verification starts on the rule's window.
     assert_eq!(fix["verificationStatus"], json!("Pending"));
     let deadline = time_of(&fix, "verificationDeadlineAt")?;

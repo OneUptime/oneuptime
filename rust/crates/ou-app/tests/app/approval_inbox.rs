@@ -31,7 +31,8 @@ use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    RecordingAuditEmitter, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{
     register_model_hooks as register_incident_hooks, IncidentsHookDeps,
@@ -52,7 +53,7 @@ use ou_workflow::{
     ApprovalRecord, ApprovalStatus, ApprovalStore, InMemoryApprovalStorage, InMemoryWorkflowQueue,
     PgWorkflowStore, WorkflowEngine,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -66,6 +67,8 @@ struct Inbox {
     pool: PgPool,
     auth: Arc<InMemoryAuthResolver>,
     service: Arc<PgService>,
+    /// What the audit log is told.
+    audit: Arc<RecordingAuditEmitter>,
     /// The inbox's routes, and the overview of OneUptime AI over the same inbox.
     app: Router,
     project: Uuid,
@@ -132,6 +135,26 @@ impl Inbox {
         path: &str,
     ) -> Result<(StatusCode, Value), Box<dyn std::error::Error + Send + Sync>> {
         self.call_as(Method::GET, path, token, None).await
+    }
+
+    /// Whose doing each step of `run` that went on is in the audit log: the person, and the
+    /// step's status before and after.
+    fn steps_in_audit_log(&self, run: Uuid) -> Vec<(Option<String>, Value, Value)> {
+        let status = |row: &Map<String, Value>| row["stepExecutions"][0]["status"].clone();
+        let run = run.to_string();
+        let entries = self.audit.updates().into_iter();
+        entries
+            .filter(|entry| {
+                entry.event.table_name == "RunbookExecution" && entry.event.record_id == run
+            })
+            .map(|entry| {
+                (
+                    entry.event.user_id,
+                    status(&entry.before),
+                    status(&entry.after),
+                )
+            })
+            .collect()
     }
 }
 
@@ -254,10 +277,11 @@ fn overview(
     )))
 }
 
-/// The service the Dashboard writes through, over `pool`, and what takes the approval of its
-/// public notes.
+/// The service the Dashboard writes through, over `pool`, whose changes `audit` is told, and what
+/// takes the approval of its public notes.
 fn service_with_note_approvals(
     pool: &PgPool,
+    audit: Arc<RecordingAuditEmitter>,
 ) -> Result<(Arc<PgService>, Arc<ScheduleChangeTeller>), Box<dyn std::error::Error + Send + Sync>> {
     let relay = ScheduleChangeTellerRelay::default();
     let mut hooks = PgHookRegistry::new();
@@ -275,6 +299,7 @@ fn service_with_note_approvals(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             hooks,
+            audit_emitter: Some(audit),
             ..PgServiceConfig::default()
         },
     ));
@@ -374,7 +399,8 @@ async fn inbox_with_products(
     let third_token = sign(third_owner)?;
     let viewer_token = sign(viewer)?;
 
-    let (service, note_approvals) = service_with_note_approvals(&pool)?;
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let (service, note_approvals) = service_with_note_approvals(&pool, audit.clone())?;
     let runbook_store = Arc::new(PgRunbookStore::new(pool.clone()));
     let (engine, runbook_queue) = RunbookExecutionEngine::in_memory();
     let runbook_engine = Arc::new(engine.with_pg_store(Arc::clone(&runbook_store)));
@@ -441,6 +467,7 @@ async fn inbox_with_products(
         pool,
         auth,
         service,
+        audit,
         app,
         project,
         owner,
@@ -528,6 +555,11 @@ async fn a_runbook_step_waiting_for_approval_is_approved_and_its_run_goes_on() -
         queued.first().map(|job| job.runbook_execution_id),
         Some(run)
     );
+    let by_owner = Some(inbox.owner.to_string());
+    assert_eq!(
+        inbox.steps_in_audit_log(run),
+        [(by_owner, json!("WaitingForUser"), json!("Pending"))]
+    );
 
     // Decided, it leaves the inbox; another project's run is not found in this one.
     let (_, listing) = inbox.post("/api/unified-approval/list", json!({})).await?;
@@ -539,6 +571,7 @@ async fn a_runbook_step_waiting_for_approval_is_approved_and_its_run_goes_on() -
         )
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    assert!(inbox.steps_in_audit_log(theirs).is_empty());
     let untouched = inbox
         .runbook_store
         .get_execution(theirs)
@@ -580,6 +613,12 @@ async fn a_skipped_runbook_step_is_skipped() -> TestResult {
     let step = after.step_executions.first().ok_or("its step")?;
     assert_eq!(step.status, RunbookStepExecutionStatus::Skipped);
     assert_eq!(step.note.as_deref(), Some("Not now"));
+    // Once, for the decision that was taken.
+    let by_owner = Some(inbox.owner.to_string());
+    assert_eq!(
+        inbox.steps_in_audit_log(run),
+        [(by_owner, json!("WaitingForUser"), json!("Skipped"))]
+    );
     Ok(())
 }
 

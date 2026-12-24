@@ -55,7 +55,11 @@ pub(crate) struct Grant<'a> {
 }
 
 /// A member of `project` signed in, whose team holds `grants`: their session's token.
-async fn member(pool: &PgPool, project: Uuid, grants: &[Grant<'_>]) -> TestResult<String> {
+pub(crate) async fn member(
+    pool: &PgPool,
+    project: Uuid,
+    grants: &[Grant<'_>],
+) -> TestResult<String> {
     let name = Uuid::new_v4().to_string();
     let email = format!("{name}@example.com");
     let team = json!({ "projectId": project, "name": name, "slug": name });

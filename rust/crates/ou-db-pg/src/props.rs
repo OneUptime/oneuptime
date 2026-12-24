@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map};
 use std::collections::HashMap;
 use thiserror::Error;
+use uuid::Uuid;
 
 /// CRUD operation kind evaluated by the permission and query layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -632,6 +633,17 @@ impl InteractionProps {
         }
     }
 
+    /// A write OneUptime makes for the person `user_id`, recorded as theirs, where nothing is known
+    /// of them but who they are: who started a run of a runbook, who signed in to a project's teams.
+    /// Where their request is at hand, it is [`on_behalf_of`](Self::on_behalf_of) that says more.
+    pub fn root_for_person(user_id: Uuid) -> Self {
+        Self {
+            user_type: UserType::User,
+            user_id: Some(user_id.to_string()),
+            ..Self::root()
+        }
+    }
+
     /// Who a write with these props is by, for the audit log: the kind of caller, as a record
     /// holds it (`Public` for no one OneUptime can name), and the ID it goes by - the API key's,
     /// the workflow's or the MCP client's connection's, else the person's own.
@@ -965,6 +977,11 @@ mod tests {
         assert!(!user.is_anonymous());
         assert_eq!(user.normalized_tenant_id().as_deref(), Some("p-1"));
         assert_eq!(user.actor_attribution(), ("User", Some("u-1".into())));
+        let person = Uuid::new_v4();
+        let theirs = InteractionProps::root_for_person(person);
+        assert!(theirs.is_root);
+        let by_person = ("User", Some(person.to_string()));
+        assert_eq!(theirs.actor_attribution(), by_person);
         assert_eq!(user.writer_key().as_deref(), Some("user:u-1"));
         user.user_tenant_access_permission.insert(
             "p-1".to_string(),
