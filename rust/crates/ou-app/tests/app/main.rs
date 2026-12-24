@@ -68,6 +68,7 @@ mod trailing_slashes;
 mod uploaded_certificates;
 mod wiring;
 mod without_valkey;
+mod worker_telemetry;
 mod workers;
 mod workflow_incidents;
 mod workflow_triggers;
