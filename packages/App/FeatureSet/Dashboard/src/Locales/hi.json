@@ -49010,6 +49010,7 @@
   "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.": "वह बजट अवधि नए सिरे से शुरू हो चुकी है और उपयोग फिर से सीमा से नीचे है; यह पिछली बार बजट ख़त्म होने की जानकारी है, अभी की स्थिति नहीं। अगर आपको फिर से इतने ही ट्रैफ़िक की उम्मीद है, तो बजट बढ़ाएँ।",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "यह कोड सही नहीं है। आपका ऑथेंटिकेटर ऐप अभी जो 6 अंकों का कोड दिखा रहा है, उसे दर्ज करें।",
   "That code is not right. Enter the code from the latest message we sent, or send a new code.": "वह कोड सही नहीं है। हमारे भेजे गए सबसे नए संदेश का कोड दर्ज करें, या नया कोड भेजें।",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "यह कोड पहले ही इस्तेमाल हो चुका है। आपका ऑथेंटिकेटर ऐप अगला कोड दिखाए, तब तक रुकें और फिर उसे दर्ज करें।",
   "That counts as down, so an incident opens.": "इसे डाउन माना जाता है, इसलिए एक घटना खुलती है।",
   "That counts as down, so its status changes to Offline.": "इसे डाउन माना जाता है, इसलिए इसकी स्थिति ऑफ़लाइन हो जाती है।",
   "That credential's secret. Set both or neither.": "That credential's secret. Set both or neither.",

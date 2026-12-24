@@ -161,7 +161,7 @@ Some changes ask you to confirm it's you first, even though you are signed in, s
 - turn two-factor authentication off;
 - delete your account.
 
-**Confirm It's You** asks for your password, and for your second step while two-factor authentication is on: a code from your authenticator app, your security key or one of your backup codes. With a passkey, click **Use a Passkey** instead. If you sign in only through single sign-on, Google or Microsoft, click **Sign In Again**: OneUptime has your identity provider ask you to sign in again, then brings you back to the page. The change then goes through. If you sign in only with Vercel, which cannot confirm it's you, choose **Sign In Another Way** and sign in with a link emailed to you instead.
+**Confirm It's You** asks for your password, and for your second step while two-factor authentication is on: a code from your authenticator app, your security key or one of your backup codes. Each code of an authenticator app works once: if you have just signed in with one, wait for the next. With a passkey, click **Use a Passkey** instead. If you sign in only through single sign-on, Google or Microsoft, click **Sign In Again**: OneUptime has your identity provider ask you to sign in again, then brings you back to the page. The change then goes through. If you sign in only with Vercel, which cannot confirm it's you, choose **Sign In Another Way** and sign in with a link emailed to you instead.
 
 Once you have confirmed, you are not asked again for 10 minutes in that browser. Five wrong attempts sign that browser out, but never lock your account: sign in again and try once more. OneUptime emails you when this happens, and whenever a backup code confirms it's you.
 
