@@ -233,6 +233,47 @@ pub fn effective_relation_permissions(
     }
 }
 
+/// Secrets a create answers once though nobody may read them, beside the columns that say so
+/// (`shownOnce`): the token an identity provider signs in to a SCIM connection with.
+const ANSWERED_ONCE_BY_A_CREATE: &[(&str, &str)] = &[
+    ("ProjectSCIM", "bearerToken"),
+    ("StatusPageSCIM", "bearerToken"),
+];
+
+/// A created record as whoever created it is answered it: with its empty columns as `null`, as a
+/// read of it answers them, and without the columns nobody may read, which no read gives them
+/// later either - the tokens in a subscriber's links, the password of a mail server. A secret
+/// OneUptime makes and answers once, to the create, stays.
+pub fn answer_of_create(
+    table: &PgTableDescriptor,
+    mut record: Map<String, Value>,
+) -> Map<String, Value> {
+    let read = DatabaseRequestType::Read;
+    record.retain(|name, _| {
+        let readers = match (find_column(table, name), find_relation(table, name)) {
+            (Some(column), _) => {
+                let answered_once = column.shown_once
+                    || ANSWERED_ONCE_BY_A_CREATE.contains(&(table.table_name, column.name));
+                if name == "_id" || answered_once {
+                    return true;
+                }
+                effective_column_permissions(table, column, read)
+            }
+            (None, Some(relation)) => effective_relation_permissions(table, relation, read),
+            (None, None) => return true,
+        };
+        !readers.is_empty()
+    });
+    for column in table.columns() {
+        if !record.contains_key(column.name)
+            && !effective_column_permissions(table, column, read).is_empty()
+        {
+            record.insert(column.name.to_string(), Value::Null);
+        }
+    }
+    record
+}
+
 /// Node's `HeldPermissionsUtil.getColumnWildcard`: an operational resource column accepts its
 /// table's `*AllOperationalResources` wildcard only when the column lets in every permission its
 /// table accepts for `op`.

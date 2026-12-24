@@ -1,62 +1,19 @@
 //! A whole number is one however a program writes it. In Python `600 / 60` is `10.0`, and other
 //! languages write a decimal number that happens to be whole the same way (#17266).
 
-use axum::body::Body;
-use axum::Router;
-use http::{header, Method, Request, StatusCode};
-use http_body_util::BodyExt as _;
+use crate::api::{Api, TestResult};
+use http::{Method, StatusCode};
 use ou_base_api::router::TABLES_WITHOUT_ROUTES;
-use ou_base_api::{BaseApiConfig, BaseApiRouter, InMemoryAuthResolver};
 use ou_db_pg::rbac::effective_column_permissions;
 use ou_db_pg::testing::{any_record, fresh_pool, store_record};
-use ou_db_pg::{
-    DatabaseRequestType, InMemoryPgExecutor, PgExecutor, PgServiceConfig, SqlxPgExecutor,
-};
+use ou_db_pg::{DatabaseRequestType, InMemoryPgExecutor, SqlxPgExecutor};
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
-use tower::ServiceExt as _;
 use uuid::Uuid;
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const PROJECT: Uuid = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111);
 const RECORD: Uuid = Uuid::from_u128(0x6666_6666_6666_4666_8666_6666_6666_6666);
-const MASTER_KEY: Uuid = Uuid::from_u128(0x7777_7777_7777_4777_8777_7777_7777_7777);
-
-/// The API over `executor`, asked with the instance's master key.
-struct Api(Router);
-
-impl Api {
-    fn over(executor: Arc<dyn PgExecutor>) -> Self {
-        let resolver = InMemoryAuthResolver::new("whole-numbers-secret");
-        resolver.set_master_api_key(MASTER_KEY, Some(Uuid::nil().to_string()));
-        Self(BaseApiRouter::build(BaseApiConfig {
-            executor,
-            auth_resolver: Arc::new(resolver),
-            service_config: PgServiceConfig::default(),
-            hooks: HashMap::new(),
-            markdown_files_resolver: None,
-            mount_prefix: "/api".to_string(),
-        }))
-    }
-
-    /// `body` as it is written: `10.0` is not `10` yet.
-    async fn ask(&self, method: Method, path: &str, body: &str) -> TestResult<(StatusCode, Value)> {
-        let request = Request::builder()
-            .method(method)
-            .uri(format!("/api{path}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("apikey", MASTER_KEY.to_string())
-            .body(Body::from(body.to_string()))?;
-        let answer = self.0.clone().oneshot(request).await?;
-        let status = answer.status();
-        let bytes = answer.into_body().collect().await?.to_bytes();
-        let answer = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        Ok((status, answer))
-    }
-}
 
 fn holds_whole_numbers(column: &PgColumnDescriptor) -> bool {
     matches!(column.sql_type, "integer" | "int4" | "smallint" | "bigint")

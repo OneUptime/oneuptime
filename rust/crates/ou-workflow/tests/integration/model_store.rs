@@ -294,6 +294,18 @@ async fn a_run_creates_as_its_caller() -> TestResult {
         unknown.to_string(),
         "NoSuchTable is not a table OneUptime has."
     );
+    // A later step reads what the run did not name, as the database filled it in.
+    let page = store
+        .store
+        .create_one(
+            "StatusPage",
+            run,
+            query(json!({ "name": "Acme", "projectId": project })),
+        )
+        .await?;
+    assert_eq!(page["isPublicStatusPage"], json!(true));
+    assert_eq!(page["pageTitle"], Value::Null);
+    assert_eq!(page.get("masterPasswordSalt"), None);
     // What the database refuses, the step is told.
     let refused = store
         .store
