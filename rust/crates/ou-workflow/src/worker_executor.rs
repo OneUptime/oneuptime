@@ -12,7 +12,7 @@ use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::Value;
 
-use crate::engine::{TimeoutJobsSweeper, WorkflowEngine};
+use crate::engine::{admit_workflow_run, EnqueuedWorkflowRun, TimeoutJobsSweeper, WorkflowEngine};
 use crate::run_queue::WORKFLOW_RUN_JOB_NAME;
 use crate::scheduler::{WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME};
 use crate::types::{
@@ -227,13 +227,38 @@ impl WorkflowJobExecutor {
         })
     }
 
+    /// Why the run `req` asks for may not start, if it may not: its workflow is gone, archived or
+    /// off, or its project is blocked or its plan used up. One that may gets its log row.
+    async fn keep_out(
+        &self,
+        req: &mut ExecuteWorkflowRequest,
+    ) -> Result<Option<String>, HandlerError> {
+        match admit_workflow_run(self.engine.store.as_ref(), req).await {
+            Ok(EnqueuedWorkflowRun::Scheduled { .. }) => Ok(None),
+            Ok(EnqueuedWorkflowRun::RefusedByPlan { refusal, .. }) => Ok(Some(refusal)),
+            Err(
+                why @ (WorkflowError::NotFound(_)
+                | WorkflowError::BadData(_)
+                | WorkflowError::ProjectBlocked(_)),
+            ) => Ok(Some(why.to_string())),
+            Err(err) => Err(HandlerError::Failed(err.to_string())),
+        }
+    }
+
     async fn execute_payload(&self, ctx: &WorkerJobContext) -> Result<String, HandlerError> {
         if ctx.deadline.has_passed() {
             return Err(HandlerError::Timeout(
                 "Workflow:Run job deadline passed before execution started".to_owned(),
             ));
         }
-        let req = Self::parse_job_payload(&ctx.payload)?;
+        let mut req = Self::parse_job_payload(&ctx.payload)?;
+        // A schedule's run is let in when it starts: nothing was written for it before.
+        if req.workflow_log_id.is_none() {
+            if let Some(why) = self.keep_out(&mut req).await? {
+                tracing::info!(workflow_id = %req.workflow_id, "A scheduled run did not start: {why}");
+                return Ok(format!("workflow {} did not run: {why}", req.workflow_id));
+            }
+        }
         let log = self.engine.execute(req).await.map_err(|err| match err {
             WorkflowError::Timeout(msg) => HandlerError::Timeout(msg),
             other => HandlerError::Failed(other.to_string()),
@@ -336,6 +361,11 @@ impl WorkerJobHandler for WorkflowScheduleTickHandler {
                 failed = report.failed,
                 "Workflow:RunScheduledWorkflows tick completed"
             );
+        }
+        if let Err(err) =
+            WorkflowScheduler::tell_unread_schedules_once(self.engine.store.as_ref()).await
+        {
+            tracing::warn!(%err, "Could not tell the workflows whose schedule cannot be read; the next minute tries again");
         }
         Ok(())
     }

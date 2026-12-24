@@ -7,9 +7,9 @@ use crate::components::{
 use crate::engine::{
     count_workflow_component, kept_trigger_values, QueuedWorkflowJob, WorkflowEngine,
     DRY_RUN_STARTED_LINE, NO_STEPS_TO_RUN_MESSAGE, RESUME_STATE_NOT_FOUND_MESSAGE,
-    WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE, WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE,
-    WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE, WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE,
-    WORKFLOW_TURNED_OFF_MESSAGE,
+    RESUME_STATE_NOT_READ_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
+    WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
+    WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use crate::principal::{RunAsKind, RunPrincipal};
 use crate::redaction::{
@@ -37,9 +37,10 @@ use uuid::Uuid;
 /// Outcome of the pre-flight gate checks before a workflow run enters `Running`.
 enum PreflightOutcome {
     ReturnLog(Box<WorkflowLogRecord>),
-    /// The run goes on, from its log as its row holds it, if it has one.
+    /// The run goes on, from its log as its row holds it, if it has one, and one that waited
+    /// with what it had found.
     Proceed {
-        is_resume: bool,
+        resume: Option<ResumeState>,
         existing_log: Option<Box<WorkflowLogRecord>>,
     },
 }
@@ -61,6 +62,7 @@ struct WorkflowRunState<'a> {
     deadline: Instant,
     log_id: String,
     is_resume: bool,
+    resume: Option<ResumeState>,
     withhold_global: bool,
     variables: Vec<WorkflowVariable>,
     storage: StorageMap,
@@ -69,7 +71,6 @@ struct WorkflowRunState<'a> {
     pending_stack: VecDeque<String>,
     executed_components: HashSet<String>,
     unhandled_step_failures: Vec<UnhandledStepFailure>,
-    reenter_node_id: Option<String>,
     raw_logs: Vec<String>,
     step_trace: Vec<WorkflowStepTraceEntry>,
     log_record: WorkflowLogRecord,
@@ -100,15 +101,15 @@ impl WorkflowEngine {
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let existing_log = self.store.get_log(&log_id).await?;
 
-        let (is_resume, existing_log) = match self
+        let (resume, existing_log) = match self
             .check_preflight(&req, &workflow, existing_log, now, cancelled)
             .await?
         {
             PreflightOutcome::ReturnLog(log) => return Ok(*log),
             PreflightOutcome::Proceed {
-                is_resume,
+                resume,
                 existing_log,
-            } => (is_resume, existing_log.map(|log| *log)),
+            } => (resume, existing_log.map(|log| *log)),
         };
 
         let mut state = WorkflowRunState::initialize(
@@ -118,7 +119,7 @@ impl WorkflowEngine {
                 workflow,
                 existing_log,
                 log_id,
-                is_resume,
+                resume,
                 now,
                 started_instant,
             },
@@ -260,6 +261,24 @@ impl WorkflowEngine {
             other => other,
         };
 
+        // A run whose state cannot be read ends here: going on without it would pass over the
+        // steps after the wait as if they had run.
+        let mut cancellation = cancellation;
+        let mut resume = req.resume_state.clone();
+        if is_resume && resume.is_none() && cancellation.is_none() {
+            let stored = existing_log
+                .as_ref()
+                .and_then(|log| log.resume_data.clone());
+            match stored.map(serde_json::from_value) {
+                Some(Ok(state)) => resume = Some(state),
+                Some(Err(err)) => {
+                    tracing::warn!(%err, workflow_id = %workflow.id, "a waiting workflow run's state cannot be read");
+                    cancellation = Some(RESUME_STATE_NOT_READ_MESSAGE.to_string());
+                }
+                None => cancellation = Some(RESUME_STATE_NOT_FOUND_MESSAGE.to_string()),
+            }
+        }
+
         if let Some(message) = cancellation {
             *cancelled = true;
             // Node skips a scheduled run, which has no log, without writing one.
@@ -285,7 +304,7 @@ impl WorkflowEngine {
         }
 
         Ok(PreflightOutcome::Proceed {
-            is_resume,
+            resume,
             existing_log: existing_log.map(Box::new),
         })
     }
@@ -296,7 +315,7 @@ struct RunInitParams {
     workflow: WorkflowDefinition,
     existing_log: Option<WorkflowLogRecord>,
     log_id: String,
-    is_resume: bool,
+    resume: Option<ResumeState>,
     now: DateTime<Utc>,
     started_instant: Instant,
 }
@@ -322,7 +341,7 @@ impl<'a> WorkflowRunState<'a> {
             workflow,
             existing_log,
             log_id,
-            is_resume,
+            resume,
             now,
             started_instant,
         } = params;
@@ -362,21 +381,13 @@ impl<'a> WorkflowRunState<'a> {
             .filter(|l| !l.logs.is_empty())
             .map(|l| vec![l.logs.clone()])
             .unwrap_or_default();
-        if req.is_dry_run && !is_resume {
+        if req.is_dry_run && resume.is_none() {
             raw_logs.push(DRY_RUN_STARTED_LINE.to_string());
         }
         let step_trace: Vec<WorkflowStepTraceEntry> = existing_log
             .as_ref()
             .map(|l| l.step_trace.clone())
             .unwrap_or_default();
-
-        // The state a job carries, else what the run's row held while it waited.
-        let effective_resume = req.resume_state.clone().or_else(|| {
-            existing_log
-                .as_ref()
-                .and_then(|l| l.resume_data.clone())
-                .map(|v| serde_json::from_value::<ResumeState>(v).unwrap_or_default())
-        });
 
         let log_record = WorkflowLogRecord {
             id: log_id.clone(),
@@ -424,9 +435,6 @@ impl<'a> WorkflowRunState<'a> {
         };
         engine.store.save_log(log_record.clone()).await?;
 
-        let mut req = req;
-        req.resume_state = effective_resume;
-
         Ok(Self {
             engine,
             req,
@@ -435,7 +443,8 @@ impl<'a> WorkflowRunState<'a> {
             timeout_ms,
             deadline,
             log_id,
-            is_resume,
+            is_resume: resume.is_some(),
+            resume,
             withhold_global,
             variables,
             storage,
@@ -444,7 +453,6 @@ impl<'a> WorkflowRunState<'a> {
             pending_stack: VecDeque::new(),
             executed_components: HashSet::new(),
             unhandled_step_failures: Vec::new(),
-            reenter_node_id: None,
             raw_logs,
             step_trace,
             log_record,
@@ -457,7 +465,7 @@ impl<'a> WorkflowRunState<'a> {
         &mut self,
         steps: &HashMap<String, (WorkflowNode, &ComponentDescriptor)>,
     ) {
-        if let Some(resume) = self.req.resume_state.take() {
+        if let Some(resume) = self.resume.take() {
             self.pending_stack = resume.pending_stack;
             self.executed_components = resume.executed_components.into_iter().collect();
             for (node_id, rv) in resume.component_return_values {
@@ -474,7 +482,6 @@ impl<'a> WorkflowRunState<'a> {
                 self.storage.components.insert(node_id, rv);
             }
             self.unhandled_step_failures = resume.unhandled_step_failures;
-            self.reenter_node_id = resume.reenter_node_id;
         } else {
             if let Some(ref only_node_id) = self.req.run_only_component_id {
                 if steps.contains_key(only_node_id.as_str()) {
@@ -643,11 +650,9 @@ impl<'a> WorkflowRunState<'a> {
                 break;
             }
 
-            // Strict cycle detection (allowing a single designated `RequestApproval` re-entry).
-            let is_reentry = self.reenter_node_id.as_deref() == Some(node_id.as_str());
-            if is_reentry {
-                self.reenter_node_id = None;
-            } else if self.executed_components.contains(&node_id) {
+            // Strict cycle detection. A step that waited to run again (`RequestApproval`) is not
+            // among the executed.
+            if self.executed_components.contains(&node_id) {
                 self.raw_logs.push(format!(
                     "Cyclic Workflow Detected. Cannot execute {node_id} when it has already been executed."
                 ));
@@ -963,7 +968,6 @@ impl<'a> WorkflowRunState<'a> {
         // step is done, and the run goes on along its port.
         if outcome.reenter_current_component_on_resume && outcome.suspend_for_ms.is_some() {
             self.pending_stack.push_front(node.id.clone());
-            self.reenter_node_id = Some(node.id.clone());
         } else {
             self.executed_components.insert(node.id.clone());
             self.storage
@@ -983,7 +987,6 @@ impl<'a> WorkflowRunState<'a> {
                 // Unhandled error port: record failure, continue draining unrelated pending branches!
                 self.unhandled_step_failures.push(UnhandledStepFailure {
                     node_id: node.id.clone(),
-                    component_id: node.component_id.clone(),
                     title: desc.title.clone(),
                 });
             } else {
@@ -1087,7 +1090,6 @@ impl<'a> WorkflowRunState<'a> {
             executed_components: self.executed_components.iter().cloned().collect(),
             component_return_values: self.storage.components.clone(),
             unhandled_step_failures: self.unhandled_step_failures.clone(),
-            reenter_node_id: self.reenter_node_id.clone(),
         };
         let resume_json =
             match resume_state.to_bounded_json(self.engine.config.max_resume_data_bytes) {
