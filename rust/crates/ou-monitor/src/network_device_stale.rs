@@ -399,6 +399,7 @@ impl Sweep<'_> {
     }
 
     /// Judges the monitors of the devices whose polls stopped, a page of devices after the other.
+    /// An archived device is polled like any other, so it is among them.
     async fn judge_silent_devices(
         &self,
         cutoffs: &mut Cutoffs<'_>,
@@ -410,7 +411,6 @@ impl Sweep<'_> {
                FROM "NetworkDevice" d
                INNER JOIN "Project" p ON p."_id" = d."projectId"
                WHERE d."deletedAt" IS NULL
-                 AND COALESCE(d."isArchived", FALSE) = FALSE
                  AND COALESCE(d."isPollingEnabled", TRUE) = TRUE
                  AND (d."monitoringMethod" IS NULL OR d."monitoringMethod" <> 'Monitor')
                  AND {}
