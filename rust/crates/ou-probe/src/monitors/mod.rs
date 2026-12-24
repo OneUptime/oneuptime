@@ -2525,7 +2525,7 @@ mod tests {
             let res = run_step(&exec, "IP", step).await?;
             assert_eq!(res.monitor_destination, Some(reported));
             assert_eq!(res.is_online, Some(true));
-            assert_eq!(res.is_timeout, None);
+            assert_eq!(res.is_timeout, Some(false));
             assert_eq!(res.response_time_in_ms, Some(1.0));
             assert_eq!(res.total_attempts, Some(1));
             assert_eq!(res.probe_attempts.map(|attempts| attempts.len()), Some(1));
@@ -2591,15 +2591,18 @@ mod tests {
             "monitorDestination": { "_type": "IP", "value": "192.0.2.1" },
             "retryCount": 1,
         });
-        let res = run_step(&pinging_executor(dir.path())?, "Ping", step).await?;
-        assert_eq!(res.is_online, Some(false));
-        assert_eq!(res.is_timeout, Some(false));
-        assert_eq!(
-            res.failure_cause,
-            "Error: Unable to reach host 192.0.2.1. No ICMP echo reply from 192.0.2.1 (5 sent) Monitor ID: mon-1"
-        );
-        assert_eq!(res.total_attempts, Some(2));
-        assert!(res.ping_response.is_none());
+        let exec = pinging_executor(dir.path())?;
+        for monitor_type in ["Ping", "IP"] {
+            let res = run_step(&exec, monitor_type, step.clone()).await?;
+            assert_eq!(res.is_online, Some(false));
+            assert_eq!(res.is_timeout, Some(true));
+            assert_eq!(
+                res.failure_cause,
+                "Error: Unable to reach host 192.0.2.1. No ICMP echo reply from 192.0.2.1 (5 sent) Monitor ID: mon-1"
+            );
+            assert_eq!(res.total_attempts, Some(2));
+            assert!(res.ping_response.is_none());
+        }
         Ok(())
     }
 

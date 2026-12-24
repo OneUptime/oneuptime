@@ -85,7 +85,7 @@ I criteri decidono quando l'host conta come online, degradato o offline, e se ci
 | **Tempo di risposta (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | Il tempo medio di andata e ritorno delle risposte. |
 | **Perdita di pacchetti (in %)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | La quota delle cinque richieste di eco rimaste senza risposta. |
 | **Jitter (in ms)** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** | La deviazione standard dei tempi di andata e ritorno tra i pacchetti inviati in un controllo. |
-| **Timeout della richiesta** | **Vero**, **Falso** | Se il ping è andato in timeout a ogni tentativo. |
+| **Timeout della richiesta** | **Vero**, **Falso** | Se il ping è andato in timeout a ogni tentativo. Vale anche per un host segnalato come irraggiungibile, ma non per un ping che la sonda non ha potuto inviare. |
 
 Con due o più filtri, **Condizione di corrispondenza** decide se devono corrispondere **Tutti** o basta **Qualsiasi** filtro. Le **Azioni** di un criterio decidono cosa fa: cambiare lo stato del monitor, creare un avviso, dichiarare un incidente, o più di queste cose.
 

@@ -90,7 +90,7 @@ Kriterier avgjør når adressen regnes som tilkoblet, redusert eller offline, og
 | **Svartid (i ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Gjennomsnittlig tur-retur-tid for svarene. |
 | **Pakketap (i %)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Andelen av de fem ekkoforespørslene som ikke fikk svar. |
 | **Jitter (i ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Standardavviket for tur-retur-tidene over pakkene i én sjekk. |
-| **Er tidsavbrudd for forespørsel** | **Sann**, **Usann** | Om pingen fikk tidsavbrudd ved hvert forsøk. |
+| **Er tidsavbrudd for forespørsel** | **Sann**, **Usann** | Om pingen fikk tidsavbrudd ved hvert forsøk. Det gjelder også en vert som meldes som utilgjengelig, men ikke en ping som sonden ikke kunne sende. |
 
 Med to eller flere filtre avgjør **Samsvarsbetingelse** om **Alle** må samsvare, eller om **Hvilken som helst** av dem holder. Et kriteriums **Handlinger** avgjør hva det gjør: endrer monitorstatusen, oppretter et varsel, erklærer en hendelse, eller flere av disse.
 
