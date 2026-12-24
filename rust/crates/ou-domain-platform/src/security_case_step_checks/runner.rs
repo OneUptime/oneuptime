@@ -25,6 +25,7 @@ use crate::security_data_hooks::security_case::CONTAINED_BY_CHECKS_KEY;
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
+use crate::security_detection::job_uuid;
 use crate::security_signals::entities::read_security_entities;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -1168,13 +1169,6 @@ impl SecurityCaseStepCheckExecutor {
     }
 }
 
-fn payload_uuid(payload: &Value, key: &str) -> Option<Uuid> {
-    payload
-        .get(key)
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::try_parse(s.trim()).ok())
-}
-
 #[async_trait]
 impl DomainJobExecutor for SecurityCaseStepCheckExecutor {
     async fn execute(
@@ -1198,7 +1192,7 @@ impl DomainJobExecutor for SecurityCaseStepCheckExecutor {
                 })
             }
             CHECK_RESPONSE_STEPS_NOW_JOB => {
-                let Some(project_id) = payload_uuid(&ctx.payload, "projectId") else {
+                let Some(project_id) = job_uuid(ctx, "projectId") else {
                     tracing::warn!(
                         "SecurityCaseStepChecks: a step check job without its project or case was dropped."
                     );
@@ -1207,7 +1201,7 @@ impl DomainJobExecutor for SecurityCaseStepCheckExecutor {
                         summary: "Dropped step check job missing projectId".to_string(),
                     });
                 };
-                let Some(case_id) = payload_uuid(&ctx.payload, "securityCaseId") else {
+                let Some(case_id) = job_uuid(ctx, "securityCaseId") else {
                     tracing::warn!(
                         "SecurityCaseStepChecks: a step check job without its project or case was dropped."
                     );

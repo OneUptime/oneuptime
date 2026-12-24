@@ -29,6 +29,7 @@ use ou_config::should_block_private_addresses;
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security_connectors::redaction::short_error_text;
+use ou_security_connectors::ConnectorTransport;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -210,13 +211,15 @@ pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
     }
 }
 
-/// What the job is to do: the queue holds it beside the job's name.
-fn job_data(ctx: &WorkerJobContext) -> &Value {
+/// What the job is about: the queue hands over its whole entry, which holds this beside the job's
+/// name (`job.data`).
+pub(crate) fn job_data(ctx: &WorkerJobContext) -> &Value {
     ctx.payload.get("data").unwrap_or(&ctx.payload)
 }
 
-fn payload_uuid(ctx: &WorkerJobContext, key: &str) -> Option<Uuid> {
-    ctx.payload
+/// The id a job is about under `key`.
+pub(crate) fn job_uuid(ctx: &WorkerJobContext, key: &str) -> Option<Uuid> {
+    job_data(ctx)
         .get(key)
         .and_then(Value::as_str)
         .and_then(|s| Uuid::parse_str(s.trim()).ok())
@@ -231,6 +234,7 @@ fn payload_uuid(ctx: &WorkerJobContext, key: &str) -> Option<Uuid> {
 pub struct SecurityDetectionAndOpsExecutor {
     deps: ExecutorDeps,
     project_llm: Option<Arc<dyn ProjectLlm>>,
+    connector_transport: Option<Arc<dyn ConnectorTransport>>,
 }
 
 impl std::fmt::Debug for SecurityDetectionAndOpsExecutor {
@@ -248,6 +252,7 @@ impl SecurityDetectionAndOpsExecutor {
         Self {
             deps,
             project_llm: None,
+            connector_transport: None,
         }
     }
 
@@ -256,6 +261,21 @@ impl SecurityDetectionAndOpsExecutor {
     pub fn with_project_llm(mut self, project_llm: Arc<dyn ProjectLlm>) -> Self {
         self.project_llm = Some(project_llm);
         self
+    }
+
+    /// Asks connected security products through `transport`: a test's fake ones.
+    #[must_use]
+    pub fn with_connector_transport(mut self, transport: Arc<dyn ConnectorTransport>) -> Self {
+        self.connector_transport = Some(transport);
+        self
+    }
+
+    fn connections(&self) -> SecurityConnections {
+        let connections = SecurityConnections::new(self.deps.clone());
+        match &self.connector_transport {
+            Some(transport) => connections.with_transport(Arc::clone(transport)),
+            None => connections,
+        }
     }
 }
 
@@ -327,7 +347,8 @@ impl SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityEvents:PollSecurityEventConnections" => {
-                let tick = SecurityConnections::new(self.deps.clone())
+                let tick = self
+                    .connections()
                     .enqueue_due_connections()
                     .await
                     .map_err(HandlerError::Failed)?;
@@ -340,12 +361,12 @@ impl SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityEvents:RunSecurityEventConnection" => {
-                let run_id = payload_uuid(ctx, "runId").ok_or_else(|| {
+                let run_id = job_uuid(ctx, "runId").ok_or_else(|| {
                     HandlerError::Failed(
                         "A valid security event connection operation ID is required.".to_string(),
                     )
                 })?;
-                let connections = SecurityConnections::new(self.deps.clone());
+                let connections = self.connections();
                 if let Err(error) = connections.execute_run(run_id).await {
                     // What a run meets is written on it; this is what kept it from being read or
                     // locked. With no try left, its row says so, or it would look queued until it
@@ -556,7 +577,7 @@ impl SecurityDetectionAndOpsExecutor {
             }
             "SecurityEntityRisk:RecomputeProject" => {
                 // A project whose Entity Criticality list changed: every entity weighed again.
-                let Some(project_id) = payload_uuid(ctx, "projectId") else {
+                let Some(project_id) = job_uuid(ctx, "projectId") else {
                     return Ok(JobExecutionResult {
                         records_processed: 0,
                         summary: "No project to recompute".to_string(),
@@ -640,7 +661,7 @@ impl SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:SendNotification" => {
-                let run = crate::security_case_notifications::run_job(&self.deps, &ctx.payload)
+                let run = crate::security_case_notifications::run_job(&self.deps, job_data(ctx))
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
@@ -649,7 +670,7 @@ impl SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:SendAiWeeklyDigest" => {
-                let sent = if let Some(pid) = payload_uuid(ctx, "projectId") {
+                let sent = if let Some(pid) = job_uuid(ctx, "projectId") {
                     crate::security_case_ai_weekly_digest::send_for_project(&self.deps, pid, now)
                         .await
                         .map_err(HandlerError::Failed)?
@@ -665,8 +686,9 @@ impl SecurityDetectionAndOpsExecutor {
             }
             "SecurityCases:CloseSourceAlerts" => {
                 // A closed case's alerts, closed where they came from (`SecurityCaseSourceAlerts`).
-                let summary = SecurityConnections::new(self.deps.clone())
-                    .close_source_alerts(&ctx.payload, ctx.is_last_attempt())
+                let summary = self
+                    .connections()
+                    .close_source_alerts(job_data(ctx), ctx.is_last_attempt())
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
