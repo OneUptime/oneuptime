@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use http::{HeaderMap, HeaderValue, Method};
+pub use ou_billing::cloud_marketplace_display_name;
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
 use parking_lot::Mutex;
@@ -320,17 +321,6 @@ fn escape_slack_mrkdwn_text(text: &str) -> String {
         }
     }
     out
-}
-
-/// Marketplace display name matching `CloudMarketplaceUtil.getDisplayName`.
-pub fn cloud_marketplace_display_name(marketplace: &str) -> &str {
-    match marketplace.trim() {
-        "AWS" => "AWS Marketplace",
-        "Azure" => "Microsoft Marketplace",
-        "GoogleCloud" => "Google Cloud Marketplace",
-        "Vercel" => "Vercel Marketplace",
-        other => other,
-    }
 }
 
 /// Formats a finite USD figure as JavaScript's template interpolation writes it (`20`, `20.5`).

@@ -18,6 +18,8 @@ mod projects;
 mod push_devices;
 #[path = "../domain/reauthentication.rs"]
 mod reauthentication;
+#[path = "../domain/recorded_recharges.rs"]
+mod recorded_recharges;
 #[path = "../domain/store.rs"]
 mod store;
 #[path = "../domain/support.rs"]

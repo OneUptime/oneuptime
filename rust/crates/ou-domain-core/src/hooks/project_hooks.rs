@@ -9,6 +9,7 @@ pub struct ProjectHooks {
     pub(super) billing_settings: BillingSettings,
     pub(super) subscription_plans: SubscriptionPlans,
     pub(super) billing_provider: Option<Arc<dyn BillingProvider>>,
+    pub(super) balance_recharges: BalanceRechargesRelay,
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
     pub(super) pool: Option<PgPool>,
     pub(super) saas_analytics: Arc<SaasAnalytics>,
@@ -24,6 +25,7 @@ impl std::fmt::Debug for ProjectHooks {
             .field("billing_settings", &self.billing_settings)
             .field("plans_count", &self.subscription_plans.plans().len())
             .field("has_billing_provider", &self.billing_provider.is_some())
+            .field("balance_recharges", &self.balance_recharges)
             .field("has_cache", &self.cache.is_some())
             .field("operator_slack", &self.operator_slack)
             .finish()
@@ -31,9 +33,8 @@ impl std::fmt::Debug for ProjectHooks {
 }
 
 impl ProjectHooks {
-    /// Builds `ProjectHooks` wired with a payment provider and cache so turning on
-    /// Auto Recharge triggers an immediate top-up when the balance is below threshold
-    /// (`ProjectService.onBeforeUpdate` -> `rechargeIfBalanceIsLow`, #14264).
+    /// Builds `ProjectHooks` wired with a payment provider and cache, on a server with no plans
+    /// and nothing to tell of a project's billing.
     pub fn with_billing(
         billing_enabled: bool,
         billing_provider: Option<Arc<dyn BillingProvider>>,
@@ -48,9 +49,7 @@ impl ProjectHooks {
             subscription_plans: SubscriptionPlans::default(),
             billing_provider,
             cache,
-            pool: None,
-            saas_analytics: Arc::new(SaasAnalytics::default()),
-            operator_slack: OperatorSlackWebhooks::default(),
+            ..ProjectBillingConfig::default()
         })
     }
 
@@ -62,6 +61,7 @@ impl ProjectHooks {
             billing_settings: config.billing_settings,
             subscription_plans: config.subscription_plans,
             billing_provider: config.billing_provider,
+            balance_recharges: config.balance_recharges,
             cache: config.cache,
             pool: config.pool,
             saas_analytics: config.saas_analytics,
@@ -651,7 +651,7 @@ impl ModelHooks for ProjectHooks {
             validate_sso_requirement_on_update(ctx, &mut update_by).await?;
         }
 
-        self.maybe_auto_recharge_balances(ctx, &mut update_by)
+        self.charge_auto_recharge_turned_on(ctx, &mut update_by)
             .await?;
 
         Ok(OnUpdate::new(update_by))
@@ -1035,117 +1035,75 @@ async fn validate_sso_requirement_on_update(
     Ok(())
 }
 
-struct SingleAutoRecharge<'a> {
-    provider: &'a dyn BillingProvider,
-    project_id: &'a str,
-    customer_id: Option<&'a str>,
-    row: &'a PgRow,
-    patch: &'a Map<String, Value>,
-    cols: &'a AutoRechargeColumns,
+/// Auto Recharge of a balance as `data` turns it on, or saves it again while it is on, with its
+/// amounts: the columns that say whether it is on, what it adds, and the balance it adds at.
+/// `None` when `data` does neither, and for an amount too large for its column: that save is
+/// refused as it is written, so nothing is charged for it.
+fn auto_recharge_turned_on(
+    data: &PgRow,
+    [is_enabled, recharge_by, recharge_at]: [&str; 3],
+) -> Option<AutoRechargeChange> {
+    let amount = |column| read_i64_field(data, column).map(i32::try_from).transpose();
+    let change = AutoRechargeChange {
+        recharge_by_in_usd: amount(recharge_by).ok()?,
+        when_balance_falls_to_in_usd: amount(recharge_at).ok()?,
+    };
+    (data.get(is_enabled) == Some(&Value::Bool(true))).then_some(change)
 }
-
-struct AutoRechargeColumns {
-    balance_col: &'static str,
-    recharge_by_col: &'static str,
-    threshold_col: &'static str,
-    low_flag_col: &'static str,
-    failed_flag_col: &'static str,
-    not_enabled_flag_col: &'static str,
-    description: &'static str,
-    error_prefix: &'static str,
-}
-
-const SMS_CALL_RECHARGE_COLS: AutoRechargeColumns = AutoRechargeColumns {
-    balance_col: "smsOrCallCurrentBalanceInUSDCents",
-    recharge_by_col: "autoRechargeSmsOrCallByBalanceInUSD",
-    threshold_col: "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD",
-    low_flag_col: "lowCallAndSMSBalanceNotificationSentToOwners",
-    failed_flag_col: "failedCallAndSMSBalanceChargeNotificationSentToOwners",
-    not_enabled_flag_col: "notEnabledSmsOrCallNotificationSentToOwners",
-    description: "SMS & Call Balance Auto-Recharge",
-    error_prefix: SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-};
-
-const AI_RECHARGE_COLS: AutoRechargeColumns = AutoRechargeColumns {
-    balance_col: "aiCurrentBalanceInUSDCents",
-    recharge_by_col: "autoAiRechargeByBalanceInUSD",
-    threshold_col: "autoRechargeAiWhenCurrentBalanceFallsInUSD",
-    low_flag_col: "lowAiBalanceNotificationSentToOwners",
-    failed_flag_col: "failedAiBalanceChargeNotificationSentToOwners",
-    not_enabled_flag_col: "notEnabledAiNotificationSentToOwners",
-    description: "AI Balance Auto-Recharge",
-    error_prefix: AI_AUTO_RECHARGE_FAILED_PREFIX,
-};
 
 impl ProjectHooks {
-    async fn maybe_auto_recharge_balances(
+    /// Recharges at once a balance that is below the one Auto Recharge, being turned on or saved
+    /// again, recharges it at (`ProjectService.chargeAutoRechargeTurnedOn`, #11090). A charge
+    /// that fails refuses the save, whose dialog says why.
+    async fn charge_auto_recharge_turned_on(
         &self,
         ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
-        let enable_sms =
-            update_by.data.get("enableAutoRechargeSmsOrCallBalance") == Some(&Value::Bool(true));
-        let enable_ai =
-            update_by.data.get("enableAutoRechargeAiBalance") == Some(&Value::Bool(true));
-        if !self.billing_enabled || (!enable_sms && !enable_ai) {
+        let sms_or_call = auto_recharge_turned_on(
+            &update_by.data,
+            [
+                "enableAutoRechargeSmsOrCallBalance",
+                "autoRechargeSmsOrCallByBalanceInUSD",
+                "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD",
+            ],
+        );
+        let ai = auto_recharge_turned_on(
+            &update_by.data,
+            [
+                "enableAutoRechargeAiBalance",
+                "autoAiRechargeByBalanceInUSD",
+                "autoRechargeAiWhenCurrentBalanceFallsInUSD",
+            ],
+        );
+        if !self.billing_enabled || (sms_or_call.is_none() && ai.is_none()) {
             return Ok(());
         }
-        let Some(provider) = self.billing_provider.as_ref() else {
+        let Some(recharges) = self.balance_recharges.get() else {
             return Ok(());
         };
-
-        let select: Map<String, Value> = [
-            "_id",
-            "paymentProviderCustomerId",
-            "smsOrCallCurrentBalanceInUSDCents",
-            "autoRechargeSmsOrCallByBalanceInUSD",
-            "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD",
-            "aiCurrentBalanceInUSDCents",
-            "autoAiRechargeByBalanceInUSD",
-            "autoRechargeAiWhenCurrentBalanceFallsInUSD",
-        ]
-        .into_iter()
-        .map(|c| (c.to_string(), Value::Bool(true)))
-        .collect();
-
         let projects = ctx
             .service
-            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .find_rows_and_hold_update_to_them(
+                ctx.table,
+                update_by,
+                &crate::cloud_shared::select_of(&["_id"]),
+            )
             .await?;
-
-        for row in &projects {
-            let Some(project_id) = row.get("_id").and_then(Value::as_str) else {
+        for project in &projects {
+            let Some(project_id) = read_text_field(project, "_id")
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id).ok())
+            else {
                 continue;
             };
-            let customer_id = row.get("paymentProviderCustomerId").and_then(Value::as_str);
-
-            if enable_sms {
-                self.apply_single_auto_recharge(
-                    ctx,
-                    &SingleAutoRecharge {
-                        provider: provider.as_ref(),
-                        project_id,
-                        customer_id,
-                        row,
-                        patch: &update_by.data,
-                        cols: &SMS_CALL_RECHARGE_COLS,
-                    },
-                )
-                .await?;
+            if let Some(change) = &sms_or_call {
+                recharges
+                    .recharge_sms_or_call_as_saved(project_id, change)
+                    .await?;
             }
-            if enable_ai {
-                self.apply_single_auto_recharge(
-                    ctx,
-                    &SingleAutoRecharge {
-                        provider: provider.as_ref(),
-                        project_id,
-                        customer_id,
-                        row,
-                        patch: &update_by.data,
-                        cols: &AI_RECHARGE_COLS,
-                    },
-                )
-                .await?;
+            if let Some(change) = &ai {
+                recharges.recharge_ai_as_saved(project_id, change).await?;
             }
         }
         Ok(())
@@ -1387,87 +1345,5 @@ impl ProjectHooks {
                 subscription_status: read_text_field(created, "paymentProviderSubscriptionStatus"),
                 is_billing_enabled: self.billing_enabled,
             });
-    }
-
-    async fn apply_single_auto_recharge(
-        &self,
-        ctx: HookContext<'_>,
-        req: &SingleAutoRecharge<'_>,
-    ) -> Result<(), DbError> {
-        let SingleAutoRecharge {
-            provider,
-            project_id,
-            customer_id,
-            row,
-            patch,
-            cols,
-        } = *req;
-        let current = read_i64_field(row, cols.balance_col).unwrap_or(0);
-        let recharge_by = read_i64_field(patch, cols.recharge_by_col)
-            .or_else(|| read_i64_field(row, cols.recharge_by_col))
-            .unwrap_or(0);
-        let threshold = read_i64_field(patch, cols.threshold_col)
-            .or_else(|| read_i64_field(row, cols.threshold_col))
-            .unwrap_or(0);
-
-        let Some(added) = recharge_if_balance_is_low(
-            provider,
-            self.cache.as_ref(),
-            &crate::billing_projects::AutoRechargeRequest {
-                project_id,
-                customer_id,
-                current_balance_cents: current,
-                recharge_by_usd: recharge_by,
-                when_falls_below_usd: threshold,
-                item_text: cols.description,
-                failure_prefix: cols.error_prefix,
-                ignore_recent_failure: true,
-            },
-        )
-        .await
-        .map_err(|err| DbError::BadData(err.to_string()))?
-        else {
-            return Ok(());
-        };
-
-        if let (Some(pool), Ok(pid)) = (ctx.service.primary_pool(), Uuid::parse_str(project_id)) {
-            let sql = format!(
-                r#"UPDATE "Project"
-                   SET "{bal}" = LEAST(2147483647, GREATEST(-2147483648, COALESCE("{bal}", 0)::bigint + $2))::int4,
-                       "{low}" = false,
-                       "{failed}" = false,
-                       "{not_enabled}" = false,
-                       "version" = "version" + 1,
-                       "updatedAt" = now()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                bal = cols.balance_col,
-                low = cols.low_flag_col,
-                failed = cols.failed_flag_col,
-                not_enabled = cols.not_enabled_flag_col,
-            );
-            sqlx::query(sqlx::AssertSqlSafe(sql))
-                .bind(pid)
-                .bind(added)
-                .execute(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-        } else {
-            let new_balance = current
-                .saturating_add(added)
-                .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-            let mut set_data = Map::new();
-            set_data.insert(cols.balance_col.to_string(), json!(new_balance));
-            set_data.insert(cols.low_flag_col.to_string(), Value::Bool(false));
-            set_data.insert(cols.failed_flag_col.to_string(), Value::Bool(false));
-            set_data.insert(cols.not_enabled_flag_col.to_string(), Value::Bool(false));
-            let mut q = Map::new();
-            q.insert("_id".to_string(), Value::String(project_id.to_string()));
-            let mut root_props = InteractionProps::root();
-            root_props.ignore_hooks = true;
-            let mut update = UpdateBy::new(q, set_data, root_props);
-            update.limit = 1;
-            ctx.service.update_by(ctx.table, update).await?;
-        }
-        Ok(())
     }
 }

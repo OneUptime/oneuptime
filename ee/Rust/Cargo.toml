@@ -71,6 +71,7 @@ ou-ee = { path = "ou-ee" }
 
 # The Community Edition's crates, from rust/crates (Apache-2.0).
 oneuptime = { path = "../../rust/bins/oneuptime" }
+ou-ai = { path = "../../rust/crates/ou-ai" }
 ou-app = { path = "../../rust/crates/ou-app" }
 ou-auth = { path = "../../rust/crates/ou-auth" }
 ou-base-api = { path = "../../rust/crates/ou-base-api" }

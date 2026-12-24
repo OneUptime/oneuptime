@@ -38,7 +38,6 @@ use ou_db_ch::ClickHouseClient;
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{McpApiClient, McpApiResponse, PgMcpAuditStore};
-use ou_notifications::project_messaging::register_auto_recharge_handler;
 use ou_notifications::router::EmailEventSecrets;
 use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
@@ -291,14 +290,6 @@ impl Composition {
                     self.database.set_licensing(licensing);
                 }
                 if let Some(provider) = crate::enterprise::billing_provider(module, &enterprise) {
-                    // Every message paid from a project's SMS and call balance asks Auto
-                    // Recharge first, where the server bills its projects (#15626).
-                    if crate::billing_enabled(&self.env) {
-                        register_auto_recharge_handler(Some(Arc::new(sms_or_call_auto_recharge(
-                            self,
-                            Arc::clone(&provider),
-                        ))));
-                    }
                     self.database.set_billing_provider(provider);
                 }
             })
@@ -1581,7 +1572,7 @@ pub(crate) use shared_wiring::{SharedWiring, WiringParts};
 use ai_and_analytics::mcp;
 use core_and_notifications::{
     admin, api_reference, base_api, docs, frontend, identity, install, load_email_event_secrets,
-    notification, sms_or_call_auto_recharge, telemetry, workers, workflow, REALTIME_ROUTER,
+    notification, telemetry, workers, workflow, REALTIME_ROUTER,
 };
 use runbook_and_jobs::runbook;
 use shared_wiring::SHARED_WIRING;

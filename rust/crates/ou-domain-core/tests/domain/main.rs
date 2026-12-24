@@ -10,6 +10,7 @@ mod network_inventory;
 mod projects;
 mod push_devices;
 mod reauthentication;
+mod recorded_recharges;
 mod server_config;
 mod store;
 mod support;
