@@ -142,7 +142,7 @@ pub mod wave4_defaults_and_checks;
 mod webhook_addresses;
 mod weekly_windows;
 pub mod workflow;
-mod workspace_condition_ids;
+pub mod workspace_condition_ids;
 pub mod workspace_project_auth_token;
 pub mod xcp_ng_events;
 mod xcp_ng_pool_collection;

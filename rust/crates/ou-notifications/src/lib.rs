@@ -115,6 +115,8 @@ pub mod workspace_people;
 pub mod workspace_post_refusal;
 pub mod workspace_posted_messages;
 pub mod workspace_refusal;
+mod workspace_summary_hooks;
+pub mod workspace_summary_setup;
 pub mod workspace_user_groups;
 
 pub use account_mailer::NotificationAccountMailer;
