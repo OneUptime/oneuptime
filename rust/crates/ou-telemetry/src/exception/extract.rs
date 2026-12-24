@@ -257,7 +257,7 @@ pub(super) struct ExtractedLogContent {
 }
 
 pub(super) fn extract_from_raw_body(body: &str) -> Option<(ExceptionContent, String)> {
-    let sliced = clamp_str(body, MAX_LOG_BODY_PARSE_LEN);
+    let sliced = truncate_utf16(body, MAX_LOG_BODY_PARSE_LEN);
     if !looks_like_stack_trace(&sliced) {
         return None;
     }
@@ -268,8 +268,8 @@ pub(super) fn extract_from_raw_body(body: &str) -> Option<(ExceptionContent, Str
     let (exception_type, message) = parse_log_error_header(&sliced);
     let content = ExceptionContent {
         exception_type,
-        message: clamp_str(&message, MAX_EXTRACTED_MESSAGE_LEN),
-        stack_trace: clamp_str(&sliced, MAX_STORED_STACK_TRACE_LEN),
+        message: truncate_utf16(&message, MAX_EXTRACTED_MESSAGE_LEN).into_owned(),
+        stack_trace: sliced.into_owned(),
     };
     let parsed_frames = serialize_parsed_frames(&frames);
     Some((content, parsed_frames))
@@ -296,12 +296,11 @@ pub(super) fn extract_log_content(
         } else {
             raw_type
         };
+        // One sent without a message has none: it is grouped by its message where it has no
+        // stack trace, and the record's text differs from one record to the next.
         let message = if raw_msg.is_empty() {
-            if let Some(default_msg) = fault.and_then(|f| f.kind.default_message()) {
-                default_msg.to_string()
-            } else {
-                log.body.clone().unwrap_or_default()
-            }
+            let of_the_fault = fault.and_then(|f| f.kind.default_message());
+            of_the_fault.unwrap_or_default().to_string()
         } else {
             raw_msg
         };
@@ -314,7 +313,7 @@ pub(super) fn extract_log_content(
         } else {
             raw_stack
         };
-        let clamped_stack = clamp_str(&stack_trace, MAX_STORED_STACK_TRACE_LEN);
+        let clamped_stack = truncate_utf16(&stack_trace, MAX_STORED_STACK_TRACE_LEN);
         let frames = if clamped_stack.is_empty() {
             Vec::new()
         } else {
@@ -328,8 +327,8 @@ pub(super) fn extract_log_content(
         return Some(ExtractedLogContent {
             content: ExceptionContent {
                 exception_type,
-                message: clamp_str(&message, MAX_EXTRACTED_MESSAGE_LEN),
-                stack_trace: clamped_stack,
+                message: truncate_utf16(&message, MAX_EXTRACTED_MESSAGE_LEN).into_owned(),
+                stack_trace: clamped_stack.into_owned(),
             },
             parsed_frames: serialize_parsed_frames(&frames),
             escaped,
@@ -532,11 +531,11 @@ pub(super) fn with_stack_trace(
     extracted: &ExtractedLogContent,
     stack_trace: &str,
 ) -> ExtractedLogContent {
-    let clamped = clamp_str(stack_trace, MAX_STORED_STACK_TRACE_LEN);
+    let clamped = truncate_utf16(stack_trace, MAX_STORED_STACK_TRACE_LEN);
     let frames = parse_stack_trace(&clamped);
     ExtractedLogContent {
         content: ExceptionContent {
-            stack_trace: clamped,
+            stack_trace: clamped.into_owned(),
             ..extracted.content.clone()
         },
         parsed_frames: serialize_parsed_frames(&frames),

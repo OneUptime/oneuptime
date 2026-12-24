@@ -20,6 +20,7 @@ pub(super) use axum::routing::post;
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{DateTime, SecondsFormat, Utc};
 pub(super) use ou_ai::telemetry_ai::{bounded_text, similar_message_text, MAX_SIMILAR_TYPE_LENGTH};
+use ou_config::js;
 pub(super) use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, ChParamType, ParamOptions, QuerySettings,
     Statement,
@@ -28,6 +29,7 @@ pub(super) use ou_db_pg::{
     AuditEvent, AuditUpdate, DbError, PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
 };
 pub(super) use ou_schema_ir::find_pg_table;
+use ou_telemetry::exception::{normalize_exception_text, parse_stack_trace};
 pub(super) use ou_telemetry::exception_merge::{
     merge_exceptions, record_exception_activity, ExceptionMergeError, ExceptionTakeIn,
     LockedExceptionRow, MergeActor, MovedException, LOCKED_ROW_SELECT,
@@ -870,44 +872,20 @@ struct SimilarCandidateRow {
     is_archived: bool,
 }
 
+/// What two exceptions are compared by (Node's `exceptionSignature`).
 #[derive(Debug, Clone)]
 struct SimilaritySignature {
     exception_type: String,
     normalized_message: String,
     words: HashSet<String>,
+    /// `file|function` of the first frame of the application's own code.
     code_location: Option<String>,
 }
 
-fn normalize_similarity_message(raw: &str) -> String {
-    // Lightweight linear-time normalization for similarity matching (UUIDs, hex, digits, IPs, emails)
-    let mut out = String::with_capacity(raw.len());
-    for token in raw.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        let lower = token.to_ascii_lowercase();
-        if lower.contains('@') && lower.contains('.') {
-            out.push_str("<email>");
-        } else if lower.starts_with("0x")
-            && lower.len() > 2
-            && lower[2..].bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            out.push_str("<memory_addr>");
-        } else if lower.len() == 36 && Uuid::parse_str(&lower).is_ok() {
-            out.push_str("<uuid>");
-        } else if lower.len() >= 8 && lower.bytes().all(|b| b.is_ascii_hexdigit()) {
-            out.push_str("<hex_id>");
-        } else if lower.bytes().all(|b| b.is_ascii_digit()) && lower.len() >= 4 {
-            out.push_str("<number>");
-        } else {
-            out.push_str(&lower);
-        }
-    }
-    out
-}
-
+/// The words of a message that was normalized and is in lower case: no numbers, and nothing that
+/// stands for a value (`<number>`).
 fn extract_similarity_words(normalized: &str) -> HashSet<String> {
-    const PLACEHOLDER_WORDS: &[&str] = &[
+    const PLACEHOLDER_WORDS: [&str; 13] = [
         "date",
         "email",
         "hex_id",
@@ -923,83 +901,43 @@ fn extract_similarity_words(normalized: &str) -> HashSet<String> {
         "uuid",
     ];
     let mut words = HashSet::new();
-    let mut current = String::new();
-    for ch in normalized.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            current.push(ch.to_ascii_lowercase());
-        } else {
-            if current.len() >= 3
-                && !current.bytes().all(|b| b.is_ascii_digit())
-                && !PLACEHOLDER_WORDS.contains(&current.as_str())
-            {
-                words.insert(std::mem::take(&mut current));
-            } else {
-                current.clear();
-            }
+    let mut start = None;
+    for (at, character) in normalized.char_indices().chain([(normalized.len(), ' ')]) {
+        if matches!(character, 'a'..='z' | '0'..='9' | '_') {
+            start.get_or_insert(at);
+            continue;
         }
-    }
-    if current.len() >= 3
-        && !current.bytes().all(|b| b.is_ascii_digit())
-        && !PLACEHOLDER_WORDS.contains(&current.as_str())
-    {
-        words.insert(current);
+        let Some(from) = start.take() else {
+            continue;
+        };
+        let word = &normalized[from..at];
+        let stands_for_a_value = character == '>'
+            && normalized[..from].ends_with('<')
+            && PLACEHOLDER_WORDS.contains(&word);
+        let is_number = word.bytes().all(|byte| byte.is_ascii_digit());
+        if word.len() >= 3 && !stands_for_a_value && !is_number {
+            words.insert(word.to_string());
+        }
     }
     words
 }
 
 fn first_in_app_code_location(stack_trace: &str) -> Option<String> {
-    for raw_line in stack_trace.lines() {
-        let line = raw_line.trim();
-        // JS/Java: `at fn (file:line:col)` or `at pkg.Class.m(File.java:10)`
-        if let Some(rest) = line.strip_prefix("at ") {
-            if let Some(lp) = rest.rfind('(') {
-                if let Some(rp) = rest.rfind(')') {
-                    if rp > lp {
-                        let func = rest[..lp].trim();
-                        let loc = rest[lp + 1..rp].trim();
-                        let file = loc.split(':').next().unwrap_or("").trim();
-                        if !file.is_empty()
-                            && !file.contains("node_modules/")
-                            && !file.starts_with("node:")
-                            && !func.starts_with("java.")
-                            && !func.starts_with("javax.")
-                        {
-                            return Some(format!("{file}|{func}"));
-                        }
-                    }
-                }
-            }
-        }
-        // Python: `File "/path/a.py", line 10, in fn`
-        if let Some(rest) = line.strip_prefix("File \"") {
-            if let Some(end_q) = rest.find('"') {
-                let file = &rest[..end_q];
-                let func = rest[end_q + 1..]
-                    .split(", in ")
-                    .nth(1)
-                    .map(str::trim)
-                    .unwrap_or("<module>");
-                if !file.is_empty()
-                    && !file.contains("/site-packages/")
-                    && !file.contains("/dist-packages/")
-                {
-                    return Some(format!("{file}|{func}"));
-                }
-            }
-        }
-    }
-    None
+    let frames = parse_stack_trace(stack_trace);
+    let first = frames
+        .iter()
+        .find(|frame| frame.in_app && !frame.file_name.is_empty())?;
+    Some(format!("{}|{}", first.file_name, first.function_name))
 }
 
 fn build_signature(exception_type: &str, message: &str, stack_trace: &str) -> SimilaritySignature {
-    let normalized_message = normalize_similarity_message(message);
-    let words = extract_similarity_words(&normalized_message);
-    let code_location = first_in_app_code_location(stack_trace);
+    let message = normalize_exception_text(js::utf16_prefix(message, MAX_SIGNATURE_MESSAGE_LENGTH));
+    let normalized_message = js::trim(&message).to_lowercase();
     SimilaritySignature {
-        exception_type: exception_type.trim().to_string(),
+        exception_type: js::trim(exception_type).to_string(),
+        words: extract_similarity_words(&normalized_message),
         normalized_message,
-        words,
-        code_location,
+        code_location: first_in_app_code_location(stack_trace),
     }
 }
 
@@ -1020,6 +958,8 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
 /// (`MESSAGE_HEAD_LENGTH`, `STACK_TRACE_HEAD_LENGTH`).
 const MESSAGE_HEAD_LENGTH: i32 = 1000;
 const STACK_TRACE_HEAD_LENGTH: i32 = 4000;
+/// How much of such a message is compared, in UTF-16 code units, which JavaScript counts.
+const MAX_SIGNATURE_MESSAGE_LENGTH: usize = 1000;
 
 /// An exception as the similar-exceptions reader reads it: its row, and the first characters
 /// of its message and stack trace, cut by Postgres (`readTextHeads`).
@@ -1420,7 +1360,21 @@ mod tests {
             sig.code_location.as_deref(),
             Some("/app/orders/pay.py|charge")
         );
-        let norm = normalize_similarity_message("user@example.com failed at 0xdeadbeef");
-        assert!(norm.contains("<email>"));
+        let sent = build_signature(
+            "TypeError",
+            "订单4711: user@example.com failed_at 0xdeadbeef",
+            "",
+        );
+        assert_eq!(
+            sent.normalized_message,
+            "订单4711: <email> failed_at <memory_addr>"
+        );
+        assert_eq!(sent.words, HashSet::from(["failed_at".to_string()]));
+        // The JDK's own frames are none of the application's.
+        let java = "java.lang.IllegalStateException: empty\n\tat jdk.internal.reflect.GeneratedMethodAccessor112.invoke(Unknown Source)\n\tat java.base/java.lang.reflect.Method.invoke(Method.java:566)\n\tat com.acme.Cart.checkout(Cart.java:42)";
+        assert_eq!(
+            first_in_app_code_location(java).as_deref(),
+            Some("Cart.java|com.acme.Cart.checkout")
+        );
     }
 }
