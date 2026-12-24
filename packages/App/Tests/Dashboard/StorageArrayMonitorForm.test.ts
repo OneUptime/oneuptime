@@ -743,7 +743,7 @@ describe("MonitorStep.tsx switches on MonitorType.StorageArray", () => {
       "monitorStepStorageArrayMonitor={ monitorStep.data?.storageArrayMonitor || MonitorStepStorageArrayMonitorUtil.getDefault() }",
     );
     expect(monitorStepSource).toContain(
-      "onChange={(value: MonitorStepStorageArrayMonitor) => { monitorStep.setStorageArrayMonitor(value); props.onChange?.(MonitorStep.clone(monitorStep)); }}",
+      "onChange={(value: MonitorStepStorageArrayMonitor) => { changeMetricQueries(() => { monitorStep.setStorageArrayMonitor(value); }); }}",
     );
   });
 

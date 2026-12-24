@@ -1270,7 +1270,7 @@ mod tests {
 
         // c) Switching to Stable channel triggers re-check and writes latestReleaseChannel = "stable"!
         sqlx::query(
-            r#"UPDATE "GlobalConfig" SET "updateCheckLastAttemptAt" = NOW() - INTERVAL '1 hour'
+            r#"UPDATE "GlobalConfig" SET "updateCheckLastAttemptAt" = NOW() - INTERVAL '2 hours'
                WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
         )
         .execute(&pool)
@@ -1292,7 +1292,7 @@ mod tests {
         // d) Failure records updateCheckLastFailure!
         sqlx::query(
             r#"UPDATE "GlobalConfig"
-               SET "updateCheckLastAttemptAt" = NOW() - INTERVAL '1 hour',
+               SET "updateCheckLastAttemptAt" = NOW() - INTERVAL '2 hours',
                    "latestReleaseCheckedAt" = NOW() - INTERVAL '2 days'
                WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
         )
