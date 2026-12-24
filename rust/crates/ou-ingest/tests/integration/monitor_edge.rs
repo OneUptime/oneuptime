@@ -1544,7 +1544,9 @@ async fn a_request_that_is_kept_is_taken_while_no_job_can_be_queued() -> TestRes
         jobs.set_fail_enqueue(true);
         let state = signed.endpoint(pool.clone(), &server, &jobs);
         let app = monitor_ingest::router(state.with_pending_store(waiting.clone(), true, limits));
-        let body = r#"{"status":"down"}"#;
+        // An alert of this run's own: a Valkey that outlives the run knows the signatures of others.
+        let body = json!({ "alert": Uuid::new_v4() }).to_string();
+        let body = body.as_str();
         let signature = sign(SignatureScheme::GitHub, SIGNED_WITH, body.as_bytes(), None);
         let headers = [("x-hub-signature-256", signature.as_str())];
         for status in [StatusCode::OK, StatusCode::UNAUTHORIZED] {
