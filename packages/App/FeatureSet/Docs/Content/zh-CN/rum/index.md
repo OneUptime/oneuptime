@@ -52,9 +52,10 @@ flowchart TB
 大多数“我的应用没有出现”的问题都在这里找到答案。 **浏览器** 密钥发送的所有内容都是浏览器 RUM， **移动端** 密钥发送的所有内容都是移动端 RUM，无论其资源怎么写。使用其他任何密钥时，OneUptime 在每批遥测数据到达时，根据该批数据的 **资源属性** 做出判断：
 
 1. 资源中包含 `browser.platform` 、 `browser.language` 或非空 `browser.brands` 的批次是 **浏览器** RUM。
-2. 否则，包含 `device.id` 或 `device.model.identifier` 的批次是 **移动端** RUM。
-3. 否则，包含 `device.manufacturer` 且没有主机标识（ `host.name` 、 `host.id` 或 `k8s.node.name` ）的批次也是 **移动端** RUM。
-4. 其他一切都是后端服务。
+2. 否则，包含 `iot.fleet.name` 的批次来自该 [IoT 机群](/docs/telemetry/iot-devices) 中的设备，而不是移动应用，无论它还包含什么。
+3. 否则，包含 `device.id` 或 `device.model.identifier` 的批次是 **移动端** RUM。
+4. 否则，包含 `device.manufacturer` 且没有主机标识（ `host.name` 、 `host.id` 或 `k8s.node.name` ）的批次也是 **移动端** RUM。
+5. 其他一切都是后端服务。
 
 后端 SDK 从不设置 `browser.*` 、 `device.id` 或 `device.model.identifier` ，因此它们是明确的信号。 `device.manufacturer` 是例外：主机清单也用它上报机器的制造商，因此只有在资源没有主机标识时它才起作用。参见 [清单属性](/docs/telemetry/host-otel-collector#清单属性ipmac序列号厂商型号固件) 。
 

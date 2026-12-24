@@ -81,3 +81,51 @@ async fn a_fleet_s_devices_are_listed_and_counted() -> TestResult {
     );
     Ok(())
 }
+
+/// The guide's set-up of a device that sends by an OpenTelemetry SDK names the device in its
+/// resource, as a phone's does.
+#[tokio::test]
+async fn a_device_that_sends_by_itself_is_its_fleet_s_and_no_mobile_app() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let device = [
+        ("iot.fleet.name", "building-a-sensors"),
+        ("device.id", "sensor-001"),
+        ("device.manufacturer", "Acme"),
+        ("service.name", "iot/building-a-sensors"),
+        ("telemetry.sdk.language", "python"),
+    ];
+    let labels = [("device.id", "sensor-001")];
+    h.scrape(
+        &device,
+        &[
+            ("iot_device_up", 1.0, &labels[..]),
+            ("iot_battery_percent", 87.0, &labels[..]),
+        ],
+    )
+    .await?;
+    says(
+        &h.row(
+            r#"SELECT f."name", f."deviceCount", f."onlineDeviceCount", d."externalId",
+                      d."latestBatteryPercent"::float8
+               FROM "IoTFleet" f JOIN "IoTDevice" d ON d."iotFleetId" = f."_id"
+               WHERE f."projectId" = $1"#,
+        )
+        .await?,
+        &json!({
+            "name": "building-a-sensors", "deviceCount": 1, "onlineDeviceCount": 1,
+            "externalId": "sensor-001", "latestBatteryPercent": 87,
+        }),
+    );
+    assert_eq!(h.count("RumApplication").await?, 0);
+    let service = h
+        .row(r#"SELECT "_id"::text AS "id", "name" FROM "Service" WHERE "projectId" = $1"#)
+        .await?;
+    says(&service, &json!({"name": "iot/building-a-sensors"}));
+    let stored = h.stored("MetricItemV3").await?;
+    let owners: Vec<&str> = stored
+        .iter()
+        .map(|row| text(row, "primaryEntityId"))
+        .collect();
+    assert_eq!(owners, [text(&service, "id"); 2]);
+    Ok(())
+}

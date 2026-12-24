@@ -52,9 +52,10 @@ Das Seitenmenü einer Anwendung gliedert ihre Seiten so; **Entwickler** und **Er
 Die meisten Fragen der Art „meine App taucht nicht auf“ enden hier. Alles, was ein **Browser**-Schlüssel sendet, ist Browser-RUM, und alles, was ein **Mobil**-Schlüssel sendet, ist mobiles RUM, egal was seine Ressource sagt. Mit jedem anderen Schlüssel entscheidet OneUptime für jeden Telemetrie-Batch beim Eintreffen anhand seiner **Ressourcenattribute**:
 
 1. Ein Batch, dessen Ressource `browser.platform`, `browser.language` oder ein nicht leeres `browser.brands` hat, ist **Browser**-RUM.
-2. Andernfalls ist ein Batch mit `device.id` oder `device.model.identifier` **mobiles** RUM.
-3. Andernfalls ist auch ein Batch mit `device.manufacturer` und ohne Host-Identität (`host.name`, `host.id` oder `k8s.node.name`) **mobiles** RUM.
-4. Alles andere ist ein Backend-Dienst.
+2. Andernfalls kommt ein Batch mit `iot.fleet.name` von einem Gerät dieser [IoT-Flotte](/docs/telemetry/iot-devices) und nicht von einer mobilen App, was er sonst auch nennt.
+3. Andernfalls ist ein Batch mit `device.id` oder `device.model.identifier` **mobiles** RUM.
+4. Andernfalls ist auch ein Batch mit `device.manufacturer` und ohne Host-Identität (`host.name`, `host.id` oder `k8s.node.name`) **mobiles** RUM.
+5. Alles andere ist ein Backend-Dienst.
 
 Backend-SDKs setzen nie `browser.*`, `device.id` oder `device.model.identifier`, daher sind das eindeutige Signale. `device.manufacturer` ist die Ausnahme: Das Inventar eines Hosts meldet damit auch den Hersteller einer Maschine, daher zählt es nur auf einer Ressource ohne Host-Identität. Siehe [Inventarattribute](/docs/telemetry/host-otel-collector#inventarattribute-ip-mac-seriennummer-hersteller-modell-firmware).
 
