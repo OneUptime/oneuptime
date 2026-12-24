@@ -26,14 +26,11 @@ use ou_notifications::email::{EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
-    is_valid_discord_webhook_url, send_signed_webhook, TelegramClient, TelegramMessage,
-    WEBHOOK_RETRY_DELAYS,
+    send_signed_webhook, TelegramClient, TelegramMessage, WEBHOOK_RETRY_DELAYS,
 };
 use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
-use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient, SlackPostResult};
-use ou_notifications::teams::{
-    is_valid_teams_incoming_webhook_url, MicrosoftTeamsClient, MicrosoftTeamsCloud,
-};
+use ou_notifications::slack::{SlackClient, SlackPostResult};
+use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::tries::{Tries, WayOut};
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
@@ -69,6 +66,7 @@ use crate::domain_steps::{
 use crate::from_another_tool::{run_from_another_tool, FromAnotherToolKind};
 use crate::irc::{run_irc_send_message, IrcTlsConnector, KitIrcTlsConnector};
 use crate::mattermost::{run_mattermost_send_message, MattermostSender};
+use crate::message_settings::{ChatTarget, Rules, StepMessage, TeamsMessage};
 use crate::openstack_fix::{run_openstack_propose_fix, OpenStackFixProposer};
 use crate::production_verify::{run_verify_production_health, ProductionHealthReader};
 use crate::record_files::{run_get_attachments_from_record, run_get_files_from_markdown};
@@ -631,6 +629,19 @@ impl LiveIntegrationBackend {
         self.smtp_ssrf_policy.as_ref().unwrap_or(&self.ssrf_policy)
     }
 
+    /// What the step sends, once its settings are read; `None` for a step that sends no message.
+    fn read_message(
+        &self,
+        component_id: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Option<StepMessage>, WorkflowError> {
+        let rules = Rules {
+            only_own_webhooks: self.enforce_provider_hosts,
+            needs_mail_server: self.mail_transport.is_none(),
+        };
+        StepMessage::read(component_id, args, &rules)
+    }
+
     fn email_sender(&self) -> EmailSender<'_> {
         EmailSender {
             policy: self.egress_ssrf_policy(),
@@ -960,49 +971,61 @@ impl LiveIntegrationBackend {
         ))
     }
 
-    /// `time_left` is as [`Self::post_to_chat_webhook`] takes it.
-    async fn execute_slack(
+    /// Sends what a step says. `time_left` is as [`Self::post_to_chat_webhook`] takes it.
+    async fn send_message(
         &self,
         project_id: &str,
-        args: &Map<String, Value>,
+        message: &StepMessage,
+        time_left: Option<Duration>,
+        logs: &mut StepLog,
+    ) -> Result<Value, WorkflowError> {
+        match message {
+            StepMessage::Email(email) => self.email_sender().send(email, logs).await,
+            StepMessage::Slack { text, target } => {
+                self.send_to_slack(project_id, text, target, time_left)
+                    .await
+            }
+            StepMessage::Teams(message) => self.send_to_teams(project_id, message, time_left).await,
+            StepMessage::Discord { text, webhook_url } => {
+                let text = fit_text_to_length(text, DISCORD_MAX_MESSAGE_CHARS);
+                let message = json!({ "content": text });
+                self.post_to_chat_webhook("Discord", webhook_url, &message, time_left)
+                    .await
+            }
+            StepMessage::Telegram { bot_token, message } => {
+                self.send_to_telegram(bot_token, message).await
+            }
+        }
+    }
+
+    async fn send_to_slack(
+        &self,
+        project_id: &str,
+        text: &str,
+        target: &ChatTarget,
         time_left: Option<Duration>,
     ) -> Result<Value, WorkflowError> {
-        let text = required_str(args, &["text", "message"])?;
-        // Connected Slack workspace channel: credentials MUST be loaded server-side from
-        // `WorkspaceProjectAuthToken` for `project_id`, NEVER from caller-supplied `bot-token`
-        // (matching Node's `Slack/SendMessageToChannel.ts` and Wave 2 handoff `#13926`).
-        if let Some(channel) = optional_str(
-            args,
-            &["channel-name", "channelName", "channel-id", "channelId"],
-        ) {
-            let posted = self
-                .post_in_connected_slack(
-                    project_id,
-                    "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL.",
-                    &channel,
-                    &SlackMessage::Markdown(&text),
-                )
-                .await?;
-            return Ok(json!({
-                "delivered": true,
-                "ts": posted.ts,
-                "channel": posted.channel,
-            }));
-        }
-        if let Some(webhook_url) = optional_str(args, &["webhook-url", "webhookUrl"]) {
-            if self.enforce_provider_hosts && !is_valid_slack_incoming_webhook_url(&webhook_url) {
-                return Err(WorkflowError::BadData(
-                    "Slack Webhook URL must start with https://hooks.slack.com/services/"
-                        .to_owned(),
-                ));
+        match target {
+            ChatTarget::Connected(channel) => {
+                let posted = self
+                    .post_in_connected_slack(
+                        project_id,
+                        "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL.",
+                        channel,
+                        &SlackMessage::Markdown(text),
+                    )
+                    .await?;
+                Ok(json!({
+                    "delivered": true,
+                    "ts": posted.ts,
+                    "channel": posted.channel,
+                }))
             }
-            return self
-                .post_to_chat_webhook("Slack", &webhook_url, &json!({ "text": text }), time_left)
-                .await;
+            ChatTarget::Webhook(url) => {
+                self.post_to_chat_webhook("Slack", url, &json!({ "text": text }), time_left)
+                    .await
+            }
         }
-        Err(WorkflowError::BadData(
-            "Provide either a Connected Slack Channel or a Slack Webhook URL.".to_owned(),
-        ))
     }
 
     /// Posts in a channel of the Slack the project is connected to, with the connection's own
@@ -1181,106 +1204,59 @@ impl LiveIntegrationBackend {
         enc.unwrap_or_else(|| env.encryption_secret_or_default())
     }
 
-    /// `time_left` is as [`Self::post_to_chat_webhook`] takes it.
-    async fn execute_teams(
+    async fn send_to_teams(
         &self,
         project_id: &str,
-        args: &Map<String, Value>,
+        message: &TeamsMessage,
         time_left: Option<Duration>,
     ) -> Result<Value, WorkflowError> {
-        let text = required_str(args, &["text", "message"])?;
-
-        // Connected Microsoft Teams workspace channel (matching Node's
-        // `MicrosoftTeams/SendMessageToChannel.ts`, `A4-T6-06`).
-        if let Some(channel_target) = optional_str(
-            args,
-            &["channel-name", "channelName", "channel-id", "channelId"],
-        ) {
-            let (teams_client, conversation_id, service_url, bot_token) = self
-                .resolve_connected_teams_target(
-                    project_id,
-                    &channel_target,
-                    optional_str(args, &["team-id", "teamId"]),
-                )
-                .await?;
-            let title = optional_str(args, &["title"]).unwrap_or_default();
-            let posted = teams_client
-                .send_proactive_card(
-                    service_url.as_deref(),
-                    &conversation_id,
-                    &bot_token,
-                    &title,
-                    &text,
-                    &[],
-                )
-                .await
-                .map_err(|e| {
-                    WorkflowError::ServiceUnavailable(format!("Microsoft Teams API failed: {e}"))
-                })?;
-            return Ok(json!({
-                "delivered": true,
-                "activityId": posted.activity_id,
-                "channel": conversation_id,
-            }));
+        let TeamsMessage { text, title, .. } = message;
+        match &message.target {
+            ChatTarget::Connected(channel) => {
+                let (teams_client, conversation_id, service_url, bot_token) = self
+                    .resolve_connected_teams_target(project_id, channel, message.team_id.clone())
+                    .await?;
+                let posted = teams_client
+                    .send_proactive_card(
+                        service_url.as_deref(),
+                        &conversation_id,
+                        &bot_token,
+                        title.as_deref().unwrap_or_default(),
+                        text,
+                        &[],
+                    )
+                    .await
+                    .map_err(|e| {
+                        WorkflowError::ServiceUnavailable(format!(
+                            "Microsoft Teams API failed: {e}"
+                        ))
+                    })?;
+                Ok(json!({
+                    "delivered": true,
+                    "activityId": posted.activity_id,
+                    "channel": conversation_id,
+                }))
+            }
+            ChatTarget::Webhook(url) => {
+                let card = build_teams_workflow_adaptive_card(title.as_deref(), text);
+                self.post_to_chat_webhook("Microsoft Teams", url, &card, time_left)
+                    .await
+            }
         }
-
-        let webhook_url = required_str(args, &["webhook-url", "webhookUrl"])?;
-        if self.enforce_provider_hosts && !is_valid_teams_incoming_webhook_url(&webhook_url) {
-            return Err(WorkflowError::BadData(
-                "Invalid Microsoft Teams incoming webhook URL".to_owned(),
-            ));
-        }
-        let title = optional_str(args, &["title"]);
-        let card = build_teams_workflow_adaptive_card(title.as_deref(), &text);
-        self.post_to_chat_webhook("Microsoft Teams", &webhook_url, &card, time_left)
-            .await
     }
 
-    /// `time_left` is as [`Self::post_to_chat_webhook`] takes it.
-    async fn execute_discord(
+    async fn send_to_telegram(
         &self,
-        args: &Map<String, Value>,
-        time_left: Option<Duration>,
+        bot_token: &str,
+        message: &TelegramMessage,
     ) -> Result<Value, WorkflowError> {
-        let raw_text = required_str(args, &["text", "message", "content"])?;
-        let text = fit_text_to_length(&raw_text, DISCORD_MAX_MESSAGE_CHARS);
-        let webhook_url = required_str(args, &["webhook-url", "webhookUrl"])?;
-        if self.enforce_provider_hosts && !is_valid_discord_webhook_url(&webhook_url) {
-            return Err(WorkflowError::BadData(
-                "Discord webhook URL must be https://discord.com/api/webhooks/... or https://discordapp.com/api/webhooks/...".to_owned(),
-            ));
-        }
-        let message = json!({ "content": text });
-        self.post_to_chat_webhook("Discord", &webhook_url, &message, time_left)
-            .await
-    }
-
-    async fn execute_telegram(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
-        let bot_token = required_str(args, &["bot-token", "botToken"])?;
-        if !is_valid_telegram_bot_token(&bot_token) {
-            return Err(WorkflowError::BadData(
-                "Telegram Bot Token is not in a valid format. It should look like 123456789:ABCdefGhIJKlmnoPQRstuVWxyz, exactly as BotFather issued it."
-                    .to_owned(),
-            ));
-        }
-        let chat_id = required_str(args, &["chat-id", "chatId"])?;
-        let text = required_str(args, &["text", "message"])?;
-        let parse_mode = optional_str(args, &["parse-mode", "parseMode"]);
         let Some(client) = &self.telegram_client else {
             return Err(WorkflowError::ServiceUnavailable(
                 "Telegram client is not configured".to_owned(),
             ));
         };
         let msg_id = client
-            .send(
-                &bot_token,
-                &TelegramMessage {
-                    to: chat_id,
-                    body: text,
-                    parse_mode,
-                    disable_web_page_preview: None,
-                },
-            )
+            .send(bot_token, message)
             .await
             .map_err(|e| WorkflowError::ServiceUnavailable(format!("Telegram send failed: {e}")))?;
         Ok(json!({ "delivered": true, "messageId": msg_id }))
@@ -1622,16 +1598,13 @@ impl IntegrationBackend for LiveIntegrationBackend {
         project_id: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, WorkflowError> {
+        if let Some(message) = self.read_message(component_id, args)? {
+            let logs = &mut StepLog::default();
+            return self.send_message(project_id, &message, None, logs).await;
+        }
         match component_id {
-            "send-email" => self.email_sender().send(args, &mut StepLog::default()).await,
             "send-sms" => self.execute_send_sms(project_id, args).await,
             "make-call" | "send-call" => self.execute_make_call(project_id, args).await,
-            "slack-send-message-to-channel" => self.execute_slack(project_id, args, None).await,
-            "microsoft-teams-send-message-to-channel" => {
-                self.execute_teams(project_id, args, None).await
-            }
-            "discord-send-message-to-channel" => self.execute_discord(args, None).await,
-            "telegram-send-message-to-chat" => self.execute_telegram(args).await,
             "send-webhook" | "outgoing-webhook" | "webhook-send" => {
                 self.execute_webhook(args).await
             }
@@ -1722,19 +1695,15 @@ impl IntegrationBackend for LiveIntegrationBackend {
                 .await
             }
             _ => {
-                let time_left = Some(Duration::from_millis(ctx.remaining_workflow_ms));
-                let answer = match component_id {
-                    "send-email" => self.email_sender().send(args, ctx.logs).await,
-                    "slack-send-message-to-channel" => {
-                        self.execute_slack(ctx.project_id, args, time_left).await
+                // A setting that is missing, or can never work, is a mistake in the workflow and
+                // stops the run; what becomes of a message takes the Error output.
+                let answer = match self.read_message(component_id, args)? {
+                    Some(message) => {
+                        let time_left = Some(Duration::from_millis(ctx.remaining_workflow_ms));
+                        self.send_message(ctx.project_id, &message, time_left, ctx.logs)
+                            .await
                     }
-                    "microsoft-teams-send-message-to-channel" => {
-                        self.execute_teams(ctx.project_id, args, time_left).await
-                    }
-                    "discord-send-message-to-channel" => {
-                        self.execute_discord(args, time_left).await
-                    }
-                    _ => {
+                    None => {
                         self.execute_integration(component_id, ctx.project_id, args)
                             .await
                     }
@@ -1776,20 +1745,6 @@ pub(crate) fn required_str(
         let primary = keys.first().copied().unwrap_or("value");
         WorkflowError::BadData(format!("{primary} is required"))
     })
-}
-
-/// Validates Node's `TELEGRAM_BOT_TOKEN_REGEX` (`^\d+:[A-Za-z0-9_-]+$`) so a malformed token
-/// can never inject path segments or query strings into the Telegram Bot API URL.
-fn is_valid_telegram_bot_token(token: &str) -> bool {
-    let Some((bot_id, secret)) = token.split_once(':') else {
-        return false;
-    };
-    !bot_id.is_empty()
-        && bot_id.bytes().all(|b| b.is_ascii_digit())
-        && !secret.is_empty()
-        && secret
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 #[cfg(test)]
