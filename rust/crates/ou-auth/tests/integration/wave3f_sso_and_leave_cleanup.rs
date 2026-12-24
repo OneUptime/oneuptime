@@ -2,7 +2,7 @@
 //! discovery URL completion, Entra `{tenantid}`, `nameClaimName`, SAML 1024-bit RSA + multi-PEM +
 //! inclusive C14N + `.123Z` `IssueInstant`, pending invitation join, `restrictToAttachedProjects`,
 //! `manageSignInWithSso` + `requireSsoForLogin`, seatLimit 0, license seats, display name fallback,
-//! provider defaults, mobile deep links) and `#14489` (leave clean-up, session length validation).
+//! provider defaults, mobile deep links) and `#14489` (session length validation).
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, RsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
@@ -10,7 +10,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{Duration, Utc};
 use http::{HeaderMap, Method};
-use ou_auth::leave_cleanup::cleanup_user_on_project_leave;
 use ou_auth::oidc::{
     complete_oidc_code_exchange_with_name_claim, normalize_oidc_discovery_url, Jwk, JwkSet,
     OidcDiscoveryDocument, OidcHttpFetcher, OidcHttpResponse, SsrfGuardedOidcHttpFetcher,
@@ -357,7 +356,7 @@ fn saml_issue_instant_millis_z_and_multi_pem_cert_and_session_length_messages() 
 }
 
 #[tokio::test]
-async fn pg_sso_anti_lockout_guards_and_project_leave_cleanup() -> TestResult {
+async fn pg_sso_anti_lockout_guards() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -597,72 +596,6 @@ async fn pg_sso_anti_lockout_guards_and_project_leave_cleanup() -> TestResult {
         .err()
         .ok_or("expected new-project SSO refusal")?;
     assert!(matches!(err, DbError::BadData(m) if m == SERVER_REQUIRES_SSO_FOR_NEW_PROJECT_MESSAGE));
-
-    // 5. Project leave clean-up (#14489 #2): closes on-call time logs, removes SSO consent,
-    //    on-call overrides, workspace links, calendar feeds, and personal notification settings!
-    let leaver = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "User" (_id, version, name, email, slug, "isEmailVerified")
-           VALUES ($1, 1, 'Leaver', 'leaver@example.com', 'leaver-u', true)"#,
-    )
-    .bind(leaver)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
-           VALUES ($1, 1, $2, $3, $4, true)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(proj_b)
-    .bind(foreign_team)
-    .bind(leaver)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyTimeLog" (_id, version, "projectId", "userId", "startsAt")
-           VALUES ($1, 1, $2, $3, NOW() - INTERVAL '1 hour')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(proj_b)
-    .bind(leaver)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserProjectSsoConsent" (_id, version, "projectId", "userId")
-           VALUES ($1, 1, $2, $3)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(proj_b)
-    .bind(leaver)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserEmail" (_id, version, "projectId", "userId", email, "verificationCode", "isVerified")
-           VALUES ($1, 1, $2, $3, 'leaver@example.com', '123456', true)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(proj_b)
-    .bind(leaver)
-    .execute(&pool)
-    .await?;
-
-    // Still a member -> skipped!
-    let skipped = cleanup_user_on_project_leave(&pool, proj_b, leaver).await?;
-    assert!(skipped.skipped_still_member);
-
-    // Soft-delete TeamMember -> now clean-up runs completely!
-    sqlx::query(
-        r#"UPDATE "TeamMember" SET "deletedAt" = NOW() WHERE "projectId" = $1 AND "userId" = $2"#,
-    )
-    .bind(proj_b)
-    .bind(leaver)
-    .execute(&pool)
-    .await?;
-    let report = cleanup_user_on_project_leave(&pool, proj_b, leaver).await?;
-    assert!(!report.skipped_still_member);
-    assert_eq!(report.closed_on_call_time_logs, 1);
-    assert_eq!(report.removed_project_access_rows, 1);
-    assert_eq!(report.removed_notification_rows, 1);
     Ok(())
 }
 

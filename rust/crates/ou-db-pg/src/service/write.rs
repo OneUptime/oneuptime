@@ -1122,6 +1122,7 @@ impl PgService {
                 hard_delete,
                 props: props.clone(),
                 jobs: delete_by.jobs.clone(),
+                reads: delete_by.reads.clone(),
             })
             .await;
         let affected = match deleted {
