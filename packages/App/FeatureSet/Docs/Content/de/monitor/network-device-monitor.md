@@ -603,7 +603,7 @@ Klicken Sie beim Scan auf **Ergebnisse prüfen**, wählen Sie die Hosts zum Impo
 | Feld | Beschreibung | Pflichtfeld |
 | --- | --- | --- |
 | Scanziel | Die zu scannenden Adressen, in [CIDR- oder Oktettbereichsschreibweise](#schreibweise-des-scanziels). | Ja |
-| Sonde | Die Sonde, die den Scan ausführt. Sie muss den Bereich direkt erreichen. Ein Projekt mit genau einer benutzerdefinierten Sonde beginnt mit dieser. Ein Projekt ohne eigene Sonde erfährt das, mit **Sonde hinzufügen** neben dem Feld. | Ja |
+| Sonde | Die Sonde, die den Scan ausführt. Sie muss den Bereich direkt erreichen. Auf OneUptime Cloud muss es eine eigene sein: Die Sonden von OneUptime im Internet führen keine Scans aus. Ein Projekt mit genau einer benutzerdefinierten Sonde beginnt mit dieser. Ein Projekt ohne eigene Sonde erfährt das, mit **Sonde hinzufügen** neben dem Feld. | Ja |
 | Scanmethode | **ICMP (Ping)** pingt jede Adresse im Bereich an und listet auf, was antwortet, ohne Anmeldedaten: ein [ICMP-Scan](#icmp-scans). **SNMP** pingt ebenfalls und fragt dann jeden antwortenden Host nach Name und Hersteller. Ein neuer Scan beginnt mit **ICMP (Ping)**; **Bearbeiten** ändert das später, und der Scan läuft erneut. | Ja |
 | Anmeldedaten zum Ausprobieren | Der zweite Schritt eines SNMP-Scans: die zu versuchenden Sätze von Anmeldedaten, der Reihe nach. Jeder Host wird mit jedem Satz gefragt, bis einer antwortet, fügen Sie also einen Satz pro Gruppe von Geräten hinzu, die Version und Community oder v3-Benutzer teilen. **Weitere Anmeldedaten hinzufügen** fügt einen hinzu. | Wenn die Methode SNMP ist |
 

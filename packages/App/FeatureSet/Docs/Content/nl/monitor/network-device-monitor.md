@@ -603,7 +603,7 @@ Klik op **Resultaten bekijken** bij de scan, kies de hosts om te importeren en k
 | Veld | Beschrijving | Verplicht |
 | --- | --- | --- |
 | Scandoel | De adressen om te scannen, in [CIDR- of octetbereiknotatie](#notatie-van-het-scandoel). | Ja |
-| Sonde | De sonde die de scan uitvoert. Ze moet het bereik rechtstreeks bereiken. Een project met precies één eigen sonde begint met die sonde. Een project zonder eigen sonde ziet dat, met **Een sonde toevoegen** naast het veld. | Ja |
+| Sonde | De sonde die de scan uitvoert. Ze moet het bereik rechtstreeks bereiken. Op OneUptime Cloud moet het een eigen sonde zijn: de sondes van OneUptime op internet voeren geen scans uit. Een project met precies één eigen sonde begint met die sonde. Een project zonder eigen sonde ziet dat, met **Een sonde toevoegen** naast het veld. | Ja |
 | Scanmethode | **ICMP (ping)** pingt elk adres in het bereik en toont wat antwoordt, zonder inloggegevens: een [ICMP-scan](#icmp-scans). **SNMP** pingt ook en vraagt daarna elke host die antwoordt om zijn naam en leverancier. Een nieuwe scan begint met **ICMP (ping)**; **Bewerken** wijzigt dit later, en de scan wordt opnieuw uitgevoerd. | Ja |
 | Te proberen inloggegevens | De tweede stap van een SNMP-scan: de sets inloggegevens om te proberen, op volgorde. Elke host wordt met elke set gevraagd tot er één antwoordt, dus voeg één set toe per groep apparaten die een versie en community of v3-gebruiker delen. **Meer inloggegevens toevoegen** voegt er een toe. | Als de methode SNMP is |
 

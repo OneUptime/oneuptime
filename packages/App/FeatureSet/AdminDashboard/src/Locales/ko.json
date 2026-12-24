@@ -1253,6 +1253,7 @@
   "People without an account": "계정이 없는 사람",
   "Get one on their first sign-in": "처음 로그인할 때 만들어짐",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "이 제공업체에 연결된 프로젝트에 참여합니다. 연결된 프로젝트가 없으면 먼저 초대받아야 합니다.",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "인터넷에 있는 OneUptime 프로브는 검색 스캔을 실행하지 않습니다. 스캔하려는 네트워크에 있는 자체 프로브를 선택하세요.",
   "Must be invited first": "먼저 초대받아야 함",
   "They are turned away until someone invites them to a project.": "누군가 프로젝트에 초대할 때까지 로그인이 거부됩니다.",
   "Connection": "연결",

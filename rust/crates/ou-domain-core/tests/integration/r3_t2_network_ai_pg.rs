@@ -84,6 +84,15 @@ pub(super) struct TestHarness {
 }
 
 pub(super) async fn build_harness(pool: PgPool, project_id: Uuid) -> TestResult<TestHarness> {
+    build_harness_of(pool, project_id, false).await
+}
+
+/// [`build_harness`], of a server that bills its projects or of one that does not.
+pub(super) async fn build_harness_of(
+    pool: PgPool,
+    project_id: Uuid,
+    billing_enabled: bool,
+) -> TestResult<TestHarness> {
     let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
     resolver.add_project(ProjectAuthState {
         project_id: project_id.to_string(),
@@ -106,7 +115,7 @@ pub(super) async fn build_harness(pool: PgPool, project_id: Uuid) -> TestResult<
     let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
     let cfg = CoreDomainConfig {
         encryption_secret: ENC_SECRET.to_string(),
-        billing_enabled: false,
+        billing_enabled,
         ..CoreDomainConfig::default()
     };
     let mut state = CoreDomainState::with_in_memory_providers(cfg, resolver.clone(), store);
