@@ -266,7 +266,7 @@ impl ChannelDispatcher {
         let receipt = PendingExpoPushReceipt::of(
             &dispatch,
             &self.expo_push_client,
-            &device_token,
+            (device_type, &device_token),
             Utc::now(),
         );
         if let (Some(cache), Some(mut receipt)) = (&self.cache, receipt) {

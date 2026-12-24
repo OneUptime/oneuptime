@@ -22,14 +22,13 @@ use crate::messaging_push::{
 };
 use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
 use crate::push_support::{
-    build_expo_push_client, deactivate_gone_push_device, SinglePushDispatchResult,
-    DEFAULT_PUSH_NOTIFICATION_RELAY_URL, EXPO_DIRECT_RECEIPTS_URL, EXPO_DIRECT_SEND_URL,
-    EXPO_PUSH_PENDING_KEY,
+    build_expo_push_client, classify_push_device_type, deactivate_gone_push_device,
+    PushTransportKind, SinglePushDispatchResult, DEFAULT_PUSH_NOTIFICATION_RELAY_URL,
+    EXPO_DIRECT_RECEIPTS_URL, EXPO_DIRECT_SEND_URL, EXPO_PUSH_PENDING_KEY,
 };
 use crate::push_switch::is_push_turned_off;
-use crate::sending_health::{
-    record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
-};
+use crate::sending_health::record_server_delivery;
+use crate::server_delivery_reports::{push_reports, PushReceiptRead};
 
 const MINUTE_MS: i64 = 60 * 1000;
 /// How long after its push a receipt is looked for.
@@ -69,6 +68,9 @@ pub struct PendingExpoPushReceipt {
     /// What Expo calls the push and its receipt.
     receipt_id: String,
     device_token: String,
+    /// The kind of phone it went to, `ios` or `android`. An older release did not keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_type: Option<String>,
     via: SentVia,
     /// The push relay it went through. The Node release did not keep it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,12 +97,12 @@ pub struct PendingExpoPushReceipt {
 }
 
 impl PendingExpoPushReceipt {
-    /// The receipt to read of the push that `client` sent to `device_token` at `sent_at`. None
-    /// when Expo did not take it, or has no receipt for it.
+    /// The receipt to read of the push that `client` sent at `sent_at` to `device_token`, a phone
+    /// of the kind `device_type`. None when Expo did not take it, or has no receipt for it.
     pub fn of(
         sent: &SinglePushDispatchResult,
         client: &ExpoPushClient,
-        device_token: &str,
+        (device_type, device_token): (Option<&str>, &str),
         sent_at: DateTime<Utc>,
     ) -> Option<Self> {
         let receipt_id = sent.ticket_id.as_deref().map(str::trim);
@@ -109,6 +111,7 @@ impl PendingExpoPushReceipt {
         Some(Self {
             receipt_id: receipt_id.to_owned(),
             device_token: device_token.to_owned(),
+            device_type: kind_of_phone(device_type, device_token).map(str::to_owned),
             via: if is_relay {
                 SentVia::Relay
             } else {
@@ -130,6 +133,15 @@ impl PendingExpoPushReceipt {
         let after = FIRST_LOOK_MS << self.attempts.min(7);
         let at = (self.sent_at + after).max(now_ms + NEXT_LOOK_MS);
         (at <= self.sent_at + EXPO_KEEPS_MS).then_some(at)
+    }
+}
+
+fn kind_of_phone(device_type: Option<&str>, device_token: &str) -> Option<&'static str> {
+    let device_type = device_type.filter(|kind| !kind.trim().is_empty())?;
+    match classify_push_device_type(Some(device_type), device_token) {
+        PushTransportKind::ExpoIos => Some("ios"),
+        PushTransportKind::ExpoAndroid => Some("android"),
+        PushTransportKind::WebPush | PushTransportKind::UnifiedPush => None,
     }
 }
 
@@ -299,6 +311,7 @@ pub async fn read_due_expo_push_receipts(
 ) -> Result<ExpoReceiptSweepSummary, String> {
     let started = Instant::now();
     let mut summary = ExpoReceiptSweepSummary::default();
+    let sends_through_relay = expo_access_token.is_none_or(|token| token.trim().is_empty());
     let is_push_off = is_push_turned_off(pool).await;
     if is_push_off.map_err(|error| error.to_string())? {
         return Ok(summary);
@@ -333,22 +346,32 @@ pub async fn read_due_expo_push_receipts(
                     expo_access_token.map(str::to_owned),
                 ),
             };
-            let again = read_receipts(pool, service, &client, receipts, &mut summary).await;
+            let is_as_now = client.is_relay() == sends_through_relay;
+            let (again, read) = read_receipts(pool, service, &client, receipts, &mut summary).await;
             summary.again += queue.look_again(again, now).await;
+            // How pushes went that were sent another way than the server's are now says nothing
+            // of these.
+            if is_as_now {
+                for report in push_reports(&read, sends_through_relay) {
+                    if let Err(error) = record_server_delivery(pool, &report).await {
+                        tracing::warn!(%error, "Whether the server's pushes arrive could not be written down.");
+                    }
+                }
+            }
         }
     }
     Ok(summary)
 }
 
-/// Reads the receipts of `pushes` from `client` and writes down what they say. The ones to be read
-/// again later.
+/// Reads the receipts of `pushes` from `client` and writes down what they say of each push. The
+/// ones to be read again later, and what the others say of the server's pushes.
 async fn read_receipts(
     pool: &PgPool,
     service: &PgService,
     client: &ExpoPushClient,
     pushes: Vec<PendingExpoPushReceipt>,
     summary: &mut ExpoReceiptSweepSummary,
-) -> Vec<PendingExpoPushReceipt> {
+) -> (Vec<PendingExpoPushReceipt>, Vec<PushReceiptRead>) {
     let ids: Vec<String> = pushes.iter().map(|push| push.receipt_id.clone()).collect();
     let receipts = match client.poll_receipts(&ids).await {
         Ok(receipts) => receipts,
@@ -358,18 +381,18 @@ async fn read_receipts(
             ..
         }) if client.is_relay() => {
             tracing::warn!("The push relay (PUSH_NOTIFICATION_RELAY_URL) does not answer receipts, so whether the {} pushes it took were delivered is not known.", ids.len());
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         Err(error) => {
             tracing::warn!(%error, "The receipts of {} pushes to phones cannot be read now; they are looked for again later.", ids.len());
-            return pushes;
+            return (pushes, Vec::new());
         }
     };
     let receipts: BTreeMap<&str, &ExpoPushReceipt> = receipts
         .iter()
         .map(|receipt| (receipt.ticket_id.as_str(), receipt))
         .collect();
-    let mut again = Vec::new();
+    let (mut again, mut read) = (Vec::new(), Vec::new());
     for push in pushes {
         let Some(receipt) = receipts.get(push.receipt_id.as_str()) else {
             again.push(push);
@@ -386,11 +409,15 @@ async fn read_receipts(
                 push.user_on_call_log_timeline_id.is_some(),
                 push.project_id.map(|id| id.to_string()).as_deref(),
             );
+            read.push(PushReceiptRead {
+                device_type: push.device_type.clone(),
+                sent_at: push.sent_at,
+                is_delivered,
+                code: receipt.error_code.clone(),
+            });
         }
         if is_delivered {
             summary.delivered += 1;
-            let went = ServerSendingOutcome::success(ServerSendingChannel::Push);
-            tell_the_servers_health(pool, &went).await;
             continue;
         }
         summary.errors += 1;
@@ -399,23 +426,14 @@ async fn read_receipts(
             &format!("Push notification was not delivered ({code})."),
             500,
         );
-        match code {
-            EXPO_DEVICE_NOT_REGISTERED => {
-                let sent_at = DateTime::from_timestamp_millis(push.sent_at);
-                match deactivate_gone_push_device(pool, &push.device_token, sent_at).await {
-                    Ok(devices) => summary.devices_unverified += devices,
-                    Err(error) => {
-                        tracing::warn!(%error, "A phone that has no app any more could not be marked.");
-                    }
+        if code == EXPO_DEVICE_NOT_REGISTERED {
+            let sent_at = DateTime::from_timestamp_millis(push.sent_at);
+            match deactivate_gone_push_device(pool, &push.device_token, sent_at).await {
+                Ok(devices) => summary.devices_unverified += devices,
+                Err(error) => {
+                    tracing::warn!(%error, "A phone that has no app any more could not be marked.");
                 }
             }
-            "InvalidCredentials" | "MismatchSenderId" | "InvalidProviderToken" => {
-                let code = Some(code.to_owned());
-                let refused =
-                    ServerSendingOutcome::failure(ServerSendingChannel::Push, why.clone(), code);
-                tell_the_servers_health(pool, &refused).await;
-            }
-            _ => {}
         }
         if let Err(error) = write_not_delivered(pool, service, &push, &why).await {
             tracing::warn!(%error, "That a push did not reach its phone could not be written down; its receipt is read again later.");
@@ -425,13 +443,7 @@ async fn read_receipts(
             });
         }
     }
-    again
-}
-
-async fn tell_the_servers_health(pool: &PgPool, outcome: &ServerSendingOutcome) {
-    if let Err(error) = record_server_sending_outcome(pool, outcome).await {
-        tracing::warn!(%error, "How the server's pushes go could not be written down.");
-    }
+    (again, read)
 }
 
 /// Writes on the log of a push and on its on-call page that it did not reach the phone, where they
@@ -477,6 +489,7 @@ mod tests {
         PendingExpoPushReceipt {
             receipt_id,
             device_token: "ExponentPushToken[ada]".to_owned(),
+            device_type: Some("ios".to_owned()),
             via: SentVia::Expo,
             relay_url: None,
             sent_at,

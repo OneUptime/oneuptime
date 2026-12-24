@@ -126,6 +126,8 @@ Cloud- und lokale Anbieter melden den asynchronen Zustellungsstatus sowie intera
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Nicht zutreffend | `/notification/call/sip-status-callback/<id>/<token>` |
 
+Das Admin Dashboard liest diese Meldungen für den eigenen Anbieter des Servers. Wurden innerhalb einer Stunde fünf SMS an drei oder mehr Nummern nicht zugestellt, obwohl der Anbieter sie angenommen hat, meldet es, dass SMS fehlschlagen, bis eine SMS von derselben Nummer zugestellt wird. Anrufe, die nicht verbunden werden konnten, zählen genauso. Bei Twilio zählt auch der Fehlercode: siehe [Zustellung und Callbacks getrennt testen](/docs/self-hosted/twilio-integration#4-zustellung-und-callbacks-getrennt-testen).
+
 ## Nächste Schritte
 
 :::cards

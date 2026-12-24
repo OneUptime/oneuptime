@@ -24,6 +24,7 @@
 //! `GlobalConfigService.onUpdateSuccess` announces it.
 
 use super::{at, failed, flag, ms_of, uuid_text, PgCoreStore};
+use crate::files_settings::is_channel_failing;
 use crate::state::{
     GlobalConfigState, GlobalConfigStore, ServerAlertDestination, ServerEmailLogEntry,
 };
@@ -96,12 +97,12 @@ fn say_sms_and_calls(config: &mut GlobalConfigState, telephony: &ServerTelephony
     config.sms_set_up_problem = telephony.set_up_problem(false);
     config.call_set_up_problem = telephony.set_up_problem(true);
     let health = config.server_sending_health.as_ref();
-    // Set up, and not refused before it ever sent.
+    // Set up, and not failing before it ever sent.
     let can_send = |channel: &str, problem: Option<&str>| {
-        let entry = health.and_then(|health| health.get(channel));
+        let entry = health.and_then(|health| health.get(channel)?.as_object());
         let said = |field: &str| non_empty_str(entry?.get(field)?.as_str());
         let has_worked = said("lastWorkedAt").or_else(|| said("lastSucceededAt"));
-        problem.is_none() && (has_worked.is_some() || said("failingSince").is_none())
+        problem.is_none() && (has_worked.is_some() || !is_channel_failing(entry))
     };
     config.twilio_configured = can_send("sms", config.sms_set_up_problem.as_deref())
         || can_send("call", config.call_set_up_problem.as_deref());
@@ -1041,18 +1042,25 @@ mod tests {
             assert_eq!(shown.twilio_configured, sends.contains(&true), "{name}");
         }
 
-        // One that was refused ever since it was set up is offered to nobody.
+        // One that fails ever since it was set up is offered to nobody.
         let gateway = json!({
             "callAndSmsProvider": "Gateway",
             "callAndSmsGatewayUrl": "https://gateway.example.com/hook",
         });
         save_server_telephony(&pool, &gateway).await?;
         let refused = json!({ "failingSince": "2026-12-18T10:00:00Z" });
+        let credentials_refused = json!({ "credentialsProblem": "HTTP 401" });
+        let not_delivered = json!({ "deliveryFailingSince": "2026-12-18T10:00:00Z" });
         let refused_lately = json!({
             "failingSince": "2026-12-18T10:00:00Z", "lastWorkedAt": "2026-12-18T09:00:00Z",
         });
         let store = PgCoreStore::new(pool.clone()).with_env(&EnvSource::new());
-        for (calls, is_offered) in [(&refused, false), (&refused_lately, true)] {
+        for (calls, is_offered) in [
+            (&refused, false),
+            (&credentials_refused, false),
+            (&not_delivered, false),
+            (&refused_lately, true),
+        ] {
             sqlx::query(r#"UPDATE "GlobalConfig" SET "serverSendingHealth" = $2 WHERE "_id" = $1"#)
                 .bind(Uuid::nil())
                 .bind(json!({ "sms": refused, "call": calls }))

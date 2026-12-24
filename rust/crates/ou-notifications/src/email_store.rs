@@ -150,7 +150,7 @@ const PROJECT_SMTP_CONFIG_COLUMNS: [&str; 26] = [
 const PROJECT_SMTP_CONFIG_EXTRA_COLUMNS: [&str; 2] = ["postmarkServerToken", "resendApiKey"];
 
 /// The `GlobalConfig` columns the email settings are read from.
-const SETTINGS_COLUMNS: [&str; 35] = [
+pub(crate) const SETTINGS_COLUMNS: [&str; 35] = [
     "emailServerType",
     "isSMTPSecure",
     "smtpTransportType",

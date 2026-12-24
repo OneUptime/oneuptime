@@ -126,6 +126,8 @@ Cloud- en lokale providers rapporteren asynchrone afleverstatussen en interactie
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Niet van toepassing | `/notification/call/sip-status-callback/<id>/<token>` |
 
+Het Admin Dashboard leest deze meldingen voor de eigen provider van de server. Zijn er binnen een uur vijf sms'en naar drie of meer nummers niet afgeleverd, hoewel de provider ze heeft aangenomen, dan zegt het dat sms mislukt, totdat een sms van hetzelfde nummer is afgeleverd. Oproepen die niet tot stand kwamen, tellen op dezelfde manier mee. Bij Twilio telt ook de foutcode: zie [Test aflevering en callbacks afzonderlijk](/docs/self-hosted/twilio-integration#4-test-aflevering-en-callbacks-afzonderlijk).
+
 ## Volgende stappen
 
 :::cards

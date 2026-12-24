@@ -305,16 +305,16 @@ pub async fn apply_smpp_delivery_receipt(
         return Ok(false);
     };
     let error_code = receipt.err.as_deref().filter(|err| *err != "000");
-    let status_message = format!(
-        "SMPP delivery receipt: {}{}. Message ID: {}",
+    let code = error_code.map(|err| format!(" (err: {err})"));
+    let said = format!(
+        "SMPP delivery receipt: {}{}",
         receipt.stat,
-        error_code
-            .map(|err| format!(" (err: {err})"))
-            .unwrap_or_default(),
-        receipt.message_id
+        code.unwrap_or_default()
     );
+    let status_message = format!("{said}. Message ID: {}", receipt.message_id);
     let report = ProviderReport {
         message: Some(&status_message),
+        why: Some(&said),
         error_code,
         ..ProviderReport::new(receipt.status, DeliveryProvider::Smpp, config)
     };

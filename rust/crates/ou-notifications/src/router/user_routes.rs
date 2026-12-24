@@ -638,7 +638,8 @@ async fn send_server_test(
     server_test_answer(&match (refusal, at_twilio) {
         (Some(why), _) => answer.refused(&why),
         (None, Some((twilio, sid))) => {
-            with_how_the_sms_ended(answer, &twilio, &sid, state.sms_delivery_wait).await
+            let store = state.data_store.as_deref();
+            with_how_the_sms_ended(answer, &twilio, &sid, state.sms_delivery_wait, store).await
         }
         (None, None) => answer,
     })

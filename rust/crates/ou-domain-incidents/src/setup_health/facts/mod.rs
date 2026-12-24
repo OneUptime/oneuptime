@@ -22,20 +22,16 @@ pub(super) use crate::state::{DomainError, IncidentsDomainState};
 pub(super) use crate::who_is_told::context::ServerSettings;
 pub(super) use crate::who_is_told::resolve::{read_chain_monitors, resolve_project, ProjectChains};
 pub(super) use chrono::{DateTime, Duration, Utc};
-pub(super) use hmac::{Hmac, Mac};
 pub(super) use ou_config::EnvSource;
 use ou_db_pg::product_usage::read_product_usage;
 pub(super) use ou_db_pg::server_products::ProductKey;
 pub(super) use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-pub(super) use ou_notifications::email_settings::{
-    read_server_email_environment, ServerEmailEnvironmentReading, ServerEmailSettings,
-    SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
+use ou_notifications::sending_health::ServerSendingChannel;
+use ou_notifications::sending_settings::mark_of_settings;
 pub(super) use serde_json::Value;
-pub(super) use sha2::Sha256;
 pub(super) use sqlx::postgres::PgRow;
 pub(super) use sqlx::{PgPool, Row};
-pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
+pub(super) use std::collections::{HashMap, HashSet};
 pub(super) use std::future::Future;
 pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
@@ -749,207 +745,7 @@ async fn read_active_products(
 // Server email (self-hosted)
 // ============================================================================
 
-/// The columns each email server type is sent with (`SERVER_EMAIL_TYPE_COLUMNS`), and the
-/// choices they fall back to (`EMAIL_CHOICE_DEFAULTS`).
-fn email_type_columns(server_type: &str) -> &'static [(&'static str, &'static str)] {
-    match server_type {
-        "Sendgrid" => &[
-            ("sendgridApiKey", ""),
-            ("sendgridFromEmail", ""),
-            ("sendgridFromName", ""),
-        ],
-        "Amazon SES" => &[
-            ("amazonSesAuthenticationType", "Access Key"),
-            ("amazonSesAccessKeyId", ""),
-            ("amazonSesSecretAccessKey", ""),
-            ("amazonSesRegion", ""),
-            ("amazonSesFromEmail", ""),
-            ("amazonSesFromName", ""),
-        ],
-        "Mailgun" => &[
-            ("mailgunApiKey", ""),
-            ("mailgunDomain", ""),
-            ("mailgunRegion", "US"),
-            ("mailgunFromEmail", ""),
-            ("mailgunFromName", ""),
-        ],
-        "Postmark" => &[
-            ("postmarkServerToken", ""),
-            ("postmarkFromEmail", ""),
-            ("postmarkFromName", ""),
-        ],
-        "Resend" => &[
-            ("resendApiKey", ""),
-            ("resendFromEmail", ""),
-            ("resendFromName", ""),
-        ],
-        _ => &[
-            ("smtpTransportType", "SMTP"),
-            ("smtpHost", ""),
-            ("smtpPort", ""),
-            ("isSMTPSecure", "false"),
-            ("smtpAuthType", "Username and Password"),
-            ("smtpUsername", ""),
-            ("smtpPassword", ""),
-            ("smtpOAuthProviderType", "Client Credentials"),
-            ("smtpClientId", ""),
-            ("smtpClientSecret", ""),
-            ("smtpTokenUrl", ""),
-            ("smtpScope", ""),
-            ("smtpFromEmail", ""),
-            ("smtpFromName", ""),
-        ],
-    }
-}
-
-/// Email settings as a list of texts (`ServerSendingSettings.describeEmailSettings`): the Email
-/// Server Type - Custom SMTP when none is picked - and each column that type sends with, a
-/// choice left empty as the one the senders take for it. `None` is settings that send nothing.
-fn describe_email_settings(columns: Option<&HashMap<&'static str, Option<String>>>) -> Vec<String> {
-    let Some(columns) = columns else {
-        return vec!["email".to_string(), "sends-nothing".to_string()];
-    };
-    let written = |column: &str| columns.get(column).cloned().flatten().unwrap_or_default();
-    let server_type = Some(written("emailServerType"))
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "Custom SMTP".to_string());
-    let known_type = [
-        "Sendgrid",
-        "Custom SMTP",
-        "Amazon SES",
-        "Mailgun",
-        "Postmark",
-        "Resend",
-    ]
-    .contains(&server_type.as_str());
-    let type_columns = email_type_columns(if known_type {
-        &server_type
-    } else {
-        "Custom SMTP"
-    });
-    let mut parts = vec!["email".to_string(), server_type];
-    for (column, default) in type_columns {
-        let value = written(column);
-        parts.push(if value.is_empty() {
-            (*default).to_string()
-        } else {
-            value
-        });
-    }
-    parts
-}
-
-/// A keyed hash of settings described as `parts` (`ServerSendingSettings.fingerprint`): each
-/// part length-prefixed, so no two settings read alike, under the server's encryption secret.
-fn settings_fingerprint(parts: &[String], secret: &str) -> Option<String> {
-    let message: String = std::iter::once("server-sending-settings:v1")
-        .chain(parts.iter().map(String::as_str))
-        .map(|part| format!("{}:{part}", part.encode_utf16().count()))
-        .collect();
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
-    mac.update(message.as_bytes());
-    Some(hex::encode(mac.finalize().into_bytes()))
-}
-
-/// The saved settings' fingerprint (`ServerSendingSettings.fingerprint` of
-/// `describeEmailSettings`): what a recorded failure says it was learned with.
-fn email_settings_fingerprint(
-    columns: &HashMap<&'static str, Option<String>>,
-    secret: &str,
-) -> Option<String> {
-    settings_fingerprint(&describe_email_settings(Some(columns)), secret)
-}
-
-/// The email columns of the settings the `GLOBAL_EMAIL_` variables give, as text, the way the
-/// saved row's are read: `describeEmailSettings` reads settings alike wherever they were set.
-fn environment_columns(settings: &ServerEmailSettings) -> HashMap<&'static str, Option<String>> {
-    let text = |value: &Option<String>| value.clone();
-    HashMap::from([
-        ("emailServerType", text(&settings.email_server_type)),
-        ("smtpTransportType", text(&settings.smtp_transport_type)),
-        ("smtpHost", text(&settings.smtp_host)),
-        ("smtpPort", settings.smtp_port.map(|port| port.to_string())),
-        (
-            "isSMTPSecure",
-            settings.is_smtp_secure.map(|secure| secure.to_string()),
-        ),
-        ("smtpAuthType", text(&settings.smtp_auth_type)),
-        ("smtpUsername", text(&settings.smtp_username)),
-        ("smtpPassword", text(&settings.smtp_password)),
-        (
-            "smtpOAuthProviderType",
-            text(&settings.smtp_oauth_provider_type),
-        ),
-        ("smtpClientId", text(&settings.smtp_client_id)),
-        ("smtpClientSecret", text(&settings.smtp_client_secret)),
-        ("smtpTokenUrl", text(&settings.smtp_token_url)),
-        ("smtpScope", text(&settings.smtp_scope)),
-        ("smtpFromEmail", text(&settings.smtp_from_email)),
-        ("smtpFromName", text(&settings.smtp_from_name)),
-        ("sendgridApiKey", text(&settings.sendgrid_api_key)),
-        ("sendgridFromEmail", text(&settings.sendgrid_from_email)),
-        ("sendgridFromName", text(&settings.sendgrid_from_name)),
-        (
-            "amazonSesAuthenticationType",
-            text(&settings.amazon_ses_authentication_type),
-        ),
-        (
-            "amazonSesAccessKeyId",
-            text(&settings.amazon_ses_access_key_id),
-        ),
-        (
-            "amazonSesSecretAccessKey",
-            text(&settings.amazon_ses_secret_access_key),
-        ),
-        ("amazonSesRegion", text(&settings.amazon_ses_region)),
-        ("amazonSesFromEmail", text(&settings.amazon_ses_from_email)),
-        ("amazonSesFromName", text(&settings.amazon_ses_from_name)),
-        ("mailgunApiKey", text(&settings.mailgun_api_key)),
-        ("mailgunDomain", text(&settings.mailgun_domain)),
-        ("mailgunRegion", text(&settings.mailgun_region)),
-        ("mailgunFromEmail", text(&settings.mailgun_from_email)),
-        ("mailgunFromName", text(&settings.mailgun_from_name)),
-        ("postmarkServerToken", text(&settings.postmark_server_token)),
-        ("postmarkFromEmail", text(&settings.postmark_from_email)),
-        ("postmarkFromName", text(&settings.postmark_from_name)),
-        ("resendApiKey", text(&settings.resend_api_key)),
-        ("resendFromEmail", text(&settings.resend_from_email)),
-        ("resendFromName", text(&settings.resend_from_name)),
-    ])
-}
-
-/// What the `GLOBAL_EMAIL_` variables in the server's environment say
-/// (`ServerEmailEnvironment.read(process.env)`).
-fn read_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReading {
-    let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-        .iter()
-        .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
-        .collect();
-    read_server_email_environment(&values)
-}
-
-/// The fingerprint of the settings the server sends email with now (`getEmailFingerprints`'s
-/// `current`, of `toServerEmailSettings`): those the `GLOBAL_EMAIL_` variables give once
-/// `GLOBAL_EMAIL_SERVER_TYPE` is set - settings that send nothing while something is wrong
-/// with them - else the saved ones, no row being one that holds nothing.
-fn current_email_fingerprint(
-    saved: Option<&HashMap<&'static str, Option<String>>>,
-    environment: &ServerEmailEnvironmentReading,
-    secret: &str,
-) -> Option<String> {
-    let nothing_saved = HashMap::new();
-    if !environment.is_set {
-        return email_settings_fingerprint(saved.unwrap_or(&nothing_saved), secret);
-    }
-    let set = environment
-        .settings
-        .as_ref()
-        .filter(|_| environment.is_usable())
-        .map(environment_columns);
-    settings_fingerprint(&describe_email_settings(set.as_ref()), secret)
-}
-
-/// The `GlobalConfig` columns the email setup and its fingerprint are read from.
+/// The `GlobalConfig` columns the email setup is read from.
 const EMAIL_COLUMNS: [&str; 35] = [
     "emailServerType",
     "smtpTransportType",
@@ -1118,28 +914,29 @@ pub(crate) async fn read_server_can_send_email(
         return Some(true);
     }
     // Only a failure learned with the settings the server sends with now counts
-    // (`getCurrentEntry`): Node marks what it remembers with their fingerprint.
+    // (`getCurrentEntry`): what it remembers is marked with them.
     let learned_with = entry
         .get("settingsFingerprint")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|fingerprint| !fingerprint.is_empty() && fingerprint.len() <= 128);
     let Some(learned_with) = learned_with else {
-        // Unmarked. Node read such an entry as learned with the saved settings, written
-        // before it marked what it remembered; this server writes every entry unmarked, with
-        // the settings it sends with now - the `GLOBAL_EMAIL_` variables' once they are set
-        // (`ou_workers::executors::server_sending_states` reads them as they are too). Read as
-        // the saved settings', a failure the variables' settings met would say email works.
+        // From before the server marked what it remembers. It is marked, or forgotten, when the
+        // server starts; until then the failure stands.
         return Some(false);
     };
-    let environment = read_email_environment(env);
-    let current = current_email_fingerprint(
-        row.as_ref().map(|(columns, _)| columns),
-        &environment,
-        secret,
-    );
-    // Learned with other settings, it is read as nothing remembered of these: untested.
-    Some(!current.is_none_or(|current| current == learned_with))
+    let mut env = env.clone();
+    env.set("ENCRYPTION_SECRET", secret);
+    match mark_of_settings(pool, &env, ServerSendingChannel::Email).await {
+        // Learned with other settings, it is read as nothing remembered of these: untested.
+        Ok(now) => Some(now.as_deref() != Some(learned_with)),
+        Err(error) => {
+            tracing::debug!(
+                "Setup health could not read what the server sends email with: {error}"
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]

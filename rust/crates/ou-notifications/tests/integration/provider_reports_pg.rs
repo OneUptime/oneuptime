@@ -13,6 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::DeliveryConfig;
+use ou_http_kit::sign_oneuptime_webhook;
 use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::alt_callbacks::StoreSmppReceipts;
 use ou_notifications::router::{
@@ -356,6 +357,57 @@ impl Installation {
         Ok(report.post_to(&self.app).await?.status)
     }
 
+    /// What Meta reports of a WhatsApp message that went to `to`.
+    async fn hears_from_meta(&self, project: Uuid, to: &str, mut report: Value) -> TestResult {
+        let message = format!("wamid.{}", Uuid::new_v4().simple());
+        sqlx::query(
+            r#"INSERT INTO "WhatsAppLog" ("projectId", "toNumber", "status", "whatsAppMessageId", "version")
+               VALUES ($1, $2, 'Sent', $3, 1)"#,
+        )
+        .bind(project)
+        .bind(to)
+        .bind(&message)
+        .execute(&self.pool)
+        .await?;
+        report["id"] = json!(message);
+        report["recipient_id"] = json!(to.trim_start_matches('+'));
+        let event = json!({ "entry": [{ "changes": [{ "value": { "statuses": [report] } }] }] });
+        let event = event.to_string();
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/notification/whatsapp/webhook")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                "x-hub-signature-256",
+                sign_oneuptime_webhook(SECRET, event.as_bytes()),
+            )
+            .body(Body::from(event))?;
+        let reply = send(&self.app, request).await?;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+        Ok(())
+    }
+
+    /// What Postmark reports of an email.
+    async fn hears_from_postmark(&self, event: Value) -> Result<StatusCode, BoxError> {
+        let credentials = STANDARD.encode(format!("postmark:{SECRET}"));
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/notification/email/events/postmark")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Basic {credentials}"))
+            .body(Body::from(event.to_string()))?;
+        Ok(send(&self.app, request).await?.status)
+    }
+
+    /// What the server knows of its own `channel`.
+    async fn knows_of(&self, channel: &str) -> Result<Value, BoxError> {
+        let query = r#"SELECT COALESCE("serverSendingHealth" -> $1, 'null') FROM "GlobalConfig""#;
+        Ok(sqlx::query_scalar(query)
+            .bind(channel)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     /// What the log of `message` says, and its page.
     async fn says(&self, message: Paged) -> Result<[Option<String>; 2], BoxError> {
         let table = log_table(message.is_call);
@@ -660,16 +712,7 @@ async fn a_bounce_the_database_did_not_take_is_taken_when_it_comes_again() -> Te
         "MessageID": "message-1", "Email": "ada@example.com",
         "Description": "The mailbox does not exist.",
     });
-    let credentials = STANDARD.encode(format!("postmark:{SECRET}"));
-    let arrives = || async {
-        let request = Request::builder()
-            .method("POST")
-            .uri("/api/notification/email/events/postmark")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::AUTHORIZATION, format!("Basic {credentials}"))
-            .body(Body::from(bounce.to_string()))?;
-        Ok::<_, BoxError>(send(&installation.app, request).await?.status)
-    };
+    let arrives = || installation.hears_from_postmark(bounce.clone());
     let says = || async {
         let log: Option<String> =
             sqlx::query_scalar(r#"SELECT "status" FROM "EmailLog" WHERE "_id" = $1"#)
@@ -705,5 +748,119 @@ async fn a_bounce_the_database_did_not_take_is_taken_when_it_comes_again() -> Te
             [Some("Bounced"), Some("Error")]
         );
     }
+    Ok(())
+}
+
+/// The server's own business account is locked: every admin is told so with the first message, and
+/// until one arrives. A number without WhatsApp is that number's.
+#[tokio::test]
+async fn what_meta_reports_says_how_the_servers_whatsapp_is() -> TestResult {
+    let Some(installation) = Installation::new().await? else {
+        return Ok(());
+    };
+    let [project, user, page] = std::array::from_fn(|_| Uuid::new_v4());
+    seed_page(&installation.pool, project, user, page).await?;
+    let failed = |code: u32, title: &str| {
+        let error = json!({ "code": code, "title": title });
+        json!({ "status": "failed", "errors": [error] })
+    };
+    for (to, report, fails_with) in [
+        (
+            "+14155550101",
+            failed(131_026, "Message undeliverable"),
+            None,
+        ),
+        (
+            "+14155550102",
+            failed(131_031, "Business Account locked"),
+            Some("Meta error 131031: Meta has locked the WhatsApp Business account."),
+        ),
+        // One that is on its way has not arrived.
+        (
+            "+14155550103",
+            json!({ "status": "sent" }),
+            Some("Meta error 131031: Meta has locked the WhatsApp Business account."),
+        ),
+        ("+14155550104", json!({ "status": "delivered" }), None),
+    ] {
+        installation.hears_from_meta(project, to, report).await?;
+        let known = installation.knows_of("whatsapp").await?;
+        let fails = known["deliveryFailingSince"].as_str();
+        assert_eq!(fails.is_some(), fails_with.is_some(), "{to}: {known}");
+        assert_eq!(known["lastDeliveryFailure"].as_str(), fails_with, "{to}");
+        let not_reached = &known["recipientRefusals"];
+        assert_eq!(not_reached.as_array().map(Vec::len), Some(1), "{known}");
+        assert_eq!(not_reached[0]["recipient"], "+14155550101");
+    }
+    Ok(())
+}
+
+/// An address whose mail server refuses an email is listed with those the server could not reach,
+/// until an email arrives there. An invitation has no log. An email that went out through the mail
+/// server of a project says nothing of the server's.
+#[tokio::test]
+async fn a_bounce_says_which_address_the_servers_email_does_not_reach() -> TestResult {
+    let Some(installation) = Installation::new().await? else {
+        return Ok(());
+    };
+    let [project, user, page, mail_server] = std::array::from_fn(|_| Uuid::new_v4());
+    seed_page(&installation.pool, project, user, page).await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectSMTPConfig" ("_id", "projectId", "name", "slug", "fromEmail", "fromName", "version")
+           VALUES ($1, $2, 'Theirs', 'theirs', 'ops@example.com', 'Ops', 1)"#,
+    )
+    .bind(mail_server)
+    .bind(project)
+    .execute(&installation.pool)
+    .await?;
+    for (message, through) in [("logged", None), ("theirs", Some(mail_server))] {
+        sqlx::query(
+            r#"INSERT INTO "EmailLog" ("projectId", "toEmail", "subject", "status", "providerMessageId", "projectSmtpConfigId", "version")
+               VALUES ($1, $2, 'Disk full', 'Success', $3, $4, 1)"#,
+        )
+        .bind(project)
+        .bind(format!("{message}@example.com"))
+        .bind(message)
+        .bind(through)
+        .execute(&installation.pool)
+        .await?;
+    }
+    let messages = ["logged", "invitation", "theirs"];
+    for message in messages {
+        let bounced = json!({
+            "RecordType": "Bounce", "Type": "HardBounce", "TypeCode": 1, "MessageID": message,
+            "Email": format!("{message}@example.com"),
+            "Description": "The mailbox does not exist.",
+        });
+        let status = installation.hears_from_postmark(bounced).await?;
+        assert_eq!(status, StatusCode::OK, "{message}");
+    }
+    let known = installation.knows_of("email").await?;
+    let not_reached = known["recipientRefusals"].as_array().cloned();
+    let not_reached = not_reached.unwrap_or_default();
+    let who: Vec<&str> = not_reached
+        .iter()
+        .filter_map(|refusal| refusal["recipient"].as_str())
+        .collect();
+    assert_eq!(who, ["invitation@example.com", "logged@example.com"]);
+    for refusal in &not_reached {
+        let why = refusal["reason"].as_str().unwrap_or_default();
+        let refused = "The recipient's mail server refused the email for good: ";
+        assert!(why.starts_with(refused), "{why}");
+        assert!(why.ends_with("The mailbox does not exist."), "{why}");
+    }
+    assert!(known.get("deliveryFailingSince").is_none(), "{known}");
+
+    for message in ["another", "invitation"] {
+        let arrived = json!({
+            "RecordType": "Delivery", "MessageID": format!("{message}, again"),
+            "Recipient": format!("{message}@example.com"),
+        });
+        installation.hears_from_postmark(arrived).await?;
+    }
+    let known = installation.knows_of("email").await?;
+    let left = &known["recipientRefusals"];
+    assert_eq!(left.as_array().map(Vec::len), Some(1), "{known}");
+    assert_eq!(left[0]["recipient"], "logged@example.com");
     Ok(())
 }

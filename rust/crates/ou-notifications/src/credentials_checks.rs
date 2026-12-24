@@ -32,7 +32,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
+use ou_config::EnvSource;
 // What Meta's codes mean: the Delivery page's words too, kept below every sender.
 use ou_delivery_ledger::reason::WHATSAPP_CODE_MEANINGS;
 use ou_runtime::job_places::WaitsOutside;
@@ -46,7 +47,9 @@ use crate::email::HttpMailApi;
 use crate::email_providers::encode_uri_component;
 use crate::messaging_push::{non_redirecting_client, WHATSAPP_GRAPH_API_VERSION};
 use crate::no_answer::not_reached;
-use crate::sending_health::ServerSendingChannel;
+use crate::sending_entry::{iso, read_date};
+use crate::sending_health::{entry_for, put_entry, ServerSendingChannel};
+use crate::sending_settings::mark_of_settings;
 use crate::twilio_errors::describe_twilio_code;
 use crate::voice_sms::server_twilio_http_client;
 
@@ -155,19 +158,6 @@ impl CredentialsCheckOutcome {
 // What a channel's entry keeps of the checks (`ServerCredentialsCheck`)
 // ============================================================================
 
-/// A date as Node writes one (`toISOString`).
-fn iso(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-/// A stored date, read whole: anything that is not one is no date.
-fn read_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    let text = value?.as_str()?.trim();
-    DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|at| at.with_timezone(&Utc))
-}
-
 /// Words on one line, at most [`MAX_SERVER_CREDENTIALS_REASON_LENGTH`] UTF-16 units of them
 /// (`readReason`); none for text with nothing in it.
 fn read_reason(value: Option<&str>) -> Option<String> {
@@ -267,18 +257,24 @@ pub fn is_due(entry: Option<&Map<String, Value>>, now: DateTime<Utc>) -> bool {
 }
 
 /// Writes down what a check of the credentials found on each channel it speaks for - SMS and
-/// calls share their Twilio account - read fresh under the row's lock, as a send's outcome is
-/// written (`ServerSendingStatus.recordCredentialsCheck`). Not when `settings_unchanged`, asked
+/// calls share their Twilio account - read fresh under the row's lock and marked with the
+/// settings, as a send's outcome is (`ServerSendingStatus.recordCredentialsCheck`). Not when
+/// `settings_unchanged`, asked
 /// once the row is locked, says the settings checked are no longer the ones the channels send
 /// with: the check says nothing of the new ones, which the next check asks about. A save made
 /// meanwhile waits for the lock, and then forgets what was written. Whether it wrote.
 pub async fn record_credentials_check(
     pool: &PgPool,
+    env: &EnvSource,
     channels: &[ServerSendingChannel],
     outcome: &CredentialsCheckOutcome,
     now: DateTime<Utc>,
     settings_unchanged: impl Future<Output = bool>,
 ) -> Result<bool, sqlx::Error> {
+    let mut marks = Vec::new();
+    for &channel in channels {
+        marks.push((channel, mark_of_settings(pool, env, channel).await?));
+    }
     let mut tx = pool.begin().await?;
     let existing: Option<Option<Value>> = sqlx::query_scalar(
         r#"SELECT "serverSendingHealth"
@@ -301,15 +297,10 @@ pub async fn record_credentials_check(
         Some(Value::Object(health)) => health,
         _ => Map::new(),
     };
-    for channel in channels {
-        let entry = match health.get(channel.key()) {
-            Some(Value::Object(entry)) => entry.clone(),
-            _ => Map::new(),
-        };
-        health.insert(
-            channel.key().to_owned(),
-            Value::Object(with_checked(&entry, outcome, now)),
-        );
+    for (channel, mark) in marks {
+        let entry = entry_for(&health, channel, mark.as_deref());
+        let entry = with_checked(&entry, outcome, now);
+        put_entry(&mut health, channel, entry, mark.as_deref());
     }
     sqlx::query(
         r#"UPDATE "GlobalConfig"
@@ -782,6 +773,7 @@ mod credentials_checks_unit_tests {
         // empty channels -> false, valid channels -> true and persisted in serverSendingHealth!
         if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
             let now = Utc::now();
+            let env = EnvSource::new();
             let outcome = CredentialsCheckOutcome::accepted();
             sqlx::query(r#"DELETE FROM "GlobalConfig" WHERE "_id" = $1"#)
                 .bind(Uuid::nil())
@@ -790,6 +782,7 @@ mod credentials_checks_unit_tests {
             assert!(
                 !record_credentials_check(
                     &pool,
+                    &env,
                     &[ServerSendingChannel::Sms],
                     &outcome,
                     now,
@@ -807,10 +800,13 @@ mod credentials_checks_unit_tests {
             .execute(&pool)
             .await?;
 
-            assert!(!record_credentials_check(&pool, &[], &outcome, now, async { true }).await?);
+            assert!(
+                !record_credentials_check(&pool, &env, &[], &outcome, now, async { true }).await?
+            );
             assert!(
                 !record_credentials_check(
                     &pool,
+                    &env,
                     &[ServerSendingChannel::Sms],
                     &outcome,
                     now,
@@ -821,6 +817,7 @@ mod credentials_checks_unit_tests {
             assert!(
                 record_credentials_check(
                     &pool,
+                    &env,
                     &[ServerSendingChannel::Sms, ServerSendingChannel::Call],
                     &outcome,
                     now,
@@ -834,7 +831,13 @@ mod credentials_checks_unit_tests {
             .bind(gc_uuid)
             .fetch_one(&pool)
             .await?;
-            assert!(health.is_some_and(|v| v.get("sms").is_some() && v.get("call").is_some()));
+            assert!(health.is_some_and(|health| {
+                ["sms", "call"].iter().all(|channel| {
+                    let entry = &health[*channel];
+                    entry["credentialsCheckedAt"].is_string()
+                        && entry["settingsFingerprint"].is_string()
+                })
+            }));
         }
         Ok(())
     }
