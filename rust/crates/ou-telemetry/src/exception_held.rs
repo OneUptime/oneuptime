@@ -17,7 +17,7 @@
 //! [`HELD_OCCURRENCE_RETRY_MS`] whatever the batch.
 
 use crate::exception_store::{GroupResolutionCandidate, TelemetryExceptionPayload};
-use crate::oldest_key_map::OldestKeyMap;
+use ou_config::oldest_key_map::OldestKeyMap;
 use std::collections::HashSet;
 
 /// How many exceptions' held occurrences are kept at most (`MAX_HELD_EXCEPTION_GROUPS`).
@@ -86,7 +86,7 @@ fn fold(
 /// `HeldExceptionOccurrences`).
 #[derive(Debug)]
 pub struct HeldExceptionOccurrences<C> {
-    held: OldestKeyMap<HeldGroup<C>>,
+    held: OldestKeyMap<String, HeldGroup<C>>,
 }
 
 impl<C> Default for HeldExceptionOccurrences<C> {

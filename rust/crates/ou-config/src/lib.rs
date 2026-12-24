@@ -8,6 +8,7 @@ pub mod escape;
 pub mod js;
 pub mod js_json;
 pub mod limits;
+pub mod oldest_key_map;
 mod password_file;
 pub mod settings_list;
 pub mod settings_read;
