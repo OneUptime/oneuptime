@@ -19,12 +19,16 @@ mod promql_eval;
 mod promql_eval_ops;
 mod promql_parser;
 mod quoted;
+mod re2;
 
 pub(crate) use answer_cache::SharedAnswers;
 use answer_cache::*;
 pub use evaluator::{PromqlAnswer, PromqlEvaluator, PromqlExpression, PromqlProblem, PromqlTimes};
-pub use label_matchers::anchor_promql_regex;
-use label_matchers::{compile_anchored_prom_regex, simple_regex_full_match};
+pub use label_matchers::compile_label_pattern;
+use label_matchers::{
+    anchor_promql_regex, pattern_for_clickhouse, CompiledMatcher, GroupedPattern, QueryPatterns,
+    SelectorTest,
+};
 pub use label_origins::{LabelOrigins, SeriesAttributes};
 pub use loki::*;
 use matcher_sql::append_label_op_sql;

@@ -5,11 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use ou_analytics_api::promql_loki::{
-    anchor_promql_regex, parse_promql, to_promql_label_name, BinaryOp, LabelMatcher, MatchOp,
+    compile_label_pattern, parse_promql, to_promql_label_name, BinaryOp, LabelMatcher, MatchOp,
     PromAggOp, PromExpr, VectorSelector,
 };
-use regex_automata::meta::Builder as RegexBuilder;
-use regex_automata::nfa::thompson::WhichCaptures;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -614,16 +612,8 @@ fn matches_promql_matchers(
             MatchOp::Eq => actual == matcher.value,
             MatchOp::Neq => actual != matcher.value,
             MatchOp::RegexEq | MatchOp::RegexNeq => {
-                let anchored = anchor_promql_regex(&matcher.value);
-                let mut builder = RegexBuilder::new();
-                builder.configure(
-                    regex_automata::meta::Config::new()
-                        // Nobody reads its groups, and each would take memory of its own.
-                        .which_captures(WhichCaptures::Implicit)
-                        .nfa_size_limit(Some(MAX_PROMQL_REGEX_NFA_BYTES)),
-                );
-                let regex = builder.build(&anchored).map_err(|_| ())?;
-                let hit = regex.is_match(actual);
+                let regex = compile_label_pattern(&matcher.value, MAX_PROMQL_REGEX_NFA_BYTES);
+                let hit = regex.ok_or(())?.is_match(actual);
                 if matcher.op == MatchOp::RegexEq {
                     hit
                 } else {
@@ -1008,6 +998,13 @@ mod tests {
                 doubt: None,
             })
         );
+
+        // The dash is one, as in Prometheus.
+        let by_pattern = read_host_service_promql_watch(
+            r#"systemd_unit_state{resource_systemd_unit_name=~"[\\w-.]+[.]service"} == 1"#,
+            &sys,
+        );
+        assert_eq!(by_pattern, all_units);
     }
 
     #[test]

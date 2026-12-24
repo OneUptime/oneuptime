@@ -534,22 +534,16 @@ impl Evaluation<'_> {
                 "label_replace() needs a destination label name".to_string(),
             ));
         }
-        let Some(regex) = compile_anchored_prom_regex(pattern) else {
-            return Err(PromEvalError::Execution(format!(
-                "invalid regular expression {pattern:?} in label_replace()"
-            )));
-        };
-        // The whole match counts as one.
-        if regex.captures_len() > MAX_GROUPS + 1 {
-            return Err(PromEvalError::Execution(format!(
-                "the regular expression in label_replace() has more than {MAX_GROUPS} groups"
-            )));
-        }
+        let compiled = GroupedPattern::of(pattern, MAX_GROUPS).map_err(|reason| {
+            PromEvalError::Execution(format!(
+                "invalid regular expression {pattern:?} in label_replace(): {reason}"
+            ))
+        })?;
         let mut series = self.vector(call, 0)?;
         for series in &mut series {
             let value = series.labels.get(source).map_or("", String::as_str);
             let replaced =
-                apply_simple_label_replace(value, &regex, replacement, &self.made_labels)?;
+                apply_simple_label_replace(value, &compiled, replacement, &self.made_labels)?;
             if let Some(replaced) = replaced {
                 write_label(&mut series.labels, label, replaced);
             }

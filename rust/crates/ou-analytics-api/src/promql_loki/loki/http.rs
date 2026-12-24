@@ -6,10 +6,10 @@
 use super::super::answers::{instant_answer, range_answer};
 use super::super::*;
 use super::eval::answer_logql_metric;
-use super::labels::{logql_labels_of, matches_all_labels, row_severity_number};
+use super::labels::{logql_labels_of, row_severity_number};
 use super::parser::{parse_logql_ast, LogQLAst, RichLogSelector};
 use super::pipeline::{room_for_lines, run_rich_pipeline, series_of, too_much_of_lines};
-use super::source::{LogRange, LogSource, LOG_COLUMNS};
+use super::source::{LogRange, LogRows, LogSource, LOG_COLUMNS};
 
 const ONE_HOUR_NS: i128 = 3_600_000_000_000;
 const LOKI_MAX_SCANNED_LINES: usize = 20_000;
@@ -38,7 +38,7 @@ pub(in crate::promql_loki) fn loki_eval_error_response(err: PromEvalError) -> Re
 }
 
 /// Answers a log query. It is worked out each time, and so counts as a query each time.
-async fn answer_log_query(req: &LokiStreamQuery<'_>) -> Response {
+async fn answer_log_query(req: LokiStreamQuery<'_>) -> Response {
     let (state, project_id) = (req.source.state, req.source.project_id);
     let api = CompatibleQueryApi::Loki;
     if let Err(refusal) = count_for_project(state, Counted::Query(api), project_id).await {
@@ -136,14 +136,14 @@ fn default_step_ms(start_ns: i128, end_ns: i128) -> i64 {
 
 struct LokiStreamQuery<'a> {
     source: LogSource<'a>,
-    selector: &'a RichLogSelector,
+    selector: RichLogSelector,
     start_ns: i128,
     end_ns: i128,
     limit: usize,
     forward: bool,
 }
 
-async fn run_loki_log_streams(req: &LokiStreamQuery<'_>) -> Result<Response, PromEvalError> {
+async fn run_loki_log_streams(req: LokiStreamQuery<'_>) -> Result<Response, PromEvalError> {
     let LokiStreamQuery {
         source,
         selector,
@@ -151,7 +151,7 @@ async fn run_loki_log_streams(req: &LokiStreamQuery<'_>) -> Result<Response, Pro
         end_ns,
         limit,
         forward,
-    } = *req;
+    } = req;
     let order = if forward { "ASC" } else { "DESC" };
     let scan_limit = if selector.filters_past_source() {
         limit.max(LOKI_MAX_SCANNED_LINES)
@@ -160,56 +160,57 @@ async fn run_loki_log_streams(req: &LokiStreamQuery<'_>) -> Result<Response, Pro
     };
 
     let mut stmt = Statement::from_sql(format!("SELECT {LOG_COLUMNS} FROM "));
-    source.append_logs(&mut stmt, selector, LogRange::Lines(start_ns, end_ns));
+    source.append_logs(&mut stmt, &selector, LogRange::Lines(start_ns, end_ns));
     stmt.push_sql(&format!(
         " ORDER BY time {order}, timeUnixNano {order} LIMIT {scan_limit}"
     ));
-    let mut rows = source.rows(&stmt).await?;
-
-    let room = room_for_lines();
-    let mut streams: LogStreamMap = BTreeMap::new();
-    let mut kept = 0usize;
-    while kept < limit {
-        let Some(row) = rows.next().await? else {
-            break;
-        };
-        let stream_labels = logql_labels_of(
-            row.get("attributes").and_then(Value::as_object),
-            row_severity_number(&row),
-            row.get("severityText").and_then(Value::as_str),
-        );
-        if !matches_all_labels(&stream_labels, &selector.matchers) {
-            continue;
+    let answer = move |rows: &mut LogRows<'_>| {
+        let room = room_for_lines();
+        let mut streams: LogStreamMap = BTreeMap::new();
+        let mut kept = 0usize;
+        while kept < limit {
+            let Some(row) = rows.next()? else {
+                break;
+            };
+            let stream_labels = logql_labels_of(
+                row.get("attributes").and_then(Value::as_object),
+                row_severity_number(&row),
+                row.get("severityText").and_then(Value::as_str),
+            );
+            if !selector.stream.accepts(&stream_labels) {
+                continue;
+            }
+            let ts_ns = row
+                .get("timeUnixNano")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(ToString::to_string)
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_else(|| end_ns.to_string());
+            let body = row
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let made = run_rich_pipeline(&selector.stages, body, stream_labels, &room);
+            let Some((final_body, final_labels)) = made.map_err(too_much_of_lines)? else {
+                continue;
+            };
+            series_of(&mut streams, final_labels, &room)
+                .map_err(too_much_of_lines)?
+                .push([ts_ns, final_body]);
+            kept += 1;
         }
-        let ts_ns = row
-            .get("timeUnixNano")
-            .and_then(|v| {
-                v.as_str()
-                    .map(ToString::to_string)
-                    .or_else(|| v.as_u64().map(|n| n.to_string()))
-            })
-            .unwrap_or_else(|| end_ns.to_string());
-        let body = row
-            .get("body")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let made = run_rich_pipeline(&selector.stages, body, stream_labels, &room);
-        let Some((final_body, final_labels)) = made.map_err(too_much_of_lines)? else {
-            continue;
-        };
-        series_of(&mut streams, final_labels, &room)
-            .map_err(too_much_of_lines)?
-            .push([ts_ns, final_body]);
-        kept += 1;
-    }
 
-    let result: Vec<Value> = streams
-        .into_values()
-        .map(|(labels, values)| json!({ "stream": labels, "values": values }))
-        .collect();
-    let data = json!({ "resultType": "streams", "result": result });
-    Ok(Json(json!({ "status": "success", "data": data })).into_response())
+        let result: Vec<Value> = streams
+            .into_values()
+            .map(|(labels, values)| json!({ "stream": labels, "values": values }))
+            .collect();
+        let data = json!({ "resultType": "streams", "result": result });
+        Ok(Json(json!({ "status": "success", "data": data })).into_response())
+    };
+    source.work_through(&stmt, answer).await
 }
 
 pub(in crate::promql_loki) async fn loki_query(
@@ -263,9 +264,9 @@ pub(in crate::promql_loki) async fn loki_query(
             let forward = params
                 .get("direction")
                 .is_some_and(|d| d.eq_ignore_ascii_case("forward"));
-            answer_log_query(&LokiStreamQuery {
+            answer_log_query(LokiStreamQuery {
                 source,
-                selector: &selector,
+                selector,
                 start_ns,
                 end_ns: eval_ns,
                 limit,
@@ -338,9 +339,9 @@ pub(in crate::promql_loki) async fn loki_query_range(
             let forward = params
                 .get("direction")
                 .is_some_and(|d| d.eq_ignore_ascii_case("forward"));
-            answer_log_query(&LokiStreamQuery {
+            answer_log_query(LokiStreamQuery {
                 source,
-                selector: &selector,
+                selector,
                 start_ns,
                 end_ns,
                 limit,
