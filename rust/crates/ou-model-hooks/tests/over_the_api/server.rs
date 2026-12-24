@@ -55,10 +55,12 @@ impl Caller {
     }
 }
 
-/// A permission row: the permission, block or allow, and the labels it is limited to.
+/// A permission row: the permission, block or allow, and what it is limited to: labels, or the
+/// records its holder or the team owns.
 pub struct Grant<'a> {
     pub permission: &'a str,
     pub is_block: bool,
+    pub is_owned: bool,
     pub labels: &'a [&'a str],
 }
 
@@ -66,6 +68,7 @@ pub fn allow<'a>(permission: &'a str, labels: &'a [&'a str]) -> Grant<'a> {
     Grant {
         permission,
         is_block: false,
+        is_owned: false,
         labels,
     }
 }
@@ -283,7 +286,9 @@ impl Server {
 }
 
 fn scope_of(grant: &Grant<'_>) -> &'static str {
-    if grant.labels.is_empty() {
+    if grant.is_owned {
+        "Owned"
+    } else if grant.labels.is_empty() {
         "All"
     } else {
         "Labels"
