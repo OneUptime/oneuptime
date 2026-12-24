@@ -24,6 +24,7 @@ use base64::Engine;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::chat_answers::ChatAnswer;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
@@ -48,6 +49,7 @@ use crate::oauth_state::{
     CONNECT_REQUEST_OUTCOME_QUERY_PARAM, CONNECT_REQUEST_QUERY_PARAM,
 };
 use crate::state::PlatformDomainState;
+use crate::workspace_connecting::{keep_connection, NewConnection};
 use crate::RequestHeaders;
 
 /// The delegated permissions "sign in with Microsoft Teams" asks for
@@ -455,7 +457,7 @@ async fn project_connection(
     let row = sqlx::query(
         r#"SELECT "_id", "workspaceProjectId", "miscData" FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC LIMIT 1"#,
+           ORDER BY "createdAt" DESC LIMIT 1"#,
     )
     .bind(project)
     .fetch_optional(pool)
@@ -475,9 +477,8 @@ async fn project_connection(
     }))
 }
 
-/// `refreshAuthToken` of a project connected again (`isConnecting`): the
-/// project's one connection, created or updated - never moved to another
-/// tenant - with what was refused before forgotten.
+/// Keeps the project's one Microsoft Teams connection - never moved to another tenant - with what
+/// was refused before forgotten.
 async fn save_project_connection(
     pool: &PgPool,
     project: Uuid,
@@ -486,56 +487,16 @@ async fn save_project_connection(
     expires_at: chrono::DateTime<Utc>,
     misc_data: &Value,
 ) -> Result<(), Refusal> {
-    let existing = project_connection(pool, project)
+    let new = NewConnection {
+        workspace_project_id: tenant,
+        replaces: None,
+        encrypted_token,
+        expires_at: Some(expires_at),
+        misc_data,
+    };
+    keep_connection(pool, project, WorkspaceType::MicrosoftTeams, &new)
         .await
-        .map_err(|err| could_not_finish(err.to_string()))?;
-    match existing {
-        Some(connection) => {
-            if connection
-                .tenant
-                .as_deref()
-                .is_some_and(|connected| connected != tenant)
-            {
-                return Err(could_not_finish(
-                    "This OneUptime project is already connected to a different Microsoft Teams workspace. Disconnect the existing Microsoft Teams connection in Project Settings before connecting a new one.",
-                ));
-            }
-            sqlx::query(
-                r#"UPDATE "WorkspaceProjectAuthToken"
-                   SET "authToken" = $2, "authTokenExpiresAt" = $3, "workspaceProjectId" = $4,
-                       "miscData" = $5, "brokenSince" = NULL, "brokenReason" = NULL,
-                       "updatedAt" = NOW(), "version" = "version" + 1
-                   WHERE "_id" = $1"#,
-            )
-            .bind(connection.id)
-            .bind(encrypted_token)
-            .bind(expires_at)
-            .bind(tenant)
-            .bind(misc_data)
-            .execute(pool)
-            .await
-            .map_err(|err| could_not_finish(err.to_string()))?;
-        }
-        None => {
-            sqlx::query(
-                r#"INSERT INTO "WorkspaceProjectAuthToken" (
-                       "_id", "createdAt", "updatedAt", "version", "projectId", "workspaceType",
-                       "workspaceProjectId", "authToken", "authTokenExpiresAt", "miscData",
-                       "createdByActorType"
-                   ) VALUES ($1, NOW(), NOW(), 1, $2, 'MicrosoftTeams', $3, $4, $5, $6, 'System')"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project)
-            .bind(tenant)
-            .bind(encrypted_token)
-            .bind(expires_at)
-            .bind(misc_data)
-            .execute(pool)
-            .await
-            .map_err(|err| could_not_finish(err.to_string()))?;
-        }
-    }
-    Ok(())
+        .map_err(|err| could_not_finish(err.to_string()))
 }
 
 // ---------------------------------------------------------------------------
