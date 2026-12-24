@@ -50,6 +50,9 @@ impl DataObservabilityCollect for DatabaseAgentCollect {
     }
 }
 
+/// What a key made for one cloud account's AI agent begins with.
+const CLOUD_AI_AGENT_KEY_PREFIX: &str = "ouca_";
+
 /// HTTP client for `/resource-ai-agent-ingest/*`.
 #[derive(Debug, Clone)]
 pub struct ResourceAiIngestClient {
@@ -121,25 +124,23 @@ impl ResourceAiIngestClient {
         config: &ResourceAiConfig,
         protected_targets: &[String],
     ) -> Result<ResourceRegisterResponse, AgentError> {
-        self.register_with_continuity(config, protected_targets, None, None)
+        self.register_with_continuity(config, protected_targets, None)
             .await
     }
 
-    /// Registers the resource AI agent with nested `posture`, optional `previousAgentKey`,
-    /// and optional `resourceId` continuity, persisting the returned `agentId` & `agentKey`.
+    /// Registers the resource AI agent with nested `posture` and optional `previousAgentKey`,
+    /// persisting the returned `agentId` & `agentKey`.
     pub async fn register_with_continuity(
         &self,
         config: &ResourceAiConfig,
         protected_targets: &[String],
         previous_agent_key: Option<&str>,
-        resource_id: Option<&str>,
     ) -> Result<ResourceRegisterResponse, AgentError> {
         self.register_with_posture(
             config,
             protected_targets,
             config.build_posture(protected_targets),
             previous_agent_key,
-            resource_id,
         )
         .await
     }
@@ -151,7 +152,6 @@ impl ResourceAiIngestClient {
         protected_targets: &[String],
         posture: Value,
         previous_agent_key: Option<&str>,
-        resource_id: Option<&str>,
     ) -> Result<ResourceRegisterResponse, AgentError> {
         let mut body = json!({
             "agentId": config.agent_id,
@@ -167,10 +167,11 @@ impl ResourceAiIngestClient {
         if let Some(prev) = previous_agent_key.filter(|s| !s.trim().is_empty()) {
             body["previousAgentKey"] = Value::String(prev.to_string());
         }
-        // The id the agent was given comes first; else the one its last registration answered.
-        let resource_id = config.database.resource_id.as_deref().or(resource_id);
-        if let Some(rid) = resource_id.filter(|s| !s.trim().is_empty()) {
-            body["resourceId"] = Value::String(rid.to_string());
+        // Only an id the agent was given: which resource any other serves is OneUptime's to find,
+        // by its identity, each time it registers.
+        let given = config.database.resource_id.as_ref();
+        if let Some(id) = given.or(config.cloud_account_id.as_ref()) {
+            body["resourceId"] = json!(id);
         }
         let resp = self
             .http
@@ -182,10 +183,8 @@ impl ResourceAiIngestClient {
             .map_err(transport_error)?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(AgentError::Http(format!(
-                "resource AI register failed with HTTP {}",
-                status.as_u16()
-            )));
+            let answer: Value = resp.json().await.unwrap_or_default();
+            return Err(AgentError::Http(self.describe_refusal(status, &answer)));
         }
         let parsed: ResourceRegisterResponse =
             resp.json().await.unwrap_or(ResourceRegisterResponse {
@@ -202,6 +201,31 @@ impl ResourceAiIngestClient {
             *self.agent_key.write() = Some(key.clone());
         }
         Ok(parsed)
+    }
+
+    /// Why the agent was not registered, in OneUptime's own words, which say what helps
+    /// (`describeRefusal`).
+    fn describe_refusal(&self, status: StatusCode, answer: &Value) -> String {
+        let said = |field: &str| answer.get(field).and_then(Value::as_str);
+        let Some(why) = said("message").or_else(|| said("error")) else {
+            let status = status.as_u16();
+            return format!("resource AI register failed with HTTP {status}");
+        };
+        let is_of_its_account = self.ingestion_key.starts_with(CLOUD_AI_AGENT_KEY_PREFIX);
+        match (said("reason"), status) {
+            (Some("agent_key_required"), _) => format!("OneUptime refused the project's telemetry ingestion key for this Cloud AI agent: {why}"),
+            (Some("previous_instance_online"), _) => format!("Waiting for this resource's previous AI agent to go offline: {why}"),
+            (None, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) if is_of_its_account => {
+                format!("OneUptime refused the agent's key (ONEUPTIME_AI_AGENT_KEY): {why}")
+            }
+            (None, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
+                format!("OneUptime refused the agent's API key: {why}")
+            }
+            (None, status) if !status.is_client_error() => {
+                format!("OneUptime could not register the agent: {why}")
+            }
+            _ => format!("OneUptime refused the registration: {why}"),
+        }
     }
 
     pub async fn heartbeat(&self, agent_id: &str) -> Result<(), AgentError> {
