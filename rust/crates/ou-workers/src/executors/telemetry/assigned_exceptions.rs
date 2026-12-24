@@ -6,19 +6,17 @@
 use super::BATCH_LIMIT;
 use crate::cron::HandlerError;
 use crate::execution::{CronRunReport, JobDeadline};
-use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::support::{failed, may_read, ExecutorDeps};
 use crate::owner_words::{call, sms, OwnerPush};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, EVENT_EXCEPTION_ASSIGNED,
 };
-use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_config::escape::escape_html;
 use ou_config::js;
-use ou_db_pg::{find_table, DbError};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_notifications::email_templates::EmailEnvelope;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Map};
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, Row};
 use uuid::Uuid;
@@ -113,7 +111,7 @@ pub(super) async fn send_assigned_exception_notifications(
                     continue;
                 }
                 taken += 1;
-                send(&notifications, &messages).await
+                notifications.send_each(&messages).await.map_err(failed)
             }
             Err(error) => Err(error),
         };
@@ -144,21 +142,6 @@ async fn mark_as_told(deps: &ExecutorDeps, assignment: &Assignment) -> Result<bo
     .await
     .map_err(failed)?;
     Ok(marked.rows_affected() > 0)
-}
-
-/// Sends `messages`. One that fails keeps none of the others from their people; the first failure
-/// is the answer.
-async fn send(
-    notifications: &UserNotificationService,
-    messages: &[SendUserNotificationRequest],
-) -> Result<(), HandlerError> {
-    let mut sent = Ok(());
-    for message in messages {
-        if let Err(error) = notifications.send_user_notification(message).await {
-            sent = sent.and(Err(failed(error)));
-        }
-    }
-    sent
 }
 
 /// What everybody is told that `assignment` is told to.
@@ -235,8 +218,9 @@ async fn is_told(
     assignment: &Assignment,
     person: Uuid,
 ) -> Result<bool, HandlerError> {
+    let (exception, project) = (assignment.telemetry_exception_id, assignment.project_id);
     if assignment.user_id == Some(person)
-        || !may_read_exception(deps, assignment, person)
+        || !may_read(deps, person, "TelemetryException", exception, project)
             .await
             .map_err(failed)?
     {
@@ -245,48 +229,13 @@ async fn is_told(
     // The event is newer than most members, and one without a setting is told nothing.
     UserNotificationService::ensure_default_email_notification_setting(
         &deps.pool,
-        assignment.project_id,
+        project,
         person,
         EVENT_EXCEPTION_ASSIGNED,
     )
     .await
     .map_err(failed)?;
     Ok(true)
-}
-
-/// Whether `person` may read the exception, by the check a read of their own goes through: their
-/// roles in the project now, the resources those reach, their blocks (`canReadException`).
-async fn may_read_exception(
-    deps: &ExecutorDeps,
-    assignment: &Assignment,
-    person: Uuid,
-) -> Result<bool, DbError> {
-    let project = assignment.project_id.to_string();
-    let props = props_of_person_in_project(&deps.pool, &person.to_string(), &project).await?;
-    let exceptions = find_table("TelemetryException")
-        .ok_or_else(|| DbError::Database("No table is named TelemetryException.".to_string()))?;
-    let query = Map::from_iter([
-        (
-            "_id".to_string(),
-            json!(assignment.telemetry_exception_id.to_string()),
-        ),
-        ("projectId".to_string(), json!(project)),
-    ]);
-    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-    let found = deps
-        .service
-        .find_by(exceptions, query, Some(&select), None, 0, 1, &props, false)
-        .await;
-    match found {
-        Ok(found) => Ok(!found.rows.is_empty()),
-        Err(
-            DbError::BadData(_)
-            | DbError::NotAuthorized(_)
-            | DbError::Forbidden(_)
-            | DbError::PaymentRequired(_),
-        ) => Ok(false),
-        Err(error) => Err(error),
-    }
 }
 
 /// "TypeError: x is undefined": the type and the first line of the message, cut to what a message
