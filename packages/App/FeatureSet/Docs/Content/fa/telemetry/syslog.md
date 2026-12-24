@@ -86,7 +86,7 @@ curl \
   -H "x-oneuptime-service-name: production-web" \
   -d '{
     "messages": [
-      "<34>1 2025-03-02T14:48:05.003Z web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
+      "<34>1 - web-01 nginx 7421 ID47 [env@32473 host=\"web-01\"] 502 on /api/login"
     ]
   }'
 ```
@@ -197,6 +197,7 @@ OneUptime به‌طور خودکار این attributeها را به هر ورو�
 | `syslog.structured.raw` | دادهٔ ساختاریافتهٔ RFC 5424، همان‌گونه که فرستاده شده | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | هر پارامتر دادهٔ ساختاریافته، به‌صورت تخت | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | پیام اصلی، برای ردگیری | کل خط |
+| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
 
 این attributeها در کاوشگر **محصولات ← لاگ‌ها** قابل جستجو می‌شوند؛ برای نمونه `@syslog.severity.name:error` یا `@syslog.hostname:web-01`. [نحو جستجو](/docs/telemetry/search-syntax) را ببینید.
 
@@ -214,6 +215,8 @@ OneUptime به‌طور خودکار این attributeها را به هر ورو�
 | پیام بدون اولویت | — | `Unspecified` |
 
 پیامی که مُهر زمانی ندارد با زمانی ذخیره می‌شود که OneUptime آن را دریافت کرده است.
+
+زمان RFC 5424 منطقه زمانی خود را نام می‌برد، و لاگ آن را نگه می‌دارد، هر قدر هم که پیام دیر برسد. زمان RFC 3164، مانند `Feb  5 17:32:18`، نه سال را نام می‌برد و نه منطقه زمانی را. OneUptime آن را UTC می‌خواند، در سالی که آن را به زمان رسیدن پیام نزدیک‌تر می‌کند. اگر این دو بیش از 5 دقیقه از هم فاصله داشته باشند، مانند دستگاهی که روی زمان محلی خود تنظیم شده است، لاگ با زمان رسیدن پیام ذخیره می‌شود و زمان دستگاه در `syslog.deviceTime` نگه داشته می‌شود. پس بگذارید رله‌ای که پیام‌ها را نگه می‌دارد آن‌ها را به‌صورت RFC 5424 بفرستد، همان‌طور که قالب‌های rsyslog بالا می‌کنند.
 
 ### سرویس
 

@@ -11,7 +11,7 @@
 //!    back by a sender that names its time zone.
 
 use crate::criteria::date_at;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_network_events::syslog::message::{
     parse_syslog_message, ParsedSyslogMessage, SyslogHeaderFormat, MAX_SYSLOG_RAW_LENGTH,
 };
@@ -310,6 +310,15 @@ pub struct ResolvedLogTime {
     pub device_time: Option<DateTime<Utc>>,
 }
 
+impl ResolvedLogTime {
+    /// The attribute that keeps the device's own time beside a log that is not stored under it.
+    pub fn device_time_attribute(&self) -> Option<(String, String)> {
+        let written = self.device_time?;
+        let written = written.to_rfc3339_opts(SecondsFormat::Millis, true);
+        Some(("syslog.deviceTime".to_string(), written))
+    }
+}
+
 /// The time a log is stored under (`resolveLogTime`).
 ///
 /// A message that arrives as it is written, the device's time and the probe's within five
@@ -367,6 +376,38 @@ pub fn resolve_log_time(
     ResolvedLogTime {
         time: received,
         device_time: Some(timestamp),
+    }
+}
+
+/// The time a log is stored under when a relay or a server posts the message itself
+/// (`/syslog/v1/logs`), and it arrives at `received_at`.
+///
+/// A time that names its zone (RFC 5424) is when it happened, however long the message was held
+/// back. One that names no zone is read as UTC, and is believed when it is within five minutes of
+/// `received_at`. It is hours off for a device that is set to its local time, and a log stored
+/// under it is in no monitor's last minutes and in nobody's last hour: that log is stored at the
+/// time the message arrived, and the device's time is kept beside it.
+pub fn resolve_posted_log_time(
+    message: &ParsedSyslogMessage,
+    received_at: DateTime<Utc>,
+) -> ResolvedLogTime {
+    let Some(written) = message.timestamp else {
+        return ResolvedLogTime {
+            time: received_at,
+            device_time: None,
+        };
+    };
+    let names_its_zone = message.header_format() == SyslogHeaderFormat::Rfc5424;
+    let apart = written.timestamp_millis() - received_at.timestamp_millis();
+    if names_its_zone || apart.abs() <= MAX_DEVICE_CLOCK_SKEW_MS {
+        return ResolvedLogTime {
+            time: written,
+            device_time: None,
+        };
+    }
+    ResolvedLogTime {
+        time: received_at,
+        device_time: Some(written),
     }
 }
 
