@@ -1229,6 +1229,15 @@ describe("a root that marks its keys", () => {
       "Somebody changed its monitor, and what this reconciliation says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the reconciliation again to get a new one.",
       "Somebody changed its monitor, and what this data product says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the data product again to get a new one.",
       "Somebody changed its monitor, and what this BI tool says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the BI tool again to get a new one.",
+      "You do not have permission to change its monitor. The monitor was left as it is.",
+      "You do not have permission to delete its monitor. The monitor was left as it is.",
+      // Why the monitor of a check, a data product or a BI tool was not made.
+      "Data check not found.",
+      "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the check again.",
+      "Data product not found.",
+      "This project is missing an operational or degraded monitor status, or an incident or alert severity. Add them in Settings, then save the data product again.",
+      "No such BI tool in this project.",
+      "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the BI tool again.",
     ];
 
     expect([...textsOf(result)].sort()).toEqual([...refusals].sort());

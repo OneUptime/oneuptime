@@ -307,8 +307,9 @@ impl LiveMonitor {
         Ok(found.map(|(name, steps)| Self { id, name, steps }))
     }
 
-    /// Changes in the monitor what its record says now, as `props`. `false` where what the
-    /// record says is not found in it any more: the monitor is then left as it is.
+    /// Changes in the monitor what its record says now, as `props`, who are told when they may not
+    /// change it. `false` where what the record says is not found in it any more: the monitor is
+    /// then left as it is.
     pub(super) async fn follow(
         &self,
         service: &PgService,
@@ -330,21 +331,34 @@ impl LiveMonitor {
             let mut update_by = UpdateBy::by_id(self.id, data, props.clone());
             // A name OneUptime picked: numbered, not refused, if it is taken.
             update_by.misc_data_props = numbers_taken_name();
-            service.update_by(table("Monitor")?, update_by).await?;
+            if service.update_by(table("Monitor")?, update_by).await? == 0 {
+                return Err(out_of_reach("change"));
+            }
         }
         Ok(true)
     }
 
-    /// Deletes the monitor of a record that wants none any more, as `props`.
+    /// Deletes the monitor of a record that wants none any more, as `props`, who are told when
+    /// they may not delete it.
     pub(super) async fn remove(
         &self,
         service: &PgService,
         props: &InteractionProps,
     ) -> Result<(), DbError> {
         let delete_by = DeleteBy::by_id(self.id, props.clone());
-        service.delete_by(table("Monitor")?, delete_by).await?;
+        if service.delete_by(table("Monitor")?, delete_by).await? == 0 {
+            return Err(out_of_reach("delete"));
+        }
         Ok(())
     }
+}
+
+/// Why a monitor is as it was after a write that did not reach it: a permission for the monitors
+/// with some labels finds no other.
+fn out_of_reach(to_do: &str) -> DbError {
+    DbError::NotAuthorized(format!(
+        "You do not have permission to {to_do} its monitor. The monitor was left as it is."
+    ))
 }
 
 /// Why a save left the monitor of a record as it is.
@@ -358,16 +372,16 @@ pub(super) fn left_as_it_is(record: &str) -> DbError {
 mod tests {
     use super::*;
     use crate::data_observability::bi::refresh_alert::{
-        bi_refresh_says, build_bi_refresh_monitor_steps,
+        self, bi_refresh_says, build_bi_refresh_monitor_steps,
     };
     use crate::data_observability::check_alerts::{
-        build_data_check_monitor_steps, check_says, DataCheckMonitorStepArgs, ProjectSeed,
+        self, build_data_check_monitor_steps, check_says, DataCheckMonitorStepArgs, ProjectSeed,
     };
     use crate::data_observability::product_sync::{
-        build_data_product_monitor_steps, product_says, ProductSeed,
+        self, build_data_product_monitor_steps, product_says, ProductSeed,
     };
     use crate::data_observability::reconciliation_sync::{
-        build_data_reconciliation_monitor_steps, reconciliation_says,
+        self, build_data_reconciliation_monitor_steps, reconciliation_says,
     };
 
     /// The ids of steps made in a test: the same ones each time.
@@ -654,14 +668,30 @@ mod tests {
         );
     }
 
-    /// The Dashboard says the refusal in its reader's language, by its English words.
+    /// The Dashboard says why a monitor was not made or changed in its reader's language, by the
+    /// English words.
     #[test]
-    fn a_monitor_left_as_it_is_is_said_in_the_dashboards_words() {
+    fn why_a_monitor_is_not_in_step_is_said_in_the_dashboards_words() {
         let dashboards = include_str!(
             "../../../../../packages/Common/Types/DataObservability/DataCheckRefusals.ts"
         );
-        for record in ["check", "reconciliation", "data product", "BI tool"] {
-            let says = left_as_it_is(record).to_string();
+        let records = ["check", "reconciliation", "data product", "BI tool"];
+        let left = records.map(|record| left_as_it_is(record).to_string());
+        let unreached = ["change", "delete"].map(|to_do| out_of_reach(to_do).to_string());
+        let not_made = [
+            check_alerts::CHECK_NOT_FOUND_MESSAGE,
+            check_alerts::MISSING_SEED_MESSAGE,
+            reconciliation_sync::RECONCILIATION_NOT_FOUND,
+            reconciliation_sync::SOURCE_NEEDS_TABLE,
+            reconciliation_sync::TARGET_NEEDS_TABLE,
+            reconciliation_sync::MISSING_STATUSES,
+            product_sync::PRODUCT_NOT_FOUND,
+            product_sync::MISSING_SEED_MESSAGE,
+            refresh_alert::BI_TOOL_NOT_FOUND,
+            refresh_alert::MISSING_SEED_MESSAGE,
+        ]
+        .map(str::to_string);
+        for says in left.iter().chain(&unreached).chain(&not_made) {
             assert!(dashboards.contains(&format!("\"{says}\"")), "{says}");
         }
     }

@@ -85,6 +85,22 @@ fn key(platform: &Platform, permission: &str) -> InteractionProps {
     props
 }
 
+/// [`key`], which may read, change and delete no monitor but those with `label`.
+fn key_for_monitors_with(platform: &Platform, permission: &str, label: Uuid) -> InteractionProps {
+    let mut props = key(platform, permission);
+    for held in props.user_tenant_access_permission.values_mut() {
+        for permission in [
+            "ReadProjectMonitor",
+            "EditProjectMonitor",
+            "DeleteProjectMonitor",
+        ] {
+            let limited = UserPermission::allow(permission).with_labels([label.to_string()]);
+            held.permissions.push(limited);
+        }
+    }
+    props
+}
+
 fn row(columns: &Value) -> PgRow {
     columns.as_object().cloned().unwrap_or_default()
 }
@@ -305,6 +321,53 @@ async fn whoever_may_not_make_monitors_hears_that_nobody_is_told() -> TestResult
         );
     }
     assert_eq!(monitors(&platform).await?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_monitor_that_the_saver_may_not_touch_stays_with_its_record() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    seed(&platform).await?;
+    let orders = table(&platform, "orders").await?;
+    let owner = key(&platform, "ProjectAdmin");
+    let limited = key_for_monitors_with(&platform, "DataObservabilityAdmin", Uuid::new_v4());
+    for (model, noun, monitor, columns, no_alert) in [
+        (
+            "DataCheck",
+            "check",
+            "monitorId",
+            too_many(orders),
+            json!({ "alertCondition": null, "alertThreshold": null }),
+        ),
+        (
+            "DataBiConnection",
+            "BI tool",
+            "refreshMonitorId",
+            power_bi("Finance"),
+            json!({ "alertOnFailedRefreshes": false }),
+        ),
+    ] {
+        let (record, _) = create(&platform, model, columns, &owner).await?;
+        let id = id_of(&record)?;
+        let kept = json!({ monitor: record[monitor] });
+        assert!(kept[monitor].is_string(), "{model}: {record:?}");
+        let made = monitors(&platform).await?;
+        for (columns, may_not) in [
+            (json!({ "name": "Renamed" }), "change"),
+            (no_alert, "delete"),
+        ] {
+            let said = format!("The {noun} \"Renamed\" is saved, but its monitor could not follow it. You do not have permission to {may_not} its monitor. The monitor was left as it is.");
+            assert_eq!(
+                change(&platform, model, id, columns, &limited).await?,
+                [said]
+            );
+            // The next save finds it again, and none is made beside it.
+            assert_eq!(columns_of(&platform, model, id, &[monitor]).await?, kept);
+            assert_eq!(monitors(&platform).await?, made);
+        }
+    }
     Ok(())
 }
 

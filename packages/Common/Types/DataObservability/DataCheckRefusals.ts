@@ -173,14 +173,17 @@ export const DataReconciliationRefusal: {
 
 /*
  * Why a save left the monitor of a check, a reconciliation, a data product
- * or a BI tool as it is: somebody took what the record says out of it (the
- * server's data_observability/record_monitor.rs says the same words).
+ * or a BI tool as it is: somebody took what the record says out of it, or
+ * whoever saved the record may not change or delete it (the server's
+ * data_observability/record_monitor.rs says the same words).
  */
 export const DataMonitorLeftRefusal: {
   check: string;
   reconciliation: string;
   dataProduct: string;
   biTool: string;
+  mayNotChange: string;
+  mayNotDelete: string;
 } = {
   check: translationKey(
     "Somebody changed its monitor, and what this check says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the check again to get a new one.",
@@ -193,6 +196,45 @@ export const DataMonitorLeftRefusal: {
   ),
   biTool: translationKey(
     "Somebody changed its monitor, and what this BI tool says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the BI tool again to get a new one.",
+  ),
+  mayNotChange: translationKey(
+    "You do not have permission to change its monitor. The monitor was left as it is.",
+  ),
+  mayNotDelete: translationKey(
+    "You do not have permission to delete its monitor. The monitor was left as it is.",
+  ),
+};
+
+// Why a check's monitor was not made (check_alerts.rs).
+export const DataCheckAlertRefusal: {
+  notFound: string;
+  missingStatuses: string;
+} = {
+  notFound: translationKey("Data check not found."),
+  missingStatuses: translationKey(
+    "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the check again.",
+  ),
+};
+
+// Why a data product's monitor was not made (product_sync.rs).
+export const DataProductRefusal: {
+  notFound: string;
+  missingStatuses: string;
+} = {
+  notFound: translationKey("Data product not found."),
+  missingStatuses: translationKey(
+    "This project is missing an operational or degraded monitor status, or an incident or alert severity. Add them in Settings, then save the data product again.",
+  ),
+};
+
+// Why a BI tool's monitor on its failed refreshes was not made (bi/refresh_alert.rs).
+export const DataBiToolRefusal: {
+  notFound: string;
+  missingStatuses: string;
+} = {
+  notFound: translationKey("No such BI tool in this project."),
+  missingStatuses: translationKey(
+    "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the BI tool again.",
   ),
 };
 
