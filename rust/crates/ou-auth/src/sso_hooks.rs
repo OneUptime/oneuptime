@@ -10,17 +10,19 @@
 
 use crate::saml::is_usable_single_logout_url;
 use crate::session_length::validate_session_length_settings;
+use crate::sso_change_lock::{SsoChange, SsoChangeLock, SERVER_RULES};
 use async_trait::async_trait;
+use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::typed_values::stored_url;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use serde_json::{Map, Value};
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::pool::PoolConnection;
+use sqlx::{AssertSqlSafe, PgConnection, PgExecutor, PgPool, Postgres, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 /// Table names guarded by [`register_sso_model_hooks`].
@@ -503,19 +505,33 @@ struct SsoWorld {
     attachments: Vec<AttachmentRow>,
 }
 
-impl SsoWorld {
-    async fn load(pool: &PgPool) -> Result<Self, DbError> {
-        let server_requires_sso: bool = sqlx::query_scalar(
-            r#"SELECT COALESCE("requireSsoForLogin", false)
-               FROM "GlobalConfig"
-               WHERE "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .fetch_optional(pool)
+/// Whether the server requires single sign-on of everybody.
+async fn read_server_rule(executor: impl PgExecutor<'_>) -> Result<bool, DbError> {
+    let is_required: Option<bool> = sqlx::query_scalar(
+        r#"SELECT COALESCE("requireSsoForLogin", false)
+           FROM "GlobalConfig"
+           WHERE "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .fetch_optional(executor)
+    .await
+    .map_err(|e| DbError::Database(format!("Failed reading GlobalConfig SSO setting: {e}")))?;
+    Ok(is_required.unwrap_or(false))
+}
+
+/// A connection to read the rules with.
+async fn connect(pool: &PgPool) -> Result<PoolConnection<Postgres>, DbError> {
+    pool.acquire()
         .await
-        .map_err(|e| DbError::Database(format!("Failed reading GlobalConfig SSO setting: {e}")))?
-        .unwrap_or(false);
+        .map_err(|e| DbError::Database(format!("Failed reading the SSO rules: {e}")))
+}
+
+impl SsoWorld {
+    /// What every project of the server is judged by.
+    async fn load(pool: &PgPool) -> Result<Self, DbError> {
+        let mut connection = connect(pool).await?;
+        let mut world = Self::load_for_new_project(&mut connection).await?;
 
         let proj_rows = sqlx::query(
             r#"SELECT _id, COALESCE(name, '') AS name,
@@ -525,10 +541,10 @@ impl SsoWorld {
                WHERE "deletedAt" IS NULL
                ORDER BY "createdAt" ASC, _id ASC"#,
         )
-        .fetch_all(pool)
+        .fetch_all(&mut *connection)
         .await
         .map_err(|e| DbError::Database(format!("Failed reading projects for SSO check: {e}")))?;
-        let projects = proj_rows
+        world.projects = proj_rows
             .into_iter()
             .map(|r| ProjectRow {
                 id: r.get("_id"),
@@ -538,7 +554,6 @@ impl SsoWorld {
             })
             .collect();
 
-        let mut project_providers = Vec::new();
         for (table, kind) in [
             (PROJECT_SSO_TABLE, ProjectProviderKind::Saml),
             (PROJECT_OIDC_TABLE, ProjectProviderKind::Oidc),
@@ -548,15 +563,23 @@ impl SsoWorld {
                    WHERE COALESCE("isEnabled", false) = true AND "deletedAt" IS NULL"#
             );
             let rows = sqlx::query(AssertSqlSafe(sql))
-                .fetch_all(pool)
+                .fetch_all(&mut *connection)
                 .await
                 .map_err(|e| {
                     DbError::Database(format!("Failed reading {table} for SSO check: {e}"))
                 })?;
             for r in rows {
-                project_providers.push((r.get("_id"), kind, r.get("projectId")));
+                let provider = (r.get("_id"), kind, r.get("projectId"));
+                world.project_providers.push(provider);
             }
         }
+        Ok(world)
+    }
+
+    /// What a project that is being created is judged by: it has no provider of its own yet, so
+    /// only the server's can sign people in to it.
+    async fn load_for_new_project(connection: &mut PgConnection) -> Result<Self, DbError> {
+        let server_requires_sso = read_server_rule(&mut *connection).await?;
 
         let mut global_providers = Vec::new();
         for (table, kind) in [
@@ -571,7 +594,7 @@ impl SsoWorld {
                    WHERE "deletedAt" IS NULL"#
             );
             let rows = sqlx::query(AssertSqlSafe(sql))
-                .fetch_all(pool)
+                .fetch_all(&mut *connection)
                 .await
                 .map_err(|e| {
                     DbError::Database(format!("Failed reading {table} for SSO check: {e}"))
@@ -606,7 +629,7 @@ impl SsoWorld {
                    WHERE "deletedAt" IS NULL"#
             );
             let rows = sqlx::query(AssertSqlSafe(sql))
-                .fetch_all(pool)
+                .fetch_all(&mut *connection)
                 .await
                 .map_err(|e| {
                     DbError::Database(format!("Failed reading {table} for SSO check: {e}"))
@@ -624,8 +647,8 @@ impl SsoWorld {
 
         Ok(Self {
             server_requires_sso,
-            projects,
-            project_providers,
+            projects: Vec::new(),
+            project_providers: Vec::new(),
             global_providers,
             attachments,
         })
@@ -657,20 +680,18 @@ impl SsoWorld {
         !has_any_attachment || reaches_project
     }
 
-    /// Returns whether any enabled global provider would sign people in to a brand-new project.
-    fn reaches_new_project(&self) -> bool {
-        self.global_providers.iter().any(|gp| {
-            if !gp.is_enabled {
-                return false;
-            }
-            if !gp.restrict_to_attached {
-                return true;
-            }
-            !self
-                .attachments
+    /// The enabled global providers that sign people in to a project as soon as it is created.
+    fn ways_into_new_project(&self) -> HashSet<Uuid> {
+        let is_attached = |gp: &GlobalProviderRow| {
+            self.attachments
                 .iter()
                 .any(|att| att.provider_id == gp.id && att.kind == gp.kind)
-        })
+        };
+        self.global_providers
+            .iter()
+            .filter(|gp| gp.is_enabled && (!gp.restrict_to_attached || !is_attached(gp)))
+            .map(|gp| gp.id)
+            .collect()
     }
 
     /// Returns all enabled provider IDs that currently reach `project_id`.
@@ -734,24 +755,74 @@ impl SsoWorld {
     }
 }
 
-/// Checks whether a project creation is permitted under server-wide `requireSsoForLogin`.
-pub async fn assert_project_create_under_server_require_sso(
-    pool: &PgPool,
-    props: &InteractionProps,
-) -> Result<(), DbError> {
-    if props.is_root || props.is_master_admin {
-        return Ok(());
+/// What a project that is being created asks of single sign-on
+/// (`SsoRequirementChanges.beforeProjectCreate`).
+#[derive(Debug)]
+struct NewProjectRule {
+    lock: SsoChangeLock,
+    /// It requires single sign-on itself.
+    requires_sso: bool,
+    /// With this provider.
+    required_provider_id: Option<Uuid>,
+    /// Its creator is held to the server's rule, as everybody but a server admin is.
+    is_held_to_server_rule: bool,
+}
+
+impl NewProjectRule {
+    fn of(create_by: &CreateBy, lock: SsoChangeLock) -> Self {
+        let CreateBy { data, props, .. } = create_by;
+        Self {
+            lock,
+            requires_sso: data.get("requireSsoForLogin").and_then(Value::as_bool) == Some(true),
+            required_provider_id: data
+                .get("requireSsoWithSsoProviderId")
+                .and_then(extract_uuid_value),
+            is_held_to_server_rule: !props.is_root && !props.is_master_admin,
+        }
     }
-    let world = SsoWorld::load(pool).await?;
-    if !world.server_requires_sso {
-        return Ok(());
+
+    /// Holds `create_by` to it: refused now when nobody could sign in to the project, before
+    /// anything is prepared for it, and asked again with its `INSERT`, when the server's rules
+    /// can no longer change meanwhile. On a server that does not require single sign-on, a
+    /// project that does not either waits for nobody, and nothing else is read for it.
+    async fn hold(self, pool: &PgPool, create_by: &mut CreateBy) -> Result<(), DbError> {
+        let is_asked_for_sso =
+            self.requires_sso || (self.is_held_to_server_rule && read_server_rule(pool).await?);
+        if is_asked_for_sso {
+            let mut connection = connect(pool).await?;
+            self.check(&mut connection).await?;
+            create_by.limits.push(Arc::new(self));
+        }
+        Ok(())
     }
-    if !world.reaches_new_project() {
-        return Err(DbError::BadData(
-            SERVER_REQUIRES_SSO_FOR_NEW_PROJECT_MESSAGE.to_string(),
-        ));
+}
+
+#[async_trait]
+impl CreateLimit for NewProjectRule {
+    fn lock_key(&self) -> &str {
+        SERVER_RULES
     }
-    Ok(())
+
+    /// New projects share it, so they do not wait for each other.
+    async fn lock(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        self.lock.hold_for_new_project(connection).await
+    }
+
+    async fn check(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        let world = SsoWorld::load_for_new_project(connection).await?;
+        if !self.requires_sso && !(self.is_held_to_server_rule && world.server_requires_sso) {
+            return Ok(());
+        }
+        let ways = world.ways_into_new_project();
+        let refusal = match self.required_provider_id {
+            Some(required_id) if ways.contains(&required_id) => return Ok(()),
+            Some(_) => REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE,
+            None if !ways.is_empty() => return Ok(()),
+            None if self.requires_sso => NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE,
+            None => SERVER_REQUIRES_SSO_FOR_NEW_PROJECT_MESSAGE,
+        };
+        Err(DbError::BadData(refusal.to_string()))
+    }
 }
 
 /// Checks whether setting `require_sso` / `required_provider_id` on `project_id` is safe.
@@ -852,48 +923,43 @@ async fn validate_attachment_teams_belong_to_project(
     Ok(())
 }
 
-/// Shared lock held in `CarryForward` across `on_before_*` → `on_*_success` for serialized SSO checks.
-#[derive(Debug)]
-struct SsoChangeGuard {
-    _guard: OwnedMutexGuard<()>,
-}
-
-impl SsoChangeGuard {
-    fn new(guard: OwnedMutexGuard<()>) -> Self {
-        Self { _guard: guard }
-    }
-}
-
-fn parse_matching_ids(rows: &[PgRow]) -> Vec<Uuid> {
-    rows.iter()
-        .filter_map(|r| r.get("_id").and_then(extract_uuid_value))
+fn select_columns(columns: &[&str]) -> Map<String, Value> {
+    columns
+        .iter()
+        .map(|column| ((*column).to_string(), Value::Bool(true)))
         .collect()
 }
 
-async fn find_matching_ids(
+/// These columns of the rows `update_by` writes. It is held to them from here on, so that it
+/// writes none that was not judged.
+async fn rows_to_update(
     ctx: HookContext<'_>,
-    query: &Map<String, Value>,
-    props: &InteractionProps,
-    limit: u32,
-) -> Result<Vec<Uuid>, DbError> {
-    let mut read_props = props.clone();
-    read_props.ignore_hooks = true;
-    let mut select = Map::new();
-    select.insert("_id".to_string(), Value::Bool(true));
-    let found = ctx
-        .service
-        .find_by(
-            ctx.table,
-            query.clone(),
-            Some(&select),
-            None,
-            0,
-            limit,
-            &read_props,
-            false,
-        )
-        .await?;
-    Ok(parse_matching_ids(&found.rows))
+    update_by: &mut UpdateBy,
+    columns: &[&str],
+) -> Result<Vec<PgRow>, DbError> {
+    let select = select_columns(columns);
+    ctx.service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await
+}
+
+/// The same of the rows `delete_by` deletes.
+async fn rows_to_delete(
+    ctx: HookContext<'_>,
+    delete_by: &mut DeleteBy,
+    columns: &[&str],
+) -> Result<Vec<PgRow>, DbError> {
+    let select = select_columns(columns);
+    ctx.service
+        .find_rows_and_hold_delete_to_them(ctx.table, delete_by, &select)
+        .await
+}
+
+/// The ids in `column` of `rows`.
+fn ids_in(rows: &[PgRow], column: &str) -> HashSet<Uuid> {
+    rows.iter()
+        .filter_map(|row| row.get(column).and_then(extract_uuid_value))
+        .collect()
 }
 
 // ============================================================================
@@ -903,7 +969,7 @@ async fn find_matching_ids(
 /// Layered hook on `Project` preventing creation/updates that would lock out SSO users.
 #[derive(Debug)]
 pub struct ProjectSsoLockoutHooks {
-    lock: Arc<Mutex<()>>,
+    lock: SsoChangeLock,
 }
 
 #[async_trait]
@@ -911,88 +977,42 @@ impl ModelHooks for ProjectSsoLockoutHooks {
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let Some(pool) = ctx.service.primary_pool() else {
-            return Ok(OnCreate::new(create_by));
-        };
-        let guard = self.lock.clone().lock_owned().await;
-        assert_project_create_under_server_require_sso(pool, &create_by.props).await?;
-        if create_by
-            .data
-            .get("requireSsoForLogin")
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            let world = SsoWorld::load(pool).await?;
-            let required_provider = create_by
-                .data
-                .get("requireSsoWithSsoProviderId")
-                .and_then(extract_uuid_value);
-            if let Some(pid) = required_provider {
-                let reachable = world.global_providers.iter().any(|gp| {
-                    gp.id == pid
-                        && gp.is_enabled
-                        && (!gp.restrict_to_attached
-                            || !world
-                                .attachments
-                                .iter()
-                                .any(|a| a.provider_id == gp.id && a.kind == gp.kind))
-                });
-                if !reachable {
-                    return Err(DbError::BadData(
-                        REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE.to_string(),
-                    ));
-                }
-            } else if !world.reaches_new_project() {
-                return Err(DbError::BadData(
-                    NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string(),
-                ));
-            }
+        if let Some(pool) = ctx.service.primary_pool() {
+            let rule = NewProjectRule::of(&create_by, self.lock.clone());
+            rule.hold(pool, &mut create_by).await?;
         }
-        Ok(OnCreate::with_carry_forward(
-            create_by,
-            CarryForward::new(SsoChangeGuard::new(guard)),
-        ))
+        Ok(OnCreate::new(create_by))
     }
 
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let touches_require = update_by.data.contains_key("requireSsoForLogin");
-        let touches_provider = update_by.data.contains_key("requireSsoWithSsoProviderId");
-        if !touches_require && !touches_provider {
+        let new_require_opt = update_by
+            .data
+            .get("requireSsoForLogin")
+            .and_then(Value::as_bool);
+        let new_provider_opt = update_by
+            .data
+            .get("requireSsoWithSsoProviderId")
+            .map(extract_uuid_value);
+        // Asking for less locks nobody out.
+        if new_require_opt != Some(true) && new_provider_opt.flatten().is_none() {
             return Ok(OnUpdate::new(update_by));
         }
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnUpdate::new(update_by));
         };
-        let guard = self.lock.clone().lock_owned().await;
-        let ids =
-            find_matching_ids(ctx, &update_by.query, &update_by.props, update_by.limit).await?;
-        if ids.is_empty() {
-            return Ok(OnUpdate::with_carry_forward(
-                update_by,
-                CarryForward::new(SsoChangeGuard::new(guard)),
-            ));
+        let rows = rows_to_update(ctx, &mut update_by, &["_id"]).await?;
+        if rows.is_empty() {
+            return Ok(OnUpdate::new(update_by));
         }
+        let ids = ids_in(&rows, "_id");
+        let held = self.lock.hold(pool, SsoChange::Projects(&ids)).await?;
         let world = SsoWorld::load(pool).await?;
-        let new_require_opt = update_by
-            .data
-            .get("requireSsoForLogin")
-            .and_then(Value::as_bool);
-        let new_provider_opt = if touches_provider {
-            Some(
-                update_by
-                    .data
-                    .get("requireSsoWithSsoProviderId")
-                    .and_then(extract_uuid_value),
-            )
-        } else {
-            None
-        };
         for pid in ids {
             let Some(proj) = world.projects.iter().find(|p| p.id == pid) else {
                 continue;
@@ -1003,24 +1023,22 @@ impl ModelHooks for ProjectSsoLockoutHooks {
             if !requires_sso {
                 continue;
             }
-            if new_require_opt == Some(true) || (touches_provider && effective_provider.is_some()) {
-                let ways = world.ways_into_project(pid);
-                if let Some(req_id) = effective_provider {
-                    if !ways.contains(&req_id) {
-                        return Err(DbError::BadData(
-                            REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE.to_string(),
-                        ));
-                    }
-                } else if ways.is_empty() {
+            let ways = world.ways_into_project(pid);
+            if let Some(req_id) = effective_provider {
+                if !ways.contains(&req_id) {
                     return Err(DbError::BadData(
-                        NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string(),
+                        REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE.to_string(),
                     ));
                 }
+            } else if ways.is_empty() {
+                return Err(DbError::BadData(
+                    NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string(),
+                ));
             }
         }
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(SsoChangeGuard::new(guard)),
+            CarryForward::new(held),
         ))
     }
 }
@@ -1028,7 +1046,7 @@ impl ModelHooks for ProjectSsoLockoutHooks {
 /// Layered hook on `GlobalConfig` preventing turning on server-wide `requireSsoForLogin` when any project lacks SSO.
 #[derive(Debug)]
 pub struct GlobalConfigSsoLockoutHooks {
-    lock: Arc<Mutex<()>>,
+    lock: SsoChangeLock,
 }
 
 #[async_trait]
@@ -1063,11 +1081,11 @@ impl ModelHooks for GlobalConfigSsoLockoutHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnUpdate::new(update_by));
         };
-        let guard = self.lock.clone().lock_owned().await;
+        let held = self.lock.hold(pool, SsoChange::Server).await?;
         assert_server_require_sso_valid(pool).await?;
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(SsoChangeGuard::new(guard)),
+            CarryForward::new(held),
         ))
     }
 }
@@ -1076,7 +1094,7 @@ impl ModelHooks for GlobalConfigSsoLockoutHooks {
 #[derive(Debug)]
 pub struct ProjectSsoProviderHooks {
     kind: ProjectProviderKind,
-    lock: Arc<Mutex<()>>,
+    lock: SsoChangeLock,
 }
 
 impl ProjectSsoProviderHooks {
@@ -1085,9 +1103,6 @@ impl ProjectSsoProviderHooks {
         pool: &PgPool,
         removing_ids: &HashSet<Uuid>,
     ) -> Result<(), DbError> {
-        if removing_ids.is_empty() {
-            return Ok(());
-        }
         let world = SsoWorld::load(pool).await?;
         let mut after = world.clone();
         after
@@ -1148,7 +1163,7 @@ impl ModelHooks for ProjectSsoProviderHooks {
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let turns_off = update_by.data.get("isEnabled").and_then(Value::as_bool) == Some(false);
         let turns_on_sign_out = update_by
@@ -1172,14 +1187,15 @@ impl ModelHooks for ProjectSsoProviderHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnUpdate::new(update_by));
         };
-        let guard = self.lock.clone().lock_owned().await;
-        let ids: HashSet<Uuid> =
-            find_matching_ids(ctx, &update_by.query, &update_by.props, update_by.limit)
-                .await?
-                .into_iter()
-                .collect();
+        let rows = rows_to_update(ctx, &mut update_by, &["_id", "projectId"]).await?;
+        if rows.is_empty() {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let ids = ids_in(&rows, "_id");
+        let projects = ids_in(&rows, "projectId");
+        let held = self.lock.hold(pool, SsoChange::Projects(&projects)).await?;
 
-        if check_sign_out && !ids.is_empty() {
+        if check_sign_out {
             let id_vec: Vec<Uuid> = ids.iter().copied().collect();
             let rows = sqlx::query(
                 r#"SELECT _id, COALESCE("signOutOfIdentityProvider", false) AS sign_out,
@@ -1218,28 +1234,29 @@ impl ModelHooks for ProjectSsoProviderHooks {
 
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(SsoChangeGuard::new(guard)),
+            CarryForward::new(held),
         ))
     }
 
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnDelete::new(delete_by));
         };
-        let guard = self.lock.clone().lock_owned().await;
-        let ids: HashSet<Uuid> =
-            find_matching_ids(ctx, &delete_by.query, &delete_by.props, delete_by.limit)
-                .await?
-                .into_iter()
-                .collect();
-        self.check_removing_providers(pool, &ids).await?;
+        let rows = rows_to_delete(ctx, &mut delete_by, &["_id", "projectId"]).await?;
+        if rows.is_empty() {
+            return Ok(OnDelete::new(delete_by));
+        }
+        let projects = ids_in(&rows, "projectId");
+        let held = self.lock.hold(pool, SsoChange::Projects(&projects)).await?;
+        self.check_removing_providers(pool, &ids_in(&rows, "_id"))
+            .await?;
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(SsoChangeGuard::new(guard)),
+            CarryForward::new(held),
         ))
     }
 }
@@ -1248,7 +1265,7 @@ impl ModelHooks for ProjectSsoProviderHooks {
 #[derive(Debug)]
 pub struct GlobalSsoProviderHooks {
     kind: GlobalProviderKind,
-    lock: Arc<Mutex<()>>,
+    lock: SsoChangeLock,
 }
 
 #[async_trait]
@@ -1273,7 +1290,7 @@ impl ModelHooks for GlobalSsoProviderHooks {
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let turns_off = update_by.data.get("isEnabled").and_then(Value::as_bool) == Some(false);
         let restricts = update_by
@@ -1302,14 +1319,14 @@ impl ModelHooks for GlobalSsoProviderHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnUpdate::new(update_by));
         };
-        let guard = self.lock.clone().lock_owned().await;
-        let ids: HashSet<Uuid> =
-            find_matching_ids(ctx, &update_by.query, &update_by.props, update_by.limit)
-                .await?
-                .into_iter()
-                .collect();
+        let rows = rows_to_update(ctx, &mut update_by, &["_id"]).await?;
+        if rows.is_empty() {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let ids = ids_in(&rows, "_id");
+        let held = self.lock.hold(pool, SsoChange::Server).await?;
 
-        if check_sign_out && !ids.is_empty() {
+        if check_sign_out {
             let id_vec: Vec<Uuid> = ids.iter().copied().collect();
             let rows = sqlx::query(
                 r#"SELECT _id, COALESCE("signOutOfIdentityProvider", false) AS sign_out,
@@ -1342,7 +1359,7 @@ impl ModelHooks for GlobalSsoProviderHooks {
             }
         }
 
-        if (turns_off || restricts) && !ids.is_empty() {
+        if turns_off || restricts {
             let world = SsoWorld::load(pool).await?;
             let mut after = world.clone();
             for gp in &mut after.global_providers {
@@ -1365,40 +1382,38 @@ impl ModelHooks for GlobalSsoProviderHooks {
 
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(SsoChangeGuard::new(guard)),
+            CarryForward::new(held),
         ))
     }
 
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnDelete::new(delete_by));
         };
-        let guard = self.lock.clone().lock_owned().await;
-        let ids: HashSet<Uuid> =
-            find_matching_ids(ctx, &delete_by.query, &delete_by.props, delete_by.limit)
-                .await?
-                .into_iter()
-                .collect();
-        if !ids.is_empty() {
-            let world = SsoWorld::load(pool).await?;
-            let mut after = world.clone();
-            after
-                .global_providers
-                .retain(|gp| !(gp.kind == self.kind && ids.contains(&gp.id)));
-            let stranded = world.newly_stranded_projects(&after);
-            if stranded.total() > 0 {
-                return Err(DbError::BadData(format_global_change_refusal_message(
-                    &stranded,
-                )));
-            }
+        let rows = rows_to_delete(ctx, &mut delete_by, &["_id"]).await?;
+        if rows.is_empty() {
+            return Ok(OnDelete::new(delete_by));
+        }
+        let ids = ids_in(&rows, "_id");
+        let held = self.lock.hold(pool, SsoChange::Server).await?;
+        let world = SsoWorld::load(pool).await?;
+        let mut after = world.clone();
+        after
+            .global_providers
+            .retain(|gp| !(gp.kind == self.kind && ids.contains(&gp.id)));
+        let stranded = world.newly_stranded_projects(&after);
+        if stranded.total() > 0 {
+            return Err(DbError::BadData(format_global_change_refusal_message(
+                &stranded,
+            )));
         }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(SsoChangeGuard::new(guard)),
+            CarryForward::new(held),
         ))
     }
 }
@@ -1407,7 +1422,7 @@ impl ModelHooks for GlobalSsoProviderHooks {
 #[derive(Debug)]
 pub struct GlobalSsoAttachmentHooks {
     kind: GlobalProviderKind,
-    lock: Arc<Mutex<()>>,
+    lock: SsoChangeLock,
 }
 
 impl GlobalSsoAttachmentHooks {
@@ -1429,7 +1444,7 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnCreate::new(create_by));
         };
-        let guard = self.lock.clone().lock_owned().await;
+        let held = self.lock.hold(pool, SsoChange::Server).await?;
         let project_id = create_by.data.get("projectId").and_then(extract_uuid_value);
         if let (Some(pid), Some(teams_val)) = (project_id, create_by.data.get("teams")) {
             let team_ids = extract_team_ids(teams_val);
@@ -1463,14 +1478,14 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
         }
         Ok(OnCreate::with_carry_forward(
             create_by,
-            CarryForward::new(SsoChangeGuard::new(guard)),
+            CarryForward::new(held),
         ))
     }
 
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let fk = self.provider_fk();
         let touches_enabled = update_by.data.contains_key("isEnabled");
@@ -1483,18 +1498,12 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnUpdate::new(update_by));
         };
-        let guard = self.lock.clone().lock_owned().await;
-        let ids: HashSet<Uuid> =
-            find_matching_ids(ctx, &update_by.query, &update_by.props, update_by.limit)
-                .await?
-                .into_iter()
-                .collect();
-        if ids.is_empty() {
-            return Ok(OnUpdate::with_carry_forward(
-                update_by,
-                CarryForward::new(SsoChangeGuard::new(guard)),
-            ));
+        let rows = rows_to_update(ctx, &mut update_by, &["_id"]).await?;
+        if rows.is_empty() {
+            return Ok(OnUpdate::new(update_by));
         }
+        let ids = ids_in(&rows, "_id");
+        let held = self.lock.hold(pool, SsoChange::Server).await?;
 
         let world = SsoWorld::load(pool).await?;
         let new_enabled = update_by.data.get("isEnabled").and_then(Value::as_bool);
@@ -1543,40 +1552,38 @@ impl ModelHooks for GlobalSsoAttachmentHooks {
 
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(SsoChangeGuard::new(guard)),
+            CarryForward::new(held),
         ))
     }
 
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnDelete::new(delete_by));
         };
-        let guard = self.lock.clone().lock_owned().await;
-        let ids: HashSet<Uuid> =
-            find_matching_ids(ctx, &delete_by.query, &delete_by.props, delete_by.limit)
-                .await?
-                .into_iter()
-                .collect();
-        if !ids.is_empty() {
-            let world = SsoWorld::load(pool).await?;
-            let mut after = world.clone();
-            after
-                .attachments
-                .retain(|att| !(att.kind == self.kind && ids.contains(&att.id)));
-            let stranded = world.newly_stranded_projects(&after);
-            if stranded.total() > 0 {
-                return Err(DbError::BadData(format_global_change_refusal_message(
-                    &stranded,
-                )));
-            }
+        let rows = rows_to_delete(ctx, &mut delete_by, &["_id"]).await?;
+        if rows.is_empty() {
+            return Ok(OnDelete::new(delete_by));
+        }
+        let ids = ids_in(&rows, "_id");
+        let held = self.lock.hold(pool, SsoChange::Server).await?;
+        let world = SsoWorld::load(pool).await?;
+        let mut after = world.clone();
+        after
+            .attachments
+            .retain(|att| !(att.kind == self.kind && ids.contains(&att.id)));
+        let stranded = world.newly_stranded_projects(&after);
+        if stranded.total() > 0 {
+            return Err(DbError::BadData(format_global_change_refusal_message(
+                &stranded,
+            )));
         }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(SsoChangeGuard::new(guard)),
+            CarryForward::new(held),
         ))
     }
 }
@@ -1607,7 +1614,14 @@ impl ModelHooks for StatusPageSsoDefaultsHooks {
 ///
 /// Uses `register_additional` so these layer cleanly on top of any existing `Project` or `GlobalConfig` hooks.
 pub fn register_sso_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
-    let lock = Arc::new(Mutex::new(()));
+    register_with_lock(registry, SsoChangeLock::default())
+}
+
+/// The same, with `lock` for the changes that could lock somebody out.
+pub(crate) fn register_with_lock(
+    registry: &mut PgHookRegistry,
+    lock: SsoChangeLock,
+) -> Result<(), HookRegistryError> {
     registry.register_additional(
         PROJECT_TABLE,
         Arc::new(ProjectSsoLockoutHooks { lock: lock.clone() }),
