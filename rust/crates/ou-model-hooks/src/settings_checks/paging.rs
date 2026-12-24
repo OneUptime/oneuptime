@@ -1,13 +1,16 @@
-//! How often an on-call policy starts again when nobody answers, and how long an acknowledged
-//! page is left alone.
+//! How often an on-call policy starts again when nobody answers, how long an acknowledged page
+//! is left alone, and the time zone a schedule hands over in.
 
 use super::{bad, number, whole, SettingsChecks, Together};
+use crate::js;
+use crate::report_schedule::{no_such_timezone, to_timezone};
 use ou_db_pg::{DbError, PgRow};
 use serde_json::Value;
 
-pub(super) const CHECKS: &[SettingsChecks] =
-    &[SettingsChecks::of("OnCallDutyPolicy", on_call_policy)
-        .and_together(&[ON_CALL_POLICY_REPEAT])];
+pub(super) const CHECKS: &[SettingsChecks] = &[
+    SettingsChecks::of("OnCallDutyPolicy", on_call_policy).and_together(&[ON_CALL_POLICY_REPEAT]),
+    SettingsChecks::of("OnCallDutyPolicySchedule", schedule).and_together(&[SCHEDULE_TIME_ZONE]),
+];
 
 /// Whether `times` is a whole number of 1 or more (`isRepeatCountOfAtLeastOne`).
 fn is_at_least_once(times: Option<&Value>) -> bool {
@@ -44,6 +47,26 @@ fn on_call_policy(data: &mut PgRow) -> Result<(), DbError> {
     }
 }
 
+/// The time zone a schedule hands over in, UTC when it names none. One there is not would be read
+/// as UTC too: the wrong person is paged for some hours of the day, and nothing says so.
+const SCHEDULE_TIME_ZONE: Together = Together {
+    columns: &["timezone"],
+    refusal: |schedule| {
+        let zone = schedule.get("timezone").filter(|zone| !zone.is_null())?;
+        let names_none = zone.as_str() == Some("");
+        (!names_none && to_timezone(Some(zone)).is_none()).then(|| no_such_timezone(zone))
+    },
+    keeps_stored: true,
+};
+
+/// Takes off the spaces around the name of a schedule's time zone, as not every reader does.
+fn schedule(data: &mut PgRow) -> Result<(), DbError> {
+    if let Some(Value::String(zone)) = data.get_mut("timezone") {
+        *zone = js::trim(zone).to_string();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::saved;
@@ -77,6 +100,36 @@ mod tests {
         assert!(refusal(repeats).starts_with("An on-call policy that repeats"));
         let off = json!({ "repeatPolicyIfNoOneAcknowledgesNoOfTimes": 0 });
         assert_eq!(refusal(off), "");
+    }
+
+    #[test]
+    fn a_schedule_hands_over_in_a_time_zone_there_is() {
+        let schedule = |zone: Value| {
+            let written = json!({ "timezone": zone });
+            saved(CHECKS, "OnCallDutyPolicySchedule", written)
+                .map(|schedule| schedule["timezone"].clone())
+        };
+        for (sent, stored) in [
+            (json!("Europe/Berlin"), json!("Europe/Berlin")),
+            (json!(" Europe/Berlin\n"), json!("Europe/Berlin")),
+            // Another case is another spelling of the same zone.
+            (json!("america/new_york"), json!("america/new_york")),
+            (json!("US/Eastern"), json!("US/Eastern")),
+            (json!("UTC"), json!("UTC")),
+            (json!("  "), json!("")),
+            (Value::Null, Value::Null),
+        ] {
+            assert_eq!(schedule(sent.clone()), Ok(stored), "{sent}");
+        }
+        for (sent, typed) in [
+            (json!("Berlin"), "Berlin"),
+            (json!("CET+1"), "CET+1"),
+            (json!("Nope/Zone"), "Nope/Zone"),
+            (json!(1), "1"),
+        ] {
+            let refusal = format!("\"{typed}\" is not a time zone. Use an IANA time zone, such as Europe/London or America/New_York.");
+            assert_eq!(schedule(sent), Err(refusal));
+        }
     }
 
     #[test]

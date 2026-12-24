@@ -18,6 +18,7 @@ use chrono::{
     SecondsFormat, TimeZone, Timelike, Utc,
 };
 use ou_db_pg::{DbError, InteractionProps};
+use ou_message_queues::manual::quote_typed;
 use ou_tz::{Tz, TZ_VARIANTS};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -334,6 +335,14 @@ pub fn to_timezone(value: Option<&Value>) -> Option<String> {
         .iter()
         .find_map(|name| find_zone(name))
         .map(|zone| zone.name().to_string())
+}
+
+/// What somebody is told whose time zone is none.
+pub(crate) fn no_such_timezone(typed: &Value) -> String {
+    let typed = quote_typed(&js::to_string(typed));
+    format!(
+        "{typed} is not a time zone. Use an IANA time zone, such as Europe/London or America/New_York."
+    )
 }
 
 /// `toCurrentTimezone`: as `to_timezone`, an old name given as the zone's
