@@ -42,7 +42,7 @@ use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ClickHouseError, QuerySettings,
-    Statement,
+    Statement, READ_TOOK_TOO_LONG,
 };
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{InteractionProps, PgRow, PgService};
@@ -830,12 +830,18 @@ fn source_restriction(filter: &TelemetryServiceFilter) -> Option<Statement> {
     Some(stmt)
 }
 
+/// A hunt whose read ran out of time. Why is for the log: it names where ClickHouse runs.
+fn hunt_took_too_long(detail: &str) -> PlatformError {
+    tracing::warn!(error = detail, "the read of a retro-hunt ran out of time");
+    PlatformError::Thrown {
+        code: ExceptionCode::QueryTimeoutException,
+        message: READ_TOOK_TOO_LONG.to_string(),
+    }
+}
+
 fn map_clickhouse_error(error: ClickHouseError) -> PlatformError {
     match error {
-        ClickHouseError::Timeout(message) => PlatformError::Thrown {
-            code: ExceptionCode::QueryTimeoutException,
-            message,
-        },
+        ClickHouseError::Timeout(detail) => hunt_took_too_long(&detail),
         ClickHouseError::BadQuery(message) => bad_data(message),
         other => PlatformError::Internal(other.to_string()),
     }
@@ -844,10 +850,7 @@ fn map_clickhouse_error(error: ClickHouseError) -> PlatformError {
 fn map_correlation_error(message: String) -> PlatformError {
     let lower = message.to_lowercase();
     if lower.contains("timeout_exceeded") || lower.contains("query timeout") {
-        return PlatformError::Thrown {
-            code: ExceptionCode::QueryTimeoutException,
-            message,
-        };
+        return hunt_took_too_long(&message);
     }
     if message.contains("more values than one read can send")
         || message.contains("more watchlist values than one read can send")
@@ -1287,6 +1290,24 @@ mod tests {
         DateTime::parse_from_rfc3339(text)
             .map(|d| d.with_timezone(&Utc))
             .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+    }
+
+    /// Whether ClickHouse stopped the read or the client gave up on it (#17227).
+    #[test]
+    fn a_hunt_that_ran_out_of_time_says_nothing_of_the_server() {
+        let detail =
+            "error sending request for url (http://clickhouse:8123/?database=oneuptime&param_p0=x)";
+        let by_the_client = ClickHouseError::Timeout(detail.to_string());
+        let correlated = map_correlation_error(by_the_client.to_string());
+        for error in [map_clickhouse_error(by_the_client), correlated] {
+            assert!(matches!(
+                error,
+                PlatformError::Thrown {
+                    code: ExceptionCode::QueryTimeoutException,
+                    message,
+                } if message == READ_TOOK_TOO_LONG
+            ));
+        }
     }
 
     #[test]
