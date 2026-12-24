@@ -206,26 +206,29 @@ fn describe_consequence(cause: &Cause, is_paged_itself: bool) -> MarkdownText {
 }
 
 /// Writes down what a new alert is about and what caused it, once: a create that goes on after its
-/// server stopped finds what was written.
+/// server stopped finds what was written. Never fails: what goes wrong is logged. False when some of
+/// it is left, and another try may do it.
 pub async fn finish(
     service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
     alert_id: Uuid,
     data_alert: &HandedOverDataAlert,
-) {
-    if let Err(error) = write_down(service, pool, project_id, alert_id, data_alert).await {
+) -> bool {
+    let written = write_down(service, pool, project_id, alert_id, data_alert).await;
+    if let Err(error) = &written {
         tracing::error!(%project_id, %alert_id, "Could not write down what a data alert is about: {error}");
     }
+    let is_written = written.map_or_else(|error| error.is_refusal(), |()| true);
     let Some(cause_id) = data_alert.cause_alert_id else {
-        return;
+        return is_written;
     };
     let cause = match read_cause(pool, project_id, cause_id).await {
         Ok(Some(cause)) => cause,
-        Ok(None) => return,
+        Ok(None) => return is_written,
         Err(error) => {
             tracing::error!(%project_id, %alert_id, "Could not read the cause of a data alert: {error}");
-            return;
+            return false;
         }
     };
     let said = describe_consequence(&cause, data_alert.is_paged_itself);
@@ -243,16 +246,18 @@ pub async fn finish(
     )
     .await;
     let Some(episode_id) = cause.episode_id else {
-        return;
+        return is_written;
     };
     match join_episode(service, project_id, alert_id, episode_id).await {
-        Ok(()) => {}
+        Ok(()) => is_written,
         // It is in that episode already, or in another and the project allows only one.
         Err(DbError::BadData(why)) => {
             tracing::debug!(%project_id, %alert_id, "A data alert does not join the episode of its cause: {why}");
+            is_written
         }
         Err(error) => {
             tracing::error!(%project_id, %alert_id, "Could not add a data alert to the episode of its cause: {error}");
+            is_written && error.is_refusal()
         }
     }
 }
