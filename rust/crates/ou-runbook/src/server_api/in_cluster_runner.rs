@@ -5,8 +5,8 @@ use super::*;
 use crate::engine::RunnerConnectionStatus;
 use crate::governance::generate_webhook_secret_key;
 use crate::in_cluster_runner::{
-    named_cluster, reported_posture, runner_name, Admission, Binding, Holdings, KnownRunner,
-    Refusal, Registered, Registration,
+    named_cluster, reported_posture, Admission, Binding, Holdings, KnownRunner, Refusal,
+    Registered, Registration,
 };
 use crate::kubectl_step::normalize_cluster_identifier;
 use crate::pg_store::deterministic_cluster_uuid;
@@ -18,6 +18,7 @@ use axum::{
     Json,
 };
 use chrono::Utc;
+use ou_model_hooks::runner::kubernetes_agent_runner_name;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -143,7 +144,7 @@ impl RunbookServerState {
             Some(runner) => {
                 let known = KnownRunner {
                     id: runner.id,
-                    name: runner_name(asked.cluster),
+                    name: kubernetes_agent_runner_name(asked.cluster),
                     key: Some(runner.key),
                     host_info: runner.host_info,
                     last_alive: runner.last_alive,

@@ -8,11 +8,12 @@
 //!   its AI rules; doing less, and the investigation switch, are open to everyone who may edit
 //!   the resource;
 //! - what the resource's AI agent was told where it runs is not changed here;
+//! - a cluster is bound to no Runner but its own in-cluster one ([`super::binding`]);
 //! - the `aiAccess*` columns are OneUptime's own;
 //! - a person's write that went through marks the resource configured, so an agent that connects
 //!   later leaves the settings as chosen, and is told on the resource's feed.
 
-use super::{allowlist, AiResourceType};
+use super::{allowlist, binding, AiResourceType};
 use crate::cloud_account::CLOUD_ACCOUNT_FEED;
 use crate::cloud_cost_report::holds_any_of;
 use crate::deps::DashboardUrl;
@@ -461,6 +462,7 @@ pub async fn check_update(
     let select: Map<String, Value> = ["_id", "projectId", CONFIGURED_AT]
         .into_iter()
         .chain(place.setting_columns())
+        .chain((place == Place::KubernetesCluster).then_some(binding::IDENTIFIER))
         .filter(|column| *column != RUNNER_KEYS[1])
         .map(|column| (column.to_string(), Value::Bool(true)))
         .collect();
@@ -486,6 +488,9 @@ pub async fn check_update(
         if let Some(refusal) = refusal {
             return Err(DbError::NotAuthorized(refusal));
         }
+    }
+    if place == Place::KubernetesCluster {
+        binding::check_update(ctx.service, &update_by.data, &rows).await?;
     }
     Ok(Some(AccessWrite { before }))
 }
