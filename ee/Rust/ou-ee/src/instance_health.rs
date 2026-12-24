@@ -1130,7 +1130,7 @@ pub struct HealthNotifier<'a> {
     /// `HOST`, empty when unset.
     pub host: String,
     /// `HTTP_PROTOCOL`.
-    pub protocol: String,
+    pub protocol: &'static str,
 }
 
 impl<'a> HealthNotifier<'a> {
@@ -1140,10 +1140,7 @@ impl<'a> HealthNotifier<'a> {
             pool,
             mailer,
             host: env.get_non_empty("HOST").unwrap_or_default(),
-            protocol: env
-                .get_non_empty("HTTP_PROTOCOL")
-                .filter(|protocol| protocol == "https")
-                .unwrap_or_else(|| "http".to_string()),
+            protocol: env.http_protocol(),
         }
     }
 
