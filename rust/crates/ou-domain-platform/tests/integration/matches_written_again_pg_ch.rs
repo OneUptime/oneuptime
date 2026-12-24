@@ -13,7 +13,7 @@ use ou_domain_platform::detection_rule_evaluator::{
     evaluate_due_detection_rules, DetectionEvalSummary,
 };
 use ou_domain_platform::testing::refused_writes::{refuse_inserts, PASSES, REFUSED};
-use ou_security_rules::real_time::{self, REAL_TIME_JOB};
+use ou_security_rules::real_time::{self, MAX_LOOKS, REAL_TIME_JOB};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -315,7 +315,7 @@ async fn what_a_real_time_rule_matched_is_written_once_by_the_tries_that_can() -
     let worker = StoredJobs::new(&world.deps).await?;
     let rule = world.rule(true).await?;
     let events = world.sign_ins(&["203.0.113.7"], Utc::now()).await?;
-    real_time::screen(&world.pool, world.project, &events).await;
+    real_time::screen(&world.pool, world.project, &events).await?;
     each_part_is_written_by_the_try_that_can(&world, async |nth| {
         let ended = worker.run_next(REAL_TIME_JOB).await?.ok_or("no job")?;
         let is_last = usize::try_from(nth)? == PARTS.len();
@@ -406,7 +406,7 @@ async fn a_real_time_rule_goes_on_without_what_it_can_never_write() -> TestResul
     let (refused, other) = ("203.0.113.7", "198.51.100.1");
     refuse_inserts(&world.pool, "Alert", refused, u32::MAX, REFUSED).await?;
     let events = world.sign_ins(&[refused, other], Utc::now()).await?;
-    real_time::screen(&world.pool, world.project, &events).await;
+    real_time::screen(&world.pool, world.project, &events).await?;
     let ends = worker.run(REAL_TIME_JOB).await?;
     let ended_well: Vec<bool> = ends.iter().map(Result::is_ok).collect();
     assert_eq!(ended_well, [false, false, true], "{ends:?}");
@@ -414,7 +414,7 @@ async fn a_real_time_rule_goes_on_without_what_it_can_never_write() -> TestResul
     // The next events of the rule are judged, and it still says what it gave up on.
     let next = "198.51.100.2";
     let events = world.sign_ins(&[next], Utc::now()).await?;
-    real_time::screen(&world.pool, world.project, &events).await;
+    real_time::screen(&world.pool, world.project, &events).await?;
     let ends = worker.run(REAL_TIME_JOB).await?;
     assert!(ends.len() == 1 && ends[0].is_ok(), "{ends:?}");
     let said = world.text_of("DetectionRule", "lastError", rule).await?;
@@ -443,19 +443,18 @@ fn away() -> TestResult<ClickHouseClient> {
 }
 
 #[tokio::test]
-async fn real_time_events_wait_for_clickhouse_for_longer_than_it_takes_to_start_again() -> TestResult
-{
+async fn real_time_events_wait_for_clickhouse_for_a_day() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(rules::fresh_clickhouse().await?);
     let world = World::new(pool, ch).await?;
     let worker = StoredJobs::new(&world.deps.clone().with_clickhouse(away()?)).await?;
     let rule = world.rule(true).await?;
     let events = world.sign_ins(&["203.0.113.7"], Utc::now()).await?;
-    real_time::screen(&world.pool, world.project, &events).await;
-    let (mut tries, mut waited) = (0, 0.0);
+    real_time::screen(&world.pool, world.project, &events).await?;
+    let (mut looks, mut waited) = (1, 0.0);
     while let Some(ended) = worker.run_next(REAL_TIME_JOB).await? {
-        assert!(ended.is_err(), "{ended:?}");
-        tries += 1;
+        // The last try of each look but the last has the events looked for again.
+        looks += u32::from(ended.is_ok());
         let wait: Option<f64> = sqlx::query_scalar(
             r#"SELECT EXTRACT(EPOCH FROM "available_at" - now())::float8 FROM "ou_jobs"
                WHERE "status" = 'queued' AND "payload"->>'jobName' = $1"#,
@@ -465,11 +464,14 @@ async fn real_time_events_wait_for_clickhouse_for_longer_than_it_takes_to_start_
         .await?;
         waited += wait.unwrap_or_default();
     }
-    assert!(waited > 30.0 * 60.0, "{tries} tries in {waited} s");
+    assert_eq!(looks, MAX_LOOKS);
+    assert!(waited > 24.0 * 60.0 * 60.0, "{waited} s");
     let said = world.text_of("DetectionRule", "lastError", rule).await?;
     let said = said.unwrap_or_default();
-    let expected = format!("This run gave up on its events after {tries} tries. ");
-    assert!(said.starts_with(&expected), "{said}");
+    assert!(
+        said.starts_with("This run gave up on its events after 10 tries. "),
+        "{said}"
+    );
     Ok(())
 }
 
