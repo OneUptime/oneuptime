@@ -187,7 +187,7 @@ Datasikkerhed tager prøver af PostgreSQL-, MySQL- og SQL Server-databaser samt 
 - **Fra OneUptimes workers.** Sæt **Forbindelsesstreng** i datalagerets **Indstillinger** til en, der kun kan læse, f.eks. `postgresql://reader:password@db.internal:5432/app` eller `https://reader:password@search.internal:9200` for en søgeklynge. Den krypteres i hvile og returneres aldrig af API'et. Giv den en bruger, der kan læse og intet andet. I OneUptime Cloud når workerne kun adresser på internettet.
 - **Fra en sonde i dit netværk.** Vælg sonden under **Scan fra sonde**, og angiv i **Forbindelsesvariabel for sonde** navnet på den miljøvariabel på sonden, der indeholder forbindelsesstrengen. Sonden læser datalageret inde fra dit netværk og sender kun det tilbage, den fandt: forbindelsesstrengen når aldrig OneUptime. Se [Brugerdefinerede sonder](/docs/probe/custom-probe) for at køre en sonde. En sonde fra en tidligere udgivelse får kun databaser: Opdater den, så den kan scanne en søgeklynge.
 
-A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+En forbindelsesstreng til PostgreSQL eller MySQL beder om TLS og siger, hvad der kontrolleres, som den gør for Dataobservabilitet: se [TLS til PostgreSQL, Redshift og MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
 
 ### En søgeklynges forbindelsesstreng
 

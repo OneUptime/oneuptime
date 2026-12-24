@@ -161,19 +161,19 @@ Elke vijf minuten geeft de Web API van elke tabel de definitie, de rijen en de n
 Controles draaien als alleen-lezen SQL op het TDS-endpoint van de omgeving, op poort 1433 of 5558, aangemeld als dezelfde app. Het staat aan, tenzij een beheerder het heeft uitgezet. Waar toegangsbeheer op gebruikersniveau ervoor aan staat, heeft de rol van de app de bevoegdheid **Allow user to access TDS endpoint** nodig. De SQL ervan kent geen reguliere expressies, geen `WITH` en geen steekproef, dus een controle daar leest elke rij.
 :::
 
-## TLS to PostgreSQL, Redshift and MySQL
+## TLS naar PostgreSQL, Redshift en MySQL
 
-The connection string says whether OneUptime uses TLS, and what it checks. Wherever a PostgreSQL or Redshift string asks for TLS, OneUptime checks the certificate and the host it names, so `sslmode=require` is as strict as `sslmode=verify-full`, unlike in `psql`.
+De verbindingsreeks zegt of OneUptime TLS gebruikt, en wat het controleert. Overal waar een PostgreSQL- of Redshift-reeks om TLS vraagt, controleert OneUptime het certificaat en de host die het noemt, dus `sslmode=require` is even streng als `sslmode=verify-full`, anders dan in `psql`.
 
-| PostgreSQL and Redshift | MySQL and MariaDB | What it does |
+| PostgreSQL en Redshift | MySQL en MariaDB | Wat het doet |
 | --- | --- | --- |
-| `sslmode=require`, `sslmode=verify-ca` or `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Connects over TLS, and only to a database whose certificate is trusted and names the host in the connection string. |
-| | `ssl-mode=VERIFY_CA` with `ssl-ca` | Connects over TLS, and only to a database whose certificate the authority in `ssl-ca` signed, whatever host it names. |
-| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Connects over TLS and takes any certificate. Somebody between OneUptime and the database could read the password and the data, so use it only on a network you trust. |
-| `sslmode=disable` | `ssl-mode=DISABLED` | Connects without TLS. |
-| None of these | None of these | Uses TLS where the database offers it, with any certificate, and connects without TLS elsewhere. |
+| `sslmode=require`, `sslmode=verify-ca` of `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Maakt verbinding via TLS, en alleen met een database waarvan het certificaat vertrouwd is en de host uit de verbindingsreeks noemt. |
+| | `ssl-mode=VERIFY_CA` met `ssl-ca` | Maakt verbinding via TLS, en alleen met een database waarvan het certificaat is ondertekend door de instantie in `ssl-ca`, welke host het ook noemt. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Maakt verbinding via TLS en accepteert elk certificaat. Iemand tussen OneUptime en de database zou het wachtwoord en de gegevens kunnen lezen, dus gebruik het alleen op een netwerk dat je vertrouwt. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Maakt verbinding zonder TLS. |
+| Geen van deze | Geen van deze | Gebruikt TLS waar de database het aanbiedt, met elk certificaat, en maakt anders verbinding zonder TLS. |
 
-A certificate is trusted when a public certificate authority signed it. For one that your own authority signed, connect through a probe and name the file that holds the authority's certificate, by its path on the probe: add `sslrootcert=/path/to/ca.pem` to a PostgreSQL or Redshift string, or `ssl-ca=/path/to/ca.pem` to a MySQL one. If you run OneUptime yourself, you can [trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) for every connection at once instead.
+Een certificaat is vertrouwd wanneer een openbare certificeringsinstantie het heeft ondertekend. Voor een certificaat dat je eigen instantie heeft ondertekend, maak je verbinding via een sonde en noem je het bestand met het certificaat van die instantie, met het pad op de sonde: voeg `sslrootcert=/path/to/ca.pem` toe aan een PostgreSQL- of Redshift-reeks, of `ssl-ca=/path/to/ca.pem` aan een MySQL-reeks. Als je OneUptime zelf host, kun je in plaats daarvan voor elke verbinding tegelijk [je eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
 
 ## Wat wordt gelezen, en hoe vaak
 
