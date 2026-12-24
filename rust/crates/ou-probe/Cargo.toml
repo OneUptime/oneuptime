@@ -27,6 +27,7 @@ md-5.workspace = true
 mongodb.workspace = true
 ou-config.workspace = true
 ou-data-classifier.workspace = true
+ou-data-source-reader.workspace = true
 ou-database-agent = { workspace = true, features = ["openssl"] }
 ou-http-kit.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
@@ -36,6 +37,7 @@ ou-oracle-reader.workspace = true
 ou-postgres-relay = { workspace = true, features = ["openssl"] }
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
+ou-security-connectors.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true
@@ -77,6 +79,7 @@ ou-mongodb-relay = { workspace = true, features = ["testing"] }
 ou-postgres-relay = { workspace = true, features = ["testing"] }
 # A certificate authority of a test's own.
 ou-http-kit = { workspace = true, features = ["testing"] }
+ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
