@@ -8,8 +8,8 @@ use super::ai_access_status::{
     notify_runner_job_pending, K8sResolvedTarget,
 };
 use super::ai_access_types::{
-    assert_ai_resource_product_is_on, cloud_write_path_message, parse_cloud_write_path_output,
-    parse_resource_ai_target, split_command_argv, AiResourceKind, AI_ACCESS_ADMIN_PERMISSIONS,
+    assert_ai_resource_product_is_on, cloud_write_path_message, parse_resource_ai_target,
+    split_command_argv, AiResourceKind, AI_ACCESS_ADMIN_PERMISSIONS,
 };
 use super::ai_agent_reset::ResetAgent;
 use super::rbac::{
@@ -29,6 +29,9 @@ use ou_db_pg::DatabaseRequestType;
 use ou_model_hooks::resource_ai_access::agent_keys::AccountAgentKeys;
 use ou_model_hooks::resource_ai_access::last_command::{self, CommandPlace, EndedCommand};
 use ou_model_hooks::resource_ai_access::AiResourceType;
+use ou_resource_policy::cloud_catalog::{
+    read_cloud_write_path, without_cloud_write_path, CloudWritePath,
+};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -1219,7 +1222,7 @@ async fn run_resource_access_test_reserved(
     let is_cloud = kind.is_cloud_account();
     let mut results = Vec::with_capacity(commands.len());
     let mut all_succeeded = true;
-    let mut write_path_problem: Option<String> = None;
+    let mut write_path: Option<CloudWritePath> = None;
 
     for (idx, cmd) in commands.iter().enumerate() {
         let step_id = format!("{RESOURCE_TEST_STEP_PREFIX}{}-{user_id}", idx + 1);
@@ -1256,21 +1259,20 @@ async fn run_resource_access_test_reserved(
 
         all_succeeded = all_succeeded && cmd_outcome.succeeded;
 
-        let cleaned_output = if is_cloud {
-            let (problem, stripped) = parse_cloud_write_path_output(&cmd_outcome.output);
-            if write_path_problem.is_none() {
-                write_path_problem = problem;
-            }
-            stripped
+        // The first line of `cloud whoami` is for the server: whether a change could run as the
+        // agent is set up.
+        let output = if is_cloud {
+            write_path = write_path.or_else(|| read_cloud_write_path(&cmd_outcome.output));
+            without_cloud_write_path(&cmd_outcome.output)
         } else {
-            cmd_outcome.output
+            cmd_outcome.output.as_str()
         };
 
         results.push(json!({
             "command": cmd_outcome.command,
             "succeeded": cmd_outcome.succeeded,
             "exitCode": cmd_outcome.exit_code,
-            "output": cleaned_output,
+            "output": output,
             "errorMessage": cmd_outcome.error_message,
         }));
         if !cmd_outcome.succeeded {
@@ -1289,13 +1291,10 @@ async fn run_resource_access_test_reserved(
     .map(|s| s.json)
     .unwrap_or(status.json);
 
-    let active_wp_problem = if all_succeeded {
-        write_path_problem
-    } else {
-        None
-    };
-
-    let message = if let Some(problem) = active_wp_problem.as_deref() {
+    let write_path_problem = write_path
+        .filter(|_| all_succeeded)
+        .and_then(|path| path.problem);
+    let message = if let Some(problem) = write_path_problem {
         cloud_write_path_message(kind, problem, agent_name)
     } else if all_succeeded {
         format!(
@@ -1311,8 +1310,8 @@ async fn run_resource_access_test_reserved(
     out.insert("message".to_string(), json!(message));
     out.insert("results".to_string(), Value::Array(results));
     out.insert("status".to_string(), refreshed);
-    if let Some(problem) = active_wp_problem {
-        out.insert("writePathProblem".to_string(), json!(problem));
+    if let Some(problem) = write_path_problem {
+        out.insert("writePathProblem".to_string(), json!(problem.as_str()));
     }
     Ok(Value::Object(out))
 }
