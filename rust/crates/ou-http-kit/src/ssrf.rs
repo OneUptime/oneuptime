@@ -2,6 +2,7 @@
 //! evaluation, and DNS-pinning `reqwest::dns::Resolve` implementation matching
 //! `SSRFProtection.ts` and `DataSourceEgressGuard.ts`.
 
+use crate::proxy::{client_through, client_without_a_way_out, ProxyConfig};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::ClientBuilder;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -506,12 +507,12 @@ impl SsrfPolicy {
 /// [`pinned_client_direct`]: the resolver behind them is private to this crate, so that no such
 /// client can leave the proxy out (#17202).
 pub fn pinned_client(builder: ClientBuilder, url: &Url, approved: Vec<IpAddr>) -> ClientBuilder {
-    match url.host() {
-        Some(Host::Domain(name)) => builder.dns_resolver(Arc::new(
-            PinnedDnsResolver::new(name, approved).finding_a_proxy(),
-        )),
+    match (ProxyConfig::of_process().proxy_for(url), url.host()) {
+        (Ok(Some(proxy)), _) => client_through(builder, proxy),
+        (Ok(None), Some(Host::Domain(name))) => pinned_client_direct(builder, name, approved),
         // An address is dialled as it is written.
-        _ => builder,
+        (Ok(None), _) => builder.no_proxy(),
+        (Err(problem), _) => client_without_a_way_out(builder, problem),
     }
 }
 
@@ -527,31 +528,12 @@ pub fn pinned_client_direct(
         .dns_resolver(Arc::new(PinnedDnsResolver::new(host, approved)))
 }
 
-/// The variables an outbound proxy is read from.
-const PROXY_VARIABLES: [&str; 6] = [
-    "HTTPS_PROXY",
-    "https_proxy",
-    "HTTP_PROXY",
-    "http_proxy",
-    "ALL_PROXY",
-    "all_proxy",
-];
-
-/// The host an outbound proxy's setting names, as the HTTP client asks for it: a value without a
-/// scheme is a host and port.
-fn proxy_host(setting: &str) -> Option<String> {
-    let proxy: http::Uri = setting.parse().ok()?;
-    proxy.host().map(str::to_ascii_lowercase)
-}
-
 /// DNS-pinning `reqwest::dns::Resolve` implementation that returns ONLY the
 /// pre-validated socket addresses for a specific hostname (closing DNS rebinding TOCTOU).
 #[derive(Debug, Clone)]
 pub(crate) struct PinnedDnsResolver {
     expected_host: String,
     pinned_addrs: Arc<Vec<SocketAddr>>,
-    /// The outbound proxies the client may go through, by their names.
-    proxy_hosts: Vec<String>,
 }
 
 impl PinnedDnsResolver {
@@ -561,20 +543,7 @@ impl PinnedDnsResolver {
         Self {
             expected_host: expected_host.into().to_ascii_lowercase(),
             pinned_addrs: Arc::new(addrs),
-            proxy_hosts: Vec::new(),
         }
-    }
-
-    /// The same, for a client that goes through the outbound proxy the environment names: the
-    /// name of such a proxy, which the operator chose and no check is about, is looked up as
-    /// usual. Any other is refused still (`createPinnedLookupForTarget`).
-    #[must_use]
-    pub(crate) fn finding_a_proxy(mut self) -> Self {
-        self.proxy_hosts = PROXY_VARIABLES
-            .iter()
-            .filter_map(|variable| proxy_host(&std::env::var(variable).ok()?))
-            .collect();
-        self
     }
 }
 
@@ -583,15 +552,7 @@ impl Resolve for PinnedDnsResolver {
         let requested = name.as_str().to_ascii_lowercase();
         let expected = self.expected_host.clone();
         let addrs = Arc::clone(&self.pinned_addrs);
-        let is_a_proxy = self.proxy_hosts.contains(&requested);
         Box::pin(async move {
-            if requested != expected && is_a_proxy {
-                let found: Vec<SocketAddr> = tokio::net::lookup_host((requested.as_str(), 0))
-                    .await
-                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?
-                    .collect();
-                return Ok(Box::new(found.into_iter()) as Addrs);
-            }
             if requested != expected {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::NotFound,

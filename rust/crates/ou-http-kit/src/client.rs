@@ -1,7 +1,8 @@
 //! SSRF-safe, DNS-pinned, retry-aware HTTP client with `Retry-After` parsing
 //! and bounded response reading (`WEBHOOK_MAX_RESPONSE_BYTES = 1 MiB`).
 
-use crate::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
+use crate::proxy::{client_through, ProxyConfig};
+use crate::ssrf::{pinned_client_direct, SsrfError, SsrfPolicy};
 use crate::tls::{
     self, trusting_process_roots, CertificateCheck, CertificateProblem, NameMismatch, TlsOptions,
     TrustRoots,
@@ -113,8 +114,8 @@ pub fn is_retryable_status(status: StatusCode) -> bool {
 /// retries, `Retry-After` support, and strict response size limits.
 ///
 /// It goes out as Node's pinned agents (`DataSourceEgressGuard.createPinnedAgents`)
-/// do: through the outbound proxy the environment names (`HTTPS_PROXY`, `HTTP_PROXY`,
-/// `ALL_PROXY`, apart from the hosts in `NO_PROXY`), where the proxy looks the name
+/// do: through the outbound proxy the environment names for the URL
+/// ([`crate::ProxyConfig::proxy_for`]), where the proxy looks the name
 /// up, and otherwise straight to the addresses the checks approved. A caller whose
 /// target must be the one dialled uses [`send_pinned_request_direct`].
 pub async fn send_pinned_request(
@@ -352,8 +353,11 @@ pub enum Unanswered {
 }
 
 /// Node's words for connections the addresses refused: each attempt's,
-/// joined as axios joins them.
+/// joined as axios joins them. The outbound proxy that refused is not named.
 fn refused_words(addresses: &[SocketAddr]) -> String {
+    if addresses.is_empty() {
+        return "connect ECONNREFUSED".to_string();
+    }
     let attempts: Vec<String> = addresses
         .iter()
         .map(|address| format!("connect ECONNREFUSED {}:{}", address.ip(), address.port()))
@@ -406,8 +410,12 @@ async fn send_pinned(
         .to_string();
     let literal = host.parse::<IpAddr>().ok();
     let port = validated_url.port_or_known_default().unwrap_or_default();
-    // What a refusal names: through a proxy, it is the proxy that refused,
-    // and its words are reqwest's.
+    let proxy = match route {
+        Route::Direct => None,
+        Route::OutboundProxy => ProxyConfig::of_process()
+            .proxy_for(&validated_url)
+            .map_err(|problem| not_sent(problem.to_string()))?,
+    };
     let dialled = dial_order(
         literal
             .as_ref()
@@ -424,7 +432,7 @@ async fn send_pinned(
         if let Some(ref sni) = tls_options.servername {
             if !sni.is_empty() && sni.parse::<IpAddr>().is_err() {
                 let _ = ServerName::try_from(sni.clone()).map_err(|err| {
-                    tls_setup_failed(format!("Invalid TLS servername '{sni}': {err}"))
+                    not_sent(format!("Invalid TLS servername '{sni}': {err}"))
                 })?;
                 if !headers.contains_key(http::header::HOST) {
                     let orig_authority = match validated_url.port() {
@@ -436,7 +444,7 @@ async fn send_pinned(
                     }
                 }
                 transport_url.set_host(Some(sni)).map_err(|err| {
-                    tls_setup_failed(format!("Invalid TLS servername '{sni}': {err}"))
+                    not_sent(format!("Invalid TLS servername '{sni}': {err}"))
                 })?;
                 dial_host = sni.clone();
                 transport_is_literal = false;
@@ -448,7 +456,7 @@ async fn send_pinned(
         Tls::Reqwest => None,
         Tls::Checked(roots) => Some(
             tls::client_config_with_options(certificate_check, roots, &tls_options)
-                .map_err(tls_setup_failed)?,
+                .map_err(not_sent)?,
         ),
     };
 
@@ -467,18 +475,11 @@ async fn send_pinned(
             None => trusting_process_roots(builder),
             Some(cfg) => builder.use_preconfigured_tls(cfg.clone()),
         };
-        if route == Route::Direct {
-            builder = builder.no_proxy();
-        }
-        if let Some(ips) = pinned_ips {
-            if !ips.is_empty() {
-                let pinned = PinnedDnsResolver::new(dial_host.clone(), ips);
-                builder = builder.dns_resolver(Arc::new(match route {
-                    Route::Direct => pinned,
-                    Route::OutboundProxy => pinned.finding_a_proxy(),
-                }));
-            }
-        }
+        builder = match (&proxy, pinned_ips.filter(|ips| !ips.is_empty())) {
+            (Some(proxy), _) => client_through(builder, proxy.clone()),
+            (None, Some(ips)) => pinned_client_direct(builder, &dial_host, ips),
+            (None, None) => builder.no_proxy(),
+        };
         builder
             .build()
             .map_err(|error| PinnedRequestError::Unanswered {
@@ -487,11 +488,13 @@ async fn send_pinned(
             })
     };
 
+    // The addresses a refusal names: behind a proxy none of these is dialled.
+    let refusing: &[SocketAddr] = if proxy.is_some() { &[] } else { &dialled };
     let attempts = retry.max_attempts.max(1);
     let mut attempt = 0u32;
     loop {
         let attempt_started = Instant::now();
-        let outcome = if route == Route::Direct && dialled.len() > 1 {
+        let outcome = if refusing.len() > 1 {
             send_across_addresses(
                 &dialled,
                 retry.request_timeout,
@@ -505,7 +508,7 @@ async fn send_pinned(
         } else {
             let pinned_ips = (!transport_is_literal && !dialled.is_empty())
                 .then(|| dialled.iter().map(SocketAddr::ip).collect::<Vec<_>>());
-            let client = build_client(pinned_ips, None, retry.request_timeout, &dialled)?;
+            let client = build_client(pinned_ips, None, retry.request_timeout, refusing)?;
             let mut req = client
                 .request(method.clone(), transport_url.clone())
                 .headers(headers.clone());
@@ -516,7 +519,7 @@ async fn send_pinned(
                 .outside()
                 .await
                 .map_err(|error| PinnedRequestError::Unanswered {
-                    reason: unanswered(&error, &dialled),
+                    reason: unanswered(&error, refusing),
                     detail: error.to_string(),
                 })
         };
@@ -686,8 +689,8 @@ fn classify_connect_failure(error: &reqwest::Error, addr: SocketAddr) -> Option<
     None
 }
 
-/// A request that could not be sent for want of a TLS config.
-fn tls_setup_failed(detail: String) -> PinnedRequestError {
+/// A request that could not be sent as it is set up: its TLS config, or the outbound proxy.
+fn not_sent(detail: String) -> PinnedRequestError {
     PinnedRequestError::Unanswered {
         reason: Unanswered::Other(detail.clone()),
         detail,
