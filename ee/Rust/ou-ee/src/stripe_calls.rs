@@ -6,6 +6,7 @@
 //! [`StripeApi::read`], writes it wraps in `writePaymentProvider` through
 //! [`StripeApi::write`], and the rest hand Stripe's refusal on as Node's do.
 
+use crate::server::or_logged;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::Value;
 
@@ -1040,7 +1041,8 @@ impl StripeApi<'_> {
         let finalized = self.post(&finalize_path, &[], None).await?;
         if invoice_total_discount_in_cents(&finalized) > 0 {
             if !matches!(finalized["status"].as_str(), Some("paid" | "void")) {
-                let _ = self.void_invoice(invoice_id).await;
+                let voided = self.void_invoice(invoice_id).await;
+                or_logged(voided, format_args!("Invoice {invoice_id} has a discount it must not have, and could not be voided"));
             }
             return Err(BillingError::Api(UNEXPECTED_INVOICE_DISCOUNT.to_string()));
         }
