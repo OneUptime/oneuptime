@@ -289,7 +289,7 @@ return {
 
 Браузеры поставляются внутри Docker-образа `oneuptime/browser-runner`, поэтому самостоятельно размещённый зонд получает более новые браузеры, когда вы обновляете этот образ.
 
-Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
+Docker Compose, Helm-чарт и скрипт установки зонда запускают рядом с зондом `browser-runner`. Зонду, который вы запускаете иначе, нужен собственный: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#run-synthetic-monitors). Для зонда, который вы запускаете сами, задайте указанные выше ограничения на обоих контейнерах.
 
 ## Устранение неполадок
 
@@ -306,7 +306,7 @@ Docker Compose, the Helm chart and the probe's install script start a browser ru
 :::
 
 :::details Ни один зонд не может проверить этот монитор
-Ни у одного из его зондов нет отвечающего `browser-runner`, поэтому проверки не выполняются. Причина указана на странице зонда в разделе **Самопроверки**. В Docker Compose `npm start` запускает тот, что относится к `probe-1`. Зонду, который вы запускаете сами, нужен свой: см. [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+Ни у одного из его зондов нет отвечающего `browser-runner`, поэтому проверки не выполняются. Причина указана на странице зонда в разделе **Самопроверки**. В Docker Compose `npm start` запускает тот, что относится к `probe-1`. Зонду, который вы запускаете сами, нужен свой: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Следующие шаги

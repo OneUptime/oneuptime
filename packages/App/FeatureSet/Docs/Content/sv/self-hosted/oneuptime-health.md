@@ -845,13 +845,13 @@ npm run ps
 npm run logs -- browser-runner
 ```
 
-`npm start` startar `browser-runner` bredvid `probe-1`: kör det när listan inte har någon. När loggen säger att port 4100 används, sätt `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` i `config.env` till en ledig port och kör sedan `npm start`. En sond som du kör själv, eller `probe-2`, behöver en egen: se [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+`npm start` startar `browser-runner` bredvid `probe-1`: kör det när listan inte har någon. När loggen säger att port 4100 används, sätt `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` i `config.env` till en ledig port och kör sedan `npm start`. En sond som du kör själv, eller `probe-2`, behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#run-synthetic-monitors).
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-Chartet kör `browser-runner` i varje sonds pod. När podden inte har den containern är `probes.<name>.browserRunner.enabled` `false` i dina Helm-värden: sätt den till `true` och kör sedan `helm upgrade`. En sond som du kör själv behöver en egen: se [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+Chartet kör `browser-runner` i varje sonds pod. När podden inte har den containern är `probes.<name>.browserRunner.enabled` `false` i dina Helm-värden: sätt den till `true` och kör sedan `helm upgrade`. En sond som du kör själv behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.

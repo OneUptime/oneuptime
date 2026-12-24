@@ -289,7 +289,7 @@ Die Browser laufen in einem Container neben der Sonde, `browser-runner`. Hat er 
 
 Die Browser sind im Docker-Image `oneuptime/browser-runner` enthalten, eine selbst gehostete Sonde bekommt neuere Browser also, wenn Sie dieses Image aktualisieren.
 
-Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
+Docker Compose, das Helm-Chart und das Installationsskript der Sonde starten einen `browser-runner` neben der Sonde. Eine Sonde, die Sie anders betreiben, braucht einen eigenen: siehe [Synthetische Monitore ausführen](/docs/probe/custom-probe#run-synthetic-monitors). Bei einer Sonde, die Sie selbst betreiben, setzen Sie die Grenzen oben auf beiden Containern.
 
 ## Fehlerbehebung
 
@@ -306,7 +306,7 @@ Event-Listener können die Isolationsgrenze nicht überqueren. Verwenden Sie `pa
 :::
 
 :::details Keine Sonde kann diesen Monitor prüfen
-Keine seiner Sonden hat einen `browser-runner`, der antwortet, daher laufen seine Prüfungen nicht. Die Seite der Sonde sagt unter **Selbstprüfungen**, warum. Mit Docker Compose startet `npm start` den von `probe-1`. Eine Sonde, die Sie selbst betreiben, braucht einen eigenen: siehe [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+Keine seiner Sonden hat einen `browser-runner`, der antwortet, daher laufen seine Prüfungen nicht. Die Seite der Sonde sagt unter **Selbstprüfungen**, warum. Mit Docker Compose startet `npm start` den von `probe-1`. Eine Sonde, die Sie selbst betreiben, braucht einen eigenen: siehe [Synthetische Monitore ausführen](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Nächste Schritte

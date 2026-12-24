@@ -158,7 +158,7 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Kubernetes Deployment 也設定了 `enableServiceLinks: false`。否則 Kubernetes 會為其命名空間中的每個 Service 給探測器一個變數，而名為 `redis`、`database` 或 `clickhouse` 的 Service 會以某個 OneUptime 設定的名稱給它 `REDIS_PORT=tcp://10.96.12.7:6379` 之類的值：探測器會忽略它，並在記錄中說明。當 `/status/live` 停止回應時，Kubernetes 會重新啟動探測器；當 `/status/ready` 表示它已連線到 OneUptime 時，Kubernetes 就會將它視為就緒。
 
-This runs every kind of monitor but synthetic ones. For those the probe needs a browser runner beside it, which the install script starts too: see [Run synthetic monitors](#run-synthetic-monitors).
+這種方式可以執行合成監測器以外的所有類型監測器。合成監測器需要探測器旁邊有一個 `browser-runner`，安裝指令碼也會啟動它：請參閱[執行合成監測器](#run-synthetic-monitors)。
 
 ### 確認它已連線
 
@@ -178,13 +178,13 @@ This runs every kind of monitor but synthetic ones. For those the probe needs a 
 > [!TIP]
 > 需要檢查私有位址（例如 `http://10.0.0.5/health`）的探測器需要 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`。在你允許之前，探測器會拒絕私有位址：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。 如果不需要在主機連接埠被動接收 Syslog 或流量資料，請設定 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 與 `PROBE_NETFLOW_RECEIVER_ENABLED=false`（或使用伺服器提供的 `/install/probe` 指令碼，它預設會關閉這兩個監聽器）。
 
-## Run synthetic monitors
+## 執行合成監測器
 
-The probe has no browsers of its own. [Synthetic monitors](/docs/monitor/synthetic-monitor) run in a second container beside it, the browser runner (`oneuptime/browser-runner`), which holds Chromium and Firefox. Without one, the probe checks every other kind of monitor, but a synthetic monitor that no other probe checks is not checked at all: its page says so, and its owners are told once. The install script starts a browser runner beside the probe. Set the probe up the other ways like this:
+探測器本身沒有瀏覽器。[合成監測器](/docs/monitor/synthetic-monitor)在它旁邊的第二個容器 `browser-runner`（`oneuptime/browser-runner`）中執行，其中包含 Chromium 和 Firefox。沒有它時，探測器會檢查所有其他類型的監測器，但沒有其他探測器檢查的合成監測器則完全不會被檢查：它的頁面會說明這一點，並通知其擁有者一次。安裝指令碼會在探測器旁邊啟動一個 `browser-runner`。使用其他方式時，請這樣設定探測器：
 
 :::tabs
 @tab Docker
-Start the browser runner:
+啟動 `browser-runner`：
 
 ```bash
 docker run --name oneuptime-browser-runner --network host --restart unless-stopped \
@@ -193,7 +193,7 @@ docker run --name oneuptime-browser-runner --network host --restart unless-stopp
   -d oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
 ```
 
-Then remove the probe with `docker rm -f oneuptime-probe`, and run it again with three more lines:
+然後以 `docker rm -f oneuptime-probe` 移除探測器，再加上三行重新執行它：
 
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
@@ -236,9 +236,9 @@ volumes:
   browser-runner-key:
 ```
 
-Then start both with `docker compose up -d`.
+然後以 `docker compose up -d` 啟動兩者。
 @tab Kubernetes
-Add the browser runner to the probe's pod in `oneuptime-probe.yaml`, and these lines to the probe's own container:
+在 `oneuptime-probe.yaml` 中將 `browser-runner` 加入探測器的 Pod，並將以下幾行加入探測器本身的容器：
 
 ```yaml title="oneuptime-probe.yaml"
 spec:
@@ -279,12 +279,12 @@ spec:
 安裝指令碼會同時啟動兩者。對於在 OneUptime 18.8 之前安裝的探測器，請用相同的 ID 和金鑰再次執行 `install.sh`：它會新增 `browser-runner`，並保留探測器 `.env` 中的設定。
 :::
 
-The browser runner listens on `127.0.0.1` only, and takes a check only with the key it writes to the shared folder each time it starts, so nothing but the probe uses it. It runs as the probe's user, `65532`, so that the probe can read the key.
+`browser-runner` 只監聽 `127.0.0.1`，而且只接受附有金鑰的檢查。它每次啟動時都會將該金鑰寫入共用資料夾，因此只有探測器能使用它。它以探測器的使用者 `65532` 執行，讓探測器可以讀取金鑰。
 
 如果連接埠 4100 被其他程式占用（例如在執行 OneUptime 本身的伺服器上），請將 `browser-runner` 的 `PORT` 設為空閒的連接埠，並在 `PROBE_BROWSER_RUNNER_URL` 中使用同一個連接埠。安裝指令碼接受 `PROBE_BROWSER_RUNNER_PORT`。如果探測器[透過 proxy](#透過-proxy-連線) 連線，請給 `browser-runner` 相同的 `HTTP_PROXY_URL`、`HTTPS_PROXY_URL` 和 `NO_PROXY`：它的瀏覽器也透過 proxy 連線。
 
-:::details A second global probe on Docker Compose
-Docker Compose starts one browser runner, for `probe-1`. If you run `probe-2` of `docker-compose.base.yml` too, give it one of its own in `docker-compose.override.yml`, then run `npm start`:
+:::details 在 Docker Compose 上執行第二個全域探測器
+Docker Compose 會為 `probe-1` 啟動一個 `browser-runner`。如果你也執行 `docker-compose.base.yml` 中的 `probe-2`，請在 `docker-compose.override.yml` 中為它另外設定一個，然後執行 `npm start`：
 
 ```yaml title="docker-compose.override.yml"
 services:
@@ -331,7 +331,7 @@ volumes:
 
 跟隨穩定通道之伺服器的探測器則可以改為執行最新的穩定版本 `oneuptime/probe:stable`：請參閱 [發行通道](/docs/installation/upgrading#發行通道)。
 
-The [browser runner](#run-synthetic-monitors) beside a probe comes from the same release: update `oneuptime/browser-runner` with the probe, in the same way. `update.sh` updates both.
+探測器旁邊的 [`browser-runner`](#run-synthetic-monitors) 來自同一個版本：請以相同方式將 `oneuptime/browser-runner` 與探測器一起更新。`update.sh` 會同時更新兩者。
 
 :::tabs
 @tab Docker
@@ -573,9 +573,9 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 監測器檢查首次失敗後的重試次數，在步驟沒有設定自己的重試次數時使用，因此最多嘗試 4 次。`0` 會關閉重試。 |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 檢查一個監測器的期限。到期仍未完成的檢查即為失敗，監測器會在下一個週期再次檢查。提高合成指令碼逾時時，預設值也會隨之增加，因此指令碼永遠不會被中途截斷。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成監測器指令碼的逾時時間，單位為毫秒。 |
-| `PROBE_BROWSER_RUNNER_URL` | none | Where the probe's browser runner answers, such as `http://127.0.0.1:4100`. Without it, the probe runs no synthetic monitors. See [Run synthetic monitors](#run-synthetic-monitors). |
-| `PROBE_BROWSER_RUNNER_KEY_FILE` | none | The file the browser runner writes its key to. The probe sends the key with each check. |
-| `PROBE_BROWSER_RUNNER_KEY` | none | The key itself, for a probe and a browser runner that share no folder: set the same one on both. |
+| `PROBE_BROWSER_RUNNER_URL` | 無 | 探測器的 `browser-runner` 回應的位址，例如 `http://127.0.0.1:4100`。沒有它，探測器不會執行合成監測器。請參閱[執行合成監測器](#run-synthetic-monitors)。 |
+| `PROBE_BROWSER_RUNNER_KEY_FILE` | 無 | `browser-runner` 寫入其金鑰的檔案。探測器在每次檢查時都會傳送該金鑰。 |
+| `PROBE_BROWSER_RUNNER_KEY` | 無 | 金鑰本身，用於沒有共用資料夾的探測器與 `browser-runner`：請在兩者上設定相同的金鑰。 |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | 這是 `browser-runner` 的設定：在那裡設為 `true` 後，合成監測器中的 Chromium 會在它自己的沙箱中執行。只有在它的容器使用允許沙箱的 seccomp 設定檔（例如 Playwright 的設定檔）執行時才開啟它：沒有這樣的設定檔，Chromium 無法啟動。關閉時，`browser-runner` 會在啟動時記錄一則警告。 |
 | `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | 此探測器停止繼續領取任務前，等待瀏覽器空位的合成監測器執行數量上限，最小值為 1。預設為探測器合成並行數的 4 倍（至少為 4）。 |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Custom Code 監測器指令碼的逾時時間，單位為毫秒。 |
@@ -604,7 +604,7 @@ Docker Engine 27 及更新版本會為該網路選擇一個 IPv6 子網路，並
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime 忙碌時探測器在記憶體中暫存的最大未傳送網路裝置輪詢結果數，範圍 1 到 20000。 |
 | `PROBE_SEND_RECENT_LOGS` | `true` | 設為 `false`，即可在回報時不傳送探測器記錄的任何警告和錯誤、它無法連到 OneUptime 的時間，或其啟動設定：它們只會留在探測器自己的記錄中。請參閱 [探測器回報時傳送的內容](#探測器回報時傳送的內容)。 |
 
-For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+對於自行託管的 OneUptime 執行的探測器，`PROBE_SEND_RECENT_LOGS` 在 Docker Compose 中是 `config.env` 裡的 `GLOBAL_PROBE_1_SEND_RECENT_LOGS`（名稱由 `GLOBAL_PROBE_2_NAME` 設定的探測器則是 `GLOBAL_PROBE_2_SEND_RECENT_LOGS`），在 Helm chart 中是值裡的 `probes.<name>.sendRecentLogs`。
 
 ### 網路探索
 
@@ -721,7 +721,7 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 
 設定 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`，即可照實回報每一次失敗的檢查。自啟動以來從未連到這些網站的探測器（例如位於實體隔離網路中的探測器）絕不會保留結果：它會像以往一樣回報每一項檢查。
 
-For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
+對於自行託管的 OneUptime 執行的探測器，在 Docker Compose 中請於 `config.env` 設定 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（名稱由 `GLOBAL_PROBE_2_NAME` 設定的探測器則是 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）並執行 `npm start`，或在 Helm chart 的值中設定 `probes.<name>.holdResultsWhenOffline: false` 並執行 `helm upgrade`。
 
 當有多個探測器檢查相同的監測器時，OneUptime 也會指出在其他探測器通過的檢查上失敗的探測器：在至少 10 個、過去 10 分鐘內有其他探測器看到為正常的監測器上，其檢查有超過 80% 失敗。OneUptime 健康狀態會說明這一點，自訂探測器的頁面也會在 **其他探測器** 下說明。
 

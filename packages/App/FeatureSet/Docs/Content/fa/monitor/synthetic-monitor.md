@@ -289,7 +289,7 @@ return {
 
 مرورگرها درون ایمیج Docker با نام `oneuptime/browser-runner` ارائه می‌شوند، پس پراب خودمیزبان با به‌روزرسانی این ایمیج مرورگرهای تازه‌تر می‌گیرد.
 
-Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
+هم Docker Compose، هم چارت Helm و هم اسکریپت نصب پراب یک `browser-runner` کنار پراب راه می‌اندازند. پرابی که به روش دیگری اجرا می‌کنید یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#run-synthetic-monitors) را ببینید. در پرابی که خودتان اجرا می‌کنید، محدودیت‌های بالا را روی هر دو کانتینر تنظیم کنید.
 
 ## عیب‌یابی
 
@@ -306,7 +306,7 @@ Docker Compose, the Helm chart and the probe's install script start a browser ru
 :::
 
 :::details هیچ پرابی نمی‌تواند این مانیتور را بررسی کند
-هیچ‌یک از پراب‌های آن `browser-runner`ی ندارد که پاسخ دهد، پس بررسی‌هایش اجرا نمی‌شوند. صفحهٔ پراب زیر **خودآزمایی‌ها** می‌گوید چرا. در Docker Compose، دستور `npm start` آنِ `probe-1` را اجرا می‌کند. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors) را ببینید.
+هیچ‌یک از پراب‌های آن `browser-runner`ی ندارد که پاسخ دهد، پس بررسی‌هایش اجرا نمی‌شوند. صفحهٔ پراب زیر **خودآزمایی‌ها** می‌گوید چرا. در Docker Compose، دستور `npm start` آنِ `probe-1` را اجرا می‌کند. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#run-synthetic-monitors) را ببینید.
 :::
 
 ## گام‌های بعدی

@@ -289,7 +289,7 @@ Les navigateurs tournent dans un conteneur à côté de la sonde, `browser-runne
 
 Les navigateurs sont livrés dans l'image Docker `oneuptime/browser-runner` : une sonde auto-hébergée reçoit donc des navigateurs plus récents quand vous mettez cette image à jour.
 
-Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
+Docker Compose, le chart Helm et le script d'installation de la sonde démarrent un `browser-runner` à côté de la sonde. Une sonde que vous exécutez autrement a besoin du sien : voir [Exécuter des moniteurs synthétiques](/docs/probe/custom-probe#run-synthetic-monitors). Sur une sonde que vous exécutez vous-même, définissez les limites ci-dessus sur les deux conteneurs.
 
 ## Dépannage
 
@@ -306,7 +306,7 @@ Les écouteurs d'événements ne peuvent pas franchir la frontière d'isolation.
 :::
 
 :::details Aucune sonde ne peut vérifier ce moniteur
-Aucune de ses sondes n'a de `browser-runner` qui réponde, ses vérifications ne s'exécutent donc pas. La page de la sonde dit pourquoi, sous **Auto-vérifications**. Avec Docker Compose, `npm start` démarre celui de `probe-1`. Une sonde que vous exécutez vous-même a besoin du sien : voir [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+Aucune de ses sondes n'a de `browser-runner` qui réponde, ses vérifications ne s'exécutent donc pas. La page de la sonde dit pourquoi, sous **Auto-vérifications**. Avec Docker Compose, `npm start` démarre celui de `probe-1`. Une sonde que vous exécutez vous-même a besoin du sien : voir [Exécuter des moniteurs synthétiques](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Prochaines étapes

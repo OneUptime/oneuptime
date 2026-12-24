@@ -158,7 +158,7 @@ Sem a rede do host, como no Deployment do Kubernetes acima ou com Docker em uma 
 
 O Deployment do Kubernetes também define `enableServiceLinks: false`. Caso contrário, o Kubernetes dá à sonda uma variável para cada Service do namespace dela, e um chamado `redis`, `database` ou `clickhouse` dá a ela um valor como `REDIS_PORT=tcp://10.96.12.7:6379` com o nome de uma configuração do OneUptime: a sonda o ignora e diz isso no log dela. O Kubernetes reinicia a sonda quando `/status/live` para de responder, e a considera pronta assim que `/status/ready` diz que ela se conectou ao OneUptime.
 
-This runs every kind of monitor but synthetic ones. For those the probe needs a browser runner beside it, which the install script starts too: see [Run synthetic monitors](#run-synthetic-monitors).
+Isso executa todos os tipos de monitor, menos os sintéticos. Para eles, a sonda precisa de um `browser-runner` ao lado dela, que o script de instalação também inicia: veja [Executar monitores sintéticos](#run-synthetic-monitors).
 
 ### Verificar se ela se conecta
 
@@ -178,13 +178,13 @@ Os monitores que as sondas não verificam (Manual, Requisição recebida, E-mail
 > [!TIP]
 > Uma sonda que deve verificar endereços privados, como `http://10.0.0.5/health`, precisa de `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. As sondas recusam endereços privados até que você os permita: veja [Acesso à rede privada](/docs/self-hosted/private-network-access). Se você não precisar de coleta passiva de Syslog ou fluxos nas portas do host, defina `PROBE_SYSLOG_RECEIVER_ENABLED=false` e `PROBE_NETFLOW_RECEIVER_ENABLED=false` (ou use o script `/install/probe` do seu servidor, que os desativa por padrão).
 
-## Run synthetic monitors
+## Executar monitores sintéticos
 
-The probe has no browsers of its own. [Synthetic monitors](/docs/monitor/synthetic-monitor) run in a second container beside it, the browser runner (`oneuptime/browser-runner`), which holds Chromium and Firefox. Without one, the probe checks every other kind of monitor, but a synthetic monitor that no other probe checks is not checked at all: its page says so, and its owners are told once. The install script starts a browser runner beside the probe. Set the probe up the other ways like this:
+A sonda não tem navegadores próprios. Os [monitores sintéticos](/docs/monitor/synthetic-monitor) são executados em um segundo contêiner ao lado dela, o `browser-runner` (`oneuptime/browser-runner`), que contém o Chromium e o Firefox. Sem ele, a sonda verifica todos os outros tipos de monitor, mas um monitor sintético que nenhuma outra sonda verifica não é verificado de forma alguma: a página dele diz isso, e os proprietários são avisados uma vez. O script de instalação inicia um `browser-runner` ao lado da sonda. Nos outros métodos, configure a sonda assim:
 
 :::tabs
 @tab Docker
-Start the browser runner:
+Inicie o `browser-runner`:
 
 ```bash
 docker run --name oneuptime-browser-runner --network host --restart unless-stopped \
@@ -193,7 +193,7 @@ docker run --name oneuptime-browser-runner --network host --restart unless-stopp
   -d oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
 ```
 
-Then remove the probe with `docker rm -f oneuptime-probe`, and run it again with three more lines:
+Depois remova a sonda com `docker rm -f oneuptime-probe` e execute-a de novo com três linhas a mais:
 
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
@@ -236,9 +236,9 @@ volumes:
   browser-runner-key:
 ```
 
-Then start both with `docker compose up -d`.
+Depois inicie os dois com `docker compose up -d`.
 @tab Kubernetes
-Add the browser runner to the probe's pod in `oneuptime-probe.yaml`, and these lines to the probe's own container:
+Adicione o `browser-runner` ao pod da sonda em `oneuptime-probe.yaml`, e estas linhas ao contêiner da própria sonda:
 
 ```yaml title="oneuptime-probe.yaml"
 spec:
@@ -279,12 +279,12 @@ Depois aplique-o com `kubectl apply -f oneuptime-probe.yaml`. Com seu limite de 
 O script de instalação inicia os dois. Para uma sonda instalada antes do OneUptime 18.8, execute `install.sh` novamente com o mesmo ID e a mesma chave: ele adiciona o `browser-runner` e mantém as configurações no `.env` da sonda.
 :::
 
-The browser runner listens on `127.0.0.1` only, and takes a check only with the key it writes to the shared folder each time it starts, so nothing but the probe uses it. It runs as the probe's user, `65532`, so that the probe can read the key.
+O `browser-runner` escuta apenas em `127.0.0.1` e só aceita uma verificação com a chave que ele grava na pasta compartilhada a cada início, então só a sonda o usa. Ele é executado com o usuário da sonda, `65532`, para que a sonda possa ler a chave.
 
 Se outro programa usa a porta 4100, como em um servidor que executa o próprio OneUptime, defina `PORT` do `browser-runner` como uma porta livre, e a mesma porta em `PROBE_BROWSER_RUNNER_URL`. O script de instalação aceita `PROBE_BROWSER_RUNNER_PORT`. Se a sonda sai [por um proxy](#conectar-através-de-um-proxy), dê ao `browser-runner` os mesmos `HTTP_PROXY_URL`, `HTTPS_PROXY_URL` e `NO_PROXY`: os navegadores dele também saem pelo proxy.
 
-:::details A second global probe on Docker Compose
-Docker Compose starts one browser runner, for `probe-1`. If you run `probe-2` of `docker-compose.base.yml` too, give it one of its own in `docker-compose.override.yml`, then run `npm start`:
+:::details Uma segunda sonda global com Docker Compose
+O Docker Compose inicia um `browser-runner`, para a `probe-1`. Se você também executa a `probe-2` de `docker-compose.base.yml`, dê a ela um próprio em `docker-compose.override.yml` e depois execute `npm start`:
 
 ```yaml title="docker-compose.override.yml"
 services:
@@ -331,7 +331,7 @@ Uma sonda executa a versão da imagem a partir da qual foi iniciada. Para atuali
 
 A sonda de um servidor que segue o canal estável pode executar `oneuptime/probe:stable`, a versão estável mais nova, em vez disso: veja [Canais de versão](/docs/installation/upgrading#canais-de-versão).
 
-The [browser runner](#run-synthetic-monitors) beside a probe comes from the same release: update `oneuptime/browser-runner` with the probe, in the same way. `update.sh` updates both.
+O [`browser-runner`](#run-synthetic-monitors) ao lado de uma sonda vem da mesma versão: atualize `oneuptime/browser-runner` junto com a sonda, da mesma forma. O `update.sh` atualiza os dois.
 
 :::tabs
 @tab Docker
@@ -573,9 +573,9 @@ A sonda lê suas configurações do próprio ambiente ao iniciar: altere uma e r
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Novas tentativas depois da primeira tentativa de uma verificação que falhou, usadas quando uma etapa não define o próprio número, ou seja, até 4 tentativas. `0` desativa as novas tentativas. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Prazo para verificar um monitor. Uma verificação que não terminou até lá falhou, e o monitor é verificado de novo no próximo ciclo. O padrão aumenta quando o tempo limite dos scripts sintéticos é elevado, para que um script nunca seja interrompido. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tempo limite dos scripts de monitores sintéticos, em milissegundos. |
-| `PROBE_BROWSER_RUNNER_URL` | none | Where the probe's browser runner answers, such as `http://127.0.0.1:4100`. Without it, the probe runs no synthetic monitors. See [Run synthetic monitors](#run-synthetic-monitors). |
-| `PROBE_BROWSER_RUNNER_KEY_FILE` | none | The file the browser runner writes its key to. The probe sends the key with each check. |
-| `PROBE_BROWSER_RUNNER_KEY` | none | The key itself, for a probe and a browser runner that share no folder: set the same one on both. |
+| `PROBE_BROWSER_RUNNER_URL` | nenhum | Onde o `browser-runner` da sonda responde, por exemplo `http://127.0.0.1:4100`. Sem essa variável, a sonda não executa monitores sintéticos. Veja [Executar monitores sintéticos](#run-synthetic-monitors). |
+| `PROBE_BROWSER_RUNNER_KEY_FILE` | nenhum | O arquivo em que o `browser-runner` grava a chave dele. A sonda envia a chave com cada verificação. |
+| `PROBE_BROWSER_RUNNER_KEY` | nenhum | A própria chave, para uma sonda e um `browser-runner` que não compartilham uma pasta: defina a mesma nos dois. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Uma configuração do `browser-runner`: defina-a lá como `true` para executar o Chromium, nos monitores sintéticos, dentro do seu próprio sandbox. Ative-a só quando o contêiner dele rodar com um perfil seccomp que permita o sandbox, como o do Playwright: sem um, o Chromium não consegue iniciar. Enquanto estiver desativada, o `browser-runner` registra um aviso ao iniciar. |
 | `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | Número máximo de execuções de monitores sintéticos aguardando uma vaga de navegador nesta sonda antes de parar de buscar mais, mínimo 1. O padrão é quatro vezes a concorrência sintética da sonda (no mínimo 4). |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Tempo limite dos scripts de monitores Custom Code, em milissegundos. |
@@ -604,7 +604,7 @@ Os limites dentro dos quais um monitor sintético roda (quantos ao mesmo tempo, 
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Número máximo de resultados de dispositivos de rede não enviados mantidos em memória na sonda enquanto o OneUptime está ocupado, de 1 a 20000. |
 | `PROBE_SEND_RECENT_LOGS` | `true` | Defina como `false` para não enviar com as comunicações nenhum dos avisos e erros que a sonda registra, as vezes em que ela não conseguiu alcançar o OneUptime, nem as configurações de inicialização dela: eles ficam no próprio log dela. Veja [O que uma sonda envia quando se comunica](#o-que-uma-sonda-envia-quando-se-comunica). |
 
-For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+Para as sondas que um OneUptime auto-hospedado executa, `PROBE_SEND_RECENT_LOGS` é `GLOBAL_PROBE_1_SEND_RECENT_LOGS` no `config.env` com Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` para a sonda com o nome de `GLOBAL_PROBE_2_NAME`), ou `probes.<name>.sendRecentLogs` nos valores do chart do Helm.
 
 ### Descoberta de rede
 
@@ -721,7 +721,7 @@ Uma sonda que alcança a internet verifica se ainda alcança ao iniciar e a cada
 
 Defina `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` para reportar toda verificação com falha como ela é. Uma sonda que não alcançou nenhum desses sites desde que iniciou, como uma em uma rede isolada, nunca segura um resultado: ela reporta toda verificação como sempre fez.
 
-For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
+Para as sondas que um OneUptime auto-hospedado executa, defina `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` no `config.env` com Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` para a sonda com o nome de `GLOBAL_PROBE_2_NAME`) e execute `npm start`, ou defina `probes.<name>.holdResultsWhenOffline: false` nos valores do chart do Helm e execute `helm upgrade`.
 
 Quando mais de uma sonda verifica os mesmos monitores, o OneUptime também nomeia uma sonda que falha onde as outras passam: mais de 80% das verificações dela de pelo menos 10 monitores que outra sonda viu no ar nos últimos 10 minutos. A Integridade do OneUptime diz isso, e a página de uma sonda personalizada, em **Outras sondas**.
 

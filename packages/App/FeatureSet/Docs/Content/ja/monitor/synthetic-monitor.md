@@ -289,7 +289,7 @@ return {
 
 ブラウザーは Docker イメージ `oneuptime/browser-runner` に含まれているので、セルフホストのプローブはこのイメージを更新すると新しいブラウザーになります。
 
-Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
+Docker Compose、Helm チャート、プローブのインストールスクリプトは、プローブの隣に `browser-runner` を起動します。ほかの方法で動かすプローブには、専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#run-synthetic-monitors) を参照してください。自分で動かすプローブでは、上の制限を両方のコンテナーに設定してください。
 
 ## トラブルシューティング
 
@@ -306,7 +306,7 @@ Docker Compose, the Helm chart and the probe's install script start a browser ru
 :::
 
 :::details このモニターをチェックできるプローブがありません
-このモニターのどのプローブにも、応答する `browser-runner` がないため、チェックは実行されません。理由はプローブのページの **セルフチェック** に表示されます。Docker Compose では `npm start` が `probe-1` のものを起動します。自分で動かしているプローブには、それ専用のものが必要です。[Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors) を参照してください。
+このモニターのどのプローブにも、応答する `browser-runner` がないため、チェックは実行されません。理由はプローブのページの **セルフチェック** に表示されます。Docker Compose では `npm start` が `probe-1` のものを起動します。自分で動かしているプローブには、それ専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#run-synthetic-monitors) を参照してください。
 :::
 
 ## 次のステップ
