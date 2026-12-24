@@ -38,7 +38,7 @@ use crate::state::{is_resolved_among, DomainError};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{CreateBy, DbError, InteractionProps, PgService};
+use ou_db_pg::{CreateBy, DbError, InteractionProps, PgService, StepFailure};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::DashboardUrl;
 use ou_schema_ir::PgTableDescriptor;
@@ -882,7 +882,9 @@ impl<'a> MonitorPauses<'a> {
     /// Works each monitor out again (`syncMonitors` with `putInHeldStatus`): its pause, the
     /// status what pauses it holds it in, and what its time counts as. One that fails is
     /// logged and the rest go on, since a monitor left paused by mistake is never checked.
-    async fn sync(&mut self, monitor_ids: &[Uuid]) {
+    /// Whether none failed.
+    async fn sync(&mut self, monitor_ids: &[Uuid]) -> bool {
+        let mut are_synced = true;
         for &monitor_id in monitor_ids {
             if let Err(error) = self.sync_one(monitor_id).await {
                 tracing::error!(
@@ -890,8 +892,10 @@ impl<'a> MonitorPauses<'a> {
                     error = %error,
                     "Working out whether monitor {monitor_id} is paused, and what its time counts as, failed; continuing with the remaining monitors."
                 );
+                are_synced = false;
             }
         }
+        are_synced
     }
 
     async fn sync_one(&mut self, monitor_id: Uuid) -> Result<(), DomainError> {
@@ -1103,6 +1107,11 @@ fn each_once(monitor_ids: Vec<Uuid>) -> Vec<Uuid> {
 /// What a new incident does to its monitors: puts them in its status, with the permissions of
 /// whoever declared it (`by`), and - declared by hand - pauses them
 /// (`handleMonitorStatusChangeAsync`, `disableActiveMonitoringIfManualIncident`).
+///
+/// # Errors
+///
+/// When another try may do what could not be done. What the person who declared it may not do is
+/// only logged.
 pub async fn apply_monitors_on_incident_create(
     service: &PgService,
     pool: &PgPool,
@@ -1147,6 +1156,7 @@ pub async fn apply_monitors_on_incident_create(
     }
     let mut pauses = MonitorPauses::new(service, pool, project_id, monitor_ids.len()).await?;
     let status: Option<Uuid> = row.try_get("changeMonitorStatusToId").map_err(failed)?;
+    let mut are_all_done = true;
     if let Some(status) = status {
         let name: String = row.try_get("name").map_err(failed)?;
         let cause: Option<String> = row.try_get("rootCause").map_err(failed)?;
@@ -1168,13 +1178,20 @@ pub async fn apply_monitors_on_incident_create(
                 error = %error,
                 "Monitor status change failed in IncidentService.onCreateSuccess"
             );
+            are_all_done = error.is_refusal();
         }
     }
     if !row.try_get::<bool, _>("isAuto").map_err(failed)? {
-        pauses.sync(&monitor_ids).await;
+        are_all_done &= pauses.sync(&monitor_ids).await;
     }
     pauses.follow_up().await;
-    Ok(())
+    if are_all_done {
+        Ok(())
+    } else {
+        Err(DomainError::Internal(
+            "Not every monitor of the incident could be put in its status, or paused.".to_string(),
+        ))
+    }
 }
 
 /// Releases the monitors an incident holds when it resolves: it holds nothing from here, also

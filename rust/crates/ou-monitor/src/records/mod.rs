@@ -37,6 +37,7 @@ use ou_domain_core::openstack_reach::openstack_scoped_rules::{self, ScopedRulesM
 use ou_domain_core::openstack_reach::AlertContext;
 use ou_jobs::{JobError, PgJobQueue};
 use ou_markdown::OPENSTACK_REACH_HEADING;
+use ou_model_hooks::network_device_owners::{NetworkDeviceOwners, DEVICE_WITH_OWNERS_UNREAD};
 use ou_workers::monitor_resources::{
     configured_resources, device_id_for_monitor, linked_resources, resolve_many_series,
     series_resources, ResolvedResources, ResourceKind,
@@ -632,7 +633,7 @@ pub struct MonitorRecordResources<'a> {
     monitor_steps: Option<&'a Value>,
     configured: OnceCell<ResolvedResources>,
     linked: OnceCell<ResolvedResources>,
-    device_owners: OnceCell<(Vec<Uuid>, Vec<Uuid>)>,
+    device_owners: OnceCell<Result<NetworkDeviceOwners, Uuid>>,
     /// Pre-resolved resources of breaching series in this evaluation, keyed by canonical
     /// series labels (`SeriesResourcesOfEvaluation.resolved`, #15517).
     series_resolved: Mutex<HashMap<String, ResolvedResources>>,
@@ -784,24 +785,30 @@ impl<'a> MonitorRecordResources<'a> {
 
     /// Who owns the network device the monitor's step watches (`readNetworkDeviceOwners`,
     /// `getDeviceOwnersForMonitor`): the step the check was made for, else the first that
-    /// watches one. Its users and teams, merged into each record's owners.
+    /// watches one. They own each record too. `Err` is the device, when they could not be read: the
+    /// create of each record reads them then.
     async fn device_owners(
         &self,
-        records: &MonitorRecords,
+        pool: &PgPool,
         opening: &Opening<'_>,
-    ) -> &(Vec<Uuid>, Vec<Uuid>) {
+    ) -> &Result<NetworkDeviceOwners, Uuid> {
         self.device_owners
             .get_or_init(|| async {
                 let step_id = stored_id(opening.check.get("monitorStepId")).unwrap_or_default();
                 let device = device_id_for_monitor(self.monitor_steps, &step_id);
-                match Uuid::parse_str(device.trim()) {
-                    Ok(device) => {
-                        records
-                            .resolve_network_device_owners(opening.project_id, &[device])
-                            .await
-                    }
-                    Err(_) => (Vec::new(), Vec::new()),
-                }
+                let Ok(device) = Uuid::parse_str(device.trim()) else {
+                    return Ok(NetworkDeviceOwners::default());
+                };
+                let owners = NetworkDeviceOwners::read(pool, opening.project_id, device).await;
+                owners.map_err(|error| {
+                    tracing::warn!(
+                        monitor_id = %opening.monitor_id,
+                        network_device_id = %device,
+                        %error,
+                        "the owners of the network device a monitor watches could not be read: the create of each record it opens reads them"
+                    );
+                    device
+                })
             })
             .await
     }
@@ -840,22 +847,30 @@ fn owner_ids(template: &Map<String, Value>, key: &str) -> Vec<Value> {
 }
 
 /// What Node hands a record's create beside the record (`miscDataProps`):
-/// its owners (`HandedOverOwners`, merged with any extra owner user/team IDs
-/// inherited from linked resources such as `NetworkDevice`) and, for an
+/// its owners (`HandedOverOwners`, merged with those of the network device the
+/// monitor watches, or the device when they could not be read) and, for an
 /// incident, the monitor's name and the roles its template gives people
 /// (`MonitorCreateAdditions`).
 fn misc_data_props(
     kind: RecordKind,
     opening: &Opening<'_>,
     template: &Map<String, Value>,
-    extra_owner_user_ids: &[Uuid],
-    extra_owner_team_ids: &[Uuid],
+    device_owners: &Result<NetworkDeviceOwners, Uuid>,
     (open_stack_rules, open_stack_notices): (&ScopedRulesMatch, Option<Value>),
 ) -> Map<String, Value> {
     let mut misc = Map::new();
-    let users = merge_owner_ids(owner_ids(template, "ownerUserIds"), extra_owner_user_ids);
-    let teams = merge_owner_ids(owner_ids(template, "ownerTeamIds"), extra_owner_team_ids);
-    if !users.is_empty() || !teams.is_empty() {
+    let mut users = owner_ids(template, "ownerUserIds");
+    let mut teams = owner_ids(template, "ownerTeamIds");
+    match device_owners {
+        Ok(owners) => {
+            users = merge_owner_ids(users, &owners.user_ids);
+            teams = merge_owner_ids(teams, &owners.team_ids);
+        }
+        Err(device) => {
+            misc.insert(DEVICE_WITH_OWNERS_UNREAD.to_string(), json!(device));
+        }
+    }
+    if !users.is_empty() || !teams.is_empty() || device_owners.is_err() {
         misc.insert("ownerUsers".to_string(), Value::Array(users));
         misc.insert("ownerTeams".to_string(), Value::Array(teams));
         misc.insert("notifyOwners".to_string(), Value::Bool(true));

@@ -21,7 +21,7 @@ use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessagingRelay, WorkspaceRecord};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, StepsLeft, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -240,12 +240,13 @@ fn member_roles_of(assignments: Option<&Value>) -> Vec<(String, String)> {
 /// (`GroupingRuleEpisodeAdditions.applyToIncidentEpisode`): each as OneUptime, through the
 /// service, so that its incidents are given them too and the person is invited to its channels. A
 /// person who has left the project is given none, nor a role they hold on the episode already.
-/// What fails is logged, and the other roles are given.
+/// What fails is logged and `left` to do, and the other roles are given.
 pub(super) async fn give_grouping_rule_roles(
     ctx: HookContext<'_>,
     project_id: &str,
     episode_id: &str,
     rule_id: &str,
+    left: &StepsLeft,
 ) {
     let rule = find_rows(
         ctx,
@@ -264,6 +265,7 @@ pub(super) async fn give_grouping_rule_roles(
                 rule_id,
                 "Error reading the roles a grouping rule gives its episode: {error}"
             );
+            left.leave();
             return;
         }
     };
@@ -281,6 +283,7 @@ pub(super) async fn give_grouping_rule_roles(
                 role_id,
                 "Error adding member role assignment to episode: {error}"
             );
+            left.leave_unless_refused(&error);
         }
     }
 }

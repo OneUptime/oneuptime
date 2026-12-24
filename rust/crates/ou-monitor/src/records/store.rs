@@ -807,8 +807,7 @@ impl MonitorRecords {
         for (resource_kind, ids) in resources.non_empty() {
             data.insert(resource_kind.relation().to_string(), json!(ids));
         }
-        let (extra_owner_users, extra_owner_teams) =
-            opening.resources.device_owners(self, opening).await.clone();
+        let device_owners = opening.resources.device_owners(&self.pool, opening).await;
 
         for (key, relation, table_name, model) in [
             (
@@ -920,8 +919,7 @@ impl MonitorRecords {
             kind,
             opening,
             template,
-            &extra_owner_users,
-            &extra_owner_teams,
+            device_owners,
             (&open_stack_rules, open_stack_notices),
         );
         let misc = data_alert.hand_over(misc);
@@ -987,49 +985,6 @@ impl MonitorRecords {
         about.merge_all(opening.resources.configured(&self.pool, opening).await);
         about.merge_all(opening.resources.linked(&self.pool, opening).await);
         about
-    }
-
-    /// The users and teams who own these network devices in the project
-    /// (`getOwnerUserIdsForDevice`, `getOwnerTeamIdsForDevice`), so the incidents and alerts
-    /// of the monitor watching one are owned by them too (`#14433`).
-    pub(super) async fn resolve_network_device_owners(
-        &self,
-        project_id: Uuid,
-        device_ids: &[Uuid],
-    ) -> (Vec<Uuid>, Vec<Uuid>) {
-        let users = sqlx::query_scalar::<_, Uuid>(
-            r#"SELECT DISTINCT "userId"
-               FROM "NetworkDeviceOwnerUser"
-               WHERE "projectId" = $1
-                 AND "networkDeviceId" = ANY($2)
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(device_ids)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_else(|err| {
-            tracing::debug!(error = %err, "could not read NetworkDeviceOwnerUser rows");
-            Vec::new()
-        });
-
-        let teams = sqlx::query_scalar::<_, Uuid>(
-            r#"SELECT DISTINCT "teamId"
-               FROM "NetworkDeviceOwnerTeam"
-               WHERE "projectId" = $1
-                 AND "networkDeviceId" = ANY($2)
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(device_ids)
-        .fetch_all(&self.pool)
-        .await
-        .unwrap_or_else(|err| {
-            tracing::debug!(error = %err, "could not read NetworkDeviceOwnerTeam rows");
-            Vec::new()
-        });
-
-        (users, teams)
     }
 
     /// Fallback real on-call policy scheduling for monitor-opened incidents and alerts (`#14413`).

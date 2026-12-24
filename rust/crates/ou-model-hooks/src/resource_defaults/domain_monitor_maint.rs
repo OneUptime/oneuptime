@@ -1354,8 +1354,13 @@ impl ModelHooks for ScheduledMaintenanceHooks {
             let states = ctx
                 .service
                 .count_by(timeline_table, of_event, Some(1), &root_props(), false)
-                .await?;
-            if states.count > 0 {
+                .await;
+            let has_state = on_create.steps_left.or_left(
+                states.map(|states| states.count > 0),
+                true,
+                "Whether a new scheduled maintenance has a state could not be read",
+            );
+            if has_state {
                 return Ok(created);
             }
         }
@@ -1402,6 +1407,7 @@ impl ModelHooks for ScheduledMaintenanceHooks {
                 error = %err,
                 "Create scheduled maintenance state timeline failed in ScheduledMaintenanceHooks::on_create_success"
             );
+            on_create.steps_left.leave();
         }
 
         Ok(created)

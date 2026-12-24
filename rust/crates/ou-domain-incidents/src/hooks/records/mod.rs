@@ -12,6 +12,7 @@ mod data_alert;
 mod declared_from_alerts;
 mod episodes;
 mod helpers;
+mod privacy;
 mod record_hooks;
 mod state_moves;
 mod status_page_scope;
@@ -24,6 +25,7 @@ use declared_from_alerts::apply_carried_incident_alerts;
 use episodes::*;
 use helpers::*;
 pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};
+use privacy::{ask_privacy_rules, is_last_try, is_privacy_open, settle_privacy};
 use state_moves::*;
 use status_page_scope::*;
 use timelines::*;
@@ -67,11 +69,10 @@ use crate::record_on_call::{
 };
 use crate::record_on_call::{Changed, RecordChange};
 use crate::rules::{
-    apply_label_rules, apply_owner_rules, apply_privacy_rules, apply_runbook_rules,
-    evaluate_alert_incident_rules, load_state_definitions, on_incident_state_changed_sla,
-    recalculate_sla_for_incident, refresh_reminder_schedule, start_sla_for_incident,
-    start_sla_if_reopened, stop_or_restart_reminders, AlertIncidentRuleResult, ReminderRecordKind,
-    RuleRecordKind,
+    apply_label_rules, apply_owner_rules, apply_runbook_rules, evaluate_alert_incident_rules,
+    load_state_definitions, on_incident_state_changed_sla, recalculate_sla_for_incident,
+    refresh_reminder_schedule, start_sla_for_incident, start_sla_if_reopened,
+    stop_or_restart_reminders, AlertIncidentRuleResult, ReminderRecordKind, RuleRecordKind,
 };
 use crate::state::{
     is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
@@ -95,7 +96,7 @@ use ou_db_pg::{
     find_table, resolve_reference_ids, validate_uuid, CarryForward, CreateBy, DatabaseRequestType,
     DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
     OnDelete, OnUpdate, OwnerTableRegistry, PendingRecord, PgHookRegistry, PgRow,
-    PostgresErrorTranslator, UpdateBy, WriteSource,
+    PostgresErrorTranslator, StepsLeft, UpdateBy, WriteSource,
 };
 use ou_delivery_ledger::timing as on_call_timing;
 use ou_model_hooks::column_value::to_stored_boolean;
@@ -115,76 +116,8 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::fmt::Display;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// Runs the project's privacy rules on a record just created (`apply_privacy_rules`): when one
-/// matches, the record is private in the database and in `created`, and its feed says which rule
-/// made it so. A failure is logged and the create goes on, as Node's did. Its work is a future of
-/// its own on the heap: a create that creates more (an alert's rule declaring an incident, which
-/// starts an episode) runs it at every level, and none of them keeps it in its own frame.
-pub(crate) fn apply_privacy_rules_on_create<'a>(
-    ctx: HookContext<'a>,
-    pool: Option<&'a PgPool>,
-    (feed_kind, rule_kind): (FeedRecordKind, RuleRecordKind),
-    created: &'a mut PgRow,
-    props: &'a InteractionProps,
-) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-    Box::pin(apply_privacy_rules_on_create_now(
-        ctx,
-        pool,
-        (feed_kind, rule_kind),
-        created,
-        props,
-    ))
-}
-
-pub(super) async fn apply_privacy_rules_on_create_now(
-    ctx: HookContext<'_>,
-    pool: Option<&PgPool>,
-    (feed_kind, rule_kind): (FeedRecordKind, RuleRecordKind),
-    created: &mut PgRow,
-    props: &InteractionProps,
-) {
-    let record_id = id_of(created, "_id");
-    let project_id = id_of(created, "projectId");
-    let (Some(pool), Ok(project_uuid), Ok(record_uuid)) = (
-        pool,
-        Uuid::parse_str(&project_id),
-        Uuid::parse_str(&record_id),
-    ) else {
-        return;
-    };
-    match apply_privacy_rules(pool, rule_kind, project_uuid, record_uuid).await {
-        Ok(applied) => {
-            if let Some(markdown) = applied.feed_markdown {
-                created.insert("isPrivate".to_string(), Value::Bool(true));
-                feeds::write_feed_entry(
-                    ctx.service,
-                    feeds::FeedEntryWrite {
-                        kind: feed_kind,
-                        project_id: &project_id,
-                        record_id: &record_id,
-                        event_type: "PrivacyRuleExecuted",
-                        markdown,
-                        more_info: None,
-                        display_color: Some(RED_500.to_string()),
-                    },
-                    props,
-                )
-                .await;
-            }
-        }
-        Err(error) => tracing::error!(
-            %project_id,
-            %record_id,
-            error = %error,
-            "Applying privacy rules failed in onCreateSuccess"
-        ),
-    }
-}
 
 /// Registers the hooks of incidents', alerts', and episodes' records and of their state timelines.
 pub(super) fn register(
@@ -272,7 +205,19 @@ pub(super) enum Record {
     Alert,
 }
 
+/// Logged when a create that goes on cannot read what its record's feed says already: it writes
+/// nothing there then.
+const WHAT_FEED_SAYS_UNREAD: &str = "What a new record's feed says could not be read";
+
 impl Record {
+    /// Its feed and its project's rules about it.
+    const fn feed_and_rules(self) -> (FeedRecordKind, RuleRecordKind) {
+        match self {
+            Self::Incident => (FeedRecordKind::Incident, RuleRecordKind::Incident),
+            Self::Alert => (FeedRecordKind::Alert, RuleRecordKind::Alert),
+        }
+    }
+
     /// Which records the project's AI rules see it as.
     const fn rule_entity(self) -> RuleEntity {
         match self {

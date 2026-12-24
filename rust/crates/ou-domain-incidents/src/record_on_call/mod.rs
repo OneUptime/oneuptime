@@ -149,7 +149,7 @@ pub(crate) async fn tell_on_call_rules(
     record: (Uuid, Uuid),
     did: &OnCallRulesDid,
 ) {
-    tell_rules_of(pool, service, kind, record, RuleOccasion::Asked, did).await;
+    tell_rules_of(pool, service, kind, record, RuleOccasion::Created, did).await;
 }
 
 async fn tell_rules_of(

@@ -593,6 +593,10 @@ pub async fn plan_owner_rules_for_subject(
 /// Evaluates all enabled `*OwnerRule` rules for `record_id` and adds matching owner users
 /// and teams through `service` (honoring `notifyOwners` and resource owner inheritance). The
 /// record's feed says which rules did, and whom they could not add.
+///
+/// # Errors
+///
+/// When an owner could not be added whom another try may add; the others are.
 pub async fn apply_owner_rules(
     pool: &PgPool,
     service: &PgService,
@@ -603,6 +607,11 @@ pub async fn apply_owner_rules(
     let rules = RuleApplication::on_create();
     let record = (project_id, record_id);
     let outcome = apply_chosen_owner_rules(pool, service, kind, record, &rules).await?;
+    if outcome.may_yet_add {
+        return Err(DomainError::Internal(
+            "Not every owner that the rules name could be added.".to_string(),
+        ));
+    }
     Ok(outcome.added)
 }
 
@@ -650,8 +659,24 @@ pub(crate) async fn apply_chosen_owner_rules(
     let mut owners = OwnersAdded::default();
     for of_teams in [true, false] {
         let whom = (&plan, of_teams);
-        outcome.has_failed |=
-            add_owners_of_plan(pool, service, &spec, record, chosen, whom, &mut owners).await?;
+        match add_owners_of_plan(pool, service, &spec, record, chosen, whom, &mut owners).await {
+            Ok(failures) => {
+                outcome.has_failed |= !failures.is_empty();
+                outcome.may_yet_add |= failures.iter().any(|error| !error.is_refusal());
+            }
+            // The feed tells of the teams all the same when the people cannot be read.
+            Err(error) => {
+                tracing::error!(
+                    table = spec.rule_table,
+                    %project_id,
+                    %record_id,
+                    %error,
+                    "Failed adding the owners that rules name"
+                );
+                outcome.has_failed = true;
+                outcome.may_yet_add = true;
+            }
+        }
     }
     outcome.added = owners.added();
     if !owners.not_added.is_empty() {
@@ -677,8 +702,7 @@ pub(crate) async fn apply_chosen_owner_rules(
 
 /// Adds the teams of `plan`, or its people, that the record has not yet, and puts down in
 /// `owners` whom it added and whom it skipped: a team that is not the project's, and a person who
-/// is not a member of it. Answers whether one could not be written; the rest are added all the
-/// same.
+/// is not a member of it. Answers why others could not be written; the rest are added all the same.
 async fn add_owners_of_plan(
     pool: &PgPool,
     service: &PgService,
@@ -687,7 +711,7 @@ async fn add_owners_of_plan(
     chosen: &RuleApplication,
     (plan, of_teams): (&OwnerRulePlan, bool),
     owners: &mut OwnersAdded,
-) -> Result<bool, DomainError> {
+) -> Result<Vec<DbError>, DomainError> {
     let (column, owner_table, told, project_owners) = if of_teams {
         (
             "teamId",
@@ -721,7 +745,7 @@ async fn add_owners_of_plan(
         }
     }
     if left.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let table = ou_db_pg::metadata::find_table(owner_table)
         .ok_or_else(|| DomainError::Internal(format!("{owner_table} is no table")))?;
@@ -745,7 +769,7 @@ async fn add_owners_of_plan(
         .written_as
         .clone()
         .unwrap_or_else(InteractionProps::root);
-    let mut has_failed = false;
+    let mut failures = Vec::new();
     for owner in left {
         let owner_id = owner.to_string();
         if !of_project.contains(&owner) {
@@ -767,7 +791,6 @@ async fn add_owners_of_plan(
             Ok(_) if of_teams => owners.team_ids.push(owner_id),
             Ok(_) => owners.user_ids.push(owner_id),
             Err(error) => {
-                has_failed = true;
                 tracing::warn!(
                     table = owner_table,
                     %record_id,
@@ -775,10 +798,11 @@ async fn add_owners_of_plan(
                     %error,
                     "Failed adding an owner a rule names"
                 );
+                failures.push(error);
             }
         }
     }
-    Ok(has_failed)
+    Ok(failures)
 }
 
 // ============================================================================

@@ -3,9 +3,9 @@
 //! has answered. Four jobs:
 //!
 //! - `RecordCreatedFollowUp`, for a new record: whatever its create had left to do when its server
-//!   stopped; its on-call policies' pages; then its Slack, Microsoft Teams, Mattermost and Matrix
-//!   channels, opened as the project's rules say, with its Created message first and what was said
-//!   of it meanwhile after it.
+//!   stopped, or a step of it failed; its on-call policies' pages; then its Slack, Microsoft Teams,
+//!   Mattermost and Matrix channels, opened as the project's rules say, with its Created message
+//!   first and what was said of it meanwhile after it.
 //! - `RecordStateChangeFollowUp`: a state change whose writer could not wait for a workspace, such
 //!   as a monitor's evaluation, written in its record's feed and posted in its channels.
 //! - `EpisodeMembersAddedPost`: the records added to an episode at once, in one entry.
@@ -27,7 +27,9 @@ use ou_db_pg::{find_table, InteractionProps, PgRow};
 use ou_model_hooks::created_entries::created_entry;
 use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
 use ou_model_hooks::record_entries::RecordFeeds;
-use ou_model_hooks::record_follow_up::{CreateToGoOnWith, CREATE_TO_GO_ON_WITH};
+use ou_model_hooks::record_follow_up::{
+    are_privacy_rules_unread, CreateToGoOnWith, CREATE_TO_GO_ON_WITH, IS_LAST_TRY,
+};
 use ou_model_hooks::state_changes::{RecordStates, StateChangePost};
 use ou_model_hooks::DashboardUrl;
 use serde::Deserialize;
@@ -96,7 +98,8 @@ impl WorkerJobHandler for RecordCreatedFollowUpConsumer {
         match self.kind {
             FollowUpHandlerKind::RecordCreated => {
                 let is_created_posted = ctx.payload.get(IS_CREATED_POSTED) == Some(&json!(true));
-                self.follow_up_created(data, is_created_posted).await
+                self.follow_up_created(data, is_created_posted, ctx.is_last_attempt())
+                    .await
             }
             FollowUpHandlerKind::RecordStateChange => self.post_state_changes(data).await,
             FollowUpHandlerKind::EpisodeMembersAdded => self.post_members_added(data).await,
@@ -246,6 +249,7 @@ impl RecordCreatedFollowUpConsumer {
         &self,
         data: &Value,
         is_created_posted: bool,
+        is_last_try: bool,
     ) -> Result<(), HandlerError> {
         let kind = data
             .get("recordType")
@@ -274,7 +278,9 @@ impl RecordCreatedFollowUpConsumer {
             None => {
                 let mut said = None;
                 if goes_on_with_create(kind) {
-                    created = self.go_on_with_create(&record, id, &row, data).await;
+                    created = self
+                        .go_on_with_create(&record, id, &row, data, is_last_try)
+                        .await;
                     let Some(as_it_is_now) = self.read(kind, id).await? else {
                         return Ok(());
                     };
@@ -290,20 +296,32 @@ impl RecordCreatedFollowUpConsumer {
 
         let written = self.write_what_is_missing(&record, &row).await;
         let paged = self.start_on_call_policies(&record, is_quiet).await;
-        let told = self
-            .tell_channels(&record, &row, is_quiet, is_created_posted)
-            .await;
+        let told = async {
+            let is_privacy_open = !is_last_try
+                && are_privacy_rules_unread(&self.deps.pool, &record)
+                    .await
+                    .map_err(failed)?;
+            if is_privacy_open {
+                return Err(failed(
+                    "no channel hears of a new record whose privacy rules could not be read yet",
+                ));
+            }
+            self.tell_channels(&record, &row, is_quiet, is_created_posted)
+                .await
+        };
+        let told = told.await;
         created.and(written).and(paged).and(told)
     }
 
-    /// Does what a record's create had left to do when its server stopped, as whoever created it
-    /// (`PgService::go_on_with_create`).
+    /// Does what a record's create had left to do when its server stopped, or a step of it failed,
+    /// as whoever created it (`PgService::go_on_with_create`).
     async fn go_on_with_create(
         &self,
         record: &WorkspaceRecord,
         id: Uuid,
         row: &PgRow,
         data: &Value,
+        is_last_try: bool,
     ) -> Result<(), HandlerError> {
         let Some(table) = record.event_type.table().and_then(find_table) else {
             return Ok(());
@@ -332,6 +350,10 @@ impl RecordCreatedFollowUpConsumer {
         };
         // The request that created the record is over.
         create_by.props.request_id = None;
+        if is_last_try {
+            let misc = &mut create_by.misc_data_props;
+            misc.insert(IS_LAST_TRY.to_string(), json!(true));
+        }
         tracing::warn!(
             record_type = table.table_name,
             record_id = %record.id,

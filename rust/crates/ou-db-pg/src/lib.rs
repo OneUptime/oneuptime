@@ -104,8 +104,8 @@ pub use bridge_custom::{backfill_incident_custom_field_variable_keys_on_pool, Br
 pub use create_scope::PendingRecord;
 pub use hooks::{
     CarryForward, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext,
-    HookRegistryError, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy,
-    WriteStep,
+    HookRegistryError, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry,
+    StepFailure, StepsLeft, UpdateBy, WriteStep,
 };
 pub use id_values::invalid_id_in_query;
 pub use labelled_references::LabelJoin;
