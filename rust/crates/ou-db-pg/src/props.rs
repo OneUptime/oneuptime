@@ -795,6 +795,20 @@ pub enum DbError {
 }
 
 impl DbError {
+    /// Whether it says no to what was asked, as it would to another try. Anything else may pass:
+    /// the database, too many requests, a write at the same time.
+    pub const fn is_refusal(&self) -> bool {
+        !matches!(
+            self,
+            Self::Conflict(_)
+                | Self::TooManyRequests(_)
+                | Self::Database(_)
+                | Self::Failed(_)
+                | Self::ServiceUnavailable(_)
+                | Self::QueryTimeout(_)
+        )
+    }
+
     /// Exact OneUptime `ExceptionCode` for this error.
     pub const fn exception_code(&self) -> ExceptionCode {
         match self {

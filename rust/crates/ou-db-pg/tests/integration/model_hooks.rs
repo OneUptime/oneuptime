@@ -794,6 +794,56 @@ async fn a_create_that_goes_on_does_what_follows_its_write() -> TestResult {
     Ok(())
 }
 
+/// Hooks with one step, which fails as it is told.
+#[derive(Default)]
+struct StepFails(Mutex<Option<DbError>>);
+
+#[async_trait]
+impl ModelHooks for StepFails {
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let step = self.0.lock().clone().map_or(Ok(()), Err);
+        on_create
+            .steps_left
+            .or_left(step, (), "A step of the create failed");
+        Ok(created)
+    }
+}
+
+/// A step that fails fails no create. Going on with the create says while it fails still, but not
+/// of a step whose wish was refused: it would be refused again.
+#[tokio::test]
+async fn a_create_goes_on_until_none_of_its_steps_fails() -> TestResult {
+    let incident = table("Incident")?;
+    let hooks = Arc::new(StepFails::default());
+    let (service, _) = service_with("Incident", hooks.clone(), &Arc::new(Log::default()))?;
+    let create_by = || CreateBy::new(row(json!({ "title": "Down" })), owner());
+    let mut id = Uuid::nil();
+    for (failure, is_left) in [
+        (Some(DbError::Database("no connection".to_string())), true),
+        (
+            Some(DbError::Conflict("changed meanwhile".to_string())),
+            true,
+        ),
+        (Some(DbError::BadData("no such label".to_string())), false),
+        (None, false),
+    ] {
+        *hooks.0.lock() = failure.clone();
+        if id.is_nil() {
+            id = id_of(&service.create_with(incident, create_by()).await?.record)?;
+        }
+        let went_on = service
+            .go_on_with_create(incident, id, create_by(), Value::Null)
+            .await;
+        assert_eq!(went_on.is_err(), is_left, "{failure:?}: {went_on:?}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_column_a_create_hook_writes_is_one_its_props_may_write() -> TestResult {
     let metric_type = table("MetricType")?;

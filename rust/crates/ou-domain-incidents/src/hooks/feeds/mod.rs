@@ -56,8 +56,8 @@ use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::edit_entries::select_to_tell;
 use ou_model_hooks::entry_words::owner_changed;
 use ou_model_hooks::feed::{
-    create_feed_item, team_name, text_markdown, user_markdown, FeedItem, FeedTable, GRAY_500,
-    RED_500, SCHEDULED_MAINTENANCE_FEED,
+    create_feed_item, team_name, text_markdown, try_create_feed_item, user_markdown, FeedItem,
+    FeedTable, GRAY_500, RED_500, SCHEDULED_MAINTENANCE_FEED,
 };
 use ou_model_hooks::incident_episode_feed::INCIDENT_EPISODE_FEED;
 use ou_model_hooks::incident_feed::{FeedApiKeyActor, INCIDENT_FEED};
@@ -287,7 +287,8 @@ pub(crate) enum FeedRecordKind {
 }
 
 impl FeedRecordKind {
-    const fn feed(self) -> FeedTable {
+    /// Its feed.
+    pub(crate) const fn feed(self) -> FeedTable {
         match self {
             Self::Incident => INCIDENT_FEED,
             Self::Alert => ALERT_FEED,
@@ -309,12 +310,33 @@ pub(crate) struct FeedEntryWrite<'a> {
     pub(crate) display_color: Option<String>,
 }
 
-/// Writes an entry of a record's feed that its channels do not hear of.
+/// Writes an entry of a record's feed that its channels do not hear of. A failure is logged.
 pub(crate) async fn write_feed_entry(
     service: &PgService,
     entry: FeedEntryWrite<'_>,
     props: &InteractionProps,
 ) {
+    let feed = entry.kind.feed();
+    if let Some(item) = feed_item_of(entry, props) {
+        let _ = create_feed_item(service, feed, item).await;
+    }
+}
+
+/// [`write_feed_entry`] for a step that is done again when it fails.
+pub(crate) async fn try_write_feed_entry(
+    service: &PgService,
+    entry: FeedEntryWrite<'_>,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let feed = entry.kind.feed();
+    match feed_item_of(entry, props) {
+        Some(item) => try_create_feed_item(service, feed, item).await.map(drop),
+        None => Ok(()),
+    }
+}
+
+/// The row of `entry`, written by whom `props` name. None without a project and a record.
+fn feed_item_of(entry: FeedEntryWrite<'_>, props: &InteractionProps) -> Option<FeedItem> {
     let FeedEntryWrite {
         kind,
         project_id,
@@ -325,7 +347,7 @@ pub(crate) async fn write_feed_entry(
         display_color,
     } = entry;
     if project_id.is_empty() || record_id.is_empty() {
-        return;
+        return None;
     }
     let user_id = props.user_id.clone().filter(|id| !id.is_empty());
     let mut extra = PgRow::new();
@@ -338,7 +360,7 @@ pub(crate) async fn write_feed_entry(
         extra.insert("apiKeyId".to_string(), json!(key));
         extra.insert("apiKeyName".to_string(), json!(api_key.api_key_name));
     }
-    let item = FeedItem {
+    Some(FeedItem {
         record_id: record_id.to_string(),
         project_id: project_id.to_string(),
         event_type: event_type.to_string(),
@@ -348,8 +370,7 @@ pub(crate) async fn write_feed_entry(
         user_id,
         posted_at: None,
         extra,
-    };
-    let _ = create_feed_item(service, kind.feed(), item).await;
+    })
 }
 
 // ============================================================================

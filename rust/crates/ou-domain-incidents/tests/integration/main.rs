@@ -36,6 +36,7 @@ mod escalating_a_page_pg;
 mod failed_episodes_pg;
 mod failed_reads_pg;
 mod failed_starts_pg;
+mod failed_steps_pg;
 mod first_code_logs_pg;
 mod first_level_tests_pg;
 mod first_page_at_once_pg;

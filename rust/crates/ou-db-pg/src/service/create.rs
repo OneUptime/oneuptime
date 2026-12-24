@@ -185,12 +185,16 @@ impl PgService {
         Ok(Some(announced))
     }
 
-    /// Goes on with a create whose server stopped once its record was written: its creator is made
-    /// its owner, and the table's `on_create_success` hooks run with `create_by`, as that server
-    /// would have run them, on the record as it is now, and leave out what is done already
-    /// ([`OnCreate::resumed`], given `handed_on`); then open pages hear of it. The audit log and
-    /// the workflows that start on a create are not told, as Node's follow-up job told neither.
-    /// `Ok(None)` when the record is gone.
+    /// Goes on with a create whose server stopped, or that a step failed of, once its record was
+    /// written: its creator is made its owner, and the table's `on_create_success` hooks run with
+    /// `create_by`, as they would have run then, on the record as it is now, and leave out what is
+    /// done already ([`OnCreate::resumed`], given `handed_on`); then open pages hear of it. The
+    /// audit log and the workflows that start on a create are not told, as Node's follow-up job
+    /// told neither. `Ok(None)` when the record is gone.
+    ///
+    /// # Errors
+    ///
+    /// When a step fails ([`OnCreate::steps_left`]); every other step is done all the same.
     pub async fn go_on_with_create(
         &self,
         table: &'static PgTableDescriptor,
@@ -218,16 +222,18 @@ impl PgService {
         let creating_guard = CreateInProgressGuard::start(table.table_name, &record_id_text);
         let is_owned_by_creator_first = is_owned_by_creator_first(table, &props);
         let mut created = persisted;
+        let left = &on_create.steps_left;
         if is_owned_by_creator_first {
-            boxed(|| self.auto_owner_on_create(table, record_id, &created, &props)).await;
+            boxed(|| self.auto_owner_on_create(table, record_id, &created, &props, left)).await;
         }
         if let Some(hooks) = self.hooks_for(table.table_name) {
             created = hooks
                 .on_create_success(ctx, &mut on_create, created)
                 .await?;
         }
+        let left = &on_create.steps_left;
         if !is_owned_by_creator_first {
-            boxed(|| self.auto_owner_on_create(table, record_id, &created, &props)).await;
+            boxed(|| self.auto_owner_on_create(table, record_id, &created, &props, left)).await;
         }
         if let Some(hooks) = self.hooks_for(table.table_name) {
             boxed(|| hooks.after_create_owners(ctx, &mut on_create, &created)).await;
@@ -242,6 +248,12 @@ impl PgService {
             )
         })
         .await;
+        if on_create.steps_left.are_any() {
+            return Err(DbError::Database(format!(
+                "Not every step of the create of this {} could be done.",
+                table.singular_name.to_lowercase()
+            )));
+        }
         Ok(Some(created))
     }
 
@@ -702,7 +714,9 @@ impl PgService {
         // Node's `autoOwnerOnCreate`: its creator one of its owners, once its hooks are done,
         // best effort (a create its owning relied on made them one already, above).
         if !props.ignore_hooks && !is_owned_by_creator_first {
-            boxed(|| self.auto_owner_on_create(table, record_id_uuid, &persisted, props)).await;
+            let left = &on_create.steps_left;
+            boxed(|| self.auto_owner_on_create(table, record_id_uuid, &persisted, props, left))
+                .await;
         }
         if let Some(hooks) = hooks {
             boxed(|| hooks.after_create_owners(ctx, on_create, &persisted)).await;

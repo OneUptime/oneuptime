@@ -4,10 +4,12 @@
 //! project holds what it holds after a create that came to its end, and the same job run once more
 //! adds nothing.
 
-use super::quiet_alerts_pg::{on_a_deep_stack, worker, TestResult, DEEP_HOOKS_STACK_BYTES};
+use super::failed_starts_pg::looking_away_first;
+use super::quiet_alerts_pg::{on_a_deep_stack, worker_with, TestResult, DEEP_HOOKS_STACK_BYTES};
 use chrono::{DateTime, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::{find_column, find_table};
+use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::{
     CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
     UserPermission, UserTenantAccessPermission,
@@ -77,7 +79,7 @@ const LISTS: [(&str, &str, &str); 11] = [
 const TABLES_READ_AT_ONCE: usize = 16;
 
 #[derive(Debug, Clone, Copy)]
-enum Create {
+pub(super) enum Create {
     /// From the Dashboard, linked to an alert.
     IncidentByAPerson,
     /// By a monitor, which hands over owners and roles.
@@ -85,6 +87,8 @@ enum Create {
     /// By a monitor of a data store, which hands over owners, and what the alert is about and what
     /// caused it.
     AlertByAMonitor,
+    /// By a monitor, in a project with no rule that declares an incident from it.
+    AlertWithoutIncident,
     /// From the Dashboard, with the incident it is about.
     IncidentEpisode,
     /// From the Dashboard, with the alert it is about.
@@ -93,18 +97,32 @@ enum Create {
 }
 
 impl Create {
-    const fn table(self) -> &'static str {
+    pub(super) const fn table(self) -> &'static str {
         match self {
             Self::IncidentByAPerson | Self::IncidentByAMonitor => "Incident",
-            Self::AlertByAMonitor => "Alert",
+            Self::AlertByAMonitor | Self::AlertWithoutIncident => "Alert",
             Self::IncidentEpisode => "IncidentEpisode",
             Self::AlertEpisode => "AlertEpisode",
             Self::MaintenanceEvent => "ScheduledMaintenance",
         }
     }
 
+    /// A project to create it in, whose rules make it private where `is_private`.
+    pub(super) async fn project(self, pool: &PgPool, is_private: bool) -> TestResult<Acme> {
+        let acme = Acme::seed(pool, is_private).await?;
+        if matches!(self, Self::AlertWithoutIncident) {
+            sqlx::query(
+                r#"UPDATE "AlertIncidentRule" SET "isEnabled" = FALSE WHERE "projectId" = $1"#,
+            )
+            .bind(acme.project)
+            .execute(pool)
+            .await?;
+        }
+        Ok(acme)
+    }
+
     /// The create, as the Dashboard or a monitor asks for it.
-    fn in_project(self, acme: &Acme) -> CreateBy {
+    pub(super) fn in_project(self, acme: &Acme) -> CreateBy {
         let (props, data, misc) = match self {
             Self::IncidentByAPerson => (
                 acme.maya(),
@@ -139,7 +157,7 @@ impl Create {
                     },
                 }),
             ),
-            Self::AlertByAMonitor => (
+            Self::AlertByAMonitor | Self::AlertWithoutIncident => (
                 InteractionProps::root(),
                 json!({
                     "alertSeverityId": acme.id_of("High"),
@@ -208,6 +226,15 @@ impl Create {
     }
 }
 
+/// What happens at a step of a create.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Trouble {
+    /// Its server stops.
+    Stop,
+    /// The step fails, and the server goes on with the others.
+    Failure,
+}
+
 fn merged(base: Value, more: Value) -> Map<String, Value> {
     let mut merged = Map::new();
     for part in [base, more] {
@@ -217,13 +244,13 @@ fn merged(base: Value, more: Value) -> Map<String, Value> {
 }
 
 /// A project with a rule of each kind a new record goes through, whose rows are known by name.
-struct Acme {
-    project: Uuid,
+pub(super) struct Acme {
+    pub(super) project: Uuid,
     ids: HashMap<String, Uuid>,
 }
 
 impl Acme {
-    fn id_of(&self, name: &str) -> Uuid {
+    pub(super) fn id_of(&self, name: &str) -> Uuid {
         self.ids[name]
     }
 
@@ -243,7 +270,7 @@ impl Acme {
     }
 
     /// Writes the row `name` of `table`, whose name and slug are filled in where it has them.
-    async fn add(
+    pub(super) async fn add(
         &mut self,
         pool: &PgPool,
         table: &str,
@@ -291,7 +318,7 @@ impl Acme {
     }
 
     /// The project, whose rules make every incident, alert and episode private where `is_private`.
-    async fn seed(pool: &PgPool, is_private: bool) -> TestResult<Self> {
+    pub(super) async fn seed(pool: &PgPool, is_private: bool) -> TestResult<Self> {
         let project = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi",
@@ -507,24 +534,39 @@ pub(super) fn service_on(pool: &PgPool) -> TestResult<Arc<PgService>> {
 }
 
 /// The server that goes on where others stop.
-struct Server {
+pub(super) struct Server {
     _db: TestPgDatabase,
-    pool: PgPool,
-    service: Arc<PgService>,
+    pub(super) pool: PgPool,
+    pub(super) service: Arc<PgService>,
     worker: WorkerRuntime,
+    /// What its worker posts in the project's chat channels.
+    pub(super) channels: Arc<RecordedChannels>,
+    /// The connections and the service of another server, for which every statement that names a
+    /// column of a table hidden from it ([`Server::hide`]) fails.
+    pub(super) failing_pool: PgPool,
+    pub(super) failing: Arc<PgService>,
     /// Reads every row that belongs to a project, some tables at a time.
     reads: Vec<String>,
 }
 
 impl Server {
-    async fn start() -> TestResult<Option<Self>> {
+    pub(super) async fn start() -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
         let queue = Arc::new(PgQueueBackend::new(pool.clone()));
         queue.ensure_schema().await?;
         let service = service_on(&pool)?;
-        let worker = worker(&pool, &service, queue, RunStarterRelay::default()).await?;
+        let channels = Arc::new(RecordedChannels::default());
+        let told = Arc::clone(&channels);
+        let run_starter = RunStarterRelay::default();
+        let worker = worker_with(&pool, &service, queue, run_starter, |deps| {
+            deps.with_workspace_messaging(told)
+        })
+        .await?;
+        sqlx::query("CREATE SCHEMA away").execute(&pool).await?;
+        let failing_pool = looking_away_first(&pool);
+        let failing = service_on(&failing_pool)?;
         // What a project did for the first time is noted behind the create: a stop may take that
         // along, and it is noted when it is done again.
         let tables: Vec<String> = sqlx::query_scalar(
@@ -558,13 +600,16 @@ impl Server {
             pool,
             service,
             worker,
+            channels,
+            failing_pool,
+            failing,
             reads,
         }))
     }
 
     /// Everything the project holds, a line for each row: one it was given is named, and of other
     /// rows' ids and of times the line only says that they are there.
-    async fn contents(&self, acme: &Acme) -> TestResult<Vec<String>> {
+    pub(super) async fn contents(&self, acme: &Acme) -> TestResult<Vec<String>> {
         let mut names: HashMap<Uuid, &str> = HashMap::from([(acme.project, "Acme")]);
         names.extend(acme.ids.iter().map(|(name, id)| (*id, name.as_str())));
         let mut contents = Vec::new();
@@ -583,7 +628,7 @@ impl Server {
     }
 
     /// Runs the follow-up jobs until none waits.
-    async fn follow_up(&self) -> TestResult {
+    pub(super) async fn follow_up(&self) -> TestResult {
         loop {
             // The server that queued it is gone, or done with it.
             sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = NOW() WHERE "status" = 'queued'"#)
@@ -612,7 +657,7 @@ impl Server {
     }
 
     /// What the follow-up jobs of the new records that wait were told.
-    async fn waiting_jobs(&self) -> TestResult<Vec<Value>> {
+    pub(super) async fn waiting_jobs(&self) -> TestResult<Vec<Value>> {
         Ok(sqlx::query_scalar(
             r#"SELECT "payload" FROM "ou_jobs"
                WHERE "status" = 'queued' AND "payload"->>'jobName' = 'RecordCreatedFollowUp'
@@ -624,7 +669,7 @@ impl Server {
 
     /// Queues jobs told `payloads`, as if the server that ran the last ones had stopped once it had
     /// done what they ask for.
-    async fn queue_again(&self, payloads: &[Value]) -> TestResult {
+    pub(super) async fn queue_again(&self, payloads: &[Value]) -> TestResult {
         for payload in payloads {
             sqlx::query(
                 r#"INSERT INTO "ou_jobs" ("queue", "payload", "status")
@@ -635,6 +680,17 @@ impl Server {
             .await?;
         }
         Ok(())
+    }
+
+    /// Whether the record that a create wrote in `table` is private.
+    pub(super) async fn is_private(&self, acme: &Acme, table: &str) -> TestResult<bool> {
+        let sql =
+            format!(r#"SELECT "isPrivate" FROM "{table}" WHERE "projectId" = $1 AND "title" = $2"#);
+        Ok(sqlx::query_scalar(AssertSqlSafe(sql))
+            .bind(acme.project)
+            .bind(TITLE)
+            .fetch_one(&self.pool)
+            .await?)
     }
 
     /// Whether the server that stops has a connection, one that waits for a lock where
@@ -727,34 +783,95 @@ impl Server {
         ran
     }
 
-    /// Creates a record on a server that stops at each of `steps`, and says where the project does
-    /// not hold then what it holds after a create that came to its end.
+    /// Has every statement of the failing server that names a column of `table` fail, until
+    /// [`Server::show`].
+    pub(super) async fn hide(&self, table: &str) -> TestResult {
+        let sql = format!(r#"CREATE TABLE away."{table}" ()"#);
+        sqlx::query(AssertSqlSafe(sql)).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub(super) async fn show(&self, table: &str) -> TestResult {
+        let sql = format!(r#"DROP TABLE away."{table}""#);
+        sqlx::query(AssertSqlSafe(sql)).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Creates a record on the failing server, for which each statement that needs the table `step`
+    /// fails, and whose follow-up jobs run within a few seconds.
+    async fn create_and_fail(&self, acme: &Acme, create: Create, step: &str) -> TestResult {
+        let table = find_table(create.table()).ok_or("no table")?;
+        self.hide(step).await?;
+        let created = self
+            .failing
+            .create_with(table, create.in_project(acme))
+            .await;
+        self.show(step).await?;
+        created?;
+        let are_due: Option<bool> = sqlx::query_scalar(
+            r#"SELECT bool_and("available_at" < NOW() + INTERVAL '10 seconds') FROM "ou_jobs"
+               WHERE "status" = 'queued' AND "payload"->>'jobName' = 'RecordCreatedFollowUp'"#,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if are_due == Some(true) {
+            Ok(())
+        } else {
+            Err(format!("its follow-up job is due within a few seconds: {are_due:?}").into())
+        }
+    }
+
+    /// What a project holds after a create that came to its end.
+    pub(super) async fn after_a_whole(
+        &self,
+        create: Create,
+        is_private: bool,
+    ) -> TestResult<Vec<String>> {
+        let whole = create.project(&self.pool, is_private).await?;
+        let table = find_table(create.table()).ok_or("no table")?;
+        self.service
+            .create_with(table, create.in_project(&whole))
+            .await?;
+        self.follow_up().await?;
+        self.contents(&whole).await
+    }
+
     async fn stop_at(
         &self,
         create: Create,
         is_private: bool,
         steps: &[&str],
     ) -> TestResult<Vec<String>> {
-        let whole = Acme::seed(&self.pool, is_private).await?;
-        let table = find_table(create.table()).ok_or("no table")?;
-        self.service
-            .create_with(table, create.in_project(&whole))
-            .await?;
-        self.follow_up().await?;
-        let expected = self.contents(&whole).await?;
+        self.with(Trouble::Stop, create, is_private, steps).await
+    }
 
+    /// Creates a record with `trouble` at each of `steps`, and says where the project does not hold
+    /// then what it holds after a create that came to its end.
+    pub(super) async fn with(
+        &self,
+        trouble: Trouble,
+        create: Create,
+        is_private: bool,
+        steps: &[&str],
+    ) -> TestResult<Vec<String>> {
+        let expected = self.after_a_whole(create, is_private).await?;
         let mut wrong = Vec::new();
         for step in steps {
-            let acme = Acme::seed(&self.pool, is_private).await?;
-            if let Err(error) = self.create_and_stop(&acme, create, step).await {
-                wrong.push(format!("{create:?}, stopped at {step}: {error}"));
+            let acme = create.project(&self.pool, is_private).await?;
+            let had = match trouble {
+                Trouble::Stop => self.create_and_stop(&acme, create, step).await,
+                Trouble::Failure => self.create_and_fail(&acme, create, step).await,
+            };
+            if let Err(error) = had {
+                wrong.push(format!("{create:?}, {trouble:?} at {step}: {error}"));
                 continue;
             }
             let jobs = self.waiting_jobs().await?;
             for (jobs, when) in [(&[][..], "taken over"), (&jobs[..], "taken over twice")] {
                 self.queue_again(jobs).await?;
                 if let Err(error) = self.follow_up().await {
-                    wrong.push(format!("{create:?}, stopped at {step}, {when}: {error}"));
+                    let what = format!("{create:?}, {trouble:?} at {step}, {when}");
+                    wrong.push(format!("{what}: {error}"));
                     sqlx::query(r#"DELETE FROM "ou_jobs""#)
                         .execute(&self.pool)
                         .await?;
@@ -762,9 +879,8 @@ impl Server {
                 }
                 let differences = differences(&expected, &self.contents(&acme).await?);
                 if !differences.is_empty() {
-                    wrong.push(format!(
-                        "{create:?}, stopped at {step}, {when}:\n{differences}"
-                    ));
+                    let what = format!("{create:?}, {trouble:?} at {step}, {when}");
+                    wrong.push(format!("{what}:\n{differences}"));
                     break;
                 }
             }
@@ -862,7 +978,7 @@ fn told_text(text: &str, names: &HashMap<Uuid, &str>) -> String {
 }
 
 /// The lines only one of two sorted lists has, or has more often.
-fn differences(expected: &[String], got: &[String]) -> String {
+pub(super) fn differences(expected: &[String], got: &[String]) -> String {
     let mut left_over = got.to_vec();
     let mut lines = Vec::new();
     for line in expected {
@@ -877,7 +993,7 @@ fn differences(expected: &[String], got: &[String]) -> String {
     lines.join("\n")
 }
 
-fn assert_none(wrong: &[String]) {
+pub(super) fn assert_none(wrong: &[String]) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
@@ -910,6 +1026,33 @@ fn no_record_is_there_without_the_job_that_finishes_it() -> TestResult {
     })
 }
 
+/// The rules are asked before the record is written: nobody they keep it from reads it before.
+#[test]
+fn a_record_its_projects_rules_make_private_is_private_as_soon_as_it_is_there() -> TestResult {
+    on_a_deep_stack(|| async {
+        let Some(server) = Server::start().await? else {
+            return Ok(());
+        };
+        for create in [
+            Create::IncidentByAPerson,
+            Create::AlertByAMonitor,
+            Create::IncidentEpisode,
+            Create::AlertEpisode,
+        ] {
+            let table = create.table();
+            for is_private in [true, false] {
+                let acme = Acme::seed(&server.pool, is_private).await?;
+                let first = if is_private { "Feed" } else { "StateTimeline" };
+                let first = format!("{table}{first}");
+                server.create_and_stop(&acme, create, &first).await?;
+                let is_read_private = server.is_private(&acme, table).await?;
+                assert_eq!(is_read_private, is_private, "{create:?}");
+            }
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn an_incident_a_person_declared_is_finished_wherever_its_server_stopped() -> TestResult {
     on_a_deep_stack(|| async {
@@ -917,11 +1060,10 @@ fn an_incident_a_person_declared_is_finished_wherever_its_server_stopped() -> Te
             return Ok(());
         };
         let create = Create::IncidentByAPerson;
-        let mut wrong = server
-            .stop_at(create, true, &["IncidentPrivacyRule"])
-            .await?;
+        // Its feed says first which rule made it private.
+        let private = ["IncidentFeed", "IncidentStateTimeline"];
+        let mut wrong = server.stop_at(create, true, &private).await?;
         let steps = [
-            "IncidentPrivacyRule",
             "IncidentStateTimeline",
             "IncidentAlert",
             // The alert's feed says that it was linked.
@@ -975,9 +1117,9 @@ fn an_alert_is_finished_wherever_its_server_stopped() -> TestResult {
             return Ok(());
         };
         let create = Create::AlertByAMonitor;
-        let mut wrong = server.stop_at(create, true, &["AlertPrivacyRule"]).await?;
+        let private = ["AlertFeed", "AlertStateTimeline"];
+        let mut wrong = server.stop_at(create, true, &private).await?;
         let steps = [
-            "AlertPrivacyRule",
             "AlertStateTimeline",
             "DataAlert",
             "AlertOwnerTeam",
@@ -1010,11 +1152,9 @@ fn an_incident_episode_is_finished_wherever_its_server_stopped() -> TestResult {
             return Ok(());
         };
         let create = Create::IncidentEpisode;
-        let mut wrong = server
-            .stop_at(create, true, &["IncidentEpisodePrivacyRule"])
-            .await?;
+        let private = ["IncidentEpisodeFeed", "IncidentEpisodeStateTimeline"];
+        let mut wrong = server.stop_at(create, true, &private).await?;
         let steps = [
-            "IncidentEpisodePrivacyRule",
             "Incident: Login is down",
             "IncidentEpisodeStateTimeline",
             "IncidentEpisodeOwnerTeam",
@@ -1037,11 +1177,9 @@ fn an_alert_episode_is_finished_wherever_its_server_stopped() -> TestResult {
             return Ok(());
         };
         let create = Create::AlertEpisode;
-        let mut wrong = server
-            .stop_at(create, true, &["AlertEpisodePrivacyRule"])
-            .await?;
+        let private = ["AlertEpisodeFeed", "AlertEpisodeStateTimeline"];
+        let mut wrong = server.stop_at(create, true, &private).await?;
         let steps = [
-            "AlertEpisodePrivacyRule",
             "Alert: Payments fail",
             "AlertEpisodeStateTimeline",
             "AlertEpisodeOwnerTeam",
@@ -1087,11 +1225,11 @@ fn what_a_node_release_did_not_finish_is_finished_once() -> TestResult {
         };
         node_used_until_now(&server.pool).await?;
         let stopped_at = [
-            (Create::IncidentByAPerson, "IncidentPrivacyRule"),
+            (Create::IncidentByAPerson, "IncidentStateTimeline"),
             (Create::IncidentByAMonitor, "IncidentOwnerRule"),
-            (Create::AlertByAMonitor, "AlertPrivacyRule"),
-            (Create::IncidentEpisode, "IncidentEpisodePrivacyRule"),
-            (Create::AlertEpisode, "AlertEpisodePrivacyRule"),
+            (Create::AlertByAMonitor, "AlertStateTimeline"),
+            (Create::IncidentEpisode, "IncidentEpisodeStateTimeline"),
+            (Create::AlertEpisode, "AlertEpisodeStateTimeline"),
             (
                 Create::MaintenanceEvent,
                 "ScheduledMaintenanceStateTimeline",
@@ -1110,8 +1248,8 @@ fn what_a_node_release_did_not_finish_is_finished_once() -> TestResult {
             let acme = left_by_node(&server, create, step).await?;
             left.push((create, acme, expected));
         }
-        let puts_offline =
-            left_by_node(&server, Create::IncidentByAPerson, "IncidentPrivacyRule").await?;
+        let step = "IncidentStateTimeline";
+        let mut puts_offline = left_by_node(&server, Create::IncidentByAPerson, step).await?;
         sqlx::query(
             r#"UPDATE "Incident" SET "changeMonitorStatusToId" = $2
                WHERE "projectId" = $1 AND "title" = $3"#,
@@ -1121,6 +1259,11 @@ fn what_a_node_release_did_not_finish_is_finished_once() -> TestResult {
         .bind(TITLE)
         .execute(&server.pool)
         .await?;
+        // A Node.js release asked the privacy rules once the record was there.
+        let rule = "Checkout is private";
+        puts_offline
+            .add(&server.pool, "IncidentPrivacyRule", rule, json!({}))
+            .await?;
 
         start_another(&server, stopped_at.len() + 1).await?;
         server.follow_up().await?;
@@ -1133,8 +1276,9 @@ fn what_a_node_release_did_not_finish_is_finished_once() -> TestResult {
         .fetch_one(&server.pool)
         .await?;
         assert_eq!(status, puts_offline.id_of("Offline"));
+        assert!(server.is_private(&puts_offline, "Incident").await?);
         // The next start finds what is new, and nothing of what the first one finished.
-        left_by_node(&server, Create::AlertByAMonitor, "AlertPrivacyRule").await?;
+        left_by_node(&server, Create::AlertByAMonitor, "AlertStateTimeline").await?;
         start_another(&server, 1).await?;
         server.follow_up().await?;
 

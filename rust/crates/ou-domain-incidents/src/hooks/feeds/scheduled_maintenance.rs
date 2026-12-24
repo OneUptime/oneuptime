@@ -142,7 +142,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
     }
 
     /// The event's follow-up job goes with it, in one write, and goes on with the create should
-    /// this server stop.
+    /// this server stop, or a step of the create fail.
     async fn on_create_permitted(
         &self,
         _ctx: HookContext<'_>,
@@ -156,6 +156,8 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         Ok(())
     }
 
+    /// A step that fails is left to the event's follow-up job, and the others are done. In a
+    /// create that goes on, each step does what is left of it.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -165,6 +167,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         let record = maintenance_event(&created, &on_create.create_by.props);
         let (project_id, event_id) = (record.project_id.clone(), record.id.clone());
         let is_resumed = on_create.resumed.is_some();
+        let left = &on_create.steps_left;
 
         if !project_id.is_empty() {
             invalidate_maintenance_suppression_projects(
@@ -180,14 +183,11 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             if is_resumed {
                 let by = InteractionProps::root();
                 let first_state = self.feeds.go_on_with_first_state(ctx.service, &record, by);
-                if let Err(err) = first_state.await {
-                    error!(
-                        event_id,
-                        project_id,
-                        error = %err,
-                        "Going on with the first state failed in ScheduledMaintenance.onCreateSuccess"
-                    );
-                }
+                left.or_left(
+                    first_state.await,
+                    (),
+                    "Going on with the first state failed in ScheduledMaintenance.onCreateSuccess",
+                );
             }
             let misc = &on_create.create_by.misc_data_props;
             let notifies =
@@ -209,6 +209,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                     error = %err,
                     "Add owners failed in ScheduledMaintenance.onCreateSuccess"
                 );
+                left.leave_unless_refused(&err);
             }
 
             if let (Some(pool), Ok(proj_uuid), Ok(ev_uuid)) = (
@@ -216,52 +217,42 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 Uuid::parse_str(&project_id),
                 Uuid::parse_str(&event_id),
             ) {
-                if let Err(err) = apply_owner_rules(
-                    pool,
-                    ctx.service,
-                    RuleRecordKind::ScheduledMaintenance,
-                    proj_uuid,
-                    ev_uuid,
-                )
-                .await
-                {
-                    error!(event_id, project_id, error = %err, "Owner rules failed on ScheduledMaintenance create");
-                }
-                if let Err(err) = apply_label_rules(
-                    pool,
-                    ctx.service,
-                    RuleRecordKind::ScheduledMaintenance,
-                    proj_uuid,
-                    ev_uuid,
-                )
-                .await
-                {
-                    error!(event_id, project_id, error = %err, "Label rules failed on ScheduledMaintenance create");
-                }
-                if let Err(err) = apply_runbook_rules(
-                    pool,
-                    RuleRecordKind::ScheduledMaintenance,
-                    proj_uuid,
-                    ev_uuid,
-                )
-                .await
-                {
-                    error!(event_id, project_id, error = %err, "Runbook rules failed on ScheduledMaintenance create");
-                }
-                if let Err(err) = refresh_reminder_schedule(
-                    pool,
-                    ReminderRecordKind::ScheduledMaintenance,
-                    proj_uuid,
-                    ev_uuid,
-                    Utc::now(),
-                )
-                .await
-                {
-                    error!(event_id, project_id, error = %err, "Reminder schedule refresh failed on ScheduledMaintenance create");
-                }
+                let kind = RuleRecordKind::ScheduledMaintenance;
+                left.or_left(
+                    apply_owner_rules(pool, ctx.service, kind, proj_uuid, ev_uuid).await,
+                    0,
+                    "Owner rules failed on ScheduledMaintenance create",
+                );
+                left.or_left(
+                    apply_label_rules(pool, ctx.service, kind, proj_uuid, ev_uuid).await,
+                    0,
+                    "Label rules failed on ScheduledMaintenance create",
+                );
+                left.or_left(
+                    apply_runbook_rules(pool, ctx.service, kind, proj_uuid, ev_uuid).await,
+                    0,
+                    "Runbook rules failed on ScheduledMaintenance create",
+                );
+                let reminders = ReminderRecordKind::ScheduledMaintenance;
+                left.or_left(
+                    refresh_reminder_schedule(pool, reminders, proj_uuid, ev_uuid, Utc::now())
+                        .await,
+                    None,
+                    "Reminder schedule refresh failed on ScheduledMaintenance create",
+                );
             }
 
-            if !is_resumed || !self.feeds.has_created_entry(ctx.service, &record).await? {
+            let has_created_entry = if is_resumed {
+                let written = self.feeds.has_created_entry(ctx.service, &record).await;
+                left.or_left(
+                    written,
+                    true,
+                    "What a new maintenance event's feed says could not be read",
+                )
+            } else {
+                false
+            };
+            if !has_created_entry {
                 self.feeds
                     .write_created(ctx.service, &record, &on_create.create_by.props)
                     .await;

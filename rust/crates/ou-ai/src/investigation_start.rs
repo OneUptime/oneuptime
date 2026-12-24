@@ -45,6 +45,11 @@ const CATCH_UP_WINDOW_HOURS: i64 = 24;
 /// How many skipped records of one kind a run of the job takes (`LIMIT_CATCH_UP_BATCH_SIZE`).
 const CATCH_UP_BATCH_SIZE: i64 = 10;
 
+/// Why a record is not investigated when only a failure kept it from being: its checks could not
+/// be made, or its investigation not be queued.
+const ELIGIBILITY_CHECK_FAILED: &str = "eligibility_check_failed";
+const ENQUEUE_FAILED: &str = "enqueue_failed";
+
 const ENTITIES: [RuleEntity; 2] = [RuleEntity::Incident, RuleEntity::Alert];
 
 /// What became of a record's automatic investigation.
@@ -82,6 +87,11 @@ impl InvestigationTriggerOutcome {
     /// Whether an investigation of it was queued: its own, or the one it joined.
     pub const fn is_queued(&self) -> bool {
         matches!(self, Self::Queued { .. } | Self::Covered { .. })
+    }
+
+    /// Whether it does not start because it could not be queued: another try may do it.
+    pub fn could_not_be_queued(&self) -> bool {
+        matches!(self, Self::Skipped { code, .. } if code == ENQUEUE_FAILED)
     }
 }
 
@@ -271,6 +281,31 @@ impl NewRecord {
     }
 }
 
+/// Takes back what a new record says of an investigation that only a failure kept from starting.
+/// It is tried again, and the record says what comes of that instead.
+///
+/// # Errors
+///
+/// When the record could not be written.
+pub async fn take_back_failed_start(
+    pool: &PgPool,
+    entity: RuleEntity,
+    subject_id: Uuid,
+) -> Result<(), String> {
+    let sql = format!(
+        r#"UPDATE "{}" SET "aiInvestigationDecision" = NULL
+            WHERE "_id" = $1 AND "aiInvestigationDecision"->>'code' = ANY($2)"#,
+        entity.name()
+    );
+    sqlx::query(AssertSqlSafe(sql.as_str()))
+        .bind(subject_id)
+        .bind(vec![ELIGIBILITY_CHECK_FAILED, ENQUEUE_FAILED])
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("could not take back why the record is not investigated: {error}"))
+}
+
 /// Starts, waits with or leaves out the investigation of a record that was just created
 /// ([`InvestigationStarter::investigate_new`]).
 pub async fn trigger_investigation_on_create(
@@ -314,7 +349,7 @@ impl InvestigationStarter<'_> {
                     wait_minutes: after_wait_minutes,
                     ..NotStartedDetails::default()
                 };
-                self.skip(entity, subject_id, "eligibility_check_failed", &details)
+                self.skip(entity, subject_id, ELIGIBILITY_CHECK_FAILED, &details)
                     .await;
                 Err(error)
             }
@@ -603,7 +638,7 @@ impl InvestigationStarter<'_> {
             Err(error) => {
                 tracing::error!(subject_id = %run.subject_id, "AI: failed to enqueue an investigation: {error}");
                 Ok(self
-                    .skip(run.entity, run.subject_id, "enqueue_failed", details)
+                    .skip(run.entity, run.subject_id, ENQUEUE_FAILED, details)
                     .await)
             }
         }

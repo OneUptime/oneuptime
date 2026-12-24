@@ -7,7 +7,8 @@
 //! ([`CreateToGoOnWith`]). While the create's steps run they hold the job back ([`keep`]), so that
 //! the owners and roles they add wait for the Created message; once they are done the create lets
 //! it go ([`let_go_when_done`]). Where the server stops in between, the job runs by itself after
-//! [`HELD_FOR_AT_MOST_SECONDS`] and does first what the create had left to do.
+//! [`HELD_FOR_AT_MOST_SECONDS`] and does first what the create had left to do. So it does, a few
+//! seconds later, where a step of the create failed.
 //!
 //! The job of other records is queued as their create begins its work ([`hold`]).
 
@@ -35,11 +36,23 @@ const HELD_FOR_AT_MOST_SECONDS: u32 = 45;
 const KEPT_EVERY: Duration = Duration::from_secs(15);
 const KEPT_AT_MOST_TIMES: u32 = 40;
 
+/// How soon the job goes on with a create a step failed of: what the step needs may not have
+/// answered for a moment.
+const GOES_ON_AFTER_SECONDS: u32 = 5;
+
 /// What the workers listen on for jobs that are ready.
 const JOBS_AVAILABLE: &str = "ou_jobs_available";
 
 /// Where a job's data keeps what its create needs to go on.
 pub const CREATE_TO_GO_ON_WITH: &str = "create";
+
+/// What a create keeps in its `miscDataProps` while its project's privacy rules could not be read:
+/// until they are, the record is private and no channel hears of it.
+pub const PRIVACY_RULES_UNREAD: &str = "arePrivacyRulesUnread";
+
+/// What the job keeps in the `miscDataProps` of a create it goes on with for the last time: a
+/// step that fails now is not done any more, and none waits for it.
+pub const IS_LAST_TRY: &str = "isLastTry";
 
 /// What a job keeps of the create of its record until the create's steps are done.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,15 +153,97 @@ pub struct StepsDone {
 }
 
 /// Lets a new record's job go at the end of its create, when its steps came to their end: its
-/// creator is one of its owners by now, whom the project's rules may ask for.
+/// creator is one of its owners by now, whom the project's rules may ask for. Where a step was
+/// left, the job keeps the create and goes on with it.
 pub async fn let_go_when_done(
     pool: Option<&PgPool>,
     record: &WorkspaceRecord,
     on_create: &mut OnCreate,
 ) {
-    if let Some(done) = on_create.carry_forward.take::<StepsDone>() {
+    let Some(done) = on_create.carry_forward.take::<StepsDone>() else {
+        return;
+    };
+    if on_create.steps_left.are_any() {
+        go_on_soon(pool, record).await;
+    } else {
         let_go(pool, record, done.is_quiet).await;
     }
+}
+
+/// Lets a new record's job go on with its create in a moment. One that runs already does so when
+/// it runs again.
+async fn go_on_soon(pool: Option<&PgPool>, record: &WorkspaceRecord) {
+    let (Some(pool), Some(key)) = (pool, record_created_follow_up_key(record)) else {
+        return;
+    };
+    let told = sqlx::query(
+        r#"UPDATE "ou_jobs"
+           SET "available_at" = LEAST("available_at", NOW() + make_interval(secs => $3)),
+               "updated_at" = NOW()
+           WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'queued'"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(&key)
+    .bind(f64::from(GOES_ON_AFTER_SECONDS))
+    .execute(pool)
+    .await;
+    if let Err(error) = told {
+        tracing::warn!(
+            record_id = %record.id,
+            %error,
+            "a new record's follow-up job goes on with its create once it is held back no longer"
+        );
+    }
+}
+
+/// Keeps in a new record's job what its create carries beside the record by now (`misc`), so that
+/// the job goes on from there. One that has let go of the create stays as it is.
+pub async fn keep_misc_data(pool: &PgPool, record: &WorkspaceRecord, misc: &Map<String, Value>) {
+    let Some(key) = record_created_follow_up_key(record) else {
+        return;
+    };
+    let kept = sqlx::query(
+        r#"UPDATE "ou_jobs"
+           SET "payload" = jsonb_set("payload", '{data,create,miscDataProps}', $3),
+               "updated_at" = NOW()
+           WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" IN ('queued', 'running')
+             AND "payload" #> '{data,create}' IS NOT NULL"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(&key)
+    .bind(json!(misc))
+    .execute(pool)
+    .await;
+    if let Err(error) = kept {
+        tracing::warn!(
+            record_id = %record.id,
+            %error,
+            "what is known of a new record by now could not be kept in its follow-up job"
+        );
+    }
+}
+
+/// Whether the privacy rules of a new record are still to be read: its create, or its follow-up
+/// job, asks them again ([`PRIVACY_RULES_UNREAD`]).
+pub async fn are_privacy_rules_unread(
+    pool: &PgPool,
+    record: &WorkspaceRecord,
+) -> Result<bool, sqlx::Error> {
+    let Some(key) = record_created_follow_up_key(record) else {
+        return Ok(false);
+    };
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "ou_jobs"
+               WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" IN ('queued', 'running')
+                 AND "payload" #> ARRAY['data', 'create', 'miscDataProps', $3::text] IS NOT NULL
+           )"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(&key)
+    .bind(PRIVACY_RULES_UNREAD)
+    .fetch_one(pool)
+    .await
 }
 
 /// Queues a new record's follow-up job, to run once [`let_go`] says its create is done: until its

@@ -1,6 +1,6 @@
 use super::*;
 use crate::pg::pg_err;
-use crate::rules::RuleSubject;
+use crate::rules::{PrivacyOfNew, PrivacyRules, RuleSubject};
 use crate::state::StateDefinition;
 
 /// Runs Node-parity episode grouping against PostgreSQL for a newly created `Incident` or
@@ -222,6 +222,13 @@ pub async fn group_record_in_postgres_with_grouping_options(
             .await;
     }
 
+    // Whether an episode it opens is private, which it is from the start.
+    let privacy_rules = if options.may_open_episode {
+        PrivacyRules::read(pool, meta.rules_about_it, project_id, None).await
+    } else {
+        Ok(None)
+    };
+
     let mut tx = pool.begin().await.map_err(pg_err("grouping"))?;
 
     // Re-check single-episode holding inside the locked transaction.
@@ -391,6 +398,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
         rec_extra: &rec_extra,
         states: &states,
         batch,
+        privacy_rules,
         now,
     };
     open_episode(service, pool, meta, tx, locks, &raw_node_key, input).await
@@ -415,8 +423,13 @@ async fn open_episode(
         rec_extra,
         ..
     } = input;
-    let (new_episode_id, handed_over, added, member_count) =
-        create_pg_episode_in_tx(&mut tx, meta, input).await?;
+    let OpenedEpisode {
+        id: new_episode_id,
+        handed_over,
+        privacy,
+        added,
+        member_count,
+    } = create_pg_episode_in_tx(&mut tx, meta, input).await?;
 
     // As Node's create of the episode: its first state, the rule's Episode Owners, its entry, its
     // label, owner and on-call rules and its channels, through its hooks; then its records. Its
@@ -430,6 +443,7 @@ async fn open_episode(
     );
     let mut create_by = CreateBy::new(PgRow::new(), InteractionProps::root());
     create_by.misc_data_props = handed_over.misc_data_props(&created_entry);
+    privacy.hand_on(&mut create_by.misc_data_props);
     let episode = WorkspaceRecord::new(
         project_id.to_string(),
         meta.ep_type,
@@ -1088,14 +1102,26 @@ struct CreatePgEpisodeInput<'a> {
     rec_extra: &'a PgRecordGroupingExtra,
     states: &'a [StateDefinition],
     batch: PgGroupingBatch,
+    /// The project's privacy rules about its episodes, none when it has none.
+    privacy_rules: Result<Option<PrivacyRules>, DomainError>,
     now: DateTime<Utc>,
+}
+
+/// An episode as the engine wrote it, and what its create goes on with.
+struct OpenedEpisode {
+    id: Uuid,
+    handed_over: RuleHandOver,
+    privacy: PrivacyOfNew,
+    /// The records that are in it now.
+    added: AddedMembers,
+    member_count: usize,
 }
 
 async fn create_pg_episode_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     meta: PgEpisodeMeta,
     input: CreatePgEpisodeInput<'_>,
-) -> Result<(Uuid, RuleHandOver, AddedMembers, usize), DomainError> {
+) -> Result<OpenedEpisode, DomainError> {
     let CreatePgEpisodeInput {
         kind,
         project_id,
@@ -1106,6 +1132,7 @@ async fn create_pg_episode_in_tx(
         rec_extra,
         states,
         batch,
+        privacy_rules,
         now,
     } = input;
     let num_row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1200,6 +1227,32 @@ async fn create_pg_episode_in_tx(
     let new_episode_id = Uuid::new_v4();
     let count_i32 = i32::try_from(member_count).unwrap_or(1);
     let handed_over = RuleHandOver::read(tx, project_id, rule).await?;
+    let privacy = if batch.any_private {
+        // Private already, it asks none.
+        PrivacyOfNew::Rules(Vec::new())
+    } else {
+        let episode = RuleSubject {
+            project_id,
+            record_id: new_episode_id,
+            title: ep_title.clone(),
+            description: ep_desc.clone().unwrap_or_default(),
+            severity_id: highest_sev,
+            created_by_user_id: None,
+            creator_team_ids: HashSet::new(),
+            owning_team_ids: HashSet::new(),
+            label_ids: handed_over.label_ids.iter().copied().collect(),
+            monitors: Vec::new(),
+            host_ids: Vec::new(),
+            k8s_cluster_ids: Vec::new(),
+            docker_host_ids: Vec::new(),
+            podman_host_ids: Vec::new(),
+            service_ids: Vec::new(),
+        };
+        let matching = |rules: Option<PrivacyRules>| rules.map(|rules| rules.matching(&episode));
+        let names = privacy_rules.map(|rules| matching(rules).unwrap_or_default());
+        PrivacyOfNew::of(names, project_id)
+    };
+    let is_private = batch.any_private || privacy.is_private();
 
     match kind {
         EpisodeKind::Incident => {
@@ -1239,7 +1292,7 @@ async fn create_pg_episode_in_tx(
             .bind(handed_over.assignee_team_id)
             .bind(count_i32)
             .bind(now)
-            .bind(batch.any_private)
+            .bind(is_private)
             .bind(visible)
             .bind(notif_status)
             .execute(&mut **tx)
@@ -1280,7 +1333,7 @@ async fn create_pg_episode_in_tx(
             .bind(handed_over.assignee_team_id)
             .bind(count_i32)
             .bind(now)
-            .bind(batch.any_private)
+            .bind(is_private)
             .execute(&mut **tx)
             .await
             .map_err(pg_err("grouping"))?;
@@ -1310,7 +1363,13 @@ async fn create_pg_episode_in_tx(
     )
     .await?;
 
-    Ok((new_episode_id, handed_over, added, member_count))
+    Ok(OpenedEpisode {
+        id: new_episode_id,
+        handed_over,
+        privacy,
+        added,
+        member_count,
+    })
 }
 
 /// Runs Node-parity episode grouping against PostgreSQL for a newly created `Incident` or `Alert`
@@ -1338,6 +1397,8 @@ pub async fn group_record_in_postgres(
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PgEpisodeMeta {
     pub(super) kind: EpisodeKind,
+    /// Which of a project's rules are about the episode.
+    pub(super) rules_about_it: RuleRecordKind,
     /// The episode as its channels know it.
     pub(super) ep_type: WorkspaceEventType,
     pub(super) ep_table: &'static str,
@@ -1365,6 +1426,7 @@ impl PgEpisodeMeta {
         match kind {
             EpisodeKind::Incident => Self {
                 kind,
+                rules_about_it: RuleRecordKind::IncidentEpisode,
                 ep_type: WorkspaceEventType::IncidentEpisode,
                 ep_table: "IncidentEpisode",
                 member_table: "IncidentEpisodeMember",
@@ -1387,6 +1449,7 @@ impl PgEpisodeMeta {
             },
             EpisodeKind::Alert => Self {
                 kind,
+                rules_about_it: RuleRecordKind::AlertEpisode,
                 ep_type: WorkspaceEventType::AlertEpisode,
                 ep_table: "AlertEpisode",
                 member_table: "AlertEpisodeMember",

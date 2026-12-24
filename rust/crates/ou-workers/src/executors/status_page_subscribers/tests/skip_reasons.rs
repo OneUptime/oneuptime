@@ -3,6 +3,9 @@
 use super::subscribed::{merged, Subscribed, TestResult};
 use super::SubscriberNotificationJobKind as Kind;
 use super::*;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_db_pg::CreateBy;
+use ou_model_hooks::record_follow_up::{job_of_create, let_go, PRIVACY_RULES_UNREAD};
 
 /// What a row of `kind` waiting to be sent has.
 fn waiting(kind: Kind) -> Value {
@@ -131,6 +134,72 @@ async fn an_episode_that_is_not_told_of_says_whether_it_is_hidden_or_has_no_moni
             let row = about(&shop, kind, episode, fixing.clone()).await?;
             is_skipped(&shop, kind, row, reason).await?;
         }
+    }
+    Ok(())
+}
+
+/// A record whose project's privacy rules could not be read is private until they are: whether its
+/// subscribers hear of it waits until then.
+#[tokio::test]
+async fn a_message_about_a_new_record_waits_for_its_privacy_rules() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let private = json!({ "isPrivate": true });
+    let incident = merged(waiting(Kind::IncidentCreated), private.clone());
+    let incident = shop.incident(incident).await?;
+    let episode = json!({
+        "title": "Checkout outage",
+        "isVisibleOnStatusPage": true,
+        "currentIncidentStateId": shop.state,
+    });
+    let episode = merged(merged(episode, private), waiting(Kind::EpisodeCreated));
+    let episode = shop.row("IncidentEpisode", episode).await?;
+    let member = shop.incident(json!({})).await?;
+    let member = json!({ "incidentEpisodeId": episode, "incidentId": member });
+    shop.row("IncidentEpisodeMember", member).await?;
+
+    for (kind, event_type, id) in [
+        (
+            Kind::IncidentCreated,
+            WorkspaceEventType::Incident,
+            incident,
+        ),
+        (
+            Kind::EpisodeCreated,
+            WorkspaceEventType::IncidentEpisode,
+            episode,
+        ),
+    ] {
+        let record = WorkspaceRecord::new(shop.project.to_string(), event_type, id.to_string());
+        let mut create_by = CreateBy::new(Map::new(), InteractionProps::root());
+        let misc = &mut create_by.misc_data_props;
+        misc.insert(PRIVACY_RULES_UNREAD.to_string(), json!(true));
+        let job = job_of_create(&record, &create_by, Value::Null).ok_or("no job")?;
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key")
+               VALUES ($1, $2, 'queued', $3)"#,
+        )
+        .bind(job.queue)
+        .bind(job.payload)
+        .bind(job.idempotency_key)
+        .execute(&shop.pool)
+        .await?;
+        assert_eq!(shop.told_by(kind).await?, Vec::<Value>::new(), "{kind:?}");
+        let waits = ("Pending".to_string(), None);
+        assert_eq!(shop.ended(kind, id).await?, waits, "{kind:?}");
+
+        // They are read, and none applies to it.
+        let table = kind.meta().table;
+        let sql = format!(r#"UPDATE "{table}" SET "isPrivate" = FALSE WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .execute(&shop.pool)
+            .await?;
+        let_go(Some(&shop.pool), &record, false).await;
+        assert_eq!(shop.told_by(kind).await?.len(), 1, "{kind:?}");
+        let (status, _) = shop.ended(kind, id).await?;
+        assert_eq!(status, "Success", "{kind:?}");
     }
     Ok(())
 }

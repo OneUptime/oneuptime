@@ -15,7 +15,7 @@
 
 use crate::create_scope::create_scope;
 use crate::heap_future::boxed;
-use crate::hooks::{CreateBy, DeleteBy, FindBy};
+use crate::hooks::{CreateBy, DeleteBy, FindBy, StepsLeft};
 use crate::metadata::{find_table, OwnerTableEntry, OwnerTableRegistry};
 use crate::props::{DbError, InteractionProps};
 use crate::relation_id;
@@ -172,14 +172,15 @@ impl PgService {
 
     /// The creator of an operational resource, or of a record whose create relied on their owning
     /// it, made one of its owners as the create returns (Node's `autoOwnerOnCreate`), best effort:
-    /// a failure is logged and the record kept. The create form can name the creator as an owner
-    /// too, so an owner row already there is no error.
+    /// a failure is logged, left in `left`, and the record kept. The create form can name the
+    /// creator as an owner too, so an owner row already there is no error.
     pub(crate) async fn auto_owner_on_create(
         &self,
         table: &'static PgTableDescriptor,
         record_id: Uuid,
         persisted: &PgRow,
         props: &InteractionProps,
+        left: &StepsLeft,
     ) {
         if !is_creator_made_owner(props) || !OwnerTableRegistry::has_owner_tables(table.table_name)
         {
@@ -211,6 +212,7 @@ impl PgService {
             error = %error,
             "Making the creator of a record one of its owners failed; the record is kept."
         );
+        left.leave();
     }
 
     /// The owner row naming the creator of the record, written as OneUptime through the owner
