@@ -1,6 +1,7 @@
 //! SSRF-safe, DNS-pinned, retry-aware HTTP client with `Retry-After` parsing
 //! and bounded response reading (`WEBHOOK_MAX_RESPONSE_BYTES = 1 MiB`).
 
+use crate::body_budget::BodyBudget;
 use crate::proxy::{client_through, ProxyConfig};
 use crate::ssrf::{pinned_client_direct, SsrfError, SsrfPolicy};
 use crate::tls::{
@@ -136,9 +137,16 @@ pub async fn send_pinned_request(
         certificate_check: CertificateCheck::Required,
         tls_options: TlsOptions::default(),
     };
-    send_pinned(policy, retry, request, Route::OutboundProxy, Tls::Reqwest)
-        .await
-        .map_err(HttpClientError::from)
+    send_pinned(
+        policy,
+        retry,
+        request,
+        Route::OutboundProxy,
+        Tls::Reqwest,
+        None,
+    )
+    .await
+    .map_err(HttpClientError::from)
 }
 
 /// [`send_pinned_request`], never through a proxy, whatever the environment names:
@@ -164,7 +172,7 @@ pub async fn send_pinned_request_direct(
         certificate_check: CertificateCheck::Required,
         tls_options: TlsOptions::default(),
     };
-    send_pinned(policy, retry, request, Route::Direct, Tls::Reqwest)
+    send_pinned(policy, retry, request, Route::Direct, Tls::Reqwest, None)
         .await
         .map_err(HttpClientError::from)
 }
@@ -210,6 +218,7 @@ impl PinnedRequest<'_> {
             self,
             Route::OutboundProxy,
             Tls::Checked(TrustRoots::of_process().store()),
+            None,
         )
         .await
     }
@@ -229,17 +238,21 @@ impl PinnedRequest<'_> {
             self,
             Route::Direct,
             Tls::Checked(TrustRoots::of_process().store()),
+            None,
         )
         .await
     }
 
     /// [`PinnedRequest::send_direct`], an HTTPS server's certificate checked
-    /// against `roots` rather than this process's.
+    /// against `roots` rather than this process's, and each piece of the
+    /// answer's body taken from `budget`, if it shares one with others, as it
+    /// arrives.
     pub async fn send_direct_trusting(
         self,
         policy: &SsrfPolicy,
         retry: &RetryConfig,
         roots: &TrustRoots,
+        budget: Option<&BodyBudget>,
     ) -> Result<BoundedResponse, PinnedRequestError> {
         send_pinned(
             policy,
@@ -247,6 +260,7 @@ impl PinnedRequest<'_> {
             self,
             Route::Direct,
             Tls::Checked(roots.store()),
+            budget,
         )
         .await
     }
@@ -306,6 +320,17 @@ pub enum PinnedRequestError {
         /// The limit.
         max_bytes: usize,
     },
+    /// A response came back once the [`BodyBudget`] it shares with others was spent, or its body
+    /// was more than others had left of it.
+    #[error("Remote response exceeded the allowed cumulative size.")]
+    BudgetSpent {
+        /// The response's status.
+        status: StatusCode,
+        /// The response's headers.
+        headers: HeaderMap,
+        /// The bytes of the body taken from the budget before.
+        received: usize,
+    },
 }
 
 impl From<PinnedRequestError> for HttpClientError {
@@ -316,6 +341,7 @@ impl From<PinnedRequestError> for HttpClientError {
             | PinnedRequestError::Aborted { detail, .. }
             | PinnedRequestError::DecodeFailed { detail, .. } => Self::Transport(detail),
             PinnedRequestError::TooLarge { max_bytes, .. } => Self::ResponseTooLarge { max_bytes },
+            PinnedRequestError::BudgetSpent { .. } => Self::Transport(error.to_string()),
         }
     }
 }
@@ -395,6 +421,7 @@ async fn send_pinned(
     request: PinnedRequest<'_>,
     route: Route,
     tls: Tls,
+    budget: Option<&BodyBudget>,
 ) -> Result<BoundedResponse, PinnedRequestError> {
     let PinnedRequest {
         method,
@@ -554,7 +581,8 @@ async fn send_pinned(
             continue;
         }
 
-        let bytes = read_bounded_body(resp, &resp_headers, retry.max_response_bytes).await?;
+        let bytes =
+            read_bounded_body(resp, &resp_headers, retry.max_response_bytes, budget).await?;
         return Ok(BoundedResponse {
             status,
             headers: resp_headers,
@@ -870,12 +898,26 @@ fn chain_words(error: &reqwest::Error) -> String {
 
 /// The response's body, up to `max_bytes`: a body over that is refused by its
 /// `Content-Length` before any of it is read, else once the bytes read pass it.
+/// One that shares a `budget` with others may hold what is left of it when its
+/// reading starts, and is read no further than the others leave it (Node's
+/// `HTTPResponseBodyReader`).
 async fn read_bounded_body(
     mut resp: reqwest::Response,
     headers: &HeaderMap,
     max_bytes: usize,
+    budget: Option<&BodyBudget>,
 ) -> Result<Bytes, PinnedRequestError> {
     let status = resp.status();
+    let budget_spent = |received: usize| PinnedRequestError::BudgetSpent {
+        status,
+        headers: headers.clone(),
+        received,
+    };
+    let max_bytes = match budget.map(BodyBudget::left) {
+        Some(0) => return Err(budget_spent(0)),
+        Some(left) => max_bytes.min(left),
+        None => max_bytes,
+    };
     let too_large = |received: usize| PinnedRequestError::TooLarge {
         status,
         headers: headers.clone(),
@@ -894,7 +936,13 @@ async fn read_bounded_body(
             Ok(Some(chunk)) => {
                 let received = body.len().saturating_add(chunk.len());
                 if received > max_bytes {
+                    if let Some(budget) = budget {
+                        budget.take_up_to(chunk.len());
+                    }
                     return Err(too_large(received));
+                }
+                if budget.is_some_and(|budget| !budget.take(chunk.len())) {
+                    return Err(budget_spent(body.len()));
                 }
                 body.extend_from_slice(&chunk);
             }
@@ -1012,6 +1060,7 @@ mod tests {
             request,
             Route::Direct,
             Tls::Checked(Arc::new(roots)),
+            None,
         );
         let sent = tokio::time::timeout(Duration::from_secs(20), sent).await?;
         server.abort();
@@ -1164,6 +1213,7 @@ mod tests {
             },
             Route::Direct,
             Tls::Checked(Arc::new(roots)),
+            None,
         )
         .await;
         assert!(bad_sni.is_err());
@@ -1208,6 +1258,7 @@ mod tests {
             },
             Route::Direct,
             Tls::Reqwest,
+            None,
         )
         .await?;
         assert_eq!(failover.body, Bytes::from_static(b"failover!"));
@@ -1227,6 +1278,7 @@ mod tests {
             },
             Route::Direct,
             Tls::Reqwest,
+            None,
         )
         .await;
         http_server.abort();
@@ -1261,6 +1313,7 @@ mod tests {
             },
             Route::Direct,
             Tls::Reqwest,
+            None,
         )
         .await;
         assert!(

@@ -9,9 +9,9 @@ use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
 use ou_http_kit::{
     node_dial_order, node_tls_config, send_pinned_request, send_pinned_request_direct,
-    unanswered_code, unanswered_reason, AllowlistEntry, CertificateCheck, CertificateProblem,
-    HttpClientError, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions,
-    Unanswered,
+    unanswered_code, unanswered_reason, AllowlistEntry, BodyBudget, CertificateCheck,
+    CertificateProblem, HttpClientError, PinnedRequest, PinnedRequestError, RetryConfig,
+    SsrfPolicy, TlsOptions, TrustRoots, Unanswered,
 };
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, Issuer, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 
@@ -407,6 +408,99 @@ async fn a_body_over_the_limit_keeps_the_response_and_the_bytes_read() -> TestRe
     )
     .await??;
     assert_eq!(taken.body, Bytes::from(hundred));
+    Ok(())
+}
+
+/// Answers that share a budget are counted against it together, each piece as it arrives, as
+/// Node's `HTTPResponseBodyReader` counts them.
+#[tokio::test]
+async fn answers_that_share_a_budget_are_counted_together() -> TestResult {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{HOST}:{}/", listener.local_addr()?.port());
+    let go_on = Arc::new(Notify::new());
+    let told = Arc::clone(&go_on);
+    // Every answer holds a hundred bytes, and stops after ten until it is told to go on.
+    let _server = Server(tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = [0; 1024];
+            let _ = socket.read(&mut request).await;
+            let start = b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n0123456789";
+            let _ = socket.write_all(start).await;
+            told.notified().await;
+            let _ = socket.write_all(&[b'x'; 90]).await;
+        }
+    }));
+    let ask = |budget: Arc<BodyBudget>| {
+        let request = PinnedRequest {
+            method: Method::GET,
+            url: &url,
+            resolved_ips: vec![LOCALHOST],
+            headers: HeaderMap::new(),
+            body: None,
+            certificate_check: CertificateCheck::Required,
+            tls_options: TlsOptions::default(),
+        };
+        async move {
+            let roots = TrustRoots::of_process();
+            request
+                .send_direct_trusting(&policy(), &retry(1_000), &roots, Some(&budget))
+                .await
+        }
+    };
+    let started = |budget: Arc<BodyBudget>, left: usize| async move {
+        while budget.left() > left {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+
+    let budget = Arc::new(BodyBudget::new(260));
+    let (taken, ()) = tokio::join!(ask(Arc::clone(&budget)), async {
+        started(Arc::clone(&budget), 250).await;
+        go_on.notify_one();
+    });
+    assert_eq!(taken?.body.len(), 100);
+    assert_eq!(budget.left(), 160);
+
+    // While the second is read, others leave less of the budget than its next piece holds: the
+    // piece is not taken, and what is left stays for a smaller answer.
+    let (refused, ()) = tokio::join!(ask(Arc::clone(&budget)), async {
+        started(Arc::clone(&budget), 150).await;
+        assert!(budget.take(100));
+        go_on.notify_one();
+    });
+    let error = refused.err().ok_or("more than the budget was taken")?;
+    assert_eq!(
+        error.to_string(),
+        "Remote response exceeded the allowed cumulative size."
+    );
+    assert!(
+        matches!(error, PinnedRequestError::BudgetSpent { received: 10, .. }),
+        "{error:?}"
+    );
+    assert_eq!(budget.left(), 50);
+
+    // One larger than what is left when it comes is refused by its length, and costs nothing.
+    let refused = ask(Arc::clone(&budget)).await;
+    assert!(
+        matches!(
+            refused,
+            Err(PinnedRequestError::TooLarge { received: 0, .. })
+        ),
+        "{refused:?}"
+    );
+    go_on.notify_one();
+    assert_eq!(budget.left(), 50);
+
+    // Once nothing is left, an answer is refused unread.
+    budget.take_up_to(100);
+    let refused = ask(Arc::clone(&budget)).await;
+    assert!(
+        matches!(
+            refused,
+            Err(PinnedRequestError::BudgetSpent { received: 0, .. })
+        ),
+        "{refused:?}"
+    );
     Ok(())
 }
 
