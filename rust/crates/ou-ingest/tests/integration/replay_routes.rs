@@ -569,7 +569,11 @@ async fn configs_are_answered_byte_for_byte_as_node_answers_them(backend: Backen
         }
         let answer = send(&replay.app, get(CONFIG, &borrowed(&headers))?).await?;
         assert_eq!(answer.status, StatusCode::OK);
-        let expected = case["json"].as_str().ok_or("no json")?;
+        let mut expected = case["json"].as_str().ok_or("no json")?.to_string();
+        // Node took a consent mode that does not exist for none; it waits for consent.
+        if case["view"]["sessionReplayConsentMode"] == "Other" {
+            expected = expected.replace(r#""NotRequired""#, r#""RequireExplicit""#);
+        }
         assert_eq!(String::from_utf8(answer.body.clone())?, expected);
         assert_eq!(answer.header("vary"), Some(SESSION_REPLAY_CONFIG_VARY));
         replay.wait_until_alive(&id).await?;
