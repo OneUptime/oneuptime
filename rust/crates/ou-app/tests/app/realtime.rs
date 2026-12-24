@@ -293,7 +293,6 @@ async fn analytics_realtime_access_and_exception_item_creates_deliver_over_valke
     let body = json!({
         "data": {
             "_id": api_exc_id,
-            "serviceId": svc_b_str,
             "primaryEntityId": svc_b_str,
             "time": now_str,
             "timeUnixNano": chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
