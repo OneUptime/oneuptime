@@ -18,7 +18,7 @@ use fred::interfaces::{KeysInterface, LuaInterface};
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
-use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_jobs::{EnqueueJob, NackOutcome};
 use ou_telemetry::otlp_codec::{
@@ -32,14 +32,18 @@ use ou_workers::consumers::ai_investigation::{
     hand_back_ai_run, has_active_subject_lane_run, is_hand_back_allowed,
     AI_INVESTIGATION_NOT_REGISTERED_MESSAGE, RUN_AI_INVESTIGATION_JOB_NAME,
 };
-use ou_workers::consumers::audit_log_write::AUDIT_LOG_WRITE_JOB_NAME;
+use ou_workers::consumers::audit_log_write::{
+    audit_log_write_job, AuditLogWriteConsumer, AUDIT_LOG_WRITE_JOB_NAME,
+};
 use ou_workers::consumers::marketing_event::sign_marketing_webhook_body;
 use ou_workers::consumers::record_created_follow_up::{
     EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_CREATED_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
 };
 use ou_workers::consumers::CONSUMER_QUEUES;
+use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
+    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
+    NoopBootMigrationHooks,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
@@ -54,9 +58,10 @@ use sqlx::{PgPool, Row};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::net::TcpListener;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
-use uuid::Uuid;
+use uuid::{NoContext, Timestamp, Uuid};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -503,6 +508,130 @@ async fn audit_log_write_consumer_stamps_created_at_and_retries_on_ch_failure() 
         ),
         "expected ScheduledRetry on CH outage, got {retry_outcome:?}"
     );
+    Ok(())
+}
+
+/// The way to a ClickHouse that carries out what it is sent and answers too late for whoever sent
+/// it: everything is passed on to `clickhouse`, and its answers are kept.
+async fn way_without_answers(clickhouse: &str) -> std::io::Result<String> {
+    let clickhouse = clickhouse.trim_start_matches("http://").to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        while let Ok((mut sender, _)) = listener.accept().await {
+            let clickhouse = clickhouse.clone();
+            tokio::spawn(async move {
+                let mut server = TcpStream::connect(clickhouse).await?;
+                let (mut sent, _unanswered) = sender.split();
+                let (mut answers, mut passed_on) = server.split();
+                let mut nowhere = tokio::io::sink();
+                tokio::try_join!(
+                    tokio::io::copy(&mut sent, &mut passed_on),
+                    tokio::io::copy(&mut answers, &mut nowhere),
+                )
+            });
+        }
+    });
+    Ok(url)
+}
+
+/// An audit log entry is stored once, however often its job is tried (#17261): by a worker that
+/// gave up on an insert ClickHouse carried out all the same, and by one that tries entries of
+/// which ClickHouse forgot the insert, or that a person queued again days later.
+#[tokio::test]
+async fn an_audit_log_entry_tried_again_is_stored_once() -> TestResult {
+    let (ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["AuditLogV2"]).await?);
+    let server = ch_db.server();
+    let answers_too_late = ClickHouseClient::new(ClickHouseConfig {
+        database: ch_db.database().to_string(),
+        username: server.username.clone(),
+        password: server.password.clone(),
+        request_timeout: Duration::from_secs(2),
+        ..ClickHouseConfig::new(way_without_answers(&server.base_url).await?)
+    })?;
+
+    let project_id = Uuid::new_v4();
+    let entry = |id: Uuid| {
+        json!({
+            "_id": id,
+            "projectId": project_id,
+            "resourceType": "Label",
+            "resourceId": id,
+            "action": "Create",
+            "changes": "[]",
+        })
+    };
+    // One try of a job that holds `entries`, by a worker.
+    let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let try_to_store = async |clickhouse: &ClickHouseClient, entries: &[Value], attempt: i32| {
+        let job = audit_log_write_job(entries);
+        let (deps, _cache) = make_deps(&pool, EnvSource::default());
+        let context = WorkerJobContext::new(
+            AUDIT_LOG_WRITE_JOB_NAME,
+            QueueName::AuditLogWrite,
+            job.payload,
+            JobDeadline::none(),
+        );
+        AuditLogWriteConsumer::new(deps.with_clickhouse(clickhouse.clone()))
+            .run(context.with_attempt(attempt, job.max_attempts))
+            .await
+    };
+    // Entries of a job whose insert ClickHouse no longer knows by its token.
+    let store_unknown = async |entry: Value| {
+        let mut stored = entry;
+        stored["createdAt"] = json!(Utc::now().format("%Y-%m-%d %H:%M:%S").to_string());
+        stored["retentionDate"] = json!("2100-01-01 00:00:00");
+        clickhouse
+            .insert_json_each_row_bytes("AuditLogV2", stored.to_string().as_bytes())
+            .await
+    };
+    let is_stored_once = async |ids: &[Uuid]| -> Result<bool, ClickHouseError> {
+        let stored: Vec<Value> = clickhouse
+            .query_json_rows("SELECT _id FROM AuditLogV2 ORDER BY _id")
+            .await?;
+        let stored: Vec<&str> = stored
+            .iter()
+            .filter_map(|row| row["_id"].as_str())
+            .collect();
+        let mut ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+        ids.sort();
+        Ok(stored == ids)
+    };
+
+    // The worker hears nothing of its insert, and ClickHouse carries it out.
+    let [first, second] = [Uuid::now_v7(), Uuid::now_v7()];
+    let entries = [entry(first), entry(second)];
+    let unheard = try_to_store(&answers_too_late, &entries, 1).await;
+    assert!(
+        matches!(unheard, Err(HandlerError::Failed(_))),
+        "{unheard:?}"
+    );
+    let mut waits = 0;
+    while !is_stored_once(&[first, second]).await? {
+        waits += 1;
+        assert!(waits < 200, "ClickHouse never got the entries");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The next try sends them again, as it did not see them there: ClickHouse knows the insert.
+    try_to_store(&clickhouse, &entries, 1).await?;
+    assert!(is_stored_once(&[first, second]).await?);
+    // And one that looks for them first has nothing left to do.
+    try_to_store(&clickhouse, &entries, 2).await?;
+    assert!(is_stored_once(&[first, second]).await?);
+
+    // Only one of a job's entries is there: a later try stores the other.
+    let [there, missing] = [Uuid::now_v7(), Uuid::now_v7()];
+    store_unknown(entry(there)).await?;
+    try_to_store(&clickhouse, &[entry(there), entry(missing)], 2).await?;
+    assert!(is_stored_once(&[first, second, there, missing]).await?);
+
+    // A job that was given up on, and that a person queues again, begins at its first try.
+    let two_hours_ago = u64::try_from(Utc::now().timestamp())? - 2 * 60 * 60;
+    let old = Uuid::new_v7(Timestamp::from_unix(NoContext, two_hours_ago, 0));
+    store_unknown(entry(old)).await?;
+    try_to_store(&clickhouse, &[entry(old)], 1).await?;
+    assert!(is_stored_once(&[old, first, second, there, missing]).await?);
     Ok(())
 }
 

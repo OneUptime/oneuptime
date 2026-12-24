@@ -59,6 +59,7 @@ use ou_http_kit::{
 use ou_notifications::custom_channel::{
     CUSTOM_CHANNEL_EVENT_HEADER, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE, CUSTOM_CHANNEL_SIGNATURE_HEADER,
 };
+use ou_workers::consumers::audit_log_write::store_audit_log_entries;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -2620,8 +2621,8 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     // 3. PgAuditLogRecorder edge paths:
     //    - a session's event with no project that records audit logs -> 0, before any row is
     //      built (the empty write is sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects')
-    //    - exempt table (881), excluded op (885), empty update changes (916)
-    //    - dead ClickHouse -> durable PgJobQueue AuditLogWrite fallback (845-856)
+    //    - excluded op (885), empty update changes (916)
+    //    - entries that neither the queue nor ClickHouse takes
     let license = make_license_provider(true, false)?;
     let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license.clone(), false);
     assert_eq!(
@@ -2638,26 +2639,6 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
         0
     );
 
-    assert!(
-        !recorder
-            .record_event(
-                &AuditEvent {
-                    table_name: "EmailLog".to_string(),
-                    operation: "create".to_string(),
-                    record_id: Uuid::new_v4().to_string(),
-                    tenant_id: Some(pid.to_string()),
-                    user_id: None,
-                    actor_type: "User".to_string(),
-                    actor_id: None,
-                    api_key_name: None,
-                    mcp_client_name: None,
-                    workflow_name: None,
-                    workflow_run_as_audit: None,
-                },
-                now,
-            )
-            .await?
-    );
     assert!(
         !recorder
             .record_event(
@@ -2706,35 +2687,25 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
             .await?
     );
 
-    // Seed ClickHouse with 1 settled-but-recent audit row (60s old: > settle window, < 5m object flush window).
-    assert!(
-        recorder
-            .record_event(
-                &AuditEvent {
-                    table_name: "Label".to_string(),
-                    operation: "create".to_string(),
-                    record_id: mon_id.to_string(),
-                    tenant_id: Some(pid.to_string()),
-                    user_id: None,
-                    actor_type: "User".to_string(),
-                    actor_id: None,
-                    api_key_name: None,
-                    mcp_client_name: None,
-                    workflow_name: None,
-                    workflow_run_as_audit: None,
-                },
-                now - ChronoDuration::seconds(60),
-            )
-            .await?
-    );
+    // An entry stored a minute ago: an export sends it, and one to object storage waits for more.
+    let ch_time = |at: DateTime<Utc>| at.format("%Y-%m-%d %H:%M:%S").to_string();
+    let entry = json!({
+        "_id": Uuid::now_v7(),
+        "projectId": pid,
+        "resourceType": "Label",
+        "resourceId": mon_id,
+        "action": "Create",
+        "userType": "User",
+        "changes": "[]",
+        "createdAt": ch_time(now - ChronoDuration::seconds(60)),
+        "retentionDate": ch_time(now + ChronoDuration::days(30)),
+    });
+    ch.insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, entry.to_string().as_bytes())
+        .await?;
 
-    // Dead ClickHouse fallback into durable PgJobQueue AuditLogWrite (845-856):
-    // first BEFORE ou_jobs table exists -> hits fallback enqueue Err (853-855),
-    // then AFTER ensure_schema() -> hits durable enqueue Ok (845-856)!
-    let dead_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
-    let fallback_recorder =
-        PgAuditLogRecorder::new(pool.clone(), dead_ch.clone(), license.clone(), false);
-    let ev_fallback = AuditEvent {
+    // Entries the queue does not take are stored by the change itself, which says so when
+    // ClickHouse does not take them either, and does not wait for one that hangs (#17261).
+    let created = AuditEvent {
         table_name: "Label".to_string(),
         operation: "create".to_string(),
         record_id: mon_id.to_string(),
@@ -2747,14 +2718,22 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
         workflow_name: None,
         workflow_run_as_audit: None,
     };
-    assert!(fallback_recorder
-        .record_event(&ev_fallback, now)
-        .await
-        .is_err());
+    let recorder_on = |ch: &ClickHouseClient| {
+        PgAuditLogRecorder::new(pool.clone(), ch.clone(), license.clone(), false)
+    };
+    let dead_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let (_hung, hung_ch) = hung_clickhouse().await?;
+    for (ch, problem) in [
+        (&dead_ch, "ClickHouse HTTP error"),
+        (&hung_ch, "ClickHouse did not answer in time"),
+    ] {
+        let lost = recorder_on(ch).record_event(&created, now).await;
+        assert!(lost.is_err_and(|err| err.contains(problem)), "{problem}");
+    }
     ou_jobs::PgJobQueue::new(pool.clone())
         .ensure_schema()
         .await?;
-    assert!(fallback_recorder.record_event(&ev_fallback, now).await?);
+    assert!(recorder_on(&dead_ch).record_event(&created, now).await?);
 
     // 4. Local mock webhook & S3 server for /audit-log-export/test overrides and S3 flush test.
     let hook_app = Router::new()
@@ -4147,6 +4126,108 @@ async fn insert_alice(
     Ok((alice, by_alice))
 }
 
+/// A ClickHouse that takes every connection and answers nothing, while the listener is held.
+async fn hung_clickhouse(
+) -> Result<(tokio::net::TcpListener, ClickHouseClient), Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    Ok((listener, ClickHouseClient::new(ClickHouseConfig::new(url))?))
+}
+
+/// While ClickHouse hangs, a label is made and a person signs in as fast as ever: what the audit
+/// log is to say of it waits in the queue, and a worker stores each entry once, however often it
+/// tries (#17261).
+#[tokio::test]
+async fn no_change_and_no_sign_in_waits_for_clickhouse() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let (_hung, hung_ch) = hung_clickhouse().await?;
+    let license = make_license_provider(true, false)?;
+    let recorder =
+        || PgAuditLogRecorder::new(pool.clone(), hung_ch.clone(), Arc::clone(&license), true);
+    let service = audited_service(&pool, recorder())?;
+    let project_id = insert_audited_project(&pool, "Enterprise", true).await?;
+    let (alice, by_alice) = insert_alice(&pool, project_id).await?;
+    let of_alice = |action: SessionAuditAction| {
+        let owner = SessionOwner::User { user_id: alice };
+        vec![SessionAuditEvent::new(action, Uuid::new_v4(), owner)]
+    };
+
+    let started = std::time::Instant::now();
+    let label = json!({ "projectId": project_id, "name": "Payments", "color": "#0000ff" });
+    let table = find_table("Label").ok_or("no such table")?;
+    service
+        .create(table, serde_json::from_value(label)?, &by_alice, vec![])
+        .await?;
+    recorder()
+        .record_session_events(of_alice(SessionAuditAction::SignIn))
+        .await;
+    // Nothing that waits for ClickHouse is done as soon.
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+
+    // She signs out of 101 projects at once, an entry for each: a hundred of them to a job.
+    sqlx::query(
+        r#"WITH "projects" AS (
+               INSERT INTO "Project" (_id, version, name, slug, "planName", "enableAuditLogs")
+               SELECT gen_random_uuid(), 1, 'One of many', 'one-of-many-' || n, 'Enterprise', true
+               FROM generate_series(1, 100) n
+               RETURNING _id
+           )
+           INSERT INTO "TeamMember" (_id, version, "projectId", "userId", "hasAcceptedInvitation")
+           SELECT gen_random_uuid(), 1, "projects"._id, $1, true FROM "projects""#,
+    )
+    .bind(alice)
+    .execute(&pool)
+    .await?;
+    recorder()
+        .record_session_events(of_alice(SessionAuditAction::SignOut))
+        .await;
+
+    let queued: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT "payload" FROM "ou_jobs" WHERE "queue" = 'AuditLogWrite' ORDER BY "id""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let entries = queued
+        .iter()
+        .map(|job| job["data"]["rows"].as_array().map_or(0, Vec::len));
+    assert_eq!(entries.collect::<Vec<_>>(), [1, 1, 100, 1]);
+
+    for job in &queued {
+        for attempt in [1, 2] {
+            store_audit_log_entries(&ch, job, attempt).await?;
+        }
+    }
+    let recorded: Vec<Value> = ch
+        .query_json_rows(&format!(
+            "SELECT action, any(resourceName) AS name, any(userName) AS person,
+                    toString(count()) AS entries, toString(uniqExact(_id)) AS ids
+             FROM {AUDIT_LOG_CH_TABLE} GROUP BY action ORDER BY action"
+        ))
+        .await?;
+    let by_alice = |action: &str, name: &str, entries: &str| {
+        json!({
+            "action": action,
+            "name": name,
+            "person": "Alice",
+            "entries": entries,
+            "ids": entries,
+        })
+    };
+    assert_eq!(
+        recorded,
+        [
+            by_alice("Create", "Payments", "1"),
+            by_alice("SignIn", "Unknown device", "1"),
+            by_alice("SignOut", "Unknown device", "101"),
+        ]
+    );
+    Ok(())
+}
+
 /// Nothing can read a deleted record any more, so its entry says what it was called, all it held
 /// and what it belonged to (#16912): a label, an incident's note, and one of the incident's owners.
 #[tokio::test]
@@ -4270,6 +4351,28 @@ async fn a_deleted_record_is_in_the_audit_log_with_all_it_held() -> TestResult {
     Ok(())
 }
 
+/// A record that another one names is in the audit log by its id, and by its name where the request
+/// said it: the same however a request names it, and without what else it sent of it.
+#[test]
+fn a_related_record_is_named_the_same_however_a_request_names_it() {
+    let id = "e0000000-0000-4000-8000-000000000001";
+    let by_id = json!({ "_id": id });
+    for (sent, recorded) in [
+        (json!(id), by_id.clone()),
+        (json!({ "id": id }), by_id),
+        (
+            json!({ "_id": id, "name": "Payments", "color": "#0000ff" }),
+            json!({ "_id": id, "name": "Payments" }),
+        ),
+    ] {
+        let created = Map::from_iter([("labels".to_string(), json!([sent]))]);
+        assert_eq!(
+            build_redacted_audit_changes("Create", find_table("Incident"), None, Some(&created)),
+            [json!({ "field": "labels", "newValue": [recorded] })]
+        );
+    }
+}
+
 /// A change made through the service is in the audit log with what it changed, and a record written
 /// back as it was is not (#16870). Once the project's audit logs are off nothing is, but who turned
 /// them off, and who turned them on again.
@@ -4330,6 +4433,228 @@ async fn a_change_is_in_the_audit_log_with_what_it_changed() -> TestResult {
             changed(project, "enableAuditLogs", (json!(false), json!(true))),
         ]
     );
+    Ok(())
+}
+
+/// Bob, one of `project`'s people, and how it pages him.
+struct PagedBob {
+    id: Uuid,
+    /// A verified number, and one that is not.
+    numbers: [Uuid; 2],
+    /// A verified address, and one that is not.
+    addresses: [Uuid; 2],
+    webhook: Uuid,
+    /// The rule that has him sent a text message.
+    rule: Uuid,
+}
+
+async fn insert_paged_bob(pool: &PgPool, project: Uuid) -> Result<PagedBob, sqlx::Error> {
+    let bob = PagedBob {
+        id: Uuid::new_v4(),
+        numbers: [Uuid::new_v4(), Uuid::new_v4()],
+        addresses: [Uuid::new_v4(), Uuid::new_v4()],
+        webhook: Uuid::new_v4(),
+        rule: Uuid::new_v4(),
+    };
+    sqlx::query(
+        r#"WITH "bob" AS (
+               INSERT INTO "User" (_id, version, name, email, slug)
+               VALUES ($2, 1, 'Bob', 'bob@acme.test', 'bob')
+           ), "numbers" AS (
+               INSERT INTO "UserSMS" (_id, version, "projectId", "userId", phone, "verificationCode",
+                                      "isVerified")
+               VALUES ($3, 1, $1, $2, '+15550100111', '889911', true),
+                      ($4, 1, $1, $2, '+15550100222', '889911', false)
+           ), "addresses" AS (
+               INSERT INTO "UserEmail" (_id, version, "projectId", "userId", email,
+                                        "verificationCode", "isVerified")
+               VALUES ($5, 1, $1, $2, 'bob.at.home@private.test', '889911', true),
+                      ($6, 1, $1, $2, 'bob.at.home.too@private.test', '889911', false)
+           ), "webhook" AS (
+               INSERT INTO "UserWebhook" (_id, version, "projectId", "userId", name, "webhookUrl")
+               VALUES ($7, 1, $1, $2, 'Lamp at bob.at.home', 'https://lamp.private.test/889911')
+           )
+           INSERT INTO "UserNotificationRule" (_id, version, "projectId", "userId", "ruleType",
+                                               "userSmsId")
+           VALUES ($8, 1, $1, $2, 'When incident on-call policy is executed', $3)"#,
+    )
+    .bind(project)
+    .bind(bob.id)
+    .bind(bob.numbers[0])
+    .bind(bob.numbers[1])
+    .bind(bob.addresses[0])
+    .bind(bob.addresses[1])
+    .bind(bob.webhook)
+    .bind(bob.rule)
+    .execute(pool)
+    .await?;
+    Ok(bob)
+}
+
+/// What an administrator does to the ways a member is reached, and to when OneUptime pages them, is
+/// in the audit log with who did it (#16808). Everybody who runs the project may read it, so no
+/// number, address or webhook of the member's is: an entry says whose it is and whether it is
+/// verified, whatever the change hands over.
+#[tokio::test]
+async fn how_a_member_is_paged_is_in_the_audit_log_without_their_number() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, true);
+    let project_id = insert_audited_project(&pool, "Enterprise", true).await?;
+    let (alice, by_alice) = insert_alice(&pool, project_id).await?;
+    let bob = insert_paged_bob(&pool, project_id).await?;
+    let by_alice_event = |table: &str, operation: &str, record_id: Uuid| AuditEvent {
+        table_name: table.to_string(),
+        operation: operation.to_string(),
+        record_id: record_id.to_string(),
+        user_id: Some(alice.to_string()),
+        ..project_update(project_id, "User", "", (Value::Null, Value::Null)).event
+    };
+    let whole_row = async |table: &str, id: Uuid| -> Result<Map<String, Value>, sqlx::Error> {
+        let sql = format!(r#"SELECT row_to_json(t) FROM "{table}" t WHERE _id = $1"#);
+        let row: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+        Ok(row.as_object().cloned().unwrap_or_default())
+    };
+
+    // A number and an address, each added, changed - one removed, and another in its place - and
+    // removed.
+    let methods = [("UserSMS", bob.numbers), ("UserEmail", bob.addresses)];
+    for (table, records) in methods {
+        for id in records {
+            let added = by_alice_event(table, "create", id);
+            recorder.emit_audit(added).await;
+            let removed = by_alice_event(table, "delete", id);
+            let row = whole_row(table, id).await?;
+            recorder.record_delete(removed, row).await;
+        }
+    }
+    // One removed by a delete that hands nothing over, and a change that names what it wrote.
+    let removed = by_alice_event("UserWebhook", "delete", bob.webhook);
+    recorder.emit_audit(removed).await;
+    let row = whole_row("UserSMS", bob.numbers[0]).await?;
+    recorder
+        .record_update(AuditUpdate {
+            event: by_alice_event("UserSMS", "update", bob.numbers[0]),
+            before: Map::new(),
+            include_columns: row.keys().cloned().collect(),
+            after: Map::from_iter([("phone".to_string(), row["phone"].clone())]),
+        })
+        .await;
+
+    // When he is paged: a rule added, changed - from his number to his address, by a request that
+    // says more of the two than their ids - and removed.
+    let added = by_alice_event("UserNotificationRule", "create", bob.rule);
+    recorder.emit_audit(added).await;
+    let number = json!({ "_id": bob.numbers[0], "phone": "+15550100111" });
+    let address = json!({ "_id": bob.addresses[0], "email": "bob.at.home@private.test" });
+    recorder
+        .record_update(AuditUpdate {
+            event: by_alice_event("UserNotificationRule", "update", bob.rule),
+            before: Map::from_iter([
+                ("notifyAfterMinutes".to_string(), json!(0)),
+                ("userSms".to_string(), number),
+            ]),
+            after: Map::from_iter([
+                ("notifyAfterMinutes".to_string(), json!(5)),
+                ("userSms".to_string(), Value::Null),
+                ("userEmail".to_string(), address),
+            ]),
+            include_columns: Vec::new(),
+        })
+        .await;
+    let removed = by_alice_event("UserNotificationRule", "delete", bob.rule);
+    let row = whole_row("UserNotificationRule", bob.rule).await?;
+    recorder.record_delete(removed, row).await;
+    // His ladder saved as a whole names him, and no rule and nothing that changed.
+    let saved = by_alice_event("UserNotificationRule", "update", bob.id);
+    recorder.emit_audit(saved).await;
+    // The database's own writes tell of none of it: these tables have no audit log.
+    let service = audited_service(&pool, recorder)?;
+    let table = find_table("UserNotificationRule").ok_or("no such table")?;
+    let change = Map::from_iter([("notifyAfterMinutes".to_string(), json!(10))]);
+    let change = serde_json::from_value(Value::Object(change))?;
+    service
+        .update_one_by_id(table, bob.rule, change, None, &by_alice)
+        .await?;
+
+    let entries: Vec<Value> = ch
+        .query_json_rows(&format!("SELECT * FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id"))
+        .await?;
+    for private in ["5550100", "bob.at.home", "lamp", "889911"] {
+        let row = entries.iter().find(|row| row.to_string().contains(private));
+        assert_eq!(row, None, "{private}");
+    }
+    let columns = [
+        "action",
+        "resourceType",
+        "resourceId",
+        "resourceName",
+        "rootResourceId",
+        "userName",
+        "userEmail",
+        "changes",
+    ];
+    let recorded: Vec<Value> = entries
+        .iter()
+        .map(|row| columns.iter().map(|column| row[column].clone()).collect())
+        .collect();
+    let entry = |action: &str, resource: &str, id: Uuid, changes: Value| {
+        let changes = changes.to_string();
+        json!([
+            action,
+            resource,
+            id,
+            null,
+            id,
+            "Alice",
+            "alice@acme.test",
+            changes
+        ])
+    };
+    let mut expected = Vec::new();
+    for (resource, records) in [
+        ("Phone Number for SMS Notifications", bob.numbers),
+        ("Email for Notifications", bob.addresses),
+    ] {
+        for (id, is_verified) in records.into_iter().zip([true, false]) {
+            for (action, key) in [("Create", "newValue"), ("Delete", "oldValue")] {
+                let held = json!([
+                    { "field": "isVerified", key: is_verified },
+                    { "field": "userId", key: bob.id },
+                ]);
+                expected.push(entry(action, resource, id, held));
+            }
+        }
+    }
+    let whose = json!([{ "field": "userId", "oldValue": bob.id }]);
+    expected.push(entry("Delete", "Webhook", bob.webhook, whose));
+    let rule = |action: &str, changes: Value| entry(action, "Notification Rule", bob.rule, changes);
+    let held = |key: &str| {
+        json!([
+            { "field": "isOptOut", key: false },
+            { "field": "notifyAfterMinutes", key: 0 },
+            { "field": "pushNotificationLevel", key: "Critical" },
+            { "field": "repeatEveryMinutes", key: 0 },
+            { "field": "ruleType", key: "When incident on-call policy is executed" },
+            { "field": "userId", key: bob.id },
+            { "field": "userSmsId", key: bob.numbers[0] },
+        ])
+    };
+    let changed = json!([
+        { "field": "notifyAfterMinutes", "oldValue": 0, "newValue": 5 },
+        { "field": "userEmail", "oldValue": null, "newValue": { "_id": bob.addresses[0] } },
+        { "field": "userSms", "oldValue": { "_id": bob.numbers[0] }, "newValue": null },
+    ]);
+    expected.extend([
+        rule("Create", held("newValue")),
+        rule("Update", changed),
+        rule("Delete", held("oldValue")),
+    ]);
+    assert_eq!(recorded, expected);
     Ok(())
 }
 

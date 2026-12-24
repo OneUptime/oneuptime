@@ -297,11 +297,23 @@ const CONFIGURED_TABLES: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// All an entry says of a record only its own person may read, as a way to reach them is: whose it
+/// is, and whether it is verified (`UserNotificationMethodAdminService.writeAuditLog`).
+const PERSONAL_RECORD_FACTS: &[&str] = &["userId", "isVerified"];
+
+/// Whether only the person a record of `table` is about may read it: their number, their address,
+/// their device. An entry is read by everybody who runs the project.
+pub(super) fn is_personal(table: &PgTableDescriptor) -> bool {
+    table.read_permissions() == ["CurrentUser"]
+}
+
 /// How an entry holds a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Held {
     /// With its value.
     Value,
+    /// With the id and the name of the records it names, and nothing else that came with them.
+    Reference,
     /// As set or changed, never with its value.
     Marker,
 }
@@ -328,6 +340,11 @@ impl<'a> AuditedFields<'a> {
 
     /// How an entry holds the column or the relation `name`; `None` where it leaves it out.
     pub(super) fn held(&self, name: &str) -> Option<Held> {
+        // Whatever the write names or hands over.
+        if let Some(table) = self.table.filter(|table| is_personal(table)) {
+            let is_fact = PERSONAL_RECORD_FACTS.contains(&name);
+            return (is_fact && table.find_column(name).is_some()).then_some(Held::Value);
+        }
         if AUDIT_SKIPPED_COLUMNS.contains(&name) {
             return None;
         }
@@ -344,6 +361,8 @@ impl<'a> AuditedFields<'a> {
         let is_secret = relation.is_none() && is_audit_secret_column(table_name, name, column);
         Some(if is_unreadable || is_secret {
             Held::Marker
+        } else if relation.is_some() {
+            Held::Reference
         } else {
             Held::Value
         })
@@ -419,9 +438,15 @@ mod tests {
     /// entry leaves out what OneUptime alone writes, and of both, what nobody may read.
     #[test]
     fn an_entry_leaves_out_what_only_oneuptime_writes() {
-        for field in ["note", "incident", "incidentId", "postedAt", "project"] {
+        for (field, how) in [
+            ("note", Held::Value),
+            ("incident", Held::Reference),
+            ("incidentId", Held::Value),
+            ("postedAt", Held::Value),
+            ("project", Held::Reference),
+        ] {
             let note = held("IncidentInternalNote", field);
-            assert_eq!(note, Some(Held::Value), "{field}");
+            assert_eq!(note, Some(how), "{field}");
         }
         for field in [
             "_id",
@@ -432,11 +457,11 @@ mod tests {
         ] {
             assert_eq!(held("IncidentInternalNote", field), None, "{field}");
         }
-        assert_eq!(held("Label", "createdByUser"), Some(Held::Value));
+        assert_eq!(held("Label", "createdByUser"), Some(Held::Reference));
         assert_eq!(held("Label", "lastModifiedByUser"), None);
         let goal = "ServiceLevelObjective";
         assert_eq!(held(goal, "currentBurnRate"), None);
-        assert_eq!(held(goal, "createdByUser"), Some(Held::Value));
+        assert_eq!(held(goal, "createdByUser"), Some(Held::Reference));
         // When a status page's next report goes out is OneUptime's to move on, and people's to set.
         assert_eq!(held("StatusPage", "sendNextReportBy"), Some(Held::Value));
         assert_eq!(held("Monitor", "serverMonitorResponse"), None);
@@ -471,16 +496,59 @@ mod tests {
             let named = AuditedFields::of(find_table(table), &[field]).held(field);
             assert_eq!(named, Some(Held::Marker), "{table}.{field}");
         }
-        for (table, field) in [
-            ("ApiKeyPermission", "apiKey"),
-            ("Host", "hostCredentialProfile"),
-            ("MonitorSecret", "secretType"),
-            ("Project", "aiDailyTokenLimit"),
-            ("ProjectSCIM", "oauthClientSecretExpiresAt"),
-            ("StatusPage", "enableMasterPassword"),
+        for (table, field, how) in [
+            ("ApiKeyPermission", "apiKey", Held::Reference),
+            ("Host", "hostCredentialProfile", Held::Reference),
+            ("MonitorSecret", "secretType", Held::Value),
+            ("Project", "aiDailyTokenLimit", Held::Value),
+            ("ProjectSCIM", "oauthClientSecretExpiresAt", Held::Value),
+            ("StatusPage", "enableMasterPassword", Held::Value),
         ] {
-            assert_eq!(held(table, field), Some(Held::Value), "{table}.{field}");
+            assert_eq!(held(table, field), Some(how), "{table}.{field}");
         }
+    }
+
+    /// The ways to reach a person are theirs alone to read, so an entry says no more of one than
+    /// whose it is and whether it is verified, not even where the write names every field it has.
+    #[test]
+    fn an_entry_never_says_how_a_person_is_reached() -> Result<(), Box<dyn std::error::Error>> {
+        for name in [
+            "UserCall",
+            "UserEmail",
+            "UserIncomingCallNumber",
+            "UserMattermost",
+            "UserMicrosoftTeams",
+            "UserPush",
+            "UserSlack",
+            "UserSMS",
+            "UserTelegram",
+            "UserWebhook",
+            "UserWhatsApp",
+        ] {
+            let table = find_table(name).ok_or(name)?;
+            let columns = table.columns().iter().map(|column| column.name);
+            let relations = table.relations().iter().map(|it| it.property_name);
+            let every_field: Vec<&str> = columns.chain(relations).collect();
+            let entry = AuditedFields::of(Some(table), &every_field);
+            let held = every_field
+                .iter()
+                .filter(|field| entry.held(field).is_some());
+            let held: Vec<&str> = held.copied().collect();
+            // Nothing verifies a webhook.
+            let facts: &[&str] = match name {
+                "UserWebhook" => &["userId"],
+                _ => &["isVerified", "userId"],
+            };
+            assert_eq!(held, facts, "{name}");
+            assert_eq!(entry.held("userId"), Some(Held::Value), "{name}");
+        }
+        assert_eq!(held("UserWebhook", "isVerified"), None);
+        // Whom OneUptime pages when is no secret from who may change it.
+        let rule = "UserNotificationRule";
+        assert_eq!(held(rule, "notifyAfterMinutes"), Some(Held::Value));
+        assert_eq!(held(rule, "userSmsId"), Some(Held::Value));
+        assert_eq!(held(rule, "userSms"), Some(Held::Reference));
+        Ok(())
     }
 
     /// Every table said to have an audit log of its own has one, with the fields left out of it.

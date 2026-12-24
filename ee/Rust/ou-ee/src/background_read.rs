@@ -30,11 +30,9 @@ impl BackgroundRead {
 
     /// Starts `read`, unless one is still on its way or no runtime is there to run it.
     pub(crate) fn start(&self, read: impl Future<Output = ()> + Send + 'static) {
-        let Ok(runtime) = Handle::try_current() else {
-            return;
-        };
         let mut running = self.0.lock();
-        if running.as_ref().is_none_or(JoinHandle::is_finished) {
+        let is_free = running.as_ref().is_none_or(JoinHandle::is_finished);
+        if let (true, Ok(runtime)) = (is_free, Handle::try_current()) {
             *running = Some(runtime.spawn(read));
         }
     }
@@ -80,7 +78,7 @@ mod tests {
     #[test]
     fn nothing_is_read_without_a_runtime() {
         let background = BackgroundRead::default();
-        background.start(async {});
+        background.start(std::future::ready(()));
         assert!(!background.is_running());
     }
 }

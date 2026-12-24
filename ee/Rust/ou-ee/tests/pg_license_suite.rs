@@ -2476,6 +2476,12 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
     let valid_mem_prov = Arc::new(LicenseProvider::new(valid_mem_loader, ring));
     let lic_closed_store = PgEnterpriseLicensing::new(closed_store2, valid_mem_prov.clone());
     assert!(lic_closed_store.seat_usage().await.is_err());
+    // Nobody gets an account while nothing can say whether a seat is free.
+    let seat = EnterpriseLicensing::assert_seat_available_for_new_user(&lic_closed_store).await;
+    assert!(
+        matches!(seat, Err(ou_db_pg::DbError::Database(_))),
+        "{seat:?}"
+    );
 
     sqlx::query(r#"DROP TABLE "User" CASCADE"#)
         .execute(&pool)

@@ -49,7 +49,7 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     },
     {
       name: "AUDIT_LOG_WRITE_IN_QUEUE",
-      why: "OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch.",
+      why: "OneUptime always queues the audit log entries of a change, and a worker writes them to ClickHouse, so there is nothing to switch.",
       lastShippedIn: "18.7.0",
       shipped: ["true"],
     },
