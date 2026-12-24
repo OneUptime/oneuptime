@@ -492,6 +492,22 @@ async fn a_rules_commands_reach_only_the_runners_it_names() -> Result<(), Box<dy
     Ok(())
 }
 
+/// What a change touches, as its plan keeps it: `instances` of `projects`.
+fn reach(kind: &str, instances: usize, projects: &[&str]) -> Option<OpenStackChangeReach> {
+    let projects: Vec<Value> = projects
+        .iter()
+        .map(|id| serde_json::json!({ "id": id }))
+        .collect();
+    OpenStackChangeReach::parse_stored(&serde_json::json!({
+        "route": "server evacuate",
+        "kind": kind,
+        "instanceCount": instances,
+        "projectCount": projects.len(),
+        "projects": projects,
+        "isComplete": true,
+    }))
+}
+
 #[test]
 fn personas_questions_and_feed_descriptions_cover_all_variants() {
     assert!(cluster_persona(ToolkitMode::Suggest, true).contains("roll_back_change"));
@@ -535,27 +551,20 @@ fn personas_questions_and_feed_descriptions_cover_all_variants() {
         git_ops_lasting_fix: None,
         rolled_back_change_id: None,
         dry_run: None,
-        reach: Some(serde_json::json!({
-            "kind": "changes",
-            "instanceCount": 1,
-            "projects": [{ "id": "p1" }]
-        })),
+        reach: reach("changes", 1, &["p1"]),
         track_record: None,
     };
     assert_eq!(
         describe_openstack_reach_for_feed(&[cmd.clone()]),
         " It changes 1 instance in 1 project."
     );
-    cmd.reach = Some(serde_json::json!({
-        "kind": "changes",
-        "instanceCount": 3,
-        "projects": [{ "id": "p1" }, { "id": "p2" }]
-    }));
+    let first = cmd.clone();
+    cmd.reach = reach("changes", 3, &["p1", "p2"]);
     assert_eq!(
-        describe_openstack_reach_for_feed(&[cmd.clone()]),
-        " It changes 3 instances in 2 projects."
+        describe_openstack_reach_for_feed(&[first, cmd.clone()]),
+        " It changes 4 instances in 2 projects."
     );
-    cmd.reach = Some(serde_json::json!({ "kind": "leavesUnchanged" }));
+    cmd.reach = reach("on-host", 3, &["p1"]);
     assert_eq!(describe_openstack_reach_for_feed(&[cmd.clone()]), "");
 }
 
