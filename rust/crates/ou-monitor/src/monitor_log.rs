@@ -417,16 +417,19 @@ pub async fn read_monitor_log_retention_days(pool: &PgPool) -> i64 {
 
 /// Persists a probe's latest check response into `"MonitorProbe"."lastMonitoringLog"`
 /// keyed by `step_id`, updates `"lastPingAt"`, and records the check time in `"lastCheckTimes"`.
+///
+/// It is kept as the probe sent it, for a monitor that keeps no response content too: what the
+/// probes agree on is judged from it again. People read it as the monitor's logs would keep it
+/// (`redact_last_checks`).
 pub async fn persist_probe_last_monitoring_log(
     pool: &PgPool,
     monitor_id: Uuid,
     probe_id: Uuid,
     step_id: &str,
     check_payload: &Value,
-    keep_response_content: bool,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
-    let mut stored_check = redact_check_for_log(check_payload, keep_response_content);
+    let mut stored_check = to_storable_json(check_payload);
     // By the server's clock, as the monitor's series is: judging the check again reads the
     // series as it was then, and the probe's clock may be ahead of it or behind.
     if let Some(obj) = stored_check.as_object_mut() {

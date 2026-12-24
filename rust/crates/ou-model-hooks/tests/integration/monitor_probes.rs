@@ -324,6 +324,23 @@ async fn a_probes_last_check_hides_credentials_and_customers_data_from_every_rea
     let read = world.last_check(row, &["lastMonitoringLog"], &root).await?;
     assert_eq!(read["lastMonitoringLog"], stored["lastMonitoringLog"]);
 
+    // A monitor that keeps no response content shows none, whoever asks.
+    let off = json!({"keepResponseContent": false});
+    let as_root = InteractionProps::root_no_hooks();
+    world.update("Monitor", &[monitor], off, &as_root).await?;
+    for reader in &readers {
+        let read = world
+            .last_check(row, &["lastMonitoringLog"], reader)
+            .await?;
+        for step in [STEP, "taken-off"] {
+            let check = &read["lastMonitoringLog"][step];
+            assert_eq!(check["responseCode"], 200, "{check}");
+            assert_eq!(check["isResponseContentOmitted"], true, "{check}");
+            assert_eq!(check.get("responseBody"), None, "{check}");
+            assert_eq!(check.get("responseHeaders"), None, "{check}");
+        }
+    }
+
     // Of a monitor that is no longer there nobody knows whether it keeps the content.
     sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
         .bind(monitor)

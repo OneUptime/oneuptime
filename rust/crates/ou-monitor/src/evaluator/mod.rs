@@ -733,10 +733,10 @@ impl PgMonitorEvaluator {
     /// through `records`, and takes each monitor's evaluation lock on `lock`
     /// (Valkey, shared with Node's evaluations, in a running app).
     ///
-    /// Defaults to an in-process [`InMemoryProbeVerdictStore`] so multi-probe
-    /// agreement works on single-node deployments even when `keepResponseContent`
-    /// is `false` and no Valkey cache is attached, and a [`ReceivingCoverage`]
-    /// reader backed by `pool` (failing open to no gaps when the ledgers are empty).
+    /// Defaults to an in-process [`InMemoryProbeVerdictStore`], so that without
+    /// Valkey too the other probes' last checks are not judged again for every
+    /// result, and a [`ReceivingCoverage`] reader backed by `pool` (failing open to
+    /// no gaps when the ledgers are empty).
     pub fn new(
         pool: PgPool,
         status: Arc<dyn MonitorStatusWriter>,
