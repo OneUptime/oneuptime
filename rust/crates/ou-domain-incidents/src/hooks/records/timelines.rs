@@ -251,7 +251,7 @@ impl ModelHooks for TimelineHooks {
         held.lock.release().await;
         let side_effects = held.side_effects;
 
-        let is_root_cause_written = lifecycle::apply_state_change_side_effects(
+        let unsaved = lifecycle::apply_state_change_side_effects(
             ctx,
             lifecycle::SavedStateChange {
                 kind: names.kind,
@@ -270,8 +270,9 @@ impl ModelHooks for TimelineHooks {
             written_root_cause: side_effects
                 .written_root_cause
                 .clone()
-                .filter(|_| is_root_cause_written),
+                .filter(|_| !unsaved.has(lifecycle::Part::RootCause)),
         };
+        on_create.shortfall = unsaved.into_answer();
 
         let mut incident_stage = lifecycle::IncidentStage::default();
         if is_current {
@@ -750,7 +751,7 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         held.lock.release().await;
         let side_effects = held.side_effects;
 
-        lifecycle::apply_state_change_side_effects(
+        let unsaved = lifecycle::apply_state_change_side_effects(
             ctx,
             lifecycle::SavedStateChange {
                 kind: StateTimelineRecordKind::ScheduledMaintenance,
@@ -763,6 +764,7 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             },
         )
         .await;
+        on_create.shortfall = unsaved.into_answer();
 
         if is_current {
             if let (Some(ref pool), Ok(proj_uuid), Ok(event_id), Ok(state_id), Ok(timeline_id)) = (

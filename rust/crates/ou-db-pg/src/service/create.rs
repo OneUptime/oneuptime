@@ -736,6 +736,9 @@ impl PgService {
         drop(_creating_guard);
         boxed(|| self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id))
             .await;
+        if let Some(shortfall) = on_create.shortfall.take() {
+            return Err(shortfall);
+        }
 
         for (name, list) in lists {
             persisted.entry(name).or_insert(list);
