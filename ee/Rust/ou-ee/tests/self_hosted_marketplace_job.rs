@@ -379,6 +379,15 @@ async fn an_installation_aws_says_is_not_subscribed_loses_its_license_at_once() 
     let snapshot = license.get_snapshot(Utc::now()).await;
     assert_eq!(snapshot.status, LicenseStatus::Expired);
     assert_eq!(snapshot.reason.as_deref(), Some("marketplace-refused"));
+    // The administrator reads what AWS answered, and what helps.
+    let said = snapshot.message.unwrap_or_default();
+    for part in [
+        "AWS Marketplace says this installation is not subscribed to OneUptime Enterprise (",
+        "CustomerNotEntitledException",
+        "Subscribe again on AWS Marketplace, or activate a license key.",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
     Ok(())
 }
 
