@@ -260,17 +260,18 @@ async fn retune(
         Option<i32>,
         Option<String>,
         Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
     );
     let asset: Option<Asset> = sqlx::query_as(
         r#"SELECT "updateIntervalInSeconds", "rowCountChangeTolerancePercent", "assetKind",
-                  "lastChangedAt"
+                  "lastCollectedAt", "lastChangedAt"
            FROM "DataAsset" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(data_asset_id)
     .fetch_optional(pool)
     .await
     .map_err(db)?;
-    let (interval, tolerance, kind, last_changed_at) = asset.unwrap_or_default();
+    let (interval, tolerance, kind, last_collected_at, last_changed_at) = asset.unwrap_or_default();
     let planned = plan_retune(
         feedback,
         metric_name,
@@ -282,15 +283,18 @@ async fn retune(
         None => return Ok(()),
         Some(Retune::UpdateInterval(interval)) => {
             data.insert("updateIntervalInSeconds".to_string(), json!(interval));
-            let late_at = data_asset_late_at(
-                kind.as_deref().unwrap_or_default(),
-                last_changed_at,
-                Some(interval),
-            );
-            data.insert(
-                "lateAt".to_string(),
-                late_at.map_or(Value::Null, |late_at| json!(iso(late_at))),
-            );
+            // A table that nobody reads now is judged by the new interval once it is read.
+            if last_collected_at.is_some() {
+                let late_at = data_asset_late_at(
+                    kind.as_deref().unwrap_or_default(),
+                    last_changed_at,
+                    Some(interval),
+                );
+                data.insert(
+                    "lateAt".to_string(),
+                    late_at.map_or(Value::Null, |late_at| json!(iso(late_at))),
+                );
+            }
         }
         Some(Retune::RowCountTolerance(tolerance)) => {
             data.insert(

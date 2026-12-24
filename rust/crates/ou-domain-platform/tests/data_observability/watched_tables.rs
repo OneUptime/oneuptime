@@ -15,7 +15,8 @@ use ou_domain_platform::data_observability::store_scanner::{
 use ou_domain_platform::data_observability::table_health::{CollectedTable, TableHealthSnapshot};
 use ou_domain_platform::data_observability::table_health_ingest::{record_snapshot, IngestContext};
 use ou_domain_platform::data_observability::watched_tables::{
-    PaysAsItGoes, WatchedTableBilling, WatchedTableLimit, WatchedTablePricing, WatchedTableRoomOf,
+    stop_judging_tables_nobody_reads, PaysAsItGoes, WatchedTableBilling, WatchedTableLimit,
+    WatchedTablePricing, WatchedTableRoomOf,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -248,6 +249,92 @@ async fn a_project_with_no_way_to_pay_keeps_its_free_tables_and_adds_no_more() -
         .await?
         .contains(&"public.refunds".to_string()));
     assert!(again.warnings.is_empty(), "{:?}", again.warnings);
+    Ok(())
+}
+
+/// When the only table of `store_id` was read last and is late, whether each is known.
+async fn is_judged(pool: &PgPool, store_id: Uuid) -> TestResult<(bool, bool)> {
+    Ok(sqlx::query_as(
+        r#"SELECT "lastCollectedAt" IS NOT NULL, "lateAt" IS NOT NULL
+           FROM "DataAsset" WHERE "dataStoreId" = $1"#,
+    )
+    .bind(store_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+#[tokio::test]
+async fn a_table_is_judged_by_what_its_database_read_since_it_is_watched() -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    project(&pool, project_id).await?;
+    let mut stores = Vec::new();
+    for is_watched in [true, false, true] {
+        let store_id = store(&pool, project_id, is_watched).await?;
+        asset(&pool, project_id, store_id, "public.orders", "Table", false).await?;
+        stores.push(store_id);
+    }
+    let [watched, stopped, archived] = stores[..] else {
+        return Err("three stores".into());
+    };
+    sqlx::query(
+        r#"UPDATE "DataAsset" SET "lastCollectedAt" = now(), "lastChangedAt" = now() - interval '1 day',
+                                  "updateIntervalInSeconds" = 3600, "lateAt" = now() - interval '22 hours'"#,
+    )
+    .execute(&pool)
+    .await?;
+    let archive = |is_archived: bool| {
+        sqlx::query(r#"UPDATE "DataStore" SET "isArchived" = $2 WHERE "_id" = $1"#)
+            .bind(archived)
+            .bind(is_archived)
+            .execute(&pool)
+    };
+    archive(true).await?;
+
+    assert_eq!(stop_judging_tables_nobody_reads(&pool).await?, 2);
+    assert_eq!(is_judged(&pool, watched).await?, (true, true));
+    assert_eq!(is_judged(&pool, stopped).await?, (false, false));
+    assert_eq!(is_judged(&pool, archived).await?, (false, false));
+    assert_eq!(stop_judging_tables_nobody_reads(&pool).await?, 0);
+
+    // A collection that ends after its database was archived does not judge its table; the first
+    // one of the database watched again does.
+    let service = service(&pool);
+    let writer = RecordingWriter::default();
+    let room = WatchedTableRoomOf {
+        pool: pool.clone(),
+        billing: charged(Ok(true)),
+    };
+    let ctx = IngestContext {
+        pool: &pool,
+        service: &service,
+        writer: &writer,
+        watched_tables: &room,
+    };
+    let read_from = IngestStore {
+        id: archived,
+        project_id,
+        name: "Shop database".to_string(),
+        kind: "PostgreSQL".to_string(),
+    };
+    record_snapshot(
+        &ctx,
+        &read_from,
+        &mut snapshot(vec![table("orders", "Table")]),
+    )
+    .await?;
+    assert_eq!(is_judged(&pool, archived).await?, (false, false));
+    archive(false).await?;
+    assert_eq!(is_judged(&pool, archived).await?, (false, false));
+    record_snapshot(
+        &ctx,
+        &read_from,
+        &mut snapshot(vec![table("orders", "Table")]),
+    )
+    .await?;
+    assert_eq!(is_judged(&pool, archived).await?, (true, true));
     Ok(())
 }
 

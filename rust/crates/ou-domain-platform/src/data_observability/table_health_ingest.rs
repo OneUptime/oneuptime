@@ -59,7 +59,7 @@ use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -366,6 +366,7 @@ pub fn table_metric_values(
     if holds_rows {
         let (freshness, overdue) = data_asset_freshness(
             &table.kind,
+            Some(collected_at),
             plan.last_changed_at,
             plan.update_interval_in_seconds,
             collected_at,
@@ -757,6 +758,14 @@ async fn create_asset(
     Ok(id)
 }
 
+/// Whether the table's database is still watched: one that was stopped or archived while it was
+/// read leaves its tables unjudged ([`stop_judging_tables`]).
+///
+/// [`stop_judging_tables`]: crate::data_observability::watched_tables::stop_judging_tables
+const IS_STILL_WATCHED: &str = r#"EXISTS (SELECT FROM "DataStore" store
+    WHERE store."_id" = "DataAsset"."dataStoreId"
+      AND store."isTableHealthEnabled" = true AND store."isArchived" = false)"#;
+
 async fn update_asset(
     pool: &PgPool,
     asset_id: Uuid,
@@ -774,15 +783,15 @@ async fn update_asset(
         .columns
         .as_ref()
         .map(|columns| i32::try_from(columns.len()).unwrap_or(i32::MAX));
-    sqlx::query(
+    sqlx::query(AssertSqlSafe(format!(
         r#"UPDATE "DataAsset"
-           SET "lastCollectedAt" = $2,
+           SET "lastCollectedAt" = CASE WHEN {IS_STILL_WATCHED} THEN $2 END,
                "collectionState" = $3,
                "rowCount" = $4,
                "sizeInBytes" = $5,
                "lastChangedAt" = $6,
                "updateIntervalInSeconds" = $7,
-               "lateAt" = $8,
+               "lateAt" = CASE WHEN {IS_STILL_WATCHED} THEN $8 END,
                "lastReadAt" = $9,
                "unreadSince" = $10,
                "assetKind" = $11,
@@ -792,8 +801,8 @@ async fn update_asset(
                "isDropped" = CASE WHEN $16 THEN false ELSE "isDropped" END,
                "droppedAt" = CASE WHEN $16 THEN NULL ELSE "droppedAt" END,
                "updatedAt" = NOW()
-           WHERE "_id" = $1"#,
-    )
+           WHERE "_id" = $1"#
+    )))
     .bind(asset_id)
     .bind(collected_at)
     .bind(&plan.collection_state)

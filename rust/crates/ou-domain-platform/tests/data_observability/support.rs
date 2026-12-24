@@ -113,7 +113,7 @@ pub async fn data_store(
     Ok(())
 }
 
-/// A table of `store_id`, last seen changing at `last_changed_at`.
+/// A table of `store_id` that its database has read, last seen changing at `last_changed_at`.
 pub async fn data_asset(
     pool: &PgPool,
     project_id: Uuid,
@@ -122,8 +122,9 @@ pub async fn data_asset(
     last_changed_at: Option<DateTime<Utc>>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        r#"INSERT INTO "DataAsset" (_id, version, "projectId", "dataStoreId", "assetKey", name, "lastChangedAt")
-           VALUES ($1, 1, $2, $3, $4, 'orders', $5)"#,
+        r#"INSERT INTO "DataAsset" (_id, version, "projectId", "dataStoreId", "assetKey", name, "lastChangedAt",
+                                    "lastCollectedAt")
+           VALUES ($1, 1, $2, $3, $4, 'orders', $5, now())"#,
     )
     .bind(asset_id)
     .bind(project_id)

@@ -176,6 +176,7 @@ const ROLE_LABELS: Readonly<Record<LineageCardRole, string>> = {
 const PIPELINE: string = translationKey("Pipeline");
 const DROPPED: string = translationKey("Dropped");
 const FRESH: string = translationKey("Fresh");
+const NOT_WATCHED: string = translationKey("Not watched");
 const FAILED_PIPELINE: string = translationKey("{{pipeline}} failed");
 
 const OPEN_ALERTS: PluralTemplate = {
@@ -645,6 +646,13 @@ const CardChips: FunctionComponent<CardChipsProps> = (
         chips.push({
           key: "fresh",
           pill: <Pill text={FRESH} color={Green500} size={PillSize.Small} />,
+        });
+      } else if (node.freshness === DataAssetFreshness.NotWatched) {
+        chips.push({
+          key: "not-watched",
+          pill: (
+            <Pill text={NOT_WATCHED} color={Gray500} size={PillSize.Small} />
+          ),
         });
       }
     }

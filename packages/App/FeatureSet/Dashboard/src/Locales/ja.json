@@ -23713,6 +23713,7 @@
   "Its data leaves its people's countries: {{transfers}}.": "データがデータ主体のいる国の外に出ています: {{transfers}}。",
   "Its data stays in its people's countries.": "データはデータ主体のいる国の中にとどまっています。",
   "Its database failover takes five minutes; don't page for it.": "データベースのフェイルオーバーには五分かかります。これで呼び出さないでください。",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "このテーブルのデータベースは監視されていないか、監視を再開してからまだ読み取られていないため、テーブルが最新かどうかを OneUptime は判断できません。",
   "Its disks are allocated {{percent}} of its size: they can fill it as they grow.": "ディスクにサイズの {{percent}} が割り当てられています。ディスクが大きくなるにつれて容量を使い切る可能性があります。",
   "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.": "ディスクはサイズを超えてシンプロビジョニングされています。まだ満杯ではありませんが、ディスクが大きくなるにつれて容量を使い切る可能性があります。",
   "Its engine and endpoints, where OneUptime found it, and its engine metrics.": "エンジンとエンドポイント、OneUptime が見つけた場所、エンジンのメトリクス。",

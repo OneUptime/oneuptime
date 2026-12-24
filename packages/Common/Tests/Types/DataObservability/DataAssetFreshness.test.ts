@@ -35,6 +35,28 @@ describe("getDataAssetFreshness", () => {
     ).toBe(DataAssetFreshness.Fresh);
   });
 
+  test("a table nobody reads is Not Watched, however long ago it was seen changing", () => {
+    const table: Parameters<typeof getDataAssetFreshness>[0] = {
+      kind: DataAssetKind.Table,
+      lastCollectedAt: null,
+      lastChangedAt: secondsAgo(30 * 24 * 3600),
+      updateIntervalInSeconds: 3600,
+      now: NOW,
+    };
+
+    expect(getDataAssetFreshness(table)).toEqual({
+      freshness: DataAssetFreshness.NotWatched,
+      lateAt: null,
+      overdueBySeconds: 0,
+    });
+    expect(
+      getDataAssetFreshness({ ...table, lastCollectedAt: NOW }).freshness,
+    ).toBe(DataAssetFreshness.Late);
+    expect(
+      getDataAssetFreshness({ ...table, kind: DataAssetKind.View }).freshness,
+    ).toBe(DataAssetFreshness.NotApplicable);
+  });
+
   test("an hourly table is Late once two hours pass without a change", () => {
     const result: ReturnType<typeof getDataAssetFreshness> =
       getDataAssetFreshness({

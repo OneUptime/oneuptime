@@ -23713,6 +23713,7 @@
   "Its data leaves its people's countries: {{transfers}}.": "इसका डेटा अपने लोगों के देशों से बाहर जाता है: {{transfers}}।",
   "Its data stays in its people's countries.": "इसका डेटा अपने लोगों के देशों में ही रहता है।",
   "Its database failover takes five minutes; don't page for it.": "इसके डेटाबेस का फ़ेलओवर पाँच मिनट लेता है; इसके लिए पेज न करें।",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "इसका डेटाबेस देखा नहीं जा रहा, या फिर से देखना शुरू होने के बाद पढ़ा नहीं गया है, इसलिए OneUptime नहीं बता सकता कि टेबल ताज़ा है या नहीं।",
   "Its disks are allocated {{percent}} of its size: they can fill it as they grow.": "इसकी डिस्क को इसके आकार का {{percent}} आवंटित है: बढ़ने पर वे इसे भर सकती हैं।",
   "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.": "इसकी डिस्क इसके आकार से ज़्यादा थिन-प्रोविज़न की गई हैं: बढ़ने पर वे इसे भर सकती हैं, हालाँकि यह अभी भरी नहीं है।",
   "Its engine and endpoints, where OneUptime found it, and its engine metrics.": "इसका इंजन और एंडपॉइंट, OneUptime ने इसे कहाँ पाया, और इसके इंजन मेट्रिक्स।",

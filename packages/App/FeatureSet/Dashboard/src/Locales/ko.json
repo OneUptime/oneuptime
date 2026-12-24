@@ -23713,6 +23713,7 @@
   "Its data leaves its people's countries: {{transfers}}.": "데이터가 데이터 주체의 국가 밖으로 나갑니다: {{transfers}}.",
   "Its data stays in its people's countries.": "데이터가 데이터 주체의 국가 안에 머뭅니다.",
   "Its database failover takes five minutes; don't page for it.": "데이터베이스 장애 조치에는 오 분이 걸립니다. 이것으로 호출하지 마세요.",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "이 테이블의 데이터베이스는 감시되지 않거나, 다시 감시한 뒤로 아직 읽지 않았으므로 OneUptime은 테이블이 최신인지 알 수 없습니다.",
   "Its disks are allocated {{percent}} of its size: they can fill it as they grow.": "디스크에 크기의 {{percent}}가 할당되어 있습니다. 디스크가 커지면 공간을 가득 채울 수 있습니다.",
   "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.": "디스크가 크기를 넘어 씬 프로비저닝되어 있습니다. 아직 가득 차지는 않았지만 디스크가 커지면 공간을 가득 채울 수 있습니다.",
   "Its engine and endpoints, where OneUptime found it, and its engine metrics.": "엔진과 엔드포인트, OneUptime이 찾은 곳, 엔진 메트릭입니다.",

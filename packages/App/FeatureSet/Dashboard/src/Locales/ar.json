@@ -23713,6 +23713,7 @@
   "Its data leaves its people's countries: {{transfers}}.": "تغادر بياناته بلدان أصحابها: {{transfers}}.",
   "Its data stays in its people's countries.": "تبقى بياناته في بلدان أصحابها.",
   "Its database failover takes five minutes; don't page for it.": "يستغرق تبديل قاعدة بياناته عند الفشل خمس دقائق؛ لا تستدعِ أحدًا بسببه.",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "قاعدة بياناته غير مراقَبة، أو لم تُقرأ منذ استئناف مراقبتها، لذلك لا يستطيع OneUptime تحديد ما إذا كان الجدول حديثًا.",
   "Its disks are allocated {{percent}} of its size: they can fill it as they grow.": "خُصّص لأقراصه {{percent}} من حجمه: يمكنها أن تملأه وهي تكبر.",
   "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.": "أقراصه مخصّصة بالتخصيص الرقيق بما يتجاوز حجمه: يمكنها أن تملأه وهي تكبر، وإن لم يمتلئ بعد.",
   "Its engine and endpoints, where OneUptime found it, and its engine metrics.": "المحرك ونقاط النهاية، وأين عثر عليه OneUptime، ومقاييس المحرك الخاصة به.",

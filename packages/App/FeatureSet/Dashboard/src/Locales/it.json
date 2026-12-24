@@ -23713,6 +23713,7 @@
   "Its data leaves its people's countries: {{transfers}}.": "I suoi dati lasciano i paesi dei suoi interessati: {{transfers}}.",
   "Its data stays in its people's countries.": "I suoi dati restano nei paesi dei suoi interessati.",
   "Its database failover takes five minutes; don't page for it.": "Il failover del suo database richiede cinque minuti; non allertare per questo.",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "Il suo database non è monitorato, o non è stato letto da quando è di nuovo monitorato, quindi OneUptime non può dire se la tabella è aggiornata.",
   "Its disks are allocated {{percent}} of its size: they can fill it as they grow.": "I suoi dischi sono allocati al {{percent}} della sua dimensione: possono riempirlo man mano che crescono.",
   "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.": "I suoi dischi sono in thin provisioning oltre la sua dimensione: possono riempirlo man mano che crescono, anche se non è ancora pieno.",
   "Its engine and endpoints, where OneUptime found it, and its engine metrics.": "Il suo motore e i suoi endpoint, dove OneUptime l'ha trovato e le metriche del motore.",

@@ -23713,6 +23713,7 @@
   "Its data leaves its people's countries: {{transfers}}.": "Dess data lämnar de registrerades länder: {{transfers}}.",
   "Its data stays in its people's countries.": "Dess data stannar i de registrerades länder.",
   "Its database failover takes five minutes; don't page for it.": "Databasens failover tar fem minuter; larma inte för det.",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "Dess databas bevakas inte, eller har inte lästs sedan den bevakas igen, så OneUptime kan inte säga om tabellen är färsk.",
   "Its disks are allocated {{percent}} of its size: they can fill it as they grow.": "Dess diskar har tilldelats {{percent}} av dess storlek: de kan fylla det när de växer.",
   "Its disks are thin-provisioned past its size: they can fill it as they grow, though it is not full yet.": "Dess diskar är tunt allokerade över dess storlek: de kan fylla det när de växer, även om det inte är fullt än.",
   "Its engine and endpoints, where OneUptime found it, and its engine metrics.": "Motorn och slutpunkterna, var OneUptime hittade den och motorns mätvärden.",

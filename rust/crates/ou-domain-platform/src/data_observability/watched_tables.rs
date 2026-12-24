@@ -147,6 +147,36 @@ SELECT project."_id" AS "projectId"
  WHERE project."currentWatchedTablesCount" > 0
    AND project."deletedAt" IS NULL"#;
 
+/// Forgets when OneUptime last read each table of `stores`, and when each is late: a database that
+/// is not watched is not read, so nobody knows when its tables change. They are judged again once
+/// the database is watched and has read them.
+pub(crate) async fn stop_judging_tables(pool: &PgPool, stores: &[Uuid]) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "DataAsset" SET "lastCollectedAt" = NULL, "lateAt" = NULL
+           WHERE "dataStoreId" = ANY($1)
+             AND ("lastCollectedAt" IS NOT NULL OR "lateAt" IS NOT NULL)"#,
+    )
+    .bind(stores)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Does the same for every database that is not watched now, and counts the tables. An earlier
+/// build of this server and the Node release went on judging them.
+pub async fn stop_judging_tables_nobody_reads(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let forgotten = sqlx::query(
+        r#"UPDATE "DataAsset" asset SET "lastCollectedAt" = NULL, "lateAt" = NULL
+           FROM "DataStore" store
+           WHERE store."_id" = asset."dataStoreId"
+             AND (asset."lastCollectedAt" IS NOT NULL OR asset."lateAt" IS NOT NULL)
+             AND (store."isTableHealthEnabled" = false OR store."isArchived" = true)"#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(forgotten.rows_affected())
+}
+
 /// `DataAssetKind.View`: free.
 const VIEW: &str = "View";
 
