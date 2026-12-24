@@ -67,6 +67,16 @@ impl WebhookAddresses {
             .await
     }
 
+    /// Refuses `address`, which an admin of the server wrote for the server itself, where no
+    /// request may go. It may be in a private network, whatever projects are allowed.
+    pub(crate) async fn check_an_admins(&self, address: &str) -> Result<(), DbError> {
+        let private_too = SsrfPolicy {
+            allow_private_networks: true,
+            ..self.policy.clone()
+        };
+        self.check(&private_too, "", address).await
+    }
+
     async fn check(&self, policy: &SsrfPolicy, hint: &str, webhook: &str) -> Result<(), DbError> {
         let refused = |sentence: &str| Err(DbError::BadData(format!("Webhook URL {sentence}")));
         let Ok(url) = Url::parse(webhook.trim()) else {

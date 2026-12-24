@@ -1,5 +1,6 @@
 //! `ModelHooks` implementation for `GlobalConfigHooks`.
 
+use super::channel_providers::{settle, settle_update};
 use super::validation::{check_no_root_only_writes, validate_config_write};
 use super::*;
 use crate::cache_generations::{bump_cache_generation, DEFAULT_GENERATION_TTL};
@@ -90,6 +91,7 @@ impl ModelHooks for GlobalConfigHooks {
         check_no_root_only_writes(&create_by.data, &create_by.props)?;
         let props = create_by.props.clone();
         validate_config_write(ctx, &mut create_by.data, &props, None).await?;
+        settle(&PgRow::new(), &mut create_by.data, &self.webhook_addresses).await?;
         self.confirmed_when(turns_master_api_key_on(&create_by.data), &props)
             .await?;
         Ok(OnCreate::new(create_by))
@@ -104,6 +106,7 @@ impl ModelHooks for GlobalConfigHooks {
         let query = update_by.query.clone();
         let props = update_by.props.clone();
         validate_config_write(ctx, &mut update_by.data, &props, Some(&query)).await?;
+        settle_update(ctx, &mut update_by, &self.webhook_addresses).await?;
         // After what refuses the write whoever asks, so nobody confirms for a change that
         // cannot happen.
         self.confirmed_when(
