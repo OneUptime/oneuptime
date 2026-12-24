@@ -21,7 +21,7 @@ flowchart TB
 - **The key is used once.** It is kept encrypted while OneUptime reads your account and deleted as soon as the read ends, whether it worked or not. It is never shown again or written to a log.
 - **OneUptime only reads.** It calls UptimeRobot's own API and nothing else: `api.uptimerobot.com`. It makes one request every six seconds, which keeps within the ten a minute UptimeRobot allows a Free account, so a large account takes a few minutes. When UptimeRobot asks it to slow down, it waits and tries again.
 - **Nothing is created until you start the import.** The preview shows, for every item, whether it is new, already in OneUptime (and used as it is), brought over by an earlier import, or why it cannot come over.
-- **Running it again never creates anything twice.** OneUptime remembers what each import brought over, by its UptimeRobot ID. Run it again after you add monitors in UptimeRobot, and only the new ones are created.
+- **Running it again never creates anything twice.** OneUptime remembers what each import brought over, by its UptimeRobot ID. Run it again after you add monitors in UptimeRobot, and only the new ones are created. What you have added to a status page since it came over is added to that page in OneUptime too.
 
 ## Before you begin
 
