@@ -38,6 +38,7 @@ mod public_pages;
 mod realtime;
 mod remediation_jobs;
 mod role_wiring;
+mod security_events;
 mod source_maps_read_back;
 mod support;
 mod telemetry_config_announced;

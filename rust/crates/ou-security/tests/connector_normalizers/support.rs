@@ -1,6 +1,7 @@
 //! A record as a product sends it, and what is read back of its event.
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_security::event_normalizer::{normalize, SecurityEventFormat};
 use ou_security::log_parsers::json::{parse, JsObject, JsValue};
 use ou_security::normalized_event::NormalizedEvent;
 use serde_json::Value;
@@ -12,6 +13,11 @@ pub fn read(record: &Value) -> JsObject {
         .and_then(JsValue::as_object)
         .cloned()
         .unwrap_or_default()
+}
+
+/// What the ingest reads of an event sent to it, in the format its sender names or in its own.
+pub fn ingested(event: &Value, format: Option<SecurityEventFormat>) -> NormalizedEvent {
+    normalize(&read(event), format).unwrap_or_default()
 }
 
 /// `record` with `changes` over its members; a `null` change is kept, as JSON keeps one.

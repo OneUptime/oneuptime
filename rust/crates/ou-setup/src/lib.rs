@@ -164,6 +164,7 @@ pub fn short_text_or(value: &str, max: usize, fallback: &str) -> String {
 /// settings they read, and what the Node release wrote.
 #[cfg(test)]
 pub(crate) mod test_support {
+    use crate::data_migrations::{record_executed, REPAIRS};
     use ou_config::setup::{EncryptionSettings, SetupConfig};
     use ou_config::EnvSource;
     use ou_testkit::TestPgDatabase;
@@ -201,7 +202,13 @@ pub(crate) mod test_support {
     /// migrate` leaves a new installation's, and a pool; none to skip.
     pub(crate) async fn migrated(
     ) -> Result<Option<(TestPgDatabase, PgPool)>, ou_db_pg::testing::TestingError> {
-        ou_db_pg::testing::fresh_pool().await
+        let made = ou_db_pg::testing::fresh_pool().await?;
+        if let Some((_, pool)) = &made {
+            for name in REPAIRS {
+                record_executed(pool, name).await?;
+            }
+        }
+        Ok(made)
     }
 
     /// ENCRYPTION_SECRET `secret`, replacing `previous`.

@@ -144,6 +144,19 @@ impl JsObject {
         self.named.push((key, value));
     }
 
+    /// Takes the value of an own key, leaving `null` there.
+    pub(crate) fn take(&mut self, key: &str) -> Option<JsValue> {
+        let value = match array_index(key) {
+            Some(index) => self.indexed.get_mut(&index),
+            None => self
+                .positions
+                .get(key)
+                .and_then(|position| self.named.get_mut(*position))
+                .map(|(_, value)| value),
+        }?;
+        Some(std::mem::replace(value, JsValue::Null))
+    }
+
     /// How many own keys the object has.
     pub fn len(&self) -> usize {
         self.indexed.len() + self.named.len()

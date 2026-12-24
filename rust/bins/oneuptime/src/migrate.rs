@@ -1275,6 +1275,7 @@ mod tests {
     use ou_db_ch::tls::testing::TestTls;
     use ou_http_kit::testing::{run_again, TestCa};
     use ou_setup::change_event::{instance_change_names, migrations_ran_summary};
+    use ou_setup::data_migrations::REPAIRS;
     use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
     use sqlx::ConnectOptions;
     use std::ffi::OsString;
@@ -1886,7 +1887,11 @@ mod tests {
                 assert_eq!(rust["name"], node["name"], "{table} after run {run}");
             }
         }
-        let names = data_migrations(pool).await?;
+        // This server's own repairs are recorded beside the Node release's.
+        let mut names = data_migrations(pool).await?;
+        for repair in REPAIRS {
+            assert!(names.remove(repair), "{repair} after run {run}");
+        }
         assert_eq!(names.len(), node["dataMigrationCount"]);
         let node_names = fixture["runs"][0]["rows"]["dataMigrationNames"]
             .as_array()
@@ -2089,20 +2094,15 @@ mod tests {
             .await?
             .contains("UpdateGlobalConfigFromEnv"));
 
-        // A dry run says it is still to run.
+        // A dry run says it is still to run, and then this server's own repairs.
+        let left = [["UpdateGlobalConfigFromEnv"].as_slice(), &REPAIRS].concat();
         let plan: Value = serde_json::from_str(&run_migrate(&refused, DRY).await?)?;
-        assert_eq!(
-            plan["dataMigrations"]["ran"],
-            json!(["UpdateGlobalConfigFromEnv"])
-        );
+        assert_eq!(plan["dataMigrations"]["ran"], json!(left));
 
         // Fixed, it runs.
         let fixed = test_env(&pg, &ch, &[("SMTP_HOST", "smtp.fixture.example")])?;
         let report: Value = serde_json::from_str(&run_migrate(&fixed, WET).await?)?;
-        assert_eq!(
-            report["dataMigrations"]["ran"],
-            json!(["UpdateGlobalConfigFromEnv"])
-        );
+        assert_eq!(report["dataMigrations"]["ran"], json!(left));
         let row: (Option<String>, i32) =
             sqlx::query_as("SELECT \"smtpHost\", \"version\" FROM public.\"GlobalConfig\"")
                 .fetch_one(&pool)

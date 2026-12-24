@@ -13,6 +13,7 @@
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use ou_security::event_normalizer::SecurityEventFormat;
+use ou_security::normalized_event::NormalizedEvent;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -59,14 +60,13 @@ pub trait PushedConnectionAlerts: Send + Sync + std::fmt::Debug {
         connection_id: &str,
     ) -> Result<PushedConnection, PushedConnectionRefusal>;
 
-    /// Keeps `events`, in `format`, as the connection's (`PushedConnectionAlerts.receive`).
-    /// `Err` when they could not be stored: the sender sends them again.
+    /// Keeps `events` as the connection's (`PushedConnectionAlerts.receive`). `Err` when they
+    /// could not be stored: the sender sends them again.
     async fn receive(
         &self,
         project_id: Uuid,
         connection: &PushedConnection,
-        events: &[Value],
-        format: Option<SecurityEventFormat>,
+        events: Vec<NormalizedEvent>,
     ) -> Result<PushedAlertsStored, String>;
 }
 

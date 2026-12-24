@@ -5,15 +5,20 @@
 
 mod cloud_streams;
 mod fluent_syslog;
+mod fluentd;
 mod mqtt;
 mod pyroscope_feeds;
+mod security_events;
 #[cfg(test)]
 mod tests;
 
 pub use cloud_streams::*;
 pub use fluent_syslog::*;
+use fluentd::*;
 pub use mqtt::*;
 use pyroscope_feeds::*;
+pub use security_events::ThreatStamps;
+use security_events::*;
 
 pub(super) use crate::auth::{
     authenticate_http, bearer_as_sent, check_project_signal_shed_429, check_telemetry_token,
@@ -38,9 +43,6 @@ pub(super) use crate::otlp_bridge::{
     ingest_otlp_metrics_raw, ingest_otlp_profiles, ingest_reserved_metrics_kept_from_their_time,
     kv_str, materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json, service_name_header,
     OverBudget,
-};
-pub(super) use crate::pushed_alerts::{
-    requested_connection_id, PushedConnectionAlerts, PushedConnectionRefusal,
 };
 pub(super) use crate::secondary_decoders::{
     build_kubernetes_cost_rows_and_metrics, cloudwatch_log_event_to_otlp,
@@ -100,16 +102,11 @@ pub(super) use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 pub(super) use ou_runtime::ingest_metrics::{
     ingest_metrics_middleware, route_ending, IngestRoutes,
 };
-pub(super) use ou_security::event_normalizer::{
-    extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
-    DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
-};
 pub(super) use ou_security::request_body_too_large_response;
 pub(super) use ou_telemetry::auth::{
     BudgetCharge, BudgetSignal, RpmDecision, TelemetryIngestionSwitch,
 };
 pub(super) use ou_telemetry::aws_stream_stack::read_aws_stream_stack;
-pub(super) use ou_telemetry::billable::estimate_row_bytes;
 pub(super) use ou_telemetry::cloud_stream_readings::{
     note_delivery as note_stream_readings_delivery, StreamedReadingSource,
 };

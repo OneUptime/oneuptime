@@ -253,7 +253,7 @@ async fn issue_14001_live_queue_shedder_drives_compatible_and_secondary_routes_a
             .method(Method::POST)
             .uri("/fluentd/v1/logs")
             .header("x-oneuptime-token", "key-ok")
-            .body(Body::from("[]"))?,
+            .body(Body::from(r#"[{"message":"a line"}]"#))?,
     )
     .await?;
     assert_eq!(st, StatusCode::OK);

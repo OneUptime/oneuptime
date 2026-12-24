@@ -343,30 +343,22 @@ describe("Security events setup guide content", () => {
   /*
    * The guide claims the body may be a single object, a bare array or
    * { events: [...] }. That is a promise about the body the ingest route
-   * unwraps, in ou-security's extract_security_events_from_body since
-   * f9bf3597c8f, so it is only safe to print while it still unwraps all
-   * three.
+   * unwraps, in ou-security's SentEvents::read, so it is only safe to print
+   * while it still unwraps all three.
    */
   test("the body shapes the guide promises are the ones Rust ingest unwraps", () => {
-    expect(ingestApiSource).toContain(
-      "let items = extract_security_events_from_body(&val)",
-    );
-    const extract: string =
-      eventNormalizerSource
-        .split("pub fn extract_security_events_from_body(")[1]
-        ?.split("\n}\n")[0] || "";
+    expect(ingestApiSource).toContain("= SentEvents::read(");
+    const unwrap: string =
+      eventNormalizerSource.split("\nfn events_of(")[1]?.split("\n}\n")[0] ||
+      "";
 
     // A bare array.
-    expect(extract).toContain("Value::Array(arr) => {");
+    expect(unwrap).toContain("JsValue::Array(items) => items");
     // { events: [...] }.
-    expect(extract).toContain('for key in ["events", "entries", "logs"] {');
-    expect(extract).toContain(
-      "if let Some(Value::Array(arr)) = map.get(key) {",
-    );
+    expect(unwrap).toContain('["events", "entries", "logs"]');
+    expect(unwrap).toContain("Some(key) => object.take(key).map(events_of)");
     // A single object.
-    expect(extract).toMatch(
-      /if !found_envelope && !map\.is_empty\(\) \{\s*out\.push\(body\.clone\(\)\);/,
-    );
+    expect(unwrap).toContain("None => vec![object],");
     expect(setupGuideSource).toContain('"events": [');
   });
 

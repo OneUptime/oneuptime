@@ -516,7 +516,7 @@ pub(super) fn datadog_point_time(
             if value < 0.0 {
                 return None;
             }
-            js_number_text(value)
+            js::number_to_string(value)
         }
         Some(Value::String(text)) => text.trim().to_string(),
         Some(_) => return None,

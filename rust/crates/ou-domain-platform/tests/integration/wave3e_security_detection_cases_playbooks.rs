@@ -38,6 +38,9 @@ use ou_domain_platform::security_detection::{
     evaluate_due_detection_rules, purge_expired_feed_fetches, remove_expired_watchlist_values,
 };
 use ou_domain_platform::security_entity_risk::recorder::EntityRisk;
+use ou_domain_platform::security_event_rows::{
+    build_security_event_row, insert_security_event_rows, TelemetryServiceMetadata,
+};
 use ou_domain_platform::security_playbook_blocklist::{
     expire_security_blocks_with_transport, reconcile_project_blocklist_with_transport,
 };
@@ -51,7 +54,7 @@ use ou_domain_platform::threat_intel::indicator_rows::{
 use ou_domain_platform::threat_intel::matcher::ThreatIntelMatches;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_schema_ir::PgTableDescriptor;
-use ou_security::event_normalizer::{normalize_security_event, SecurityEventFormat};
+use ou_security::event_normalizer::{normalize, SentEvents};
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -365,6 +368,22 @@ async fn wave3e_hook_filled_not_null_models_succeed_via_pg_service_create() -> T
     Ok(())
 }
 
+/// The rows of the security events in `body`, as the ingest stores them.
+fn sent_as_rows(project_id: Uuid, body: &Value) -> Vec<Value> {
+    let service = TelemetryServiceMetadata {
+        service_id: Uuid::new_v4(),
+        entity_type: "OpenTelemetry",
+        retention_days: 90,
+    };
+    SentEvents::read(&body.to_string())
+        .unwrap_or_default()
+        .events
+        .iter()
+        .filter_map(|event| normalize(event, None))
+        .map(|event| build_security_event_row(&event, project_id, &service, Utc::now()))
+        .collect()
+}
+
 // ============================================================================
 // TEST 2 (#14474 Findings 1, 2, 7): Live ClickHouse normalizer + Sigma eval +
 // failed-query cursor preservation + entity risk 7-day decay
@@ -390,52 +409,32 @@ async fn wave3e_clickhouse_event_normalizer_sigma_eval_and_entity_risk_decay() -
     let now_ms = now.timestamp_millis();
 
     // 1. Normalize OCSF (numeric epoch ms!), UDM, CEF, LEEF & insert into live ClickHouse
-    let samples: Vec<(Option<SecurityEventFormat>, Value)> = vec![
-        (
-            Some(SecurityEventFormat::Ocsf),
-            json!({
-                "class_uid": 3002,
-                "class_name": "Authentication",
-                "severity_id": 4,
-                "status": "Failure",
-                "time": now_ms - 5_000,
-                "message": "Failed password for alice from 198.51.100.44",
-                "actor": { "user": { "name": "alice" } },
-                "src_endpoint": { "ip": "198.51.100.44" }
-            }),
-        ),
-        (
-            Some(SecurityEventFormat::Udm),
-            json!({
-                "metadata": { "eventType": "USER_LOGIN", "vendorName": "Okta", "productName": "SSO", "description": "UDM suspicious login" },
-                "principal": { "user": { "userid": "bob" }, "ip": ["198.51.100.45"] },
-                "securityResult": [{ "severity": "HIGH", "actionDetails": "BLOCK" }]
-            }),
-        ),
-        (
-            Some(SecurityEventFormat::Cef),
-            Value::String("CEF:0|PaloAlto|PAN-OS|10.1|1001|Threat Detected|8|src=198.51.100.46 suser=carol msg=CEF brute force".to_string()),
-        ),
-        (
-            Some(SecurityEventFormat::Leef),
-            Value::String("LEEF:2.0|IBM|QRadar|7.5|LoginFail|src=198.51.100.47\tusrName=dave\tsev=7\tmsg=LEEF auth fail".to_string()),
-        ),
-    ];
-
+    let samples = json!([
+        {
+            "class_uid": 3002,
+            "class_name": "Authentication",
+            "severity_id": 4,
+            "status": "Failure",
+            "time": now_ms - 5_000,
+            "message": "Failed password for alice from 198.51.100.44",
+            "actor": { "user": { "name": "alice" } },
+            "src_endpoint": { "ip": "198.51.100.44" }
+        },
+        {
+            "metadata": { "eventType": "USER_LOGIN", "vendorName": "Okta", "productName": "SSO", "description": "UDM suspicious login" },
+            "principal": { "user": { "userid": "bob" }, "ip": ["198.51.100.45"] },
+            "securityResult": [{ "severity": "HIGH", "actionDetails": "BLOCK" }]
+        },
+        "CEF:0|PaloAlto|PAN-OS|10.1|1001|Threat Detected|8|src=198.51.100.46 suser=carol msg=CEF brute force",
+        "LEEF:2.0|IBM|QRadar|7.5|LoginFail||src=198.51.100.47\tusrName=dave\tsev=7\tmsg=LEEF auth fail",
+    ]);
+    let rows = sent_as_rows(project_id, &samples);
+    assert_eq!(rows.len(), 4);
     let mut ndjson = String::new();
-    for (fmt, payload) in samples {
-        let ev = normalize_security_event(
-            &project_id.to_string(),
-            "ent-1",
-            &payload,
-            fmt,
-            90,
-            Some(now_ms),
-        );
-        assert!(!ev.message.is_empty());
-        assert!(!ev.principal_ip.is_empty());
-        assert!(!ev.retention_date.starts_with("1970-"));
-        ndjson.push_str(&ev.to_clickhouse_json().to_string());
+    for row in &rows {
+        assert_ne!(row["message"], "");
+        assert_ne!(row["principalIp"], "");
+        ndjson.push_str(&row.to_string());
         ndjson.push('\n');
     }
     ch.insert_json_each_row_bytes("SecurityEventItemV1", ndjson.as_bytes())
@@ -582,25 +581,14 @@ async fn wave3e_siem_forward_threat_intel_and_watchlists() -> TestResult {
     )
     .with_clickhouse(ch.clone());
     // 1. A security event of the project's: what connections store is `security_connections`' test
-    let event = normalize_security_event(
-        &project_id.to_string(),
-        &Uuid::new_v4().to_string(),
-        &json!({
-            "message": "Okta MFA bypass attempt",
-            "severity": "High",
-            "user": "eve",
-            "src_ip": "198.51.100.99",
-            "status": "Failure"
-        }),
-        None,
-        90,
-        None,
-    );
-    ch.insert_json_each_row_bytes(
-        "SecurityEventItemV1",
-        format!("{}\n", event.to_clickhouse_json()).as_bytes(),
-    )
-    .await?;
+    let event = json!({
+        "message": "Okta MFA bypass attempt",
+        "severity": "High",
+        "user": "eve",
+        "src_ip": "198.51.100.99",
+        "status": "Failure"
+    });
+    insert_security_event_rows(&ch, &sent_as_rows(project_id, &event)).await?;
 
     // 2. Threat Intel Feed poll + CIDR matching
     let feed_id = Uuid::new_v4();

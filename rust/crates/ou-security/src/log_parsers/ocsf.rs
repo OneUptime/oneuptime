@@ -51,6 +51,22 @@ impl OcsfSeverity {
         }
     }
 
+    /// The severity of an OCSF `severity_id`; Unknown for a number that is none of OCSF's.
+    pub fn from_id(id: f64) -> OcsfSeverity {
+        [
+            OcsfSeverity::Informational,
+            OcsfSeverity::Low,
+            OcsfSeverity::Medium,
+            OcsfSeverity::High,
+            OcsfSeverity::Critical,
+            OcsfSeverity::Fatal,
+            OcsfSeverity::Other,
+        ]
+        .into_iter()
+        .find(|severity| f64::from(severity.id()) == id)
+        .unwrap_or_default()
+    }
+
     /// `normalizeOcsfSeverity`: loose severity text (UDM, syslog levels, vendors' words), `None`
     /// for anything it does not know.
     pub fn from_text(text: &str) -> Option<OcsfSeverity> {

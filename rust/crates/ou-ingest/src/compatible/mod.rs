@@ -23,6 +23,7 @@ use crate::otlp_bridge::{
     materialize_otlp_metrics_to_json, service_name_header, OverBudget,
     DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
 };
+use crate::otlp_fields::severity_from_word;
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
     capture_request_id, decode_body_http, header_str, snappy_decompress, write_rows_http,
@@ -36,6 +37,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use ou_config::js;
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_telemetry::auth::BudgetSignal;
@@ -620,10 +622,11 @@ async fn loki_push(
     };
 
     // Node answers a body it cannot read in plain text, which clients log.
+    let now = Utc::now();
     let otlp_req = if is_proto {
-        decode_loki_proto_to_otlp(&decoded)
+        decode_loki_proto_to_otlp(&decoded, now)
     } else {
-        decode_loki_json_to_otlp(&decoded)
+        decode_loki_json_to_otlp(&decoded, now)
     }
     .map_err(|msg| {
         (
@@ -647,43 +650,94 @@ async fn loki_push(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-fn infer_loki_severity(
-    labels: &BTreeMap<String, String>,
-    metadata: &[(String, String)],
-    line: &str,
-) -> (i32, String) {
-    let raw = metadata
+/// The labels that name a stream's service, first to last: Loki 3's `discover_service_name`,
+/// after `service_name` itself.
+const LOKI_SERVICE_LABELS: [&str; 12] = [
+    "service_name",
+    "service",
+    "app",
+    "application",
+    "name",
+    "app_kubernetes_io_name",
+    "container",
+    "container_name",
+    "k8s_container_name",
+    "component",
+    "workload",
+    "job",
+];
+/// The labels that name a stream's host. `instance` is a scrape target's address, not a host.
+const LOKI_HOST_LABELS: [&str; 2] = ["host", "hostname"];
+/// The labels and structured metadata that state a level.
+const LOKI_LEVEL_LABELS: [&str; 6] = [
+    "level",
+    "detected_level",
+    "severity",
+    "lvl",
+    "loglevel",
+    "log_level",
+];
+const LOKI_TRACE_ID_LABELS: [&str; 3] = ["trace_id", "traceID", "traceId"];
+const LOKI_SPAN_ID_LABELS: [&str; 3] = ["span_id", "spanID", "spanId"];
+/// A JSON line longer than this is not parsed for the level it states.
+const LOKI_MAX_LEVEL_JSON_LENGTH: usize = 16 * 1024;
+
+/// The first of `names` that `labels` has a value for, without the blanks around it.
+fn first_loki_label<'a>(labels: &'a BTreeMap<String, String>, names: &[&str]) -> Option<&'a str> {
+    names
         .iter()
-        .find(|(k, _)| matches!(k.as_str(), "level" | "severity" | "lvl" | "log_level"))
-        .map(|(_, v)| v.as_str())
-        .or_else(|| {
-            labels
-                .get("level")
-                .or_else(|| labels.get("severity"))
-                .or_else(|| labels.get("lvl"))
-                .or_else(|| labels.get("log_level"))
-                .map(String::as_str)
-        })
-        .unwrap_or("");
-    if !raw.is_empty() {
-        let num = log_severity_number_from_text(raw);
-        if num > 0 {
-            return (num, canonical_severity_text_for_number(num).to_string());
-        }
-    }
-    // Fall back to lightweight prefix inference on the log line
-    let first_word = line
-        .trim_start()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .find(|w| !w.is_empty())
-        .unwrap_or("");
-    let inferred = log_severity_number_from_text(first_word);
-    let num = if inferred > 0 { inferred } else { 9 };
-    (num, canonical_severity_text_for_number(num).to_string())
+        .filter_map(|name| labels.get(*name))
+        .map(|value| js::trim(value))
+        .find(|value| !value.is_empty())
 }
 
-type LokiStreamEntry = (Option<DateTime<Utc>>, String, Vec<(String, String)>);
+/// The severity number of the level `labels` state, 0 for none.
+fn loki_label_severity(labels: &BTreeMap<String, String>) -> i32 {
+    first_loki_label(labels, &LOKI_LEVEL_LABELS).map_or(0, severity_from_word)
+}
 
+/// The severity number of the level a line states itself, as JSON (`"level":"warn"`) or as logfmt
+/// (`level=error`, at the start of a field), 0 for none.
+fn loki_line_severity(line: &str) -> i32 {
+    let trimmed = js::trim_start(line);
+    if trimmed.starts_with('{') && js::utf16_len(trimmed) <= LOKI_MAX_LEVEL_JSON_LENGTH {
+        if let Ok(Value::Object(fields)) = serde_json::from_str(trimmed) {
+            let stated = ["level", "severity", "lvl", "log.level"]
+                .iter()
+                .filter_map(|key| fields.get(*key).and_then(Value::as_str))
+                .map(severity_from_word)
+                .find(|number| *number > 0);
+            if let Some(number) = stated {
+                return number;
+            }
+        }
+    }
+    ["level=", "lvl=", "severity="]
+        .iter()
+        .filter_map(|key| {
+            let (at, _) = line
+                .match_indices(key)
+                .find(|(at, _)| line[..*at].is_empty() || line[..*at].ends_with([' ', '\t']))?;
+            let value = &line[at + key.len()..];
+            let value = value.strip_prefix('"').unwrap_or(value);
+            let letters = value
+                .bytes()
+                .take(16)
+                .take_while(u8::is_ascii_alphabetic)
+                .count();
+            Some(severity_from_word(&value[..letters]))
+        })
+        .find(|number| *number > 0)
+        .unwrap_or(0)
+}
+
+/// An entry's time when it has one, its line, and its structured metadata.
+type LokiStreamEntry = (Option<DateTime<Utc>>, String, BTreeMap<String, String>);
+
+/// A stream as Node's `LokiPush.toOtlp` reads one: its labels name the service and the host, and
+/// every entry is a log with the labels and its structured metadata as attributes, the metadata's
+/// value for a name both have. The level is the metadata's, else the labels', else the one the
+/// line states.
 fn build_loki_resource_logs(
     labels: &BTreeMap<String, String>,
     entries: Vec<LokiStreamEntry>,
@@ -693,57 +747,47 @@ fn build_loki_resource_logs(
         return None;
     }
     let now_ns = datetime_to_unix_nano(now);
-    let mut res_attrs = Vec::new();
-    let service_name = labels
-        .get("service_name")
-        .or_else(|| labels.get("service"))
-        .or_else(|| labels.get("app"))
-        .cloned()
-        .filter(|s| !s.trim().is_empty());
-    if let Some(svc) = service_name {
-        res_attrs.push(kv_str("service.name", svc));
-    }
-    if let Some(host) = labels
-        .get("host")
-        .or_else(|| labels.get("hostname"))
-        .or_else(|| labels.get("instance"))
-        .filter(|s| !s.trim().is_empty())
-    {
-        res_attrs.push(kv_str("host.name", host));
-    }
+    let res_attrs: Vec<KeyValue> = [
+        (
+            "service.name",
+            first_loki_label(labels, &LOKI_SERVICE_LABELS),
+        ),
+        ("host.name", first_loki_label(labels, &LOKI_HOST_LABELS)),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some(kv_str(key, value?)))
+    .collect();
 
+    let label_severity = loki_label_severity(labels);
     let mut records = Vec::with_capacity(entries.len());
-    for (ts, line, meta) in entries {
-        let (sev_num, sev_text) = infer_loki_severity(labels, &meta, &line);
-        let time_ns = ts.map(datetime_to_unix_nano).unwrap_or(now_ns);
-        let mut attrs: Vec<KeyValue> = labels.iter().map(|(k, v)| kv_str(k, v)).collect();
-        let mut trace_id = String::new();
-        let mut span_id = String::new();
-        for (k, v) in labels
+    for (ts, line, metadata) in entries {
+        let severity_number = [loki_label_severity(&metadata), label_severity]
+            .into_iter()
+            .find(|number| *number > 0)
+            .unwrap_or_else(|| loki_line_severity(&line));
+        let id = |names: &[&str], length: usize| {
+            [&metadata, labels]
+                .into_iter()
+                .filter_map(|from| first_loki_label(from, names))
+                .find_map(|value| normalize_hex_id(value, length))
+                .unwrap_or_default()
+        };
+        let trace_id = id(&LOKI_TRACE_ID_LABELS, 32);
+        let span_id = id(&LOKI_SPAN_ID_LABELS, 16);
+        let attributes = labels
             .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .chain(meta.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        {
-            if trace_id.is_empty() && matches!(k, "trace_id" | "traceID" | "traceId") {
-                if let Some(hex) = normalize_hex_id(v, 32) {
-                    trace_id = hex;
-                }
-            } else if span_id.is_empty() && matches!(k, "span_id" | "spanID" | "spanId") {
-                if let Some(hex) = normalize_hex_id(v, 16) {
-                    span_id = hex;
-                }
-            }
-        }
-        for (k, v) in meta {
-            attrs.push(kv_str(k, v));
-        }
+            .filter(|(name, _)| !metadata.contains_key(*name))
+            .chain(&metadata)
+            .filter(|(name, _)| !name.is_empty())
+            .map(|(name, value)| kv_str(name, value))
+            .collect();
         records.push(OtlpLogRecord {
-            time_unix_nano: time_ns,
+            time_unix_nano: ts.map_or(now_ns, datetime_to_unix_nano),
             observed_time_unix_nano: now_ns,
-            severity_number: sev_num,
-            severity_text: sev_text,
+            severity_number,
+            severity_text: canonical_severity_text_for_number(severity_number).to_string(),
             body: Some(AnyValue::String(line)),
-            attributes: attrs,
+            attributes,
             dropped_attributes_count: 0,
             flags: 0,
             trace_id,
@@ -759,7 +803,7 @@ fn build_loki_resource_logs(
         }),
         scope_logs: vec![ScopeLogs {
             scope: Some(InstrumentationScope {
-                name: "oneuptime-loki-push".to_string(),
+                name: "loki-push".to_string(),
                 ..InstrumentationScope::default()
             }),
             log_records: records,
@@ -772,7 +816,7 @@ fn build_loki_resource_logs(
 /// Decodes a JSON push as Node's `LokiPush.parseJson` reads one: supports both
 /// `streams[].values` (with optional 3rd structured-metadata object) and legacy
 /// `streams[].entries` (`{ts, line}`).
-fn decode_loki_json_to_otlp(bytes: &[u8]) -> Result<OtlpLogsRequest, String> {
+fn decode_loki_json_to_otlp(bytes: &[u8], now: DateTime<Utc>) -> Result<OtlpLogsRequest, String> {
     let val: Value =
         serde_json::from_slice(bytes).map_err(|_| "The body is not valid JSON.".to_string())?;
     let streams = val
@@ -782,7 +826,6 @@ fn decode_loki_json_to_otlp(bytes: &[u8]) -> Result<OtlpLogsRequest, String> {
             r#"The body has no "streams" array. Send {"streams": [{"stream": {...}, "values": [["<unix ns>", "<line>"]]}]}."#
                 .to_string()
         })?;
-    let now = Utc::now();
     let mut resource_logs = Vec::new();
 
     for stream in streams {
@@ -794,11 +837,7 @@ fn decode_loki_json_to_otlp(bytes: &[u8]) -> Result<OtlpLogsRequest, String> {
                 }
             }
         } else if let Some(label_str) = stream.get("labels").and_then(Value::as_str) {
-            if let Ok(parsed) = parse_loki_label_set(label_str) {
-                for (k, v) in parsed {
-                    labels.insert(k, v);
-                }
-            }
+            labels.extend(parse_loki_label_set(label_str)?);
         }
 
         let mut entries = Vec::new();
@@ -809,18 +848,16 @@ fn decode_loki_json_to_otlp(bytes: &[u8]) -> Result<OtlpLogsRequest, String> {
                 else {
                     continue;
                 };
-                let mut meta = Vec::new();
-                if let Some(meta_obj) = rest.first().and_then(Value::as_object) {
-                    for (k, v) in meta_obj {
-                        if let Some(text) = loki_label_text(v) {
-                            meta.push((k.clone(), text));
-                        }
-                    }
-                }
-                entries.push((loki_entry_time(time), line.clone(), meta));
+                let metadata = rest
+                    .first()
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(name, value)| Some((name.clone(), loki_label_text(value)?)))
+                    .collect();
+                entries.push((loki_entry_time(time), line.clone(), metadata));
             }
-        }
-        if let Some(legacy_entries) = stream.get("entries").and_then(Value::as_array) {
+        } else if let Some(legacy_entries) = stream.get("entries").and_then(Value::as_array) {
             for entry in legacy_entries {
                 let Some(obj) = entry.as_object() else {
                     continue;
@@ -837,7 +874,7 @@ fn decode_loki_json_to_otlp(bytes: &[u8]) -> Result<OtlpLogsRequest, String> {
                             .map(|dt| dt.with_timezone(&Utc))
                             .or_else(|| loki_entry_time(v))
                     });
-                entries.push((ts, line.to_string(), Vec::new()));
+                entries.push((ts, line.to_string(), BTreeMap::new()));
             }
         }
         if let Some(rl) = build_loki_resource_logs(&labels, entries, now) {
@@ -854,46 +891,8 @@ fn loki_label_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
         Value::Bool(flag) => Some(flag.to_string()),
-        Value::Number(number) => number.as_f64().map(js_number_text),
+        Value::Number(number) => number.as_f64().map(js::number_to_string),
         _ => None,
-    }
-}
-
-/// `value` as JavaScript's `String(number)` writes it: the shortest digits
-/// that read back as `value`, in decimal from 1e-7 up to 1e21, else with an
-/// exponent ("1e+21", "1.5e-7").
-fn js_number_text(value: f64) -> String {
-    if value == 0.0 {
-        return "0".to_string();
-    }
-    if value < 0.0 {
-        return format!("-{}", js_number_text(-value));
-    }
-    // Rust's `{:e}` writes the same shortest digits: "1.5e-7", "1e21".
-    let scientific = format!("{value:e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let k = i64::try_from(digits.len()).unwrap_or(i64::MAX);
-    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
-    if k <= n && n <= 21 {
-        format!(
-            "{digits}{}",
-            "0".repeat(usize::try_from(n - k).unwrap_or(0))
-        )
-    } else if 0 < n && n <= 21 {
-        let (whole, fraction) = digits.split_at(usize::try_from(n).unwrap_or(0));
-        format!("{whole}.{fraction}")
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat(usize::try_from(-n).unwrap_or(0)))
-    } else {
-        let sign = if n - 1 < 0 { '-' } else { '+' };
-        let (first, rest) = digits.split_at(1);
-        let rest = if rest.is_empty() {
-            String::new()
-        } else {
-            format!(".{rest}")
-        };
-        format!("{first}{rest}e{sign}{}", (n - 1).abs())
     }
 }
 
@@ -922,43 +921,31 @@ fn loki_entry_time(value: &Value) -> Option<DateTime<Utc>> {
 /// Decodes `logproto.PushRequest` (`streams = 1` -> `labels = 1`, `entries = 2` -> `timestamp = 1`, `line = 2`, `structured_metadata = 3`)
 /// into canonical `LogItemV3` rows.
 pub fn decode_loki_proto(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
-    let req = decode_loki_proto_to_otlp(bytes)?;
+    let now = Utc::now();
+    let req = decode_loki_proto_to_otlp(bytes, now)?;
     Ok(materialize_otlp_logs_to_json(
-        project_id,
-        &req,
-        None,
-        None,
-        Utc::now(),
+        project_id, &req, None, None, now,
     ))
 }
 
-fn decode_loki_proto_to_otlp(bytes: &[u8]) -> Result<OtlpLogsRequest, String> {
+fn decode_loki_proto_to_otlp(bytes: &[u8], now: DateTime<Utc>) -> Result<OtlpLogsRequest, String> {
     let streams = read_loki_push_streams(bytes)
         .map_err(|_| "The body is not a snappy-compressed logproto.PushRequest.".to_string())?;
     let parsed_streams = streams
         .into_iter()
         .map(|(labels, entries)| Ok((parse_loki_label_set(&labels)?, entries)))
         .collect::<Result<Vec<_>, String>>()?;
-    let now = Utc::now();
-    let mut resource_logs = Vec::new();
-    for (labels_vec, entries) in parsed_streams {
-        let mut labels = BTreeMap::new();
-        for (name, value) in labels_vec {
-            labels.insert(name, value);
-        }
-        if let Some(rl) = build_loki_resource_logs(&labels, entries, now) {
-            resource_logs.push(rl);
-        }
-    }
+    let resource_logs = parsed_streams
+        .into_iter()
+        .filter_map(|(labels, entries)| {
+            build_loki_resource_logs(&labels.into_iter().collect(), entries, now)
+        })
+        .collect();
     Ok(OtlpLogsRequest { resource_logs })
 }
 
-/// A protobuf push's streams: each one's label set as sent, and its
-/// entries' times, lines, and structured metadata pairs.
-type LokiProtoStream = (
-    String,
-    Vec<(Option<DateTime<Utc>>, String, Vec<(String, String)>)>,
-);
+/// A protobuf push's stream: its label set as sent, and its entries.
+type LokiProtoStream = (String, Vec<LokiStreamEntry>);
 
 fn read_loki_push_streams(bytes: &[u8]) -> Result<Vec<LokiProtoStream>, WireCodecError> {
     let mut reader = ProtoReader::new(bytes);
@@ -978,7 +965,7 @@ fn read_loki_push_streams(bytes: &[u8]) -> Result<Vec<LokiProtoStream>, WireCode
                         let mut entry = stream.read_submessage()?;
                         let mut ts: Option<DateTime<Utc>> = None;
                         let mut line = String::new();
-                        let mut meta: Vec<(String, String)> = Vec::new();
+                        let mut meta = BTreeMap::new();
                         while entry.has_remaining() {
                             let (ef, ewt) = entry.read_tag()?;
                             match (ef, ewt) {
@@ -1015,7 +1002,7 @@ fn read_loki_push_streams(bytes: &[u8]) -> Result<Vec<LokiProtoStream>, WireCode
                                         }
                                     }
                                     if !k.is_empty() {
-                                        meta.push((k, v));
+                                        meta.insert(k, v);
                                     }
                                 }
                                 _ => entry.skip_field(ewt)?,
@@ -1188,12 +1175,13 @@ use splunk_and_sentry::*;
 mod tests {
     use super::*;
     use crate::auth::TelemetryKeyPolicy;
+    use crate::node_fixtures::{self, TestResult};
     use axum::body::Body;
     use axum::http::{Method, Request};
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
+    use base64::Engine as _;
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn sentry_envelope_and_store_accept_trailing_slashes_with_and_without_telemetry_prefix(
@@ -1249,6 +1237,52 @@ mod tests {
         }
         assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 4);
         Ok(())
+    }
+
+    /// Loki pushes, as JSON and as protobuf, against what the last Node server made of them
+    /// (#16923): the labels that name the service and the host, and the level of the labels, the
+    /// structured metadata and the line itself.
+    #[test]
+    fn loki_pushes_are_stored_as_node_stored_them() -> TestResult {
+        for case in
+            node_fixtures::cases(include_str!("../../tests/fixtures/node_loki_pushes.json"))?
+        {
+            let now = node_fixtures::now();
+            let ours = match case["protobuf"].as_str() {
+                Some(push) => decode_loki_proto_to_otlp(&BASE64_STD.decode(push)?, now),
+                None => decode_loki_json_to_otlp(case["json"].to_string().as_bytes(), now),
+            }?;
+            node_fixtures::assert_same_logs(&case, &ours)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_loki_lines_level_is_found_wherever_it_stands_and_a_long_json_line_is_not_parsed() {
+        // Node looks at the first `level=` of a line alone.
+        assert_eq!(loki_line_severity("sublevel=2 level=error"), 17);
+        let json_line = |length: usize| {
+            let line = r#"{"level":"error","pad":""}"#;
+            line.replace(r#""""#, &format!("\"{}\"", "x".repeat(length - line.len())))
+        };
+        assert_eq!(
+            loki_line_severity(&json_line(LOKI_MAX_LEVEL_JSON_LENGTH)),
+            17
+        );
+        assert_eq!(
+            loki_line_severity(&json_line(LOKI_MAX_LEVEL_JSON_LENGTH + 1)),
+            0
+        );
+    }
+
+    /// Labels that are no label set refuse the push in the older shape too.
+    #[test]
+    fn the_older_loki_push_is_refused_for_labels_it_cannot_read() {
+        let push = br#"{"streams":[{"labels":"{app=web}","entries":[{"ts":"","line":"a"}]}]}"#;
+        assert_eq!(
+            decode_loki_json_to_otlp(push, node_fixtures::now()),
+            Err("The stream's labels are not a valid label set: {app=web}".to_string())
+        );
     }
 
     #[test]
@@ -1309,10 +1343,11 @@ mod tests {
         .is_err());
 
         // Loki JSON edge cases: invalid JSON, missing streams, structured metadata array
-        assert!(decode_loki_json_to_otlp(b"not-json").is_err());
-        assert!(decode_loki_json_to_otlp(b"{}").is_err());
+        let now = Utc::now();
+        assert!(decode_loki_json_to_otlp(b"not-json", now).is_err());
+        assert!(decode_loki_json_to_otlp(b"{}", now).is_err());
         let ok_json = br#"{"streams":[{"stream":{"app":"web"},"values":[["1700000000000000000","hi",{"req":"1"}]]}]}"#;
-        let otlp = decode_loki_json_to_otlp(ok_json);
+        let otlp = decode_loki_json_to_otlp(ok_json, now);
         assert!(otlp.is_ok());
     }
 }

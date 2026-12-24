@@ -3,6 +3,7 @@
 //! day is used up and until a retry for a rate; of one that may send several,
 //! only the signal over its budget is dropped. And what each batch counts.
 
+use crate::otlp_service::Pipeline;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
@@ -185,9 +186,15 @@ impl IngestionBudgetGate for NotingGate {
 #[tokio::test]
 async fn security_events_count_against_their_own_budget_at_the_rows_they_store() -> TestResult {
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
-    store.upsert_key(TelemetryKeyPolicy::server("k1", "p1", "a-key"));
+    let project = "4f7a1c9e-3b5d-4e6f-8a9b-0c1d2e3f4a5b";
+    store.upsert_key(TelemetryKeyPolicy::server("k1", project, "a-key"));
     let gate = Arc::new(NotingGate::default());
-    let app = secondary::router(state.with_budget_gate(Arc::clone(&gate) as _));
+    let pipeline = Pipeline::in_memory()?;
+    let app = secondary::router(
+        state
+            .with_budget_gate(Arc::clone(&gate) as _)
+            .with_otlp_service(Arc::clone(&pipeline.service)),
+    );
     let events = json!([
         { "message": "login failed", "severity": "High", "user": { "name": "ada" } },
         { "message": "login succeeded", "severity": "Low", "user": { "name": "ada" } },

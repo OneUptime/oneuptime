@@ -5,7 +5,7 @@
 //! is no detection of CrowdSec's: a person's ban, a Console's, a test, and OneUptime's own ban
 //! coming back. Pinned against CrowdSec's own recorded payloads (`CrowdSecFixtures.ts`).
 
-use crate::support::{attribute, read};
+use crate::support::{attribute, ingested, read};
 use chrono::{SecondsFormat, Utc};
 use ou_security::connector_normalizers::crowdsec::{
     go_time_pattern_compiles, is_crowdsec_alert, is_detection, normalize, parse_crowdsec_time,
@@ -14,9 +14,7 @@ use ou_security::connector_normalizers::crowdsec::{
     CROWDSEC_META_CONNECTION, CROWDSEC_ONEUPTIME_SCENARIO, CROWDSEC_VALUES_PER_KEY, PRODUCT_NAME,
     VENDOR_NAME,
 };
-use ou_security::event_normalizer::{
-    extract_security_events_from_body, normalize_security_event, SecurityEventFormat,
-};
+use ou_security::event_normalizer::{self, SecurityEventFormat, SentEvents};
 use ou_security::log_parsers::helpers::content_hash_event_uid;
 use ou_security::log_parsers::json::{parse, JsValue};
 use ou_security::log_parsers::ocsf::OcsfSeverity;
@@ -261,14 +259,6 @@ fn iso_of(event: &NormalizedEvent) -> String {
     event.time.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// What the ingest's own normalizer makes of an event of a request.
-fn ingested(
-    event: &Value,
-    format: Option<SecurityEventFormat>,
-) -> ou_security::event_normalizer::NormalizedSecurityEvent {
-    normalize_security_event("project", "service", event, format, 30, Some(0))
-}
-
 // ---------- CrowdSec alerts are recognised ----------
 
 #[test]
@@ -468,10 +458,13 @@ fn keeps_every_field_and_sums_up_its_events_a_key_at_a_time() {
 #[test]
 fn the_plugins_list_is_read_whole_by_the_ingests_normalizer_sniffed_or_named() -> TestResult {
     let event = normalized(&docs_ssh_bf_alert());
-    let alerts = extract_security_events_from_body(&docs_notification())?;
-    assert_eq!(alerts.len(), 1);
-    let sniffed = ingested(&alerts[0], None);
-    let named = ingested(&alerts[0], Some(SecurityEventFormat::CrowdSec));
+    let sent = SentEvents::read(DOCS_SSH_BF_NOTIFICATION).ok_or("no JSON")?;
+    let [alert] = sent.events.as_slice() else {
+        return Err("not one alert".into());
+    };
+    let sniffed = event_normalizer::normalize(alert, None).ok_or("no event")?;
+    let named = event_normalizer::normalize(alert, Some(SecurityEventFormat::CrowdSec))
+        .ok_or("no event")?;
     assert_eq!(sniffed.event_uid, event.event_uid);
     assert_eq!(named.message, event.message);
     // Stored as the connection stores it: its rule, its MITRE, its time and what it is.
@@ -480,12 +473,9 @@ fn the_plugins_list_is_read_whole_by_the_ingests_normalizer_sniffed_or_named() -
         (2004, "SSH Bruteforce")
     );
     assert_eq!(sniffed.mitre_techniques, ["T1110"]);
-    assert_eq!(sniffed.time, "2022-02-12 14:10:23.000");
+    assert_eq!(iso_of(&sniffed), "2022-02-12T14:10:23.000Z");
     assert_eq!(
-        sniffed
-            .attributes
-            .get(CROWDSEC_ALERT_TYPE_ATTRIBUTE)
-            .map(String::as_str),
+        attribute(&sniffed, CROWDSEC_ALERT_TYPE_ATTRIBUTE),
         Some("detection")
     );
     Ok(())

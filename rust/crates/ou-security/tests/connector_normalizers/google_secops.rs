@@ -3,10 +3,11 @@
 //! users it fired on is the matched UDM events read into it, and where its severity is depends
 //! on who wrote the rule.
 
-use crate::support::{attribute, iso, read};
+use crate::support::{attribute, ingested, iso, read};
 use ou_security::connector_normalizers::google_secops::{
     is_recognized, normalize, PRODUCT_NAME, VENDOR_NAME,
 };
+use ou_security::event_normalizer::{detect_format, SecurityEventFormat};
 use ou_security::log_parsers::ocsf::OcsfSeverity;
 use ou_security::normalized_event::NormalizedEvent;
 use serde_json::{json, Value};
@@ -299,18 +300,15 @@ fn the_process_is_the_first_matched_event_s_and_its_parent() {
 /// read as the connection reads it - graded by its rule's label.
 #[test]
 fn a_detection_sent_to_the_ingest_is_read_as_the_connection_reads_it() {
-    use ou_security::event_normalizer::{
-        detect_format, normalize_connection_event, normalize_security_event, SecurityEventFormat,
-    };
     let high = custom_rule_detection(
         json!({ "ruleLabels": [{ "key": "severity", "value": "High" }] }),
         json!({}),
     );
     assert_eq!(
-        detect_format(&high, None),
+        detect_format(&read(&high)),
         SecurityEventFormat::GoogleSecOpsAlert
     );
-    let row = normalize_security_event("project", "service", &high, None, 30, Some(0));
+    let row = ingested(&high, None);
     assert_eq!((row.severity_name.as_str(), row.severity_id), ("High", 4));
     assert_eq!(row.rule_name, "rq_003096_Suspicious_LLMNR_Traffic_Observed");
     assert_eq!(
@@ -323,11 +321,7 @@ fn a_detection_sent_to_the_ingest_is_read_as_the_connection_reads_it() {
 
     let named = Some(SecurityEventFormat::GoogleSecOpsAlert);
     let medium = custom_rule_detection(json!({}), json!({}));
-    let row = normalize_security_event("project", "service", &medium, named, 30, Some(0));
-    assert_eq!(row.severity_name, "Medium");
-    // Through a connection that pushes its alerts, the same.
-    let pushed = normalize_connection_event(&medium, None).map(|event| event.severity_name);
-    assert_eq!(pushed.as_deref(), Some("Medium"));
+    assert_eq!(ingested(&medium, named).severity_name, "Medium");
     assert_eq!(normalized(&medium).severity_name, "Medium");
 }
 

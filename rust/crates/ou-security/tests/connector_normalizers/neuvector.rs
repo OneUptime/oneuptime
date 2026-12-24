@@ -3,7 +3,7 @@
 //! `controller/cache/exposure.go`), read into OCSF findings and events, its runtime detections
 //! told apart from what never opens a case.
 
-use crate::support::{attribute, read};
+use crate::support::{attribute, ingested, read};
 use ou_security::connector_normalizers::neuvector::{
     format_neuvector_workload_entity, is_detection, is_neuvector_event, normalize,
     threat_patterns_compile, NeuVectorEventKind, COMPLIANCE_FINDING_CLASS_UID,
@@ -11,7 +11,7 @@ use ou_security::connector_normalizers::neuvector::{
     NEUVECTOR_WORKLOAD_ENTITY_ATTRIBUTE, PRODUCT_NAME, VENDOR_NAME,
     VULNERABILITY_FINDING_CLASS_UID,
 };
-use ou_security::event_normalizer::{normalize_security_event, SecurityEventFormat};
+use ou_security::event_normalizer::SecurityEventFormat;
 use ou_security::log_parsers::ocsf::OcsfSeverity;
 use ou_security::normalized_event::NormalizedEvent;
 use serde_json::{json, Value};
@@ -179,7 +179,7 @@ fn normalizes_a_runtime_process_profile_violation_incident_into_an_ocsf_detectio
     let payload = process_incident_webhook();
     assert!(is_neuvector_event(&read(&payload)));
     // Sniffed as NeuVector's by the ingest, with nothing named.
-    let row = normalize_security_event("project", "service", &payload, None, 30, Some(0));
+    let row = ingested(&payload, None);
     assert_eq!(
         (row.vendor_name.as_str(), row.event_uid.as_str()),
         (

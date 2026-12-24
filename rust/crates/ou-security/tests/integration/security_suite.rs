@@ -12,6 +12,8 @@ use http_body_util::{BodyExt as _, Full, Limited};
 use ou_cache::{CacheBackend, CacheError, DistributedLock as _, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_http_kit::CLUSTER_KEY_HEADER;
+use ou_security::log_parsers::helpers::parse_event_time;
+use ou_security::log_parsers::json::JsValue;
 use ou_security::*;
 use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -3051,15 +3053,14 @@ fn an_events_time_with_other_letters_in_it_is_no_time() {
         "２０２６-06-10T12:00:00Z",
     ] {
         assert_eq!(
-            ou_security::event_normalizer::parse_event_timestamp_ms(Some(&serde_json::json!(text))),
+            parse_event_time(Some(&JsValue::String(text.to_string()))),
             None,
             "{text}"
         );
     }
+    let offset = JsValue::String("2026-06-10T12:00:00.250+01:30".to_string());
     assert_eq!(
-        ou_security::event_normalizer::parse_event_timestamp_ms(Some(&serde_json::json!(
-            "2026-06-10T12:00:00.250+01:30"
-        ))),
+        parse_event_time(Some(&offset)).map(|time| time.timestamp_millis()),
         Some(1_781_087_400_250)
     );
 }
