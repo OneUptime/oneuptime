@@ -3425,8 +3425,8 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
     let _ = stop_tx.send(());
     tcp_task.await??;
 
-    // Over WebSocket, a message past the size limit ends the session, with
-    // no will to publish.
+    // Over WebSocket, the head of a message past the size limit ends the
+    // session, with no will to publish.
     let ws_app = secondary::router_with_mqtt(state, Some(Arc::clone(&broker)));
     let ws_listener = TcpListener::bind("127.0.0.1:0").await?;
     let ws_addr = ws_listener.local_addr()?;
@@ -3442,12 +3442,10 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
     let mut upgrade = [0u8; 512];
     let n = ws.read(&mut upgrade).await?;
     assert!(std::str::from_utf8(&upgrade[..n])?.contains("101 Switching Protocols"));
-    let payload = vec![0u8; secondary::MQTT_MAX_PACKET_BYTES + 1];
-    let mut frame = vec![0x82, 0x80 | 127];
-    frame.extend_from_slice(&u64::try_from(payload.len())?.to_be_bytes());
-    frame.extend_from_slice(&[0, 0, 0, 0]);
-    frame.extend_from_slice(&payload);
-    ws.write_all(&frame).await?;
+    let mut head = vec![0x82, 0x80 | 127];
+    head.extend_from_slice(&u64::try_from(secondary::MQTT_MAX_PACKET_BYTES + 1)?.to_be_bytes());
+    head.extend_from_slice(&[0, 0, 0, 0]);
+    ws.write_all(&head).await?;
     let mut rest = Vec::new();
     tokio::time::timeout(Duration::from_secs(10), ws.read_to_end(&mut rest)).await??;
     ws_task.abort();
