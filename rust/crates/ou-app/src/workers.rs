@@ -58,6 +58,7 @@ use ou_domain_platform::security_case_step_checks::{
     SecurityCaseStepCheckExecutor, CHECK_RESPONSE_STEPS_JOB, CHECK_RESPONSE_STEPS_NOW_JOB,
 };
 use ou_frontend_host::spa::ProductBrandingProvider;
+use ou_jobs::PgJobQueue;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::DashboardUrl;
 use ou_monitor::edge::KnownKeys;
@@ -268,7 +269,8 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
         pool.clone(),
         Arc::new(CoreStatusWriter::new(core_state)),
         MonitorRecords::new(pool.clone(), composition.database.service(), env)
-            .with_run_feed(composition.database.on_call_run_feed()),
+            .with_run_feed(composition.database.on_call_run_feed())
+            .with_waiting_records(PgJobQueue::new(pool.clone())),
         Arc::clone(&lock),
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
@@ -799,6 +801,10 @@ pub(crate) async fn start_with(
         ));
     }
     runtime.init_catalog(executors).await.map_err(not_started)?;
+    let message_jobs = vec![
+        Arc::clone(&monitors.incoming_request_job),
+        Arc::clone(&monitors.incoming_email_job),
+    ];
     ou_monitor::ingest_jobs::register(
         &runtime,
         &[
@@ -819,6 +825,7 @@ pub(crate) async fn start_with(
             evaluator: monitors.evaluator,
             server_monitor_job: monitors.server_monitor_job_concrete,
             incoming_email_job: monitors.incoming_email_job_concrete,
+            message_jobs,
         },
     );
     register_telemetry_monitor_evaluation(&runtime, monitors.telemetry_evaluator);

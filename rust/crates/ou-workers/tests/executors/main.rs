@@ -10,6 +10,7 @@ mod criteria_not_judged;
 mod domains;
 mod external_calendars;
 mod fixtures;
+mod given_up;
 mod health_record;
 mod kubernetes_cleanup;
 mod kubernetes_compliance;

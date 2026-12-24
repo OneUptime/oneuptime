@@ -22,7 +22,8 @@ use crate::ingest_jobs::{IngestError, IngestJob};
 use crate::monitor_keys::{MonitorKeyColumn, MonitorKeys, MonitorOfKey, PresentedKey};
 use crate::probe_behind::ProbeBehind;
 use crate::probe_store::{ACTIVE_SUBSCRIPTION_STATUSES, CONNECTED};
-use crate::records::steps_of_row;
+use crate::records::{steps_of_row, MessageKey};
+use crate::waiting_messages::{id_of_message, MessagePlace};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
@@ -30,7 +31,7 @@ use fred::types::{Expiration, SetOptions};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::PlanType;
-use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::queues::QueueName;
@@ -256,11 +257,21 @@ impl IngestJob for ServerMonitorIngestJob {
         self.apply_at(data, Utc::now()).await
     }
 
-    async fn give_up(&self, data: &Value, error: &str) {
+    async fn give_up(&self, data: &Value, error: &str) -> Result<(), JobError> {
         let found = self.monitor_of(data).await.ok().flatten();
         let monitor_id = found.map(|found| found.monitor_id);
         self.evaluator.give_up_check(monitor_id, error).await;
+        Ok(())
     }
+}
+
+/// The key or the custom name in the address that a monitor's email was sent to; none of an email
+/// that starts a workflow.
+fn address_of(data: &Value) -> Option<&str> {
+    if text_in(data, "workflowSecretKey").is_some() {
+        return None;
+    }
+    text_in(data, "customLocalPart").or_else(|| text_in(data, "secretKey"))
 }
 
 /// Processes queued Incoming Email monitor reports on `MonitorIngest`.
@@ -355,8 +366,44 @@ impl IngestJob for IncomingEmailIngestJob {
             return Ok(None);
         }
 
-        // 2. A monitor's email.
-        let retry = |error: sqlx::Error| IngestError::Retry(error.to_string());
+        // 2. A monitor's email. One that does not say when it came is like the same email sent
+        // again.
+        let is_told_apart = data.get("receivedAt").is_some();
+        let address = address_of(data).filter(|_| is_told_apart);
+        let id = address.map(|address| id_of_message(address, data));
+        self.judge(data, id.as_deref()).await
+    }
+
+    fn waits_in(&self, data: &Value) -> Option<MessagePlace> {
+        let queue = self.evaluator.records().queue()?;
+        let address = address_of(data)?;
+        let id = id_of_message(address, data);
+        Some(MessagePlace::new(queue, self.job_name(), address, id))
+    }
+
+    async fn judge_again(&self, data: &Value, id: &str) -> Result<Option<Evaluation>, IngestError> {
+        self.judge(data, Some(id)).await
+    }
+
+    async fn give_up(&self, data: &Value, error: &str) -> Result<(), JobError> {
+        // An email that starts a workflow is no check.
+        if text_in(data, "workflowSecretKey").is_some() {
+            return Ok(());
+        }
+        let found = self.monitor_of(data).await?;
+        let monitor_id = found.map(|found| found.monitor_id);
+        self.evaluator.give_up_message(monitor_id, error).await
+    }
+}
+
+impl IncomingEmailIngestJob {
+    /// Judges a monitor's email, which `id` tells from its others.
+    async fn judge(
+        &self,
+        data: &Value,
+        id: Option<&str>,
+    ) -> Result<Option<Evaluation>, IngestError> {
+        let retry = |error: sqlx::Error| IngestError::of_database(&error, error.to_string());
         let found = self.monitor_of(data).await.map_err(retry)?;
         let found =
             found.ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
@@ -394,24 +441,16 @@ impl IngestJob for IncomingEmailIngestJob {
             key,
             secrets: self.keys.secrets(),
         });
+        let address = address_of(data).unwrap_or_default();
+        let message = id.map(|id| MessageKey::of(address, id));
+        let evaluator = self.evaluator.of_message(message);
         let evaluated = OnCallPageTiming::run_with_check_received_at(
             received_at,
             now,
-            self.evaluator
-                .evaluate_incoming_email(&request, presented, now),
+            evaluator.evaluate_incoming_email(&request, presented, now),
         )
         .await;
         settle(evaluated)
-    }
-
-    async fn give_up(&self, data: &Value, error: &str) {
-        // An email that starts a workflow is no check.
-        if text_in(data, "workflowSecretKey").is_some() {
-            return;
-        }
-        let found = self.monitor_of(data).await.ok().flatten();
-        let monitor_id = found.map(|found| found.monitor_id);
-        self.evaluator.give_up_check(monitor_id, error).await;
     }
 }
 

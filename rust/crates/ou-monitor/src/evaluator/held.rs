@@ -12,7 +12,7 @@ impl PgMonitorEvaluator {
     /// `MonitorEvaluationLock.acquire`: one evaluation of a monitor at a
     /// time; a check that cannot have it in Node's window is tried again.
     /// Starts background lease renewal when a [`LockLeaseRenewer`] is configured.
-    pub(super) async fn hold_lock(
+    pub(crate) async fn hold_lock(
         &self,
         monitor_id: Uuid,
     ) -> Result<EvaluationLockGuard, EvaluationError> {
