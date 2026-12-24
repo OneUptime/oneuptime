@@ -198,7 +198,6 @@ impl WindowPlan {
         });
         Some(CountBaseline {
             window_seconds: self.window_seconds,
-            min_samples,
             is_reliable: weeks.len() >= self.weeks_needed && all.windows >= windows_needed,
             all: self.per_minute(all),
             held_something: CountStats::of(&held_something)
@@ -249,8 +248,6 @@ struct WeekCounts {
 pub(crate) struct CountBaseline {
     /// How long the window is that is judged by it.
     pub(crate) window_seconds: i64,
-    /// How many samples the condition asks for that it was read for.
-    pub(crate) min_samples: Option<f64>,
     pub(crate) all: CountStats,
     /// Of the windows that held something, when there are empty ones.
     pub(crate) held_something: Option<CountStats>,

@@ -50,9 +50,9 @@ impl StepCheck {
             }
             let filter_key = match_history_filter_key(step_id, filter);
             if let Entry::Vacant(is_matched) = check.matches.entry(filter_key) {
-                let finding =
+                let judgement =
                     judge_filter_instantaneous(ctx, step_scope, response, filter, false).await?;
-                is_matched.insert(finding.is_some());
+                is_matched.insert(judgement.is_met);
             }
         }
         Ok(check)
@@ -111,15 +111,14 @@ pub(super) async fn judge_filter_async(
     filter: &Map<String, Value>,
 ) -> Result<CheckJudgement, NotJudged> {
     if !is_judged_over_time(filter) {
-        let finding = judge_filter_instantaneous(
+        return judge_filter_instantaneous(
             ctx,
             criteria.step_scope,
             criteria.response,
             filter,
             criteria.criteria_already_in_effect,
         )
-        .await?;
-        return Ok(finding.into());
+        .await;
     }
 
     let no_checks = InMemoryMonitorSeriesReader::default();
@@ -175,7 +174,7 @@ impl OverTimeJudge<'_> {
                 | extra_check_on::SNMP_TABLE_ROW_COUNT
                 | extra_check_on::SNMP_TABLE_ROW_UNHEALTHY
         ) {
-            return Ok(self.judge_alone(self.filter).await?.into());
+            return self.judge_alone(self.filter).await;
         }
         let has_window = self.window.minutes > 0.0;
         match self.window.kind.filter(|_| has_window) {
@@ -187,7 +186,7 @@ impl OverTimeJudge<'_> {
         }
         if let Some(filter_key) = self.match_history_key() {
             if !has_window {
-                return Ok(self.judge_alone(self.filter).await?.into());
+                return self.judge_alone(self.filter).await;
             }
             let this_check = self.match_of_this_check(&filter_key).await?;
             return Ok(
@@ -198,7 +197,7 @@ impl OverTimeJudge<'_> {
         let is_measured = self.check_on != extra_check_on::DNS_RECORD_VALUE
             && metric_name_for_filter(self.filter).is_some();
         if !is_measured {
-            return Ok(self.judge_alone(self.filter).await?.into());
+            return self.judge_alone(self.filter).await;
         }
         self.judge_each_disk(Question::Values).await
     }
@@ -259,7 +258,7 @@ impl OverTimeJudge<'_> {
             None => resolve_over_time_extra_attrs(self.check_on, response, self.filter),
         };
         let Some(attributes) = attributes else {
-            return Ok(self.judge_alone(self.filter).await?.into());
+            return self.judge_alone(self.filter).await;
         };
         // Whether a server or a database is online is known from this check too, so a window
         // with too few of them does not hide that it is down
@@ -297,7 +296,7 @@ impl OverTimeJudge<'_> {
                 )))
             }
             OverTimeOutcome::NoData(_) | OverTimeOutcome::Unread => {
-                Ok(self.judge_alone(self.filter).await?.into())
+                self.judge_alone(self.filter).await
             }
         }
     }
@@ -330,12 +329,12 @@ impl OverTimeJudge<'_> {
         if is_judged_check_by_check(monitor_type, self.check_on) {
             let is_met_now = match matched {
                 Some(matched) => matched.matched,
-                None => self.judge_alone(self.filter).await?.is_some(),
+                None => self.judge_alone(self.filter).await?.is_met,
             };
             return Ok(comparison.judge_yes_or_no(is_met_now, matched.is_some()));
         }
         let finding = match comparison.filter_for_this_check(disk_path) {
-            Some(filter) => self.judge_alone(&filter).await?,
+            Some(filter) => self.judge_alone(&filter).await?.finding(),
             None => None,
         };
         Ok(comparison.judge_value(finding))
@@ -354,7 +353,7 @@ impl OverTimeJudge<'_> {
     ) -> Result<CheckMatch<'k>, NotJudged> {
         let matched = match self.criteria.check.matches.get(filter_key) {
             Some(matched) => *matched,
-            None => self.judge_alone(self.filter).await?.is_some(),
+            None => self.judge_alone(self.filter).await?.is_met,
         };
         Ok(CheckMatch {
             filter_key,
@@ -363,7 +362,7 @@ impl OverTimeJudge<'_> {
     }
 
     /// What `filter` finds on this check alone.
-    async fn judge_alone(&self, filter: &Map<String, Value>) -> Result<Option<String>, NotJudged> {
+    async fn judge_alone(&self, filter: &Map<String, Value>) -> Result<CheckJudgement, NotJudged> {
         judge_filter_instantaneous(
             self.ctx,
             self.criteria.step_scope,

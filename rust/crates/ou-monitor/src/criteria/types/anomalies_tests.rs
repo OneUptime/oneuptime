@@ -1,5 +1,7 @@
 use super::*;
 use crate::anomaly::count_stats::CountStats;
+use crate::anomaly::count_window::CountBaseline;
+use crate::anomaly::exception_history::ExceptionBaseline;
 use crate::anomaly::payload::add_baselines;
 use serde_json::json;
 
@@ -37,7 +39,7 @@ fn of_query(
             min_samples: 5.0,
         },
         hour: JudgedHour::of(at.parse()?),
-        normal,
+        normal: Normal::Known(normal),
     })
 }
 
@@ -75,12 +77,18 @@ fn metric_check(aggregation: &str, points: &[(&str, f64)], normal: &[QueryBaseli
 }
 
 fn judge_metric(check: &Value, filter_type: &str, alias: &str, options: Value) -> Option<String> {
-    let filter = json!({
-        "checkOn": "Metric Value",
-        "filterType": filter_type,
-        "metricMonitorOptions": { "metricAlias": alias, "anomalyDetection": options },
-    });
-    judge_metric_filter(monitor_type::METRICS, check, filter.as_object()?, false)
+    judgement_of_metric(check, filter_type, alias, options).finding()
+}
+
+fn judgement_of_metric(
+    check: &Value,
+    filter_type: &str,
+    alias: &str,
+    options: Value,
+) -> CheckJudgement {
+    let mut filter = count_filter("Metric Value", filter_type, options);
+    filter["metricMonitorOptions"]["metricAlias"] = json!(alias);
+    judge_metric_filter(monitor_type::METRICS, check, &filter, false)
 }
 
 const HIGH: &str = "Anomalously High";
@@ -135,12 +143,50 @@ fn a_data_point_is_judged_by_what_is_normal_at_its_own_hour() -> TestResult {
     Ok(())
 }
 
+/// #17765: what is normal and cannot be read is not the same as what is normal and is met. Any
+/// data point that is out of a range that is known is told of before.
+#[test]
+fn a_metric_whose_earlier_weeks_cannot_be_read_is_undecided() -> TestResult {
+    let (eight, nine) = ("2026-12-23T08:00:00Z", "2026-12-23T09:00:00Z");
+    let of_hour = |at: &str, normal: Normal<HourBaseline>| -> Result<_, chrono::ParseError> {
+        Ok(QueryBaseline {
+            normal,
+            ..of_query(0, at, moving(10.0, 2.0))?
+        })
+    };
+    let known = Normal::Known(moving(10.0, 2.0));
+    let points = [("08:59", 10.0), ("09:01", 10.0)];
+    let judge = |points: &[(&str, f64)], normal: &[QueryBaseline]| {
+        judgement_of_metric(&metric_check("Avg", points, normal), EITHER, "a", json!({}))
+    };
+    for (at_eight, at_nine, judgement) in [
+        (known, known, CheckJudgement::from(None)),
+        (Normal::Unread, known, unread()),
+        (known, Normal::Unread, unread()),
+        (Normal::StillLearned, Normal::Unread, unread()),
+        // What is still learned is not met, and says so when there is nothing else to say.
+        (Normal::StillLearned, Normal::StillLearned, still_learned()),
+        (Normal::StillLearned, known, CheckJudgement::from(None)),
+    ] {
+        let normal = [of_hour(eight, at_eight)?, of_hour(nine, at_nine)?];
+        assert_eq!(judge(&points, &normal), judgement, "{normal:?}");
+    }
+    assert!(!unread().is_met && unread().is_unread);
+    assert!(!still_learned().is_met && !still_learned().is_unread);
+    let normal = [of_hour(eight, Normal::Unread)?, of_hour(nine, known)?];
+    let is_out = judge(&[("08:59", 10.0), ("09:01", 50.0)], &normal);
+    assert!(is_out.is_met && is_out.message.contains("value 50 is 20.00σ above"));
+    // No data at all is what the condition says it is.
+    assert_eq!(judge(&[], &normal), None.into());
+    Ok(())
+}
+
 #[test]
 fn an_hour_that_is_still_learned_judges_nothing() -> TestResult {
     let at = "2026-12-23T09:00:00Z";
-    let learning = HourBaseline {
-        is_reliable: false,
-        ..moving(10.0, 2.0)
+    let learning = QueryBaseline {
+        normal: Normal::StillLearned,
+        ..of_query(0, at, moving(10.0, 2.0))?
     };
     // It held one value and holds it still: there is no spread to measure by.
     let unmoved = HourBaseline {
@@ -148,11 +194,7 @@ fn an_hour_that_is_still_learned_judges_nothing() -> TestResult {
         ..held_at(10.0)
     };
     let points = [("09:01", 1_000.0)];
-    for normal in [
-        vec![],
-        vec![of_query(0, at, learning)?],
-        vec![of_query(0, at, unmoved)?],
-    ] {
+    for normal in [vec![], vec![learning], vec![of_query(0, at, unmoved)?]] {
         let check = metric_check("Avg", &points, &normal);
         assert_eq!(
             judge_metric(&check, EITHER, "a", json!({})),
@@ -287,32 +329,35 @@ fn count_filter(check_on: &str, filter_type: &str, options: Value) -> Map<String
 }
 
 /// Windows of five minutes that hold 50 as a rule: 10 a minute.
-fn count_baseline(window_days: u32, min_samples: Option<f64>) -> CountBaseline {
-    CountBaseline {
-        window_seconds: 300,
-        min_samples,
-        all: CountStats {
-            windows: 24.0,
-            mean: 10.0,
-            stddev: 1.0,
-            median: 9.0,
-            median_spread: 0.5,
-        },
-        held_something: None,
-        is_reliable: true,
+fn count_baseline(window_days: u32, min_samples: Option<f64>) -> NormalCount {
+    NormalCount {
         window_days,
+        min_samples,
+        normal: Normal::Known(CountBaseline {
+            window_seconds: 300,
+            all: CountStats {
+                windows: 24.0,
+                mean: 10.0,
+                stddev: 1.0,
+                median: 9.0,
+                median_spread: 0.5,
+            },
+            held_something: None,
+            is_reliable: true,
+            window_days,
+        }),
     }
 }
 
 #[test]
 fn a_count_of_logs_or_spans_is_judged_as_so_many_a_minute() {
-    let judge = |count: f64, options: Value, baselines: &[CountBaseline]| {
+    let judge = |count: f64, options: Value, baselines: &[NormalCount]| {
         let logs = json!({ "logCount": count, "countBaselines": baselines });
         let spans = json!({ "spanCount": count, "countBaselines": baselines });
         let of_logs = judge_log_filter(&logs, &count_filter("Log Count", EITHER, options.clone()));
         let of_spans = judge_trace_filter(&spans, &count_filter("Span Count", EITHER, options));
-        assert_eq!(of_logs.is_some(), of_spans.is_some());
-        of_logs.zip(of_spans)
+        assert_eq!(of_logs.is_met, of_spans.is_met);
+        of_logs.finding().zip(of_spans.finding())
     };
     let two_weeks = [count_baseline(14, None)];
     // 13 a minute is as many as is normal.
@@ -335,7 +380,7 @@ fn a_count_of_logs_or_spans_is_judged_as_so_many_a_minute() {
         "Log count 20 over the last 300 seconds (4.00 logs/min) is 10.00σ below the same-hour \
          baseline (median 9.00 logs/min, σ 0.50, 24 samples over 14 days, sensitivity Low)."
     );
-    // Without one for its window and its number of samples, a condition learns.
+    // One that was read for another window or another number of samples does not answer.
     assert_eq!(judge(1e6, json!({}), &[]), None);
     assert_eq!(judge(1e6, json!({ "windowDays": 30 }), &two_weeks), None);
     assert_eq!(judge(1e6, json!({ "minSamples": 9 }), &two_weeks), None);
@@ -346,16 +391,62 @@ fn a_count_of_logs_or_spans_is_judged_as_so_many_a_minute() {
     // A threshold is no anomaly, and takes none.
     let mut over = count_filter("Log Count", "Greater Than", json!({}));
     over.insert("value".to_string(), json!(5));
-    assert!(judge_log_filter(&json!({ "logCount": 6 }), &over).is_some());
+    assert!(judge_log_filter(&json!({ "logCount": 6 }), &over).is_met);
+}
+
+/// #17765: nobody knows whether a count is unusual while its earlier weeks cannot be read. While
+/// there are too few of them it is not, as far as anybody can say.
+#[test]
+fn a_count_without_known_weeks_says_why_it_was_not_judged() {
+    let quiet = ExceptionBaseline::of(&[vec![0.0; 4], vec![0.0; 4]], 14, 900);
+    let one_week = ExceptionBaseline::of(&[vec![0.0; 4]], 14, 900);
+    let judge = |of_counts: Normal<CountBaseline>, of_exceptions: Normal<ExceptionBaseline>| {
+        let counts = [NormalCount {
+            normal: of_counts,
+            ..count_baseline(14, None)
+        }];
+        let exceptions = [NormalExceptions {
+            window_days: 14,
+            normal: of_exceptions,
+        }];
+        let of = |check_on: &str| count_filter(check_on, EITHER, json!({}));
+        let check = json!({
+            "logCount": 1e6, "spanCount": 1e6, "exceptionCount": 1e6,
+            "countBaselines": counts, "exceptionBaselines": exceptions,
+        });
+        [
+            judge_log_filter(&check, &of("Log Count")),
+            judge_trace_filter(&check, &of("Span Count")),
+            judge_exception_filter(&check, &of("Exception Count")),
+        ]
+    };
+    let not_known = [unread(), unread(), unread()];
+    assert_eq!(judge(Normal::Unread, Normal::Unread), not_known);
+    let learned = [still_learned(), still_learned(), still_learned()];
+    let still = judge(Normal::StillLearned, Normal::StillLearned);
+    assert_eq!(still, learned);
+    // Two weeks take two weeks: one is not enough for a count of exceptions either.
+    assert_eq!(
+        judge(Normal::StillLearned, Normal::Known(one_week)),
+        learned
+    );
+    let [.., of_exceptions] = judge(Normal::Unread, Normal::Known(quiet));
+    assert!(of_exceptions.is_met);
 }
 
 #[test]
 fn a_count_of_exceptions_is_judged_by_the_windows_of_two_weeks_at_the_least() {
-    let quiet =
-        |window_days: u32| ExceptionBaseline::of(&[vec![0.0; 4], vec![0.0; 4]], window_days, 900);
-    let judge = |count: f64, options: Value, baselines: &[ExceptionBaseline]| {
+    let quiet = |window_days: u32| {
+        let baseline = ExceptionBaseline::of(&[vec![0.0; 4], vec![0.0; 4]], window_days, 900);
+        NormalExceptions {
+            window_days,
+            normal: Normal::Known(baseline),
+        }
+    };
+    let judge = |count: f64, options: Value, baselines: &[NormalExceptions]| {
         let check = json!({ "exceptionCount": count, "exceptionBaselines": baselines });
-        judge_exception_filter(&check, &count_filter("Exception Count", HIGH, options))
+        let condition = count_filter("Exception Count", HIGH, options);
+        judge_exception_filter(&check, &condition).finding()
     };
     // Nine are few enough to be left alone.
     assert_eq!(judge(9.0, json!({}), &[quiet(14)]), None);
@@ -375,7 +466,7 @@ fn a_count_of_exceptions_is_judged_by_the_windows_of_two_weeks_at_the_least() {
     // What is not the number of exceptions has no baseline.
     let check = json!({ "newExceptionCount": 50, "exceptionBaselines": [quiet(14)] });
     let of_new = count_filter("New Exception Count", HIGH, json!({}));
-    assert_eq!(judge_exception_filter(&check, &of_new), None);
+    assert_eq!(judge_exception_filter(&check, &of_new), None.into());
 }
 
 /// A walk that found the interfaces with the share of their speed in use, and nothing for one
@@ -417,12 +508,15 @@ fn an_interface_is_judged_by_its_own_history() {
     ]
     .map(|(name, normal)| (name.to_string(), normal))
     .into();
-    let judge = |interfaces: &[(&str, f64)], filter_type: &str, scope: Option<&str>| {
+    let judgement = |interfaces: &[(&str, f64)], filter_type: &str, scope: Option<&str>| {
         judge_interface_anomaly(
             &walk(interfaces),
             &interface_filter(filter_type, scope),
             &normal,
         )
+    };
+    let judge = |interfaces: &[(&str, f64)], filter_type: &str, scope: Option<&str>| {
+        judgement(interfaces, filter_type, scope).finding()
     };
     // 88 is normal for the uplink and not for a desk's port.
     assert_eq!(judge(&[("eth0", 22.0), ("core", 88.0)], EITHER, None), None);
@@ -445,11 +539,12 @@ fn an_interface_is_judged_by_its_own_history() {
         );
         assert!(!found.contains("more interface"), "{found}");
     }
-    // One that is new, or that no history is known of, is learned.
-    assert_eq!(
-        judge(&[("new", 99.0), ("unknown", 99.0)], EITHER, None),
-        None
-    );
+    // One that is new, or that no history is known of, is learned. The log says so when there
+    // is no other.
+    let new = [("new", 99.0), ("unknown", 99.0)];
+    assert_eq!(judgement(&new, EITHER, None), still_learned());
+    let beside_a_known_one = [("new", 99.0), ("eth0", 20.0)];
+    assert_eq!(judgement(&beside_a_known_one, EITHER, None), None.into());
     // One without a name has its history too.
     assert_eq!(
         judge(&[("", 50.0)], HIGH, None).as_deref(),
@@ -484,7 +579,7 @@ fn a_device_that_is_busy_everywhere_names_a_few_of_its_interfaces() {
         .map(|name| (name.clone(), moving(10.0, 1.0)))
         .collect();
     let found = judge_interface_anomaly(&walk(&interfaces), &interface_filter(HIGH, None), &normal);
-    let found = found.unwrap_or_default();
+    let found = found.message;
     assert!(
         found.starts_with("SNMP interface port8 utilization 98.00% is 88.00σ"),
         "{found}"
