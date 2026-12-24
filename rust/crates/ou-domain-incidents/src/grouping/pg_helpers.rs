@@ -535,6 +535,8 @@ pub(super) struct AttachMembersParams<'a> {
 #[derive(Debug)]
 pub(super) struct AddedMembers {
     ids: Vec<Uuid>,
+    /// The records they are of, in the same order.
+    record_ids: Vec<Uuid>,
     episode_id: Uuid,
     /// The records that did not point at the episode before.
     moved: Vec<Uuid>,
@@ -542,6 +544,8 @@ pub(super) struct AddedMembers {
     /// texts that follow the count: Node starts no workflow for those when records come
     /// (`countIncidentsAdded`, `countAlertsAdded`).
     episode_columns: Vec<&'static str>,
+    /// The entries of the records' own feed that say which episode they joined, and its table.
+    joined_entries: Option<(&'static str, Vec<Uuid>)>,
 }
 
 impl std::ops::Deref for AddedMembers {
@@ -572,9 +576,11 @@ pub(super) async fn attach_members_in_tx(
     };
     let mut added = AddedMembers {
         ids: Vec::with_capacity(record_ids.len()),
+        record_ids: Vec::with_capacity(record_ids.len()),
         episode_id,
         moved: Vec::new(),
         episode_columns: Vec::new(),
+        joined_entries: None,
     };
     for &rec_id in record_ids {
         let member_id: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -607,7 +613,10 @@ pub(super) async fn attach_members_in_tx(
         .fetch_optional(&mut **tx)
         .await
         .map_err(pg_err("grouping"))?;
-        added.ids.extend(member_id);
+        if let Some(member_id) = member_id {
+            added.ids.push(member_id);
+            added.record_ids.push(rec_id);
+        }
 
         let is_moved: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "{rec_table}" r
@@ -883,6 +892,11 @@ pub(super) struct RuleHandOver {
 /// (`GROUPING_RULE_ADDITIONS_KEY`).
 pub const GROUPING_RULE_ADDITIONS_KEY: &str = "groupingRuleAdditions";
 
+/// How many milliseconds after each other the entries are dated that the feed of an episode opens
+/// with, when a grouping rule opens it: that it was created, by which rule, and the records it was
+/// opened with. The Dashboard sorts a feed by its dates alone.
+pub(crate) const OPENING_ENTRIES_APART_MS: i64 = 1;
+
 impl RuleHandOver {
     pub(super) async fn read(
         tx: &mut Transaction<'_, Postgres>,
@@ -1156,16 +1170,12 @@ pub(super) async fn raise_to_severity_of(
     Ok(())
 }
 
-/// Announces the members the engine put in an episode as their creates would have, and what that
-/// changed in the records and the episode, then lets the one entry that names them all be written
-/// (`addIncidentsGroupedByRule`).
+/// Announces the members the engine put in an episode as their creates would have, with what that
+/// changed in the records and the episode, and what the records' feeds say of it since.
 pub(super) async fn announce_members(
     service: &PgService,
-    pool: &PgPool,
     meta: PgEpisodeMeta,
-    project_id: Uuid,
     added: &AddedMembers,
-    post: Option<JobWithRecord>,
 ) {
     service
         .announce_update(meta.rec_table, &added.moved, &[meta.ep_col])
@@ -1180,62 +1190,92 @@ pub(super) async fn announce_members(
             .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
         announce(service, meta.member_table, member_id, create_by).await;
     }
-    let Some(post) = post else {
-        return;
-    };
-    if let Err(error) = post.let_go(pool).await {
-        tracing::warn!(
-            post = %post.idempotency_key,
-            %project_id,
-            error = %error,
-            "the entry that names the records a grouping rule added to an episode is written later"
-        );
+    if let Some((feed, entries)) = &added.joined_entries {
+        service.announce_insert(feed, entries).await;
     }
 }
 
-/// How long the entry that names the records waits for what comes before it in the episode's feed,
-/// should this server stop.
-const MEMBERS_ADDED_POST_HELD_FOR: std::time::Duration = std::time::Duration::from_secs(45);
-
-/// Queues the one entry that names the records the engine put in an episode, with them
-/// (`EpisodeMembersAddedPost`); [`announce_members`] lets it be written.
-pub(super) async fn queue_members_added_post_in_tx(
+/// Writes in the feed of each record that the engine put in an episode which one it joined, and has
+/// the episode's feed and channels told of them at `added_at`, together with those that follow
+/// within seconds (`EpisodeMembersAddedPost`). All of it is there once `tx` is committed, whatever
+/// becomes of this server.
+pub(super) async fn tell_members_added_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     meta: PgEpisodeMeta,
     project_id: Uuid,
-    episode_id: Uuid,
-    member_ids: &[Uuid],
-) -> Result<Option<JobWithRecord>, DomainError> {
-    if member_ids.is_empty() {
-        return Ok(None);
+    added: &mut AddedMembers,
+    added_at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    if added.is_empty() {
+        return Ok(());
     }
-    let record_ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "{rec_col}" FROM "{members}"
-           WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2 AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC"#,
-        rec_col = meta.rec_col,
-        members = meta.member_table,
-    )))
-    .bind(member_ids)
-    .bind(project_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(pg_err("grouping"))?;
-    let record_ids: Vec<String> = record_ids.iter().map(Uuid::to_string).collect();
+    write_joined_entries_in_tx(tx, meta, added).await?;
+    let record_ids: Vec<String> = added.record_ids.iter().map(Uuid::to_string).collect();
     let member_type = match meta.kind {
         EpisodeKind::Incident => "Incident",
         EpisodeKind::Alert => "Alert",
     };
-    let mut post = episode_members_added_post(
+    gather_episode_members_added_post(
+        tx,
         &project_id.to_string(),
         member_type,
-        &episode_id.to_string(),
+        &added.episode_id.to_string(),
         &record_ids,
-        None,
-    );
-    post.held_for = MEMBERS_ADDED_POST_HELD_FOR;
-    post.queue_on(tx).await.map_err(pg_err("grouping"))?;
-    Ok(Some(post))
+        added_at,
+    )
+    .await
+    .map_err(pg_err("grouping"))
+}
+
+/// Writes in the feed of each of the records `added` which episode it joined.
+async fn write_joined_entries_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    meta: PgEpisodeMeta,
+    added: &mut AddedMembers,
+) -> Result<(), DomainError> {
+    let episode: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT to_jsonb(e) FROM (
+               SELECT "episodeNumber", "episodeNumberWithPrefix", "title", "isPrivate"
+               FROM "{ep_table}" WHERE "_id" = $1
+           ) e"#,
+        ep_table = meta.ep_table,
+    )))
+    .bind(added.episode_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(pg_err("grouping"))?;
+    let entry = episode
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|episode| joined_entry(meta.ep_type, episode));
+    let Some(entry) = entry else {
+        return Ok(());
+    };
+    let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{feed}"
+           ("_id", "version", "projectId", "{record_column}", "{event_type_column}",
+            "feedInfoInMarkdown", "displayColor", "postedAt",
+            "createdByActorType", "createdAt", "updatedAt")
+           SELECT gen_random_uuid(), 1, m."projectId", m."{rec_col}", $2, $3, $4, m."addedAt",
+                  'System', NOW(), NOW()
+           FROM "{members}" m
+           WHERE m."_id" = ANY($1::uuid[]) AND m."deletedAt" IS NULL
+           RETURNING "_id""#,
+        feed = entry.feed.table,
+        record_column = entry.feed.record_column,
+        event_type_column = entry.feed.event_type_column,
+        rec_col = meta.rec_col,
+        members = meta.member_table,
+    )))
+    .bind(&added.ids)
+    .bind(entry.event_type)
+    .bind(&entry.markdown)
+    .bind(entry.display_color)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(pg_err("grouping"))?;
+    added.joined_entries = Some((entry.feed.table, ids));
+    Ok(())
 }
 
 /// What an incident episode's reopen by its grouping rule says in its state timeline (Node's

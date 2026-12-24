@@ -254,7 +254,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
 
     if let Some(candidate) = active_ep {
         let ep_id = candidate.0;
-        let (added, flapping) = attach_candidate_and_eval_flapping_in_tx(
+        let (mut added, flapping) = attach_candidate_and_eval_flapping_in_tx(
             &mut tx,
             meta,
             CandidateMemberAttach {
@@ -267,10 +267,10 @@ pub async fn group_record_in_postgres_with_grouping_options(
             candidate,
         )
         .await?;
-        let post = queue_members_added_post_in_tx(&mut tx, meta, project_id, ep_id, &added).await?;
+        tell_members_added_in_tx(&mut tx, meta, project_id, &mut added, now).await?;
         tx.commit().await.map_err(pg_err("grouping"))?;
         locks.release().await;
-        announce_members(service, pool, meta, project_id, &added, post).await;
+        announce_members(service, meta, &added).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
         // An episode that could not be raised pages for less than it holds: the record pages for
         // itself then, and its create goes on until the episode is raised.
@@ -302,7 +302,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
     //     no episode is left resolved with an active member or raced by auto-resolve (#13596).
     if let Some(candidate) = reopen_ep {
         let ep_id = candidate.0;
-        let (added, flapping) = attach_candidate_and_eval_flapping_in_tx(
+        let (mut added, flapping) = attach_candidate_and_eval_flapping_in_tx(
             &mut tx,
             meta,
             CandidateMemberAttach {
@@ -316,7 +316,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
         )
         .await?;
 
-        let post = queue_members_added_post_in_tx(&mut tx, meta, project_id, ep_id, &added).await?;
+        tell_members_added_in_tx(&mut tx, meta, project_id, &mut added, now).await?;
         tx.commit().await.map_err(pg_err("grouping"))?;
         let created_state_id = states
             .iter()
@@ -339,7 +339,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
             _ => false,
         };
         locks.release().await;
-        announce_members(service, pool, meta, project_id, &added, post).await;
+        announce_members(service, meta, &added).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
         // Before its policies run again: which of them do follows its severity.
         if !added.is_empty() {
@@ -420,13 +420,14 @@ async fn open_episode(
         rule,
         subject,
         rec_extra,
+        now,
         ..
     } = input;
     let OpenedEpisode {
         id: new_episode_id,
         handed_over,
         privacy,
-        added,
+        mut added,
         member_count,
     } = create_pg_episode_in_tx(&mut tx, meta, input).await?;
 
@@ -452,8 +453,8 @@ async fn open_episode(
     if let Some(job) = &follow_up {
         job.queue_on(&mut tx).await.map_err(pg_err("grouping"))?;
     }
-    let post =
-        queue_members_added_post_in_tx(&mut tx, meta, project_id, new_episode_id, &added).await?;
+    let added_at = now + Duration::milliseconds(OPENING_ENTRIES_APART_MS * 2);
+    tell_members_added_in_tx(&mut tx, meta, project_id, &mut added, added_at).await?;
 
     tx.commit().await.map_err(pg_err("grouping"))?;
     locks.release().await;
@@ -469,7 +470,7 @@ async fn open_episode(
             );
         }
     }
-    announce_members(service, pool, meta, project_id, &added, post).await;
+    announce_members(service, meta, &added).await;
 
     Ok((
         GroupingOutcome::CreatedEpisode {
