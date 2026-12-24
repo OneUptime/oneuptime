@@ -1129,6 +1129,28 @@ fn mattermost_note_open_submit_action(action_id: &str) -> Option<(ChatRecordKind
     }
 }
 
+/// Where the project's Mattermost is, and the token of its bot there.
+async fn mattermost_of(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Option<(String, String)> {
+    let row: Option<(String, Value)> = sqlx::query_as(
+        r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
+           FROM "WorkspaceProjectAuthToken"
+           WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
+           ORDER BY "updatedAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (auth_token, misc) = row?;
+    let (server_url, access_token, _, _) = parse_mattermost_connection(state, &auth_token, &misc)?;
+    Some((server_url, access_token))
+}
+
 /// `/mattermost/interactive`: verifies HMAC-signed `context`, resolves the acting OneUptime
 /// member via `WorkspaceUserAuthToken` in a project connected to the verified Mattermost team,
 /// executes the record state transition or opens an interactive Add Note dialog via `PgService`
@@ -1217,19 +1239,8 @@ pub(in super::super) async fn mattermost_interactive(
                 }))
                 .into_response();
             };
-            let row: Option<(String, Value)> = sqlx::query_as(
-                r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
-                   FROM "WorkspaceProjectAuthToken"
-                   WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
-                   ORDER BY "updatedAt" DESC LIMIT 1"#,
-            )
-            .bind(member.project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-            let Some((server_url, access_token, _, _)) =
-                row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc))
+            let Some((server_url, access_token)) =
+                mattermost_of(&state, pool, member.project_id).await
             else {
                 return Json(json!({ "ephemeral_text": MATTERMOST_NOT_CONNECTED_MESSAGE }))
                     .into_response();
@@ -1355,19 +1366,7 @@ pub(in super::super) async fn mattermost_interactive(
             }))
             .into_response();
         };
-        let row: Option<(String, Value)> = sqlx::query_as(
-            r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
-               FROM "WorkspaceProjectAuthToken"
-               WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
-               ORDER BY "updatedAt" DESC LIMIT 1"#,
-        )
-        .bind(member.project_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        let Some((server_url, access_token, _, _)) =
-            row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc))
+        let Some((server_url, access_token)) = mattermost_of(&state, pool, member.project_id).await
         else {
             return Json(json!({ "ephemeral_text": MATTERMOST_NOT_CONNECTED_MESSAGE }))
                 .into_response();
