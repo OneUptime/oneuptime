@@ -1032,7 +1032,6 @@ pub(crate) async fn record_seen_for_tool_result(
 mod tests {
     use std::sync::Arc;
 
-    use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
     use ou_db_pg::{
         InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
         UserTenantAccessPermission,
@@ -1418,9 +1417,10 @@ mod tests {
             public_origin: None,
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             is_outside_chat: false,
-            run_feed: OnCallRunFeedRelay::default(),
             code_tasks: None,
             enterprise_features: None,
+            page: None,
+            project_llm: None,
         };
 
         // 1. query_workflows without includeSteps -> None; with includeSteps (list) -> array of 2.

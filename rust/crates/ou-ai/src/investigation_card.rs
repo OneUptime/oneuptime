@@ -48,18 +48,19 @@ use crate::investigation_report::{
     MAX_INVESTIGATION_EVENTS, TERMINAL_RUN_STATUSES,
 };
 use crate::investigation_start::{
-    enqueue_investigation, first_monitor_id, has_investigation_run, set_wait, Admission,
-    InvestigationStarter, InvestigationToQueue,
+    enqueue_investigation, has_investigation_run, Admission, InvestigationStarter,
+    InvestigationToQueue,
 };
 use crate::pipelines::{authenticate_user, AiState};
 use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
-use crate::run_queue::{
-    DAILY_BUDGET_EXHAUSTED, INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING,
-};
 use crate::toolbox::ProjectScopedToolExecutor;
-use crate::usage::AutonomousBudgetStatus;
 use crate::AiError;
+
+mod start;
+
+pub(crate) use start::start_asked_for;
+use start::{refuse_what_would_not_run, start_waiting_now};
 
 /// Plain-text rows the evidence route answers are clipped to this (`MAX_EVIDENCE_TEXT_LENGTH`).
 const MAX_EVIDENCE_TEXT_LENGTH: usize = 20_000;
@@ -131,7 +132,7 @@ const INVESTIGATION_NOT_STARTED: AiRunRefusal = AiRunRefusal {
     code: "investigation_not_started",
     message: "The investigation could not be started. Try again in a moment.",
 };
-const INVESTIGATION_NOT_QUEUED: AiRunRefusal = AiRunRefusal {
+pub(crate) const INVESTIGATION_NOT_QUEUED: AiRunRefusal = AiRunRefusal {
     code: "investigation_not_queued",
     message: "The investigation could not start: the project may have reached its daily AI limit, which resets at midnight UTC. Try again later.",
 };
@@ -1623,67 +1624,6 @@ async fn subject_viewer_may_investigate(
     Ok((viewer, kind, subject_id, pool))
 }
 
-/// The refusal of what stops OneUptime AI (`INVESTIGATION_NOT_STARTED_REFUSALS`). Automatic
-/// investigation being off does not: this is someone asking.
-fn disabled_refusal(code: &str) -> Option<AiRunRefusal> {
-    match code {
-        "ai_disabled" => Some(AI_OFF),
-        PROVIDER_MISSING => Some(NO_PROVIDER_TO_INVESTIGATE),
-        INSUFFICIENT_AI_BALANCE => Some(AI_CREDITS_USED_UP),
-        PROJECT_DAILY_LIMIT_REACHED => Some(DAILY_LIMIT_REACHED),
-        _ => None,
-    }
-}
-
-/// The refusal of a record's own daily token limit (`getRecordAiTokenLimitRefusal`): a limit
-/// of 0 pauses the work until it is raised, and waiting for midnight does not lift it.
-fn token_limit_refusal(kind: SubjectKind, budget: Option<&AutonomousBudgetStatus>) -> AiRunRefusal {
-    let is_paused = budget
-        .and_then(|budget| budget.limit_in_tokens)
-        .is_some_and(|limit| limit <= 0);
-    match (kind, is_paused) {
-        (SubjectKind::Incident, true) => INCIDENT_TOKEN_LIMIT_PAUSED,
-        (SubjectKind::Incident, false) => INCIDENT_TOKEN_LIMIT_USED_UP,
-        (SubjectKind::Alert, true) => ALERT_TOKEN_LIMIT_PAUSED,
-        (SubjectKind::Alert, false) => ALERT_TOKEN_LIMIT_USED_UP,
-    }
-}
-
-/// Refuses what would not run now: what stops OneUptime AI for the project, then the record's
-/// own daily token limit. `otherwise` is said for a limit that could not be read.
-async fn refuse_what_would_not_run(
-    state: &AiState,
-    pool: &PgPool,
-    project_id: Uuid,
-    kind: SubjectKind,
-    subject_id: Uuid,
-    otherwise: AiRunRefusal,
-) -> Result<(), CardError> {
-    let starter = starter(state, pool);
-    match starter
-        .disabled_code(project_id, kind.rule_entity(), subject_id)
-        .await
-    {
-        Ok(Some(code)) => {
-            if let Some(refusal) = disabled_refusal(code) {
-                return Err(refusal.into());
-            }
-        }
-        Ok(None) => {}
-        Err(err) => tracing::error!("AI: could not read what stops OneUptime AI: {err}"),
-    }
-    match starter
-        .cost_gate(project_id, kind.rule_entity(), subject_id)
-        .await
-    {
-        None => Ok(()),
-        Some(skip) if skip.code == DAILY_BUDGET_EXHAUSTED => {
-            Err(token_limit_refusal(kind, skip.budget.as_ref()).into())
-        }
-        Some(skip) => Err(disabled_refusal(skip.code).unwrap_or(otherwise).into()),
-    }
-}
-
 /// `POST /ai-investigation/try-again`: the subject's investigation queued again after its last
 /// one did not finish (`InvestigationTryAgain.tryAgain`). Answers `{ runId }`.
 pub async fn investigation_try_again(
@@ -1706,8 +1646,7 @@ pub async fn investigation_try_again(
     let llm_provider_id =
         picked_llm_provider_id(&pool, viewer.tenant, kind.rule_entity(), subject_id).await;
     refuse_what_would_not_run(
-        &state,
-        &pool,
+        &starter(&state, &pool),
         viewer.tenant,
         kind,
         subject_id,
@@ -1771,52 +1710,14 @@ pub async fn investigation_investigate_now(
             .into(),
         );
     };
-    let llm_provider_id =
-        picked_llm_provider_id(&pool, viewer.tenant, kind.rule_entity(), subject_id).await;
-    refuse_what_would_not_run(
-        &state,
-        &pool,
+    let run_id = start_waiting_now(
+        &starter(&state, &pool),
         viewer.tenant,
         kind,
         subject_id,
-        INVESTIGATION_NOT_STARTED,
+        wait,
     )
     .await?;
-    let queued = enqueue_investigation(
-        &pool,
-        InvestigationToQueue {
-            project_id: viewer.tenant,
-            entity: kind.rule_entity(),
-            subject_id,
-            llm_provider_id,
-            monitor_id: first_monitor_id(&pool, viewer.tenant, kind.rule_entity(), subject_id)
-                .await,
-            rule_wait_minutes: Some(wait.wait_minutes),
-            admission: Admission::NoRunAtAll,
-        },
-    )
-    .await;
-    let run_id = match queued {
-        Ok(Some(run_id)) => run_id,
-        Ok(None) => return Err(ALREADY_INVESTIGATED.into()),
-        Err(err) => {
-            tracing::error!(
-                "AI: could not start the waiting investigation of {} {subject_id} now: {err}",
-                kind.name()
-            );
-            return Err(INVESTIGATION_NOT_STARTED.into());
-        }
-    };
-    // No longer waiting, while it still waits until the time read.
-    set_wait(
-        &pool,
-        viewer.tenant,
-        kind.rule_entity(),
-        subject_id,
-        Some(wait.wait_until),
-        None,
-    )
-    .await;
     Ok(Json(json!({ "runId": run_id.to_string() })))
 }
 

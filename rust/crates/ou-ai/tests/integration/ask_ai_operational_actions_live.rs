@@ -242,6 +242,7 @@ impl OpsHarness {
             &mut hooks,
             &ou_model_hooks::ModelHookDeps::new().with_postgres(pool.clone()),
         )?;
+        crate::record_defaults::register(&mut hooks, &pool)?;
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
@@ -459,8 +460,8 @@ async fn operational_actions_pause_in_ask_for_approval_execute_on_approve_and_in
     .execute(&h.pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "declaredAt")
-           VALUES ($1, 1, $2, 'Primary DB spike', $3, $4, $5, NOW())"#,
+        r#"INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "declaredAt", "incidentNumber", "incidentNumberWithPrefix")
+           VALUES ($1, 1, $2, 'Primary DB spike', $3, $4, $5, NOW(), 7, 'INC-7')"#,
     )
     .bind(incident_id)
     .bind(h.project)
@@ -504,12 +505,13 @@ async fn operational_actions_pause_in_ask_for_approval_execute_on_approve_and_in
     assert_eq!(pending.len(), 2, "{pending:?}");
     assert_eq!(pending[0]["toolName"], "acknowledge_incident");
     assert_eq!(pending[0]["status"], "Pending");
-    assert_eq!(
-        pending[0]["title"],
-        format!("Acknowledge incident {incident_id}")
-    );
+    // The person is asked about records by the names they know them by.
+    assert_eq!(pending[0]["title"], "Acknowledge incident INC-7");
     assert_eq!(pending[1]["toolName"], "create_incident_note");
-    assert_eq!(pending[1]["title"], "Add internal note to incident");
+    assert_eq!(
+        pending[1]["title"],
+        "Add private internal note to incident INC-7"
+    );
     let notes_before: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1"#,
     )
@@ -586,7 +588,7 @@ async fn operational_actions_pause_in_ask_for_approval_execute_on_approve_and_in
     assert_eq!(item["engine"], json!("AskAi"));
     assert_eq!(
         item["title"],
-        json!(format!("Page on-call policy {policy_id}"))
+        json!("Page on-call policy \"Primary SRE\" for incident INC-7")
     );
     assert_eq!(item["canCurrentUserApprove"], json!(true), "{item}");
     let (decide_status, decided) = h
