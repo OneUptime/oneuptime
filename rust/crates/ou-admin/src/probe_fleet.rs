@@ -2,7 +2,7 @@
 //! release's `probeFleetFindings`): the check `probe-fleet`.
 //!
 //! Each copy - replica - of a probe reports how it runs as it checks in, and
-//! the server keeps each copy's last report for five minutes in Valkey
+//! the server keeps each copy's last report for five minutes in its cache
 //! (`probe-replica-diagnostics:<probeId>`, `ou_ingest::probe_heartbeat`).
 //! OneUptime Health reads those of every connected global probe, as the Node
 //! release's `ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics` did,
@@ -30,7 +30,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, CacheStructures};
 use ou_config::setup::InstallKind;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -366,7 +366,7 @@ fn is_inverted_batching(workers: u64, fetch_limit: u64) -> bool {
     workers > INVERTED_BATCHING_MIN_WORKERS && fetch_limit < INVERTED_BATCHING_MAX_FETCH_LIMIT
 }
 
-/// `parseProbeReplicaDiagnostics`: a copy's report as kept in Valkey, read
+/// `parseProbeReplicaDiagnostics`: a copy's report as kept in the cache, read
 /// strictly; none when it is no object or names no copy.
 pub fn parse_replica(raw: &Value, now: DateTime<Utc>) -> Option<ReplicaDiagnostics> {
     let record: &Map<String, Value> = raw.as_object()?;
@@ -429,7 +429,7 @@ fn heard_at(replica: &ReplicaDiagnostics) -> DateTime<Utc> {
     replica.received_at.unwrap_or(replica.reported_at)
 }
 
-/// A probe's copies' reports as kept in Valkey, read: those heard from in
+/// A probe's copies' reports as kept in the cache, read: those heard from in
 /// the last five minutes, by hostname (`getProbeReplicaDiagnostics`).
 pub fn replicas_of(
     entries: &HashMap<String, String>,
@@ -557,7 +557,7 @@ pub fn disagreement_of_minutes(minutes: &[HashMap<String, String>]) -> Option<Di
 /// One probe's copies' reports, and its checks' counts of the window
 /// (`getProbeReplicaDiagnostics`, `getDisagreement`).
 async fn read_probe(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     id: uuid::Uuid,
     name: Option<String>,
     now: DateTime<Utc>,
@@ -569,8 +569,8 @@ async fn read_probe(
         .collect();
     let diagnostics_key = format!("{DIAGNOSTICS_KEY_PREFIX}{probe_id}");
     let (entries, minutes) = tokio::join!(
-        valkey.hash_entries(&diagnostics_key),
-        futures::future::try_join_all(minute_keys.iter().map(|key| valkey.hash_entries(key))),
+        cache.hash_entries(&diagnostics_key),
+        futures::future::try_join_all(minute_keys.iter().map(|key| cache.hash_entries(key))),
     );
     let replicas = replicas_of(&entries.map_err(|err| err.to_string())?, now);
     let minutes = minutes.map_err(|err| err.to_string())?;
@@ -587,11 +587,11 @@ async fn read_probe(
 }
 
 /// Reads every connected global probe's copies and counts, so many probes
-/// at once (`readProbeFleetDiagnostics`). A read Valkey refuses fails the
+/// at once (`readProbeFleetDiagnostics`). A read the cache refuses fails the
 /// check, where Node's said nothing of that probe.
 pub async fn read_probe_fleet(
     pool: &PgPool,
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     now: DateTime<Utc>,
 ) -> Result<Vec<FleetProbe>, String> {
     let probes: Vec<(uuid::Uuid, Option<String>)> = sqlx::query_as(
@@ -610,7 +610,7 @@ pub async fn read_probe_fleet(
         let read = futures::future::try_join_all(
             chunk
                 .iter()
-                .map(|(id, name)| read_probe(valkey, *id, name.clone(), now)),
+                .map(|(id, name)| read_probe(cache, *id, name.clone(), now)),
         )
         .await?;
         fleet.extend(read);

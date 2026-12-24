@@ -9,8 +9,8 @@
 //! `maxmemory`. Its senders are answered 429 or `RESOURCE_EXHAUSTED` and
 //! retry later.
 //!
-//! While a process refuses anything it writes what, as a snapshot, to
-//! Valkey, where it lasts a minute unless the process writes again or takes
+//! While a process refuses anything it writes what, as a snapshot, to the
+//! server's cache, where it lasts a minute unless the process writes again or takes
 //! it back ([`TelemetryIngestRefusalsFleet`]), under the Node release's keys
 //! and in its shape, so what either release wrote is read. A process that
 //! refuses nothing writes nothing.
@@ -48,11 +48,12 @@
 //!   share, and `telemetry-refused-buffer-more-projects` counts the rest.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ou_cache::{CacheBackend, CacheError, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheError, CacheStructures};
 use ou_config::setup::InstallKind;
 use serde::Serialize;
 use serde_json::Value;
@@ -363,21 +364,29 @@ pub fn this_process_name() -> String {
 
 /// What each process that takes telemetry refuses, where OneUptime Health
 /// reads it (`TelemetryIngestRefusalsFleet`).
-#[derive(Debug)]
 pub struct TelemetryIngestRefusalsFleet {
-    valkey: Arc<ValkeyCacheBackend>,
+    cache: Arc<dyn CacheBackend>,
     process: String,
     keys: TelemetryRefusalsKeys,
-    /// Whether this process's snapshot may be in Valkey: it took nothing
+    /// Whether this process's snapshot may be in the cache: it took nothing
     /// back since it last wrote.
     has_written: AtomicBool,
 }
 
+impl fmt::Debug for TelemetryIngestRefusalsFleet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TelemetryIngestRefusalsFleet")
+            .field("process", &self.process)
+            .field("keys", &self.keys)
+            .finish_non_exhaustive()
+    }
+}
+
 impl TelemetryIngestRefusalsFleet {
-    /// The fleet in `valkey`, as this process writes and reads it.
-    pub fn new(valkey: Arc<ValkeyCacheBackend>) -> Self {
+    /// The fleet in `cache`, as this process writes and reads it.
+    pub fn new(cache: impl CacheBackend + 'static) -> Self {
         Self {
-            valkey,
+            cache: Arc::new(cache),
             process: this_process_name(),
             keys: TelemetryRefusalsKeys::default(),
             has_written: AtomicBool::new(false),
@@ -415,18 +424,18 @@ impl TelemetryIngestRefusalsFleet {
             if is_refusing {
                 let value = serde_json::to_string(&Written::of(write, &self.process))
                     .map_err(|err| CacheError::Backend(err.to_string()))?;
-                self.valkey
+                self.cache
                     .set(&key, value, TELEMETRY_INGEST_REFUSALS_TTL)
                     .await?;
                 self.has_written.store(true, Ordering::SeqCst);
-                self.valkey
+                self.cache
                     .set_add_with_expiry(&self.keys.index, &self.process, INDEX_TTL)
                     .await?;
                 return Ok(());
             }
-            self.valkey.delete(&key).await?;
+            self.cache.delete(&key).await?;
             self.has_written.store(false, Ordering::SeqCst);
-            self.valkey
+            self.cache
                 .set_remove(&self.keys.index, std::slice::from_ref(&self.process))
                 .await
         }
@@ -441,9 +450,9 @@ impl TelemetryIngestRefusalsFleet {
 
     /// What every process that refuses anything wrote in the last minute,
     /// each read strictly (`readSnapshots`). The names of processes whose
-    /// snapshot Valkey dropped are taken out of the set as they are found.
+    /// snapshot the cache dropped are taken out of the set as they are found.
     pub async fn read_snapshots(&self) -> Result<Vec<TelemetryIngestRefusalsSnapshot>, CacheError> {
-        let processes = self.valkey.set_members(&self.keys.index).await?;
+        let processes = self.cache.set_members(&self.keys.index).await?;
         if processes.is_empty() {
             return Ok(Vec::new());
         }
@@ -451,7 +460,7 @@ impl TelemetryIngestRefusalsFleet {
             .iter()
             .map(|process| self.keys.of_process(process))
             .collect();
-        let values = self.valkey.get_many(&keys).await?;
+        let values = self.cache.get_many(&keys).await?;
         let mut snapshots = Vec::new();
         let mut dropped = Vec::new();
         for (index, process) in processes.into_iter().enumerate() {
@@ -466,9 +475,9 @@ impl TelemetryIngestRefusalsFleet {
                 }
             }
         }
-        if let Err(err) = self.valkey.set_remove(&self.keys.index, &dropped).await {
+        if let Err(err) = self.cache.set_remove(&self.keys.index, &dropped).await {
             // Taken out at the next read.
-            tracing::debug!(error = %err, "Could not forget the processes whose refusals Valkey dropped.");
+            tracing::debug!(error = %err, "Could not forget the processes whose refusals the cache dropped.");
         }
         Ok(snapshots)
     }
