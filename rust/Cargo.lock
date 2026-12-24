@@ -5134,6 +5134,7 @@ version = "18.8.0"
 dependencies = [
  "log",
  "reqwest",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
