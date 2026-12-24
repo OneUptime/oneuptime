@@ -13,6 +13,7 @@ use client_sessions::{turns_true, ClientKey, ClientSession, ClientSessions};
 use last_will::{LastWill, SignIn};
 use lines_per_minute::LinesPerMinute;
 use ou_cache::{LocalCacheBackend, ServerCache};
+use ou_runtime::listen::listen;
 use ou_telemetry::auth::{
     browser_key_surface_refusal_message, mobile_key_surface_refusal_message,
     DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
@@ -57,7 +58,7 @@ const SIGN_INS_KEPT_WITHOUT_CACHE: u64 = 10_000;
 pub struct MqttTcpConfig {
     /// Whether the MQTT TCP broker should bind and accept connections (`MQTT_INGEST_ENABLED`, default `true`).
     pub enabled: bool,
-    /// Bind host (default `"0.0.0.0"`).
+    /// Bind host (default: every address, IPv4 and IPv6).
     pub bind_host: String,
     /// TCP port (`MQTT_INGEST_PORT`, default `1883`).
     pub port: u16,
@@ -69,7 +70,7 @@ impl Default for MqttTcpConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            bind_host: "0.0.0.0".to_string(),
+            bind_host: ou_config::EVERY_ADDRESS.to_string(),
             port: DEFAULT_MQTT_INGEST_PORT,
             max_connections: DEFAULT_MQTT_MAX_CONNECTIONS,
         }
@@ -104,7 +105,7 @@ impl MqttTcpConfig {
         }
         Self {
             enabled,
-            bind_host: "0.0.0.0".to_string(),
+            bind_host: ou_config::EVERY_ADDRESS.to_string(),
             port,
             max_connections,
         }
@@ -941,8 +942,7 @@ impl MqttBroker {
         if !config.enabled {
             return Ok(None);
         }
-        let bind_addr = format!("{}:{}", config.bind_host, config.port);
-        let listener = TcpListener::bind(&bind_addr).await?;
+        let listener = listen(&config.bind_host, config.port).await?;
         let local_addr = listener.local_addr()?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         let broker = Arc::clone(&self);

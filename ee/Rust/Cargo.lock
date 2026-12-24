@@ -4879,6 +4879,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "socket2 0.6.7",
  "tokio",
  "tracing",
  "tracing-subscriber",

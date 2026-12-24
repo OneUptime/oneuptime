@@ -20,6 +20,7 @@ use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
 use ou_db_ch::ReleaseTables;
 use ou_notifications::email_logos;
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
+use ou_runtime::listen::{address, listen};
 use ou_runtime::requests::AtWork;
 use ou_runtime::{
     init_tracing, GateState, GracefulShutdownBudget, LogOutput, LogStream, RuntimeState,
@@ -565,7 +566,12 @@ async fn serve_http(
     loop {
         let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
-                Ok((stream, peer)) => (stream, peer),
+                // A client that comes over IPv4 is told by its IPv4 address, also where the port
+                // takes both.
+                Ok((stream, peer)) => (
+                    stream,
+                    SocketAddr::new(peer.ip().to_canonical(), peer.port()),
+                ),
                 Err(error) => {
                     if is_out_of_files(&error) {
                         make_room.send_replace(());
@@ -708,16 +714,16 @@ async fn verify_auxiliary_listener_binds(
     mqtt_cfg: Option<&ou_app::ingest::MqttTcpConfig>,
 ) -> Result<(), String> {
     if let Some(addr) = grpc_addr.filter(|addr| addr.port() != 0) {
-        let listener = TcpListener::bind(addr)
+        let listener = listen(&addr.ip().to_string(), addr.port())
             .await
             .map_err(|e| format!("failed to bind OTLP gRPC listener {addr}: {e}"))?;
         drop(listener);
     }
     if let Some(cfg) = mqtt_cfg.filter(|cfg| cfg.port != 0) {
-        let bind_addr = format!("{}:{}", cfg.bind_host, cfg.port);
-        let listener = TcpListener::bind(&bind_addr)
-            .await
-            .map_err(|e| format!("failed to bind MQTT TCP listener {bind_addr}: {e}"))?;
+        let listener = listen(&cfg.bind_host, cfg.port).await.map_err(|e| {
+            let bind_addr = address(&cfg.bind_host, cfg.port);
+            format!("failed to bind MQTT TCP listener {bind_addr}: {e}")
+        })?;
         drop(listener);
     }
     Ok(())
@@ -832,10 +838,8 @@ fn spawn_mqtt_tcp_task(
             return Ok::<(), String>(());
         };
         let handle = broker.spawn_tcp_server(&mqtt_cfg).await.map_err(|e| {
-            let msg = format!(
-                "failed to bind MQTT TCP listener {}:{}: {e}",
-                mqtt_cfg.bind_host, mqtt_cfg.port
-            );
+            let bind_addr = address(&mqtt_cfg.bind_host, mqtt_cfg.port);
+            let msg = format!("failed to bind MQTT TCP listener {bind_addr}: {e}");
             tracing::error!("{msg}");
             fatal_tx.send_replace(Some(msg.clone()));
             msg
@@ -926,8 +930,8 @@ async fn serve_with_shutdown_and_drain_inner(
         .await
         .map_err(ServeFailure::Unrecorded)?;
 
-    let addr = format!("{}:{}", config.bind_host, config.port);
-    let listener = TcpListener::bind(&addr)
+    let addr = address(&config.bind_host, config.port);
+    let listener = listen(&config.bind_host, config.port)
         .await
         .map_err(|e| ServeFailure::Unrecorded(format!("failed to bind {addr}: {e}")))?;
     let local_addr = listener.local_addr().map_or(addr, |a| a.to_string());
@@ -2655,6 +2659,43 @@ mod tests {
             }),
             "expected schema wait timeout failure, got {behind_res:?}"
         );
+        Ok(())
+    }
+
+    /// Without `BIND_HOST`, clients come over IPv4 and over IPv6, and each is told by the
+    /// address it comes from.
+    #[tokio::test]
+    async fn without_a_setting_clients_come_over_ipv4_and_over_ipv6(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let config = AppConfig::from_env(&EnvSource::new(), Some(AppRole::Api), None)?;
+        let listener = listen(&config.bind_host, 0).await?;
+        let port = listener.local_addr()?.port();
+        let router = Router::new().route(
+            "/",
+            get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { peer.ip().to_string() }),
+        );
+        let shutdown = ShutdownController::new();
+        let serving = tokio::spawn(serve_http(
+            listener,
+            router,
+            shutdown.subscribe(),
+            Duration::from_secs(5),
+        ));
+        let mut addresses = vec!["127.0.0.1"];
+        if std::net::TcpListener::bind("[::1]:0").is_ok() {
+            addresses.push("::1");
+        } else {
+            eprintln!("not asked over IPv6: this host has none");
+        }
+        for address in addresses {
+            let mut client = tokio::net::TcpStream::connect((address, port)).await?;
+            let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            client.write_all(request).await?;
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).await?;
+            assert!(answer.ends_with(&format!("\r\n\r\n{address}")), "{answer}");
+        }
+        serving.abort();
         Ok(())
     }
 
