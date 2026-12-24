@@ -70,6 +70,8 @@ pub(super) struct Server {
     pub(super) features: Option<Arc<dyn EnterpriseFeatures>>,
     /// What it writes its records through, and the relay their hooks build permissions with.
     pub(super) records: Option<(Arc<PgService>, PermissionRefreshRelay)>,
+    /// What else is its own, set before it serves.
+    pub(super) own: Option<Box<dyn FnOnce(&mut CoreDomainState) + Send>>,
 }
 
 impl Scene {
@@ -114,6 +116,9 @@ impl Scene {
         if let Some((records, permissions)) = server.records {
             state.records = Some(records);
             state.permissions = permissions;
+        }
+        if let Some(own) = server.own {
+            own(&mut state);
         }
         // As the app fills it: the resolver that keeps people's permissions builds them again.
         assert!(state.permissions.relay_to(resolver));
@@ -236,7 +241,7 @@ impl Scene {
 
     /// Asks `uri` as `person` using the browser `user-token` session cookie and NO `tenantid`
     /// header, matching Admin Dashboard's `AdminUserProjectsModelAPI` requests (#14498).
-    async fn ask_as_cookie_without_tenant(
+    pub(super) async fn ask_as_cookie_without_tenant(
         &self,
         person: &Person,
         method: Method,

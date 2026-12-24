@@ -39,6 +39,7 @@ use ou_ai::code_fix::fix_production::verifier::FixProductionVerifier;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::{ProjectLlm, ProjectLlmRelay};
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
+use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
     BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, BillingService,
@@ -522,6 +523,8 @@ pub(super) struct HookRelays {
     pub(super) oneuptime_hosts: (String, String),
     /// Public & team message rate limits for `TeamMember` invitations.
     pub(super) message_limits: Option<Arc<MessageLimits>>,
+    /// Whom each project emailed an invitation within the hour.
+    pub(super) invitation_windows: Option<Arc<dyn ChallengeStore>>,
     /// Writes the measurements and the metrics of incidents, alerts and scheduled maintenance
     /// (`A4-T2-04`), behind the requests that change them.
     pub(super) metrics_behind: Option<MetricsBehind>,
@@ -553,6 +556,7 @@ fn build_hook_relays(env: &EnvSource, datastores: &Datastores, bus: &RealtimeBus
                 .unwrap_or_default(),
         ),
         message_limits: Some(message_limits),
+        invitation_windows: Some(Arc::new(CacheChallengeStore::new(datastores.app_cache()))),
         metrics_behind: Some(metrics_behind),
         status_locks: Some(datastores.lock_while_away_too()),
         realtime_bus: Some(bus.clone()),
@@ -679,6 +683,7 @@ pub(super) fn register_model_hooks_inner(
             access_changes: deps.access_changes.clone(),
             billing: project_billing,
             message_limits: relays.message_limits.clone(),
+            invitation_windows: relays.invitation_windows.clone(),
             enterprise_features: deps.enterprise_features.clone(),
             schedule_roster_refresher: deps.schedule_roster_refresher.clone(),
             public_note_approver_reconciler: relays.public_note_approvers.clone(),
