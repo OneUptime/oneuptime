@@ -601,6 +601,7 @@
   "There was no level after yours, so the policy started over and is paging the first level again.": "There was no level after yours, so the policy started over and is paging the first level again.",
   "There was no level after yours, so the policy started over and is paging {{level}} again.": "There was no level after yours, so the policy started over and is paging {{level}} again.",
   "This Address Already Has an Account": "This Address Already Has an Account",
+  "This OneUptime runs without Valkey.": "This OneUptime runs without Valkey.",
   "This address already has a {{product}} account": "This address already has a {{product}} account",
   "This alert episode in the project {{project}} is still not resolved after it was acknowledged.": "This alert episode in the project {{project}} is still not resolved after it was acknowledged.",
   "This alert episode in the project {{project}} is still not resolved {{duration}} after it was acknowledged.": "This alert episode in the project {{project}} is still not resolved {{duration}} after it was acknowledged.",

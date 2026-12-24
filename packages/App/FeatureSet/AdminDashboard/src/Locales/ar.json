@@ -7009,6 +7009,7 @@
   "Its pool holds {{inUse}} of the {{poolSize}} connections it may open.": "يحتفظ تجمّعه بـ {{inUse}} من أصل {{poolSize}} من الاتصالات التي يمكنه فتحها.",
   "PostgreSQL's volume is {{percent}} full: {{used}} of {{total}} used, by its databases and WAL.": "وحدة تخزين PostgreSQL ممتلئة بنسبة {{percent}}: المستخدم {{used}} من أصل {{total}}، لقواعد بياناته وWAL.",
   "This install does not tell the size of PostgreSQL's volume.": "لا يكشف هذا التثبيت عن حجم وحدة تخزين PostgreSQL.",
+  "This OneUptime runs without Valkey.": "يعمل OneUptime هذا دون Valkey.",
   "Critical from {{critical}}: master admins are emailed again.": "حرج بدءًا من {{critical}}: يُراسَل المسؤولون الرئيسيون بالبريد مرة أخرى.",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. Its volume grows in place when its StorageClass allows volume expansion.": "امنح PostgreSQL مساحة قرص أكبر: ارفع {{size}} في قيم Helm وشغّل {{upgrade}}. تكبر وحدة التخزين الخاصة به في مكانها متى سمحت StorageClass الخاصة بها بتوسيع وحدات التخزين.",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.": "امنح PostgreSQL مساحة قرص أكبر: ارفع {{size}} في قيم Helm وشغّل {{upgrade}}. يكبّر CloudNativePG وحدات التخزين الخاصة به في مكانها متى سمحت StorageClass الخاصة بها بتوسيع وحدات التخزين.",

@@ -7009,6 +7009,7 @@
   "Its pool holds {{inUse}} of the {{poolSize}} connections it may open.": "そのプールは、開ける {{poolSize}} 個の接続のうち {{inUse}} 個を保持しています。",
   "PostgreSQL's volume is {{percent}} full: {{used}} of {{total}} used, by its databases and WAL.": "PostgreSQL のボリュームは {{percent}} 使用されています: データベースと WAL で {{total}} 中 {{used}} を使用しています。",
   "This install does not tell the size of PostgreSQL's volume.": "このインストールでは、PostgreSQL のボリュームのサイズがわかりません。",
+  "This OneUptime runs without Valkey.": "この OneUptime は Valkey なしで動作しています。",
   "Critical from {{critical}}: master admins are emailed again.": "{{critical}} から重大: マスター管理者に再びメールが送られます。",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. Its volume grows in place when its StorageClass allows volume expansion.": "PostgreSQL にディスクを増やしてください: Helm の値の {{size}} を引き上げて、{{upgrade}} を実行します。StorageClass がボリュームの拡張を許可していれば、ボリュームはその場で拡張されます。",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.": "PostgreSQL にディスクを増やしてください: Helm の値の {{size}} を引き上げて、{{upgrade}} を実行します。StorageClass がボリュームの拡張を許可していれば、CloudNativePG はボリュームをその場で拡張します。",

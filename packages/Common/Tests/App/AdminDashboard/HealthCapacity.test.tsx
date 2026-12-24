@@ -689,6 +689,42 @@ describe("the capacity checks", () => {
     ).toEqual(["postgresql.primary.persistence.size", "helm upgrade"]);
   });
 
+  test("Valkey has a line where OneUptime runs with one, and none where it runs without (#17055)", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        valkey: [
+          {
+            instance: InstanceCapacityValkey.Valkey,
+            usedBytes: 3.6 * GB,
+            maxBytes: 4 * GB,
+          },
+        ],
+      }),
+    );
+    await renderIn("en");
+
+    expect(row(InstanceCapacityCheck.ValkeyMemory)).toHaveAttribute(
+      "data-state",
+      "near-limit",
+    );
+
+    cleanup();
+    // As the server answers it without a Valkey.
+    const answer: JSONObject = answerOf({ ...busyFacts(), valkey: [] });
+
+    (answer["results"] as Array<JSONObject>)[0]!["isNotApplicable"] = true;
+    respond(answer);
+    await renderIn("en");
+
+    expect(
+      screen.queryByTestId(`capacity-${InstanceCapacityCheck.ValkeyMemory}`),
+    ).toBeNull();
+    expect(
+      screen.getByTestId(`capacity-${InstanceCapacityCheck.QueueBacklog}`),
+    ).toBeInTheDocument();
+  });
+
   test("says when it was checked, and Re-check reads it again in place", async () => {
     respond(answerOf(busyFacts()));
 

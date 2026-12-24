@@ -7009,6 +7009,7 @@
   "Its pool holds {{inUse}} of the {{poolSize}} connections it may open.": "Poolen har {{inUse}} av de {{poolSize}} tilkoblingene den kan åpne.",
   "PostgreSQL's volume is {{percent}} full: {{used}} of {{total}} used, by its databases and WAL.": "Volumet til PostgreSQL er {{percent}} fullt: {{used}} av {{total}} brukt, av databasene og WAL.",
   "This install does not tell the size of PostgreSQL's volume.": "Denne installasjonen oppgir ikke størrelsen på volumet til PostgreSQL.",
+  "This OneUptime runs without Valkey.": "Denne OneUptime kjører uten Valkey.",
   "Critical from {{critical}}: master admins are emailed again.": "Kritisk fra {{critical}}: Hovedadministratorer får e-post igjen.",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. Its volume grows in place when its StorageClass allows volume expansion.": "Gi PostgreSQL mer disk: Øk {{size}} i Helm-verdiene og kjør {{upgrade}}. Volumet vokser der det er, når StorageClass-en tillater utvidelse av volumer.",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.": "Gi PostgreSQL mer disk: Øk {{size}} i Helm-verdiene og kjør {{upgrade}}. CloudNativePG utvider volumene sine der de er, når StorageClass-en deres tillater utvidelse av volumer.",

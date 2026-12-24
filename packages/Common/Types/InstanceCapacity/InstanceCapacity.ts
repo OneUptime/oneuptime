@@ -481,7 +481,8 @@ export interface InstanceCapacityResult {
   state: InstanceCapacityState;
   /*
    * Unknown only: nothing is left to measure (a server with no global
-   * probe at all), so an open notification resolves instead of being held.
+   * probe at all, or without a Valkey), so an open notification resolves
+   * instead of being held.
    */
   isNotApplicable?: boolean | undefined;
   // What the words describe; none when the check could not read anything.
@@ -596,6 +597,7 @@ export const INSTANCE_CAPACITY_VALKEY_NAMES: Readonly<
 export const INSTANCE_CAPACITY_MEASURES: {
   valkeyUsage: string;
   valkeyNoLimit: string;
+  valkeyNotUsed: string;
   queueWaited: string;
   queueNoneWaiting: string;
   postgresUsage: string;
@@ -617,6 +619,7 @@ export const INSTANCE_CAPACITY_MEASURES: {
   valkeyNoLimit: translationKey(
     "{{instance}} has no memory limit: it uses {{used}}, and can grow until the server it runs on runs out of memory.",
   ),
+  valkeyNotUsed: translationKey("This OneUptime runs without Valkey."),
   queueWaited: translationKey(
     "The oldest job in the {{queue}} queue has waited {{waited}}.",
   ),
@@ -2705,6 +2708,15 @@ export default class InstanceCapacityUtil {
       // Connected global probes, none of them with a monitor to check.
       return translator.translateTemplate(
         INSTANCE_CAPACITY_MEASURES.probeNoMonitors,
+      );
+    }
+
+    if (
+      result.check === InstanceCapacityCheck.ValkeyMemory &&
+      result.isNotApplicable
+    ) {
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.valkeyNotUsed,
       );
     }
 
