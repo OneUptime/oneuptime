@@ -381,7 +381,7 @@ pub struct RealtimeReader {
     props: Arc<InteractionProps>,
     /// Optional memoized read answers scoped to this cached reader's lifetime.
     remembered: Arc<Mutex<HashMap<String, Vec<String>>>>,
-    /// Memoized yes-or-no answers (`reads-every-record:<table>`, `postmortem-document-edit:<id>`),
+    /// Memoized yes-or-no answers (`reads-every-record:<table>`, `postmortem-document-read:<id>`),
     /// scoped as `remembered` is.
     remembered_answers: Arc<Mutex<HashMap<String, bool>>>,
     /// Memoized analytics (ClickHouse) resource read scopes (`analytics-read-scope:<table>`),
@@ -609,7 +609,8 @@ pub trait RealtimeAuthProvider: Send + Sync + std::fmt::Debug {
             .await
     }
 
-    /// Checks read/write access for collaborative postmortem editing on `incident_id`.
+    /// What `reader` may do with the incident's postmortem now, as each page that opens it and
+    /// each edit is asked about: never what was found before.
     async fn check_postmortem_access(
         &self,
         reader: &RealtimeReader,
@@ -617,6 +618,19 @@ pub trait RealtimeAuthProvider: Send + Sync + std::fmt::Debug {
     ) -> Result<PostmortemAccess, AuthProviderError> {
         let _ = (reader, incident_id);
         Ok(PostmortemAccess::ReadWrite)
+    }
+
+    /// Whether `reader` may read the incident's postmortem, as each edit and cursor sent to its
+    /// open pages asks. The answer may be kept with the reader: the server asks
+    /// [`Self::check_postmortem_access`] again once the incident or its owners change.
+    async fn may_read_postmortem(
+        &self,
+        reader: &RealtimeReader,
+        incident_id: &str,
+    ) -> Result<bool, AuthProviderError> {
+        self.check_postmortem_access(reader, incident_id)
+            .await
+            .map(|access| access != PostmortemAccess::Denied)
     }
 
     /// Resolves the authenticated person (`id`, `name`, `color`) stamped server-side into

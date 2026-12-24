@@ -11,6 +11,9 @@ const REMOTE_SESSION_INFLIGHT_WAIT: Duration = Duration::from_millis(50);
 /// failing fast instead of holding a long-poll request open for the full ping window.
 const RELAY_ACK_TIMEOUT_CAP: Duration = Duration::from_millis(500);
 
+/// The tables that say who owns an incident.
+const INCIDENT_OWNER_TABLES: [&str; 2] = ["IncidentOwnerTeam", "IncidentOwnerUser"];
+
 fn is_hex_32(value: &str) -> bool {
     value.len() == 32
         && value
@@ -29,27 +32,47 @@ fn polling_sid_cache_key(sid: &str) -> String {
 }
 
 impl RealtimeServer {
-    /// Whether the person of `socket_id`'s session may read the incident's postmortem now.
+    /// The person of `socket_id`'s session, as a reader of the project.
+    async fn reader_of(&self, socket_id: &str, tenant_id: &str) -> Option<RealtimeReader> {
+        let session = self.sessions.get_active_session(socket_id)?;
+        let reader = self
+            .readers
+            .get_reader(self.provider.as_ref(), &session.identity(), tenant_id)
+            .await;
+        reader.ok().flatten()
+    }
+
+    /// Whether the person of `socket_id`'s session may read the incident's postmortem.
     pub(super) async fn may_read_postmortem(
         &self,
         socket_id: &str,
         tenant_id: &str,
         incident_id: &str,
     ) -> bool {
-        let Some(session) = self.sessions.get_active_session(socket_id) else {
+        let Some(reader) = self.reader_of(socket_id, tenant_id).await else {
             return false;
         };
-        let Ok(Some(reader)) = self
-            .readers
-            .get_reader(self.provider.as_ref(), &session.identity(), tenant_id)
+        self.provider
+            .may_read_postmortem(&reader, incident_id)
             .await
-        else {
-            return false;
+            .unwrap_or(false)
+    }
+
+    /// What the person of `socket_id`'s session may do with the incident's postmortem, asked
+    /// again: nothing, when it cannot be found out.
+    async fn postmortem_access_now(
+        &self,
+        socket_id: &str,
+        tenant_id: &str,
+        incident_id: &str,
+    ) -> PostmortemAccess {
+        let Some(reader) = self.reader_of(socket_id, tenant_id).await else {
+            return PostmortemAccess::Denied;
         };
         self.provider
             .check_postmortem_access(&reader, incident_id)
             .await
-            .is_ok_and(|access| access != PostmortemAccess::Denied)
+            .unwrap_or(PostmortemAccess::Denied)
     }
 
     /// Applies an `AccessChange` locally immediately AND broadcasts it (chunked `<= 500`
@@ -168,20 +191,71 @@ impl RealtimeServer {
                     }
                 }
             }
-            if !self
-                .may_read_postmortem(&sid, &tenant_id, &incident_id)
-                .await
-            {
-                self.rooms.leave(&sid, &room);
-                self.postmortem_known
-                    .lock()
-                    .remove(&(sid.clone(), room.clone()));
-                let released = self.postmortem_awareness.release_room(&sid, &room);
-                if let Some(released) = released {
-                    self.broadcast_released_awareness(&sid, vec![released])
-                        .await;
-                }
+            self.recheck_postmortem_page(&sid, &room, &tenant_id, &incident_id)
+                .await;
+        }
+    }
+
+    /// Asks again about the pages in the postmortems that a change or a delete of `model_ids` of
+    /// `model_name` may have taken from their readers: an incident's own, or each of the
+    /// project's when an owner was taken off one. An incident made private, or without a label
+    /// it had, may be out of a reader's reach too.
+    pub(super) async fn recheck_changed_postmortems(
+        &self,
+        tenant_id: &str,
+        model_name: &str,
+        model_ids: &[String],
+    ) {
+        let is_incident = model_name == INCIDENT_TABLE;
+        if !is_incident && !INCIDENT_OWNER_TABLES.contains(&model_name) {
+            return;
+        }
+        self.incident_changes.fetch_add(1, Ordering::SeqCst);
+        if !is_incident {
+            // An owner's row says nothing of its incident here: each postmortem of the project.
+            let pages = self.rooms.postmortem_rooms_in_project(Some(tenant_id));
+            for (sid, room, tenant_id, incident_id) in pages {
+                self.recheck_postmortem_page(&sid, &room, &tenant_id, &incident_id)
+                    .await;
             }
+            return;
+        }
+        for incident_id in model_ids {
+            let room = postmortem_document_room_id(tenant_id, incident_id);
+            for sid in self.rooms.sockets_in_room(&room) {
+                self.recheck_postmortem_page(&sid, &room, tenant_id, incident_id)
+                    .await;
+            }
+        }
+    }
+
+    /// Asks again whether a page's person may read the postmortem it is in, and puts the page
+    /// out when not.
+    async fn recheck_postmortem_page(
+        &self,
+        socket_id: &str,
+        room: &str,
+        tenant_id: &str,
+        incident_id: &str,
+    ) {
+        let access = self
+            .postmortem_access_now(socket_id, tenant_id, incident_id)
+            .await;
+        if access == PostmortemAccess::Denied {
+            self.put_out_of_postmortem(socket_id, room).await;
+        }
+    }
+
+    /// Takes a page out of a postmortem's room, and its cursor off the others' pages.
+    async fn put_out_of_postmortem(&self, socket_id: &str, room: &str) {
+        self.rooms.leave(socket_id, room);
+        self.postmortem_known
+            .lock()
+            .remove(&(socket_id.to_string(), room.to_string()));
+        let released = self.postmortem_awareness.release_room(socket_id, room);
+        if let Some(released) = released {
+            self.broadcast_released_awareness(socket_id, vec![released])
+                .await;
         }
     }
 
@@ -896,6 +970,7 @@ impl RealtimeServer {
         };
 
         let heard = self.access_changes.load(Ordering::SeqCst);
+        let incidents_heard = self.incident_changes.load(Ordering::SeqCst);
         let session = match self
             .join_access
             .join(&sock.socket_id, &sock.creds, &tenant_id, None)
@@ -943,13 +1018,18 @@ impl RealtimeServer {
             .open_document_for_page(&tenant_id, &incident_id, &state_vec)
             .await;
 
-        // Asked again when access changed while the join was decided: what changes from here on
-        // puts the page out of the room itself.
+        // Asked again when access or an incident changed while the join was decided: what
+        // changes from here on puts the page out of the room itself.
         self.recheck_joined_page(sock, &tenant_id, heard).await;
-        let may_read = self.access_changes.load(Ordering::SeqCst) == heard
-            || self
-                .may_read_postmortem(&sock.socket_id, &tenant_id, &incident_id)
-                .await;
+        let is_as_heard = self.access_changes.load(Ordering::SeqCst) == heard
+            && self.incident_changes.load(Ordering::SeqCst) == incidents_heard;
+        let access = if is_as_heard {
+            access
+        } else {
+            self.postmortem_access_now(&sock.socket_id, &tenant_id, &incident_id)
+                .await
+        };
+        let may_read = access != PostmortemAccess::Denied;
 
         // A join that is not kept leaves the room as it found it, and one whose session ended
         // meanwhile, or whose person may read the postmortem no more, leaves it whatever it was
@@ -1110,17 +1190,7 @@ impl RealtimeServer {
             None => false,
         };
         let Some(user_id) = active_user.filter(|_| may_read) else {
-            self.rooms.leave(&sock.socket_id, &room);
-            self.postmortem_known
-                .lock()
-                .remove(&(sock.socket_id.clone(), room.clone()));
-            let released = self
-                .postmortem_awareness
-                .release_room(&sock.socket_id, &room);
-            if let Some(released) = released {
-                self.broadcast_released_awareness(&sock.socket_id, vec![released])
-                    .await;
-            }
+            self.put_out_of_postmortem(&sock.socket_id, &room).await;
             return;
         };
         let Some(decoded) = read_awareness_update(&raw_bytes) else {
