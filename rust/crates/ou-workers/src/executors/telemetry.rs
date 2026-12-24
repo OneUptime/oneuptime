@@ -12,6 +12,7 @@ mod recording_rules;
 #[cfg(test)]
 mod tests;
 mod waiting_sessions;
+mod written_metric;
 
 use assigned_exceptions::send_assigned_exception_notifications;
 use pinned_sessions::*;
