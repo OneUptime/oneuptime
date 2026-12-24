@@ -1,7 +1,7 @@
 ## Local development
 
 - OneUptime runs locally under Docker Compose, served at the `HOST` set in `config.env` (copied from `config.example.env`). Database credentials are in `config.env` too.
-- Containers hot-reload when you change code. Wait for the restart before you test.
+- Containers run the code their images were built from: nothing reloads when you save a file. Before you test a change, build its service again and start it anew: `npm run build --services=app && npm run dev --services=app` for the server, the dashboards, the status pages and the docs, and the same with `home` for the home page. [Local Development](packages/App/FeatureSet/Docs/Content/en/installation/local-development.md#work-on-the-code) has the rest.
 
 ## Writing code
 
