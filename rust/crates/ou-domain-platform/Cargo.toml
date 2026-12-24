@@ -37,6 +37,7 @@ ou-code-host.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-data-classifier = { version = "18.8.0", path = "../ou-data-classifier" }
+ou-data-source-reader.workspace = true
 ou-database-agent = { workspace = true, features = ["openssl"] }
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
 # The direct page of the project's security owners at automatic response's hourly limit, and

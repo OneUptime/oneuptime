@@ -3,9 +3,8 @@
 //! may not read, or one Dataverse cannot count or describe. Kept on the store, and read strictly:
 //! what wrote it may have been a probe.
 
-use crate::data_observability::js::{clamp_utf16, date_parse, js_trim};
-use crate::data_observability::read_scope::iso;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_config::js;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
@@ -128,6 +127,17 @@ pub fn fingerprint_of(parts: &[String]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// A time as `toISOString()` writes it.
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// `Date.parse(text)`, in milliseconds; none where JavaScript says NaN.
+fn date_parse(text: &str) -> Option<i64> {
+    let time = ou_sandbox::js::date::parse(text);
+    time.is_finite().then_some(time as i64)
+}
+
 fn read_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
     let text = value?
         .as_str()
@@ -159,7 +169,7 @@ pub fn read_skipped_tables(value: Option<&Value>, now: DateTime<Utc>) -> Option<
         let Some(entry) = raw.as_object() else {
             continue;
         };
-        let table = entry.get("table").and_then(Value::as_str).map(js_trim);
+        let table = entry.get("table").and_then(Value::as_str).map(js::trim);
         let read = entry
             .get("read")
             .and_then(Value::as_str)
@@ -172,14 +182,14 @@ pub fn read_skipped_tables(value: Option<&Value>, now: DateTime<Utc>) -> Option<
         ) else {
             continue;
         };
-        let table = clamp_utf16(table, MAX_SKIPPED_TABLE_NAME_LENGTH).into_owned();
+        let table = js::substring(table, MAX_SKIPPED_TABLE_NAME_LENGTH);
         if !seen.insert((read, table.clone())) {
             continue;
         }
         let reason = entry
             .get("reason")
             .and_then(Value::as_str)
-            .map(|r| clamp_utf16(r, MAX_SKIPPED_TABLE_REASON_LENGTH).into_owned())
+            .map(|r| js::substring(r, MAX_SKIPPED_TABLE_REASON_LENGTH))
             .unwrap_or_default();
         tables.push(SkippedTable {
             table,
@@ -199,7 +209,7 @@ pub fn read_skipped_tables(value: Option<&Value>, now: DateTime<Utc>) -> Option<
     let fingerprint = item
         .get("fingerprint")
         .and_then(Value::as_str)
-        .map(|fp| clamp_utf16(fp, MAX_FINGERPRINT_LENGTH).into_owned())
+        .map(|fp| js::substring(fp, MAX_FINGERPRINT_LENGTH))
         .unwrap_or_default();
     Some(SkippedTables {
         fingerprint,
@@ -299,7 +309,7 @@ impl SkippedTableMemory {
             SkippedTable {
                 table: table.to_string(),
                 read,
-                reason: clamp_utf16(reason, MAX_SKIPPED_TABLE_REASON_LENGTH).into_owned(),
+                reason: js::substring(reason, MAX_SKIPPED_TABLE_REASON_LENGTH),
                 since,
                 refusals,
                 next_try_at,
