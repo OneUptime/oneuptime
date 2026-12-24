@@ -192,7 +192,6 @@ Codex envoie aussi ses métriques à OpenAI par défaut : voir [OpenAI Codex](/d
 - **Aucun connecteur d'administration des outils de code, sauf celui de Cursor.** OneUptime lit les comptes OpenAI, Anthropic, Azure, Bedrock et Vertex AI derrière les outils, et l'API d'administration d'une équipe Cursor ([Comptes de fournisseurs d'IA](/docs/telemetry/ai-provider-accounts)), mais ni la facturation Copilot de GitHub, ni les API de Windsurf ou de JetBrains.
 - **Le coût est une estimation, sauf si un outil le fournit.** Un coût fourni est utilisé tel quel ; sinon OneUptime tarifie les jetons aux prix catalogue. Le `cursor.cost.usage` de Cursor est lui-même une estimation.
 - **L'identité des enregistrements de log n'est pas lue.** Le `user.email` de Codex, qu'il n'envoie que dans les logs, n'est pas relié aux dépenses.
-- **Le `cursor.user.email` de Cursor n'est pas encore lu**, donc les utilisateurs de Cursor apparaissent sous leur entier `cursor.user.id`.
 - **Les spans de Codex ne nomment aucun modèle**, donc OneUptime ne peut pas les tarifer : Codex affiche les jetons par personne, et son coût seulement dans les totaux.
 - **Les outils changent vite.** Si cette page dit qu'un outil n'a pas d'export, vérifiez sa documentation actuelle avant de tout bâtir autour d'une passerelle.
 

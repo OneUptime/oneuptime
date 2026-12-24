@@ -39,7 +39,7 @@ Dafür müssen Sie nichts senden. OneUptime zeichnet diese Änderungen anhand de
 | Ein GitHub-Deploy oder -Release | Ein über die GitHub App verbundenes Repository meldet, dass ein Deployment gelungen, fehlgeschlagen oder deaktiviert worden ist oder dass ein Release veröffentlicht wurde | `github` |
 
 - **Die erste Version, die ein Dienst meldet, ist seine Ausgangsbasis, kein Deploy.** Ein Dienst, der seit Monaten läuft, wird nicht in dem Moment deployt, in dem OneUptime seine Telemetrie zu empfangen beginnt.
-- **Ein Rollback auf eine Version, die in den letzten 30 Tagen gesehen wurde, wird nicht aufgezeichnet,** weil diese Version nicht neu ist. Ein Rollback, den OneUptime AI ausführt, wird als Korrektur aufgezeichnet.
+- **Die Rückkehr zu einer Version oder einem ReplicaSet der letzten 30 Tage wird als Rollback aufgezeichnet,** sobald die neuere Version 5 Minuten lang nichts gesendet hat, während die frühere sich meldet. Ein Rollback, den OneUptime AI ausführt, wird als Korrektur aufgezeichnet.
 - **Nach mehr als 6 neuen Versionen oder ReplicaSets in einer Stunde wird bis zum Ende der Stunde nichts mehr aufgezeichnet.** Eine „Version“, die sich mit jedem Pod ändert, etwa ein Build-Zeitstempel, würde sonst für jeden Pod einen Deploy aufzeichnen.
 
 Ein Deploy wird nur für einen Dienst aufgezeichnet, der `service.version` meldet. Setzen Sie das Attribut zusammen mit der Umgebung und dem Commit in den Ressourcenattributen Ihres OpenTelemetry-SDKs oder -Collectors:
