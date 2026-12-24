@@ -60,9 +60,9 @@ pub fn map_billing_error(error: BillingError) -> ChargeError {
         BillingError::RequiresAction { .. } => {
             ChargeError::Refused(REQUIRES_ACTION_MESSAGE.to_string())
         }
-        BillingError::StripeApi { message, .. } | BillingError::Api(message) => {
-            ChargeError::Refused(message)
-        }
+        BillingError::StripeApi { message, .. }
+        | BillingError::UsageWriteRefused { message, .. }
+        | BillingError::Api(message) => ChargeError::Refused(message),
         BillingError::InvalidWebhookSignature(_)
         | BillingError::SubscriptionStatusCursorMissing { .. } => {
             ChargeError::Failed(DbError::Database(error.to_string()))
