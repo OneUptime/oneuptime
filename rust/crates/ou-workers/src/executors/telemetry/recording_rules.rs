@@ -1,5 +1,6 @@
 //! Recording rules expression parser and ClickHouse evaluator.
 
+use super::minute_values::MinuteValues;
 use super::recording_rule_window::{newest_minute_end, RecordingRuleWindow};
 use super::written_metric::list_written_metric;
 use super::*;
@@ -466,22 +467,6 @@ pub(super) fn trace_attribute_filters(source: &Value) -> Vec<(String, String)> {
     filters
 }
 
-pub(super) fn ch_metric_agg_expr(agg_type: &str) -> &'static str {
-    match agg_type {
-        "Sum" | "sum" => "toFloat64(sum(value))",
-        "Avg" | "avg" => "toFloat64(avg(value))",
-        "Count" | "count" => "toFloat64(count())",
-        "Min" | "min" => "toFloat64(min(value))",
-        "Max" | "max" => "toFloat64(max(value))",
-        "P50" | "p50" => "toFloat64(quantile(0.5)(value))",
-        "P75" | "p75" => "toFloat64(quantile(0.75)(value))",
-        "P90" | "p90" => "toFloat64(quantile(0.9)(value))",
-        "P95" | "p95" => "toFloat64(quantile(0.95)(value))",
-        "P99" | "p99" => "toFloat64(quantile(0.99)(value))",
-        _ => "toFloat64(sum(value))",
-    }
-}
-
 pub(super) fn ch_trace_agg_expr(agg_type: &str) -> (&'static str, bool) {
     match agg_type {
         "Count" => ("toFloat64(count())", false),
@@ -916,6 +901,10 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
     }
     let effective_sources: Vec<Value> = sources.into_iter().take(4).collect();
     let window_buckets = window_bucket_epochs(window_start, window_end);
+    let minutes = MinuteValues {
+        database: ch.database(),
+        group_by: group_by_attr.as_deref(),
+    };
 
     // Map (bucket_epoch, group_val) -> { alias -> value }
     let mut joined: BTreeMap<(i64, String), HashMap<String, f64>> = BTreeMap::new();
@@ -932,7 +921,7 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
             .unwrap_or("A")
             .to_string();
 
-        let (table, time_column, agg_type, aggregate, conditions) =
+        let (agg_type, statement): (&str, Statement) =
             if matches!(source_kind, RecordingRuleSource::Metrics) {
                 let metric_name = src_obj
                     .get("metricName")
@@ -952,13 +941,8 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                 if let (Some(key), Some(value)) = (text_in(src, "filterAttributeKey"), value) {
                     conditions.push(attribute_is(&key, value));
                 }
-                (
-                    "MetricItemV3",
-                    "time",
-                    agg_type,
-                    ch_metric_agg_expr(agg_type),
-                    conditions,
-                )
+                let statement = minutes.of_metric(metric_name, agg_type, &conditions);
+                (agg_type, statement)
             } else {
                 let agg_type = src_obj
                     .get("aggregationType")
@@ -990,21 +974,9 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                 for (key, value) in trace_attribute_filters(src) {
                     conditions.push(attribute_is_case_insensitive(&key, &value));
                 }
-                ("SpanItemV3", "startTime", agg_type, agg_expr, conditions)
+                let statement = minutes.of_rows("SpanItemV3", "startTime", agg_expr, &conditions);
+                (agg_type, statement)
             };
-
-        let mut statement = Statement::from_sql(format!(
-            "SELECT toInt64(toUnixTimestamp(toStartOfMinute({time_column}))) AS bucket_epoch, "
-        ));
-        match group_by_attr {
-            Some(ref key) => statement.append(&attribute_of(key)),
-            None => statement.push_sql("''"),
-        };
-        statement.push_sql(&format!(" AS gval, {aggregate} AS val FROM "));
-        statement.push_identifier(ch.database());
-        statement.push_sql(&format!(".{table} WHERE "));
-        statement.append(&chained(&conditions, " AND "));
-        statement.push_sql(" GROUP BY bucket_epoch, gval ORDER BY bucket_epoch ASC");
 
         let rows = ch
             .query_readonly_statement_json_values(&statement, &rule_query_settings())
@@ -1420,17 +1392,26 @@ mod tests {
         )
         .is_err());
 
-        // Metric percentiles P50..P99 map to ClickHouse quantile() calls.
-        for (agg, expected) in [
-            ("P50", "toFloat64(quantile(0.5)(value))"),
-            ("p50", "toFloat64(quantile(0.5)(value))"),
-            ("P75", "toFloat64(quantile(0.75)(value))"),
-            ("P90", "toFloat64(quantile(0.9)(value))"),
-            ("P95", "toFloat64(quantile(0.95)(value))"),
-            ("P99", "toFloat64(quantile(0.99)(value))"),
-            ("p99", "toFloat64(quantile(0.99)(value))"),
+        // A percentile of a metric is worked out of its values, or of the measurements of a
+        // histogram.
+        let minutes = MinuteValues {
+            database: "oneuptime",
+            group_by: None,
+        };
+        for (agg, level) in [
+            ("P50", "(0.5)"),
+            ("p50", "(0.5)"),
+            ("P75", "(0.75)"),
+            ("P90", "(0.9)"),
+            ("P95", "(0.95)"),
+            ("P99", "(0.99)"),
+            ("p99", "(0.99)"),
         ] {
-            assert_eq!(ch_metric_agg_expr(agg), expected);
+            let read = minutes.of_metric("http.requests", agg, &[]).sql;
+            for of_level in ["quantile", "quantileExactWeighted"] {
+                let expected = format!(" {of_level}{level}(__sample.1");
+                assert!(read.contains(&expected), "{agg}: {read}");
+            }
         }
 
         // Zero-over-no-points (#12648) holds for Count/Sum/ErrorCount only.
