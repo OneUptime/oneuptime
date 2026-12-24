@@ -4,6 +4,7 @@ use super::*;
 
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
+use ou_model_hooks::code_repository::does_runner_work_in_a_repository;
 use ou_model_hooks::runner::is_kubernetes_agent_runner_row;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -1200,8 +1201,8 @@ impl PgAiPipelinesStore {
             return Ok(None);
         };
         let row = sqlx::query(
-            r#"SELECT r."_id", r."projectId", r."isGlobalRunner", r."isProjectDefault",
-                      r."canRunCodeFixes", r."takesCodeFixes", r."name", r."hostInfo", r."key"
+            r#"SELECT r."_id", r."projectId", r."isGlobalRunner",
+                      r."canRunCodeFixes", r."name", r."hostInfo", r."key"
                FROM "Runner" r
                WHERE r."_id" = $1
                  AND r."deletedAt" IS NULL"#,
@@ -1218,18 +1219,18 @@ impl PgAiPipelinesStore {
         if is_kubernetes_agent_runner_row(Some(&name), host_info.as_ref()) {
             return Ok(None);
         }
-        let can_run_code_fixes: bool = row.try_get("canRunCodeFixes").map_err(failed("Runner"))?;
-        let takes_code_fixes: Option<bool> =
-            row.try_get("takesCodeFixes").map_err(failed("Runner"))?;
-        if !can_run_code_fixes || takes_code_fixes == Some(false) {
-            return Ok(None);
-        }
         let project_id: Option<Uuid> = row.try_get("projectId").map_err(failed("Runner"))?;
         let is_global_runner: bool = row.try_get("isGlobalRunner").map_err(failed("Runner"))?;
-        let is_project_default: bool = row.try_get("isProjectDefault").map_err(failed("Runner"))?;
         let key: String = row.try_get("key").map_err(failed("Runner"))?;
 
         if is_global_runner && project_id.is_none() {
+            // The switch a master admin has for a global Runner: a project's Runner has none.
+            // What the Runner said of itself (`takesCodeFixes`) is not asked: one that takes no
+            // code fixes asks for none.
+            let can_run: bool = row.try_get("canRunCodeFixes").map_err(failed("Runner"))?;
+            if !can_run {
+                return Ok(None);
+            }
             return Ok(Some(AiAgentRecord {
                 id: id.to_string(),
                 project_id: None,
@@ -1243,28 +1244,10 @@ impl PgAiPipelinesStore {
             return Ok(None);
         };
 
-        // Project Runner must be assigned to at least one non-deleted repository
-        // (or be the project's default Runner with a non-global unpinned repository).
-        let works_in_repo: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1
-                   FROM "CodeRepository"
-                   WHERE "projectId" = $1
-                     AND "deletedAt" IS NULL
-                     AND (
-                         "runnerId" = $2
-                         OR ($3 AND "runnerId" IS NULL AND COALESCE("isGlobalRunnerPicked", false) = false)
-                     )
-               )"#,
-        )
-        .bind(pid)
-        .bind(id)
-        .bind(is_project_default)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed("CodeRepository"))?;
-
-        if !works_in_repo {
+        if !does_runner_work_in_a_repository(&self.pool, pid, id)
+            .await
+            .map_err(failed("CodeRepository"))?
+        {
             return Ok(None);
         }
 
