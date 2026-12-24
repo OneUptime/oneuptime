@@ -187,11 +187,18 @@ impl BackupDestination {
     /// The manifest of the backup `name`: `None` when there is none - a backup still being
     /// written, deleted or moved.
     pub async fn read_manifest(&self, name: &str) -> Result<Option<BackupManifest>, String> {
+        self.find_manifest(name).await?.transpose()
+    }
+
+    /// The same, where a manifest this release cannot read is told apart from a storage that
+    /// does not say whether there is one, which is the outer error.
+    pub(crate) async fn find_manifest(
+        &self,
+        name: &str,
+    ) -> Result<Option<Result<BackupManifest, String>>, String> {
         let key = self.manifest_key(name);
         let manifest = self.storage.get_bytes(&key, MANIFEST_MAX_BYTES).await?;
-        manifest
-            .map(|manifest| BackupManifest::parse(&manifest))
-            .transpose()
+        Ok(manifest.map(|manifest| BackupManifest::parse(&manifest)))
     }
 }
 
