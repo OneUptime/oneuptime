@@ -103,6 +103,7 @@ impl CloudApi {
         let url = format!("{}{path}", self.base_url);
         let tries = Tries {
             first_wait: self.first_wait,
+            begins_within: Duration::MAX,
             repeats_unanswered: true,
         };
         let answer = tries
@@ -112,7 +113,7 @@ impl CloudApi {
                 true,
             )
             .await
-            .map_err(|error| self.unreached(error))?;
+            .map_err(|unanswered| self.unreached(unanswered.error))?;
         match answer.broken_off {
             Some(error) => Err(self.unreached(error)),
             None => Ok((
