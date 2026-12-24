@@ -27,6 +27,8 @@ struct XcpNgCollectionContext<'a> {
     is_success: bool,
     is_current: bool,
     collected_at: DateTime<Utc>,
+    /// When the saved API token expires, as an earlier collection read it.
+    api_token_expires_at: Option<DateTime<Utc>>,
 }
 
 impl ProbeIngestQueueConsumer {
@@ -140,7 +142,7 @@ impl ProbeIngestQueueConsumer {
             is_xapi,
             is_success,
             is_current,
-            collected_at,
+            api_token_expires_at,
             ..
         } = *ctx;
         let error_code = if is_success {
@@ -179,7 +181,7 @@ impl ProbeIngestQueueConsumer {
                     Value::String(s) => {
                         json!({ "message": clip_chars(s, MAX_STATUS_MESSAGE_CHARS) })
                     }
-                    other => other.clone(),
+                    other => with_an_expired_token_named(other.clone(), api_token_expires_at),
                 });
 
         let xapi_account_kind = if is_success && is_xapi {
@@ -307,6 +309,7 @@ impl ProbeIngestQueueConsumer {
             is_success,
             is_current,
             collected_at,
+            api_token_expires_at: _,
         } = *ctx;
         let mut env_warnings = Vec::new();
         let telemetry_disabled = self.deps.env.parse_switch(
@@ -479,7 +482,7 @@ impl ProbeIngestQueueConsumer {
 
         let row = sqlx::query(
             r#"SELECT c."projectId", c."name", c."connectionType",
-                      c."collectionSettingsVersion", c."isApiTokenSet",
+                      c."collectionSettingsVersion", c."isApiTokenSet", c."apiTokenExpiresAt",
                       pr."isGlobalProbe", pr."projectId" AS "probeProjectId"
                FROM "XcpNgConnection" c
                INNER JOIN "Probe" pr ON c."collectionProbeId" = pr."_id"
@@ -555,6 +558,7 @@ impl ProbeIngestQueueConsumer {
             is_success,
             is_current,
             collected_at,
+            api_token_expires_at: row.try_get("apiTokenExpiresAt").map_err(db_err)?,
         };
 
         self.persist_xcp_ng_collection_status(
@@ -567,44 +571,6 @@ impl ProbeIngestQueueConsumer {
 
         self.ingest_xcp_ng_collection_telemetry(&collection_ctx)
             .await
-    }
-
-    pub(super) async fn update_xcp_ng_token_expiry_from_test(
-        &self,
-        probe_id: Uuid,
-        body: &Value,
-    ) -> Result<(), HandlerError> {
-        let result = body.get("result").unwrap_or(body);
-        let Some(reported_expires_at) = extract_xcp_ng_token_expires_at(result) else {
-            return Ok(());
-        };
-        let connection_id =
-            if let Some(test_id) = parse_uuid_field(result, "xcpNgConnectionTestId") {
-                let from_test: Option<Option<Uuid>> = sqlx::query_scalar(
-                    r#"SELECT "xcpNgConnectionId"
-                   FROM "XcpNgConnectionTest"
-                   WHERE "_id" = $1
-                     AND "probeId" = $2
-                     AND "deletedAt" IS NULL"#,
-                )
-                .bind(test_id)
-                .bind(probe_id)
-                .fetch_optional(&self.deps.pool)
-                .await
-                .map_err(db_err)?;
-                from_test.flatten()
-            } else {
-                None
-            }
-            .or_else(|| parse_uuid_field(result, "xcpNgConnectionId"));
-
-        let Some(connection_id) = connection_id else {
-            return Ok(());
-        };
-        record_xcp_ng_token_expiry_in_pg(&self.deps.pool, connection_id, reported_expires_at)
-            .await
-            .map_err(db_err)?;
-        Ok(())
     }
 
     pub(super) async fn handle_openstack_checks(
