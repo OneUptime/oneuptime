@@ -19,7 +19,6 @@ use crate::data_observability::dataverse_tables::read_watched_dataverse_tables;
 use crate::data_observability::engines::bigquery::{
     build_bigquery_connection_string, BigQueryConnection,
 };
-use crate::data_observability::engines::dataverse::read_dataverse_connection;
 use crate::data_observability::engines::mongodb::read_mongo_uri;
 use crate::data_observability::engines::oracle::{read_oracle_connection, read_oracle_hosts};
 use crate::data_observability::engines::sql_server::parse_sql_server_connection_string;
@@ -43,6 +42,7 @@ use hickory_resolver::Resolver;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::decrypt_with_rotation;
+use ou_data_source_reader::dataverse::read_dataverse_connection;
 use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
 use ou_db_pg::PgService;
 use ou_domain_core::cloud_savings::cloud::ConnectionSettings;

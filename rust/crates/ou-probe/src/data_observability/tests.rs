@@ -1,7 +1,6 @@
 use super::athena::*;
 use super::bigquery::*;
 use super::databricks::*;
-use super::dataverse::*;
 use super::egress::GuardedHttpClient;
 use super::mongodb::*;
 use super::oracle::*;
@@ -1238,6 +1237,8 @@ fn work_with_row_count_check(engine: &str, check_sql: &str) -> DataObservability
         freshness_reads: Vec::new(),
         wait_when_busy: false,
         query_history_lookback_in_seconds: 3600,
+        watched_tables: Vec::new(),
+        skipped_tables: None,
     }
 }
 
@@ -1782,138 +1783,6 @@ async fn athena_collector_signs_sigv4_for_glue_tables_and_athena_checks() -> Tes
         snap.check_results.as_ref().ok_or("checks")?[0].values[0].value,
         5000.0
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn dataverse_collector_discovers_tenant_reads_odata_entities_counts_freshness_and_columns(
-) -> TestResult {
-    // Also verify safe SQL parameter inlining (escaping single quotes).
-    assert_eq!(
-        inline_dataverse_sql_parameters(
-            "SELECT COUNT(*) AS value FROM dbo.account WHERE name = @p1",
-            &["O'Brien".to_string()],
-        )?,
-        "SELECT COUNT(*) AS value FROM dbo.account WHERE name = N'O''Brien'"
-    );
-
-    let conn_json = json!({
-        "host": "contoso.crm.dynamics.com",
-        "clientId": "dv-client-id",
-        "clientSecret": "dv-client-secret-777",
-        "tables": ["new_widget"]
-    })
-    .to_string();
-
-    let app = Router::new()
-        .route(
-            "/api/data/v9.2/",
-            get(|| async {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    [(
-                        "www-authenticate",
-                        "Bearer authorization_uri=https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/authorize",
-                    )],
-                    "",
-                )
-            }),
-        )
-        .route(
-            "/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token",
-            post(|body: String| async move {
-                assert!(body.contains("client_credentials"));
-                assert!(body.contains("contoso.crm.dynamics.com"));
-                Json(json!({ "access_token": "entra-dv-token", "expires_in": 3600 }))
-            }),
-        )
-        .route(
-            "/api/data/v9.2/EntityDefinitions",
-            get(|Query(q): Query<HashMap<String, String>>| async move {
-                if q.contains_key("$expand") {
-                    Json(json!({
-                        "value": [{
-                            "LogicalName": "account",
-                            "Attributes": [
-                                {
-                                    "LogicalName": "accountid",
-                                    "AttributeType": "Uniqueidentifier",
-                                    "IsValidForRead": true,
-                                    "RequiredLevel": { "Value": "SystemRequired" },
-                                    "ColumnNumber": 1
-                                },
-                                {
-                                    "LogicalName": "name",
-                                    "AttributeType": "String",
-                                    "IsValidForRead": true,
-                                    "RequiredLevel": { "Value": "None" },
-                                    "ColumnNumber": 2
-                                }
-                            ]
-                        }]
-                    }))
-                } else {
-                    Json(json!({
-                        "value": [
-                            { "LogicalName": "account", "EntitySetName": "accounts", "IsCustomEntity": false },
-                            { "LogicalName": "new_widget", "EntitySetName": "new_widgets", "IsCustomEntity": true },
-                            { "LogicalName": "internal_private", "EntitySetName": "privs", "IsPrivate": true }
-                        ]
-                    }))
-                }
-            }),
-        )
-        .route(
-            "/api/data/v9.2/{path}",
-            get(|Path(path): Path<String>| async move {
-                if path.starts_with("RetrieveTotalRecordCount") {
-                    return Json(json!({
-                        "EntityRecordCountCollection": {
-                            "Keys": ["account", "new_widget"],
-                            "Values": [42, 7]
-                        }
-                    }));
-                }
-                Json(json!({
-                    "value": [{ "modifiedon": "2026-12-22T00:00:00Z" }]
-                }))
-            }),
-        );
-
-    let addr = serve(app).await?;
-    let base = format!("http://{addr}");
-    let work = DataObservabilityProbeStoreWork {
-        data_store_id: STORE_ID.to_string(),
-        engine: Some("dataverse".to_string()),
-        probe_connection_variable: "DV_CONN".to_string(),
-        max_tables: 100,
-        max_columns: 1000,
-        exclusions: Vec::new(),
-        checks: Vec::new(),
-        freshness_reads: Vec::new(),
-        wait_when_busy: false,
-        query_history_lookback_in_seconds: 0,
-    };
-    let snap = collect_dataverse_with_endpoints(
-        &conn_json,
-        &base,
-        &base,
-        &work,
-        &TrustedCas::default(),
-        &default_data_observability_ssrf_policy(),
-    )
-    .await?;
-
-    assert_eq!(snap.engine, "dataverse");
-    assert_eq!(snap.tables.len(), 2);
-    let acct = snap
-        .tables
-        .iter()
-        .find(|t| t.name == "account")
-        .ok_or("account missing")?;
-    assert_eq!(acct.estimated_rows, Some(42));
-    assert!(acct.seconds_since_change.is_some());
-    assert_eq!(acct.columns.as_ref().map(Vec::len), Some(2));
     Ok(())
 }
 

@@ -6,8 +6,12 @@ use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
     classify_ip, is_forbidden_hostname, is_private_hostname, pinned_client, trusting_process_roots,
-    AddressTier, AllowlistEntry, SsrfPolicy,
+    unanswered_reason, AddressTier, AllowlistEntry, SsrfPolicy,
 };
+use ou_security_connectors::transport::{
+    ConnectorTransport, HttpBody, HttpRequest, HttpResponse, TransportError,
+};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 /// Maximum HTTP response body size accepted from a Data Observability HTTP API (`32 MiB`).
@@ -151,7 +155,7 @@ pub(super) async fn validate_and_pin_url(
     Ok((parsed, pinned))
 }
 
-/// Guarded HTTP response with bounded UTF-8 body text and lowercased header lookup.
+/// Guarded HTTP response with bounded UTF-8 body text.
 #[derive(Debug, Clone)]
 pub(super) struct GuardedHttpResponse {
     pub(super) status: u16,
@@ -159,16 +163,10 @@ pub(super) struct GuardedHttpResponse {
     pub(super) body_text: String,
 }
 
-impl GuardedHttpResponse {
-    pub(super) fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).and_then(|v| v.to_str().ok())
-    }
-}
-
 /// Outbound HTTP client for Data Observability engines honoring `SsrfPolicy`, DNS IP pinning,
 /// zero redirect following, bounded body reads, process roots (`NODE_EXTRA_CA_CERTS`), and
 /// explicit [`TrustedCas`].
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(super) struct GuardedHttpClient {
     trusted_cas: TrustedCas,
     policy: SsrfPolicy,
@@ -223,12 +221,13 @@ impl GuardedHttpClient {
             req = req.body(payload);
         }
 
-        let mut resp = req.send().await.map_err(|e| e.to_string())?;
+        let unanswered = |error: reqwest::Error| unanswered_reason(&error, &[]).to_string();
+        let mut resp = req.send().await.map_err(unanswered)?;
         let status = resp.status().as_u16();
         let resp_headers = resp.headers().clone();
 
         let mut bytes = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        while let Some(chunk) = resp.chunk().await.map_err(unanswered)? {
             if bytes.len().saturating_add(chunk.len()) > MAX_DO_HTTP_RESPONSE_BYTES {
                 return Err(format!(
                     "Response body exceeded maximum allowed size ({MAX_DO_HTTP_RESPONSE_BYTES} bytes)."
@@ -263,6 +262,51 @@ impl GuardedHttpClient {
         };
         headers.extend(extra_headers.iter().cloned());
         self.send(method, raw_url, &headers, body, timeout).await
+    }
+}
+
+/// How the readers shared with the server send their requests, none of which sets TLS options or a
+/// size limit of its own.
+#[async_trait]
+impl ConnectorTransport for GuardedHttpClient {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        let mut headers = request.headers;
+        let body = request.body.map(|body| match body {
+            HttpBody::Text(text) => text,
+            HttpBody::Form(fields) => {
+                headers.push((
+                    "Content-Type".to_string(),
+                    "application/x-www-form-urlencoded".to_string(),
+                ));
+                url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(fields)
+                    .finish()
+            }
+        });
+        let answer = GuardedHttpClient::send(
+            self,
+            request.method,
+            &request.url,
+            &headers,
+            body.map(String::into_bytes),
+            Some(request.timeout),
+        )
+        .await
+        .map_err(TransportError::new)?;
+        let mut answered: BTreeMap<String, String> = BTreeMap::new();
+        for (name, value) in &answer.headers {
+            let Ok(value) = value.to_str() else {
+                continue;
+            };
+            answered
+                .entry(name.as_str().to_string())
+                .and_modify(|values| {
+                    values.push_str(", ");
+                    values.push_str(value);
+                })
+                .or_insert_with(|| value.to_string());
+        }
+        Ok(HttpResponse::new(answer.status, answer.body_text, answered))
     }
 }
 
