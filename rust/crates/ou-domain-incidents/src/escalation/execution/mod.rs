@@ -87,7 +87,7 @@ impl EscalationEngine {
         let targets = self
             .resolve_targets(&policy.project_id, Some(&policy.id), named, overrides, now)
             .await?;
-        let on_call_hours_begin_at = targets.off_hours.as_ref().map(|hold| hold.until);
+        let on_call_hours_begin_at = targets.off_hours.as_ref().map(|off| off.hold.until);
         let paged = targets
             .into_steps(passed_on_users)
             .into_iter()

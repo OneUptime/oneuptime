@@ -38,8 +38,7 @@ use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::execute_pending::{
-    execute_pending_runs, ExecutePendingDeps, POLICY_ARCHIVED_NOT_STARTED_MESSAGE,
-    POLICY_ARCHIVED_STOPPED_MESSAGE,
+    execute_pending_runs, ExecutePendingDeps, POLICY_ARCHIVED_STOPPED_MESSAGE,
 };
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::policy_runs::user_on_call_pending::{
@@ -2307,7 +2306,7 @@ async fn execute_pending_runs_all_lifecycle_waiting_archived_test_and_direct_pat
     .fetch_one(&pool)
     .await?;
     assert_eq!(st_aw, "Error");
-    assert_eq!(msg_aw, POLICY_ARCHIVED_NOT_STARTED_MESSAGE);
+    assert_eq!(msg_aw, "Not executed: this on-call policy is archived, so it paged no one. Unarchive it to use it again.");
 
     let (st_ae, msg_ae): (String, String) = sqlx::query_as(
         r#"SELECT status, "statusMessage" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,

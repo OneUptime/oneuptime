@@ -21,7 +21,7 @@
 //!    policy's first escalation rule via [`EscalationEngine`] (handing back via
 //!    [`hand_started_run_to_escalation`] if advancing fails).
 
-use crate::escalation::{EscalationEngine, RunPlace};
+use crate::escalation::{EscalationEngine, RunPlace, POLICY_HAS_NO_ESCALATION_RULES_MESSAGE};
 use crate::paging_feed::runs::tell_run;
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::pg::pg_err;
@@ -69,7 +69,6 @@ const AI_HOLD_REMEDIATION_GRACE_MINUTES: i64 = 2;
 const MAX_EARLY_REASON_LEN: usize = 500;
 /// What a run says until it pages its first level.
 pub(crate) const ON_CALL_RUN_EXECUTION_STARTED_MESSAGE: &str = "Execution started...";
-const NO_ESCALATION_RULES_MESSAGE: &str = "On-call policy has no escalation rules.";
 const AI_RESOLVED_ROOT_CAUSE: &str =
     "Resolved by OneUptime AI: its fix was verified - every affected monitor is operational again - so nobody was paged.";
 
@@ -882,7 +881,7 @@ async fn end_without_levels(deps: &ReviewAiHoldsDeps<'_>, run_id: Uuid) {
            WHERE "_id" = $1 AND "status" = 'Started' AND "deletedAt" IS NULL"#,
     )
     .bind(run_id)
-    .bind(NO_ESCALATION_RULES_MESSAGE)
+    .bind(POLICY_HAS_NO_ESCALATION_RULES_MESSAGE)
     .execute(deps.pool)
     .await;
     match ended {
