@@ -44,10 +44,9 @@ import {
 import {
   FacetCountAnswer,
   FacetCountRequestPart,
-  mergeFacetCountAnswers,
   planFacetCountRequests,
-  readFacetCountAnswer,
 } from "Common/UI/Components/TelemetryViewer/FacetCountPlan";
+import { askFacetCounts } from "Common/UI/Components/TelemetryViewer/FacetCountRequests";
 import {
   FacetChoiceState,
   chooseFacetValueInMap,
@@ -1006,6 +1005,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
    * load at all: the sidebar says so instead of "No values" or zeros.
    */
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -1980,52 +1980,41 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           ),
         });
 
-        const responses: Array<HTTPResponse<JSONObject>> = await Promise.all(
-          parts.map(
-            (
-              part: FacetCountRequestPart,
-            ): Promise<HTTPResponse<JSONObject>> => {
-              const partRequest: JSONObject = {
-                ...requestData,
-                facetKeys: [...part.facetKeys],
-              } as JSONObject;
+        const answer: FacetCountAnswer = await askFacetCounts(
+          parts,
+          (part: FacetCountRequestPart): Promise<HTTPResponse<JSONObject>> => {
+            const partRequest: JSONObject = {
+              ...requestData,
+              facetKeys: [...part.facetKeys],
+            } as JSONObject;
 
-              /*
-               * Same rule as the histogram: the typed search narrows the
-               * list, so the facet counts must be taken over the same rows -
-               * all but the counted facet's own selection, for a facet with
-               * a value chosen.
-               */
-              applyTypedLogFilterToRequest(
-                partRequest,
-                part.withoutSelectionOf
-                  ? withoutLogsFacetSelection(
-                      typedAggregateFilter,
-                      part.withoutSelectionOf,
-                    )
-                  : typedAggregateFilter,
-              );
+            /*
+             * Same rule as the histogram: the typed search narrows the
+             * list, so the facet counts must be taken over the same rows -
+             * all but the counted facet's own selection, for a facet with
+             * a value chosen.
+             */
+            applyTypedLogFilterToRequest(
+              partRequest,
+              part.withoutSelectionOf
+                ? withoutLogsFacetSelection(
+                    typedAggregateFilter,
+                    part.withoutSelectionOf,
+                  )
+                : typedAggregateFilter,
+            );
 
-              return postApi("/telemetry/logs/facets", partRequest);
-            },
-          ),
+            return postApi("/telemetry/logs/facets", partRequest);
+          },
         );
 
         if (!isCurrent()) {
           return;
         }
 
-        const answer: FacetCountAnswer = mergeFacetCountAnswers(
-          parts,
-          responses.map(
-            (response: HTTPResponse<JSONObject>): FacetCountAnswer => {
-              return readFacetCountAnswer(response.data);
-            },
-          ),
-        );
-
         setFacetData(answer.facets);
         setTimedOutFacets(answer.timedOutFacets);
+        setFailedFacets(answer.failedFacets || {});
         setFacetError(undefined);
       } catch (err) {
         /*
@@ -2035,6 +2024,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         if (isCurrent()) {
           setFacetData({});
           setTimedOutFacets([]);
+          setFailedFacets({});
           setFacetError(TelemetryLoadErrorUtil.fromError(err));
         }
       } finally {
@@ -3491,7 +3481,11 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       void histogram.refresh();
     }
 
-    if (facetError || timedOutFacets.length > 0) {
+    if (
+      facetError ||
+      timedOutFacets.length > 0 ||
+      Object.keys(failedFacets).length > 0
+    ) {
       void fetchFacets();
     }
   };
@@ -3671,6 +3665,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
             void histogram.refresh();
           }}
           timedOutFacets={timedOutFacets}
+          failedFacets={failedFacets}
           facetError={facetError}
           onRetryFacets={() => {
             void fetchFacets();

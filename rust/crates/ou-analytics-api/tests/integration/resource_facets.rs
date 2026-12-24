@@ -405,6 +405,18 @@ async fn only_the_kinds_a_project_has_are_counted() -> TestResult {
         assert_eq!(facets["kubernetesClusterId"], json!([]), "{path}");
     }
 
+    // The resources of every kind are one column: one statement counts them all, and the severity
+    // of a log or the status of a span with them.
+    for (path, column) in [
+        (EXPLORERS[0].0, "severityText"),
+        (EXPLORERS[1].0, "statusCode"),
+    ] {
+        let before = mock.request_count();
+        let asked = [column, "primaryEntityId", "hostId", "kubernetesClusterId"];
+        sidebar(&router, path, &[], json!({ "facetKeys": asked })).await?;
+        assert_eq!(mock.request_count() - before, 1, "{path}");
+    }
+
     // A count that takes too long says so, and keeps the list.
     mock.set_responder(|_| (504, TIMED_OUT.to_string()));
     let (facets, timed_out) = sidebar(

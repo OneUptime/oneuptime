@@ -30,11 +30,9 @@ import {
   getSelectedValuesByKey,
   withSelectedFacetValues,
 } from "../FacetSelection";
+import { UncountedFacets, getUncountedFacets } from "../FacetCountRequests";
 import TelemetryLoadErrorMessage from "./TelemetryLoadErrorMessage";
-import {
-  TelemetryLoadError,
-  TelemetryLoadErrorKind,
-} from "../../../Utils/Telemetry/TelemetryLoadError";
+import { TelemetryLoadError } from "../../../Utils/Telemetry/TelemetryLoadError";
 
 // The sidebar's loader, shown while there is nothing to list yet.
 export const TELEMETRY_FACET_SIDEBAR_LOADER_TEST_ID: string =
@@ -83,13 +81,20 @@ export interface TelemetryFacetSidebarProps {
    */
   onlyShowValuesInScope?: boolean | undefined;
   /*
-   * Facets whose counts the server stopped at the query time limit, and why
-   * the facets did not load at all (issue #4707): a note at the top says so,
-   * with a way to try again, and the stopped facets show no counts.
+   * Facets whose counts the server stopped at the query time limit, those it
+   * could not count for another reason (FacetCountAnswer), and why the facets
+   * did not load at all (issue #4707): a note at the top says so and names
+   * them, with a way to try again, and they show no counts.
    */
   timedOutFacets?: Array<string> | undefined;
+  failedFacets?: Record<string, string> | undefined;
   facetError?: TelemetryLoadError | undefined;
   onRetryFacets?: (() => void) | undefined;
+  /*
+   * Facets counted in the newest spans alone, each with how many those are:
+   * its section says so.
+   */
+  sampledFacets?: Record<string, number> | undefined;
   /*
    * Off while the list says the search could not finish: one message, and
    * one Try again, for the whole search. The stopped facets still say so.
@@ -155,15 +160,18 @@ const TelemetryFacetSidebar: FunctionComponent<TelemetryFacetSidebarProps> = (
       : props.facetData;
   }, [props.onlyShowValuesInScope, props.facetData, activeValuesByKey]);
 
-  const timedOutFacetKeys: Set<string> = useMemo(() => {
-    return new Set<string>(props.timedOutFacets || []);
-  }, [props.timedOutFacets]);
+  const uncounted: UncountedFacets = useMemo(() => {
+    return getUncountedFacets({
+      timedOutFacets: props.timedOutFacets,
+      failedFacets: props.failedFacets,
+      facetError: props.facetError,
+    });
+  }, [props.timedOutFacets, props.failedFacets, props.facetError]);
 
   /*
    * Only configs that opt in with hideWhenEmpty (the resource facets) fold
    * away while empty; every other config renders exactly as before. A facet
-   * the time limit stopped is never folded away as empty: its section says
-   * it was not counted.
+   * that was not counted is never folded away as empty: its section says so.
    */
   const visibility: FacetVisibility = useMemo(() => {
     return computeFacetVisibility({
@@ -180,7 +188,7 @@ const TelemetryFacetSidebar: FunctionComponent<TelemetryFacetSidebarProps> = (
       getTitle: (key: string): string => {
         return configsByKey.get(key)?.title ?? key;
       },
-      stoppedKeys: timedOutFacetKeys,
+      stoppedKeys: uncounted.keys,
     });
   }, [
     orderedConfigs,
@@ -189,14 +197,8 @@ const TelemetryFacetSidebar: FunctionComponent<TelemetryFacetSidebarProps> = (
     activeValuesByKey,
     facetSearch.searchExemptKeys,
     showHidden,
-    timedOutFacetKeys,
+    uncounted,
   ]);
-
-  const countsNotice: TelemetryLoadError | undefined =
-    props.facetError ||
-    (timedOutFacetKeys.size > 0
-      ? { kind: TelemetryLoadErrorKind.TimedOut, message: "" }
-      : undefined);
 
   /*
    * Nothing read yet: the first read, one retried after it failed, or an
@@ -251,14 +253,27 @@ const TelemetryFacetSidebar: FunctionComponent<TelemetryFacetSidebarProps> = (
         </div>
       )}
 
-      {!props.isLoading && countsNotice && props.showCountsNotice !== false && (
-        <TelemetryLoadErrorMessage
-          error={countsNotice}
-          subject="counts"
-          variant="note"
-          onRetry={props.onRetryFacets}
-        />
-      )}
+      {!props.isLoading &&
+        uncounted.notice &&
+        props.showCountsNotice !== false && (
+          <TelemetryLoadErrorMessage
+            error={uncounted.notice}
+            subject="counts"
+            variant="note"
+            onRetry={props.onRetryFacets}
+            notCounted={
+              props.facetError
+                ? undefined
+                : orderedConfigs
+                    .filter((config: FacetConfig): boolean => {
+                      return uncounted.keys.has(config.key);
+                    })
+                    .map((config: FacetConfig): string => {
+                      return config.title;
+                    })
+            }
+          />
+        )}
 
       {!hasNothingToListYet && (
         <div id={facetListId} className="flex-1 overflow-y-auto">
@@ -328,7 +343,8 @@ const TelemetryFacetSidebar: FunctionComponent<TelemetryFacetSidebarProps> = (
                     facetSearch.searchedAtArrivalByKey[config.key],
                   isScoped: props.onlyShowValuesInScope,
                 })}
-                isCountStopped={timedOutFacetKeys.has(config.key)}
+                isCountStopped={uncounted.keys.has(config.key)}
+                countedInNewest={props.sampledFacets?.[config.key]}
               />
             );
           })}
