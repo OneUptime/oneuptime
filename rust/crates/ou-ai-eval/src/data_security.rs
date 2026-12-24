@@ -403,8 +403,15 @@ pub fn summarize_results(results: &[DataSecurityEvalResult]) -> DataSecurityEval
     }
 }
 
+/// Whose cases a change to a file runs: every feature whose cases are built with it, or whose
+/// answers are read with it. A path that ends in `/` is a folder and everything in it, any other
+/// path is one file.
+///
+/// `.github/workflows/data-security-ai-eval.yml` runs on a pull request that changes one of these
+/// paths, and `Tests/Ops/AiEvalWorkflows.test.js` holds its list to this one, so write each path
+/// as one string.
 const FEATURES_OF_FILE: &[(&str, &[DataSecurityAiFeature])] = &[
-    // Rust shared AI/Data Security files -> all 21 features
+    // What every feature's input is built with, sent by or read with, and the evaluation itself.
     (
         "rust/crates/ou-domain-platform/src/data_security/ai/input.rs",
         &ALL_DATA_SECURITY_FEATURES,
@@ -417,13 +424,44 @@ const FEATURES_OF_FILE: &[(&str, &[DataSecurityAiFeature])] = &[
         "rust/crates/ou-domain-platform/src/data_security/ai/call.rs",
         &ALL_DATA_SECURITY_FEATURES,
     ),
-    ("rust/crates/ou-ai-eval/", &ALL_DATA_SECURITY_FEATURES),
-    ("rust/crates/ou-ai/src/llm", &ALL_DATA_SECURITY_FEATURES),
+    (
+        "rust/crates/ou-domain-platform/src/data_security/ai/data.rs",
+        &ALL_DATA_SECURITY_FEATURES,
+    ),
+    (
+        "rust/crates/ou-domain-platform/src/data_security/ai/instruction_like.rs",
+        &ALL_DATA_SECURITY_FEATURES,
+    ),
+    ("rust/crates/ou-ai/src/llm/", &ALL_DATA_SECURITY_FEATURES),
+    (
+        "rust/crates/ou-ai-eval/data/data_security_cases.json",
+        &ALL_DATA_SECURITY_FEATURES,
+    ),
+    (
+        "rust/crates/ou-ai-eval/src/data_security.rs",
+        &ALL_DATA_SECURITY_FEATURES,
+    ),
+    (
+        "rust/crates/ou-ai-eval/src/data_security/",
+        &ALL_DATA_SECURITY_FEATURES,
+    ),
+    (
+        "rust/crates/ou-ai-eval/src/cli.rs",
+        &ALL_DATA_SECURITY_FEATURES,
+    ),
+    (
+        "rust/crates/ou-ai-eval/src/main.rs",
+        &ALL_DATA_SECURITY_FEATURES,
+    ),
+    (
+        "rust/crates/ou-ai-eval/src/model.rs",
+        &ALL_DATA_SECURITY_FEATURES,
+    ),
     (
         ".github/workflows/data-security-ai-eval.yml",
         &ALL_DATA_SECURITY_FEATURES,
     ),
-    // Per-feature Rust files
+    // One feature's own words, or a few features'.
     (
         "rust/crates/ou-domain-platform/src/data_security/ai/prompt.rs",
         &[
@@ -446,8 +484,28 @@ const FEATURES_OF_FILE: &[(&str, &[DataSecurityAiFeature])] = &[
         ],
     ),
     (
+        "rust/crates/ou-domain-platform/src/data_security/ai/check_texts.rs",
+        &[
+            DataSecurityAiFeature::ExplainIssue,
+            DataSecurityAiFeature::AnalyzeIssue,
+            DataSecurityAiFeature::FixIssue,
+            DataSecurityAiFeature::NameIssueGroup,
+            DataSecurityAiFeature::FixIssueGroup,
+        ],
+    ),
+    (
+        "rust/crates/ou-domain-platform/src/data_security/ai/check_commands.rs",
+        &[
+            DataSecurityAiFeature::FixIssue,
+            DataSecurityAiFeature::FixIssueGroup,
+        ],
+    ),
+    (
         "rust/crates/ou-domain-platform/src/data_security/ai/fix_request.rs",
-        &[DataSecurityAiFeature::FixIssue],
+        &[
+            DataSecurityAiFeature::FixIssue,
+            DataSecurityAiFeature::FixIssueGroup,
+        ],
     ),
     (
         "rust/crates/ou-domain-platform/src/data_security/checks.rs",
@@ -483,7 +541,10 @@ const FEATURES_OF_FILE: &[(&str, &[DataSecurityAiFeature])] = &[
     ),
     (
         "rust/crates/ou-domain-platform/src/data_security/ai/group_names.rs",
-        &[DataSecurityAiFeature::NameIssueGroup],
+        &[
+            DataSecurityAiFeature::NameIssueGroup,
+            DataSecurityAiFeature::FixIssueGroup,
+        ],
     ),
     (
         "rust/crates/ou-domain-platform/src/data_security/ai/group_prompt.rs",
@@ -509,12 +570,47 @@ const FEATURES_OF_FILE: &[(&str, &[DataSecurityAiFeature])] = &[
         &[DataSecurityAiFeature::FixTelemetryLeaks],
     ),
     (
+        "rust/crates/ou-domain-platform/src/data_security/telemetry/leak_places.rs",
+        &[DataSecurityAiFeature::FixTelemetryLeaks],
+    ),
+    (
+        "rust/crates/ou-domain-platform/src/data_security/telemetry/leak_repositories.rs",
+        &[DataSecurityAiFeature::FixTelemetryLeaks],
+    ),
+    (
+        "rust/crates/ou-domain-platform/src/data_security/telemetry/leak_template.rs",
+        &[DataSecurityAiFeature::FixTelemetryLeaks],
+    ),
+    (
+        "rust/crates/ou-domain-platform/src/data_security/telemetry/leak_types.rs",
+        &[DataSecurityAiFeature::FixTelemetryLeaks],
+    ),
+    (
+        "rust/crates/ou-ai-eval/data/telemetry_leak_eval_set.json",
+        &[DataSecurityAiFeature::FixTelemetryLeaks],
+    ),
+    (
+        "rust/crates/ou-ai-eval/src/code_agent.rs",
+        &[DataSecurityAiFeature::FixTelemetryLeaks],
+    ),
+    (
         "rust/crates/ou-domain-platform/src/data_security/ai/compliance_input.rs",
         &[
             DataSecurityAiFeature::DraftRecord,
             DataSecurityAiFeature::DraftRecordOnRequest,
             DataSecurityAiFeature::DraftImpactAssessment,
             DataSecurityAiFeature::DraftAuditEvidence,
+        ],
+    ),
+    (
+        "rust/crates/ou-domain-platform/src/data_security/ai/compliance_fact_list.rs",
+        &[
+            DataSecurityAiFeature::DraftRecord,
+            DataSecurityAiFeature::DraftRecordOnRequest,
+            DataSecurityAiFeature::DraftImpactAssessment,
+            DataSecurityAiFeature::DraftAuditEvidence,
+            DataSecurityAiFeature::DraftExposureAssessment,
+            DataSecurityAiFeature::DraftExposureAssessmentOnRequest,
         ],
     ),
     (
@@ -1102,6 +1198,34 @@ mod tests {
         );
         let empty = features_for_changed_files(&["README.md".to_string()]);
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn a_file_of_a_folder_every_feature_needs_runs_every_feature() {
+        for file in [
+            "rust/crates/ou-ai/src/llm/mod.rs",
+            "rust/crates/ou-ai/src/llm/client.rs",
+            "rust/crates/ou-ai-eval/src/data_security/scoring.rs",
+            "./rust/crates/ou-ai-eval/data/data_security_cases.json",
+        ] {
+            assert_eq!(
+                features_for_changed_files(&[file.to_string()]),
+                ALL_DATA_SECURITY_FEATURES.to_vec(),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_other_evaluations_of_the_program_run_no_data_security_case() {
+        let files = [
+            "rust/crates/ou-ai-eval/data/ask_ai_cases.json",
+            "rust/crates/ou-ai-eval/data/benchmark_scenarios.json",
+            "rust/crates/ou-ai-eval/src/ask_ai.rs",
+            "rust/crates/ou-ai-eval/src/benchmark.rs",
+        ]
+        .map(str::to_string);
+        assert!(features_for_changed_files(&files).is_empty());
     }
 
     #[test]
