@@ -200,6 +200,8 @@ async fn seen(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Value> {
 enum Change {
     /// Cat moves it to another state. An incident has a linked alert, an episode one record.
     State(Kind, State),
+    /// Cat moves an episode of three alerts, or of three incidents with a linked alert each.
+    StateOfMany(Kind, State),
     /// An incident gets serious.
     Severity,
     /// An incident gets a label.
@@ -211,6 +213,16 @@ enum Change {
 /// The record that changes, then those that follow it.
 type Records = [(Kind, Uuid)];
 
+/// Opens a critical incident that names `policies`, with an alert linked to it.
+async fn open_with_alert(w: &OnCallWorld, policies: &[Uuid]) -> TestResult<(Uuid, Uuid)> {
+    let critical = Severity::Critical;
+    let incident = w.open(Kind::Incident, critical, policies).await?;
+    let alert = w.open(Kind::Alert, critical, &[]).await?;
+    let link = json!({ "projectId": PROJECT, "incidentId": incident, "alertId": alert });
+    w.create_row("IncidentAlert", link).await?;
+    Ok((incident, alert))
+}
+
 impl Change {
     /// Opens the record that is to change, with those that follow it.
     async fn open(self, world: &World) -> TestResult<Vec<(Kind, Uuid)>> {
@@ -218,11 +230,7 @@ impl Change {
         let critical = Severity::Critical;
         match self {
             Self::State(kind @ (Kind::Incident | Kind::Alert), _) => {
-                let incident = w.open(Kind::Incident, critical, &policies).await?;
-                let alert = w.open(Kind::Alert, critical, &[]).await?;
-                let link =
-                    json!({ "projectId": PROJECT, "incidentId": incident, "alertId": alert });
-                w.create_row("IncidentAlert", link).await?;
+                let (incident, alert) = open_with_alert(w, &policies).await?;
                 let mut records = vec![(Kind::Incident, incident), (Kind::Alert, alert)];
                 records.sort_by_key(|(of, _)| *of != kind);
                 Ok(records)
@@ -236,6 +244,30 @@ impl Change {
                 let record = w.open(member, critical, &[]).await?;
                 let episode = w.open_episode_of(member, &[record], &policies).await?;
                 Ok(vec![(kind, episode), (member, record)])
+            }
+            Self::StateOfMany(kind, _) => {
+                let (mut members, mut linked) = (Vec::new(), Vec::new());
+                for _ in 0..3 {
+                    if kind.is_of_alerts() {
+                        members.push(w.open(Kind::Alert, critical, &policies).await?);
+                    } else {
+                        let (incident, alert) = open_with_alert(w, &policies).await?;
+                        members.push(incident);
+                        linked.push((Kind::Alert, alert));
+                    }
+                }
+                let member = if kind.is_of_alerts() {
+                    Kind::Alert
+                } else {
+                    Kind::Incident
+                };
+                let episode = w.open_episode_of(member, &members, &[]).await?;
+                let members = members.into_iter().map(|record| (member, record));
+                Ok([(kind, episode)]
+                    .into_iter()
+                    .chain(members)
+                    .chain(linked)
+                    .collect())
             }
             Self::Severity | Self::Label => {
                 let incident = w.open(Kind::Incident, Severity::Low, &[]).await?;
@@ -254,7 +286,7 @@ impl Change {
     async fn make(self, world: &World, server: &Server, records: &Records) -> TestResult {
         let (kind, record) = *records.first().ok_or("no record")?;
         let changed = match self {
-            Self::State(_, state) => {
+            Self::State(_, state) | Self::StateOfMany(_, state) => {
                 let (timeline, record_column, state_column) = kind.state_timeline();
                 let line = object(json!({ "projectId": PROJECT, record_column: record,
                     state_column: kind.state(state) }));
@@ -276,7 +308,7 @@ impl Change {
     async fn is_saved(self, w: &OnCallWorld, records: &Records) -> TestResult<bool> {
         let (kind, record) = *records.first().ok_or("no record")?;
         let is_so = match self {
-            Self::State(_, state) => {
+            Self::State(_, state) | Self::StateOfMany(_, state) => {
                 format!(r#""{}" = '{}'"#, kind.state_column(), kind.state(state))
             }
             Self::Severity => {
@@ -298,14 +330,24 @@ impl Change {
     }
 }
 
+/// At which of the `statements` of `change` something fails: at each, or for one of many records at
+/// a dozen of them.
+fn statements_that_fail(change: Change, statements: usize) -> impl Iterator<Item = usize> {
+    let apart = match change {
+        Change::StateOfMany(..) => statements.div_ceil(12),
+        _ => 1,
+    };
+    (1..=statements).step_by(apart.max(1))
+}
+
 /// How many jobs are not done.
 async fn jobs_left(w: &OnCallWorld) -> TestResult<i64> {
     let sql = r#"SELECT count(*) FROM "ou_jobs" WHERE "status" IN ('queued', 'running')"#;
     Ok(sqlx::query_scalar(sql).fetch_one(&w.pool).await?)
 }
 
-/// Makes `change` once for each statement of it and each way it can fail there, and sees what
-/// became of it a minute later.
+/// Makes `change` once for each statement of it that fails here and each way it can fail there, and
+/// sees what became of it a minute later.
 async fn is_done_once_whatever_fails(change: Change) -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
     let w = &world.w;
@@ -321,7 +363,7 @@ async fn is_done_once_whatever_fails(change: Change) -> TestResult {
     let (before, after) = (world.seen(&untouched).await?, world.seen(&changed).await?);
     assert_ne!(before, after);
 
-    let cases = (1..=statements).flat_map(|at| {
+    let cases = statements_that_fail(change, statements).flat_map(|at| {
         [Failure::Lost, Failure::Unanswered, Failure::Stopped].map(|failure| (failure, at))
     });
     let opened: Vec<_> = stream::iter(cases)
@@ -407,6 +449,19 @@ async fn an_acknowledged_episode_is_followed_whatever_fails() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_resolved_episode_is_followed_whatever_fails() -> TestResult {
     is_done_once_whatever_fails(Change::State(Kind::IncidentEpisode, State::Resolved)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_acknowledged_episode_is_followed_by_all_its_alerts_whatever_fails() -> TestResult {
+    let change = Change::StateOfMany(Kind::AlertEpisode, State::Acknowledged);
+    is_done_once_whatever_fails(change).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resolved_episode_is_followed_by_incidents_and_linked_alerts_whatever_fails() -> TestResult
+{
+    let change = Change::StateOfMany(Kind::IncidentEpisode, State::Resolved);
+    is_done_once_whatever_fails(change).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

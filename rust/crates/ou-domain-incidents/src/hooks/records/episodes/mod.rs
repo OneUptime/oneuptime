@@ -62,8 +62,6 @@ impl EpisodeRecord {
 #[derive(Debug)]
 pub(super) struct EpisodeNames {
     pub(super) table: &'static str,
-    /// The kind of record it holds.
-    member_type: WorkspaceEventType,
     noun: &'static str,
     service: &'static str,
     state_keys: [&'static str; 2],
@@ -132,7 +130,6 @@ impl EpisodeNames {
 
 pub(super) const INCIDENT_EPISODE: EpisodeNames = EpisodeNames {
     table: "IncidentEpisode",
-    member_type: WorkspaceEventType::Incident,
     noun: "incident episode",
     service: "IncidentEpisodeService",
     state_keys: ["currentIncidentStateId", "currentIncidentState"],
@@ -170,7 +167,6 @@ pub(super) const INCIDENT_EPISODE: EpisodeNames = EpisodeNames {
 
 pub(super) const ALERT_EPISODE: EpisodeNames = EpisodeNames {
     table: "AlertEpisode",
-    member_type: WorkspaceEventType::Alert,
     noun: "alert episode",
     service: "AlertEpisodeService",
     state_keys: ["currentAlertStateId", "currentAlertState"],
