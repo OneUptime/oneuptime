@@ -73,7 +73,7 @@ OneUptime はメトリクスを OpenTelemetry の方式で保存します。Prom
 | リソース属性 `service.name` | ラベル `resource_service_name` と `job` |
 | リソース属性 `service.instance.id` | ラベル `resource_service_instance_id` と `instance` |
 
-- **メトリクス名とラベル名のドットとダッシュは、アンダースコアになります。** 保存されているとおりの名前でメトリクスやラベルを指定するには、Prometheus 3 と同じく引用符で囲みます。たとえば `{"http.server.request.duration", "http.route"="/checkout"}` です。
+- **メトリクス名とラベル名のドットとダッシュは、アンダースコアになります。** 保存されているとおりの名前でメトリクスやラベルを指定するには、Prometheus 3 と同じく引用符で囲みます。たとえば `{"http.requests", "http.route"="/checkout"}` です。
 - **単位は名前の一部です**。Prometheus 3 と OpenTelemetry Collector が書くとおり、`s` は `_seconds`、`By` は `_bytes`、`By/s` は `_bytes_per_second`、`%` は `_percent` を付けます。`1` 単位のゲージは `_ratio`、カウンターは `_total` で終わり、`{request}` のように波かっこで囲んだ単位は何も付けません。単位のない名前でもメトリクスは見つかり、**メトリクス名を追加** は各メトリクスを単位付きで一覧にします。
 - **デルタカウンターは、クエリの時間範囲の開始時点から合算されます。** そのため `rate()` と `increase()` は、デルタカウンターもほかのカウンターと同じように読み取れます。
 - **指数ヒストグラム** には `_count` と `_sum` がありますが、バケットはありません。
