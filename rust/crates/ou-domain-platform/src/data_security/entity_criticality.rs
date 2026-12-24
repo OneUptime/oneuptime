@@ -10,13 +10,13 @@ use super::ai::input::effective_sensitivity_of;
 use super::kinds::{data_store_entity_value, is_declared_kind};
 use super::risk::Sensitivity;
 use super::store::MAX_STORES_PER_EVALUATION;
-use crate::security_data_hooks::common::{object, table};
+use crate::security_data_hooks::common::{id_of, object, table, text_of, truthy_text_of};
 use crate::security_data_hooks::security_entity_criticality::{
     queue_risk_recompute, VALUE_MAX_LENGTH,
 };
 use crate::security_protected_entities::normalize_value;
 use crate::security_signals::entities::ENTITY_DATA_STORE;
-use ou_db_pg::{DbError, DeleteBy, InteractionProps};
+use ou_db_pg::{DbError, DeleteBy, InteractionProps, PgRow, RecordActorType};
 use ou_model_hooks::js;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::json;
@@ -27,6 +27,15 @@ use uuid::Uuid;
 
 /// Which entries are as Data Security left them: OneUptime made them, and nobody changed them.
 pub(super) const AS_DATA_SECURITY_LEFT_IT: &str = r#"("entityType" = 'Data Store' AND "createdByActorType" = 'System' AND "createdByUserId" IS NULL AND "lastModifiedByActorType" IS NULL)"#;
+
+/// Whether an entry that was read with these columns is as Data Security left it
+/// ([`AS_DATA_SECURITY_LEFT_IT`]): its type, who made it and who changed it last.
+pub(crate) fn is_as_data_security_left_it(entry: &PgRow) -> bool {
+    text_of(entry, "entityType") == Some(ENTITY_DATA_STORE)
+        && text_of(entry, "createdByActorType") == Some(RecordActorType::System.as_str())
+        && id_of(entry, "createdByUserId").is_none()
+        && truthy_text_of(entry, "lastModifiedByActorType").is_none()
+}
 
 /// The stores that may be sensitive, as an evaluation reads its stores: those that count are
 /// chosen by [`effective_sensitivity_of`].
