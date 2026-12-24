@@ -152,11 +152,11 @@ fn shape_bq_row(row: &Value, fields: &[BigQueryField], depth: usize) -> JsonValu
 }
 
 /// Parses `(project_id, dataset_id)` from BigQuery's `providerResourceId`, falling back to
-/// `cloud_account_number` and `store_name`.
+/// `cloud_account_number` and `name`, the dataset's own.
 pub fn parse_bigquery_target(
     provider_resource_id: Option<&str>,
     cloud_account_number: Option<&str>,
-    store_name: &str,
+    name: &str,
 ) -> (String, String) {
     let raw = provider_resource_id.unwrap_or_default();
     let after_projects = match raw.rfind("/projects/") {
@@ -175,7 +175,7 @@ pub fn parse_bigquery_target(
     let dataset_id = if !dataset_part.is_empty() {
         dataset_part.to_string()
     } else {
-        store_name.trim().to_string()
+        name.trim().to_string()
     };
     (project_id, dataset_id)
 }

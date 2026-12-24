@@ -188,9 +188,22 @@ impl KnownStore {
             .and_then(Value::as_str)
             .unwrap_or_default()
     }
+
+    /// What its source called it when it was last seen there; the name shown, of a store whose
+    /// row does not say so yet.
+    fn name_at_source(&self) -> &str {
+        match self.text(NAME_AT_SOURCE) {
+            "" => self.text("name"),
+            name => name,
+        }
+    }
 }
 
-const COMPARED_COLUMNS: &str = r#""_id", "storeKey", "kind", "discoveredFrom", "isArchived", "name", "environment", "posture", "configurationReadAt", "lastSeenAt", "cloudResourceId", "providerResourceId", "cloudAccountNumber", "region", "cloudTags", "cloudConnectionId", "cloudAccountId", "databaseServerId", "sizeInBytes", "objectCount", "lastActivityAt""#;
+/// The column of `DataStore`, not in the model, that says what its source last called a store: one
+/// with another name was named by a person.
+const NAME_AT_SOURCE: &str = "nameAtSource";
+
+const COMPARED_COLUMNS: &str = r#""_id", "storeKey", "kind", "discoveredFrom", "isArchived", "name", "nameAtSource", "environment", "posture", "configurationReadAt", "lastSeenAt", "cloudResourceId", "providerResourceId", "cloudAccountNumber", "region", "cloudTags", "cloudConnectionId", "cloudAccountId", "databaseServerId", "sizeInBytes", "objectCount", "lastActivityAt""#;
 
 fn known_store(row: Value) -> Option<KnownStore> {
     let row = match row {
@@ -276,15 +289,26 @@ async fn read_by_key(
     Ok(stores)
 }
 
+/// What its source calls `store`, as a row holds it: its kind for one without a name.
+fn source_name(store: &DiscoveredStore) -> String {
+    let name = cut(&store.name, 500);
+    if name.is_empty() {
+        store.kind.to_string()
+    } else {
+        name
+    }
+}
+
 /// `getStoreChanges`: the columns a store's row needs written to say what a source found of it
-/// now. An environment once known stays, and inventory's posture never replaces a fuller one.
+/// now. The name a person gave it stays, one nobody changed follows its source; an environment
+/// once known stays, and inventory's posture never replaces a fuller one.
 pub fn store_changes(store: &DiscoveredStore, existing: &KnownStore) -> Map<String, Value> {
     let mut wanted = store.columns.clone();
-    let name = cut(&store.name, 500);
-    wanted.insert(
-        "name".to_string(),
-        json!(if name.is_empty() { store.kind } else { &name }),
-    );
+    let name = source_name(store);
+    if existing.name_at_source() == existing.text("name") {
+        wanted.insert("name".to_string(), json!(name));
+    }
+    wanted.insert(NAME_AT_SOURCE.to_string(), json!(name));
     let known_environment = existing.text("environment");
     if !known_environment.is_empty() && known_environment != environment::UNKNOWN {
         wanted.remove("environment");
@@ -418,12 +442,11 @@ impl Discovery<'_> {
     async fn create(&self, store: &DiscoveredStore) -> Result<Recorded, String> {
         let table = find_table("DataStore").ok_or("the store table is unknown")?;
         let mut row = store.columns.clone();
-        let name = cut(&store.name, 500);
         let info = kind_info(store.kind);
         row.extend(object(json!({
             "projectId": self.project_id.to_string(),
             "storeKey": store.store_key,
-            "name": if name.is_empty() { store.kind } else { &name },
+            "name": source_name(store),
             "kind": store.kind,
             "provider": info.map(|info| info.provider),
             "family": info.map(|info| info.family),
@@ -446,6 +469,17 @@ impl Discovery<'_> {
             .and_then(ou_db_pg::relation_id::read)
             .and_then(|id| Uuid::parse_str(&id).ok())
             .ok_or_else(|| format!("The store {} was made without an id.", store.store_key))?;
+        // Where this fails, the next discovery writes it.
+        if let Err(error) =
+            sqlx::query(r#"UPDATE "DataStore" SET "nameAtSource" = "name" WHERE "_id" = $1"#)
+                .bind(id)
+                .execute(self.pool)
+                .await
+        {
+            tracing::warn!(
+                "DataSecurity: the name store {id} has at its source was not written: {error}"
+            );
+        }
         Ok(Recorded {
             id,
             is_created: true,
@@ -747,7 +781,7 @@ async fn from_service_map(
     let known: HashSet<String> = existing
         .values()
         .filter(|store| store.discovered_from != source::SERVICE_MAP)
-        .map(|store| store.text("name"))
+        .map(KnownStore::name_at_source)
         .chain(discovered.iter().map(|store| store.name.as_str()))
         .map(str::to_lowercase)
         .collect();
@@ -1245,6 +1279,35 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_differs_from_the_sources_last_one_is_a_persons() {
+        let store = DiscoveredStore {
+            store_key: "k".to_string(),
+            name: "orders-v2".to_string(),
+            kind: kind::AWS_RDS_INSTANCE,
+            discovered_from: source::CLOUD_INVENTORY,
+            columns: Map::new(),
+            posture_is_full: false,
+            configuration_read_at: None,
+        };
+        let changes = |name: &str, at_source: Value| {
+            let row = json!({
+                "_id": Uuid::nil().to_string(), "storeKey": "k", "name": name,
+                "nameAtSource": at_source,
+            });
+            Value::Object(store_changes(&store, &known(row)))
+        };
+        let followed = json!({ "name": "orders-v2", "nameAtSource": "orders-v2" });
+        assert_eq!(changes("orders", json!("orders")), followed);
+        // A row an older server made does not say what the source called it.
+        assert_eq!(changes("orders", Value::Null), followed);
+        assert_eq!(
+            changes("Customer orders", json!("orders")),
+            json!({ "nameAtSource": "orders-v2" })
+        );
+        assert_eq!(changes("Customer orders", json!("orders-v2")), json!({}));
+    }
+
+    #[test]
     fn a_persons_environment_and_a_reads_posture_are_kept() {
         let store = DiscoveredStore {
             store_key: "k".to_string(),
@@ -1264,6 +1327,7 @@ mod tests {
                 "_id": Uuid::nil().to_string(),
                 "storeKey": "k",
                 "name": "orders",
+                "nameAtSource": "orders",
                 "environment": "Production",
                 "region": "eu-west-1",
                 "posture": { "readAt": "2026-12-01T08:00:00.000Z", "encryptedAtRest": false },

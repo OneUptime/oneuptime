@@ -237,7 +237,7 @@ pub fn build_issue_group_fix_request_with_limit(
             if let Some(fix) = raw.get("fix").cloned() {
                 let mut throwaway = Marks::default();
                 let first_name = customer_text(
-                    first.store.name.as_deref(),
+                    first.store.name_in_commands(),
                     MAX_ISSUE_VALUE_LENGTH,
                     "store.name",
                     &mut throwaway,
@@ -359,7 +359,9 @@ mod tests {
             AiGroupFixStore {
                 store: StoreRecord {
                     id: "s1".to_string(),
-                    name: Some("exports-bucket-1".to_string()),
+                    // The commands name it as its cloud does.
+                    name: Some("Customer invoices".to_string()),
+                    provider_resource_id: Some("arn:aws:s3:::exports-bucket-1".to_string()),
                     kind: Some("AWS S3 Bucket".to_string()),
                     region: Some("us-east-1".to_string()),
                     ..StoreRecord::default()

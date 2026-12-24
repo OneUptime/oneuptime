@@ -46,6 +46,7 @@ use crate::caller_guard::{holds_any_of, Model};
 use crate::data_security::ai::engine::read_data_types;
 use crate::data_security::ai::input::{effective_sensitivity_of, DataTypeNamer, StoreRecord};
 use crate::data_security::cloud_region_country::cloud_region_location;
+use crate::data_security::kinds::{kind, name_in_cloud};
 use crate::data_security::posture::Posture;
 use crate::security_signals::entities::{read_security_entities, ENTITY_DATA_STORE};
 use chrono::{DateTime, Duration, Utc};
@@ -945,7 +946,8 @@ pub async fn read_access_logs(
     };
 
     let store: Option<StoreForLogsRow> = match sqlx::query_as(
-        r#"SELECT "kind", "name", "region", "posture", "cloudConnectionId", "cloudAccountNumber"
+        r#"SELECT "kind", "providerResourceId", "region", "posture", "cloudConnectionId",
+                  "cloudAccountNumber"
            FROM "DataStore"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -958,7 +960,7 @@ pub async fn read_access_logs(
         Err(error) => return fail_unreadable(&error.to_string()),
     };
 
-    let Some((kind, name, region, posture, cloud_connection_id, cloud_account_number)) = store
+    let Some((kind, cloud_id, region, posture, cloud_connection_id, cloud_account_number)) = store
     else {
         return unread_logs(
             LogUnreadReason::NotSupported,
@@ -969,8 +971,12 @@ pub async fn read_access_logs(
         );
     };
 
-    let bucket_name = name.unwrap_or_default();
-    if kind.as_deref() != Some("AWS S3 Bucket") || bucket_name.is_empty() {
+    // By its id: people may call the store something else.
+    let bucket_name = kind
+        .as_deref()
+        .filter(|kind| *kind == kind::AWS_S3_BUCKET)
+        .and_then(|kind| name_in_cloud(kind, cloud_id.as_deref().unwrap_or_default()));
+    let Some(bucket_name) = bucket_name else {
         return unread_logs(
             LogUnreadReason::NotSupported,
             now,
@@ -978,7 +984,7 @@ pub async fn read_access_logs(
             Some(window_start_str),
             Some(window_end_str),
         );
-    }
+    };
 
     let access_logging = posture
         .as_ref()
@@ -1075,7 +1081,7 @@ pub async fn read_access_logs(
     let reader = AwsS3LogReader::new(
         clouds.clone(),
         settings,
-        bucket_name.clone(),
+        bucket_name.to_string(),
         source_region.clone(),
         account_number.clone(),
     );
@@ -1085,7 +1091,7 @@ pub async fn read_access_logs(
     read_s3_access_logs_for_window(
         WindowLogReadParams {
             reader: &reader,
-            source_bucket: &bucket_name,
+            source_bucket: bucket_name,
             source_account_id: &account_number,
             source_region: &source_region,
             window_start,

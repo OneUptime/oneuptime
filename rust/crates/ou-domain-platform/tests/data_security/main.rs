@@ -9,6 +9,7 @@ mod discovery;
 mod entity_criticality;
 mod evaluation;
 mod flows;
+mod given_names;
 mod group_naming;
 mod grouping;
 mod owners;

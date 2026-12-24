@@ -1160,16 +1160,16 @@ async fn seed_logged_s3_store(
     .await?;
 
     sqlx::query(
-        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider",
-               "region", "sensitivity", "exposure", "isArchived", "estimatedRecords", "dataTypeIds",
-               "posture", "cloudConnectionId", "cloudAccountNumber", "firstSeenAt")
-           VALUES ($1, 1, $2, $3, $4, 'AWS S3 Bucket', 'aws',
+        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "providerResourceId", "storeKey",
+               "kind", "provider", "region", "sensitivity", "exposure", "isArchived", "estimatedRecords",
+               "dataTypeIds", "posture", "cloudConnectionId", "cloudAccountNumber", "firstSeenAt")
+           VALUES ($1, 1, $2, 'What people call it', $3, $4, 'AWS S3 Bucket', 'aws',
                'eu-west-1', 'Restricted', 'Public', false, 500, '["email-address"]'::jsonb,
                '{"accessLogging": true}'::jsonb, $5, $6, now() - interval '30 days')"#,
     )
     .bind(store_id)
     .bind(Uuid::parse_str(platform.project)?)
-    .bind(bucket_name)
+    .bind(format!("arn:aws:s3:::{bucket_name}"))
     .bind(store_key)
     .bind(connection_id)
     .bind(account_number)
