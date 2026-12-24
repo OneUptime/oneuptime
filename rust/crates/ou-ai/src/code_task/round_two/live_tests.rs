@@ -346,18 +346,21 @@ async fn covers_manual_and_automatic_round_two_flows_with_live_pg_ch_and_mock_gi
         .await?;
 
     // First turn (with exception) + reply turn that opened PR #42.
+    // An AI rule started the task, as its first turn says.
     let first_turn_id = Uuid::new_v4();
     let reply_turn_id = Uuid::new_v4();
+    let rule_ids = json!([Uuid::new_v4()]);
     sqlx::query(
         r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status",
-               "codeFixTaskType", "triggeredByTelemetryExceptionId")
-           VALUES ($1, 1, $3, 'CodeFix', 'Completed', 'FixException', $4),
-                  ($2, 1, $3, 'CodeFix', 'Completed', 'CodeRequest', NULL)"#,
+               "codeFixTaskType", "triggeredByTelemetryExceptionId", "taskContext")
+           VALUES ($1, 1, $3, 'CodeFix', 'Completed', 'FixException', $4, $5),
+                  ($2, 1, $3, 'CodeFix', 'Completed', 'CodeRequest', NULL, NULL)"#,
     )
     .bind(first_turn_id)
     .bind(reply_turn_id)
     .bind(project_id)
     .bind(exc_id)
+    .bind(json!({ "aiRuleIds": rule_ids }))
     .execute(&pool)
     .await?;
     sqlx::query(r#"UPDATE "AIRun" SET "codeTaskId" = $1 WHERE "_id" = $2"#)
@@ -497,6 +500,14 @@ async fn covers_manual_and_automatic_round_two_flows_with_live_pg_ch_and_mock_gi
     let auto_enq = trigger_automatic_round_two_fix(&state, &llm_ok, project_id, auto_pr, now).await;
     assert!(auto_enq.enqueued, "{auto_enq:?}");
     assert_eq!(auto_enq.outcome, FollowUpOutcome::Enqueued);
+    // Both second rounds name the rule that had the fix made: their agents read its notes.
+    let named: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT "taskContext"->'aiRuleIds' FROM "AIRun"
+            WHERE "taskContext"->'regressionFollowUp' IS NOT NULL"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(named, [rule_ids.clone(), rule_ids]);
 
     // Second automatic trigger hits prior_automatic_attempts / cache fence -> refused!
     let auto_dup = trigger_automatic_round_two_fix(&state, &llm_ok, project_id, auto_pr, now).await;

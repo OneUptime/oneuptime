@@ -1150,10 +1150,7 @@ pub(crate) async fn start_on_its_own(
             // Never beside a person's fix of the function started the same moment.
             holds_to: &[function],
             base_branch: None,
-            links: TurnLinks {
-                llm_provider_id: work.llm_provider_id,
-                ..TurnLinks::default()
-            },
+            links: TurnLinks::of_rules(work.llm_provider_id, &work.fixing_rule_ids),
         },
     )
     .await?;

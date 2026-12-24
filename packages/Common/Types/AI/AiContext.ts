@@ -16,7 +16,9 @@
  *     drafts, security case triage and Ask AI;
  *   - an AI rule's, under its More fields (AutoRemediationRule.aiContext),
  *     read after the project's by the work the rule starts: the
- *     investigation of an incident or alert it matches, and its fix.
+ *     investigation of what it matches - an incident, an alert, a problem in
+ *     telemetry - its fix, and the calls it takes for a Data Security issue.
+ *     A rule for savings has none, as no model is asked about a saving.
  *
  * A run reads it as reference material at the very start of its system
  * prompt (Server/Utils/AI/AiContext/AiContextPrompt) - inside the prefix
@@ -38,8 +40,8 @@ export const AI_CONTEXT_COLUMN: AiContextColumn = "aiContext";
 export const PROJECT_AI_CONTEXT_MAX_CHARACTERS: number = 20_000;
 
 /*
- * The most an AI rule's AI context may hold: notes about the incidents (or
- * alerts) one rule matches, added to the project's.
+ * The most an AI rule's AI context may hold: notes about what one rule
+ * matches, added to the project's.
  */
 export const AI_RULE_AI_CONTEXT_MAX_CHARACTERS: number = 5_000;
 

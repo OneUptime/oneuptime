@@ -15,6 +15,7 @@ use super::ai::impact_assessment::{
     draft_impact_assessment_for_person, edit_impact_assessment_part, read_impact_assessment,
     ImpactAssessmentDesk,
 };
+use super::ai::plan::WorkRules;
 use super::ai::record_draft::{draft_store_record, RecordDraftOutcome, RecordDraftRequest};
 use super::audit_evidence::read_audit_evidence_period;
 use super::compliance::ResourceRef;
@@ -545,7 +546,7 @@ ai_route!(
                 feature: Feature::DraftRecordOnRequest,
                 user_id: call.props.user_id.as_deref(),
                 force: call.body.get("force") == Some(&Value::Bool(true)),
-                llm_provider_id: "",
+                rules: &WorkRules::default(),
                 namer: None,
                 code_tasks: call.code_tasks.as_deref(),
                 now: call.now,

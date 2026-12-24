@@ -689,9 +689,9 @@ fn service_of(insight: &sqlx::postgres::PgRow) -> Result<RuleService, sqlx::Erro
 
 /// What the triage of an insight may use (`getTelemetryAiScope`). What a product's own AI works
 /// on is triaged with the code repositories and the MCP servers that the matching rules of the
-/// product allow, where they investigate it. What AI Insights works on has no such rules: it is
-/// triaged with every connected repository, and no MCP server. Nothing when the insight or the
-/// rules cannot be read: a rule might have kept something out.
+/// product allow, where they investigate it, and with the notes of those rules. What AI Insights
+/// works on has no such rules: it is triaged with every connected repository, and no MCP server.
+/// Nothing when the insight or the rules cannot be read: a rule might have kept something out.
 pub(crate) async fn allowance_of_triage(
     pool: &PgPool,
     project_id: Uuid,
@@ -725,6 +725,7 @@ pub(crate) async fn allowance_of_triage(
                     |work| InvestigationAllowance {
                         code_repositories: work.investigation_repositories,
                         mcp_servers: work.mcp_servers,
+                        ai_context_rules: work.investigation_notes,
                     },
                 )
             }

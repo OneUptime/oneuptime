@@ -291,7 +291,7 @@ impl AiInput<'_> {
                 ..StoreRecord::default()
             };
         }
-        let prompt = issue_analysis_prompt(&dossier, &language, &namer, None);
+        let prompt = issue_analysis_prompt(&dossier, &language, &namer);
         let mut data = prompt.data.to_value();
         if let Some(sent) = data.get_mut("facts").and_then(Value::as_array_mut) {
             for entry in sent {

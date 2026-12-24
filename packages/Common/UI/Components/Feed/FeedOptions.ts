@@ -109,6 +109,8 @@ const EVENT_TYPE_LABELS: Map<string, string> = new Map<string, string>([
   // A group's proposal that was no longer needed (#10741).
   ["AiProposalExpired", "AI Proposal Expired"],
   ["AiResponse", "AI Response"],
+  // The project's and AI rules' notes that OneUptime AI read for its work.
+  ["AiContext", "AI Context"],
   ["LifecycleEvent", "Lifecycle Event"],
   // What XAPI and Xen Orchestra say of an XCP-ng pool (#10997).
   ["XcpNgPoolMessage", "XCP-ng Pool Message"],

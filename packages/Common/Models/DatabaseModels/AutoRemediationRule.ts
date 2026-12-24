@@ -1667,13 +1667,15 @@ export default class AutoRemediationRule extends RuleBaseModel {
   public llmProviderId?: ObjectID = undefined;
 
   /*
-   * Notes for OneUptime AI about the incidents (or alerts) this rule
-   * matches - one product's or platform's architecture, its owners, where
-   * its logs are (issue #5198). Read after the project's AI context by the
-   * work the rule starts: the investigation of a match, and its fix
-   * (Types/AI/AiContext). At most AI_RULE_AI_CONTEXT_MAX_CHARACTERS
-   * (AutoRemediationRuleService refuses more). Whoever may edit the rule
-   * may edit it; a run shows what it read to everyone who can see the run.
+   * Notes for OneUptime AI about what this rule matches - one product's or
+   * platform's architecture, its owners, where its logs are (issue #5198).
+   * Read after the project's AI context by the work the rule starts: the
+   * investigation of a match, its fix, and the calls it takes for a Data
+   * Security issue (Types/AI/AiContext). At most
+   * AI_RULE_AI_CONTEXT_MAX_CHARACTERS (the server refuses more, and any on
+   * a rule for savings, about which no model is asked). Whoever may edit
+   * the rule may edit it; a run shows what it read to everyone who can see
+   * the run.
    */
   @ColumnAccessControl({
     create: [
@@ -1699,7 +1701,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.Markdown,
     title: "AI Context",
     description:
-      "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Markdown, at most 5,000 characters.",
+      "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Markdown, at most 5,000 characters. An AI rule for savings cannot have any.",
     example: "Checkout runs on the payments cluster; its logs are in Loki.",
   })
   public aiContext?: string = undefined;

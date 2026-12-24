@@ -50,6 +50,7 @@ use ou_domain_platform::data_security::ai::input::DataTypeNamer;
 use ou_domain_platform::data_security::ai::owners::actions::Maker;
 use ou_domain_platform::data_security::ai::plan::{
     without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind, WorkDecision,
+    WorkRules,
 };
 use ou_domain_platform::data_security::ai::proposals::{
     propose, PlanOutcome, PlannedChange, Proposal,
@@ -1771,7 +1772,7 @@ async fn telemetry_scrub_it_scrub_action_telemetry_fixes_and_proof_evaluator() -
             store_service_id: Some(svc_id),
             store_key: None,
             namer: &namer,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             now,
         },
     )
@@ -1790,7 +1791,7 @@ async fn telemetry_scrub_it_scrub_action_telemetry_fixes_and_proof_evaluator() -
             store_service_id: Some(svc_id),
             store_key: None,
             namer: &namer,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             now,
         },
     )
@@ -1965,7 +1966,11 @@ async fn telemetry_scrub_it_scrub_action_telemetry_fixes_and_proof_evaluator() -
         fingerprint: "0123456789abcdef".to_string(),
     };
     assert!(!build_telemetry_fix_preview(&sample_plan).is_empty());
-    assert!(!telemetry_fix_to_change(&sample_plan, None).title.is_empty());
+    assert!(
+        !telemetry_fix_to_change(&sample_plan, &WorkRules::default())
+            .title
+            .is_empty()
+    );
     assert!(pick_proposed_plan(vec![sample_plan.clone()], None).is_some());
     assert!(pick_proposed_plan(vec![sample_plan], Some(repo_id)).is_none());
 

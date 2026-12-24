@@ -32255,7 +32255,7 @@
   "Note: this preview reflects {{global}} user overrides and the overrides scoped to the one on-call policy that escalates to this schedule — the same set used to route alerts.": "Примечание: в этом предпросмотре учтены {{global}} пользовательские переопределения и переопределения единственной политики дежурства, которая выполняет эскалацию в это расписание, — тот же набор, что используется для маршрутизации оповещений.",
   "Note: this preview reflects {{global}} user overrides only.": "Примечание: в этом предпросмотре учтены только {{global}} пользовательские переопределения.",
   "Notes": "Заметки",
-  "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.": "Заметки, которые OneUptime AI читает после контекста ИИ проекта, когда расследует или исправляет то, что находит это правило. Не пишите сюда секреты.",
+  "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.": "Заметки, которые OneUptime AI читает после контекста ИИ проекта, когда работает над тем, что находит это правило. Не пишите сюда секреты.",
   "Notes added to the alert.": "Заметки, добавленные к оповещению.",
   "Notes added to the episode.": "Заметки, добавленные к эпизоду.",
   "Notes analysts write on a security case: what they checked, what they found and what comes next.": "Заметки, которые аналитики пишут в кейсе безопасности: что проверили, что нашли и что дальше.",

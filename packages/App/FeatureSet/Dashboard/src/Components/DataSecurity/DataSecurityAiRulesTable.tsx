@@ -3,6 +3,15 @@ import {
   DATA_SECURITY_AI_WORK_LABELS,
   DataSecurityAiRulesCopy,
 } from "./DataSecurityAiCopy";
+import { getRuleAiContextFormField } from "../AI/RuleAiContextField";
+import {
+  RuleLlmProviderChoices,
+  withRuleLlmProviderSummary,
+} from "../AI/RuleLlmProviderCopy";
+import {
+  getRuleLlmProviderFormField,
+  useRuleLlmProviderChoices,
+} from "../AI/RuleLlmProviderField";
 import { RULE_ENABLED_DESCRIPTION } from "../../Utils/Form/ResourceRuleForm";
 import {
   STORE_ENVIRONMENT_OPTIONS,
@@ -34,6 +43,7 @@ import {
 import RuleCriteriaSubject from "Common/Types/Rules/RuleCriteriaSubject";
 import SecuritySeverity from "Common/Types/SecuritySeverity";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
@@ -48,7 +58,13 @@ import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, {
+  FunctionComponent,
+  MutableRefObject,
+  ReactElement,
+  useMemo,
+  useRef,
+} from "react";
 
 /*
  * DATA SECURITY'S AI RULES (#10364): which Data Security issues OneUptime AI
@@ -62,7 +78,8 @@ import React, { FunctionComponent, ReactElement } from "react";
  * its store's sensitivity, kind, provider, environment, labels, data
  * categories and service. Its form asks it as every AI rule's form does:
  * which issues (one conditions builder, on "All issues" or "Only issues
- * that match conditions"), then what OneUptime AI may do with them, then
+ * that match conditions"), then what OneUptime AI may do with them - with
+ * the LLM provider it uses and the notes it reads under More fields - then
  * the rule's name. With no
  * rule, the project's defaults apply (getDefaultDataSecurityAiWork). What
  * runs without asking is still held to the change's own safety: deleting
@@ -154,12 +171,34 @@ function isRefusedReadingRules(): boolean {
   return !gate.isAllowed && Boolean(gate.disabledReason);
 }
 
-const DataSecurityAiRulesTable: FunctionComponent = (): ReactElement | null => {
+const RulesTable: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
 
-  if (isRefusedReadingRules()) {
-    return null;
-  }
+  /*
+   * The project's LLM providers, for the folded line to name a rule's
+   * provider - or the default one - by. Read through a ref: a form may hold
+   * on to the fields it was opened with.
+   */
+  const llmProviderChoices: RuleLlmProviderChoices | null =
+    useRuleLlmProviderChoices();
+  const llmProviderChoicesRef: MutableRefObject<RuleLlmProviderChoices | null> =
+    useRef<RuleLlmProviderChoices | null>(llmProviderChoices);
+  llmProviderChoicesRef.current = llmProviderChoices;
+
+  const moreWorkFields: FormFieldCollapsibleSection<AutoRemediationRule> =
+    useMemo(() => {
+      return getAdvancedFormSection<AutoRemediationRule>({
+        getSummary: (
+          values: FormValues<AutoRemediationRule>,
+        ): Array<string> | undefined => {
+          return withRuleLlmProviderSummary(
+            undefined,
+            values,
+            llmProviderChoicesRef.current,
+          );
+        },
+      });
+    }, []);
 
   return (
     <ModelTable<AutoRemediationRule>
@@ -423,6 +462,21 @@ const DataSecurityAiRulesTable: FunctionComponent = (): ReactElement | null => {
           dropdownOptions: autonomyOptions(DataSecurityAiWork.Judge),
           required: true,
         },
+        // The LLM provider for the rule's work: none is the default.
+        getRuleLlmProviderFormField<AutoRemediationRule>({
+          stepId: "work",
+          collapsibleSection: moreWorkFields,
+          dataTestId: "data-security-ai-rule-llm-provider-field",
+          getChoices: (): RuleLlmProviderChoices | null => {
+            return llmProviderChoicesRef.current;
+          },
+        }),
+        // Notes about the issues it matches, for the work the rule has done.
+        getRuleAiContextFormField<AutoRemediationRule>({
+          stepId: "work",
+          collapsibleSection: moreWorkFields,
+          translator,
+        }),
         /*
          * Its name, its Enabled switch on the Edit form only (a rule starts
          * on), and its description folded under More fields, as every rule
@@ -456,6 +510,10 @@ const DataSecurityAiRulesTable: FunctionComponent = (): ReactElement | null => {
       ]}
     />
   );
+};
+
+const DataSecurityAiRulesTable: FunctionComponent = (): ReactElement | null => {
+  return isRefusedReadingRules() ? null : <RulesTable />;
 };
 
 export default DataSecurityAiRulesTable;

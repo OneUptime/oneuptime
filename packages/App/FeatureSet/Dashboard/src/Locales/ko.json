@@ -32255,7 +32255,7 @@
   "Note: this preview reflects {{global}} user overrides and the overrides scoped to the one on-call policy that escalates to this schedule — the same set used to route alerts.": "참고: 이 미리 보기는 {{global}} 사용자 재정의와, 이 일정으로 에스컬레이션하는 단 하나의 온콜 정책에 한정된 재정의를 반영합니다. 경고를 전달할 때 쓰는 것과 같은 집합입니다.",
   "Note: this preview reflects {{global}} user overrides only.": "참고: 이 미리 보기는 {{global}} 사용자 재정의만 반영합니다.",
   "Notes": "노트",
-  "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.": "이 규칙에 일치하는 항목을 조사하거나 수정할 때 OneUptime AI가 프로젝트의 AI 컨텍스트 다음에 읽는 메모입니다. 비밀 정보는 넣지 마세요.",
+  "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.": "이 규칙에 일치하는 항목을 처리할 때 OneUptime AI가 프로젝트의 AI 컨텍스트 다음에 읽는 메모입니다. 비밀 정보는 넣지 마세요.",
   "Notes added to the alert.": "경고에 추가된 노트.",
   "Notes added to the episode.": "에피소드에 추가된 노트.",
   "Notes analysts write on a security case: what they checked, what they found and what comes next.": "분석가가 보안 케이스에 쓰는 메모입니다. 확인한 것, 찾은 것, 다음에 할 일.",

@@ -13,9 +13,10 @@
 //!   on (both start on);
 //! - the rules could be read.
 //!
-//! It opens in one of the repositories those rules allow - the ones the matching rules with the
-//! switch on name, or every connected one when one of them names none, or when there is no rule
-//! - written with the LLM provider the first of them by name picks, else the project's own.
+//! It opens in one of the repositories those rules allow: the ones the matching rules with the
+//! switch on name, or every connected one when one of them names none, or when there is no rule.
+//! It is written with the LLM provider the first of them by name picks, else the project's own,
+//! by an agent that reads the notes of all of them.
 //!
 //! Enable AI is each trigger's to check first. A pull request a person asks for needs none of
 //! this.
@@ -62,6 +63,8 @@ pub struct AutomaticFixPullRequestDecision {
     /// The LLM provider of the first rule by name that opens it and picks one: none for the
     /// project's own, and while it is blocked.
     pub llm_provider_id: Option<Uuid>,
+    /// The rules that open it: none while it is blocked, or with no rule set up.
+    pub ai_rule_ids: Vec<Uuid>,
 }
 
 /// Whether a rule opens this kind of pull request (`doesRuleOpenPullRequest`).
@@ -95,6 +98,7 @@ pub fn decide(
         blocker: Some(blocker),
         repositories: NO_CODE_REPOSITORY,
         llm_provider_id: None,
+        ai_rule_ids: Vec::new(),
     };
     if !is_fixing_on {
         return blocked(AutomaticFixPullRequestBlocker::FixOff);
@@ -107,6 +111,7 @@ pub fn decide(
             blocker: None,
             repositories: EVERY_CODE_REPOSITORY,
             llm_provider_id: None,
+            ai_rule_ids: Vec::new(),
         };
     }
     if rules.matching_rules.is_empty() {
@@ -129,6 +134,7 @@ pub fn decide(
         blocker: None,
         repositories: get_code_repository_allowance(true, &named),
         llm_provider_id: rules_llm_provider_id(&opening),
+        ai_rule_ids: opening.iter().map(|rule| rule.id).collect(),
     }
 }
 

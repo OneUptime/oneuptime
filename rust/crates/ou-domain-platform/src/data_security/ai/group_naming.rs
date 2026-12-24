@@ -258,7 +258,7 @@ async fn name_group(
             temperature: Some(NAME_TEMPERATURE),
             // No person started it: the call's own messages and bounds hold.
             protect_request_parameters: true,
-            rule_picked_provider_id: "",
+            for_rules: None,
         },
     )
     .await;

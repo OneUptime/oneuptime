@@ -32255,7 +32255,7 @@
   "Note: this preview reflects {{global}} user overrides and the overrides scoped to the one on-call policy that escalates to this schedule — the same set used to route alerts.": "ملاحظة: تعكس هذه المعاينة تجاوزات المستخدمين {{global}} والتجاوزات الخاصة بسياسة المناوبة الوحيدة التي تُصعّد إلى هذا الجدول، وهي المجموعة نفسها المستخدمة لتوجيه التنبيهات.",
   "Note: this preview reflects {{global}} user overrides only.": "ملاحظة: تعكس هذه المعاينة تجاوزات المستخدمين {{global}} فقط.",
   "Notes": "الملاحظات",
-  "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.": "ملاحظات يقرؤها OneUptime AI بعد سياق الذكاء الاصطناعي للمشروع عندما يحقق فيما تطابقه هذه القاعدة أو يصلحه. لا تضع الأسرار هنا.",
+  "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.": "ملاحظات يقرؤها OneUptime AI بعد سياق الذكاء الاصطناعي للمشروع عندما يعمل على ما تطابقه هذه القاعدة. لا تضع الأسرار هنا.",
   "Notes added to the alert.": "الملاحظات المضافة إلى التنبيه.",
   "Notes added to the episode.": "الملاحظات المضافة إلى الحلقة.",
   "Notes analysts write on a security case: what they checked, what they found and what comes next.": "ملاحظات يكتبها المحللون في حالة أمنية: ما تحققوا منه، وما وجدوه، وما الخطوة التالية.",

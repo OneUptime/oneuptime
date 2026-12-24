@@ -1043,10 +1043,11 @@ pub async fn execute_draft_rule(
                 max_tokens: RULE_DRAFT_MAX_COMPLETION_TOKENS,
                 temperature: Some(0.0),
                 protect_request_parameters: false,
-                rule_picked_provider_id: "",
+                for_rules: None,
             },
             RunBounds {
                 ai_run_id: None,
+                llm_provider_id: None,
                 request_timeout_in_ms: Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS),
                 request_retries: Some(0),
             },

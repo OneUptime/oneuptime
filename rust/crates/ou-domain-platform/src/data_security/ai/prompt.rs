@@ -10,7 +10,6 @@ use super::facts::{AnalysisAnswer, Part, MAX_LINE_LENGTH, PARTS, VERDICTS};
 use super::input::{analysis_facts, DataTypeNamer, Dossier, Marks, Prompt};
 use super::strict_answer::{read_strict_answer, Shape};
 use crate::data_security::checks::is_telemetry_finding_check;
-use ou_ai::ai_context::AiContextActivity;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -94,21 +93,12 @@ pub fn analyst_instructions(check_id: &str, language: &str) -> String {
     lines.join("\n")
 }
 
-/// `buildIssueAnalysisPrompt` (`buildAnalyzeIssuePrompt`): the analyst's instructions after the
-/// team's AI context, and the issue's facts as data.
-pub fn issue_analysis_prompt(
-    dossier: &Dossier,
-    language: &str,
-    namer: &DataTypeNamer,
-    ai_context: Option<&AiContextActivity>,
-) -> Prompt {
+/// `buildIssueAnalysisPrompt` (`buildAnalyzeIssuePrompt`): the analyst's instructions, and the
+/// issue's facts as data.
+pub fn issue_analysis_prompt(dossier: &Dossier, language: &str, namer: &DataTypeNamer) -> Prompt {
     let mut marks = Marks::default();
     let built = analysis_facts(dossier, namer, &mut marks);
     let instructions = analyst_instructions(&dossier.issue.check_id, language);
-    let instructions = match ai_context {
-        Some(context) => context.with_prompt(&instructions),
-        None => instructions,
-    };
     Prompt::new(&instructions, built.data, &marks)
 }
 

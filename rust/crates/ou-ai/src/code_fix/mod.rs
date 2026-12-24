@@ -57,6 +57,7 @@
 //!   closed (`AIAgent:SyncPullRequestStates`, `FixPullRequestRead`).
 //! - [`reviewers`]: the code owners of what a fix changes, asked to review its pull request
 //!   (`CodeOwnersResolver`).
+//! - [`rule_notes`]: the notes of the AI rules that started a fix, read by its coding agent.
 //! - [`run_outcome`]: what a worker says a run's turn ended with, read and held to a length
 //!   (`CodeTaskOutcomeReader`).
 //! - `task_number`: the number a code task is cited by
@@ -118,6 +119,7 @@ pub mod pull_request_record;
 pub mod pull_request_sync;
 pub mod request_insight_fix;
 pub mod reviewers;
+pub mod rule_notes;
 pub mod run_outcome;
 pub mod runner_token;
 pub mod span_tree;

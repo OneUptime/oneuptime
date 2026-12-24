@@ -118,6 +118,7 @@ use crate::billing::AiBilling;
 use crate::code_fix::exception_fix::ExceptionFixes;
 use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
+use crate::code_fix::rule_notes::StartedByRules;
 use crate::code_webhooks::ProductNameSource;
 use crate::production_review::ask::ProductionReviewAsk;
 use crate::store::{LlmProviderStore, ProjectAiStore};
@@ -851,15 +852,15 @@ impl CodeTaskApiState {
         .await
     }
 
-    /// Starts a `FixSensitiveDataInTelemetry` Code task with optional LLM provider & security case
-    /// (`DataSecurityCodeTask.requestTelemetryLeakFix`).
+    /// Starts a `FixSensitiveDataInTelemetry` Code task for the AI `rules` that proposed it, or a
+    /// security case (`DataSecurityCodeTask.requestTelemetryLeakFix`).
     pub async fn enqueue_telemetry_leak_fix_with_options(
         &self,
         props: &InteractionProps,
         project_id: Uuid,
         repository_id: Uuid,
         task_context: Map<String, Value>,
-        llm_provider_id: Option<Uuid>,
+        rules: &StartedByRules,
         triggered_by_security_case_id: Option<Uuid>,
     ) -> Result<(Uuid, String), DbError> {
         writes::enqueue_data_security_subject_fix(
@@ -869,7 +870,7 @@ impl CodeTaskApiState {
             repository_id,
             ou_code_host::task_type::CodeFixTaskType::FixSensitiveDataInTelemetry,
             task_context,
-            llm_provider_id,
+            rules,
             triggered_by_security_case_id,
         )
         .await
@@ -893,7 +894,8 @@ impl CodeTaskApiState {
         }
     }
 
-    /// Starts a `FixInfrastructureCode` Code task for a group of issues
+    /// Starts a `FixInfrastructureCode` Code task for a group of issues, for the AI `rules` that
+    /// proposed it
     /// (`DataSecurityCodeTask.requestGroupFix` -> `SubjectCodeFixRun.enqueueSubjectCodeFixRun`).
     pub async fn enqueue_infrastructure_fix(
         &self,
@@ -901,6 +903,7 @@ impl CodeTaskApiState {
         project_id: Uuid,
         repository_id: Uuid,
         task_context: Map<String, Value>,
+        rules: &StartedByRules,
         triggered_by_security_case_id: Option<Uuid>,
     ) -> Result<(Uuid, String), DbError> {
         writes::enqueue_data_security_subject_fix(
@@ -910,7 +913,7 @@ impl CodeTaskApiState {
             repository_id,
             ou_code_host::task_type::CodeFixTaskType::FixInfrastructureCode,
             task_context,
-            None,
+            rules,
             triggered_by_security_case_id,
         )
         .await

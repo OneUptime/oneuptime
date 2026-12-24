@@ -152,7 +152,7 @@ Sem regra, o OneUptime AI analisa imediatamente cada problema nas suas métricas
 | **Investigar** | **Imediatamente**, ou **Só se ainda for encontrado após uma espera**: um problema que desaparece durante a espera não é analisado. |
 | **Correção** | **Não corrigir**, **Perguntar antes de corrigir** ou **Corrigir sem perguntar**. Perguntar antes deixa o pull request para uma pessoa: a constatação oferece **Corrigir com IA**. |
 
-Em **Mais campos** uma regra escolhe os repositórios de código, os servidores MCP e o provedor de LLM que o OneUptime AI pode usar para ela. Se nada for escolhido, ele pode usar qualquer um, e o provedor de LLM padrão do projeto.
+Em **Mais campos** uma regra escolhe os repositórios de código, os servidores MCP e o provedor de LLM que o OneUptime AI pode usar para ela. Se nada for escolhido, ele pode usar qualquer um, e o provedor de LLM padrão do projeto. O **Contexto de IA** dela contém [notas sobre o que ela abrange](/docs/ai/ai-context#as-notas-próprias-de-uma-regra-de-ia), que o OneUptime AI lê depois das do projeto.
 
 ### Ver o que ele fez
 

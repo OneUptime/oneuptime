@@ -50,11 +50,13 @@ Skriv det, du ville fortælle en, der lige er startet på teamet:
 
 ## En AI-regels egne noter
 
-En AI-regel kan have sine egne noter om de hændelser eller advarsler, den matcher: ét produkts tjenester, hvem der ejer dem, hvor deres logs ligger. Skriv dem i reglens **AI-kontekst** under **Flere felter**, efter **LLM-udbyder**. En regel, der kun kører sine runbooks hver gang, spørger ikke OneUptime AI om noget og har derfor ingen AI-kontekst at skrive.
+En AI-regel kan have sine egne noter om det, den matcher, hvad enten det er hændelser, advarsler, telemetri eller datasikkerhedsproblemer: ét produkts tjenester, hvem der ejer dem, hvor deres logs ligger. Skriv dem i reglens **AI-kontekst** under **Flere felter**, efter **LLM-udbyder**. En regel, der kun kører sine runbooks hver gang, spørger ikke OneUptime AI om noget og har derfor ingen AI-kontekst at skrive. Det har en AI-regel for besparelser heller ikke: OneUptime AI spørger ingen model om en besparelse.
 
 - En undersøgelse læser projektets noter og derefter noterne fra hver aktiveret AI-regel, der undersøger og matcher hændelsen eller advarslen, i rækkefølge efter reglernes navne.
 - En rettelse læser projektets noter og derefter sin egen regels. En rettelse gennem AI-agenten på et cluster eller en vært læser noterne fra hver matchende regel, der retter med OneUptime AI, i rækkefølge efter reglernes navne.
 - Samtalen om en hændelse eller en advarsel læser de samme noter som dens undersøgelse.
+- En rettelse i koden, som en AI-regel starter, læser projektets noter og derefter noterne fra de regler, der startede den. Det, der følger af den, læser dem også: et svar på en gennemgangskommentar, reparationen af dens pull requests tjek og en anden runde.
+- OneUptime AI's arbejde med et datasikkerhedsproblem læser noterne fra de regler, der slår den slags arbejde til. En analyse læser altid projektets noter først. Resten, f.eks. at skrive en rensningsregel eller vurdere fund, læser dem kun, når en af de regler har sine egne noter.
 
 ## Hvad der læser den
 
@@ -62,11 +64,14 @@ En AI-regel kan have sine egne noter om de hændelser eller advarsler, den match
 | --- | --- |
 | Undersøgelser fra AI SRE, og deres nye tjek, når en ny advarsel åbner | Projektets noter og noterne fra de AI-regler, der matcher |
 | De rettelser, en AI-regel starter: deres planer, kommandoer og MCP-servere | Projektets noter og reglens |
+| De rettelser i koden, en AI-regel starter, og det, der følger af dem | Projektets noter og reglernes |
 | Spørg AI, og samtalen om en hændelse eller en advarsel | Projektets noter; ved en hændelse eller en advarsel også noterne fra de AI-regler, der matcher |
 | Svar i Slack og Microsoft Teams | Projektets noter |
 | Postmortem-udkast, til hændelser og episoder | Projektets noter |
-| Triage i AI Insights og triage af sikkerhedssager | Projektets noter |
+| Triage i AI Insights | Projektets noter og noterne fra de AI-regler, der matcher |
+| Triage af sikkerhedssager | Projektets noter |
 | Forklar med AI, på et datasikkerhedsproblem | Projektets noter |
+| Det, en AI-regel starter på et datasikkerhedsproblem | Noterne fra de AI-regler, der matcher, efter projektets |
 
 Kald, der kun omformulerer eller vurderer det, de får, læser den ikke: udkast til noter og offentlige noter, opkaldsresuméer, en undersøgelses resumé, hvor sikker den er og dens karakter, og en samtales titel. Det gør de prompts, folk selv skriver, heller ikke, i en arbejdsgangs eller en runbooks AI-trin.
 
@@ -84,7 +89,7 @@ Antallet af tokens er et skøn: noternes størrelse i UTF-8-bytes delt med 4, ru
 
 ## Hvad en kørsel læste
 
-Hver kørsel gemmer ord for ord de noter, den læste. Dens aktivitet siger **Læste projektets AI-kontekst**, eller hvor mange AI-reglers noter den også læste, med omtrent hvor mange tokens det blev til. **Vis** åbner noterne, sådan som kørslen læste dem: først projektets, derefter hver regels under dens navn, også efter at de er blevet ændret. Når en regels noter blev udeladt på grund af kørslens grænse, siger en meddelelse det.
+Hver kørsel gemmer ord for ord de noter, den læste. Dens aktivitet siger **Læste projektets AI-kontekst**, eller hvor mange AI-reglers noter den også læste, med omtrent hvor mange tokens det blev til. **Vis** åbner noterne, sådan som kørslen læste dem: først projektets, derefter hver regels under dens navn, også efter at de er blevet ændret. Når en regels noter blev udeladt på grund af kørslens grænse, siger en meddelelse det. OneUptime AI's arbejde med et datasikkerhedsproblem er ikke en kørsel for sig: tidslinjen for problemet, dets datalager eller dets sikkerhedssag siger, hvilke noter det læste.
 
 ## Hvem der kan ændre den
 

@@ -3,8 +3,10 @@
 //! a store's owners are told of autonomous changes, and undoes them cleanly (Node's
 //! `Server/Utils/AI/DataSecurity/Actions/ScrubTelemetryAction.ts` at `9d77202ce4e`).
 
+use super::call::ForRules;
 use super::containment_notice::{Containment, ContainmentNoticeContent};
 use super::input::DataTypeNamer;
+use super::plan::WorkRules;
 use super::proposals::{PlanOutcome, PlannedChange};
 use super::scrub_plan::{
     describe_scrub_plan_rule, join_rule_lines, place_key, read_scrub_plan, read_scrub_result,
@@ -24,6 +26,7 @@ use crate::data_security::checks::{
     CheckedFinding, FINDING_FRESHNESS_IN_DAYS,
 };
 use crate::data_security::content_scan::setup::scan_setup;
+use crate::data_security::feed::ISSUE_FEED;
 use crate::data_security::jobs::queue_evaluation;
 use crate::data_security::kinds::{kind, TELEMETRY_KINDS};
 use crate::data_security::telemetry::metric_drop::find_metric_scrub_rule_readers;
@@ -80,7 +83,8 @@ pub struct ScrubIssueContext<'a> {
     pub store_service_id: Option<Uuid>,
     pub store_key: Option<&'a str>,
     pub namer: &'a DataTypeNamer,
-    pub llm_provider_id: &'a str,
+    /// The AI rules that have the issue contained.
+    pub rules: &'a WorkRules,
     pub now: DateTime<Utc>,
 }
 
@@ -643,7 +647,14 @@ async fn write_rules_with_oneuptime_ai(
             .iter()
             .map(|&idx| told[idx].told.clone())
             .collect();
-        match write_scrub_rules(llm, ctx.project_id, &asked_places, ctx.llm_provider_id).await {
+        let for_rules = ForRules::new(
+            ctx.rules,
+            &deps.service,
+            &deps.pool,
+            ISSUE_FEED,
+            ctx.issue_id,
+        );
+        match write_scrub_rules(llm, ctx.project_id, &asked_places, Some(for_rules)).await {
             ScrubRuleWriterOutcome::Nothing(detail) => {
                 tracing::debug!(
                     issue_id = %ctx.issue_id,

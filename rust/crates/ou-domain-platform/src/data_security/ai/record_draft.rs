@@ -3,7 +3,7 @@
 //! `RecordOfProcessingDraftRun.ts`, #10375, at `9d77202ce4e`).
 
 use super::analysis::{language_of_caller, PURPLE_500};
-use super::call::{ask, picked_provider, CallRequest, Feature};
+use super::call::{ask, picked_provider, CallRequest, Feature, ForRules};
 use super::compliance_fact_list::AiComplianceFacts;
 use super::compliance_input::{build_record_draft_prompt, record_facts};
 use super::data::Data;
@@ -12,7 +12,7 @@ use super::facts::sha256_hex;
 use super::input::{DataTypeNamer, Prompt};
 use super::owners::reader::OwnerStore;
 use super::owners::run::decide_for_store;
-use super::plan::Autonomy;
+use super::plan::{Autonomy, WorkRules};
 use super::proposals::stable_json_text;
 use super::record_dossier::{read_paperwork_store, read_record_dossier};
 use super::shared_document::{kept_changing, SharedDocument, MAX_WRITES};
@@ -439,8 +439,8 @@ pub struct RecordDraftRequest<'a> {
     pub user_id: Option<&'a str>,
     /// Draft again what no person confirmed.
     pub force: bool,
-    /// Provider picked by an AI rule.
-    pub llm_provider_id: &'a str,
+    /// The AI rules that have the store judged; none when a person asks.
+    pub rules: &'a WorkRules,
     /// Pre-read data type namer (optional, avoids re-reading per store in daily runs).
     pub namer: Option<&'a DataTypeNamer>,
     /// Reads the connected repositories for the code that declares the store.
@@ -622,7 +622,7 @@ async fn draft_store_record_inner(
     }
 
     if !by_person {
-        let pick = picked_provider(req.llm_provider_id);
+        let pick = picked_provider(&req.rules.llm_provider_id);
         match llm.automatic_work_blocker(req.project_id, pick).await {
             Ok(Some(PROVIDER_MISSING)) => {
                 return Ok(RecordDraftOutcome::Skipped(RecordDraftSkip::NoLlmProvider));
@@ -653,7 +653,13 @@ async fn draft_store_record_inner(
             max_tokens: RECORD_DRAFT_MAX_TOKENS,
             temperature: Some(RECORD_DRAFT_TEMPERATURE),
             protect_request_parameters: !by_person,
-            rule_picked_provider_id: req.llm_provider_id,
+            for_rules: Some(ForRules::new(
+                req.rules,
+                service,
+                pool,
+                DATA_STORE_FEED,
+                req.data_store_id,
+            )),
         },
     )
     .await?;
@@ -973,7 +979,7 @@ async fn run_record_drafts_into(
         let decided = decide_for_store(pool, project_id, store, &rules, &category_of)
             .await
             .map_err(|e| e.to_string())?;
-        let Some((judge, llm_provider_id)) = decided else {
+        let Some((judge, rules)) = decided else {
             continue;
         };
         if judge.autonomy == Autonomy::Off {
@@ -989,7 +995,7 @@ async fn run_record_drafts_into(
                 feature: Feature::DraftRecord,
                 user_id: None,
                 force: false,
-                llm_provider_id: &llm_provider_id,
+                rules: &rules,
                 namer: Some(&namer),
                 code_tasks,
                 now,

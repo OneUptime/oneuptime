@@ -11,7 +11,11 @@
 //!
 //! With Enable AI off, or "Work on new Data Security issues" off, nothing here runs on its own.
 
+use super::call::picked_provider;
+use ou_ai::ai_context::{read_ai_context, AiContextRule};
+use ou_ai::code_fix::rule_notes::StartedByRules;
 use serde_json::Value;
+use uuid::Uuid;
 
 /// A kind of work (`DataSecurityAiWork`). Stored: never rename one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -334,6 +338,8 @@ pub struct RuleFacts {
     pub name: String,
     /// The LLM provider it picks; empty for the project's own.
     pub llm_provider_id: String,
+    /// Its notes, as stored.
+    pub ai_context: String,
     /// Each kind of work's column, as stored, in [`WORKS`]' order.
     pub works: [Option<String>; 4],
 }
@@ -408,12 +414,58 @@ impl Plan {
         &self.works[work.index()]
     }
 
+    /// The rules that have one kind of work done.
+    pub fn rules_of(&self, work: Work) -> WorkRules {
+        let has_it_done = |rule: &&RuleFacts| rule_autonomy(rule, work) != Autonomy::Off;
+        WorkRules {
+            llm_provider_id: self.llm_provider_id.clone(),
+            rules: self
+                .rules
+                .iter()
+                .filter(has_it_done)
+                .filter_map(|rule| {
+                    Some(AiContextRule {
+                        id: Uuid::parse_str(&rule.id).ok()?,
+                        name: rule.name.clone(),
+                        ai_context: rule.ai_context.clone(),
+                    })
+                })
+                .collect(),
+        }
+    }
+
     fn nothing(skip: Skip) -> Self {
         Self {
             skip: Some(skip),
             works: [OFF, OFF, OFF, OFF],
             llm_provider_id: String::new(),
             rules: Vec::new(),
+        }
+    }
+}
+
+/// The AI rules that have a kind of work done, as the model calls and the fixes in code it takes
+/// need them. Empty where no rule is set up, and where a person asks for the work.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkRules {
+    /// The LLM provider the matching rules pick; empty for the project's own.
+    pub llm_provider_id: String,
+    /// The rules, by name, with their notes.
+    pub rules: Vec<AiContextRule>,
+}
+
+impl WorkRules {
+    /// Whether any of the rules has notes.
+    pub fn have_notes(&self) -> bool {
+        let mut rules = self.rules.iter();
+        rules.any(|rule| read_ai_context(Some(&rule.ai_context)).is_some())
+    }
+
+    /// The same rules, as they start a fix in code.
+    pub fn starting(&self) -> StartedByRules {
+        StartedByRules {
+            llm_provider_id: picked_provider(&self.llm_provider_id),
+            rule_ids: self.rules.iter().map(|rule| rule.id).collect(),
         }
     }
 }
@@ -631,8 +683,8 @@ mod tests {
         RuleFacts {
             id: format!("{name}-id"),
             name: name.to_string(),
-            llm_provider_id: String::new(),
             works: works.map(|work| work.map(str::to_string)),
+            ..RuleFacts::default()
         }
     }
 
@@ -697,6 +749,67 @@ mod tests {
         // A value no build wrote reads as the rule's default.
         assert_eq!(plan.work(Work::Judge).autonomy, Autonomy::Suggest);
         assert_eq!(plan.llm_provider_id, "provider");
+    }
+
+    /// A rule's notes are for the work it has done: another's is not its own.
+    #[test]
+    fn a_kind_of_work_reads_the_notes_of_the_rules_that_have_it_done() {
+        let of = |id: u128, ai_context: &str, works| RuleFacts {
+            id: Uuid::from_u128(id).to_string(),
+            ai_context: ai_context.to_string(),
+            ..rule(&format!("rule {id}"), works)
+        };
+        let provider = Uuid::from_u128(9);
+        let mut contains_and_fixes = of(
+            1,
+            " ",
+            [
+                Some("Off"),
+                Some("Suggest"),
+                Some("WithoutAsking"),
+                Some("Off"),
+            ],
+        );
+        contains_and_fixes.llm_provider_id = provider.to_string();
+        let analyzes = of(
+            2,
+            "Ada owns it.",
+            [Some("WithoutAsking"), Some("Off"), Some("Off"), Some("Off")],
+        );
+        let plan = decide_work(
+            true,
+            true,
+            Some(RulesRead {
+                rules_set_up: true,
+                matching: vec![contains_and_fixes, analyzes],
+            }),
+            None,
+        );
+        let analyze = plan.rules_of(Work::Analyze);
+        assert_eq!(
+            analyze.rules,
+            [AiContextRule {
+                id: Uuid::from_u128(2),
+                name: "rule 2".to_string(),
+                ai_context: "Ada owns it.".to_string(),
+            }]
+        );
+        assert!(analyze.have_notes());
+        assert_eq!(analyze.llm_provider_id, provider.to_string());
+        // Notes of spaces only are none.
+        assert!(!plan.rules_of(Work::Contain).have_notes());
+        assert_eq!(
+            plan.rules_of(Work::Fix).starting(),
+            StartedByRules {
+                llm_provider_id: Some(provider),
+                rule_ids: vec![Uuid::from_u128(1)],
+            }
+        );
+        assert!(plan.rules_of(Work::Judge).rules.is_empty());
+        // With no rule set up, or none that matches, no rule has anything done.
+        let defaults = decide_work(true, true, Some(RulesRead::default()), Some("High"));
+        assert_eq!(defaults.rules_of(Work::Analyze), WorkRules::default());
+        assert_eq!(WorkRules::default().starting(), StartedByRules::default());
     }
 
     #[test]

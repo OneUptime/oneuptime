@@ -26,6 +26,7 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::on_its_way::{is_on_its_way, RunFacts};
+use super::rule_notes::name_rules;
 use crate::closed_loop::held_levels::held_at_manual;
 use crate::code_task::access::{table, Access};
 use crate::code_task::readiness::{CodeFixReadiness, ExceptionTrace};
@@ -92,7 +93,7 @@ impl ExceptionToFix {
 
 /// Where a task of an exception is asked from, beside the person who asks it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ExceptionFixAsked {
+pub struct ExceptionFixAsked<'a> {
     /// The AI insight it is the fix of: the finding links it, and one fix of the finding is on
     /// its way at a time.
     pub ai_insight_id: Option<Uuid>,
@@ -102,6 +103,8 @@ pub struct ExceptionFixAsked {
     /// The LLM provider it is written with, when an AI rule picked one: none for the
     /// project's own.
     pub llm_provider_id: Option<Uuid>,
+    /// The AI rules that have it fixed, whose notes its agent reads.
+    pub ai_rule_ids: &'a [Uuid],
 }
 
 /// The recipe a request's `taskType` names: the fix when it names none.
@@ -265,7 +268,7 @@ impl ExceptionFixes {
         props: &InteractionProps,
         exception: &ExceptionToFix,
         task_type: CodeFixTaskType,
-        asked: ExceptionFixAsked,
+        asked: ExceptionFixAsked<'_>,
     ) -> Result<Uuid, DbError> {
         let project_id = exception.project_id;
         self.llm.assert_project_ai_enabled(project_id).await?;
@@ -342,6 +345,11 @@ impl ExceptionFixes {
         }
         if let Some(llm_provider_id) = asked.llm_provider_id {
             data.insert("llmProviderId".to_string(), json!(llm_provider_id));
+        }
+        let mut context = Map::new();
+        name_rules(&mut context, asked.ai_rule_ids);
+        if !context.is_empty() {
+            data.insert("taskContext".to_string(), Value::Object(context));
         }
         let created = self
             .db

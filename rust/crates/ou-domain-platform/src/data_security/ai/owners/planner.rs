@@ -23,11 +23,13 @@ use super::proposal::{
     OwnerKind, OwnerRef, OwnersPlan, Unmatched,
 };
 use super::reader::{read_facts, CodeOwnersFileCache, OwnerStore};
-use crate::data_security::ai::call::{ask, picked_provider, CallRequest, Feature};
+use crate::data_security::ai::call::{ask, picked_provider, CallRequest, Feature, ForRules};
 use crate::data_security::ai::facts::sha256_hex;
 use crate::data_security::ai::input::DataTypeNamer;
+use crate::data_security::ai::plan::WorkRules;
 use crate::data_security::ai::proposals::{PlanOutcome, PlannedChange};
 use crate::data_security::ai::strict_answer::read_strict_answer;
+use crate::data_security::feed::DATA_STORE_FEED;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::run_queue::{INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING};
 use ou_ai::ProjectLlm;
@@ -409,8 +411,8 @@ pub struct Planner<'a> {
     pub directory: &'a Directory,
     /// What its data types are called.
     pub namer: &'a DataTypeNamer,
-    /// The Data Security AI rule's pick of LLM provider; empty for the project's own.
-    pub llm_provider_id: &'a str,
+    /// The Data Security AI rules that have the store judged.
+    pub rules: &'a WorkRules,
 }
 
 impl Planner<'_> {
@@ -448,7 +450,7 @@ impl Planner<'_> {
         }
         let blocker = self
             .llm
-            .automatic_work_blocker(project_id, picked_provider(self.llm_provider_id))
+            .automatic_work_blocker(project_id, picked_provider(&self.rules.llm_provider_id))
             .await
             .map_err(|error| error.to_string())?;
         let stopped = match blocker {
@@ -478,7 +480,13 @@ impl Planner<'_> {
                 temperature: Some(OWNER_TEMPERATURE),
                 // No person started it: the call's own messages and bounds hold.
                 protect_request_parameters: true,
-                rule_picked_provider_id: self.llm_provider_id,
+                for_rules: Some(ForRules::new(
+                    self.rules,
+                    &self.deps.service,
+                    &self.deps.pool,
+                    DATA_STORE_FEED,
+                    store.id,
+                )),
             },
         )
         .await;

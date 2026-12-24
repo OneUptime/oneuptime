@@ -9,6 +9,7 @@ use crate::data_security::group_fix::{
     CLOUD_FIX_REFUSED_MESSAGE, GROUP_PULL_REQUEST_PERMISSIONS, GROUP_PULL_REQUEST_REFUSED_MESSAGE,
 };
 use crate::data_security::response::actions::ResponseAction;
+use ou_ai::code_fix::rule_notes::StartedByRules;
 use ou_database_agent::js::is_js_uuid;
 use ou_db_pg::{DbError, InteractionProps};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
@@ -156,6 +157,7 @@ pub async fn apply_fix_group_in_code(
             &RunGroupFixOptions {
                 code_repository_id: code_repository_id_override.or(planned),
                 parts: Some(vec![GroupFixPart::PullRequest]),
+                rules: StartedByRules::kept_in(plan),
                 ..RunGroupFixOptions::default()
             },
         )

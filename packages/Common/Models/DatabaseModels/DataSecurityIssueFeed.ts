@@ -52,6 +52,8 @@ export enum DataSecurityIssueFeedEventType {
    * the issue, read through its own route.
    */
   AiAnalysis = "AiAnalysis",
+  // Which notes a call about the issue read: the project's, and its AI rules'.
+  AiContext = "AiContext",
   // Public access blocked or sharing revoked from the issue (DataSecurityResponse).
   ResponseActionTaken = "ResponseActionTaken",
   /*

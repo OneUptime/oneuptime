@@ -362,7 +362,7 @@ Uden regler undersøger OneUptime AI straks al langsom kode, den finder, og åbn
 | **Undersøge** | **Med det samme** eller **Kun hvis stadig fundet efter en ventetid**: langsom kode, der forsvinder i ventetiden, undersøges ikke. |
 | **Rettelse** | **Ret ikke**, **Spørg, før der rettes** eller **Ret uden at spørge**. At spørge først overlader pull requesten til en person: fundet tilbyder **Ret med AI**. |
 
-Under **Flere felter** vælger en regel de koderepositorier, MCP-servere og den LLM-udbyder, som OneUptime AI må bruge for den. Er intet valgt, må den bruge dem alle og projektets standard-LLM-udbyder.
+Under **Flere felter** vælger en regel de koderepositorier, MCP-servere og den LLM-udbyder, som OneUptime AI må bruge for den. Er intet valgt, må den bruge dem alle og projektets standard-LLM-udbyder. Dens **AI-kontekst** er [noter om det, den matcher](/docs/ai/ai-context#en-ai-regels-egne-noter), som OneUptime AI læser efter projektets.
 
 ### Se, hvad den gjorde
 

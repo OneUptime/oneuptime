@@ -32255,7 +32255,7 @@
   "Note: this preview reflects {{global}} user overrides and the overrides scoped to the one on-call policy that escalates to this schedule — the same set used to route alerts.": "ध्यान दें: यह पूर्वावलोकन {{global}} उपयोगकर्ता ओवरराइड और इस अनुसूची पर एस्केलेट करने वाली एकमात्र ऑन-कॉल नीति तक सीमित ओवरराइड दिखाता है — वही सेट जो अलर्ट भेजने में इस्तेमाल होता है।",
   "Note: this preview reflects {{global}} user overrides only.": "ध्यान दें: यह पूर्वावलोकन केवल {{global}} उपयोगकर्ता ओवरराइड दिखाता है।",
   "Notes": "नोट",
-  "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.": "नोट्स जिन्हें OneUptime AI प्रोजेक्ट के AI संदर्भ के बाद पढ़ता है, जब वह इस नियम से मेल खाने वाली चीज़ की जांच या सुधार करता है। कोई गोपनीय जानकारी न डालें।",
+  "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.": "नोट्स जिन्हें OneUptime AI प्रोजेक्ट के AI संदर्भ के बाद पढ़ता है, जब वह इस नियम से मेल खाने वाली चीज़ पर काम करता है। कोई गोपनीय जानकारी न डालें।",
   "Notes added to the alert.": "अलर्ट में जोड़े गए नोट।",
   "Notes added to the episode.": "एपिसोड में जोड़े गए नोट।",
   "Notes analysts write on a security case: what they checked, what they found and what comes next.": "विश्लेषक किसी सुरक्षा केस पर जो नोट लिखते हैं: क्या जाँचा, क्या मिला और आगे क्या है।",

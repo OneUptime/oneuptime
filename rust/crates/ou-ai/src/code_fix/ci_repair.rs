@@ -39,6 +39,7 @@ use super::ci_log::{
 };
 use super::fix_budget::{budget_refusal, FixLane};
 use super::pull_request_opener::CodeHosts;
+use super::rule_notes;
 use super::task_number::next_task_number;
 use crate::closed_loop::held_levels::leaves_ci_to_people;
 use crate::code_task::present::{js_trim, utf16_prefix};
@@ -570,6 +571,8 @@ struct Candidate {
     incident_id: Option<Uuid>,
     alert_id: Option<Uuid>,
     llm_provider_id: Option<Uuid>,
+    /// The AI rules that started its fix.
+    ai_rule_ids: Vec<Uuid>,
     carried_incident_ids: Value,
     carried_alert_ids: Value,
     facts: Facts,
@@ -593,6 +596,7 @@ const CANDIDATE_SQL: &str = r#"SELECT pr."_id", pr."projectId", pr."aiRunId",
         OR p."enableAutomaticDataSecurityAi") AS "askedForFixes",
        run."_id" AS "runId", run."codeFixTaskType", run."triggeredByIncidentId", run."triggeredByAlertId",
        run."llmProviderId",
+       COALESCE(run."taskContext"->'aiRuleIds', task."taskContext"->'aiRuleIds') AS "aiRuleIds",
        (SELECT COALESCE(jsonb_agg(DISTINCT id), '[]'::jsonb) FROM (
            SELECT jsonb_array_elements_text(list) AS id FROM (VALUES
                (pr."carriedIncidentIds"), (run."carriedIncidentIds"), (task."carriedIncidentIds")) AS lists(list)
@@ -662,6 +666,7 @@ impl Candidate {
         let task_type: Option<String> = row.try_get("codeFixTaskType")?;
         let incident_id: Option<Uuid> = row.try_get("triggeredByIncidentId")?;
         let alert_id: Option<Uuid> = row.try_get("triggeredByAlertId")?;
+        let ai_rule_ids: Option<Value> = row.try_get("aiRuleIds")?;
         let state = text("pullRequestState")?;
         Ok(Some(Self {
             id: row.try_get("_id")?,
@@ -678,6 +683,7 @@ impl Candidate {
             incident_id,
             alert_id: alert_id.filter(|_| incident_id.is_none()),
             llm_provider_id: row.try_get("llmProviderId")?,
+            ai_rule_ids: rule_notes::ids_in(ai_rule_ids.as_ref()),
             carried_incident_ids: row.try_get("carriedIncidents")?,
             carried_alert_ids: row.try_get("carriedAlerts")?,
             facts: Facts {
@@ -784,7 +790,12 @@ impl Candidate {
             }
             "codeHostPullRequest"
         };
-        json!({ "ciFailureAutoRepair": repair, key: conversation })
+        let mut context = Map::from_iter([
+            ("ciFailureAutoRepair".to_string(), Value::Object(repair)),
+            (key.to_string(), Value::Object(conversation)),
+        ]);
+        rule_notes::name_rules(&mut context, &self.ai_rule_ids);
+        Value::Object(context)
     }
 }
 

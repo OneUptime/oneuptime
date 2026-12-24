@@ -424,10 +424,6 @@ pub async fn read(llm: &dyn ProjectLlm, input: LeakReviewInput<'_>) -> LeakRevie
         input.files,
         input.section.is_fail_on,
     );
-    let picked = input
-        .picked_llm_provider_id
-        .map(|id| id.to_string())
-        .unwrap_or_default();
     let call = call::ask_within(
         llm,
         CallRequest {
@@ -438,10 +434,11 @@ pub async fn read(llm: &dyn ProjectLlm, input: LeakReviewInput<'_>) -> LeakRevie
             max_tokens: PULL_REQUEST_LEAK_REVIEW_MAX_TOKENS,
             temperature: Some(0.0),
             protect_request_parameters: true,
-            rule_picked_provider_id: &picked,
+            for_rules: None,
         },
         RunBounds {
             ai_run_id: Some(input.ai_run_id),
+            llm_provider_id: input.picked_llm_provider_id,
             request_timeout_in_ms: u64::try_from(PULL_REQUEST_LEAK_REVIEW_TIMEOUT.as_millis()).ok(),
             request_retries: Some(0),
         },

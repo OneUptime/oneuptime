@@ -152,7 +152,7 @@ Ohne Regel untersucht OneUptime AI jedes Problem in Ihren Metriken sofort und ö
 | **Untersuchen** | **Sofort** oder **Nur falls nach einer Wartezeit noch gefunden**: Ein Problem, das während der Wartezeit verschwindet, wird nicht untersucht. |
 | **Behebung** | **Nicht beheben**, **Vor dem Beheben fragen** oder **Ohne Nachfrage beheben**. Wer zuerst fragt, überlässt den Pull Request einer Person: Der Befund bietet **Mit KI beheben** an. |
 
-Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server und den LLM-Anbieter, die OneUptime AI für sie verwenden darf. Ist nichts ausgewählt, darf es alle verwenden, und den Standard-LLM-Anbieter des Projekts.
+Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server und den LLM-Anbieter, die OneUptime AI für sie verwenden darf. Ist nichts ausgewählt, darf es alle verwenden, und den Standard-LLM-Anbieter des Projekts. Ihr **KI-Kontext** enthält [Notizen zu dem, was sie erfasst](/docs/ai/ai-context#die-eigenen-notizen-einer-ki-regel), die OneUptime AI nach denen des Projekts liest.
 
 ### Sehen, was es getan hat
 

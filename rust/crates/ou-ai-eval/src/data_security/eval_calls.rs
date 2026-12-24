@@ -933,7 +933,7 @@ fn build_issue_and_fix_eval_call(
             let dossier = parse_issue_dossier(raw.get("dossier").unwrap_or(&Value::Null));
             let lang = raw.get("language").and_then(Value::as_str).unwrap_or("en");
             let prompt =
-                issue_analysis_prompt(&dossier, lang, &DataTypeNamer::without_custom_types(), None);
+                issue_analysis_prompt(&dossier, lang, &DataTypeNamer::without_custom_types());
             DataSecurityEvalCall {
                 messages: prompt.messages(),
                 max_tokens: ANALYSIS_MAX_TOKENS,

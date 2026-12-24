@@ -28,6 +28,7 @@ use axum::routing::any;
 use axum::Router;
 use chrono::{Duration, Utc};
 use ou_ai::code_fix::fix_production::verifier::{FixProductionVerifier, FollowedFix, VerifierRun};
+use ou_ai::code_fix::rule_notes::StartedByRules;
 use ou_ai::run_queue::{INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
@@ -68,6 +69,7 @@ use ou_domain_platform::data_security::ai::owners::proposal::OwnerKind;
 use ou_domain_platform::data_security::ai::owners::writes::{
     remove_owners_as_one_uptime, OwnerRow,
 };
+use ou_domain_platform::data_security::ai::plan::WorkRules;
 use ou_domain_platform::data_security::ai::proposal_actions::{approve, undo, ApproveAsk, Press};
 use ou_domain_platform::data_security::ai::record_draft::{
     draft_store_record, run_record_drafts_for_project, RecordDraftOutcome, RecordDraftRequest,
@@ -290,6 +292,21 @@ async fn store_ch(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> TestRes
     Ok(())
 }
 
+/// The LLM provider of the code task that a change made started, and the AI rules it names.
+async fn rules_of_task(
+    platform: &Platform,
+    made: &Value,
+) -> TestResult<(Option<Uuid>, Option<Value>)> {
+    let run_id = Uuid::parse_str(made["aiRunId"].as_str().unwrap_or_default())?;
+    let rules = sqlx::query_as(
+        r#"SELECT "llmProviderId", "taskContext"->'aiRuleIds' FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(run_id)
+    .fetch_one(&platform.pool)
+    .await?;
+    Ok(rules)
+}
+
 /// Why each fix of a service's telemetry waits for a person, as its proposal says.
 async fn reasons_to_ask(
     platform: &Platform,
@@ -463,12 +480,13 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
     .await?;
 
     // AutoRemediationRule with WithoutAsking on Fix -> hits open_pr_cap_allows!
+    let rule_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AutoRemediationRule" ("_id", "version", "projectId", "name", "triggerEntityType",
                "isEnabled", "dataSecurityFix")
            VALUES ($1, 1, $2, 'Auto Fix Telemetry', 'DataSecurityIssue', true, 'WithoutAsking')"#,
     )
-    .bind(Uuid::new_v4()).bind(project_id).execute(&platform.pool).await?;
+    .bind(rule_id).bind(project_id).execute(&platform.pool).await?;
 
     // 1a. maxOpenFixPullRequests = 0 -> paused (`open_pr_cap_allows` returns false, proposes instead!)
     let n0 = propose_telemetry_fixes_for_project(
@@ -574,30 +592,39 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
         props: &root,
         user_id: "",
     };
-    let t_plan = json!({"serviceId": svc_id.to_string(), "codeRepositoryId": repo_id.to_string(), "llmProviderId": llm_id.to_string()});
-    let applied1 = apply_telemetry_leak_fix(
-        &maker,
-        None,
-        Some(code_tasks),
-        &dashboard,
-        Some(&t_plan),
-        Some(repo_id),
-        now,
-    )
-    .await?;
-    assert!(applied1.summary_markdown.contains("pull request"));
-    // Calling a second time hits `was_already_asked = true` branch (`ai/telemetry_fixes.rs L853-868`)!
-    let applied2 = apply_telemetry_leak_fix(
-        &maker,
-        None,
-        Some(code_tasks),
-        &dashboard,
-        Some(&t_plan),
-        Some(repo_id),
-        now,
-    )
-    .await?;
-    assert!(applied2.summary_markdown.contains("already on its way"));
+    let rule_ids = json!([Uuid::new_v4()]);
+    let t_plan = json!({"serviceId": svc_id.to_string(), "codeRepositoryId": repo_id.to_string(), "llmProviderId": llm_id.to_string(), "aiRuleIds": rule_ids});
+    let apply = || {
+        apply_telemetry_leak_fix(
+            &maker,
+            None,
+            Some(code_tasks),
+            &dashboard,
+            Some(&t_plan),
+            Some(repo_id),
+            now,
+        )
+    };
+    // The rule above fixes without asking: its pull request is on its way, and names the rule.
+    let by_the_rule = apply().await?;
+    let summary = &by_the_rule.summary_markdown;
+    assert!(summary.contains("already on its way"), "{summary}");
+    let named = (None, Some(json!([rule_id])));
+    assert_eq!(rules_of_task(&platform, &by_the_rule.result).await?, named);
+    sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Cancelled' WHERE "projectId" = $1"#)
+        .bind(project_id)
+        .execute(&platform.pool)
+        .await?;
+    // With none on its way the plan starts one: the LLM provider of the rules that proposed it
+    // writes it, and it names them for their notes.
+    let by_the_plan = apply().await?;
+    let summary = &by_the_plan.summary_markdown;
+    assert!(summary.contains("is writing one pull request"), "{summary}");
+    let named = (Some(llm_id), Some(rule_ids));
+    assert_eq!(rules_of_task(&platform, &by_the_plan.result).await?, named);
+    let again = apply().await?;
+    assert_eq!(again.result, by_the_plan.result);
+    assert!(again.summary_markdown.contains("already on its way"));
 
     // Also test ai/owners/writes::remove_owners_as_one_uptime (`L432-442`)!
     let own_row_id = Uuid::new_v4();
@@ -710,6 +737,7 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
         &[tel_issue],
         Some(repo_id.to_string().as_str()),
         Map::new(),
+        &StartedByRules::default(),
         None,
         || async { Ok(dummy_fix_request("Fix group")) },
     )
@@ -727,7 +755,10 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
         "payments-svc",
         false,
         false,
-        Some(llm_id),
+        &StartedByRules {
+            llm_provider_id: Some(llm_id),
+            rule_ids: Vec::new(),
+        },
         None,
         || async { Ok(dummy_fix_request("Fix telemetry leak")) },
     )
@@ -1063,7 +1094,7 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             feature: AiFeature::DraftRecordOnRequest,
             user_id: Some(&u1.to_string()),
             force: false,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             namer: None,
             code_tasks: None,
             now,
@@ -1119,7 +1150,7 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             feature: AiFeature::DraftRecordOnRequest,
             user_id: Some(&u1.to_string()),
             force: false,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             namer: None,
             code_tasks: None,
             now,
@@ -2175,11 +2206,12 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
            VALUES ($1, $2, 'runner-b', 'runner-b', 'rk', NOW(), true, 1)"#,
     )
     .bind(Uuid::new_v4()).bind(project_id).execute(&platform.pool).await?;
+    let llm_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "modelName", "isDefault")
            VALUES ($1, 1, $2, 'OpenAI', 'openai', 'OpenAI', 'gpt-4o', true)"#,
     )
-    .bind(Uuid::new_v4()).bind(project_id).execute(&platform.pool).await?;
+    .bind(llm_id).bind(project_id).execute(&platform.pool).await?;
     let git_conn_id = Uuid::new_v4();
     let git_conn_table =
         find_table("CodeRepositoryConnection").ok_or("CodeRepositoryConnection")?;
@@ -2278,8 +2310,9 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
            VALUES ($1, 1, $2, $3, $4, 'ik:tf1', 'public-read', 'Exposure', 'Public bucket', 'Open', 'Critical', 95)"#,
     )
     .bind(Uuid::new_v4()).bind(project_id).bind(s_code).bind(grp_code).execute(&platform.pool).await?;
-    let plan_code = json!({"groupId": grp_code.to_string(), "repositoryId": repo_id.to_string()});
-    let _c1 = apply_fix_group_in_code(
+    let rule_ids = json!([Uuid::new_v4()]);
+    let plan_code = json!({"groupId": grp_code.to_string(), "repositoryId": repo_id.to_string(), "llmProviderId": llm_id.to_string(), "aiRuleIds": rule_ids});
+    let c1 = apply_fix_group_in_code(
         &desk,
         project_id,
         Some(grp_code),
@@ -2288,6 +2321,10 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
         None,
     )
     .await?;
+    assert_eq!(
+        rules_of_task(&platform, &c1.result).await?,
+        (Some(llm_id), Some(rule_ids))
+    );
     let c2 = apply_fix_group_in_code(
         &desk,
         project_id,
@@ -2669,7 +2706,7 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
             store_service_id: Some(svc_sc),
             store_key: Some(&log_sk),
             namer: &namer,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             now,
         },
     )

@@ -2,7 +2,8 @@
 //! incidents, alerts, telemetry, Data Security issues and savings a rule matches.
 //!
 //! - A rule investigates what it matches, fixes it, or both, and may wait first; its AI context
-//!   and the servers and repositories it names are held to a size.
+//!   and the servers and repositories it names are held to a size. A savings rule has no AI
+//!   context.
 //! - Its conditions are its own signal's ([`conditions`]), and a Data Security rule and a savings
 //!   rule say what they do in columns of their own ([`data_security`], [`savings`]).
 //! - Its Runner is one the project set up, never the in-cluster one the Kubernetes agent chart
@@ -41,6 +42,8 @@ const WITH_RUNBOOKS: &str = "Runbooks";
 /// The longest a rule may wait before OneUptime AI investigates: a day.
 const LONGEST_WAIT_MINUTES: f64 = 1_440.0;
 
+/// The rule's notes, which OneUptime AI reads whenever it works because the rule matched.
+const AI_CONTEXT: &str = "aiContext";
 /// `AI_RULE_AI_CONTEXT_MAX_CHARACTERS`: a quarter of what the project's own may hold.
 const LONGEST_AI_CONTEXT: usize = 5_000;
 
@@ -170,7 +173,7 @@ fn with_commas(count: usize) -> String {
 /// A rule's AI context is text, counted as the person who writes it sees it: without the white
 /// space at its ends, an emoji as one character (`getAiContextProblem`).
 fn check_ai_context(written: &PgRow) -> Result<(), DbError> {
-    let Some(context) = given(written, "aiContext") else {
+    let Some(context) = given(written, AI_CONTEXT) else {
         return Ok(());
     };
     let Some(text) = context.as_str() else {
@@ -226,6 +229,7 @@ fn prepare_new_rule(data: &mut PgRow) -> Result<(), DbError> {
         Some(data_security::SIGNAL) => data_security::prepare_new(data)?,
         Some(savings::SIGNAL) => {
             data_security::check_says_nothing(data)?;
+            savings::check_has_no_notes(data)?;
             savings::prepare_new(data)?;
         }
         _ => {
@@ -251,6 +255,7 @@ struct Changes {
     conditions: bool,
     data_security: bool,
     savings: bool,
+    notes: bool,
 }
 
 impl Changes {
@@ -260,11 +265,12 @@ impl Changes {
             conditions: conditions::are_written(written),
             data_security: data_security::is_written(written),
             savings: savings::is_written(written),
+            notes: given(written, AI_CONTEXT).is_some(),
         }
     }
 
     fn any(self) -> bool {
-        self.shape || self.conditions || self.data_security || self.savings
+        self.shape || self.conditions || self.data_security || self.savings || self.notes
     }
 
     /// Refuses the update of `rule` that would leave it saying what it cannot.
@@ -276,6 +282,10 @@ impl Changes {
             savings::check(&once_written(rule, written, savings::HELD_COLUMNS))?;
         } else if self.savings {
             savings::check_says_nothing(written)?;
+        }
+        // The notes it was saved with before they were refused may be sent again as they are.
+        if is_savings && written.get(AI_CONTEXT) != rule.get(AI_CONTEXT) {
+            savings::check_has_no_notes(written)?;
         }
         if self.data_security && is_data_security {
             let columns = data_security::WORKS.iter().map(|work| work.column);
@@ -474,7 +484,13 @@ impl ModelHooks for AutoRemediationRuleHooks {
             return Ok(OnUpdate::new(update_by));
         }
 
-        let mut columns = vec!["runnerId", "triggerEntityType", "investigates", "fixes"];
+        let mut columns = vec![
+            "runnerId",
+            "triggerEntityType",
+            "investigates",
+            "fixes",
+            AI_CONTEXT,
+        ];
         columns.extend(data_security::WORKS.iter().map(|work| work.column));
         columns.extend(savings::HELD_COLUMNS);
         let rules = rows_of_update(ctx, &mut update_by, &columns, &["commandRunners"]).await?;

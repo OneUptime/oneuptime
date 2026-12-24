@@ -5,6 +5,7 @@
 use super::ai::analysis::PURPLE_500;
 use super::ai::fix_request::FixRequest;
 use super::feed::{write_issue_line, IssueLine};
+use ou_ai::code_fix::rule_notes::StartedByRules;
 use ou_ai::code_task::{CodeTaskApiState, CodeTaskRepository, CODE_TASK_ASK_REFUSED_MESSAGE};
 use ou_database_agent::js::is_js_uuid;
 use ou_db_pg::{DbError, InteractionProps, PgService};
@@ -438,7 +439,7 @@ where
 }
 
 /// `DataSecurityCodeTask.requestGroupFix`: starts a `FixInfrastructureCode` task for a group of
-/// issues one mistake made.
+/// issues one mistake made, for the AI `rules` that proposed it.
 #[allow(clippy::too_many_arguments)]
 pub async fn request_group_fix<F, Fut>(
     service: &PgService,
@@ -449,6 +450,7 @@ pub async fn request_group_fix<F, Fut>(
     issue_ids: &[Uuid],
     requested_repository_id: Option<&str>,
     mut fix_context: Map<String, Value>,
+    rules: &StartedByRules,
     triggered_by_security_case_id: Option<Uuid>,
     build_message: F,
 ) -> Result<DataSecurityFixResult, DbError>
@@ -524,6 +526,7 @@ where
             project_id,
             repository_id,
             task_context,
+            rules,
             triggered_by_security_case_id,
         )
         .await?;
@@ -551,7 +554,8 @@ where
 }
 
 /// `DataSecurityCodeTask.requestTelemetryLeakFix`: starts a `FixSensitiveDataInTelemetry` task
-/// for all open telemetry leaks of one service or RUM application.
+/// for all open telemetry leaks of one service or RUM application, for the AI `rules` that
+/// proposed it.
 #[allow(clippy::too_many_arguments)]
 pub async fn request_telemetry_leak_fix<F, Fut>(
     service: &PgService,
@@ -565,7 +569,7 @@ pub async fn request_telemetry_leak_fix<F, Fut>(
     service_name: &str,
     has_secrets: bool,
     is_rum_application: bool,
-    llm_provider_id: Option<Uuid>,
+    rules: &StartedByRules,
     triggered_by_security_case_id: Option<Uuid>,
     build_message: F,
 ) -> Result<DataSecurityFixResult, DbError>
@@ -641,7 +645,7 @@ where
             project_id,
             repository_id,
             task_context,
-            llm_provider_id,
+            rules,
             triggered_by_security_case_id,
         )
         .await?;

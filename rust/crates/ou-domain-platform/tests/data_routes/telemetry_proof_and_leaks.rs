@@ -6,6 +6,7 @@ use crate::common::TestResult;
 use crate::support::Platform;
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_ai::code_fix::rule_notes::StartedByRules;
 use ou_data_classifier::content_fields::FindingSampleRecord;
 use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_db_ch::ClickHouseClient;
@@ -2688,7 +2689,7 @@ async fn telemetry_leak_locator_and_leak_fix_cover_service_rum_source_maps_and_c
         &plan,
         &root,
         Some(&repo_id.to_string()),
-        None,
+        &StartedByRules::default(),
         None
     )
     .await
@@ -2717,7 +2718,7 @@ async fn telemetry_leak_locator_and_leak_fix_cover_service_rum_source_maps_and_c
         &plan,
         &root,
         Some(&repo_id.to_string()),
-        None,
+        &StartedByRules::default(),
         None,
     )
     .await?;

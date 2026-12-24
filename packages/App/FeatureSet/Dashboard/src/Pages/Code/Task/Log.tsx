@@ -8,6 +8,7 @@ import React, {
   ReactElement,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -15,8 +16,17 @@ import React, {
 import { useParams } from "react-router-dom";
 import AIRunStatus, { AIRunStatusHelper } from "Common/Types/AI/AIRunStatus";
 import AIRunEventType from "Common/Types/AI/AIRunEventType";
+import {
+  AiContextActivity,
+  isAiContextActivity,
+} from "Common/Types/AI/AiContext";
 import { LlmProviderActivity } from "Common/Types/AI/LlmProviderChoice";
+import {
+  AiContextActivityDialog,
+  AiContextViewButton,
+} from "../../../Components/AI/AiContextActivityView";
 import { describeRuleLlmProviderActivity } from "../../../Components/AI/RuleLlmProviderCopy";
+import { describeAiContextRead } from "../../../Components/AISettings/AiContextCopy";
 import AiTokenCount from "Common/Types/AI/AiTokenCount";
 import { AIRunEventContentPayload } from "Common/Types/AI/AIChatTypes";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -162,6 +172,8 @@ interface LogEntry {
    * step reads it in the reader's language (as the conversation does).
    */
   llmProvider: LlmProviderActivity | undefined;
+  // The notes the turn read, as data too, which its View opens.
+  aiContext: AiContextActivity | undefined;
   severity: string | undefined;
   createdAt: Date | undefined;
   durationInMs: number | undefined;
@@ -256,6 +268,8 @@ const toLogEntries: ToLogEntriesFunction = (
       | string
       | undefined;
 
+    const aiContext: unknown = resultSummary["aiContext"];
+
     return {
       key: (eventJson["_id"] as string) || `event-${index}`,
       sequence: (eventJson["sequence"] as number) ?? index,
@@ -263,6 +277,7 @@ const toLogEntries: ToLogEntriesFunction = (
       toolName: eventJson["toolName"] as string | undefined,
       message: (resultSummary["message"] as string) || "",
       llmProvider: readLlmProviderActivity(resultSummary["llmProvider"]),
+      aiContext: isAiContextActivity(aiContext) ? aiContext : undefined,
       severity: resultSummary["severity"] as string | undefined,
       createdAt: createdAt ? OneUptimeDate.fromString(createdAt) : undefined,
       durationInMs: resultSummary["durationInMs"] as number | undefined,
@@ -314,6 +329,8 @@ const LogEntryRow: FunctionComponent<{
   const { entry } = props;
 
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
+  const [showsAiContext, setShowsAiContext] = useState<boolean>(false);
+  const messageId: string = useId();
 
   const hasContent: boolean = Boolean(
     entry.contentPayload &&
@@ -357,6 +374,7 @@ const LogEntryRow: FunctionComponent<{
           isMinimal={true}
         />
         <span
+          id={messageId}
           data-testid="code-task-log-entry-message"
           className={`truncate text-sm max-sm:order-last max-sm:basis-full ${
             isFailureEntry(entry) ? "text-red-600" : "text-gray-700"
@@ -369,12 +387,26 @@ const LogEntryRow: FunctionComponent<{
           */}
           {entry.llmProvider ? (
             describeRuleLlmProviderActivity(entry.llmProvider, translator)
+          ) : entry.aiContext ? (
+            describeAiContextRead(entry.aiContext, translator)
           ) : entry.message ? (
             <IsolatedText text={entry.message} />
           ) : (
             translator.translateText("(no message)")
           )}
         </span>
+        {entry.aiContext ? (
+          <span className="shrink-0 text-xs">
+            <AiContextViewButton
+              describedById={messageId}
+              onClick={() => {
+                setShowsAiContext(true);
+              }}
+            />
+          </span>
+        ) : (
+          <></>
+        )}
         {entry.durationInMs !== undefined ? (
           <span className="ml-auto shrink-0 text-xs text-gray-500">
             {formatMilliseconds(translator, entry.durationInMs)}
@@ -387,7 +419,21 @@ const LogEntryRow: FunctionComponent<{
   );
 
   if (!hasContent) {
-    return <div className="border-b border-gray-100 py-2">{header}</div>;
+    return (
+      <div className="border-b border-gray-100 py-2">
+        {header}
+        {entry.aiContext && showsAiContext ? (
+          <AiContextActivityDialog
+            activity={entry.aiContext}
+            onClose={() => {
+              setShowsAiContext(false);
+            }}
+          />
+        ) : (
+          <></>
+        )}
+      </div>
+    );
   }
 
   return (

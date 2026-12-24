@@ -2,7 +2,7 @@
 //! or makes the changes that would save money on a cloud, up to a monthly limit. It never changes
 //! production, or a resource whose environment is not known, without a person.
 
-use super::{conditions, given, refused};
+use super::{conditions, given, refused, AI_CONTEXT};
 use crate::js;
 use crate::rule_criteria::operator;
 use ou_db_pg::{DbError, PgRow};
@@ -70,6 +70,18 @@ pub(super) fn check_says_nothing(written: &PgRow) -> Result<(), DbError> {
     if COLUMNS.iter().any(says_something) {
         return Err(refused(
             "The Cloud Saving settings can only be used by AI rules for savings.",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses notes on such a rule: OneUptime AI works a saving out without asking a model, so
+/// nothing would read them.
+pub(super) fn check_has_no_notes(written: &PgRow) -> Result<(), DbError> {
+    let notes = given(written, AI_CONTEXT).and_then(Value::as_str);
+    if notes.is_some_and(|notes| !js::trim(notes).is_empty()) {
+        return Err(refused(
+            "An AI rule for savings cannot have an AI context: OneUptime AI asks no model about a saving, so nothing would read it.",
         ));
     }
     Ok(())

@@ -16,6 +16,7 @@ import {
   describeAiContextActivity,
   describeAiContextActivityDetail,
   describeAiContextLeftOut,
+  describeAiContextRead,
   describeAiContextLength,
   describeAiContextSize,
   getAiContextFieldError,
@@ -138,7 +139,7 @@ describe("the card and the field say little, and say what they are for", () => {
   test("the rule's field says it is read after the project's, by what the rule starts", () => {
     expect(AI_RULE_AI_CONTEXT_FIELD_COPY.title).toBe("AI context");
     expect(AI_RULE_AI_CONTEXT_FIELD_COPY.description).toBe(
-      "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.",
+      "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.",
     );
   });
 
@@ -344,6 +345,10 @@ describe("the line a run's activity draws for what it read", () => {
       "about 590 tokens",
     );
     expect(describeAiContextLeftOut(read, ENGLISH)).toBeNull();
+    // On a list whose lines are one text each, all of it in one.
+    expect(describeAiContextRead(read, ENGLISH)).toBe(
+      "Read the project's AI context · about 590 tokens",
+    );
   });
 
   test("the project's and its rules', counted", () => {
@@ -379,6 +384,9 @@ describe("the line a run's activity draws for what it read", () => {
     expect(read.leftOutRuleNames).toEqual(["C"]);
     expect(describeAiContextLeftOut(read, ENGLISH)).toBe(
       `Left out the AI context of 1 AI rule: a run reads at most ${AI_CONTEXT_RUN_MAX_CHARACTERS.toLocaleString("en-US")} characters of AI context`,
+    );
+    expect(describeAiContextRead(read, ENGLISH)).toContain(
+      ` · ${describeAiContextLeftOut(read, ENGLISH)}`,
     );
   });
 

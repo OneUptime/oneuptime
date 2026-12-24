@@ -40,9 +40,10 @@ use super::stored::{
     DraftPart, Starter, StoredAssessment,
 };
 use crate::data_security::ai::analysis::{project_language, PURPLE_500};
-use crate::data_security::ai::call::{ask, picked_provider, CallRequest, Feature};
+use crate::data_security::ai::call::{ask, picked_provider, CallRequest, Feature, ForRules};
 use crate::data_security::ai::compliance_fact_list::AiComplianceFacts;
 use crate::data_security::ai::exposure_facts::exposure_assessment_facts;
+use crate::data_security::ai::plan::WorkRules;
 use crate::data_security::impact_assessment::ImpactAssessmentSection;
 use chrono::{DateTime, Utc};
 use ou_ai::run_queue::{INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING};
@@ -809,7 +810,7 @@ pub async fn draft_for_person(
             max_tokens: EXPOSURE_ASSESSMENT_MAX_TOKENS,
             temperature: Some(EXPOSURE_ASSESSMENT_TEMPERATURE),
             protect_request_parameters: false,
-            rule_picked_provider_id: "",
+            for_rules: None,
         },
     )
     .await?;
@@ -851,11 +852,11 @@ pub async fn draft_for_person(
 async fn blocker(
     llm: &dyn ProjectLlm,
     project_id: Uuid,
-    llm_provider_id: &str,
+    rules: &WorkRules,
 ) -> Result<Option<DraftSkip>, DbError> {
     Ok(
         match llm
-            .automatic_work_blocker(project_id, picked_provider(llm_provider_id))
+            .automatic_work_blocker(project_id, picked_provider(&rules.llm_provider_id))
             .await?
         {
             Some(PROVIDER_MISSING) => Some(DraftSkip::NoLlmProvider),
@@ -867,16 +868,17 @@ async fn blocker(
 }
 
 /// `draftOnItsOwn`: OneUptime AI writes the assessment up on its own - every part no person
-/// edited, in the project's language, on the provider the AI rule picked (`llm_provider_id`, empty
-/// for the project's own). A missing provider, AI credits used up or the project's daily limit
-/// reached writes nothing; a person can still ask. Never fails: what goes wrong is logged.
+/// edited, in the project's language, for the AI `rules` that have the issue analyzed: on the
+/// provider they pick, and after their notes. A missing provider, AI credits used up or the
+/// project's daily limit reached writes nothing; a person can still ask. Never fails: what goes
+/// wrong is logged.
 pub async fn draft_on_its_own(
     desk: &Desk<'_>,
     llm: &dyn ProjectLlm,
     security_case_id: Uuid,
-    llm_provider_id: &str,
+    rules: &WorkRules,
 ) -> DraftOutcome {
-    match try_draft_on_its_own(desk, llm, security_case_id, llm_provider_id).await {
+    match try_draft_on_its_own(desk, llm, security_case_id, rules).await {
         Ok(outcome) => outcome,
         Err(error) => {
             tracing::error!(
@@ -891,7 +893,7 @@ async fn try_draft_on_its_own(
     desk: &Desk<'_>,
     llm: &dyn ProjectLlm,
     security_case_id: Uuid,
-    llm_provider_id: &str,
+    rules: &WorkRules,
 ) -> Result<DraftOutcome, DbError> {
     let root = InteractionProps::root();
     let scope = read_scope(
@@ -909,7 +911,7 @@ async fn try_draft_on_its_own(
     if parts.is_empty() {
         return Ok(DraftOutcome::Skipped(DraftSkip::NothingToDraft));
     }
-    if let Some(blocked) = blocker(llm, desk.project_id, llm_provider_id).await? {
+    if let Some(blocked) = blocker(llm, desk.project_id, rules).await? {
         return Ok(DraftOutcome::Skipped(blocked));
     }
     let context = read_context(desk, &scope, &stored).await?;
@@ -926,7 +928,13 @@ async fn try_draft_on_its_own(
             temperature: Some(EXPOSURE_ASSESSMENT_TEMPERATURE),
             // No person started it: the call's own messages and bounds hold.
             protect_request_parameters: true,
-            rule_picked_provider_id: llm_provider_id,
+            for_rules: Some(ForRules::new(
+                rules,
+                desk.service,
+                desk.pool,
+                SECURITY_CASE_FEED,
+                security_case_id,
+            )),
         },
     )
     .await?;

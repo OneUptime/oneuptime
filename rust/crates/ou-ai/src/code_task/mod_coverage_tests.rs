@@ -538,7 +538,7 @@ async fn code_task_api_state_methods_cover_repos_trees_codeowners_and_data_secur
                 "telemetryLeakFix".to_string(),
                 json!({"serviceName": "checkout", "leaks": [{"issueId": issue_id}]}),
             )]),
-            None,
+            &StartedByRules::default(),
             None,
         )
         .await?;
@@ -547,6 +547,11 @@ async fn code_task_api_state_methods_cover_repos_trees_codeowners_and_data_secur
         .await
         .is_some());
 
+    // For AI rules: on the LLM provider they pick, and naming them for their notes.
+    let rules = StartedByRules {
+        llm_provider_id: Some(llm_id),
+        rule_ids: vec![Uuid::from_u128(5)],
+    };
     let (tl_prov_id, _) = state
         .enqueue_telemetry_leak_fix_with_options(
             &props,
@@ -556,7 +561,7 @@ async fn code_task_api_state_methods_cover_repos_trees_codeowners_and_data_secur
                 "telemetryLeakFix".to_string(),
                 json!({"serviceName": "checkout", "leaks": []}),
             )]),
-            Some(llm_id),
+            &rules,
             None,
         )
         .await?;
@@ -568,9 +573,26 @@ async fn code_task_api_state_methods_cover_repos_trees_codeowners_and_data_secur
             project_id,
             repo_id,
             Map::from_iter([("infrastructureFix".to_string(), json!({"storeCount": 2}))]),
+            &rules,
             None,
         )
         .await?;
+    let started: Vec<(Uuid, Option<Uuid>, Option<Value>)> = sqlx::query_as(
+        r#"SELECT "_id", "llmProviderId", "taskContext"->'aiRuleIds' FROM "AIRun"
+            WHERE "_id" = ANY($1) ORDER BY array_position($1, "_id")"#,
+    )
+    .bind(vec![tl_id, tl_prov_id, infra_id])
+    .fetch_all(&pool)
+    .await?;
+    let named = Some(json!([Uuid::from_u128(5)]));
+    assert_eq!(
+        started,
+        [
+            (tl_id, None, None),
+            (tl_prov_id, Some(llm_id), named.clone()),
+            (infra_id, Some(llm_id), named),
+        ]
+    );
     assert!(state
         .read_data_security_code_fix_task(&props, project_id, infra_id, None, None)
         .await

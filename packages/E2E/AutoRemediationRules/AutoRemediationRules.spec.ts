@@ -3263,7 +3263,7 @@ test.describe("the LLM Provider field, at 1280px and 390px, light and dark", () 
  */
 const AI_CONTEXT_FIELD_TEST_ID: string = "auto-remediation-ai-context-field";
 const AI_CONTEXT_DESCRIPTION: string =
-  "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.";
+  "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.";
 const AI_CONTEXT_PLACEHOLDER: string =
   "For example: checkout's logs are in Loki under app=checkout, and payments-db is its database.";
 // The count past its limit, in the field's red.

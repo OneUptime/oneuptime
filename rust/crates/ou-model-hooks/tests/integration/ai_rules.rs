@@ -105,6 +105,7 @@ async fn a_rule_says_nothing_it_cannot_do() -> TestResult {
     let production = json!(["Production"]);
     let unattended = "A rule that acts without asking must cover non-production resources: OneUptime AI never changes production, or a resource whose environment is not known, without a person.";
     let clouds = "Cloud Saving: Clouds must be a list of: aws, gcp, azure.";
+    let unread = "An AI rule for savings cannot have an AI context: OneUptime AI asks no model about a saving, so nothing would read it.";
     for (signal, says, refused) in [
         // What it does, and when.
         ("Incident", json!({"fixes": false, "investigates": false}), nothing),
@@ -132,6 +133,7 @@ async fn a_rule_says_nothing_it_cannot_do() -> TestResult {
         ("CloudSaving", json!({"criteria": on("cloudSavingProviders", "HasAnyOf", &json!(["oracle"]))}), clouds),
         ("CloudSaving", json!({"cloudSavingAutonomy": "WithoutAsking", "cloudSavingEnvironments": production}), unattended),
         ("CloudSaving", json!({"cloudSavingAutonomy": "WithoutAsking", "criteria": on("cloudSavingEnvironments", "HasAnyOf", &production)}), unattended),
+        ("CloudSaving", json!({"aiContext": "The nightly batch needs them."}), unread),
     ] {
         let new = with(rule(signal), &with(says.clone(), &json!({"projectId": world.project})));
         assert_eq!(refusal(world.create(RULE, new, &owner).await), refused);
@@ -194,6 +196,46 @@ async fn a_rule_for_data_security_or_savings_says_all_it_does() -> TestResult {
     );
     let staging = with(act, &json!({"criteria": staging}));
     world.update(RULE, &[savings], staging, &owner).await?;
+    Ok(())
+}
+
+/// A savings rule has no notes. One saved with some before that was refused can be changed, also
+/// by a client that sends them again, and be emptied of them, but is given no others. Any other
+/// rule keeps notes.
+#[tokio::test]
+async fn a_savings_rule_is_given_no_notes() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    for no_notes in [json!(null), json!(""), json!(" \n")] {
+        world
+            .add_ai_rule("CloudSaving", json!({"aiContext": no_notes}))
+            .await?;
+    }
+    let held = with(rule("CloudSaving"), &json!({"aiContext": "Ask Ada."}));
+    let held = world.insert(RULE, held).await?;
+    let limit = json!({"cloudSavingMonthlyLimit": 50});
+    for changed in [
+        limit.clone(),
+        with(limit, &json!({"aiContext": "Ask Ada."})),
+    ] {
+        world.update(RULE, &[held], changed, &owner).await?;
+    }
+    let other = json!({"aiContext": "Ask Bo."});
+    let refused = world.update(RULE, &[held], other.clone(), &owner).await;
+    assert!(refusal(refused).starts_with("An AI rule for savings cannot have an AI context"));
+    let metric = world.add_ai_rule("Metric", json!({})).await?;
+    let both = world
+        .update(RULE, &[metric, held], other.clone(), &owner)
+        .await;
+    assert!(refusal(both).starts_with("An AI rule for savings cannot have an AI context"));
+    let notes = world.stored(RULE, "aiContext", &[metric, held]).await?;
+    assert_eq!(notes, [json!(null), json!("Ask Ada.")]);
+
+    world.update(RULE, &[metric], other, &owner).await?;
+    let emptied = json!({"aiContext": null});
+    world.update(RULE, &[held], emptied, &owner).await?;
+    let notes = world.stored(RULE, "aiContext", &[metric, held]).await?;
+    assert_eq!(notes, [json!("Ask Bo."), json!(null)]);
     Ok(())
 }
 

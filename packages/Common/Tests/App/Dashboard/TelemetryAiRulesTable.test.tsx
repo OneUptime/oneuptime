@@ -63,6 +63,7 @@ import {
   AI_RULE_FIX_TEXT,
   AI_RULE_TEST_IDS,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AISettings/AiRuleCopy";
+import { AI_RULE_AI_CONTEXT_FIELD_COPY } from "../../../../App/FeatureSet/Dashboard/src/Components/AISettings/AiContextCopy";
 import {
   INVESTIGATION_RULE_TIMING_FIELD_KEY,
   InvestigationRuleTiming,
@@ -387,6 +388,7 @@ describe("the profile AI rules table", () => {
       "codeRepositories",
       "externalMcpServers",
       "llmProviderId",
+      "aiContext",
       "description",
     ]);
     expect(fieldNamed(props, "codeRepositories").description).toBe(
@@ -401,6 +403,21 @@ describe("the profile AI rules table", () => {
     expect(servers.dropdownModal?.type).toBe(ExternalMcpServer);
     // Its open list, with none added, says so: the line under it says where.
     expect(servers.dropdownModal?.emptyListText).toBe("No MCP servers yet.");
+  });
+
+  test("asks for notes about what the rule matches, as an incident's AI rule does, whatever it does", () => {
+    const notes: CapturedField = fieldNamed(tableFor(), "aiContext");
+
+    expect(notes.title).toBe("AI context");
+    expect(notes.description).toBe(AI_RULE_AI_CONTEXT_FIELD_COPY.description);
+    expect(notes.stepId).toBe("remediation");
+    expect(notes.fieldType).toBe(FormFieldSchemaType.Markdown);
+    expect(notes.required).toBe(false);
+    // Investigating or fixing, OneUptime AI asks a model for such a rule.
+    expect(notes.showIf).toBeUndefined();
+    expect(
+      notes.customValidation!({ aiContext: "a".repeat(5001) } as Values),
+    ).toBe("Use 5,000 characters or fewer.");
   });
 
   test("a new rule investigates, fixes as its answer says, belongs to the lane, and runs nothing on a Runner", () => {

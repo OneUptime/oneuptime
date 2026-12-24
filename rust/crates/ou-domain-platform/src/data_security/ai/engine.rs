@@ -30,8 +30,8 @@ use super::owners::planner::Planner;
 use super::owners::reader::{read_directory, read_owner_store, CodeOwnersFileCache};
 use super::plan::{
     decide_work, without_asking_verdict, Autonomy, ChangeFacts, Plan, ProposalKind, RuleFacts,
-    RulesRead, Skip, Work, WorkDecision, ISSUES_PER_PROJECT_PER_DAY, ISSUES_PER_STORE_PER_DAY,
-    WORKS,
+    RulesRead, Skip, Work, WorkDecision, WorkRules, ISSUES_PER_PROJECT_PER_DAY,
+    ISSUES_PER_STORE_PER_DAY, WORKS,
 };
 use super::proposals::{
     count_changes_without_asking_this_hour, propose as propose_change, PlanOutcome, PlannedChange,
@@ -399,6 +399,7 @@ pub async fn read_rules(pool: &PgPool, project_id: Uuid) -> Option<Vec<PgRow>> {
         r#"SELECT jsonb_build_object(
                     '_id', rule."_id", 'name', rule."name", 'criteria', rule."criteria",
                     'llmProviderId', rule."llmProviderId",
+                    'aiContext', rule."aiContext",
                     'dataSecurityAnalyze', rule."dataSecurityAnalyze",
                     'dataSecurityContain', rule."dataSecurityContain",
                     'dataSecurityFix', rule."dataSecurityFix",
@@ -478,6 +479,7 @@ pub fn match_rules(project_id: Uuid, rules: &[PgRow], issue: &RuleIssue) -> Opti
         id: rule_text(rule, "_id"),
         name: rule_text(rule, "name"),
         llm_provider_id: rule_text(rule, "llmProviderId"),
+        ai_context: rule_text(rule, "aiContext"),
         works: WORKS.map(|work| {
             rule.get(work.column())
                 .and_then(Value::as_str)
@@ -526,7 +528,6 @@ async fn daily_limit_reached(
 }
 
 /// What an action reads to plan a change for an issue (`DataSecurityAiIssueContext`).
-#[derive(Clone, Copy)]
 struct IssueContext<'a> {
     deps: &'a ExecutorDeps,
     llm: &'a dyn ProjectLlm,
@@ -535,8 +536,8 @@ struct IssueContext<'a> {
     issue: &'a EngineIssue,
     store: &'a EngineStore,
     namer: &'a DataTypeNamer,
-    /// The LLM provider the deciding AI rules pick for the work; empty for the project's own.
-    llm_provider_id: &'a str,
+    /// The AI rules that have the work done.
+    rules: WorkRules,
     require_two_approvals: bool,
     now: DateTime<Utc>,
 }
@@ -569,7 +570,7 @@ async fn plan_action(ctx: &IssueContext<'_>, kind: ProposalKind) -> Result<PlanO
                 store_service_id: ctx.store.service_id,
                 store_key: ctx.store.store_key.as_deref(),
                 namer: ctx.namer,
-                llm_provider_id: ctx.llm_provider_id,
+                rules: &ctx.rules,
                 now: ctx.now,
             };
             Box::pin(plan_scrub_telemetry(ctx.deps, ctx.llm, &scrub_ctx)).await
@@ -591,7 +592,7 @@ async fn plan_action(ctx: &IssueContext<'_>, kind: ProposalKind) -> Result<PlanO
                 project_id: ctx.project_id,
                 directory: &directory,
                 namer: ctx.namer,
-                llm_provider_id: ctx.llm_provider_id,
+                rules: &ctx.rules,
             };
             let mut code_owners_cache = CodeOwnersFileCache::default();
             // "Nobody owns this sensitive store" fails only on a sensitive one.
@@ -873,7 +874,7 @@ async fn evaluate(
             project_id,
             issue.id,
             &namer,
-            &plan.llm_provider_id,
+            &plan.rules_of(Work::Analyze),
             now,
         )
         .await
@@ -885,19 +886,19 @@ async fn evaluate(
         analyze_work.rule_id.clone(),
         analyze_work.rule_name.clone(),
     ));
-    let ctx = IssueContext {
-        deps,
-        llm,
-        code_tasks,
-        project_id,
-        issue: &issue,
-        store: &store,
-        namer: &namer,
-        llm_provider_id: &plan.llm_provider_id,
-        require_two_approvals: switches.require_two_approvals,
-        now,
-    };
     for work in PROPOSING_WORKS {
+        let ctx = IssueContext {
+            deps,
+            llm,
+            code_tasks,
+            project_id,
+            issue: &issue,
+            store: &store,
+            namer: &namer,
+            rules: plan.rules_of(work),
+            require_two_approvals: switches.require_two_approvals,
+            now,
+        };
         entries.extend(Box::pin(propose_work(&ctx, work, plan.work(work))).await?);
     }
     record(deps, project_id, &issue, Some(plan), entries, None)

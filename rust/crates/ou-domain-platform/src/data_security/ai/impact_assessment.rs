@@ -398,7 +398,7 @@ pub async fn draft_impact_assessment_for_person(
             max_tokens: IMPACT_ASSESSMENT_MAX_TOKENS,
             temperature: Some(IMPACT_ASSESSMENT_TEMPERATURE),
             protect_request_parameters: false,
-            rule_picked_provider_id: "",
+            for_rules: None,
         },
     )
     .await?;

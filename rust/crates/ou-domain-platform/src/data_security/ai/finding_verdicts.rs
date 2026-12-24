@@ -3,7 +3,7 @@
 //! `Actions/ConfirmFindingsAction.ts` at `9d77202ce4e`).
 
 use super::analysis::project_language;
-use super::call::{ask_within, CallRequest, Feature, RunBounds};
+use super::call::{ask_within, CallRequest, Feature, ForRules, RunBounds};
 use super::data::Data;
 use super::engine::{
     match_rules, read_data_types, read_rule_subject, read_rules, read_switches, RuleSubject,
@@ -18,11 +18,12 @@ use super::owners::reader::{read_owner_store, OwnerStore};
 use super::owners::writes::holds_any_of;
 use super::plan::{
     decide_work, without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind, Work,
-    WorkDecision,
+    WorkDecision, WorkRules,
 };
 use super::prompt::analysis_language_name;
 use super::proposals::{count_changes_without_asking_this_hour, propose, PlannedChange, Proposal};
 use super::strict_answer::{read_strict_answer, Shape};
+use crate::data_security::feed::DATA_STORE_FEED;
 use crate::data_security::finding_verdict::{
     collapse_whitespace, finding_field_name, get_finding_verdict_input_hash, get_wrong_match_signs,
     is_finding_awaiting_judgement, select_finding_precedent, DataStoreFindingDecision,
@@ -1055,7 +1056,8 @@ pub struct FindingVerdictOutcome {
 #[derive(Debug, Clone)]
 struct JudgeDecision {
     judge: WorkDecision,
-    llm_provider_id: String,
+    /// The rules that have the finding judged.
+    rules: WorkRules,
 }
 
 #[derive(Debug, Clone)]
@@ -1119,7 +1121,7 @@ async fn decide_judge(
     } else {
         Ok(Some(JudgeDecision {
             judge,
-            llm_provider_id: plan.llm_provider_id,
+            rules: plan.rules_of(Work::Judge),
         }))
     }
 }
@@ -1507,6 +1509,31 @@ async fn prepare_findings_to_judge(
     Some(to_judge)
 }
 
+/// The findings of each request of a run, in their order: at most
+/// [`MAX_FINDINGS_PER_VERDICT_REQUEST`] in one, and only findings that the same rules have
+/// judged, as a rule's LLM provider and its notes are for what it matches. What the run's
+/// requests do not hold waits for the next run.
+fn requests_by_rules<'a>(
+    to_judge: &'a [FindingToJudge],
+    decisions: &'a HashMap<String, Option<JudgeDecision>>,
+) -> Vec<(&'a WorkRules, Vec<&'a FindingToJudge>)> {
+    let mut requests: Vec<(&WorkRules, Vec<&FindingToJudge>)> = Vec::new();
+    for finding in to_judge {
+        let Some(Some(decision)) = decisions.get(&finding.finding.data_type_id) else {
+            continue;
+        };
+        let with_room = requests.iter_mut().find(|(rules, findings)| {
+            **rules == decision.rules && findings.len() < MAX_FINDINGS_PER_VERDICT_REQUEST
+        });
+        if let Some((_, findings)) = with_room {
+            findings.push(finding);
+        } else if requests.len() < MAX_VERDICT_REQUESTS_PER_RUN {
+            requests.push((&decision.rules, vec![finding]));
+        }
+    }
+    requests
+}
+
 async fn request_and_save_verdicts(
     ctx: &VerdictBatchContext<'_>,
     to_judge: &[FindingToJudge],
@@ -1516,8 +1543,8 @@ async fn request_and_save_verdicts(
         return Vec::new();
     };
     let mut written: Vec<(FindingToJudge, DataStoreFindingVerdictRecord)> = Vec::new();
-    for chunk in to_judge.chunks(MAX_FINDINGS_PER_VERDICT_REQUEST) {
-        let batch_items: Vec<AiFindingToJudge> = chunk
+    for (rules, findings) in requests_by_rules(to_judge, ctx.decisions) {
+        let batch_items: Vec<AiFindingToJudge> = findings
             .iter()
             .enumerate()
             .map(|(idx, entry)| {
@@ -1526,13 +1553,6 @@ async fn request_and_save_verdicts(
                 item
             })
             .collect();
-        let provider_id = chunk
-            .first()
-            .and_then(|e| ctx.decisions.get(&e.finding.data_type_id))
-            .and_then(|d| d.as_ref())
-            .map(|d| d.llm_provider_id.as_str())
-            .unwrap_or("");
-
         let prompt = build_finding_verdict_prompt(ctx.store, &batch_items, ctx.language, ctx.namer);
         let references: HashSet<String> = batch_items.iter().map(|i| i.reference.clone()).collect();
         let response = ask_within(
@@ -1545,12 +1565,18 @@ async fn request_and_save_verdicts(
                 max_tokens: FINDING_VERDICT_MAX_TOKENS,
                 temperature: Some(FINDING_VERDICT_TEMPERATURE),
                 protect_request_parameters: true,
-                rule_picked_provider_id: provider_id,
+                for_rules: Some(ForRules::new(
+                    rules,
+                    &ctx.deps.service,
+                    &ctx.deps.pool,
+                    DATA_STORE_FEED,
+                    ctx.data_store_id,
+                )),
             },
             RunBounds {
-                ai_run_id: None,
                 request_timeout_in_ms: Some(FINDING_VERDICT_TIMEOUT_IN_MS),
                 request_retries: Some(0),
+                ..RunBounds::default()
             },
         )
         .await;
@@ -1576,7 +1602,7 @@ async fn request_and_save_verdicts(
             },
         };
 
-        for (index, entry) in chunk.iter().enumerate() {
+        for (index, entry) in findings.into_iter().enumerate() {
             let Some(answer) = answers.get(&get_finding_reference(index)) else {
                 continue;
             };
@@ -1876,7 +1902,6 @@ pub async fn judge_findings_for_store(
             })
             .then_with(|| b.finding.match_count.cmp(&a.finding.match_count))
     });
-    to_judge.truncate(MAX_FINDINGS_PER_VERDICT_REQUEST * MAX_VERDICT_REQUESTS_PER_RUN);
 
     let ctx = VerdictBatchContext {
         deps,
@@ -1904,6 +1929,7 @@ pub async fn judge_findings_for_store(
 
 #[cfg(test)]
 mod tests {
+    use super::super::plan::{RuleFacts, RulesRead};
     use super::*;
 
     #[test]
@@ -1958,5 +1984,109 @@ mod tests {
         assert!(!cleaned.contains("test@example.com"));
         assert!(!cleaned.contains("1234567890"));
         assert!(cleaned.contains("[a number]"));
+    }
+
+    /// A finding of the data type `data_type_id`, as a run holds it to be judged.
+    fn to_judge(data_type_id: &str) -> FindingToJudge {
+        let finding = VerdictFindingRow {
+            id: Uuid::new_v4(),
+            data_type_id: data_type_id.to_string(),
+            data_type_name: None,
+            data_category: None,
+            sensitivity: None,
+            location: "public.users.contact".to_string(),
+            location_kind: None,
+            confidence: None,
+            value_count: 0,
+            match_percent: None,
+            match_count: 0,
+            distinct_values: 0,
+            test_value_count: 0,
+            is_free_text: false,
+            is_name_hinted: false,
+            is_found_by_name: false,
+            is_ai_suggested: false,
+            is_scrubbed: false,
+            is_suppressed: false,
+            is_confirmed: false,
+            ai_verdict_input_hash: None,
+        };
+        FindingToJudge {
+            item: AiFindingToJudge {
+                reference: String::new(),
+                finding: finding.clone(),
+                signs: Vec::new(),
+                name_says_instead: Vec::new(),
+                precedent: Vec::new(),
+            },
+            finding,
+            precedent: Vec::new(),
+            signs: Vec::new(),
+            hash: String::new(),
+        }
+    }
+
+    /// The rules `ids` have a finding judged.
+    fn judged_by(ids: &[u128]) -> Option<JudgeDecision> {
+        let judges = |id: &u128| RuleFacts {
+            id: Uuid::from_u128(*id).to_string(),
+            works: [None, None, None, Some("Suggest".to_string())],
+            ..RuleFacts::default()
+        };
+        let rules = RulesRead {
+            rules_set_up: true,
+            matching: ids.iter().map(judges).collect(),
+        };
+        let plan = decide_work(true, true, Some(rules), None);
+        Some(JudgeDecision {
+            judge: plan.work(Work::Judge).clone(),
+            rules: plan.rules_of(Work::Judge),
+        })
+    }
+
+    #[test]
+    fn a_request_holds_only_findings_that_the_same_rules_have_judged() {
+        let decisions = HashMap::from([
+            ("email-address".to_string(), judged_by(&[1])),
+            ("phone-number".to_string(), judged_by(&[1, 2])),
+            ("full-name".to_string(), judged_by(&[1])),
+            ("postal-address".to_string(), judged_by(&[3])),
+            ("ip-address".to_string(), None),
+        ]);
+        let waiting = [
+            "email-address",
+            "phone-number",
+            "ip-address",
+            "full-name",
+            "postal-address",
+        ]
+        .map(to_judge);
+        let requests: Vec<(usize, Vec<&str>)> = requests_by_rules(&waiting, &decisions)
+            .into_iter()
+            .map(|(rules, findings)| {
+                let types = findings
+                    .iter()
+                    .map(|entry| entry.finding.data_type_id.as_str());
+                (rules.rules.len(), types.collect())
+            })
+            .collect();
+        // The third rules' finding waits for the next run.
+        assert_eq!(
+            requests,
+            [
+                (1, vec!["email-address", "full-name"]),
+                (2, vec!["phone-number"])
+            ]
+        );
+
+        let many = vec![to_judge("email-address"); 50];
+        let sizes: Vec<usize> = requests_by_rules(&many, &decisions)
+            .iter()
+            .map(|(_, findings)| findings.len())
+            .collect();
+        assert_eq!(
+            sizes,
+            [MAX_FINDINGS_PER_VERDICT_REQUEST; MAX_VERDICT_REQUESTS_PER_RUN]
+        );
     }
 }

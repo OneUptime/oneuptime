@@ -44,6 +44,7 @@ use super::{
     MAX_MESSAGE_LENGTH,
 };
 use crate::code_fix::ci_log::redact_ci_text;
+use crate::code_fix::rule_notes::rules_named_in;
 use crate::governance::untrusted_line;
 use crate::production_review::composer::text::github_safe_text;
 use crate::production_review::host::{
@@ -302,6 +303,8 @@ pub(super) struct OriginalRun {
     pub(super) triggered_by_alert_id: Option<Uuid>,
     pub(super) carried_incident_ids: Vec<String>,
     pub(super) carried_alert_ids: Vec<String>,
+    /// The AI rules that started it.
+    pub(super) ai_rule_ids: Vec<Uuid>,
     pub(super) task_context: Option<Value>,
 }
 
@@ -770,6 +773,7 @@ async fn read_run_row(
     else {
         return Ok(None);
     };
+    let task_context: Option<Value> = row.try_get("taskContext").map_err(failed)?;
     Ok(Some(OriginalRun {
         code_task_id: row.try_get("codeTaskId").map_err(failed)?,
         triggered_by_ai_insight_id: row.try_get("triggeredByAiInsightId").map_err(failed)?,
@@ -783,7 +787,8 @@ async fn read_run_row(
         triggered_by_alert_id: row.try_get("triggeredByAlertId").map_err(failed)?,
         carried_incident_ids: ids_at(&row, "carriedIncidentIds")?,
         carried_alert_ids: ids_at(&row, "carriedAlertIds")?,
-        task_context: row.try_get("taskContext").map_err(failed)?,
+        ai_rule_ids: rules_named_in(task_context.as_ref()),
+        task_context,
     }))
 }
 
@@ -821,10 +826,13 @@ pub(super) async fn read_run_and_first_turn(
     Ok(Some((run, first_turn)))
 }
 
-/// What a reply turn takes from its task's first turn (`readOriginalRun`): the insight and Data
-/// Security issue it does not name, and what that one carries, names in its request and was
-/// started for.
+/// What a reply turn takes from its task's first turn (`readOriginalRun`): the insight, the Data
+/// Security issue and the AI rules it does not name, and what that one carries, names in its
+/// request and was started for.
 pub(super) fn take_from_first_turn(run: &mut OriginalRun, first_turn: &OriginalRun) {
+    if run.ai_rule_ids.is_empty() {
+        run.ai_rule_ids.clone_from(&first_turn.ai_rule_ids);
+    }
     if run.triggered_by_ai_insight_id.is_none() {
         run.triggered_by_ai_insight_id = first_turn.triggered_by_ai_insight_id;
     }

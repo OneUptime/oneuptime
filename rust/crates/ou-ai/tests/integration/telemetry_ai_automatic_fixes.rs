@@ -50,6 +50,7 @@ const REPO_BILLING: &str = "7f1f0000-0000-4000-8000-0000000000b2";
 const RUNNER: &str = "7f1f0000-0000-4000-8000-0000000000c1";
 const SERVICE: &str = "7f1f0000-0000-4000-8000-0000000000d1";
 const RULES_MODEL: &str = "7f1f0000-0000-4000-8000-0000000000d2";
+const PROFILES_RULE: &str = "7f1f0000-0000-4000-8000-0000000000a2";
 const SLOW: &str = "7f1f0000-0000-4000-8000-0000000000e1";
 const FAILING: &str = "7f1f0000-0000-4000-8000-0000000000e2";
 const ERROR_LOG: &str = "7f1f0000-0000-4000-8000-0000000000e3";
@@ -210,9 +211,9 @@ async fn seed(pool: &PgPool) -> TestResult {
         r#"INSERT INTO "AutoRemediationRule" ("_id", version, "projectId", name, "triggerEntityType", investigates, fixes, "executionMode")
            VALUES ('7f1f0000-0000-4000-8000-0000000000a1', 1, '{PROJ}', 'Metrics ask', 'Metric', TRUE, TRUE, 'Suggest');
            INSERT INTO "AutoRemediationRule" ("_id", version, "projectId", name, "triggerEntityType", investigates, fixes, "executionMode", "llmProviderId")
-           VALUES ('7f1f0000-0000-4000-8000-0000000000a2', 1, '{PROJ}', 'Profiles fix', 'Profile', FALSE, TRUE, 'FullAuto', '{RULES_MODEL}');
+           VALUES ('{PROFILES_RULE}', 1, '{PROJ}', 'Profiles fix', 'Profile', FALSE, TRUE, 'FullAuto', '{RULES_MODEL}');
            INSERT INTO "AutoRemediationRuleCodeRepository" ("autoRemediationRuleId", "codeRepositoryId")
-           VALUES ('7f1f0000-0000-4000-8000-0000000000a2', '{REPO_BILLING}');"#
+           VALUES ('{PROFILES_RULE}', '{REPO_BILLING}');"#
     )))
     .execute(pool)
     .await?;
@@ -672,6 +673,14 @@ async fn each_product_opens_the_pull_requests_its_ai_rules_let_open_on_their_own
         ),
         (REPO_BILLING, Some(RULES_MODEL), Some("Make parse faster"))
     );
+    // Its run names the rule, whose notes its agent reads. No rule started the others.
+    let named: Vec<(String, Value)> = sqlx::query_as(
+        r#"SELECT "triggeredByAiInsightId"::text, "taskContext"->'aiRuleIds' FROM "AIRun"
+            WHERE "taskContext"->'aiRuleIds' IS NOT NULL"#,
+    )
+    .fetch_all(&h.pool)
+    .await?;
+    assert_eq!(named, [(HOTSPOT.to_string(), json!([PROFILES_RULE]))]);
 
     // Nothing opens for the error log (Logs opens none on its own), the metric (its rule asks
     // first) or the failing operation (no verdict yet).

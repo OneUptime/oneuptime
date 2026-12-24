@@ -536,6 +536,71 @@ async fn the_projects_ai_rules_decide_what_is_worked_on_and_on_which_provider() 
     Ok(())
 }
 
+/// An analysis reads the project's notes and then those of the rules that have the issue
+/// analyzed, and the issue's timeline says so. A rule that only contains adds none.
+#[tokio::test]
+async fn an_analysis_reads_the_notes_of_the_rules_that_have_the_issue_analyzed() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    bucket(&h, true).await?;
+    let rule = |name: &str, analyzes: &str, contains: &str| {
+        format!(
+            r#"INSERT INTO "AutoRemediationRule" ("version", "projectId", "name", "isEnabled",
+                   "triggerEntityType", "dataSecurityChecks", "dataSecurityAnalyze",
+                   "dataSecurityContain", "dataSecurityFix", "dataSecurityJudge", "aiContext")
+               VALUES (1, '{{project}}', '{name}', true, 'DataSecurityIssue', '["public-read"]',
+                   '{analyzes}', '{contains}', 'Off', 'Off', 'Notes of {name}')"#
+        )
+    };
+    h.run(&[
+        r#"UPDATE "Project" SET "aiContext" = 'Invoices go out on Mondays.'
+           WHERE "_id" = '{project}'"#,
+        &rule("Exposures", "WithoutAsking", "Off"),
+        &rule("Containment", "Off", "Suggest"),
+    ])
+    .await?;
+    let model = Arc::new(Model::default());
+    evaluate_project(&h.deps, h.project, Utc::now()).await?;
+    h.take_jobs().await?;
+    let public = issue_of(&h, "public-read").await?;
+    let analyze = || {
+        h.ai_job(
+            "DataSecurity:AiEvaluateIssue",
+            evaluate_job(&h, public),
+            model.clone(),
+        )
+    };
+    analyze().await?;
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    let system = &calls[0].messages[0].content;
+    let notes = "<project_ai_context source=\"project\">\nInvoices go out on Mondays.\n</project_ai_context>\n\n<project_ai_context source=\"ai_rule\" rule=\"Exposures\">\nNotes of Exposures\n</project_ai_context>\n\n---\n\n";
+    assert!(system.contains(notes), "{system}");
+    assert!(!system.contains("Containment"), "{system}");
+    // The timeline names the rules whose notes were read, and does not repeat the notes.
+    let timeline = format!(
+        r#"SELECT "feedInfoInMarkdown" AS "line" FROM "DataSecurityIssueFeed"
+           WHERE "dataSecurityIssueId" = '{public}' AND "dataSecurityIssueFeedEventType" = 'AiContext'"#
+    );
+    let lines = h.read(&timeline).await?;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = lines[0]["line"].as_str().unwrap_or_default();
+    assert!(
+        line.starts_with(
+            "**AI Data Security Issue Analysis:** Read the project's AI context and the AI context of AI rule \"Exposures\" (about "
+        ),
+        "{line}"
+    );
+    // Notes changed since ask nothing again of an issue that is as it was.
+    h.run(&[r#"UPDATE "AutoRemediationRule" SET "aiContext" = 'Changed since.'"#])
+        .await?;
+    analyze().await?;
+    assert_eq!(model.calls().len(), 1);
+    assert_eq!(h.read(&timeline).await?.len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_held_email_goes_after_ten_minutes_whatever_is_still_worked_on() -> TestResult {
     let Some(h) = Harness::start().await? else {

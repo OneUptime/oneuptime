@@ -93,7 +93,9 @@ async fn start_exception_fix_covers_all_skip_and_refusal_gates() -> TestResult {
         llm_provider_id: None,
         investigation_repositories: EVERY_CODE_REPOSITORY,
         mcp_servers: McpServerAllowance::Every,
+        investigation_notes: Vec::new(),
         repositories: EVERY_CODE_REPOSITORY.clone(),
+        fixing_rule_ids: vec![Uuid::from_u128(77)],
     };
 
     // 1. Missing exception id -> NoEvidence

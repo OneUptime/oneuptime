@@ -32255,7 +32255,7 @@
   "Note: this preview reflects {{global}} user overrides and the overrides scoped to the one on-call policy that escalates to this schedule — the same set used to route alerts.": "Obs! Den här förhandsvisningen visar {{global}} användaråsidosättningar och de åsidosättningar som gäller den enda jourpolicy som eskalerar till det här schemat – samma uppsättning som används för att dirigera larm.",
   "Note: this preview reflects {{global}} user overrides only.": "Obs! Den här förhandsvisningen visar bara {{global}} användaråsidosättningar.",
   "Notes": "Anteckningar",
-  "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.": "Anteckningar som OneUptime AI läser efter projektets AI-kontext när det utreder eller åtgärdar det som regeln matchar. Skriv inga hemligheter.",
+  "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.": "Anteckningar som OneUptime AI läser efter projektets AI-kontext när det arbetar med det som regeln matchar. Skriv inga hemligheter.",
   "Notes added to the alert.": "Anteckningar som läggs till i larmet.",
   "Notes added to the episode.": "Anteckningar som läggs till i episoden.",
   "Notes analysts write on a security case: what they checked, what they found and what comes next.": "Anteckningar som analytiker skriver på ett säkerhetsärende: vad de kontrollerade, vad de hittade och vad som kommer härnäst.",

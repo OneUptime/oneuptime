@@ -32255,7 +32255,7 @@
   "Note: this preview reflects {{global}} user overrides and the overrides scoped to the one on-call policy that escalates to this schedule — the same set used to route alerts.": "注意：此預覽反映{{global}}使用者覆寫，以及僅限於上報到此排程的那一個待命策略的覆寫——與路由警示時使用的集合相同。",
   "Note: this preview reflects {{global}} user overrides only.": "注意：此預覽僅反映{{global}}使用者覆寫。",
   "Notes": "備註",
-  "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.": "OneUptime AI 在調查或修復此規則符合的內容時，會在專案的 AI 上下文之後讀取這些說明。請勿填寫機密資訊。",
+  "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.": "OneUptime AI 在處理此規則符合的內容時，會在專案的 AI 上下文之後讀取這些說明。請勿填寫機密資訊。",
   "Notes added to the alert.": "新增到警示的備註。",
   "Notes added to the episode.": "新增到片段的備註。",
   "Notes analysts write on a security case: what they checked, what they found and what comes next.": "分析師在安全案例上寫的備註：檢查了什麼、發現了什麼，以及下一步做什麼。",

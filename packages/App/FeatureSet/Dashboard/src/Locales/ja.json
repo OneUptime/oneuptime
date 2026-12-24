@@ -32255,7 +32255,7 @@
   "Note: this preview reflects {{global}} user overrides and the overrides scoped to the one on-call policy that escalates to this schedule — the same set used to route alerts.": "注: このプレビューには、{{global}}ユーザーオーバーライドと、このスケジュールにエスカレーションする 1 つのオンコールポリシーに限定したオーバーライドが反映されています — アラートのルーティングに使用されるのと同じ組み合わせです。",
   "Note: this preview reflects {{global}} user overrides only.": "注: このプレビューには{{global}}ユーザーオーバーライドのみが反映されています。",
   "Notes": "メモ",
-  "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.": "このルールに一致したものを調査または修正するときに、OneUptime AI がプロジェクトの AI コンテキストの後に読むメモです。シークレットは書かないでください。",
+  "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.": "このルールに一致したものに取り組むときに、OneUptime AI がプロジェクトの AI コンテキストの後に読むメモです。シークレットは書かないでください。",
   "Notes added to the alert.": "アラートに追加されたメモ。",
   "Notes added to the episode.": "エピソードに追加されたメモ。",
   "Notes analysts write on a security case: what they checked, what they found and what comes next.": "アナリストがセキュリティケースに書くメモ。確認したこと、見つかったこと、次に行うこと。",

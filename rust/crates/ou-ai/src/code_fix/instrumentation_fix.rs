@@ -22,8 +22,8 @@ use uuid::Uuid;
 use super::automatic_pull_requests::AutomaticFixPullRequest;
 use super::fix_budget::{budget_refusal, FixLane};
 use super::fix_from_incident::{
-    automatic_gate, context_of_allowance, project_switches, resolve_repository, AutoFixDecision,
-    AutoFixGateInput, FixSubject,
+    automatic_gate, project_switches, resolve_repository, AutoFixDecision, AutoFixGateInput,
+    FixSubject,
 };
 use super::on_its_way::{find_turn_on_its_way, Problem};
 use super::subject_run::{enqueue, has_connected_repository, SubjectRun};
@@ -146,7 +146,7 @@ async fn enqueue_instrumentation_fix(
     if !decision.enqueue {
         return Ok(Err(decision.reason));
     }
-    let task_context = context_of_allowance(&decision.repositories);
+    let task_context = decision.task_context();
     let recipe = CodeFixTaskType::ImproveInstrumentation;
     let code_repository_id =
         resolve_repository(db, pool, project_id, (subject, recipe), &task_context).await;

@@ -30,7 +30,7 @@ use crate::data_security::ai::engine::{
 };
 use crate::data_security::ai::plan::{
     decide_work, without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind, Work,
-    WorkDecision,
+    WorkDecision, WorkRules,
 };
 use crate::data_security::ai::proposals::{propose, PlanOutcome, Proposal};
 use crate::data_security::checks::NO_OWNER;
@@ -226,14 +226,14 @@ async fn proposed_without_issue_today(
 
 /// `decideForStore`: what the project's AI rules say of judging a store that has no issue - each
 /// rule matched against the store alone, so one that names a check or a severity matches none.
-/// The Judge work's decision and the rules' pick of LLM provider, or `None` when the work is off.
+/// The Judge work's decision and the rules that have it done, or `None` when the work is off.
 pub async fn decide_for_store(
     pool: &sqlx::PgPool,
     project_id: Uuid,
     store: &OwnerStore,
     rules: &[PgRow],
     category_of: &HashMap<String, String>,
-) -> Result<Option<(WorkDecision, String)>, sqlx::Error> {
+) -> Result<Option<(WorkDecision, WorkRules)>, sqlx::Error> {
     let record = &store.record;
     let text = |value: &Option<String>| value.clone().unwrap_or_default();
     let (sensitivity, kind, provider, environment) = (
@@ -265,7 +265,7 @@ pub async fn decide_for_store(
         return Ok(None);
     }
     let judge = plan.work(Work::Judge).clone();
-    Ok((judge.autonomy != Autonomy::Off).then_some((judge, plan.llm_provider_id)))
+    Ok((judge.autonomy != Autonomy::Off).then(|| (judge, plan.rules_of(Work::Judge))))
 }
 
 /// The stores that are not sensitive, and what their proposals are made under.
@@ -334,7 +334,7 @@ impl Stores<'_> {
             if owned.contains(&store_id) {
                 continue;
             }
-            let Some((judge, llm_provider_id)) =
+            let Some((judge, rules)) =
                 decide_for_store(pool, self.project_id, store, self.rules, &category_of)
                     .await
                     .map_err(failed)?
@@ -350,7 +350,7 @@ impl Stores<'_> {
                 project_id: self.project_id,
                 directory: &directory,
                 namer: &namer,
-                llm_provider_id: &llm_provider_id,
+                rules: &rules,
             };
             let outcome = planner
                 .plan(

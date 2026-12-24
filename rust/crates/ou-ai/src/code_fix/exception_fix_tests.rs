@@ -301,7 +301,9 @@ async fn exception_fixes_start_guards_dedup_and_latest_tasks_work_with_live_pg()
         .await
         .is_err());
 
-    // 6. Successful start queues AIRun and clears aiFixDeclinedAt
+    // 6. Successful start queues AIRun, which names the AI rules that asked for it, and clears
+    // aiFixDeclinedAt
+    let rule_id = Uuid::new_v4();
     let run_id = fixes
         .start_asked(
             &owner,
@@ -311,9 +313,16 @@ async fn exception_fixes_start_guards_dedup_and_latest_tasks_work_with_live_pg()
                 repository_id: Some(repo_id),
                 llm_provider_id: Some(llm_id),
                 ai_insight_id: None,
+                ai_rule_ids: &[rule_id],
             },
         )
         .await?;
+    let context: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "taskContext" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(context, Some(json!({ "aiRuleIds": [rule_id] })));
     let declined_at: Option<chrono::DateTime<chrono::Utc>> =
         sqlx::query(r#"SELECT "aiFixDeclinedAt" FROM "TelemetryException" WHERE "_id" = $1"#)
             .bind(exc1_id)
