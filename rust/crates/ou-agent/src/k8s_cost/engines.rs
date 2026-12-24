@@ -1,6 +1,7 @@
 //! Which cost engine the agent reads: the one that `cost.engine.url` names, the one that the
 //! cluster ran already, or the OpenCost that the chart brought.
 
+use super::readings::{clusters_of, collected_through, is_whole, reach_of};
 use super::services::{
     engine_kind_of, engine_service, service_of_url, EngineKind, EngineService,
     ENGINE_SERVICE_QUERIES,
@@ -73,6 +74,8 @@ pub(super) struct Engine {
     service: Option<EngineService>,
     /// Whether the OpenCost that the chart brought prices nothing because of it.
     leaves_bundled_unused: bool,
+    /// What it calls this cluster, once its rows have said so.
+    cluster: String,
     /// How often in a row it did not answer.
     failures: u32,
     /// When its prices for the metrics collector were looked for, and whether they were found.
@@ -87,11 +90,40 @@ impl Engine {
         end: DateTime<Utc>,
     ) -> AgentResult<Vec<EngineAllocation>> {
         let answer = self.client.fetch_allocations(start, end).await;
-        self.failures = match &answer {
-            Ok(_) => 0,
-            Err(_) => self.failures.saturating_add(1),
-        };
+        match &answer {
+            Ok(rows) => {
+                self.failures = 0;
+                if let Some(cluster) = only_cluster_of(rows) {
+                    self.cluster = cluster;
+                }
+            }
+            Err(_) => self.failures = self.failures.saturating_add(1),
+        }
         answer
+    }
+
+    /// Whether the engine has collected the whole hour that ended at `end`, for which it gave
+    /// `rows`. A Kubecost collects in batches, some way behind the clock.
+    pub(super) async fn has_collected(
+        &self,
+        rows: &[EngineAllocation],
+        end: DateTime<Utc>,
+    ) -> bool {
+        let reach = match reach_of(rows) {
+            None if self.client.engine_kind() == Some("Kubecost") => {
+                // Yesterday and today: without a period it does not answer.
+                let clusters = self.client.data("clusters/status", &[("window", "2d")]);
+                let clusters = clusters.await.unwrap_or_default();
+                collected_through(&clusters, &self.cluster)
+            }
+            reach => reach,
+        };
+        let is_whole = is_whole(end.timestamp_millis(), Utc::now().timestamp_millis(), reach);
+        if !is_whole {
+            let collected = reach.and_then(DateTime::from_timestamp_millis);
+            info!(hour_end = %end, ?collected, "the cost engine has not collected all of this hour yet; it is read again at the next look");
+        }
+        is_whole
     }
 
     /// `namespace/name` of the Service it was found by, or nothing.
@@ -267,9 +299,21 @@ impl CostEngines {
         for service in engines_of(api, bundled).await? {
             let mut client = self.client(&service.url);
             client.kind = Some(service.kind);
-            let Some(why) = self.why_not(&mut client).await else {
+            let answer = self.last_hour(&mut client).await;
+            let why = match &answer {
+                Ok(rows) => {
+                    let clusters = clusters_of(rows).len();
+                    (clusters > 1).then(|| format!("reports {clusters} clusters, so it is a primary that federates others; set cost.engine.url to read it on purpose"))
+                }
+                Err(error) => Some(format!("did not answer: {error}")),
+            };
+            let Some(why) = why else {
                 let engine = Engine {
                     client,
+                    cluster: answer
+                        .ok()
+                        .and_then(|rows| only_cluster_of(&rows))
+                        .unwrap_or_default(),
                     service: Some(service),
                     leaves_bundled_unused: is_bundled,
                     failures: 0,
@@ -285,18 +329,12 @@ impl CostEngines {
         Ok((None, passed_over))
     }
 
-    /// Why the engine behind `client` is not to be read, if it is not.
-    async fn why_not(&self, client: &mut CostEngineClient) -> Option<String> {
+    /// What the engine behind `client` says of the last hour that has ended.
+    async fn last_hour(&self, client: &mut CostEngineClient) -> AgentResult<Vec<EngineAllocation>> {
         let end = floor_to_window_ms(Utc::now().timestamp_millis(), self.window_seconds);
-        let end = DateTime::from_timestamp_millis(end)?;
+        let end = DateTime::from_timestamp_millis(end).unwrap_or_default();
         let start = end - chrono::Duration::seconds(self.window_seconds);
-        match client.fetch_allocations(start, end).await {
-            Ok(rows) => {
-                let clusters = clusters_of(&rows).len();
-                (clusters > 1).then(|| format!("reports {clusters} clusters, so it is a primary that federates others; set cost.engine.url to read it on purpose"))
-            }
-            Err(error) => Some(format!("did not answer: {error}")),
-        }
+        client.fetch_allocations(start, end).await
     }
 
     /// Reads `engine` from now on, unless it is the one in use.
@@ -325,6 +363,7 @@ impl CostEngines {
         }
         Engine {
             client,
+            cluster: String::new(),
             service: None,
             leaves_bundled_unused: false,
             failures: 0,
@@ -342,11 +381,9 @@ impl CostEngines {
     }
 }
 
-/// The clusters that the rows of an answer name. `__idle__` and its like are none.
-fn clusters_of(rows: &[EngineAllocation]) -> BTreeSet<&str> {
-    rows.iter()
-        .filter_map(|row| row.properties.as_ref()?.cluster.as_deref())
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && !(name.starts_with("__") && name.ends_with("__")))
-        .collect()
+/// What rows call their cluster, if they name one and no other.
+fn only_cluster_of(rows: &[EngineAllocation]) -> Option<String> {
+    let clusters = clusters_of(rows);
+    let only = clusters.first().filter(|_| clusters.len() == 1);
+    only.map(ToString::to_string)
 }
