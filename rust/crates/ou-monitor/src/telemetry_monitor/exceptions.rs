@@ -218,6 +218,28 @@ impl Filters {
 }
 
 /// A list of texts, or the one text that was written in its place.
+/// The kinds of exceptions a step asks for, written as the query of a page.
+pub(super) fn exceptions_asked_for(settings: Option<&Map<String, Value>>) -> Map<String, Value> {
+    let filters = Filters::of(settings);
+    let mut query = Map::new();
+    let mut ask = |column: &str, operator: &str, values: &[String]| {
+        let filter = json!({ "_type": operator, "value": values });
+        query.insert(column.to_string(), filter);
+    };
+    if !filters.environments.is_empty() {
+        ask("environment", "Includes", &filters.environments);
+    }
+    match &filters.kept_types {
+        Some(kept) => ask("exceptionType", "Includes", kept),
+        None if filters.left_out_types.is_empty() => {}
+        None => ask("exceptionType", "IncludesNone", &filters.left_out_types),
+    }
+    if filters.is_unhandled_only {
+        query.insert("escaped".to_string(), json!(true));
+    }
+    query
+}
+
 fn texts(value: Option<&Value>) -> Vec<String> {
     let listed = items(value).iter().filter_map(Value::as_str);
     let mut texts: Vec<String> = Vec::new();
