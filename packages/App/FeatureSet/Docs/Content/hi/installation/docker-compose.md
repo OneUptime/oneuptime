@@ -286,7 +286,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 पहली बार शुरू करने से पहले प्लेसहोल्डर सीक्रेट ख़ुद बदलें, जैसा [रैंडम सीक्रेट बनाएँ](#रैंडम-सीक्रेट-बनाएँ) में दिखाया गया है: यह काम सिर्फ़ `npm start` आपके लिए करता है।
 
-`oneuptime init` के बाद `.env`, `config.env` का लिंक होता है, इसलिए सादा `docker compose up --remove-orphans -d` सीधे `config.env` पढ़ता है। ध्यान रखें कि सादा `docker compose` कम-RAM ओवरले (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) अपने-आप नहीं जोड़ता, और आपके शेल में पहले से एक्सपोर्ट किए गए वेरिएबल को `.env` से ऊपर रखता है। इसलिए जब आप इनमें से किसी पर निर्भर हों, तो `npm start` या `sh Scripts/Install/WithConfig.sh docker compose ...` इस्तेमाल करें।
+सादा `docker compose` `.env` पढ़ता है, `config.env` नहीं। इसे `WithConfig.sh` के बिना चलाने के लिए एक बार `.env` को `config.env` से लिंक करें: `ln -s config.env .env`। तब भी यह कम-RAM ओवरले (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) नहीं जोड़ता, और आपके शेल से export किए गए वेरिएबल को `.env` वालों पर वरीयता देता है। अगर आप इनमें से किसी एक पर निर्भर हैं, तो `npm start` या `sh Scripts/Install/WithConfig.sh docker compose ...` इस्तेमाल करें।
 :::
 
 `npm start` पहले सर्वर जाँचता है: Docker, मेमोरी, डिस्क की जगह, OneUptime जिन पोर्ट का इस्तेमाल करता है, और `HOST`। जो कुछ भी OneUptime को काम करने से रोकेगा, उस पर यह रुक जाता है और बताता है कि क्या बदलना है। फिर यह `config.env` के हर प्लेसहोल्डर सीक्रेट को उसका अपना रैंडम मान देता है, OneUptime शुरू करता है और हर हिस्से के जवाब देने तक रुकता है। पहली शुरुआत में कई मिनट लगते हैं, जब Docker इमेज डाउनलोड करता है और OneUptime अपने डेटाबेस बनाता है। यह **OneUptime is up!** और खोलने के पते के साथ ख़त्म होता है।

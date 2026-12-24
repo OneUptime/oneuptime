@@ -25,7 +25,10 @@ const NODE_MIGRATIONS_FILES: [&str; 3] = [
 ];
 
 /// Where it has its server's own, a file each: `<13-digit-timestamp>-<Name>.sql`.
-const OWN_MIGRATIONS_FOLDER: &str = "rust/crates/ou-db-pg/migrations";
+pub(crate) const OWN_MIGRATIONS_FOLDER: &str = "rust/crates/ou-db-pg/migrations";
+
+/// A schema migration: its timestamp and its name.
+pub(crate) type Migration = (i64, String);
 
 /// The schema migrations a release's server runs as it starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,7 +40,7 @@ pub struct ReleaseMigrations {
 }
 
 /// The 13-digit timestamp `text` is.
-fn timestamp_of(text: &str) -> Option<i64> {
+pub(crate) fn timestamp_of(text: &str) -> Option<i64> {
     (text.len() == 13 && text.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| text.parse().ok())
         .flatten()
@@ -66,9 +69,9 @@ fn without_comments(source: &str) -> String {
 /// timestamps: the lines of `typeorm_migrations.tsv`, or the classes of a
 /// `SchemaMigrations/Index.ts`, whose names end with theirs. `None` when it
 /// names none either way.
-pub fn node_migrations_of(source: &str) -> Option<Vec<(i64, String)>> {
+pub fn node_migrations_of(source: &str) -> Option<Vec<Migration>> {
     let code = without_comments(source);
-    let found: Vec<(i64, String)> = if let Some((_, list)) = code.split_once("export default [") {
+    let found: Vec<Migration> = if let Some((_, list)) = code.split_once("export default [") {
         list.split(']')
             .next()
             .unwrap_or_default()
@@ -94,7 +97,7 @@ pub fn node_migrations_of(source: &str) -> Option<Vec<(i64, String)>> {
 /// The server's own migrations among the files of its folder. The folder
 /// also has the last ones of the releases before 18.8 as SQL, which `node`,
 /// the finished list, names already. `None` when it has no migration.
-fn own_migrations_of(files: &[String], node: &[(i64, String)]) -> Option<Vec<String>> {
+fn own_migrations_of(files: &[String], node: &[Migration]) -> Option<Vec<Migration>> {
     let listed: HashSet<&str> = node.iter().map(|(_, name)| name.as_str()).collect();
     let mut found: Vec<(i64, &str)> = files
         .iter()
@@ -112,24 +115,25 @@ fn own_migrations_of(files: &[String], node: &[(i64, String)]) -> Option<Vec<Str
     Some(
         found
             .into_iter()
-            .map(|(_, name)| name.to_string())
+            .map(|(timestamp, name)| (timestamp, name.to_string()))
             .collect(),
     )
 }
 
 /// What git says of the release at a commit.
-fn git_shows(runner: &dyn Runner, folder: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git_shows(runner: &dyn Runner, folder: &Path, args: &[&str]) -> Option<String> {
     let shown = runner.run(&Command::new("git", args.iter().copied()).cwd(folder.to_path_buf()));
     shown.succeeded().then_some(shown.stdout)
 }
 
-/// What the server of the release at `git_ref` runs, or of the one whose
-/// files are in `folder`. `None` when either list cannot be read.
-pub fn release_migrations_of(
+/// The two lists of the release at `git_ref`, or of the one whose files are
+/// in `folder`: the one of the releases before 18.8, and the server's own.
+/// `None` when either cannot be read.
+pub(crate) fn migrations_of(
     runner: &dyn Runner,
     folder: &Path,
     git_ref: Option<&str>,
-) -> Option<ReleaseMigrations> {
+) -> Option<(Vec<Migration>, Vec<Migration>)> {
     let (file, source) = NODE_MIGRATIONS_FILES.iter().find_map(|file| {
         let source = match git_ref {
             Some(at) => git_shows(runner, folder, &["show", &format!("{at}:{file}")]),
@@ -139,35 +143,45 @@ pub fn release_migrations_of(
     })?;
     let node = node_migrations_of(&source)?;
     // A release from before 18.8 has none of its own beside its list.
-    let own = if file.ends_with(".ts") {
-        Vec::new()
-    } else {
-        let files: Vec<String> = match git_ref {
-            Some(at) => git_shows(
-                runner,
-                folder,
-                &[
-                    "ls-tree",
-                    "--name-only",
-                    at,
-                    "--",
-                    &format!("{OWN_MIGRATIONS_FOLDER}/"),
-                ],
-            )?
-            .lines()
-            .map(str::to_string)
+    if file.ends_with(".ts") {
+        return Some((node, Vec::new()));
+    }
+    let files: Vec<String> = match git_ref {
+        Some(at) => git_shows(
+            runner,
+            folder,
+            &[
+                "ls-tree",
+                "--name-only",
+                at,
+                "--",
+                &format!("{OWN_MIGRATIONS_FOLDER}/"),
+            ],
+        )?
+        .lines()
+        .map(str::to_string)
+        .collect(),
+        None => fs::read_dir(folder.join(OWN_MIGRATIONS_FOLDER))
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect(),
-            None => fs::read_dir(folder.join(OWN_MIGRATIONS_FOLDER))
-                .ok()?
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .collect(),
-        };
-        own_migrations_of(&files, &node)?
     };
+    let own = own_migrations_of(&files, &node)?;
+    Some((node, own))
+}
+
+/// What the server of the release at `git_ref` runs, or of the one whose
+/// files are in `folder`. `None` when either list cannot be read.
+pub fn release_migrations_of(
+    runner: &dyn Runner,
+    folder: &Path,
+    git_ref: Option<&str>,
+) -> Option<ReleaseMigrations> {
+    let (node, own) = migrations_of(runner, folder, git_ref)?;
     Some(ReleaseMigrations {
         node: node.into_iter().map(|(timestamp, _)| timestamp).collect(),
-        own,
+        own: own.into_iter().map(|(_, name)| name).collect(),
     })
 }
 

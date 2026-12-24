@@ -226,7 +226,7 @@ fn disk_finding(root: &str, total: u64, free: u64) -> Found {
 
 /// `docker compose config --format json`, as config.env and the
 /// environment hand Compose its files: `None` when Compose did not say.
-pub(super) fn rendered_compose_config(
+pub(crate) fn rendered_compose_config(
     runner: &dyn Runner,
     folder: &Path,
     env: &Environment,

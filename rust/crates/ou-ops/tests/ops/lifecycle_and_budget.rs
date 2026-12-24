@@ -25,7 +25,7 @@ use ou_ops::upgrade_postgres::{
 use ou_testkit::{execute_admin, TestPgDatabase};
 use serde_json::json;
 
-use crate::common::{FakeRunner, Terminal, TestResult};
+use crate::common::{oneuptime_that_answers, FakeRunner, Terminal, TestResult};
 use crate::world::context;
 
 struct PatternRunner(Vec<(String, Finished)>);
@@ -237,7 +237,11 @@ async fn rollback_covers_all_guards_restore_checkout_pinning_and_errors() -> Tes
     assert!(t.said().contains("There is no config.env"));
 
     // Create config.env
-    fs::write(dir.path().join("config.env"), "APP_TAG=enterprise-18.8.0\n")?;
+    let port = oneuptime_that_answers().await?;
+    fs::write(
+        dir.path().join("config.env"),
+        format!("APP_TAG=enterprise-18.8.0\nONEUPTIME_HTTP_PORT={port}\nONEUPTIME_SKIP_PREFLIGHT=true\n"),
+    )?;
 
     // 2. Unknown running version
     let r_nover = PatternRunner::new(vec![("docker ", Finished::exited(1, ""))]);
@@ -534,7 +538,6 @@ async fn upgrade_postgres_and_update_cover_preflight_and_error_paths() -> TestRe
             &UpgradePostgresArgs {
                 folder: dir.path().to_path_buf(),
                 target_version: "bad".to_string(),
-                postgres_tools: None
             },
             &context(&FakeRunner::default(), &[]),
             &mut t.console(),
@@ -633,7 +636,9 @@ async fn upgrade_postgres_and_update_cover_preflight_and_error_paths() -> TestRe
         run_upgrade_postgres(&up_args, &context(&r_pull_fail, &[]), &mut t.console()).await,
         1
     );
-    assert!(t.said().contains("Could not pull postgres:17"));
+    assert!(t
+        .said()
+        .contains("Docker could not pull postgres:17: network error."));
 
     // 2. update.rs: missing config.env, git fetch fail, downgrade blocked, major jump blocked, breaking changes declined, dirty checkout, pull/up fail, success with bundle & config merge
     let up_dir = tempfile::tempdir()?;
@@ -652,9 +657,10 @@ async fn upgrade_postgres_and_update_cover_preflight_and_error_paths() -> TestRe
     );
     assert!(t.said().contains("There is no config.env"));
 
+    let port = oneuptime_that_answers().await?;
     fs::write(
         up_dir.path().join("config.env"),
-        "IS_ENTERPRISE_EDITION=true\nAPP_TAG=release\nAIRTABLE_API_KEY=old\n",
+        format!("IS_ENTERPRISE_EDITION=true\nAPP_TAG=release\nAIRTABLE_API_KEY=old\nONEUPTIME_HTTP_PORT={port}\nONEUPTIME_SKIP_PREFLIGHT=true\n"),
     )?;
     fs::write(
         up_dir.path().join("config.example.env"),
