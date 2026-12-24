@@ -7,6 +7,7 @@
 use crate::batcher::{is_retryable_client_error, MAX_QUEUED_BYTES, NETWORK_DEVICE_BATCHES};
 use crate::client::{ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
+use crate::monitors::network_path::DEFAULT_MAX_HOPS;
 use crate::monitors::snmp::{poll_snmp_monitor, walk_oid_tree, SnmpPollConfig, SnmpWalkRequest};
 use crate::monitors::MonitorExecutor;
 use crate::unreadable;
@@ -420,8 +421,14 @@ pub async fn run_network_device_diagnostic(
                     }));
                 }
             };
+            let max_hops = job
+                .get("maxHops")
+                .and_then(Value::as_u64)
+                .and_then(|hops| u32::try_from(hops).ok())
+                .filter(|&hops| hops > 0)
+                .unwrap_or(DEFAULT_MAX_HOPS);
             let trace = executor
-                .trace_network_path_pinned(hostname, approved_ips.as_deref(), timeout)
+                .trace_network_path_pinned(hostname, approved_ips.as_deref(), max_hops, timeout)
                 .await;
             Some(json!({
                 "networkDeviceDiagnosticId": id,
@@ -872,7 +879,7 @@ mod tests {
     use crate::monitors::snmp::{
         decode_snmp_message, encode_snmp_v1_v2c_message, SnmpValue, SnmpVarbind, PDU_GET_RESPONSE,
     };
-    use crate::test_support::{loopback_ssrf_policy, probe_client, serve};
+    use crate::test_support::{loopback_ssrf_policy, probe_client, serve, write_script};
     use async_trait::async_trait;
     use axum::{extract::State, routing::post, Json, Router};
     use ou_config::EnvSource;
@@ -1376,6 +1383,38 @@ mod tests {
         assert!(v_ip.get("resolvedAddress").is_none());
         assert_eq!(v_ip["packetsSent"], json!(5));
         assert_eq!(v_ip["packetsReceived"], json!(0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_route_to_a_device_is_traced_for_as_many_hops_as_the_server_says() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let script = "printf '%s\\n' \"$*\" >> \"$0.args\"\necho ' 1  10.0.0.9  0.5 ms'";
+        let traceroute = write_script(dir.path(), "traceroute", script)?;
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", "probe-nd"),
+            ("PROBE_KEY", "a-strong-random-key-for-nd"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let exec = MonitorExecutor::from_config(&cfg).with_traceroute_program(traceroute);
+        for max_hops in [json!(12), Value::Null] {
+            let job = json!({
+                "id": "diagnostic-1",
+                "diagnosticType": "Traceroute",
+                "hostname": "10.0.0.9",
+                "timeoutInMs": 30_000,
+                "maxHops": max_hops
+            });
+            let report = run_network_device_diagnostic(&exec, &job).await;
+            let report = report.ok_or("no report")?;
+            let route = &report["traceRouteResult"]["traceRoute"];
+            assert_eq!(route["isComplete"], json!(true), "{report}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("traceroute.args"))?,
+            "-n -m 12 -w 3 10.0.0.9\n-n -m 30 -w 3 10.0.0.9\n"
+        );
         Ok(())
     }
 
