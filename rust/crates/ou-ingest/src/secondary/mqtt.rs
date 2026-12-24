@@ -4,9 +4,10 @@ mod client_sessions;
 
 use super::*;
 use axum::serve::Listener;
-use client_sessions::{ClientKey, ClientSession, ClientSessions};
+use client_sessions::{turns_true, ClientKey, ClientSession, ClientSessions};
 use socket2::SockRef;
 use std::future::{pending, Future};
+use tokio::sync::watch;
 
 // ============================================================================
 // 3. Pure-Rust MQTT v3.1.1 Broker (TCP `:1883` + Axum WebSocket `/mqtt`)
@@ -706,6 +707,8 @@ pub struct MqttBroker {
     pub(super) connect_timeout: Duration,
     pub(super) idle_timeout: Duration,
     client_sessions: Arc<ClientSessions>,
+    /// Turns true once the server stops. Every connection watches it until it has ended.
+    stopping: watch::Sender<bool>,
 }
 
 struct ActiveConnectionGuard<'a> {
@@ -832,6 +835,7 @@ impl MqttBroker {
             connect_timeout: DEFAULT_MQTT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_MQTT_IDLE_TIMEOUT,
             client_sessions: Arc::default(),
+            stopping: watch::Sender::new(false),
         }
     }
 
@@ -921,6 +925,14 @@ impl MqttBroker {
             shutdown_tx: Some(tx),
             join,
         }))
+    }
+
+    /// Ends every connection, for a server that stops, and returns once they have ended. What a
+    /// client sent before that is taken and confirmed. The rest it sends again where it connects
+    /// next. No Last Will is taken, as no client is gone.
+    pub async fn close(&self) {
+        self.stopping.send_replace(true);
+        self.stopping.closed().await;
     }
 
     /// Returns current active MQTT client connections.
@@ -1444,6 +1456,7 @@ impl MqttBroker {
     /// replaces this one, or the client does what the protocol does not allow. One that asked for
     /// no keep-alive may be quiet for `quiet_limit`, or for ever when there is none.
     async fn run_session(&self, mut link: impl MqttLink, quiet_limit: Option<Duration>) {
+        let mut stopping = self.stopping.subscribe();
         let slot = self.claim_connection_slot();
         let mut buf = Vec::with_capacity(4096);
         let mut session = MqttSessionState::default();
@@ -1456,6 +1469,10 @@ impl MqttBroker {
             let received = tokio::select! {
                 biased;
                 () = is_replaced(&mut session.client) => false,
+                () = turns_true(&mut stopping) => {
+                    session.suppress_will = true;
+                    false
+                }
                 received = within(limit, link.receive(&mut buf)) => received.unwrap_or(false),
             };
             if !received || buf.len() > MQTT_MAX_PACKET_BYTES {
@@ -1474,6 +1491,7 @@ impl MqttBroker {
                                 biased;
                                 () = is_replaced(&mut session.client) => Some(false),
                                 sent = within(limit, link.send(&out)) => sent,
+                                () = turns_true(&mut stopping) => Some(false),
                             };
                             let Some(sent) = sent else {
                                 break 'session;
