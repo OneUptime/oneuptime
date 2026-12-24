@@ -512,6 +512,16 @@ master admin turned off ClickHouse's disk notification.
   volume at `/tmp`, or at the directory that `TELEMETRY_WAL_DIR` names.
   Without one, the app keeps up to 24 MiB of it in memory, says so in its log,
   and loses what ClickHouse has not stored when the container stops.
+- **If you ran an `enterprise-test` image of December 2026 with an audit log
+  export on, change the keys and tokens in your workflows.** From 14 December
+  2026 on, that image wrote the steps of a workflow into the audit log as they
+  were typed, with their headers, bodies, addresses and scripts, and what the
+  steps of a runbook printed. The export sent all of it on. No release did so.
+  The audit log now says which steps changed and never what was typed into
+  one, and the entries that image wrote are sent without it too. Replace every
+  key, token and password that was typed into a step, keep the new ones in
+  secret [workflow variables](/docs/workflows/variables), and delete what your
+  destination holds from that time.
 - **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`
