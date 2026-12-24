@@ -203,28 +203,28 @@ pub fn generate_totp_code_with(
         .ok_or_else(|| AuthError::BadData("Invalid TOTP secret.".to_string()))
 }
 
-/// Whether `code` is the authenticator code of `secret_base32`, as Node's
-/// `TotpAuth.verifyToken` decides: only its digits are read ("123 456" is
-/// "123456"), it must have six, and it may be the code of any step within
-/// `TOTP_VALIDATION_WINDOW` of now, computed with SHA-1 or SHA-256 (an app
-/// given a SHA-256 URI). An empty or unreadable secret verifies nothing.
-/// Each comparison is in constant time.
-pub fn verify_totp_code(secret_base32: &str, code: &str, now_unix_seconds: u64) -> bool {
+/// The step of 30 seconds whose authenticator code of `secret_base32` is
+/// `code`, or `None` for a wrong one, as Node's `TotpAuth.verifyToken` tells
+/// them apart: only its digits are read ("123 456" is "123456"), it must have
+/// six, and it may be the code of any step within `TOTP_VALIDATION_WINDOW` of
+/// now, computed with SHA-1 or SHA-256 (an app given a SHA-256 URI). An empty
+/// or unreadable secret has no codes. Each comparison is in constant time.
+/// A right code works once: [`crate::authenticator_codes`] says whether it is
+/// used already.
+pub fn totp_code_step(secret_base32: &str, code: &str, now_unix_seconds: u64) -> Option<u64> {
     let digits: String = code.chars().filter(char::is_ascii_digit).collect();
     if secret_base32.is_empty() || digits.len() != 6 {
-        return false;
+        return None;
     }
-    let Some(key) = decode_totp_secret(secret_base32) else {
-        return false;
-    };
-    let now_counter = now_unix_seconds / 30;
-    TOTP_ALGORITHMS.iter().any(|&algorithm| {
-        (-TOTP_VALIDATION_WINDOW..=TOTP_VALIDATION_WINDOW).any(|delta| {
-            now_counter
-                .checked_add_signed(delta)
-                .and_then(|counter| totp_code_at(&key, counter, algorithm))
-                .is_some_and(|expected| bool::from(expected.as_bytes().ct_eq(digits.as_bytes())))
-        })
+    let key = decode_totp_secret(secret_base32)?;
+    let now_step = now_unix_seconds / 30;
+    TOTP_ALGORITHMS.iter().find_map(|&algorithm| {
+        (-TOTP_VALIDATION_WINDOW..=TOTP_VALIDATION_WINDOW)
+            .filter_map(|delta| now_step.checked_add_signed(delta))
+            .find(|&step| {
+                totp_code_at(&key, step, algorithm)
+                    .is_some_and(|shown| bool::from(shown.as_bytes().ct_eq(digits.as_bytes())))
+            })
     })
 }
 
