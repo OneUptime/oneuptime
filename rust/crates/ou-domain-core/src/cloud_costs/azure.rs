@@ -1050,7 +1050,7 @@ pub async fn read_costs(
     now: DateTime<Utc>,
     budget: &ReadBudget,
 ) -> Result<CostsRead, CloudError> {
-    let us_government = settings.config_text("cloud") == "usgov";
+    let us_government = settings.is_azure_government()?;
     let token = crate::cloud_savings::azure::sign_in(clouds, settings, us_government)
         .await
         .map_err(explain_expired_secret)?;

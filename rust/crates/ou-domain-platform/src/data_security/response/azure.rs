@@ -139,19 +139,9 @@ async fn open_storage_account(
     if secret.is_empty() {
         return Err(DbError::BadData("Client secret is required.".to_string()));
     }
-    let cloud = {
-        let raw = settings.config_text("cloud").to_lowercase();
-        if raw.is_empty() {
-            "public".to_string()
-        } else {
-            raw
-        }
-    };
-    if cloud != "public" && cloud != "usgov" {
-        return Err(DbError::BadData(format!(
-            "Cloud must be \"public\" or \"usgov\"; received \"{cloud}\"."
-        )));
-    }
+    let us_government = settings
+        .is_azure_government()
+        .map_err(|error| DbError::BadData(error.message))?;
     let account = parse_storage_account_id(resource_id)?;
     let named = split_list(&settings.config_text("subscriptionIds"));
     if !named.is_empty()
@@ -164,7 +154,6 @@ async fn open_storage_account(
             account.name, account.subscription_id
         )));
     }
-    let us_government = cloud == "usgov";
     let token = sign_in(clouds, settings, us_government)
         .await
         .map_err(|e| DbError::BadData(e.message))?;

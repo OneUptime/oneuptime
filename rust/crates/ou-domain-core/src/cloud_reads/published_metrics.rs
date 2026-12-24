@@ -552,24 +552,16 @@ fn read_azure_rich_definitions(answer: &Value) -> Vec<AzureRichDefinition> {
 }
 
 fn validate_azure_app_settings(settings: &ConnectionSettings) -> Result<bool, DomainError> {
-    let cloud_raw = settings.config_text("cloud");
-    let cloud = if cloud_raw.is_empty() {
-        "public".to_string()
-    } else {
-        cloud_raw.to_ascii_lowercase()
-    };
-    if cloud != "public" && cloud != "usgov" {
-        return Err(DomainError::BadData(format!(
-            "Cloud must be \"public\" or \"usgov\"; received \"{cloud}\"."
-        )));
-    }
+    let us_government = settings
+        .is_azure_government()
+        .map_err(|error| DomainError::BadData(error.message))?;
     if !is_azure_guid(&settings.config_text("clientId")) {
         return Err(DomainError::BadData(
             "Application (client) ID must be a GUID such as 00000000-0000-0000-0000-000000000000."
                 .to_string(),
         ));
     }
-    Ok(cloud == "usgov")
+    Ok(us_government)
 }
 
 async fn read_azure_published(
