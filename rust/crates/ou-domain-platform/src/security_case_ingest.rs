@@ -1086,8 +1086,10 @@ async fn launch_playbooks_for_case_scoped(
             .filter(|id| !id.is_empty())
             .collect();
         if !rule_ids.is_empty() {
+            // A playbook that was saved with its rule's ID in capitals is for that rule too.
             let rule = detection.and_then(|(_, rule)| rule).map(|r| r.to_string());
-            if rule.is_none_or(|rule| !rule_ids.contains(&rule)) {
+            let is_for = |rule: &str| rule_ids.iter().any(|id| id.eq_ignore_ascii_case(rule));
+            if rule.is_none_or(|rule| !is_for(&rule)) {
                 continue;
             }
         }

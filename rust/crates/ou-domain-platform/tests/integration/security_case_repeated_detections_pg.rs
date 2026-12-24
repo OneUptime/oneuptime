@@ -1,7 +1,8 @@
 //! A detection that is on its open case already is counted up there, however many closed cases
 //! the project keeps, and every playbook of the project is looked at when one is added (#17564):
 //! what a rule's run hands the case ingest, on a test PostgreSQL, and what the cases, their
-//! timelines and the playbooks hold afterwards.
+//! timelines and the playbooks hold afterwards. A playbook for one rule starts on what that rule
+//! finds (#17808).
 
 use crate::detection_rules_pg_ch::{hooked_service, seed_project};
 use chrono::{DateTime, Duration, Utc};
@@ -13,6 +14,7 @@ use ou_domain_platform::security_case_ingest::{
 use ou_domain_platform::security_signals::security_case_grouping_key;
 use ou_jobs::PgJobQueue;
 use ou_workers::ExecutorDeps;
+use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -182,6 +184,46 @@ async fn a_detection_on_its_open_case_is_counted_up_however_many_closed_cases_th
         }
     );
     assert_eq!(started_playbooks(&pool, project).await?, ["Sign them out"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_playbook_for_one_rule_starts_on_what_that_rule_finds() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool).await?.project_id;
+    let deps = worker(&pool).await?;
+    store_cases(&pool, project, 1, false, Utc::now() - Duration::days(1)).await?;
+    let rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "sigmaRuleYaml")
+           VALUES ($1, 1, $2, 'Sign-in from two countries', 'title: Sign-in')"#,
+    )
+    .bind(rule)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    // One was saved with the ID in capitals, before they were kept in small letters.
+    for (name, rule) in [
+        ("For this rule", rule.to_string()),
+        ("For it, in capitals", rule.to_string().to_uppercase()),
+        ("For another rule", Uuid::new_v4().to_string()),
+    ] {
+        store_playbook(&pool, project, name, SOURCE_DETECTION_RULE).await?;
+        sqlx::query(r#"UPDATE "SecurityPlaybook" SET "detectionRuleIds" = $2 WHERE "name" = $1"#)
+            .bind(name)
+            .bind(json!([rule]))
+            .execute(&pool)
+            .await?;
+    }
+
+    let mut added = signal(project, "Sign-in from two countries", 0);
+    added.detection_rule_id = Some(rule);
+    let result = record_detections(&deps, vec![added]).await;
+    assert_eq!((result.detections_added, result.cases_opened), (1, 0));
+    assert_eq!(
+        started_playbooks(&pool, project).await?,
+        ["For it, in capitals", "For this rule"]
+    );
     Ok(())
 }
 
