@@ -32,6 +32,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
 
 mod first_states;
+mod next_reports;
 mod postmortems;
 mod report_figures;
 mod skip_reasons;
@@ -140,8 +141,8 @@ fn reminder_and_report_schedule_advancement() -> Result<(), Box<dyn std::error::
         .with_ymd_and_hms(2026, 1, 31, 9, 0, 0)
         .single()
         .ok_or("invalid report_due")?;
-    let monthly = json!({ "intervalType": "Month", "intervalCount": { "value": 1 } });
-    let next_rep = compute_next_report_date(report_due, Some(&monthly), Some("UTC"), report_due);
+    let monthly = next_reports::every("Month", 1);
+    let next_rep = next_report_date(None, Some(&monthly), Some("UTC"), report_due, report_due);
     assert_eq!(
         Some(next_rep),
         Utc.with_ymd_and_hms(2026, 2, 28, 9, 0, 0).single()
@@ -1748,11 +1749,12 @@ fn report_period_and_dst_safe_schedule_match_node() -> Result<(), Box<dyn std::e
         .single()
         .ok_or("mar7")?
         .with_timezone(&Utc);
-    let daily = json!({ "intervalType": "Day", "intervalCount": { "value": 1 } });
-    let next = compute_next_report_date(
-        mar7_9am_est,
+    let daily = next_reports::every("Day", 1);
+    let next = next_report_date(
+        None,
         Some(&daily),
         Some("America/New_York"),
+        mar7_9am_est,
         mar7_9am_est,
     );
     let next_local = next.with_timezone(&ny);
@@ -2666,14 +2668,14 @@ fn intervals_of_any_count_make_a_time() -> Result<(), Box<dyn std::error::Error>
         .ok_or("a time")?;
     for unit in ["Minute", "Hour", "Day", "Week", "Month", "Year"] {
         for count in [1_000_000_000, i64::from(i32::MAX), i64::MAX] {
-            let interval = json!({ "intervalType": unit, "intervalCount": { "value": count } });
+            let interval = next_reports::every(unit, count);
             // So long before the event, nobody is reminded.
             assert_eq!(
                 compute_next_reminder_time(now, Some(&json!([interval])), now),
                 None,
                 "{unit} {count}"
             );
-            let next = compute_next_report_date(now, Some(&interval), Some("UTC"), now);
+            let next = next_report_date(None, Some(&interval), Some("UTC"), now, now);
             assert!(next > now, "{unit} {count}: {next}");
             for period in [None, Some("Previous Calendar Period")] {
                 let shown = resolve_status_page_report_period(
@@ -2868,7 +2870,7 @@ fn localized_copy_all_job_kinds_report_periods_and_pure_helpers() {
         ("Month", 2),
         ("UnknownUnit", 1),
     ] {
-        let interval = json!({ "intervalType": itype, "intervalCount": icount });
+        let interval = next_reports::every(itype, icount);
         let p = resolve_status_page_report_period(
             Some("PreviousCalendarPeriod"),
             Some(&interval),
@@ -2878,10 +2880,11 @@ fn localized_copy_all_job_kinds_report_periods_and_pure_helpers() {
         );
         let texts = p.texts(&translator);
         assert!(!texts.period_name.is_empty());
-        let next = compute_next_report_date(
-            now - ChronoDuration::days(1),
+        let next = next_report_date(
+            None,
             Some(&interval),
             Some("America/New_York"),
+            now - ChronoDuration::days(1),
             now,
         );
         assert!(next > now);
@@ -4049,23 +4052,20 @@ fn report_schedule_date_math_covers_dst_gaps_all_intervals_and_overflow_guards()
     let _ = add_months_tz(ny_feb, i32::MAX);
     let _ = add_months_tz(ny_feb, i32::MIN);
 
-    // 3. compute_next_report_date across Hour, Day, Week, Month, Year, unknown, future anchor, and >2000-step cap
+    // 3. next_report_date across Hour, Day, Week, Month, Year, unknown, future due date, and one a year ago
     let past = now - ChronoDuration::hours(5);
     for unit in ["Hour", "Day", "Week", "Month", "Year", "Custom"] {
-        let interval = json!({
-            "_type": "Recurring",
-            "value": { "intervalType": unit, "intervalCount": { "_type": "PositiveNumber", "value": 1 } }
-        });
-        let next = compute_next_report_date(past, Some(&interval), Some("America/New_York"), now);
+        let interval = next_reports::every(unit, 1);
+        let next = next_report_date(None, Some(&interval), Some("America/New_York"), past, now);
         assert!(next > now, "unit={unit}");
     }
     let future = now + ChronoDuration::days(2);
-    assert_eq!(compute_next_report_date(future, None, None, now), future);
+    assert_eq!(next_report_date(None, None, None, future, now), future);
     let ancient = now - ChronoDuration::days(365);
-    let hour_iv = json!({ "intervalType": "Hour", "intervalCount": 1 });
-    assert!(compute_next_report_date(ancient, Some(&hour_iv), None, now) > now);
-    assert!(compute_initial_next_report_date(None, Some(&hour_iv), None, now) > now);
-    assert!(compute_initial_next_report_date(Some(past), Some(&hour_iv), None, now) > now);
+    let hourly = next_reports::every("Hour", 1);
+    for (first, due) in [(None, ancient), (None, now), (Some(past), now)] {
+        assert!(next_report_date(first, Some(&hourly), None, due, now) > now);
+    }
 }
 
 #[tokio::test]
