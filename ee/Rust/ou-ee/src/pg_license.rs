@@ -458,10 +458,7 @@ impl PgLicenseStore {
         cfg.host = env.get_non_empty("HOST");
         cfg.app_version = env.get_non_empty("APP_VERSION");
         if let Some(ref host) = cfg.host {
-            let proto = env
-                .get_non_empty("HTTP_PROTOCOL")
-                .unwrap_or_else(|| "https".to_string());
-            cfg.public_url = format!("{}://{}", proto.trim_end_matches("://"), host);
+            cfg.public_url = format!("{}://{host}", env.http_protocol());
         }
         cfg.response_settings = LicenseResponseSettings::from_env(env);
     }
@@ -1616,6 +1613,30 @@ mod tests {
             validation(&[(SERVER, "https://lic.example.com/")]),
             "https://lic.example.com/api/enterprise-license/validate"
         );
+    }
+
+    /// The links of license emails start with the address people reach the server at: `https`
+    /// where `HTTP_PROTOCOL` says exactly that, else `http` (#17390).
+    #[tokio::test]
+    async fn a_license_email_links_to_where_people_reach_the_server() {
+        for (protocol, link) in [
+            (None, "http://oneuptime.example.com"),
+            (Some(""), "http://oneuptime.example.com"),
+            (Some("http"), "http://oneuptime.example.com"),
+            (Some("https"), "https://oneuptime.example.com"),
+            (Some("HTTPS"), "http://oneuptime.example.com"),
+        ] {
+            let mut env = EnvSource::from_pairs([("HOST", "oneuptime.example.com")]);
+            if let Some(protocol) = protocol {
+                env.set("HTTP_PROTOCOL", protocol);
+            }
+            let store = PgLicenseStore::new(
+                sqlx::postgres::PgPoolOptions::new()
+                    .connect_lazy_with(sqlx::postgres::PgConnectOptions::new()),
+            );
+            store.configure_from_env(&env);
+            assert_eq!(store.configured_mailer_and_url().1, link, "{protocol:?}");
+        }
     }
 
     #[test]

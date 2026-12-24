@@ -124,9 +124,7 @@ impl NotificationMethodHooks {
         let mut warnings = Vec::new();
         let block_private =
             should_block_private_addresses(env, self.billing_enabled, &mut warnings);
-        let protocol = env
-            .get_non_empty("HTTP_PROTOCOL")
-            .unwrap_or_else(|| "http".to_string());
+        let protocol = env.http_protocol();
         let host = env
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());

@@ -55,6 +55,43 @@ fn a_button_that_opens_a_page_is_a_cards_action_and_a_link_in_markdown() {
     );
 }
 
+/// Somebody presses a button under a message in Mattermost, which calls the address people reach
+/// this server at: `https` where `HTTP_PROTOCOL` says exactly that, else `http` (#17390).
+#[test]
+fn a_press_on_a_mattermost_button_reaches_this_server() {
+    let blocks = [PostBlock::Buttons(vec![PostButton {
+        title: "Acknowledge".to_string(),
+        action_id: "AcknowledgeIncident".to_string(),
+        value: "5a000000-0000-4000-8000-000000000001".to_string(),
+        url: None,
+        is_primary: true,
+    }])];
+    for (protocol, api) in [
+        (None, "http://oneuptime.example.com/api"),
+        (Some(""), "http://oneuptime.example.com/api"),
+        (Some("http"), "http://oneuptime.example.com/api"),
+        (Some("https"), "https://oneuptime.example.com/api"),
+        (Some("HTTPS"), "http://oneuptime.example.com/api"),
+    ] {
+        let mut env = EnvSource::from_pairs([("HOST", "oneuptime.example.com/")]);
+        if let Some(protocol) = protocol {
+            env.set("HTTP_PROTOCOL", protocol);
+        }
+        assert_eq!(app_api_url(&env), api, "{protocol:?}");
+        let pressed = format!("{}/mattermost/interactive", app_api_url(&env));
+        let signing = MattermostSigning {
+            team_id: "abcdefghijklmnopqrstuvwxyz",
+            channel_id: None,
+            interactive_url: &pressed,
+            token_signing_key: "signing-key",
+        };
+        let post = mattermost_post(&blocks, &[], None, Some(&signing));
+        let button = &post["props"]["attachments"][0]["actions"][0];
+        assert_eq!(button["integration"]["url"], json!(pressed), "{post}");
+    }
+    assert_eq!(app_api_url(&EnvSource::new()), "http://localhost/api");
+}
+
 #[test]
 fn a_post_is_one_markdown_text_for_mattermost() {
     assert_eq!(

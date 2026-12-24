@@ -1701,11 +1701,7 @@ pub fn server_name(deps: &ExecutorDeps) -> String {
 
 /// A path of this server, as a URL (`ServerAlertLinks.getUrl`).
 pub fn server_url(deps: &ExecutorDeps, path: &str) -> String {
-    let protocol = if deps.env.get_non_empty("HTTP_PROTOCOL").as_deref() == Some("https") {
-        "https"
-    } else {
-        "http"
-    };
+    let protocol = deps.env.http_protocol();
     let host = deps.env.get_non_empty("HOST").unwrap_or_default();
     format!("{protocol}://{}{path}", host.trim_end_matches('/'))
 }

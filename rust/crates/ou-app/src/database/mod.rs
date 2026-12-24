@@ -1192,9 +1192,7 @@ impl AppDatabase {
             Arc::clone(&service),
             deps.dashboard_url.clone(),
         ));
-        let http_protocol = env
-            .get_non_empty("HTTP_PROTOCOL")
-            .unwrap_or_else(|| "http".to_string());
+        let http_protocol = env.http_protocol();
         let host = env
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());

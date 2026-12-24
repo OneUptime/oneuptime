@@ -38,6 +38,7 @@ pub use mattermost_action_context::{
 pub(crate) use mattermost_matrix::*;
 
 pub(super) use chrono::Utc;
+use ou_config::EnvSource;
 pub(super) use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceType};
 pub(super) use ou_db_pg::PgService;
 pub(super) use ou_delivery_ledger::{
@@ -768,6 +769,17 @@ fn links_of(blocks: &[PostBlock]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// Where this server's API is reached (`AppApiClientUrl`), as `env` names it: what a workspace
+/// calls when somebody presses a button of a message.
+pub(crate) fn app_api_url(env: &EnvSource) -> String {
+    let host = env.get("HOST").unwrap_or_default();
+    let host = match host.trim().trim_end_matches('/') {
+        "" => "localhost",
+        host => host,
+    };
+    format!("{}://{host}/api", env.http_protocol())
+}
+
 /// Signing options for interactive Mattermost button attachments (`MattermostUtil.toPost`).
 pub(super) struct MattermostSigning<'a> {
     pub(super) team_id: &'a str,
@@ -1053,16 +1065,7 @@ impl WorkspaceBotPosts {
         let cloud =
             MicrosoftTeamsCloud::parse(std::env::var("MICROSOFT_TEAMS_CLOUD").ok().as_deref())
                 .unwrap_or(MicrosoftTeamsCloud::Commercial);
-        let proto = std::env::var("HTTP_PROTOCOL")
-            .ok()
-            .map(|s| s.trim().trim_end_matches("://").to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "https".to_owned());
-        let host = std::env::var("HOST")
-            .ok()
-            .map(|s| s.trim().trim_end_matches('/').to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "localhost".to_owned());
+        let env = EnvSource::from_process_env().unwrap_or_default();
         Self {
             pool,
             service,
@@ -1079,9 +1082,9 @@ impl WorkspaceBotPosts {
                 .build()
                 .unwrap_or_default(),
             ssrf_policy: webhook_ssrf_policy_from_process_env(),
-            notice: BrokenNotice::from_settings(|name| std::env::var(name).ok()),
+            notice: BrokenNotice::from_env(&env),
             token_signing_key: None,
-            interactive_api_base: format!("{proto}://{host}/api"),
+            interactive_api_base: app_api_url(&env),
         }
     }
 

@@ -342,8 +342,8 @@ impl DashboardUrl {
     /// `ou-config` reads the sign-in page's (`accounts_url`). The server's config says in the
     /// log when `HTTP_PROTOCOL` is neither.
     pub fn from_env(env: &EnvSource) -> Self {
-        let protocol = env.parse_exact_choice("HTTP_PROTOCOL", &["http", "https"], &mut Vec::new());
-        Self::new(protocol == "https", env.get("HOST").unwrap_or_default())
+        let is_https = env.http_protocol() == "https";
+        Self::new(is_https, env.get("HOST").unwrap_or_default())
     }
 
     /// The dashboard on `host` (trimmed, `localhost` where it is empty), over `https` or `http`.

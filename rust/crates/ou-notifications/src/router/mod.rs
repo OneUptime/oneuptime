@@ -421,7 +421,9 @@ impl NotificationRouterState {
             slack_signing_secret: None,
             slack_replay_store: Arc::new(InMemoryRateLimitStore::new()),
             slack_bot_token: None,
-            broken_notice: BrokenNotice::from_settings(|name| std::env::var(name).ok()),
+            broken_notice: BrokenNotice::from_env(
+                &EnvSource::from_process_env().unwrap_or_default(),
+            ),
             notification_slack_webhook_on_ai_feedback: None,
             teams_client: None,
             teams_bot_token: None,

@@ -378,7 +378,7 @@ async fn a_new_address_is_emailed_its_link_or_that_it_is_taken(world: &World) ->
     assert!(
         email
             .html
-            .contains(&format!("/accounts/verify-email/{token}")),
+            .contains(&format!("http://localhost/accounts/verify-email/{token}")),
         "the email carries the link"
     );
     let still: String = world
