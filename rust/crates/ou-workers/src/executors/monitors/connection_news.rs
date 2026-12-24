@@ -9,7 +9,7 @@
 //! connected again before somebody heard that it was not is told of as connected alone.
 
 use super::affected_monitors::{monitors_that_say_so, start_telling_owners_of_monitors};
-use super::probe_status::{start_telling_owners_of_probe, ProbeFlipCandidate};
+use super::probe_status::{start_telling_owners_of_probe, ProbeFlipCandidate, ProbeNews};
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::owner_notifications::{owners_told, OwnerDeliveryOutcome, Settled};
 use crate::executors::support::{failed, ExecutorDeps};
@@ -124,7 +124,8 @@ pub(super) async fn tell_of_connection(
         }
         Err(error) => vec![Err(error)],
     };
-    being_told.extend(start_telling_owners_of_probe(deps, service, &probe, change.change_id).await);
+    let news = ProbeNews::Connection(change.change_id);
+    being_told.extend(start_telling_owners_of_probe(deps, service, &probe, news).await);
     all_told(&probe, being_told).await
 }
 
