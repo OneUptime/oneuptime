@@ -48,6 +48,7 @@ mod network_device_polls;
 mod openstack_machines;
 mod openstack_parents;
 mod optics;
+mod own_measurements;
 mod points_of_monitors;
 mod powerstore_recording;
 mod probe_disagreement;
