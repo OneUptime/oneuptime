@@ -25,10 +25,10 @@ use crate::store::{
     ConfirmedEmailChange, CreateSessionInput, DiscoveredProtocol, DiscoveredProvider,
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InMemoryIdentityStore,
     InvitationRecord, OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails,
-    PrivateResourceKind, PrivateSessionRecord, PrivateSsoBinding, PrivateUserRecord,
-    ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
-    SessionTimes, SignUpInvitationDetails, SsoDomainRecord, TotpAuthenticatorRecord, UserRecord,
-    UserSessionRecord, UserSsoProject, BACKUP_CODES_UNCOUNTED,
+    PrivateResourceKind, PrivateSessionRecord, PrivateSsoBinding, PrivateUserLink,
+    PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
+    SessionRenewal, SessionTimes, SignUpInvitationDetails, SsoDomainRecord,
+    TotpAuthenticatorRecord, UserRecord, UserSessionRecord, UserSsoProject, BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
 use async_trait::async_trait;
@@ -1245,6 +1245,35 @@ impl IdentityStore for TwinStore {
         self.ready().await?.upsert_private_user(user).await
     }
 
+    async fn keep_private_user_link(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        link: PrivateUserLink,
+        token_hash: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let store = self.ready().await?;
+        store
+            .keep_private_user_link(kind, user_id, link, token_hash, expires_at)
+            .await
+    }
+
+    async fn reset_private_user_password(
+        &self,
+        read: &PrivateUserRecord,
+        hash: &str,
+        salt: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        if self.is_postgres_down(&self.is_revocation_down) {
+            return Err(AuthError::ServiceUnavailable(
+                IDENTITY_STORE_UNAVAILABLE_MESSAGE.to_string(),
+            ));
+        }
+        let store = self.ready().await?;
+        store.reset_private_user_password(read, hash, salt).await
+    }
+
     async fn upgrade_private_user_password_hash(
         &self,
         kind: PrivateResourceKind,
@@ -1332,18 +1361,6 @@ impl IdentityStore for TwinStore {
     ) -> Result<(), AuthError> {
         let store = self.ready().await?;
         store.end_private_session(kind, session_id, reason).await
-    }
-
-    async fn revoke_all_private_sessions(
-        &self,
-        kind: PrivateResourceKind,
-        private_user_id: &str,
-        reason: &str,
-    ) -> Result<usize, AuthError> {
-        let store = self.ready().await?;
-        store
-            .revoke_all_private_sessions(kind, private_user_id, reason)
-            .await
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {

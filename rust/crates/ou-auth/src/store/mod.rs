@@ -739,6 +739,16 @@ pub enum PrivateSsoMethod {
     Oidc,
 }
 
+/// The links a private user is emailed. Of each sort the newest works, until it is used, runs
+/// out or a new password is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateUserLink {
+    /// Sets a new password (`resetPasswordToken`).
+    ResetPassword,
+    /// Signs in (`magicLinkToken`): a status page's reader only.
+    SignIn,
+}
+
 /// SSO provider binding recorded on a private user session so revoking, disabling,
 /// or ending sign-ins on that provider immediately invalidates its sessions (`#14332`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

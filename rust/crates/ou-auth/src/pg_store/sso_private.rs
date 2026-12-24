@@ -955,6 +955,116 @@ impl PgIdentityStore {
         })
     }
 
+    pub(super) async fn pg_keep_private_user_link(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        link: PrivateUserLink,
+        token_hash: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let tables = private_tables(kind);
+        let columns = match link {
+            PrivateUserLink::ResetPassword => ["resetPasswordToken", "resetPasswordExpires"],
+            PrivateUserLink::SignIn if tables.has_magic_links => {
+                ["magicLinkToken", "magicLinkExpires"]
+            }
+            PrivateUserLink::SignIn => return Ok(None),
+        };
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let [token, expires] = columns;
+        let sql = format!(
+            r#"UPDATE "{}" SET "{token}" = $2, "{expires}" = $3,
+               "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL RETURNING {}"#,
+            tables.users,
+            tables.user_columns()
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .bind(token_hash)
+            .bind(expires_at)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        announce_update(tables.users, &[id], &columns).await;
+        private_user_of(kind, &row).map(Some).map_err(failed)
+    }
+
+    pub(super) async fn pg_reset_private_user_password(
+        &self,
+        read: &PrivateUserRecord,
+        hash: &str,
+        salt: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let (Some(id), Some(link)) = (id_of(&read.id), &read.reset_password_token) else {
+            return Ok(None);
+        };
+        let tables = private_tables(read.kind);
+        let users = tables.users;
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        // Whoever comes second with the same link waits here, and then finds it spent.
+        let before: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT to_jsonb(u) FROM "{users}" u WHERE u."_id" = $1
+               AND u."resetPasswordToken" = $2 AND u."deletedAt" IS NULL FOR NO KEY UPDATE"#
+        )))
+        .bind(id)
+        .bind(link)
+        .fetch_optional(&mut *write)
+        .await
+        .map_err(failed)?;
+        let Some(before) = before else {
+            return Ok(None);
+        };
+        // A status page's reader may hold a sign-in link; a dashboard's or a form's says
+        // whether they have a password.
+        let own = if tables.has_magic_links {
+            r#""magicLinkToken" = NULL, "magicLinkExpires" = NULL"#
+        } else {
+            r#""hasPassword" = true"#
+        };
+        let sql = format!(
+            r#"UPDATE "{users}" SET "password" = $2, "passwordSalt" = $3,
+               "resetPasswordToken" = NULL, "resetPasswordExpires" = NULL, {own},
+               "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $1 RETURNING {}, to_jsonb("{users}") AS "written""#,
+            tables.user_columns()
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .bind(hash)
+            .bind(salt)
+            .fetch_one(&mut *write)
+            .await
+            .map_err(failed)?;
+        let written: Value = row.try_get("written").map_err(failed)?;
+        let user = private_user_of(read.kind, &row).map_err(failed)?;
+        let sql = format!(
+            r#"UPDATE "{sessions}"
+               SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
+                   "updatedAt" = now(), "version" = "version" + 1
+               WHERE "{session_user}" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL
+               RETURNING "_id""#,
+            sessions = tables.sessions,
+            session_user = tables.session_user,
+        );
+        let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .bind(READER_PASSWORD_CHANGED)
+            .fetch_all(&mut *write)
+            .await
+            .map_err(failed)?;
+        write.commit().await.map_err(failed)?;
+        announce_upsert(users, id, Some(&before), &written).await;
+        self.record_readers_ended(read.kind, &ended).await;
+        Ok(Some(user))
+    }
+
     pub(super) async fn pg_upgrade_private_user_password_hash(
         &self,
         kind: PrivateResourceKind,
@@ -1243,35 +1353,6 @@ impl PgIdentityStore {
             .map_err(failed)?;
         self.record_readers_ended(kind, &ended).await;
         Ok(())
-    }
-
-    pub(super) async fn pg_revoke_all_private_sessions(
-        &self,
-        kind: PrivateResourceKind,
-        private_user_id: &str,
-        reason: &str,
-    ) -> Result<usize, AuthError> {
-        let Some(user) = id_of(private_user_id) else {
-            return Ok(0);
-        };
-        let tables = private_tables(kind);
-        let sql = format!(
-            r#"UPDATE "{sessions}"
-               SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
-                   "updatedAt" = now(), "version" = "version" + 1
-               WHERE "{session_user}" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL
-               RETURNING "_id""#,
-            sessions = tables.sessions,
-            session_user = tables.session_user,
-        );
-        let ended: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(user)
-            .bind(reason)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
-        self.record_readers_ended(kind, &ended).await;
-        Ok(ended.len())
     }
 
     pub(super) async fn pg_revoke_private_session(
