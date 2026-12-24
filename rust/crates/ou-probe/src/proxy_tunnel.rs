@@ -7,6 +7,7 @@
 //!     `PinnedHttpsProxyAgent` opened it. reqwest opens a tunnel to the URL's name only, so it
 //!     is handed a proxy of the probe's own on 127.0.0.1 ([`PinnedTunnel`]) that opens this one.
 
+use axum::serve::Listener;
 use base64::Engine;
 use parking_lot::Mutex;
 use percent_encoding::percent_decode_str;
@@ -323,15 +324,15 @@ impl Drop for PinnedTunnel {
     }
 }
 
-/// Answers the connections to `listener` until `closed`; those still open close with it.
-async fn serve(listener: TcpListener, gate: Arc<Gate>, closed: CancellationToken) {
+/// Answers the connections to `listener` until `closed`; those still open close with it. One that
+/// cannot be accepted is said in the log, and the next is tried a moment later.
+async fn serve(mut listener: TcpListener, gate: Arc<Gate>, closed: CancellationToken) {
     let mut relays = JoinSet::new();
     loop {
-        let accepted = tokio::select! {
+        let (stream, _) = tokio::select! {
             () = closed.cancelled() => break,
-            accepted = listener.accept() => accepted,
+            accepted = Listener::accept(&mut listener) => accepted,
         };
-        let Ok((stream, _)) = accepted else { break };
         relays.spawn(relay(stream, Arc::clone(&gate)));
     }
 }
@@ -392,8 +393,10 @@ async fn carry(local: &mut TcpStream, tunnel: &mut Box<dyn Tunnel>) -> std::io::
 pub(crate) mod tests {
     use super::*;
     use crate::test_support::{localhost_leaf, TestCa};
+    use ou_testkit::FailingListener;
     use rustls::pki_types::PrivateKeyDer;
     use std::net::IpAddr;
+    use std::time::Duration;
     use tokio::io::AsyncBufReadExt;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -728,6 +731,35 @@ pub(crate) mod tests {
 
         tunnel.close().await?;
         echo.abort();
+        Ok(())
+    }
+
+    /// The system can fail to hand a connection over, as while the probe has too many files open:
+    /// the check that waits for its tunnel does not fail for it.
+    #[tokio::test]
+    async fn the_probe_s_own_proxy_takes_the_next_connection_when_one_cannot_be_accepted(
+    ) -> TestResult {
+        let (failing, listener) = FailingListener::new()?;
+        let gate = Gate {
+            credentials: "a key".to_string(),
+            target: "example.com:443".to_string(),
+            pinned: "93.184.216.34:443".to_string(),
+            proxy: Url::parse("http://proxy.example.com:3128")?,
+            extra_roots: Vec::new(),
+            refusal: Arc::default(),
+        };
+        let closed = CancellationToken::new();
+        let serving = tokio::spawn(serve(listener, Arc::new(gate), closed.clone()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!serving.is_finished());
+
+        failing.recovers()?;
+        let mut check = TcpStream::connect(failing.address()).await?;
+        let request = b"CONNECT example.com:443 HTTP/1.1\r\n\r\n";
+        check.write_all(request).await?;
+        assert_eq!(read_head(&mut check).await?, NOT_ITS_KEY);
+        closed.cancel();
+        serving.await?;
         Ok(())
     }
 
