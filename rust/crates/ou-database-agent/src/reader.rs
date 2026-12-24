@@ -459,6 +459,7 @@ mod tests {
     use crate::check_types::{CUSTOM_SQL, NULL_PERCENT, ROW_COUNT};
     use crate::session::fake_mysql::{spawn, FakeCol, FakeReply, FakeVal};
     use crate::work::DatabaseAgentFreshnessRead;
+    use ou_testkit::{FreshMySql, MySqlLogin};
     use sqlx::postgres::PgConnection;
     use sqlx::{AssertSqlSafe, Connection, Executor};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -503,6 +504,30 @@ mod tests {
         let debug_login = format!("{:?}", login("reader", "top-secret-password"));
         assert!(debug_login.contains("reader"));
         assert!(!debug_login.contains("top-secret-password"));
+    }
+
+    /// It remembers nobody's login yet, and speaks no TLS.
+    #[tokio::test]
+    async fn a_mysql_that_has_just_started_lets_the_agent_in() -> TestResult {
+        for account in [MySqlLogin::CachingSha2, MySqlLogin::Sha256] {
+            let database = FreshMySql::start(MySqlLogin::CachingSha2, account, None).await?;
+            let reader = login(FreshMySql::USER, FreshMySql::PASSWORD);
+            let settings = ReaderSettings {
+                engine: DatabaseAgentEngine::Mysql,
+                host: "127.0.0.1".to_string(),
+                port: database.port(),
+                tls: DatabaseTlsMode::Off,
+                ca_pem: None,
+                catalog_login: reader.clone(),
+                checks_login: reader.clone(),
+                runs_checks: true,
+                runs_custom_sql: false,
+            };
+            let session = open_session(&settings, &reader, None).await;
+            assert!(session.is_ok(), "{account:?}: {:?}", session.err());
+            assert_eq!(database.signed_in(), 1);
+        }
+        Ok(())
     }
 
     #[tokio::test]
