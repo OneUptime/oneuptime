@@ -6,7 +6,9 @@
 //! sign-in's ID token proves that tenant is the project bound to it, with its
 //! teams and organization; a sign-in whose token names another tenant binds
 //! nothing. A person then signs in to the project's organization, and their
-//! account and teams are kept.
+//! account and teams are kept. While `MICROSOFT_TEAMS_CLOUD` names no cloud,
+//! nobody is sent to Microsoft and nothing is asked of it: what the page asks
+//! for is answered with the setting to put right.
 use crate::common;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -272,9 +274,16 @@ async fn seed(pool: &PgPool, project: Uuid, user: Uuid, permission: &str) -> Tes
 /// A platform on `pool` with the Teams app the documented settings set up,
 /// talking to the fake Microsoft at `base`, returning both shared state and router.
 fn platform_with_state(pool: &PgPool, base: &str) -> (Arc<PlatformDomainState>, Router) {
+    platform_in_cloud(pool, base, "")
+}
+
+/// [`platform_with_state`], whose app is in the cloud that `cloud`, its
+/// `MICROSOFT_TEAMS_CLOUD`, names.
+fn platform_in_cloud(pool: &PgPool, base: &str, cloud: &str) -> (Arc<PlatformDomainState>, Router) {
     let env = EnvSource::from_pairs([
         ("MICROSOFT_TEAMS_APP_CLIENT_ID", APP_ID),
         ("MICROSOFT_TEAMS_APP_CLIENT_SECRET", APP_SECRET),
+        ("MICROSOFT_TEAMS_CLOUD", cloud),
     ]);
     let config = PlatformConfig::default();
     let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
@@ -582,6 +591,51 @@ async fn connect_microsoft_teams_proves_the_tenant_and_keeps_the_teams() -> Test
             json!({ "id": "team-ops", "name": "Ops" }),
             json!({ "id": "team-sre", "name": "SRE" }),
         ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cloud_that_is_not_one_is_what_the_page_answers_with() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let microsoft: Shared = Arc::default();
+    let base = fake_microsoft(Arc::clone(&microsoft)).await?;
+    let (_, router) = platform_in_cloud(&pool, &base, " gcc_hihg ");
+    let (project, admin) = (Uuid::new_v4(), Uuid::new_v4());
+    seed(&pool, project, admin, "ProjectAdmin").await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken" ("_id", "version", "projectId", "authToken",
+               "workspaceType", "workspaceProjectId", "miscData")
+           VALUES ($1, 1, $2, 'token', 'MicrosoftTeams', $3, '{}')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(TENANT)
+    .execute(&pool)
+    .await?;
+    let (project_id, admin_id) = (project.to_string(), admin.to_string());
+    let headers = user_headers(&admin_id, &project_id);
+
+    let why = "MICROSOFT_TEAMS_CLOUD is \"gcc_hihg\", which names no Microsoft cloud. \
+               Set it to gcc, gcc-high or dod, or leave it unset for the commercial cloud.";
+    for asked_for in [
+        "admin-consent",
+        "sign-in-url",
+        "teams",
+        "channels?teamId=team-sre",
+    ] {
+        let path = format!("/api/microsoft-teams/{asked_for}");
+        let answer = send(&router, Method::GET, &path, &headers, None).await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{asked_for}");
+        assert_eq!(answer.json()?, json!({ "message": why }), "{asked_for}");
+    }
+    let microsoft = microsoft
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert!(
+        microsoft.token_forms.is_empty(),
+        "{:?}",
+        microsoft.token_forms
     );
     Ok(())
 }

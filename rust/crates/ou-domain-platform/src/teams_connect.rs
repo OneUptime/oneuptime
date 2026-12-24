@@ -25,7 +25,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret;
 use ou_http_kit::ssrf::SsrfPolicy;
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
 use ou_runtime::requests::answer_unexplained;
 use ou_wire::ErrorField;
 use serde_json::{json, Map, Value};
@@ -93,6 +93,9 @@ pub struct TeamsConnectApp {
     /// `MICROSOFT_TEAMS_CLOUD`: whose sign-in issues the ID tokens, and whose
     /// Graph the scopes name.
     pub cloud: MicrosoftTeamsCloud,
+    /// The value of `MICROSOFT_TEAMS_CLOUD` when it names no cloud: nobody is
+    /// sent to Microsoft then, and nothing is asked of it.
+    pub unknown_cloud: Option<String>,
     /// Where sign-ins and token requests go: the cloud's sign-in origin, or a
     /// test's.
     pub sign_in_origin: String,
@@ -120,6 +123,7 @@ impl TeamsConnectApp {
             client_secret: None,
             app_tenant_id: None,
             cloud,
+            unknown_cloud: None,
             sign_in_origin: hosts.sign_in_origin.trim_end_matches('/').to_owned(),
             graph_origin: hosts.graph_origin.trim_end_matches('/').to_owned(),
             ssrf_policy: SsrfPolicy::default(),
@@ -131,8 +135,8 @@ impl TeamsConnectApp {
     /// (`Scripts/Settings/Config/Settings/Integrations.ts`), as Node read them
     /// (`process.env[name] || null`).
     pub fn from_env(env: &EnvSource) -> Self {
-        let cloud = MicrosoftTeamsCloud::parse(env.get("MICROSOFT_TEAMS_CLOUD"))
-            .unwrap_or(MicrosoftTeamsCloud::Commercial);
+        let (cloud, unknown_cloud) =
+            MicrosoftTeamsCloud::of_setting(env.get("MICROSOFT_TEAMS_CLOUD"));
         let read = |name: &str| {
             env.get(name)
                 .map(str::trim)
@@ -147,6 +151,7 @@ impl TeamsConnectApp {
                 .get("APP_VERSION")
                 .filter(|version| !version.is_empty())
                 .map(str::to_owned),
+            unknown_cloud,
             ..Self::for_cloud(cloud)
         }
     }
@@ -162,6 +167,7 @@ impl TeamsConnectApp {
             client.sign_in_origin_override = Some(self.sign_in_origin.clone());
             client.graph_origin_override = Some(self.graph_origin.clone());
         }
+        client.unknown_cloud = self.unknown_cloud.clone();
         client
     }
 
@@ -195,14 +201,19 @@ impl TeamsConnectApp {
     }
 
     /// `{origin}/{authority}`, the tenant escaped as one path segment
-    /// (`getAuthorityUrl`).
-    fn authority_url(&self, tenant_id: Option<&str>) -> String {
+    /// (`getAuthorityUrl`), where every sign-in and every token request goes.
+    /// There is none while `MICROSOFT_TEAMS_CLOUD` names no cloud.
+    fn authority_url(&self, tenant_id: Option<&str>) -> Result<String, Refusal> {
+        if let Some(value) = &self.unknown_cloud {
+            let why = TeamsError::InvalidCloud(value.clone()).to_string();
+            return Err(refused(ConnectCallbackError::NotConfigured, why));
+        }
         let authority = authority(tenant_id);
-        format!(
+        Ok(format!(
             "{}/{}",
             self.sign_in_origin,
             url::form_urlencoded::byte_serialize(authority.as_bytes()).collect::<String>()
-        )
+        ))
     }
 
     /// Who signs an ID token `tenant_id` issued (`getIssuer`).
@@ -541,7 +552,7 @@ async fn token_request(
         }
         serializer.finish()
     };
-    let url = format!("{}/oauth2/v2.0/token", app.authority_url(tenant));
+    let url = format!("{}/oauth2/v2.0/token", app.authority_url(tenant)?);
     match pinned_json_call(
         &app.ssrf_policy,
         "Microsoft address",
@@ -730,6 +741,10 @@ pub(crate) async fn admin_consent_url(
         },
         None => None,
     };
+    let authority = match app.authority_url(existing_tenant.as_deref()) {
+        Ok(authority) => authority,
+        Err(refusal) => return json_error_response(StatusCode::BAD_REQUEST, refusal.reason),
+    };
     let created = match oauth_state::create_oauth_state_for_tenant(
         state.oauth_state_cache.as_ref(),
         &state.config,
@@ -739,7 +754,7 @@ pub(crate) async fn admin_consent_url(
         &user.to_string(),
         ConnectStartPage::from_query(query.get("from").map(String::as_str)),
         false,
-        existing_tenant.clone(),
+        existing_tenant,
     )
     .await
     {
@@ -749,10 +764,7 @@ pub(crate) async fn admin_consent_url(
     let scope = app.graph_scope(".default");
     let redirect_uri = admin_consent_redirect_uri(state);
     let url = match with_query(
-        &format!(
-            "{}/v2.0/adminconsent",
-            app.authority_url(existing_tenant.as_deref())
-        ),
+        &format!("{authority}/v2.0/adminconsent"),
         &[
             ("client_id", client_id),
             ("scope", &scope),
@@ -870,6 +882,7 @@ async fn continue_with_sign_in(
             ),
         ));
     }
+    let authority = app.authority_url(Some(&tenant))?;
     let created = oauth_state::create_oauth_state_for_tenant(
         state.oauth_state_cache.as_ref(),
         &state.config,
@@ -879,7 +892,7 @@ async fn continue_with_sign_in(
         &record.user_id,
         record.start_page,
         true,
-        Some(tenant.clone()),
+        Some(tenant),
     )
     .await
     .map_err(could_not_finish)?;
@@ -888,7 +901,7 @@ async fn continue_with_sign_in(
     let scopes = app.admin_consent_sign_in_scopes();
     let nonce = created.oidc_nonce.clone().unwrap_or_default();
     let url = with_query(
-        &format!("{}/oauth2/v2.0/authorize", app.authority_url(Some(&tenant))),
+        &format!("{authority}/oauth2/v2.0/authorize"),
         &[
             ("client_id", client_id),
             ("response_type", "code"),
@@ -1107,6 +1120,10 @@ pub(crate) async fn sign_in_url(
         None => None,
     };
     let tenant = sign_in_tenant(project_tenant.as_deref(), app.app_tenant_id.as_deref());
+    let authority = match app.authority_url(tenant.as_deref()) {
+        Ok(authority) => authority,
+        Err(refusal) => return json_error_response(StatusCode::BAD_REQUEST, refusal.reason),
+    };
     let created = match oauth_state::create_oauth_state_for_tenant_with_payload(
         state.oauth_state_cache.as_ref(),
         &state.config,
@@ -1117,7 +1134,7 @@ pub(crate) async fn sign_in_url(
         ConnectStartPage::from_query(query.get("from").map(String::as_str)),
         false,
         payload,
-        tenant.clone(),
+        tenant,
     )
     .await
     {
@@ -1127,10 +1144,7 @@ pub(crate) async fn sign_in_url(
     let redirect_uri = user_sign_in_redirect_uri(state);
     let scopes = app.user_sign_in_scopes();
     let url = match with_query(
-        &format!(
-            "{}/oauth2/v2.0/authorize",
-            app.authority_url(tenant.as_deref())
-        ),
+        &format!("{authority}/oauth2/v2.0/authorize"),
         &[
             ("client_id", client_id),
             ("response_type", "code"),

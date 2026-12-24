@@ -16,7 +16,7 @@ use ou_http_kit::{
 };
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient, SlackError};
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
+use ou_notifications::teams::{MicrosoftTeamsClient, TeamsError};
 use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -516,16 +516,14 @@ impl fmt::Debug for ServerAlertDestinationSender {
 impl ServerAlertDestinationSender {
     /// Through the server's own settings.
     pub fn new(deps: &ExecutorDeps) -> Self {
-        let cloud =
-            MicrosoftTeamsCloud::parse(deps.env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
-                .unwrap_or(MicrosoftTeamsCloud::Commercial);
+        let teams_cloud = deps.env.get("MICROSOFT_TEAMS_CLOUD");
         Self {
             pool: deps.pool.clone(),
             service: Arc::clone(&deps.service),
             poster: DestinationPoster::from_env(&deps.env),
             endpoints: DestinationEndpoints::default(),
             slack: SlackClient::new("https://slack.com/api", true),
-            teams: MicrosoftTeamsClient::new(cloud, true),
+            teams: MicrosoftTeamsClient::of_setting(teams_cloud),
         }
     }
 

@@ -84,3 +84,31 @@ fn an_entry_of_the_private_server_list_that_cannot_be_read_is_named_once_in_the_
         "{said:?}"
     );
 }
+
+#[test]
+fn a_microsoft_cloud_that_is_not_one_is_said_once_in_the_log_and_in_oneuptime_health() {
+    let log = CapturedLog::default();
+    let _listening = log.listen();
+    let said_of = |cloud: &str| {
+        let env = EnvSource::from_pairs([("MICROSOFT_TEAMS_CLOUD", cloud)]);
+        ou_app::apply_process_settings(&env);
+        let mut said = log.lines();
+        said.retain(|line| line.contains("MICROSOFT_TEAMS_CLOUD"));
+        said
+    };
+    let is_invalid =
+        || ou_config::invalid_settings().contains(&"MICROSOFT_TEAMS_CLOUD".to_string());
+
+    // Each of these names a cloud, or leaves it at the commercial one.
+    for cloud in ["", " ", "commercial", "gcc", "gcc-high", "GCC_HIGH", "dod"] {
+        assert!(said_of(cloud).is_empty(), "{cloud}");
+        assert!(!is_invalid(), "{cloud}");
+    }
+    let said = said_of("gcc-hihg ");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("WARN "), "{said:?}");
+    let sentence = "MICROSOFT_TEAMS_CLOUD is \"gcc-hihg\", which names no Microsoft cloud. \
+                    Set it to gcc, gcc-high or dod, or leave it unset for the commercial cloud.";
+    assert!(said[0].contains(sentence), "{said:?}");
+    assert!(is_invalid());
+}

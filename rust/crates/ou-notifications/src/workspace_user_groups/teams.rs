@@ -525,11 +525,17 @@ impl MicrosoftTeamsTags {
     /// A Microsoft Graph token for the project's tenant
     /// (`MicrosoftTeamsUtil.getValidAccessToken`): the one the connection
     /// keeps while it lasts five more minutes, else a new one (kept on the
-    /// connection), else the kept one while it may still work.
+    /// connection), else the kept one while it may still work. None while this
+    /// server's cloud is not known.
     pub async fn access_token(
         &self,
         connection: &TeamsConnection,
     ) -> Result<String, UserGroupError> {
+        self.teams.check_cloud().map_err(|no_cloud| {
+            // The card and the forms end the sentence themselves.
+            let why = no_cloud.to_string();
+            UserGroupError::with_detail(Problem::Refused, why.trim_end_matches('.'))
+        })?;
         let not_connected = || UserGroupError::new(Problem::NotConnected);
         if connection.misc_data.is_null() {
             return Err(not_connected());
@@ -585,8 +591,7 @@ impl MicrosoftTeamsTags {
         ];
         let response = self
             .teams
-            .tries(WayOut::ChatRequest)
-            .response(|| {
+            .ask(WayOut::ChatRequest, "Microsoft Entra ID", || {
                 self.http
                     .post(&url)
                     .header(reqwest::header::ACCEPT, "application/json")
@@ -697,8 +702,9 @@ impl MicrosoftTeamsTags {
             }
             let response = self
                 .teams
-                .tries(WayOut::ChatRequest)
-                .response(|| self.http.get(&url).bearer_auth(&bot_token))
+                .ask(WayOut::ChatRequest, "Microsoft Teams", || {
+                    self.http.get(&url).bearer_auth(&bot_token)
+                })
                 .await
                 .map_err(|_| no_answer)?;
             let status = response.status();
@@ -769,10 +775,9 @@ impl MicrosoftTeamsTags {
         if team_id.is_empty() {
             return Err(UserGroupError::new(Problem::TeamGone));
         }
-        let access_token = self.access_token(connection).await.map_err(|err| {
-            tracing::debug!(error = %err, "No Microsoft Graph token for a tag sync.");
-            UserGroupError::new(Problem::NotConnected)
-        })?;
+        let access_token = self.access_token(connection).await.inspect_err(
+            |err| tracing::debug!(error = %err, "No Microsoft Graph token for a tag sync."),
+        )?;
 
         if !cache.teams_rosters.contains_key(&team_id) {
             let roster = match self.team_roster(connection, &team_id).await {
