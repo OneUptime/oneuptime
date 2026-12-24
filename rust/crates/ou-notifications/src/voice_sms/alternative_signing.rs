@@ -1,9 +1,10 @@
 //! Signing, payload-builder, and voice-XML/SVAML/SSML helpers for alternative telephony providers.
 
-use super::twiml_speech::{
-    escape_twiml_attribute, escape_twiml_text, prompt_timeout_seconds, to_twiml_text, TwimlStep,
+use super::twiml_speech::{escape_twiml_attribute, escape_twiml_text, to_twiml_text, TwimlStep};
+use super::{
+    hmac_sha256, AlternativeCallGather, TelephonyError, CALL_KEYPAD_FINISH_ON_KEY, PROMPT_REPEATS,
+    PROMPT_REPEAT_PAUSE_SECONDS,
 };
-use super::{hmac_sha256, AlternativeCallGather, TelephonyError, CALL_KEYPAD_FINISH_ON_KEY};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -11,13 +12,10 @@ use base64::Engine as _;
 use md5::Md5;
 use serde_json::{json, Value};
 use sha2::Digest as _;
+use std::slice::from_ref;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-/// How many times a call asks for a key again, and the seconds it waits before that (Node
-/// `CALL_PROMPT_REPEATS`, `CALL_PROMPT_REPEAT_PAUSE_IN_SECONDS`).
-const PROMPT_REPEATS: u32 = 1;
-const PROMPT_REPEAT_PAUSE_SECONDS: u32 = 5;
 /// How long an Azure call waits for the next key of several.
 const AZURE_NEXT_KEY_SECONDS: u32 = 5;
 
@@ -210,35 +208,30 @@ pub fn build_plivo_voice_xml_with_steps(
                 let len = (*seconds).clamp(1, 60);
                 parts.push(format!(r#"<Wait length="{len}"/>"#));
             }
-            TwimlStep::Gather {
-                action_url,
-                num_digits,
-                timeout_seconds,
-                intro_message,
-                no_input_message,
-            } if *num_digits > 0 => {
+            TwimlStep::Gather { .. } | TwimlStep::SayAndAsk { .. } => {
+                let Some(asked) = AlternativeCallGather::of(from_ref(step)) else {
+                    continue;
+                };
                 has_gather = true;
-                let timeout = prompt_timeout_seconds(*timeout_seconds);
                 let mut attrs = vec![
                     r#"inputType="dtmf""#.to_owned(),
-                    format!(r#"numDigits="{num_digits}""#),
-                    format!(r#"executionTimeout="{timeout}""#),
+                    format!(r#"numDigits="{}""#, asked.num_digits),
+                    format!(r#"executionTimeout="{}""#, asked.wait_seconds()),
                     r#"method="POST""#.to_owned(),
                     r#"redirect="true""#.to_owned(),
                 ];
-                let trimmed_action = action_url.trim();
-                if !trimmed_action.is_empty() {
+                if let Some(action) = asked.action_url.as_deref() {
                     attrs.push(format!(
                         r#"action="{}""#,
-                        escape_twiml_attribute(trimmed_action)
+                        escape_twiml_attribute(action.trim())
                     ));
                 }
                 parts.push(format!("<GetInput {}>", attrs.join(" ")));
                 for msg in &pending_says {
                     parts.push(build_plivo_speak_tag(msg, voice, language));
                 }
-                if !intro_message.trim().is_empty() {
-                    let prompt = build_plivo_speak_tag(intro_message.trim(), voice, language);
+                if let Some(intro) = asked.intro_message.as_deref() {
+                    let prompt = build_plivo_speak_tag(intro.trim(), voice, language);
                     parts.push(prompt.clone());
                     for _ in 0..PROMPT_REPEATS {
                         parts.push(format!(r#"<Wait length="{PROMPT_REPEAT_PAUSE_SECONDS}"/>"#));
@@ -246,7 +239,8 @@ pub fn build_plivo_voice_xml_with_steps(
                     }
                 }
                 parts.push("</GetInput>".to_owned());
-                if let Some(no_input) = no_input_message
+                if let Some(no_input) = asked
+                    .no_input_message
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
