@@ -26,8 +26,8 @@ use http::{HeaderMap, HeaderValue};
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 pub use ou_db_pg::ProjectPlan;
 use ou_db_pg::{
-    validate_uuid, AccessChange, DbError, InteractionProps, PlanType, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    invalid_id_in_query, validate_uuid, AccessChange, DbError, InteractionProps, PlanType,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_wire::{
     is_valid_request_id, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
@@ -35,7 +35,7 @@ use ou_wire::{
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 #[cfg(any(test, feature = "testkit"))]
 use std::collections::HashSet;
@@ -623,8 +623,15 @@ async fn authenticate(
             WITH_PROJECT_MESSAGE.to_string(),
         )));
     }
+    // Node looks for the caller's teams in the project, which its query refuses for no ID.
     let validated_tenant = raw_tenant
-        .map(|raw| validate_uuid(&raw).map(|tenant| tenant.to_string()))
+        .map(|raw| match validate_uuid(&raw) {
+            Ok(tenant) => Ok(tenant.to_string()),
+            Err(_) => {
+                let sent = json!({ "_type": "ObjectID", "value": raw });
+                Err(invalid_id_in_query("projectId", &sent))
+            }
+        })
         .transpose();
 
     // Precedence 3: `apikey` header (presence claims request -> never falls through!). The key

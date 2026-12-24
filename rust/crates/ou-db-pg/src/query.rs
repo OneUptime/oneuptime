@@ -20,6 +20,7 @@ use crate::metadata::{
     target_table_of, ListOrderSpec,
 };
 use crate::props::{DbError, InteractionProps};
+use crate::typed_values::refused_value;
 use chrono::{DateTime, Utc};
 #[cfg(test)]
 use ou_schema_ir::PgRelationDescriptor;
@@ -34,9 +35,9 @@ mod no_such_field;
 mod values;
 mod where_clause;
 
-use values::bind_column_array;
 #[cfg(test)]
 use values::value_to_plain_string;
+use values::{bind_column_array, bind_compared_value};
 pub use values::{
     bind_column_value, decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex,
     encode_bytea_wire, unwrap_typed_wire_scalar, written_boolean,
@@ -257,12 +258,14 @@ pub fn quote_ident(name: &str) -> Result<String, DbError> {
     Ok(format!("\"{name}\""))
 }
 
-/// Validates a PostgreSQL UUID string, returning `400 BadData` on syntax error.
+/// Validates a PostgreSQL UUID string, returning `400 BadData` on syntax error (Node's
+/// `ObjectID.validateUUID`).
 pub fn validate_uuid(raw: &str) -> Result<Uuid, DbError> {
     let trimmed = raw.trim();
     Uuid::parse_str(trimmed).map_err(|_| {
         DbError::BadData(format!(
-            "Invalid UUID \"{trimmed}\". Expected a UUID such as {EXAMPLE_UUID}."
+            "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"{EXAMPLE_UUID}\").",
+            refused_value(trimmed)
         ))
     })
 }

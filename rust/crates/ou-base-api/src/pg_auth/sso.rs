@@ -11,7 +11,7 @@ use crate::session_token::{decode_sso_sign_in, is_uuid_text, SsoSignIn, SSO_PROV
 use crate::signing_key::database_error;
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
-use ou_db_pg::DbError;
+use ou_db_pg::{invalid_id_in_query, DbError};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
@@ -337,10 +337,7 @@ impl PgAuthResolver {
         // Node looks the provider up by the id as it is, and its query refuses one that is
         // not a UUID (`UUIDColumnFilter`), so the request is answered 400.
         if !is_uuid_text(&provider_id) {
-            return Err(DbError::BadData(format!(
-                "Invalid ID for \"_id\" in the query: {}. An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\".",
-                Value::from(provider_id)
-            )));
+            return Err(invalid_id_in_query("_id", &Value::from(provider_id)));
         }
         let (kind, table, link_table, link_column) =
             if sign_in.sso_provider_type.as_deref() == Some("GlobalOIDC") {

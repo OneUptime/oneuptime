@@ -1327,11 +1327,11 @@ mod tests {
         quiet.ignore_hooks = true;
         let cases = [
             (
-                json!("x"),
+                json!(true),
                 "Relation 'labels' on Monitor must be an array of IDs.",
             ),
             (
-                json!(["x"]),
+                json!([true]),
                 "Invalid ID inside relation 'labels' on Monitor.",
             ),
         ];
