@@ -27,6 +27,7 @@ use crate::tls::words;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ou_config::{ClickHouseReadEndpoint, ConfigWarning, EnvSource};
+use ou_runtime::answer_memory;
 use ou_runtime::app_metrics::database::{self as db_metrics, DbPoolRole, DbSystem};
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::job_places::WaitsOutside;
@@ -42,6 +43,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// How much one answer may be that is read whole.
+const MAX_ANSWER_BYTES: usize = 128 * 1024 * 1024;
+/// About how much memory an answer takes for each byte of its text, with the values of its rows.
+const MEMORY_PER_BYTE: usize = 4;
 
 /// Errors returned by ClickHouse client, query compiler, or local-disk WAL operations.
 #[derive(Debug, Error)]
@@ -568,25 +574,48 @@ fn broke_off(said: &str) -> ClickHouseError {
 }
 
 /// What came of an answer's body, and how it ended.
-async fn body_of(mut response: reqwest::Response) -> (String, Result<(), reqwest::Error>) {
+///
+/// # Errors
+/// When it is larger than one answer may be, or other requests hold the memory for it.
+async fn body_of(
+    mut response: reqwest::Response,
+) -> Result<(String, Result<(), reqwest::Error>), ClickHouseError> {
     let mut body = Vec::new();
     let end = loop {
         match response.chunk().await {
-            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(Some(chunk)) => {
+                body.extend_from_slice(&chunk);
+                hold_answer(body.len())?;
+            }
             Ok(None) => break Ok(()),
             Err(error) => break Err(error),
         }
     };
     let text = String::from_utf8(body)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
-    (text, end)
+    Ok((text, end))
+}
+
+/// Whether an answer may have `bytes`: as many as one may at all, and as there is memory for in
+/// the request that reads it.
+fn hold_answer(bytes: usize) -> Result<(), ClickHouseError> {
+    if bytes > MAX_ANSWER_BYTES {
+        return Err(ReadLimit::Answer.refused());
+    }
+    let with_its_rows = bytes.saturating_mul(MEMORY_PER_BYTE);
+    answer_memory::hold(with_its_rows).map_err(|_| ClickHouseError::TooLarge {
+        limit: ReadLimit::Answer,
+        message: "OneUptime is answering many large requests right now. Try again in a moment, or ask for fewer rows at a time.".to_string(),
+    })
 }
 
 /// The error of a request that ClickHouse refused.
 async fn refusal_in(response: reqwest::Response) -> ClickHouseError {
     let status = response.status();
-    let (said, _) = body_of(response).await;
-    failed(format!("HTTP {status}: {said}"))
+    match body_of(response).await {
+        Ok((said, _)) => failed(format!("HTTP {status}: {said}")),
+        Err(refused) => refused,
+    }
 }
 
 /// The answer to a read: all of it, or an error.
@@ -594,7 +623,7 @@ async fn whole_answer(response: reqwest::Response) -> Result<String, ClickHouseE
     if !response.status().is_success() {
         return Err(refusal_in(response).await);
     }
-    let (answer, end) = body_of(response).await;
+    let (answer, end) = body_of(response).await?;
     if let Some(said) = error_at_the_end(&answer) {
         return Err(broke_off(&said));
     }
@@ -1157,7 +1186,8 @@ impl ClickHouseClient {
             }
             let resp = req.body(sql.to_string()).send().outside().await?;
             let status = resp.status();
-            let text = resp.text().outside().await?;
+            let (text, end) = body_of(resp).outside().await?;
+            end?;
             if status.is_success() {
                 Ok(text)
             } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
@@ -1541,7 +1571,8 @@ impl ClickHouseClient {
                 .outside()
                 .await?;
             let status = resp.status();
-            let text = resp.text().outside().await?;
+            let (text, end) = body_of(resp).outside().await?;
+            end?;
             if status.is_success() {
                 Ok(text)
             } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
