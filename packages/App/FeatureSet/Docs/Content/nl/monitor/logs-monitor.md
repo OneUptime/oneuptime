@@ -230,7 +230,7 @@ De waarde van elk Group By-attribuut is een [templatevariabele](/docs/monitor/in
 - Tot 10 attributen. Elke afzonderlijke combinatie van hun waarden is een groep.
 - Een log zonder een Group By-attribuut wordt voor dat attribuut geteld met een **lege waarde**, dus logs zonder het attribuut vormen een eigen groep, waarvan de waarschuwing er geen waarde voor noemt. Komen alle waarschuwingen binnen zonder groepswaarde, controleer dan de sleutel van het attribuut: een logboekpipeline met een doelprefix slaat `con_name` op als `sophos.con_name`.
 - Groepswaarden van meer dan 256 tekens worden ingekort tot 256.
-- Per controle worden hoogstens **100 groepen** geëvalueerd: de 100 met de meeste logs. Komen er meer groepen overeen, dan worden de overige bij die controle overgeslagen en wordt er een waarschuwing gelogd; maak de filters van de monitor nauwer om ze te dekken.
+- **Elke groep wordt bij elke controle geëvalueerd**, tot 10.000 groepen. Komen er meer overeen, dan neemt de controle eerst de groepen met een open waarschuwing of incident en daarna die met de meeste logs. Voor de overige gaat bij die controle niets open of dicht, en het logboek van de monitor meldt hoeveel het er zijn. Maak dan de filters van de monitor nauwer, of groepeer op attributen met minder waarden.
 
 ### De evaluatie van criteria verschilt
 

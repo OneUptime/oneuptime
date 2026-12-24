@@ -230,7 +230,7 @@ Der Wert jedes Group-By-Attributs ist eine [Vorlagenvariable](/docs/monitor/inci
 - Bis zu 10 Attribute. Jede unterschiedliche Kombination ihrer Werte ist eine Gruppe.
 - Ein Log ohne ein Group-By-Attribut wird unter einem **leeren Wert** dafür gezählt; Logs ohne das Attribut bilden also eine eigene Gruppe, deren Warnung keinen Wert dafür nennt. Kommt jede Warnung ohne Gruppenwert an, prüfen Sie den Attributschlüssel – eine Log-Pipeline mit Zielpräfix speichert `con_name` als `sophos.con_name`.
 - Gruppenwerte, die länger als 256 Zeichen sind, werden auf 256 gekürzt.
-- Pro Prüfung werden höchstens **100 Gruppen** ausgewertet: die 100 mit den meisten Logs. Passen mehr, werden die übrigen bei dieser Prüfung übersprungen und eine Warnung wird protokolliert – grenzen Sie die Filter des Monitors ein, um sie abzudecken.
+- **Jede Gruppe wird bei jeder Prüfung ausgewertet**, bis zu 10.000 Gruppen. Passen mehr, nimmt die Prüfung zuerst die Gruppen mit einer offenen Warnung oder einem offenen Vorfall, dann die mit den meisten Logs. Für die übrigen öffnet sich bei dieser Prüfung nichts und nichts löst sich auf, und das Protokoll des Monitors sagt, wie viele es sind. Grenzen Sie dann die Filter des Monitors ein, oder gruppieren Sie nach Attributen mit weniger Werten.
 
 ### Die Auswertung der Kriterien unterscheidet sich
 
