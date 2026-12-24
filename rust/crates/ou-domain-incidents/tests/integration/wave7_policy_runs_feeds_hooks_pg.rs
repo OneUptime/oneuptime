@@ -1204,6 +1204,7 @@ async fn wave7_ai_holds_hand_off_no_rules_missing_policy_failing_advance_and_no_
     let deps = ReviewAiHoldsDeps {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         oncall_store: Arc::new(PgOnCallStore::new(dead_pg_pool()?, SECRET, None)),
         dispatcher: Arc::new(RecordingNotificationDispatcher::default()),
         run_message_config: &rmc,
@@ -1323,6 +1324,7 @@ async fn wave7_ai_holds_hand_off_no_rules_missing_policy_failing_advance_and_no_
     let deps2 = ReviewAiHoldsDeps {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         oncall_store: Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
         dispatcher: Arc::new(RecordingNotificationDispatcher::default()),
         run_message_config: &rmc,

@@ -490,6 +490,7 @@ async fn wave11_hooks_delete_cancel_ai_holds_null_policy_and_paging_feed_episode
     let ai_deps = ReviewAiHoldsDeps {
         pool: &pool,
         service: &svc,
+        cache: &LocalCacheBackend::new(16),
         oncall_store: Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
         dispatcher: Arc::new(RecordingNotificationDispatcher::default()),
         run_message_config: &rmc,
