@@ -3,7 +3,7 @@
 
 use super::{
     DispatchChannel, DispatchTargetMethod, ExecutionMetaRow, LiveNotificationDispatcher,
-    LoadedPageRow, PageContent, UserPushRow, GLOBAL_CONFIG_ID, PAGE_RULE_TYPES,
+    LoadedPageRow, PageContent, RuleScope, UserPushRow, GLOBAL_CONFIG_ID, PAGE_RULE_TYPES,
 };
 use ou_db_pg::enterprise_features::custom_channels_are_active;
 use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
@@ -771,7 +771,7 @@ impl LiveNotificationDispatcher {
     pub(super) async fn resolve_rule_scope(
         &self,
         page: &LoadedPageRow,
-    ) -> Result<(Vec<&'static str>, bool, Option<Uuid>), sqlx::Error> {
+    ) -> Result<RuleScope, sqlx::Error> {
         if let Some(inc_id) = page.incident_id {
             let sev: Option<Uuid> = sqlx::query_scalar(
                 r#"SELECT "incidentSeverityId" FROM "Incident"
