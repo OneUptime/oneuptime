@@ -5,7 +5,7 @@
 //! and private incident/alert/episode refusal.
 
 mod member_routes;
-pub(crate) mod step_samples;
+mod step_samples;
 mod webhooks_and_triggers;
 
 pub(crate) use member_routes::record_trigger;

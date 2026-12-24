@@ -80,9 +80,6 @@ const NULL_DOCUMENT: &str = "Cannot read properties of null (reading '_id')";
 /// The return value of On Create or Update that says which it was.
 const WHAT_HAPPENED_ID: &str = "what-happened";
 
-/// The return value of a trigger that holds the columns an update wrote.
-const UPDATED_FIELDS_ID: &str = "updatedFields";
-
 /// How many characters of a value a message quotes (`QUOTED_VALUE_MAX_LENGTH`).
 const QUOTED_VALUE_MAX_LENGTH: usize = 40;
 
@@ -910,10 +907,6 @@ async fn run_trigger(
             let misc = data.get("miscData").cloned().unwrap_or(Value::Null);
             values.insert("model".to_string(), table.model(Value::Object(data), None));
             values.extend(entries_of(misc));
-            // What an update wrote (`JSONFunctions.serialize(changedColumns)`).
-            if let Some(Value::Object(updated)) = values.get_mut(UPDATED_FIELDS_ID) {
-                *updated = encode_row_for_wire(table.descriptor, std::mem::take(updated));
-            }
         }
     }
     values.extend(

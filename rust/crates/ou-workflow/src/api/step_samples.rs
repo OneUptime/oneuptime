@@ -207,9 +207,8 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// What a value handed on with its type (`{"_type": "DateTime", "value": <primitive>}`) holds: an
-/// ID or a date is one value, shown and written into text as what it holds.
-pub(crate) fn unwrap_value(value: &Value) -> &Value {
+/// Unwraps serialized OneUptime wrapper objects `{"_type": "...", "value": <primitive>}`.
+fn unwrap_value(value: &Value) -> &Value {
     let Some(map) = value.as_object() else {
         return value;
     };

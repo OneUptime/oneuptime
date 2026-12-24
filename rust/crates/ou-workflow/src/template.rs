@@ -12,14 +12,14 @@
 //! - NEVER rescans substituted output (second-order template injection prevention)
 //! - Just-In-Time OAuth 2.0 variable refresh before step execution
 
-use crate::api::step_samples::unwrap_value;
 use crate::js;
 use crate::types::{WorkflowError, WorkflowVariable, WorkflowVariableType};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Utc};
-use ou_db_pg::{DbError, InteractionProps};
+use ou_db_pg::{unwrap_typed_wire_scalar, DbError, InteractionProps};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 use std::time::{Duration, Instant};
@@ -249,12 +249,12 @@ impl TemplateEngine {
             return Value::String(render_template(storage, template, is_json, empty_values));
         };
         let value = match is_json {
-            true => found.value(),
-            false => unwrap_value(found.value()),
+            true => Cow::Borrowed(found.value()),
+            false => without_type(found.value()),
         };
-        match value {
-            Value::Array(_) | Value::Object(_) => Value::String(json_stringify_pretty(value)),
-            plain => plain.clone(),
+        match value.as_ref() {
+            Value::Array(_) | Value::Object(_) => Value::String(json_stringify_pretty(&value)),
+            _ => value.into_owned(),
         }
     }
 
@@ -667,13 +667,25 @@ pub fn serialize_value_for_json_string(value: &str) -> String {
     out
 }
 
+/// What an ID, a date or another value of a record holds that is handed on with its type
+/// (`{"_type": "DateTime", "value": ...}`); any other value is itself.
+fn without_type(value: &Value) -> Cow<'_, Value> {
+    let is_typed = |fields: &Map<String, Value>| {
+        fields.len() == 2 && fields.contains_key("_type") && fields.contains_key("value")
+    };
+    match value.as_object().filter(|fields| is_typed(fields)) {
+        Some(_) => unwrap_typed_wire_scalar(value).map_or(Cow::Borrowed(value), Cow::Owned),
+        None => Cow::Borrowed(value),
+    }
+}
+
 /// `writeValueAsText`, and `writeValueAsTextOrNothing` with
 /// `empty_as_blank`: a value as plain text, as JavaScript writes it into a
 /// template (`${value}`), a value with its type as what it holds, another
 /// object or a list as indented JSON, and null as nothing with
 /// `empty_as_blank`.
 fn write_value_as_text(value: &Value, empty_as_blank: bool) -> String {
-    let value = unwrap_value(value);
+    let value = &*without_type(value);
     match value {
         Value::Null if empty_as_blank => String::new(),
         Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
