@@ -177,3 +177,99 @@ async fn a_pooler_that_keeps_no_prepared_statements_is_named_with_what_to_set(
     }
     Ok(())
 }
+
+/// The first line of the log of a server with `settings` that holds `words`.
+#[cfg(unix)]
+async fn line_of_a_server(
+    settings: &[(&'static str, String)],
+    words: &str,
+) -> Result<String, ou_tls::testing::TestError> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = free.local_addr()?.port().to_string();
+    drop(free);
+    let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
+        .args(["--role", "all", "--port", &port])
+        .envs(settings.iter().cloned())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut lines = BufReader::new(server.stdout.take().ok_or("missing stdout")?).lines();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(line) = lines.next_line().await? {
+            if line.contains(words) {
+                return Ok(line);
+            }
+        }
+        Err(format!("the server ended without {words:?}").into())
+    })
+    .await?
+}
+
+/// Of Valkey and ClickHouse too, the server says what is wrong with the certificate and what to
+/// change (#17370): an update before the release that runs is stopped, the migrations before they
+/// change anything, and the server while it waits.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_certificate_is_named_with_what_to_change(
+) -> Result<(), ou_tls::testing::TestError> {
+    use ou_testkit::TestPgDatabase;
+    use ou_tls::testing::{cases, Server, Speaks};
+
+    let database = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+    let postgres = postgres_settings(database.url())?;
+    let cases = cases()?;
+    let (mut servers, mut all, mut said) = (Vec::new(), postgres.clone(), Vec::new());
+    for (name, [host, port, ca], kind, cause) in [
+        (
+            "Valkey",
+            ["VALKEY_HOST", "VALKEY_PORT", "VALKEY_TLS_CA"],
+            "expired",
+            "TLS failed: its certificate has expired (CERT_HAS_EXPIRED). Check the dates of Valkey's certificate, and renew it if this server's clock is right",
+        ),
+        (
+            "ClickHouse",
+            ["CLICKHOUSE_HOST", "CLICKHOUSE_PORT", "CLICKHOUSE_TLS_CA"],
+            "for another name",
+            "TLS failed: its certificate is for another host: localhost is not in the cert's altnames: DNS:other.example.com (ERR_TLS_CERT_ALTNAME_INVALID). Check CLICKHOUSE_HOST in config.env (Helm: externalClickhouse.host): it has to be a name or an address that ClickHouse's certificate holds",
+        ),
+    ] {
+        let case = cases.iter().find(|case| case.kind == kind).ok_or(kind)?;
+        let server = Server::answering(Speaks::Tls13.server(&case.certificate, None)?, "").await?;
+        let own = [
+            (host, "localhost".to_string()),
+            (port, server.port().to_string()),
+            (ca, case.ca.pem()?),
+        ];
+        said.push(format!("could not use {name} at localhost:{}: {cause}", server.port()));
+
+        // The server waits for this one, and says why.
+        let settings = [&postgres[..], &own[..]].concat();
+        let line = line_of_a_server(&settings, &format!("Waiting for {name}")).await?;
+        assert!(line.contains(cause), "{line}");
+        all.extend(own);
+        servers.push(server);
+    }
+
+    for arguments in [&["migrate", "--check-connection"][..], &["migrate"]] {
+        let refused = tokio::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
+            .args(arguments)
+            .envs(all.clone())
+            .output()
+            .await?;
+        assert!(!refused.status.success(), "{arguments:?}");
+        let errors = String::from_utf8_lossy(&refused.stderr);
+        for line in &said {
+            assert!(errors.contains(line), "{arguments:?}: {errors}");
+        }
+    }
+    let pool = sqlx::PgPool::connect(database.url()).await?;
+    let tables: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(tables, 0, "something was migrated");
+    Ok(())
+}

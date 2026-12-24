@@ -2980,7 +2980,6 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-home",
- "ou-http-kit",
  "ou-jobs",
  "ou-ops",
  "ou-probe",

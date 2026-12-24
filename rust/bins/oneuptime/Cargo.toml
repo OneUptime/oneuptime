@@ -28,8 +28,6 @@ ou-config.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-home.workspace = true
-# The roots PostgreSQL's TLS trusts without DATABASE_SSL_CA: this process's.
-ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-ops.workspace = true
 ou-probe.workspace = true
