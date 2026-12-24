@@ -170,7 +170,7 @@ En sond kontrollerar bara de monitorer den är tillagd i. En ny monitor väljer 
 
 - **Övervakningsintervall**: hur ofta var och en av monitorns sonder kontrollerar den. Välj ett intervall så sparas det direkt. Syntetiska, Custom Code- och SSL-certifikatmonitorer erbjuds var 5:e minut eller mer sällan; en monitor som redan har ett kortare intervall, eller ett schema som satts via API:et, behåller det och visar det i listan.
 - **Sonder**: klicka på **Lägg till sond** och välj din anpassade sond. Om en sond ska sluta kontrollera den här monitorn stänger du av den med **Redigera** i radens meny, eller tar bort raden.
-- **Sondöverensstämmelse**: hur många av monitorns sonder som måste se samma resultat innan dess status ändras, ifyllt i meningen "Ändra den här monitorns status när ... sonder är överens". Lämna rutan tom för alla. Bara sonder som är påslagna och anslutna räknas, så ett högre tal betyder också alla. Talet sparas när du lämnar rutan eller trycker på **Enter**.
+- **Sondöverensstämmelse**: hur många av monitorns sonder som måste se samma resultat innan dess status ändras, ifyllt i meningen "Ändra den här monitorns status när ... sonder är överens". Lämna rutan tom för alla. Bara sonder som är påslagna och anslutna räknas, så ett högre tal betyder också alla. En sond som inte har kunnat kontrollera den här monitorn på 15 minuter eller längre, till exempel en sond utan webbläsare för en syntetisk monitor, räknas inte förrän den kontrollerar monitorn igen. Talet sparas när du lämnar rutan eller trycker på **Enter**.
 
 Monitorer som sonder inte kontrollerar (Manuell, Inkommande förfrågan, Inkommande e-post, Server, Nätverksenhet och telemetrimonitorerna) har ingen sida Sonder och intervall.
 :::

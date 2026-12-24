@@ -508,6 +508,7 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: None,
+            assigned_at: None,
         },
         AssignedProbeRow {
             probe_id: p_b,
@@ -517,6 +518,7 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
             last_monitoring_log: Some(
                 json!({ "s1": { "isOnline": false, "monitoredAt": monday_noon.to_rfc3339() } }),
             ),
+            assigned_at: None,
         },
         AssignedProbeRow {
             probe_id: p_c,
@@ -524,6 +526,7 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: None,
+            assigned_at: None,
         },
         AssignedProbeRow {
             probe_id: p_d,
@@ -531,6 +534,7 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
             is_enabled: true,
             connection_status: Some("disconnected".to_string()),
             last_monitoring_log: None,
+            assigned_at: None,
         },
     ];
     let ag = check_probe_agreement(
