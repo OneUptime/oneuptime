@@ -37,6 +37,7 @@ mod failed_pages;
 mod secret_messages;
 mod senders;
 mod services_away;
+mod spoken_calls;
 mod workspace_dm_refusals;
 
 #[derive(Debug, Default)]
@@ -1051,8 +1052,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15551230001",
                 "Alert",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(proj),
                     user_on_call_log_timeline_id: Some(tl_call),
@@ -1081,7 +1080,7 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
     );
     assert!(
         !bad_disp
-            .make_call("+15551230001", "x", &steps, "en", None, &err_about)
+            .make_call("+15551230001", "x", &steps, &err_about)
             .await
             .sent
     );
@@ -1106,8 +1105,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             "+15551230002",
             "Alert",
             &steps,
-            "en",
-            None,
             &NotificationAbout {
                 project_id: Some(ok_proj),
                 ..NotificationAbout::default()
@@ -1162,8 +1159,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             "+15552223333",
             "custom twilio call",
             &steps,
-            "en",
-            None,
             &NotificationAbout {
                 project_id: Some(ok_proj),
                 project_call_sms_config_id: Some(tw_ok_cfg),
@@ -1211,8 +1206,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223333",
                 "fail call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     project_call_sms_config_id: Some(tw_fail_cfg),
@@ -1254,8 +1247,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             "+15552223333",
             "x",
             &steps,
-            "en",
-            None,
             &NotificationAbout {
                 project_id: Some(ok_proj),
                 project_call_sms_config_id: Some(incomplete_cfg),
@@ -1304,8 +1295,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223334",
                 "plivo call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     project_call_sms_config_id: Some(plivo_cfg),
@@ -1340,8 +1329,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223335",
                 "sip call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     project_call_sms_config_id: Some(sip_cfg),
@@ -1385,8 +1372,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             "+15552223336",
             "gw call",
             &steps,
-            "en",
-            None,
             &NotificationAbout {
                 project_id: Some(ok_proj),
                 ..NotificationAbout::default()
@@ -1419,8 +1404,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223336",
                 "gw fail",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     ..NotificationAbout::default()
@@ -1474,8 +1457,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223337",
                 "srv plivo call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     ..NotificationAbout::default()
@@ -1507,8 +1488,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223337",
                 "srv sip call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     ..NotificationAbout::default()
@@ -1557,8 +1536,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223338",
                 "srv twilio call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     ..NotificationAbout::default()
@@ -1596,8 +1573,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223339",
                 "env call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout::default(),
             )
             .await

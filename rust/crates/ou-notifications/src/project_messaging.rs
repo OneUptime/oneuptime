@@ -28,7 +28,10 @@ use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
 use crate::notification_records::NotificationRecords;
 use crate::sms_or_call_auto_recharge::AutoRechargeSettings;
-use crate::telephony_config::{count_sms_segments, is_high_risk_phone_number};
+use crate::telephony_config::{
+    count_sms_segments, is_high_risk_phone_number, ServerTelephonyConfig,
+};
+use crate::voice_sms::Sender;
 
 /// Per-channel messaging costs in integer US cents, as the server is configured with them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -646,6 +649,20 @@ impl ProjectSendChecks {
     /// Whether this server bills its projects for their messages (OneUptime Cloud).
     pub fn billing_enabled(&self) -> bool {
         self.billing_enabled
+    }
+
+    /// Gives a call on the server's Twilio account the voice its project chose, where projects
+    /// may choose one.
+    pub(crate) async fn speak_for_project(
+        &self,
+        server: &ServerTelephonyConfig,
+        sender: &mut Sender,
+        project_id: Option<&str>,
+    ) {
+        let project_id = project_id.and_then(|id| Uuid::try_parse(id.trim()).ok());
+        server
+            .speak_for_project(sender, project_id, &self.pool, self.billing_enabled)
+            .await;
     }
 
     /// What each message costs.

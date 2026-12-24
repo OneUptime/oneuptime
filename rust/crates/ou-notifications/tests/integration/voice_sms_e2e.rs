@@ -10,8 +10,8 @@ use ou_http_kit::sign_oneuptime_webhook;
 use ou_markdown::{MAX_CALL_TWIML_LENGTH, MAX_SMS_LENGTH};
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, build_twiml_for_call, compute_twilio_signature,
-    mask_twilio_account_sid, resolve_spoken_voice, rewrite_twilio_public_path,
-    verify_gateway_status_callback, verify_plivo_v3_signature, verify_twilio_webhook_signature,
+    mask_twilio_account_sid, rewrite_twilio_public_path, verify_gateway_status_callback,
+    verify_plivo_v3_signature, verify_twilio_webhook_signature,
     with_twilio_callback_retry_fragment, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
     AvailableNumberSearch, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks,
     GatewayInLanguage, GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
@@ -29,16 +29,7 @@ use crate::telephony_support::{dispatcher_asking, provider_accounts, ProviderAcc
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
-fn twiml_builder_speech_voices_and_4000_byte_fit() {
-    let en = resolve_spoken_voice("en-US", None);
-    assert!(en.language.starts_with("en"));
-    let es = resolve_spoken_voice("es", None);
-    assert!(es.language.starts_with("es"));
-    let fr = resolve_spoken_voice("fr", Some("Polly.Celine"));
-    assert_eq!(fr.voice, "Polly.Celine");
-    let fallback = resolve_spoken_voice("xx-UNKNOWN", None);
-    assert_eq!(fallback.language, "en-US");
-
+fn twiml_says_every_step_within_4000_characters() {
     let steps = vec![
         TwimlStep::Pause { seconds: 2 },
         TwimlStep::Say {

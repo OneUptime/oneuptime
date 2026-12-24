@@ -2,6 +2,7 @@
 //! over what the provider is told to what the key does, and what the person hears then. A
 //! stand-in takes the calls, and what a provider brings is signed as that provider signs it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Bytes};
@@ -37,7 +38,7 @@ use uuid::Uuid;
 
 use crate::blocked_project_pages_pg::{written, TestResult};
 
-const SIGNING_KEY: &str = "the key page links and keypads are signed with";
+pub const SIGNING_KEY: &str = "the key page links and keypads are signed with";
 pub const ADA: &str = "+15550002221";
 pub const GRACE: &str = "+15550002222";
 /// What the providers sign with for the project's account, and for the one of another project.
@@ -73,14 +74,15 @@ fn account(provider: &str, secret: &str) -> TestResult<(Value, Value)> {
 }
 
 /// A stand-in for every provider, which takes all it is sent: where it is, and what it was asked
-/// for.
+/// for. Twilio is sent forms, the others JSON.
 async fn stand_in() -> TestResult<(Url, Arc<Mutex<Vec<Value>>>)> {
     let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = Arc::clone(&asked);
     let app = Router::new().fallback(move |body: Bytes| {
+        let form: HashMap<_, _> = url::form_urlencoded::parse(&body).collect();
         seen.lock()
-            .push(serde_json::from_slice(&body).unwrap_or_default());
-        async { Json(json!({ "uuid": "call-1", "MessageId": "call-1" })) }
+            .push(serde_json::from_slice(&body).unwrap_or_else(|_| json!(form)));
+        async { Json(json!({ "uuid": "call-1", "MessageId": "call-1", "sid": "call-1" })) }
     });
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = Url::parse(&format!("http://{}", listener.local_addr()?))?;
@@ -229,6 +231,7 @@ impl World {
         )
         .with_public_base_url(PUBLIC_BASE)
         .with_cache(Arc::clone(&cache))
+        .with_twilio_base_url(address.as_str().trim_end_matches('/'))
         .with_alternative_dispatcher(AlternativeTelephonyDispatcher::new().asking_instead(address));
         let state = IncidentsDomainState::new(
             Arc::new(InMemoryAuthResolver::new("page-keys")),

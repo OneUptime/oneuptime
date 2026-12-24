@@ -1021,9 +1021,7 @@ pub(super) async fn admin_add_notification_method(
         }
         record
     } else {
-        let (issued, code) = issue_channel_verification_code(&state, record).await?;
-        dispatch_channel_verification_code(&state, &issued, &code).await;
-        issued
+        send_new_verification_code(&state, record).await?
     };
     let view = admin_method_view(&saved, allow_unverified)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
@@ -1156,8 +1154,7 @@ pub(super) async fn admin_resend_notification_method_code(
                 && c.user_id.eq_ignore_ascii_case(&target_uid)
         })
         .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
-    let (updated, code) = issue_channel_verification_code(&state, channel).await?;
-    dispatch_channel_verification_code(&state, &updated, &code).await;
+    send_new_verification_code(&state, channel).await?;
     Ok(Json(json!({})))
 }
 
@@ -1212,6 +1209,7 @@ pub(super) async fn admin_update_notification_method(
         .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
     let old_masked = mask_identifier(&channel.address, kind == VerificationChannelKind::Email);
     let was_verified = channel.is_verified;
+    let before = channel.clone();
     let person = MethodOwner {
         project_id: &project_id,
         user_id: &target_uid,
@@ -1276,9 +1274,16 @@ pub(super) async fn admin_update_notification_method(
                 .await?;
         }
     } else {
-        let (issued, code) = issue_channel_verification_code(&state, channel).await?;
-        dispatch_channel_verification_code(&state, &issued, &code).await;
-        channel = issued;
+        channel = match send_new_verification_code(&state, channel).await {
+            Ok(issued) => issued,
+            Err(refusal) => {
+                // Their pages go on where they went before.
+                if let Err(error) = state.store.upsert_notification_channel(before).await {
+                    tracing::error!(%error, "A number was changed, but its code did not go out");
+                }
+                return Err(refusal);
+            }
+        };
     }
     let view = admin_method_view(&channel, allow_unverified)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;

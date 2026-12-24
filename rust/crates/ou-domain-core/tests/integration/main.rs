@@ -101,4 +101,5 @@ mod telemetry_ingestion_budget_metrics_pg_ch;
 mod telemetry_ingestion_budget_pg;
 mod telemetry_usage_pg;
 mod template_changes_pg;
+mod verification_codes_pg;
 mod xcp_ng_token_notices_pg;

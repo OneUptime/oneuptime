@@ -3,10 +3,11 @@
 //! `CallService.generateFittedTwiml` fits it.
 
 use ou_markdown::{utf16_len, MAX_CALL_TWIML_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
-use ou_notifications::{build_twiml_for_call, resolve_spoken_voice, TwimlStep};
+use ou_notifications::{build_twiml_for_call, TwimlStep};
 
 const DOC_START: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#;
-const SAY: &str = r#"<Say voice="Polly.Joanna" language="en-US">"#;
+/// By the account's own voice, as none was chosen.
+const SAY: &str = "<Say>";
 
 fn say(message: &str) -> TwimlStep {
     TwimlStep::Say {
@@ -139,9 +140,17 @@ fn attributes_escape_quotes_and_whitespace() {
 }
 
 #[test]
-fn voice_attribute_is_escaped() {
-    let xml = build_twiml_for_call(&[say("Hi")], "en", Some("Polly.\"Joey\""));
-    assert!(xml.contains(r#"<Say voice="Polly.&quot;Joey&quot;" language="en-US">Hi</Say>"#));
+fn only_a_voice_that_twilio_has_is_asked_for() {
+    for (voice, say_hi) in [
+        (
+            "Polly.Joanna-Neural",
+            r#"<Say voice="Polly.Joanna-Neural" language="en-US">Hi</Say>"#,
+        ),
+        ("Polly.Nobody", "<Say>Hi</Say>"),
+    ] {
+        let xml = build_twiml_for_call(&[say("Hi")], "en", Some(voice));
+        assert_eq!(xml, format!("{DOC_START}{say_hi}</Response>"));
+    }
 }
 
 #[test]
@@ -241,40 +250,4 @@ fn twiml_whose_markup_alone_is_over_the_limit_is_left_as_it_is() {
     let xml = twiml(&steps);
     assert!(utf16_len(&xml) > MAX_CALL_TWIML_LENGTH);
     assert!(xml.contains(">Press 1.</Say>"));
-}
-
-#[test]
-fn spoken_voice_follows_the_language_and_falls_back_to_english() {
-    let cases = [
-        ("", "Polly.Joanna", "en-US"),
-        ("EN-us", "Polly.Joanna", "en-US"),
-        ("en-gb", "Polly.Amy", "en-GB"),
-        ("de", "Polly.Vicki", "de-DE"),
-        ("fr-FR", "Polly.Lea", "fr-FR"),
-        ("es", "Polly.Lucia", "es-ES"),
-        ("pt-br", "Polly.Camila", "pt-BR"),
-        ("ja", "Polly.Mizuki", "ja-JP"),
-        (" zh ", "Polly.Zhiyu", "cmn-CN"),
-    ];
-    for (language, voice, tag) in cases {
-        let spoken = resolve_spoken_voice(language, None);
-        assert_eq!(
-            (spoken.voice.as_str(), spoken.language.as_str()),
-            (voice, tag)
-        );
-        assert!(!spoken.fell_back_to_english);
-    }
-    let persian = resolve_spoken_voice("fa", Some("Polly.Dora"));
-    assert_eq!(persian.voice, "Polly.Joanna");
-    assert_eq!(persian.language, "en-US");
-    assert!(persian.fell_back_to_english);
-}
-
-#[test]
-fn preferred_voice_is_used_unless_blank() {
-    assert_eq!(
-        resolve_spoken_voice("de", Some(" Polly.Hans ")).voice,
-        "Polly.Hans"
-    );
-    assert_eq!(resolve_spoken_voice("de", Some("  ")).voice, "Polly.Vicki");
 }

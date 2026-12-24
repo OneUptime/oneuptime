@@ -104,9 +104,7 @@ async fn send_each_kind(dispatcher: &ChannelDispatcher, project: Uuid, hook: &st
     };
     [
         dispatcher.send_sms(TO, words, &about).await,
-        dispatcher
-            .make_call(TO, words, &steps, "en-US", None, &about)
-            .await,
+        dispatcher.make_call(TO, words, &steps, &about).await,
         dispatcher
             .send_push(push, Some("ios"), Some("Phone"), &about)
             .await,

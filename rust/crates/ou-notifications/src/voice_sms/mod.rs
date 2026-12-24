@@ -149,6 +149,7 @@ pub(super) fn hmac_sha256(key: &[u8], data: &[u8]) -> hmac::Tag {
 
 mod alternative_providers;
 mod alternative_signing;
+mod call_words;
 mod gateway_client;
 mod provider_address;
 mod provider_check;
@@ -172,6 +173,7 @@ pub use alternative_providers::{
     verify_sip_voice_gateway_signature, AlternativeTelephonyDispatcher, ProviderDispatchResult,
     TelephonyProviderKind,
 };
+pub use call_words::{CallWords, SpokenCall};
 pub use gateway_client::{
     build_call_and_sms_gateway_payload, verify_gateway_status_callback, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
@@ -202,8 +204,7 @@ pub use twiml_speech::{
     build_twiml_for_call_with_speech, get_call_voice, get_call_voice_for_language,
     get_record_number_speech, get_speech_parts, get_spoken_call_voice, is_ssml_voice,
     is_twilio_twiml_or_voice_error, render_speech_as_text, render_speech_as_twiml_ssml,
-    resolve_spoken_voice, to_spoken_text, write_code_for_call, CallSpeechOptions, CallVoiceGender,
-    CallVoiceProvider, CatalogCallVoice, SpeechPart, SpokenVoice, TwimlStep,
-    CALL_CODE_CHARACTER_SEPARATOR, CALL_CODE_PAUSE, CALL_LANGUAGE_VOICES, CALL_SPEECH_NUMBER_WORD,
-    CALL_VOICES, ONEUPTIME_SPOKEN_NAME,
+    to_spoken_text, write_code_for_call, CallSpeechOptions, CallVoiceGender, CallVoiceProvider,
+    CatalogCallVoice, SpeechPart, TwimlStep, CALL_CODE_CHARACTER_SEPARATOR, CALL_CODE_PAUSE,
+    CALL_LANGUAGE_VOICES, CALL_SPEECH_NUMBER_WORD, CALL_VOICES, ONEUPTIME_SPOKEN_NAME,
 };

@@ -72,7 +72,14 @@ pub(super) async fn sender_of(
         Some(store) => store.load_server_telephony_config().await?,
         None => ServerTelephonyConfig::default(),
     };
-    Ok(servers_sender(state, &server, to, is_call, passed_over)?)
+    let mut sender = servers_sender(state, &server, to, is_call, passed_over)?;
+    if let (true, Some(projects)) = (is_call, &state.project_sends) {
+        let project_id = send_checks::project_of(body);
+        projects
+            .speak_for_project(&server, &mut sender, project_id.as_deref())
+            .await;
+    }
+    Ok(sender)
 }
 
 /// What an SMS to `to`, or a call, goes out through on the server's own settings.

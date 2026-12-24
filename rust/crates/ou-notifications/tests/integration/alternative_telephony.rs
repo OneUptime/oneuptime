@@ -262,9 +262,9 @@ async fn twilio_call_through_the_dispatcher_says_the_message_and_hangs_up() -> T
         .await?;
     assert_eq!(result.external_id.as_deref(), Some("CA9"));
     let request = server.request(0)?;
-    assert!(request.form_field("Twiml").ends_with(
-        r#"<Say voice="Polly.Joanna" language="en-US">Disk full</Say><Hangup/></Response>"#
-    ));
+    assert!(request
+        .form_field("Twiml")
+        .ends_with("<Say>Disk full</Say><Hangup/></Response>"));
     // No voicemail callback, so no answering-machine detection, as in Node.
     assert_eq!(request.form_field("MachineDetection"), "");
     assert_eq!(
