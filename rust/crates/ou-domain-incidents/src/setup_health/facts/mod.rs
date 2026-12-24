@@ -469,8 +469,8 @@ async fn read_schedules(
         .checked_add_signed(Duration::days(SCHEDULE_GAP_LOOKAHEAD_IN_DAYS))
         .unwrap_or(DateTime::<Utc>::MAX_UTC);
 
-    // Each schedule's layers, the people in them who still have an account, and the one policy
-    // it is attached to, if one (`loadResolutionInputsForSchedules`, `buildLayerPropsFromRows`).
+    // Each schedule's layers, the people in them who still have an account, and the one policy in
+    // service that pages it, if one (`loadResolutionInputsForSchedules`, `buildLayerPropsFromRows`).
     let schedule_uuids: Vec<Uuid> = order
         .iter()
         .filter_map(|schedule| Uuid::parse_str(schedule).ok())
@@ -487,7 +487,9 @@ async fn read_schedules(
     .map_err(failed("the on-call schedules' policies"))?;
     let mut policies_of: HashMap<String, HashSet<String>> = HashMap::new();
     for (schedule, policy) in attachments {
-        policies_of.entry(schedule).or_default().insert(policy);
+        if policy_ids.contains(policy.as_str()) {
+            policies_of.entry(schedule).or_default().insert(policy);
+        }
     }
 
     let mut prepared: Vec<(crate::state::OnCallScheduleRecord, ScheduleInputs)> = Vec::new();

@@ -167,6 +167,7 @@ Each row shows what triggered the run, when, its **Status** and who acknowledged
 Archiving takes a policy out of service and keeps everything: open the policy's **Settings** and click **Archive** on its archive card, or select policies in the list and choose **Archive**.
 
 - An archived policy pages no one. Incidents and alerts that use it skip it, and a run that is still escalating stops at its next step.
+- No one is on call for it. The people it paged get no messages about their shifts for it, **On-Call → Readiness** leaves out anyone no other policy pages, and their [on-call time](/docs/on-call/readiness#user-on-call-time) for it ends. All of this starts again once it is unarchived.
 - Rules, templates, budgets and monitor criteria that have it keep it. It can't be added to others until it is unarchived.
 - It leaves the **On-Call Policies** list for **On-Call → Advanced → Archived Policies**, where **Unarchive** puts it back in service. It keeps its name: a new policy that asks for it is told to unarchive this one instead.
 

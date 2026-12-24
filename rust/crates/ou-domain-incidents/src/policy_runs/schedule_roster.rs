@@ -5,6 +5,7 @@
 
 use crate::escalation::schedule_layer_inputs;
 use crate::policy_runs::chat_people::PolicyChannels;
+use crate::policy_runs::on_call_time::keep_time_of_schedule;
 use crate::policy_runs::schedule_handoff::{
     single_attached_policy_id, tell_schedule_handoff, HandoffDeps, HandoffTurn, StoredRoster,
 };
@@ -128,15 +129,16 @@ async fn store_roster(
 /// a change before it stores it (Node's
 /// `OnCallDutyPolicyScheduleService.refreshCurrentUserIdAndHandoffTimeInSchedule`):
 ///
-/// - a schedule attached to exactly one policy is worked out with that policy's own
-///   overrides too, as its pages are;
+/// - a schedule that exactly one policy in service pages is worked out with that policy's
+///   own overrides too, as its pages are;
 /// - the turn of active hours the roster is in is kept between the turn's windows, so a
 ///   person is told once for a turn, not at each of its windows;
 /// - the same roster is nobody's news, and is not written again;
 /// - a changed one tells its people through their notification settings, once for each
-///   policy that pages the schedule, and keeps each rule's time logs
-///   ([`tell_schedule_handoff`]); only then is it stored, so a failed send is sent again
-///   on the next run rather than never.
+///   policy that pages the schedule ([`tell_schedule_handoff`]); only then is it stored, so
+///   a failed send is sent again on the next run rather than never;
+/// - their on-call time is kept ([`keep_time_of_schedule`]). When that fails, the roster is
+///   stored with its hand-off due: the next run finds the time to keep, and nobody to tell.
 ///
 /// One refresh of a schedule at a time, across processes (Node's per-schedule
 /// `Semaphore.lock`, on the same Valkey key): a second waits, then finds the roster stored
@@ -228,7 +230,7 @@ async fn refresh_locked_schedule_roster(
         current_turn_ends_at: snapshot.current_turn_ends_at,
         next_turn_ends_at: snapshot.next_turn_ends_at,
     };
-    let new = StoredRoster {
+    let mut new = StoredRoster {
         current_user_id: snapshot
             .current_user_id
             .as_deref()
@@ -248,6 +250,12 @@ async fn refresh_locked_schedule_roster(
         return Ok(RosterRefresh::Unchanged);
     }
     tell_schedule_handoff(deps, schedule_id, &previous, &new, &turn, now).await?;
+    if let Err(error) =
+        keep_time_of_schedule(deps.pool, schedule_id, new.current_user_id, now).await
+    {
+        tracing::error!(%schedule_id, %error, "Could not keep the on-call time of a schedule's people; it is tried again on the next run");
+        new.handoff_at = Some(now);
+    }
     store_roster(deps.pool, schedule_id, &previous, &new).await?;
     if previous.current_user_id != new.current_user_id {
         groups_follow_the_roster(deps, schedule_id).await;

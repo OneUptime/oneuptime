@@ -274,8 +274,8 @@ pub async fn candidate_schedule_ids_for_users(
 }
 
 /// The rules that page `schedule_id` (`toAttachedPolicies`): each (policy, rule) once, but not
-/// a rule that pages the next person in the rotation, ordered by policy name, policy, rule
-/// order and rule.
+/// a rule that pages the next person in the rotation, nor one of an archived policy, which pages
+/// nobody, ordered by policy name, policy, rule order and rule.
 pub async fn attached_policies(
     pool: &PgPool,
     schedule_id: Uuid,
@@ -299,6 +299,7 @@ pub async fn attached_policies(
                WHERE a."onCallDutyPolicyScheduleId" = $1 AND a."deletedAt" IS NULL
                  AND a."onCallDutyPolicyId" IS NOT NULL
                  AND COALESCE(a."pageNextInRotation", false) = false
+                 AND NOT COALESCE(p."isArchived", false)
                ORDER BY a."createdAt", a."_id""#,
     )
     .bind(schedule_id)

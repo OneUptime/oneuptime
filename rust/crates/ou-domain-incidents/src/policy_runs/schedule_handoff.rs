@@ -8,13 +8,12 @@
 //! policy whose escalation rules page whoever is on call in the schedule. Each person is
 //! told through their own notification settings, under Node's event names ("When user is
 //! on-call roster" and the others), on every channel those settings turn on: email, text,
-//! call, push, WhatsApp and the chat channels. Each rule of the policy keeps its own on-call
-//! time logs (`OnCallDutyPolicyTimeLog`), which the timesheets read by rule.
+//! call, push, WhatsApp and the chat channels.
 //!
+//! - An archived policy pages nobody: nobody is told that they are on call for it.
 //! - A rule that pages the next person in the rotation does not page whoever is on call: the
-//!   hand-off tells nobody for it, and logs nobody.
-//! - Only a member of the project is told, or logged as on call: nothing pages someone only
-//!   invited, or who has left.
+//!   hand-off tells nobody for it.
+//! - Only a member of the project is told: nothing pages someone only invited, or who has left.
 //! - "You are no longer on-call" is said for a policy only when nothing on it pages them any
 //!   more: not while one of its rules names them, one of its teams has them, or another of
 //!   its schedules has them on call (or next in a rotation it pages that way).
@@ -31,7 +30,6 @@ use crate::policy_runs::rule_reach::{paged_through_schedule, read_overrides};
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::Semaphore;
-use ou_db_pg::{announce_insert, announce_update};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
@@ -92,7 +90,7 @@ pub struct HandoffPolicy {
 }
 
 /// A row that attaches the schedule to an escalation rule, with what it names: each `None`
-/// when it is missing (deleted).
+/// when it is missing (deleted), and the policy when it is archived too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffAttachment {
     /// The row's project.
@@ -304,7 +302,7 @@ pub struct HandoffTurn {
     pub next_turn_ends_at: Option<DateTime<Utc>>,
 }
 
-/// Who a hand-off may tell and log (Node's `HandoffReach`).
+/// Who a hand-off may tell (Node's `HandoffReach`).
 #[derive(Debug, Clone, Default)]
 struct HandoffReach {
     /// The members of the project among the hand-off's people; `None` when they could not
@@ -393,7 +391,7 @@ pub fn cover_shift_link(
 }
 
 /// The rows that attach `schedule_id` to escalation rules, with their policy, rule and
-/// schedule, each `None` when deleted.
+/// schedule, each `None` when deleted, and the policy when archived.
 async fn read_attachments(
     pool: &PgPool,
     schedule_id: Uuid,
@@ -408,6 +406,7 @@ async fn read_attachments(
            FROM "OnCallDutyPolicyEscalationRuleSchedule" ers
            LEFT JOIN "OnCallDutyPolicy" p
              ON p."_id" = ers."onCallDutyPolicyId" AND p."deletedAt" IS NULL
+            AND NOT p."isArchived"
            LEFT JOIN "OnCallDutyPolicyEscalationRule" r
              ON r."_id" = ers."onCallDutyPolicyEscalationRuleId" AND r."deletedAt" IS NULL
            LEFT JOIN "OnCallDutyPolicySchedule" s
@@ -578,9 +577,9 @@ pub(crate) async fn read_policies_still_paging(
     Ok(paging)
 }
 
-/// Who a hand-off may tell and log (Node's `EscalationRuleReach.readHandoff`): one read of
-/// who is a member, for everyone it names; the policies are read for whoever's shift ended,
-/// only when they are a member. A read that fails tells and logs as before, and is logged.
+/// Who a hand-off may tell (Node's `EscalationRuleReach.readHandoff`): one read of who is a
+/// member, for everyone it names; the policies are read for whoever's shift ended, only when
+/// they are a member. A read that fails tells as before, and is logged.
 async fn read_handoff_reach(
     deps: &HandoffDeps<'_>,
     project_id: Uuid,
@@ -603,7 +602,7 @@ async fn read_handoff_reach(
                 tracing::error!(
                     project_id = %project_id,
                     error = %err,
-                    "Could not read who a schedule's hand-off may tell; everyone it names is told and logged as before."
+                    "Could not read who a schedule's hand-off may tell; everyone it names is told as before."
                 );
             }
         }
@@ -860,100 +859,9 @@ async fn tell(
     Ok(())
 }
 
-/// Starts `user_id`'s on-call time log for each rule of `policy` through `schedule_id`,
-/// unless one is open already (Node's `OnCallDutyPolicyTimeLogService.startTimeLogForUser`).
-/// A log that cannot be written is logged, and tells nobody anything.
-async fn start_time_logs(
-    pool: &PgPool,
-    policy: &HandoffPolicy,
-    schedule_id: Uuid,
-    user_id: Uuid,
-    now: DateTime<Utc>,
-) {
-    for rule in &policy.rules {
-        let id = Uuid::new_v4();
-        match sqlx::query(
-            r#"INSERT INTO "OnCallDutyPolicyTimeLog"
-                   ("_id", "createdAt", "updatedAt", "version", "projectId",
-                    "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
-                    "onCallDutyPolicyScheduleId", "userId", "startsAt", "createdByActorType")
-               SELECT $1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, 'System'
-               WHERE NOT EXISTS (
-                   SELECT 1 FROM "OnCallDutyPolicyTimeLog"
-                   WHERE "projectId" = $2 AND "onCallDutyPolicyId" = $3
-                     AND "onCallDutyPolicyEscalationRuleId" = $4
-                     AND "onCallDutyPolicyScheduleId" = $5 AND "userId" = $6
-                     AND "teamId" IS NULL AND "endsAt" IS NULL AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(id)
-        .bind(policy.project_id)
-        .bind(policy.policy_id)
-        .bind(rule.id)
-        .bind(schedule_id)
-        .bind(user_id)
-        .bind(now)
-        .execute(pool)
-        .await
-        {
-            Ok(started) if started.rows_affected() > 0 => {
-                announce_insert("OnCallDutyPolicyTimeLog", &[id]).await;
-            }
-            Ok(_) => {}
-            Err(err) => tracing::error!(
-                schedule_id = %schedule_id,
-                user_id = %user_id,
-                error = %err,
-                "Error starting time log for user on an on-call schedule's hand-off"
-            ),
-        }
-    }
-}
-
-/// Ends `user_id`'s open on-call time logs for each rule of `policy` through `schedule_id`
-/// (Node's `OnCallDutyPolicyTimeLogService.endTimeLogForUser`), and the open ones this
-/// server wrote for the schedule before it kept them by rule.
-async fn end_time_logs(
-    pool: &PgPool,
-    policy: &HandoffPolicy,
-    schedule_id: Uuid,
-    user_id: Uuid,
-    now: DateTime<Utc>,
-) {
-    let rule_ids: Vec<Uuid> = policy.rules.iter().map(|rule| rule.id).collect();
-    match sqlx::query_scalar::<_, Uuid>(
-        r#"UPDATE "OnCallDutyPolicyTimeLog"
-           SET "endsAt" = $5, "updatedAt" = NOW(), "version" = "version" + 1
-           WHERE "projectId" = $1 AND "onCallDutyPolicyScheduleId" = $3 AND "userId" = $4
-             AND "teamId" IS NULL AND "endsAt" IS NULL AND "deletedAt" IS NULL
-             AND (("onCallDutyPolicyId" = $2
-                   AND "onCallDutyPolicyEscalationRuleId" = ANY($6::uuid[]))
-                  OR "onCallDutyPolicyEscalationRuleId" IS NULL)
-           RETURNING "_id""#,
-    )
-    .bind(policy.project_id)
-    .bind(policy.policy_id)
-    .bind(schedule_id)
-    .bind(user_id)
-    .bind(now)
-    .bind(&rule_ids)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(ended) => announce_update("OnCallDutyPolicyTimeLog", &ended, &["endsAt"]).await,
-        Err(err) => tracing::error!(
-            schedule_id = %schedule_id,
-            user_id = %user_id,
-            error = %err,
-            "Error ending time log for user on an on-call schedule's hand-off"
-        ),
-    }
-}
-
 /// Tells the people of a change of `schedule_id`'s roster from `previous` to `new`, once
-/// for each policy that pages the schedule, keeps each rule's time logs, and tells each
-/// policy's feed and channels (Node's `sendNotificationToUserOnScheduleHandoff`). Returns the
-/// policies it spoke for.
+/// for each policy in service that pages the schedule, and tells each policy's feed and channels
+/// (Node's `sendNotificationToUserOnScheduleHandoff`). Returns the policies it spoke for.
 ///
 /// It is called before the new roster is stored: a failed read or send leaves the roster
 /// as it was, so the next run tells them again - at worst twice, never not at all.
@@ -968,7 +876,7 @@ pub async fn tell_schedule_handoff(
     let attachments = read_attachments(deps.pool, schedule_id)
         .await
         .map_err(db_err)?;
-    // Only rules that page the next person, or none: nobody to tell, nothing to log.
+    // Only rules that page the next person, or none: nobody to tell.
     let policies = group_handoff_policies(&attachments);
     let Some(project_id) = policies.first().map(|policy| policy.project_id) else {
         return Ok(policies);
@@ -993,8 +901,8 @@ pub async fn tell_schedule_handoff(
     .await;
 
     for policy in &policies {
-        if is_on_call_user_changed || !is_same_moment(previous.handoff_at, new.handoff_at) {
-            if let (true, Some(ended)) = (is_on_call_user_changed, previous.current_user_id) {
+        if is_on_call_user_changed {
+            if let Some(ended) = previous.current_user_id {
                 // "No longer on-call" for the policy only when nothing on it pages them any
                 // more, and not while their turn is only between two of its windows.
                 if reach.is_member(ended)
@@ -1021,33 +929,29 @@ pub async fn tell_schedule_handoff(
                     )
                     .await?;
                 }
-                end_time_logs(deps.pool, policy, schedule_id, ended, now).await;
             }
 
-            // "You are now on-call" when the person on call changed - not every time the
-            // hand-off moves on - and only to a member of the project.
-            if let (true, Some(started)) = (is_on_call_user_changed, new.current_user_id) {
-                if reach.is_member(started) {
-                    // Not again while they resume their own turn after its active hours
-                    // closed: they were told when the turn started.
-                    if !turn.is_resuming {
-                        tell(
-                            deps,
-                            HandoffNotice::Started,
-                            policy,
-                            schedule_id,
-                            started,
-                            NoticeShift {
-                                starts_at: new.start_at,
-                                ends_at: new.handoff_at,
-                                turn_ends_at: turn.current_turn_ends_at,
-                                cover_link: String::new(),
-                            },
-                        )
-                        .await?;
-                    }
-                    start_time_logs(deps.pool, policy, schedule_id, started, now).await;
-                }
+            // "You are now on-call" only to a member of the project, and not again while they
+            // resume their own turn after its active hours closed: they were told when the turn
+            // started.
+            let started = new
+                .current_user_id
+                .filter(|started| reach.is_member(*started) && !turn.is_resuming);
+            if let Some(started) = started {
+                tell(
+                    deps,
+                    HandoffNotice::Started,
+                    policy,
+                    schedule_id,
+                    started,
+                    NoticeShift {
+                        starts_at: new.start_at,
+                        ends_at: new.handoff_at,
+                        turn_ends_at: turn.current_turn_ends_at,
+                        cover_link: String::new(),
+                    },
+                )
+                .await?;
             }
         }
 
@@ -1102,19 +1006,21 @@ pub async fn tell_schedule_handoff(
     Ok(policies)
 }
 
-/// The policies `schedule_id` is attached to through rules that page whoever is on call, if
-/// it is exactly one (Node's `getSingleAttachedPolicyId`): the roster is then worked out
-/// with that policy's own overrides too, as its pages are. Attached to none or several, it
-/// follows the overrides of no policy.
+/// The policies in service that page whoever is on call in `schedule_id`, if it is exactly one
+/// (Node's `getSingleAttachedPolicyId`): the roster is then worked out with that policy's own
+/// overrides too, as its pages are. With none or several, it follows the overrides of no policy.
 pub async fn single_attached_policy_id(
     pool: &PgPool,
     schedule_id: Uuid,
 ) -> Result<Option<Uuid>, DomainError> {
     let policies: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT "onCallDutyPolicyId" FROM "OnCallDutyPolicyEscalationRuleSchedule"
-           WHERE "onCallDutyPolicyScheduleId" = $1 AND "deletedAt" IS NULL
-             AND COALESCE("pageNextInRotation", FALSE) = FALSE
-             AND "onCallDutyPolicyId" IS NOT NULL"#,
+        r#"SELECT DISTINCT policy."_id"
+           FROM "OnCallDutyPolicyEscalationRuleSchedule" paged
+           JOIN "OnCallDutyPolicy" policy
+             ON policy."_id" = paged."onCallDutyPolicyId" AND policy."deletedAt" IS NULL
+            AND NOT policy."isArchived"
+           WHERE paged."onCallDutyPolicyScheduleId" = $1 AND paged."deletedAt" IS NULL
+             AND COALESCE(paged."pageNextInRotation", FALSE) = FALSE"#,
     )
     .bind(schedule_id)
     .fetch_all(pool)
