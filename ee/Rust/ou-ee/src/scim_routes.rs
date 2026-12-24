@@ -6,16 +6,15 @@ use crate::pg_scim::{
     pg_gate_and_auth, scim_base_url, PgScimApiState, PgScimConnection, PgScimStore,
 };
 use crate::scim::{
-    evaluate_below_plan_scim, paginate_scim_list, parse_scim_filter, parse_scim_json_body,
+    is_bulk_of_deletes_only, paginate_scim_list, parse_scim_filter, parse_scim_json_body,
     read_bulk_request, scim_json_response, unanswered_group_filter, unanswered_user_filter,
-    BelowPlanDecision, BulkAction, BulkDone, BulkOperation, ScimFailure, ScimFilterTerm,
-    SCIM_BULK_RESPONSE_SCHEMA,
+    BulkAction, BulkDone, BulkOperation, ScimFailure, ScimFilterTerm, SCIM_BULK_RESPONSE_SCHEMA,
 };
-use crate::scim_log::{ScimLogEntry, BELOW_PLAN_STEP};
+use crate::scim_log::ScimLogEntry;
 use crate::scim_people::{ScimPerson, ScimTeam};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -693,45 +692,24 @@ async fn get_page_user(
     Ok(call.answer(outcome).await)
 }
 
-/// What a change of a status page's user may still do: below the plan SCIM needs, a
-/// deactivation only.
-fn page_user_change(call: &Call<'_>, method: &Method, body: &Value) -> Result<Value, ScimFailure> {
-    let below_plan = call.conn.config.below_plan;
-    match evaluate_below_plan_scim(below_plan, method, "Users", Some(body)) {
-        BelowPlanDecision::Allow => Ok(body.clone()),
-        BelowPlanDecision::AllowDeprovisionOnly(allowed) => {
-            call.conn.note(BELOW_PLAN_STEP);
-            Ok(allowed)
-        }
-        BelowPlanDecision::Reject402 => {
-            Err(ScimFailure::below_plan(&call.conn.config.stopped_message()))
-        }
-    }
-}
-
 async fn change_page_user(
     state: &PgScimApiState,
     (scim_id, id): (String, String),
     headers: &HeaderMap,
     body: &[u8],
-    method: Method,
+    is_put: bool,
 ) -> Result<Response, Response> {
     let target = users(&scim_id, Some(&id), true);
-    let is_put = method == Method::PUT;
     let what = ("UpdateUser", if is_put { "PUT" } else { "PATCH" });
     let call = Call::begin(state, target, what, headers, Some(body)).await?;
-    let outcome = async {
-        let change = page_user_change(&call, &method, &call.body)?;
-        let changed = call
-            .store()
-            .update_status_page_user(&call.conn, &id, &change, is_put, &call.base)
-            .await?;
-        Ok(Done {
-            user: changed["userName"].as_str().map(str::to_string),
-            ..Done::ok("User updated", changed)
-        })
-    }
-    .await;
+    let changed = call
+        .store()
+        .update_status_page_user(&call.conn, &id, &call.body, is_put, &call.base)
+        .await;
+    let outcome = changed.map(|changed| Done {
+        user: changed["userName"].as_str().map(str::to_string),
+        ..Done::ok("User updated", changed)
+    });
     Ok(call.answer(outcome).await)
 }
 
@@ -741,7 +719,7 @@ async fn put_page_user(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    change_page_user(&state, ids.0, &headers, &body, Method::PUT).await
+    change_page_user(&state, ids.0, &headers, &body, true).await
 }
 
 async fn patch_page_user(
@@ -750,7 +728,7 @@ async fn patch_page_user(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    change_page_user(&state, ids.0, &headers, &body, Method::PATCH).await
+    change_page_user(&state, ids.0, &headers, &body, false).await
 }
 
 async fn delete_page_user(
@@ -813,10 +791,7 @@ async fn bulk(
 /// as `failOnErrors` allows.
 async fn run_bulk(call: &Call<'_>) -> Result<Done, ScimFailure> {
     let body = &call.body;
-    let below_plan = call.conn.config.below_plan;
-    if evaluate_below_plan_scim(below_plan, &Method::POST, "Bulk", Some(body))
-        == BelowPlanDecision::Reject402
-    {
+    if !is_bulk_of_deletes_only(body) {
         call.on_the_plan()?;
     }
     let operations = read_bulk_request(body).map_err(|why| ScimFailure::bad_request(&why))?;
