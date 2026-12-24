@@ -6,7 +6,6 @@ use crate::policy_runs::in_flight::{
     forget_level_in_flight, forget_move_on_in_flight, keep_level_in_flight, keep_move_on_in_flight,
     LevelInFlight, MoveOnInFlight, PageAgainInFlight, PageStart, ScheduledSend,
 };
-use ou_cache::CacheBackend;
 
 struct PrepareExecutionLogOptions {
     walks_escalation: bool,
@@ -56,7 +55,15 @@ impl EscalationEngine {
             oncall_store,
             dispatcher,
             clock,
+            cache: None,
         }
+    }
+
+    /// Marks in `cache` what is under way, whoever starts it.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// Builds `LayerInput` descriptors from a stored `OnCallScheduleRecord` + holiday calendars.
