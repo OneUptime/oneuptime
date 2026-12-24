@@ -17,6 +17,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_code_host::allowance::{
+    is_code_repository_allowed, CodeRepositoryAllowance, EVERY_CODE_REPOSITORY,
+};
 use ou_code_host::github::app::commits::CommitHistory;
 use ou_code_host::github::app::{GitHubApp, GitHubAppError};
 use ou_code_host::github::binding::bound_installation_id;
@@ -387,6 +390,8 @@ pub struct CodeHostCommits {
     db: Arc<PgService>,
     github_app: Option<Arc<GitHubApp>>,
     code_hosts: Option<CodeHosts>,
+    /// The repositories whose histories are opened.
+    allowance: CodeRepositoryAllowance,
 }
 
 impl std::fmt::Debug for CodeHostCommits {
@@ -405,7 +410,23 @@ impl CodeHostCommits {
             db,
             github_app: None,
             code_hosts: None,
+            allowance: EVERY_CODE_REPOSITORY,
         }
+    }
+
+    /// The same for a run whose AI rules allow `allowance`: a change's commits are read, and
+    /// its repository named, only where it is one of them.
+    #[must_use]
+    pub(crate) fn held_to(&self, allowance: CodeRepositoryAllowance) -> Self {
+        Self {
+            allowance,
+            ..self.clone()
+        }
+    }
+
+    /// Whether a change's commits may be read from the repository `id`.
+    pub(crate) fn may_read(&self, id: Uuid) -> bool {
+        is_code_repository_allowed(Some(&self.allowance), Some(&json!(id.to_string())))
     }
 
     /// Reads GitHub's repositories through the GitHub App `app`.

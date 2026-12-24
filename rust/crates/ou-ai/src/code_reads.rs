@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::agentic::ToolExecutionOutcome;
-use crate::change_code::{code_tool_repositories, CodeToolRepository};
+use crate::change_code::{code_tool_repositories, CodeToolRepositories, CodeToolRepository};
 use crate::code_task::readiness::resolve_repository_for_exception;
 use crate::code_task::{match_frame_to_repository_path, RepositoryReaders};
 use crate::redaction::{private_key_blocks, redaction_placeholders};
@@ -206,11 +206,32 @@ fn describe_plain_git_repositories(repositories: &[CodeToolRepository]) -> Strin
     )
 }
 
+/// The project's repositories `props` may read (`findCodeToolRepositories`), or the one
+/// `repository_id` names, held to those `readers` read: a repository that the AI rules of a run
+/// leave out is not named either.
+async fn repositories_to_name(
+    service: &PgService,
+    readers: &RepositoryReaders,
+    project_id: Uuid,
+    props: &InteractionProps,
+    repository_id: Option<Uuid>,
+) -> Result<CodeToolRepositories, DbError> {
+    let mut found = code_tool_repositories(service, project_id, props, repository_id).await?;
+    found
+        .readable
+        .retain(|repository| readers.may_read(repository.id));
+    found
+        .plain_git
+        .retain(|repository| readers.may_read(repository.id));
+    Ok(found)
+}
+
 /// `resolveTargetRepository`: the one repository a call acts on - the one `repositoryId` names,
 /// or the project's only readable one. Several is a mistake the agent fixes by naming one, never
 /// a guess.
 async fn target_repository(
     service: &PgService,
+    readers: &RepositoryReaders,
     project_id: Uuid,
     props: &InteractionProps,
     args: &Map<String, Value>,
@@ -218,7 +239,7 @@ async fn target_repository(
     let requested = arg_string(args, "repositoryId");
     // An id that is none matches no repository of the project.
     let requested_id = requested.map(|id| parse_node_uuid(id).unwrap_or(Uuid::nil()));
-    let found = code_tool_repositories(service, project_id, props, requested_id).await?;
+    let found = repositories_to_name(service, readers, project_id, props, requested_id).await?;
     let mut readable = found.readable;
     if readable.is_empty() {
         return Err(CodeReadError::bad_data(match (requested, found.plain_git.is_empty()) {
@@ -418,12 +439,14 @@ pub async fn find_code_for_exception(
     // Resolved as OneUptime itself, it may name a repository the caller may not read: it is
     // told only when they may.
     let readable = match resolution {
-        Some(resolution) => code_tool_repositories(service, project_id, props, Some(resolution.id))
-            .await?
-            .readable
-            .into_iter()
-            .next()
-            .map(|repository| (resolution, repository)),
+        Some(resolution) => {
+            repositories_to_name(service, readers, project_id, props, Some(resolution.id))
+                .await?
+                .readable
+                .into_iter()
+                .next()
+                .map(|repository| (resolution, repository))
+        }
         None => None,
     };
 
@@ -557,7 +580,7 @@ pub async fn search_code(
         ));
     };
     let limit = usize::try_from(arg_number(args, "limit", 20, 1, MAX_SEARCH_RESULTS)).unwrap_or(20);
-    let repository = target_repository(service, project_id, props, args).await?;
+    let repository = target_repository(service, readers, project_id, props, args).await?;
     let paths = readers
         .code_tree(project_id, &repository)
         .await
@@ -869,7 +892,7 @@ pub async fn read_code_file(
     let Some(file_path) = arg_string(args, "filePath") else {
         return Err(CodeReadError::bad_data("filePath is required."));
     };
-    let repository = target_repository(service, project_id, props, args).await?;
+    let repository = target_repository(service, readers, project_id, props, args).await?;
     let branch = Some(normalize_branch_name(
         arg_string(args, "branchName").unwrap_or_default(),
     ))
@@ -1090,3 +1113,7 @@ mod tests {
 #[cfg(test)]
 #[path = "code_reads_coverage_tests.rs"]
 mod coverage_tests;
+
+#[cfg(test)]
+#[path = "code_reads_allowance_tests.rs"]
+mod allowance_tests;
