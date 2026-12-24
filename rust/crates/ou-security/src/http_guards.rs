@@ -168,6 +168,16 @@ impl RequestBodyLimit {
     pub const fn opamp() -> Self {
         Self::held_by_size(OPAMP_MESSAGE_MAX_BYTES)
     }
+
+    /// The most memory a body within this limit takes ([`JsonElementTallyCount::memory`]).
+    fn most_memory(&self) -> usize {
+        let most = JsonElementTallyCount {
+            values: self.values,
+            objects_arrays_and_strings: self.objects_arrays_and_strings,
+            passed: None,
+        };
+        most.memory(self.bytes)
+    }
 }
 
 struct CompiledBodyRoutePattern {
@@ -595,6 +605,25 @@ pub struct JsonElementTallyCount {
     pub passed: Option<JsonElementLimit>,
 }
 
+/// About what an object, a list or a text takes in memory, and any other value.
+const OBJECT_LIST_OR_TEXT_MEMORY: usize = 256;
+const OTHER_VALUE_MEMORY: usize = 64;
+
+impl JsonElementTallyCount {
+    /// About how much memory a body of `bytes` takes once its route has read it: the body, what
+    /// is copied out of it, and its JSON values.
+    pub fn memory(&self, bytes: usize) -> usize {
+        let others = self
+            .values
+            .saturating_sub(self.objects_arrays_and_strings)
+            .saturating_mul(OTHER_VALUE_MEMORY);
+        self.objects_arrays_and_strings
+            .saturating_mul(OBJECT_LIST_OR_TEXT_MEMORY)
+            .saturating_add(others)
+            .saturating_add(bytes.saturating_mul(2))
+    }
+}
+
 /// Whether the bytes a [`JsonElementTally`] reads are JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IsJson {
@@ -642,6 +671,14 @@ impl JsonElementTally {
     pub fn of_any_body(limit: RequestBodyLimit) -> Self {
         Self {
             is_json: IsJson::Perhaps,
+            ..Self::new(limit)
+        }
+    }
+
+    /// For the bytes of a packed body: nothing in them is counted.
+    fn of_packed_bytes(limit: RequestBodyLimit) -> Self {
+        Self {
+            is_json: IsJson::No,
             ..Self::new(limit)
         }
     }
@@ -938,11 +975,14 @@ fn tally_of(limit: RequestBodyLimit, is_json: bool) -> JsonElementTally {
     }
 }
 
-/// Refuses JSON of more values than `limit` allows, before it is parsed.
-pub fn count_json_values(json: &[u8], limit: RequestBodyLimit) -> Result<(), GzipBodyError> {
+/// Refuses JSON of more values than `limit` allows, before it is parsed, or says how many it has.
+pub fn count_json_values(
+    json: &[u8],
+    limit: RequestBodyLimit,
+) -> Result<JsonElementTallyCount, GzipBodyError> {
     let mut tally = JsonElementTally::new(limit);
     if tally.add(json) {
-        Ok(())
+        Ok(tally.count())
     } else {
         Err(too_many_json_values(&tally))
     }
@@ -962,6 +1002,10 @@ fn too_many_json_values(tally: &JsonElementTally) -> GzipBodyError {
 
 struct LimitedDecompressWriter {
     max_bytes: usize,
+    /// How much was unpacked.
+    length: usize,
+    /// Whether that is kept, or only counted.
+    is_kept: bool,
     buf: Vec<u8>,
     tally: JsonElementTally,
     exceeded: Option<GzipBodyError>,
@@ -971,9 +1015,19 @@ impl LimitedDecompressWriter {
     fn new(limit: RequestBodyLimit, is_json: bool) -> Self {
         Self {
             max_bytes: limit.bytes,
+            length: 0,
+            is_kept: true,
             buf: Vec::new(),
             tally: tally_of(limit, is_json),
             exceeded: None,
+        }
+    }
+
+    /// One that keeps nothing of what it is given.
+    fn that_counts(limit: RequestBodyLimit, is_json: bool) -> Self {
+        Self {
+            is_kept: false,
+            ..Self::new(limit, is_json)
         }
     }
 
@@ -986,7 +1040,7 @@ impl LimitedDecompressWriter {
 
 impl io::Write for LimitedDecompressWriter {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.buf.len().saturating_add(data.len()) > self.max_bytes {
+        if self.length.saturating_add(data.len()) > self.max_bytes {
             self.exceeded = Some(GzipBodyError::TooLarge {
                 limit: self.max_bytes,
             });
@@ -996,13 +1050,40 @@ impl io::Write for LimitedDecompressWriter {
             self.exceeded = Some(too_many_json_values(&self.tally));
             return Err(io::Error::other("json value limit exceeded"));
         }
-        self.buf.extend_from_slice(data);
+        self.length += data.len();
+        if self.is_kept {
+            self.buf.extend_from_slice(data);
+        }
         Ok(data.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// Whether a body is gzip as Node's `isGzip` (`AppBodyParsers.ts`) reads it: the
+/// `Content-Encoding` Node's HTTP parser hands over, every value joined with `", "`, *includes*
+/// `gzip`, case and all. So `x-gzip` and `gzip, br` are, and `GZIP` is not.
+fn is_gzip(headers: &HeaderMap) -> bool {
+    let mut named = headers.get_all(header::CONTENT_ENCODING).iter();
+    named.any(|value| value.as_bytes().windows(4).any(|word| word == b"gzip"))
+}
+
+/// Whether the `Content-Encoding` of `headers` says that the body is packed, in whatever way.
+fn says_packed(headers: &HeaderMap) -> bool {
+    let is_packed = |value: &HeaderValue| {
+        let named = value.as_bytes().trim_ascii();
+        !named.is_empty() && !named.eq_ignore_ascii_case(b"identity")
+    };
+    let mut named = headers.get_all(header::CONTENT_ENCODING).iter();
+    named.any(is_packed)
+}
+
+/// Whether the `Content-Type` of `headers` says that the body is JSON.
+fn says_json(headers: &HeaderMap) -> bool {
+    let content_type = headers.get(header::CONTENT_TYPE);
+    is_json_body_content_type(content_type.and_then(|value| value.to_str().ok()))
 }
 
 /// Streaming gzip request body middleware configuration.
@@ -1103,8 +1184,66 @@ impl GzipRequestBody {
     /// its bytes, so no route parses JSON holding more values than it reads. `is_json` when its
     /// `Content-Type` says so. A refusal is the answer: `413` in Node's words past either limit,
     /// `400` for a body that stopped coming before it was all in.
-    pub async fn read_body(&self, mut body: Body, is_json: bool) -> Result<Bytes, Response<Body>> {
-        let mut tally = tally_of(self.limit, is_json);
+    pub async fn read_body(&self, body: Body, is_json: bool) -> Result<Bytes, Response<Body>> {
+        self.read_counting(body, &mut tally_of(self.limit, is_json))
+            .await
+    }
+
+    /// Reads a request's body up to the limit, as it was sent, and says about how much memory it
+    /// takes once its route has read it ([`JsonElementTallyCount::memory`]). So the request can
+    /// wait for that before [`Self::handle`] unpacks its body and hands it on. A refusal is the
+    /// answer, as there.
+    pub async fn receive(
+        &self,
+        req: Request<Body>,
+    ) -> Result<(Request<Body>, usize), Response<Body>> {
+        let (parts, body) = req.into_parts();
+        let is_json = says_json(&parts.headers);
+        let is_gzip = is_gzip(&parts.headers);
+        let mut tally = if is_gzip {
+            JsonElementTally::of_packed_bytes(self.limit)
+        } else {
+            tally_of(self.limit, is_json)
+        };
+        let sent = self.read_counting(body, &mut tally).await?;
+        let memory = if sent.is_empty() {
+            0
+        } else if is_gzip {
+            self.memory_unpacked(&sent, is_json)
+                .map_err(IntoResponse::into_response)?
+        } else if says_packed(&parts.headers) {
+            // Some routes unpack what this guard does not: it may come to all that they take.
+            self.limit.most_memory()
+        } else {
+            tally.count().memory(sent.len())
+        };
+        Ok((Request::from_parts(parts, Body::from(sent)), memory))
+    }
+
+    /// About how much memory gzip takes once it is unpacked and read. Nothing of it is kept.
+    fn memory_unpacked(&self, sent: &[u8], is_json: bool) -> Result<usize, GzipBodyError> {
+        let writer = LimitedDecompressWriter::that_counts(self.limit, is_json);
+        let mut decoder = GzDecoder::new(writer);
+        let mut unpack = || {
+            for chunk in sent.chunks(16 * 1024) {
+                decoder.write_all(chunk)?;
+            }
+            decoder.try_finish()
+        };
+        let is_unpacked = unpack().is_ok();
+        let unpacked = decoder.get_mut();
+        if !is_unpacked {
+            return Err(unpacked.failure());
+        }
+        Ok(unpacked.tally.count().memory(unpacked.length))
+    }
+
+    /// [`Self::read_body`], with its values counted in `tally`.
+    async fn read_counting(
+        &self,
+        mut body: Body,
+        tally: &mut JsonElementTally,
+    ) -> Result<Bytes, Response<Body>> {
         let mut read: Vec<u8> = Vec::new();
         while let Some(frame) = body.frame().await {
             let Ok(frame) = frame else {
@@ -1121,7 +1260,7 @@ impl GzipRequestBody {
                 .into_response());
             }
             if !tally.add(&chunk) {
-                return Err(too_many_json_values(&tally).into_response());
+                return Err(too_many_json_values(tally).into_response());
             }
             read.extend_from_slice(&chunk);
         }
@@ -1131,28 +1270,13 @@ impl GzipRequestBody {
     /// Axum middleware transparently inflating `Content-Encoding: gzip` request bodies
     /// with decompression-bomb protection (`413` + `Connection: close`, or `400` on corrupt gzip).
     ///
-    /// A body is gzip as Node's `isGzip` (`AppBodyParsers.ts`) reads it: the
-    /// `Content-Encoding` Node's HTTP parser hands over, every value joined with
-    /// `", "`, *includes* `gzip`, case and all. So `x-gzip` and `gzip, br` are
-    /// inflated, and `GZIP` is not.
-    ///
     /// A body that is not compressed is read here, and its values counted, before the route
     /// sees it ([`Self::read_body`]), whether it says its length or not: it is read no further
     /// than the chunk that passes the limit. Any body that can be JSON is counted, whatever its
     /// `Content-Type` says.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
-        let is_gzip = req
-            .headers()
-            .get_all(header::CONTENT_ENCODING)
-            .iter()
-            .any(|value| value.as_bytes().windows(4).any(|word| word == b"gzip"));
-
-        if !is_gzip {
-            let is_json = is_json_body_content_type(
-                req.headers()
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok()),
-            );
+        if !is_gzip(req.headers()) {
+            let is_json = says_json(req.headers());
             let (parts, body) = req.into_parts();
             let read = match self.read_body(body, is_json).await {
                 Ok(read) => read,
@@ -1168,12 +1292,7 @@ impl GzipRequestBody {
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<usize>().ok());
-        let is_json = is_json_body_content_type(
-            parts
-                .headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok()),
-        );
+        let is_json = says_json(&parts.headers);
 
         match self.inflate_body(body, declared_len, is_json).await {
             Ok(inflated) => {
