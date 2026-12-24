@@ -2,7 +2,7 @@
 //! (`PgRunbookServerState`) backed by Node's exact PostgreSQL schema:
 //! `"Runbook"`, `"RunbookExecution"`, `"Runner"`, `"RunnerJob"`,
 //! `"KubernetesCluster"`, `"KubernetesAiAgent"`, `"ResourceAiAgent"`,
-//! `"ExternalMcpServer"`, `"TelemetryIngestionKey"`, and `"RunbookSecret"`.
+//! `"ExternalMcpServer"`, `"TelemetryIngestionKey"`, and `"RunbookVariable"`.
 
 use crate::engine::{
     read_runbook_steps, DefaultWorkerStepExecutor, PgRunbookQueueDispatcher, Runbook,

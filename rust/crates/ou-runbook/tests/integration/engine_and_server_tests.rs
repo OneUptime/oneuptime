@@ -45,13 +45,28 @@ fn make_step(id: &str, step_type: RunbookStepType) -> RunbookStep {
         script: String::new(),
         payload: json!({}),
         runner_id: None,
-        secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 30_000,
         continue_on_error: false,
         order: None,
         require_approval_before_running: false,
         require_approval: false,
+    }
+}
+
+/// A secret variable of `project_id` that lists each of the project's own Runners.
+fn secret_of_the_project(project_id: Uuid, name: &str, value: &str) -> RunbookVariableRecord {
+    RunbookVariableRecord {
+        id: Uuid::new_v4(),
+        project_id,
+        runbook_id: None,
+        name: name.to_string(),
+        is_secret: true,
+        value: None,
+        secret_value: Some(value.to_string()),
+        is_available_to_global_runners: false,
+        allow_all_project_runners: true,
+        runner_ids: Vec::new(),
     }
 }
 
@@ -77,7 +92,6 @@ fn job_of_oneuptime(
         status: RunnerJobStatus::Pending,
         script: String::new(),
         payload,
-        secret_variable_names: Vec::new(),
         inputs: json!({}),
         trigger: None,
         timeout_in_ms: 30_000,
@@ -467,7 +481,11 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     let inc_foreign = Uuid::new_v4();
     engine.register_linked_record(inc_ok, project_id);
     engine.register_linked_record(inc_foreign, other_project_id);
-    engine.set_project_secret(project_id, "API_TOKEN", "super-ephemeral-secret-999");
+    engine.upsert_runbook_variable(secret_of_the_project(
+        project_id,
+        "API_TOKEN",
+        "super-ephemeral-secret-999",
+    ));
 
     // 4-step runbook: HttpRequest -> Manual -> AI -> Bash (runner-side parked)
     let mut s_http = make_step("http", RunbookStepType::HttpRequest);
@@ -481,8 +499,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     s_ai.payload = json!({ "prompt": "Summarize incident status" });
     let mut s_bash = make_step("bash", RunbookStepType::Bash);
     s_bash.runner_id = Some(runner_id);
-    s_bash.script = "echo token={{variables.API_TOKEN}}".to_string();
-    s_bash.secret_variable_names = vec!["API_TOKEN".to_string()];
+    s_bash.script = "echo token={{global.variables.API_TOKEN}}".to_string();
     s_bash.claim_timeout_ms = Some(5_000);
 
     let rb_id = Uuid::new_v4();
@@ -910,7 +927,11 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     let (engine, _) = RunbookExecutionEngine::in_memory();
     let engine = Arc::new(engine);
     let project_id = Uuid::new_v4();
-    engine.set_project_secret(project_id, "TOP_SECRET", "never-for-ai-or-k8s-secret");
+    engine.upsert_runbook_variable(secret_of_the_project(
+        project_id,
+        "TOP_SECRET",
+        "never-for-ai-or-k8s-secret",
+    ));
 
     // The global Runner's log level, raised by a master admin.
     let raised_log_levels = Arc::new(LocalCacheBackend::new(64));
@@ -1079,8 +1100,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         json!({}),
     );
     k8s_job.cluster_identifier = Some("eks-prod".to_string());
-    k8s_job.script = "kubectl get pods # {{variables.TOP_SECRET}}".to_string();
-    k8s_job.secret_variable_names = vec!["TOP_SECRET".to_string()];
+    k8s_job.script = "kubectl get pods # {{global.variables.TOP_SECRET}}".to_string();
     let k8s_job_id = k8s_job.job_id;
     engine.upsert_job(k8s_job, None);
 
@@ -1114,7 +1134,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         RunbookStepType::Bash,
         AiCommandQuotaKind::AiRemediation,
         "ai-k1".to_string(),
-        "uptime".to_string(),
+        "uptime # {{global.variables.TOP_SECRET}}".to_string(),
         json!({}),
         Some(proj_runner_id),
         None,
@@ -1124,8 +1144,6 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         30_000,
         Utc::now(),
     )?;
-    let resolved_ai = engine.resolve_secrets_for_claim(&ai_job, false);
-    assert!(resolved_ai.secret_values.is_empty());
 
     // Claim AI job, trip kill switch -> /job/:id/heartbeat returns `{ stop: true, reason }`!
     let (st_aclaim, _, aclaim_body) = send_req(
@@ -1143,6 +1161,11 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     .await?;
     assert_eq!(st_aclaim, StatusCode::OK);
     assert_eq!(aclaim_body["job"]["jobId"], ai_job.job_id.to_string());
+    assert_eq!(
+        aclaim_body["job"]["script"],
+        "uptime # {{global.variables.TOP_SECRET}}"
+    );
+    assert_eq!(aclaim_body["job"]["secretValues"], json!([]));
 
     engine.kill_switch.set_project_ai_enabled(project_id, false);
     let (st_jhb, _, jhb_body) = send_req(
@@ -1572,7 +1595,6 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     let now = Utc::now();
 
     state.add_telemetry_ingest_key("tk-edge", project_id);
-    engine.set_project_secret(project_id, "NESTED_SEC", "nested-secret-val");
 
     state.upsert_runner(RegisteredRunner {
         id: runner_id,
@@ -1614,7 +1636,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     });
 
     // 1. Continue-on-error across HttpRequest (500), AI (empty prompt), and failed RunnerJob;
-    //    plus nested JSON secret substitution & parked Claimed/Running check-back rescheduling!
+    //    plus parked Claimed/Running check-back rescheduling!
     let mut s_http_fail = make_step("h1", RunbookStepType::HttpRequest);
     s_http_fail.payload = json!({ "url": format!("http://allowed.test:{port}/fail") });
     s_http_fail.continue_on_error = true;
@@ -1624,10 +1646,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     s_ai_fail.continue_on_error = true;
 
     let mut s_js_global = make_step("j1", RunbookStepType::JavaScript);
-    s_js_global.script = "return '{{variables.NESTED_SEC}}';".to_string();
-    s_js_global.payload =
-        json!({ "arr": ["{{variables.NESTED_SEC}}", { "k": "{{variables.NESTED_SEC}}" }] });
-    s_js_global.secret_variable_names = vec!["NESTED_SEC".to_string()];
+    s_js_global.script = "return 1;".to_string();
     s_js_global.continue_on_error = true;
 
     let rb_cont = Uuid::new_v4();
@@ -1667,20 +1686,16 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     let still_parked = engine.run_execution(exec.id, now).await?;
     assert_eq!(still_parked.status, RunbookExecutionStatus::WaitingOnRunner);
 
-    // Global Runner claims the JavaScript job (and resolves nested JSON secret!)
-    let (claimed_js, resolved_js) = engine
+    // Global Runner claims the JavaScript job
+    let claimed_js = engine
         .claim_next_runner_job(
             global_id,
             true,
-            false,
             &[RunnerJobOrigin::Runbook],
             &[RunbookStepType::JavaScript],
             now,
         )
         .ok_or("global claim")?;
-    assert_eq!(resolved_js.secret_values, vec!["nested-secret-val"]);
-    assert_eq!(resolved_js.payload["arr"][0], "nested-secret-val");
-    assert_eq!(resolved_js.payload["arr"][1]["k"], "nested-secret-val");
 
     // Re-running engine while job is Claimed reschedules delayed check-back!
     let rechecked = engine.run_execution(exec.id, now).await?;
