@@ -52,6 +52,14 @@ impl ApiKeyHooks {
         let Some(cache) = self.cache.as_deref() else {
             return;
         };
+        // First, as a changed key counts no more from here on, whatever Valkey answers.
+        bump_cache_generation(
+            cache,
+            API_KEY_CACHE_GENERATION_NAMESPACE,
+            "all",
+            DEFAULT_GENERATION_TTL,
+        )
+        .await;
 
         for id in ids {
             let key = format!("api-key:{id}");
@@ -76,14 +84,6 @@ impl ApiKeyHooks {
                 }
             }
         }
-
-        bump_cache_generation(
-            cache,
-            API_KEY_CACHE_GENERATION_NAMESPACE,
-            "all",
-            DEFAULT_GENERATION_TTL,
-        )
-        .await;
     }
 }
 

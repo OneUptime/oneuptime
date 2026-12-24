@@ -5,6 +5,7 @@
 //! peer replica invalidates its in-memory copy immediately.
 
 use crate::deps::HookCache;
+use ou_cache::generations::note_change_here;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -25,7 +26,8 @@ pub fn format_cache_key(namespace: &str, key: &str) -> String {
     }
 }
 
-/// Bumps one cache generation key in Valkey and announces the new token over Pub/Sub.
+/// Bumps one cache generation key: in this process at once, and in Valkey, announcing the new token
+/// over Pub/Sub.
 ///
 /// Errors are logged and swallowed so a cache hiccup never fails a committed database write.
 pub async fn bump_cache_generation(
@@ -38,6 +40,7 @@ pub async fn bump_cache_generation(
     if trimmed.is_empty() {
         return;
     }
+    note_change_here(namespace);
 
     let token = Uuid::new_v4().to_string();
     let full_key = format_cache_key(namespace, trimmed);

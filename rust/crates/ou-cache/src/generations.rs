@@ -71,6 +71,26 @@ type GenerationListenerMap = HashMap<String, Vec<Weak<dyn GenerationBumpListener
 static LISTENERS: LazyLock<Mutex<GenerationListenerMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// How often this process changed what caches keep, by namespace.
+static CHANGES_HERE: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Notes that this process changed something caches keep under `namespace`. Nothing it kept there
+/// before counts here again, whether Valkey takes the change or is away (Node's own part of a
+/// generation).
+pub fn note_change_here(namespace: &str) {
+    *CHANGES_HERE
+        .lock()
+        .entry(namespace.to_string())
+        .or_default() += 1;
+}
+
+/// How often this process changed what caches keep under `namespace`: part of what an entry is
+/// kept under, beside the generation Valkey holds.
+pub fn changes_here(namespace: &str) -> u64 {
+    CHANGES_HERE.lock().get(namespace).copied().unwrap_or(0)
+}
+
 /// Registers a weak generation-bump listener for its namespace. Dead references are pruned
 /// lazily on dispatch and clear.
 pub fn register_listener(listener: Weak<dyn GenerationBumpListener>) {
