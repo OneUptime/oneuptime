@@ -1515,18 +1515,19 @@ pub fn profile_to_rows(
     }
     let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
+    // What does not say what it measures is no CPU time.
     let profile_type = prof
         .sample_type
         .as_ref()
         .map(|vt| str_at(vt.type_strindex))
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "cpu".to_string());
+        .unwrap_or_else(|| "unknown".to_string());
     let unit = prof
         .sample_type
         .as_ref()
         .map(|vt| str_at(vt.unit_strindex))
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "nanoseconds".to_string());
+        .unwrap_or_else(|| "unknown".to_string());
     let period_type = prof
         .period_type
         .as_ref()

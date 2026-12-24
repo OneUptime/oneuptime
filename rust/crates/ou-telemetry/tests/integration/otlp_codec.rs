@@ -2385,6 +2385,22 @@ fn json_decoders_skip_what_they_cannot_read_and_fill_defaults() -> TestResult {
 }
 
 #[test]
+fn a_profile_that_names_no_type_is_no_cpu_time() {
+    let dict = ProfilesDictionary {
+        string_table: vec![String::new()],
+        ..Default::default()
+    };
+    for sample_type in [None, Some(ProfileValueType::default())] {
+        let profile = OtlpProfile {
+            sample_type,
+            ..Default::default()
+        };
+        let (row, _, _) = profile_to_rows(&profile, &dict, None, None, &sample_ctx());
+        assert_eq!([row.profile_type, row.unit], ["unknown", "unknown"]);
+    }
+}
+
+#[test]
 fn profile_rows_skip_indexes_past_the_dictionary() {
     let dict = ProfilesDictionary {
         string_table: vec![String::new(), "key".to_string()],

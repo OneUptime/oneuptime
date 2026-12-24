@@ -241,7 +241,7 @@ De Pyroscope Java-agent uploadt profielen in het JFR-formaat, dat OneUptime nog 
 
 ## Ondersteunde profieltypen
 
-Een pprof kan meerdere sampletypen declareren; elk geüpload profiel wordt onder één daarvan opgeslagen: CPU-tijd (`cpu` in nanoseconden) als het die heeft, anders kloktijd, anders bytes in gebruik en daarna toegewezen bytes, anders het eerste type dat het declareert. Elk type wordt opgeslagen en is te bekijken; de typen hieronder krijgen eigen groepering, eenheden en labels in OneUptime:
+Een pprof kan meerdere sampletypen declareren; elk geüpload profiel wordt onder één daarvan opgeslagen: CPU-tijd (`cpu` in nanoseconden) als het die heeft, anders kloktijd, anders bytes in gebruik en daarna toegewezen bytes, anders het type dat het als standaard aangeeft, anders het laatste type dat het declareert. Elk type wordt opgeslagen en is te bekijken; de typen hieronder krijgen eigen groepering, eenheden en labels in OneUptime:
 
 | Profieltype | Weergegeven als | Eenheid |
 | --- | --- | --- |
