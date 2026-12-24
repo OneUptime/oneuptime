@@ -12,7 +12,8 @@
 //!
 //! And what a step's settings mean, for the save that completes them and the check that reads
 //! them: what it watches ([`infrastructure`]), how far back it looks ([`rolling_time`]) and
-//! which metrics of a cloud resource add up ([`cloud_totals`]).
+//! which metrics of a cloud resource add up ([`cloud_totals`]); and the setup key of a one-time
+//! code ([`totp_secret`]).
 
 pub mod cloud_totals;
 pub mod evaluation_sentence;
@@ -23,3 +24,4 @@ pub mod monitor_types;
 pub mod record_text;
 pub mod rolling_time;
 pub mod subscription_confirmation;
+pub mod totp_secret;
