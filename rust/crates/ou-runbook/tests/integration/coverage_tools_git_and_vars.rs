@@ -18,9 +18,10 @@ use ou_code_host::kind::CodeRepositoryType;
 use ou_runbook::code_agent_tools::{
     apply_edits, build_system_prompt, command_max_seconds, describe_command_timed_out,
     describe_edit, find_files, git_command, list_directory, parse_plan, read_file_window,
-    read_repository_instructions, read_tool_output, render_plan, repository_instructions,
-    requested_command_timeout_seconds, search_files, shorten_tool_output, CodeAgentRunLimits,
-    PlanStep, PlanStepStatus, RepositoryInstructionsFile, RunStopReason, SystemPromptOptions,
+    read_repository_instructions, read_tool_output, render_plan, repository_files,
+    repository_instructions, requested_command_timeout_seconds, search_files, shorten_tool_output,
+    CodeAgentRunLimits, PlanStep, PlanStepStatus, RepositoryInstructionsFile, RunStopReason,
+    SystemPromptOptions,
 };
 use ou_runbook::code_fix_git::{
     add_paths, checkout_new_branch, clone_repository, commit_changes, git_changed_files,
@@ -59,6 +60,7 @@ use ou_runbook::variables::{
 };
 use ou_runbook::{
     CodeAgentWorkspaceGuard, CodeFixBackendClient, FixVerificationStatus, VerificationOutcome,
+    WorkingCopy,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -86,8 +88,9 @@ fn run_git_cmd(cwd: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::
 // 1. `code_agent_tools.rs` comprehensive behavioral tests
 // ============================================================================
 
-#[test]
-fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_windows() -> TestResult {
+#[tokio::test]
+async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_windows(
+) -> TestResult {
     // 1. CodeAgentRunLimits: parsing, cap stops, wind-down, skipped-tool, stop-note for all 5 reasons
     assert!(CodeAgentRunLimits::from_value(&json!("not-obj")).is_none());
     let limits = CodeAgentRunLimits::from_value(&json!({
@@ -305,33 +308,37 @@ fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_windows
     )?;
     fs::write(repo.path().join("src/binary.bin"), b"\x00\x01\x02hello")?;
     let guard = CodeAgentWorkspaceGuard::new(repo.path())?;
+    let copy = WorkingCopy::open(repo.path()).await?;
+    let files = repository_files(&copy, &SecretRedactor::new()).await?;
 
     assert_eq!(
-        list_directory(&guard, &json!({ "path": "empty_dir" }))?,
+        list_directory(&guard, &files, &json!({ "path": "empty_dir" }))?,
         "(This folder has no files.)"
     );
-    assert!(list_directory(&guard, &json!({ "path": "src/main.rs" })).is_err());
-    let listed = list_directory(&guard, &json!({ "path": ".", "depth": 3 }))?;
+    assert!(list_directory(&guard, &files, &json!({ "path": "src/main.rs" })).is_err());
+    let listed = list_directory(&guard, &files, &json!({ "path": ".", "depth": 3 }))?;
     assert!(listed.contains("main.rs") && listed.contains("util.ts"));
 
-    assert!(find_files(&guard, &json!({ "pattern": "   " })).is_err());
-    assert!(find_files(&guard, &json!({ "pattern": "*.go" }))?.contains("No file matches"));
-    let globbed = find_files(&guard, &json!({ "pattern": "**/*.[rt]{s,x}" }))?;
+    assert!(find_files(&guard, &files, &json!({ "pattern": "   " })).is_err());
+    assert!(find_files(&guard, &files, &json!({ "pattern": "*.go" }))?.contains("No file matches"));
+    let globbed = find_files(&guard, &files, &json!({ "pattern": "**/*.[rt]{s,x}" }))?;
     assert!(globbed.contains("src/main.rs"));
-    let neg_class = find_files(&guard, &json!({ "pattern": "*[!z].ts" }))?;
+    let neg_class = find_files(&guard, &files, &json!({ "pattern": "*[!z].ts" }))?;
     assert!(neg_class.contains("util.ts"));
-    let unclosed_bracket = find_files(&guard, &json!({ "pattern": "src/[unclosed" }))?;
+    let unclosed_bracket = find_files(&guard, &files, &json!({ "pattern": "src/[unclosed" }))?;
     assert!(unclosed_bracket.contains("No file matches"));
 
-    assert!(search_files(&guard, &json!({ "pattern": "" })).is_err());
-    assert!(search_files(&guard, &json!({ "pattern": "[bad-regex" })).is_err());
+    assert!(search_files(&guard, &files, &json!({ "pattern": "" })).is_err());
+    assert!(search_files(&guard, &files, &json!({ "pattern": "[bad-regex" })).is_err());
     let lit = search_files(
         &guard,
+        &files,
         &json!({ "pattern": "HELLO", "literal": true, "case_insensitive": true }),
     )?;
     assert!(lit.contains("util.ts"));
     let ctx_search = search_files(
         &guard,
+        &files,
         &json!({
             "pattern": "let ",
             "path": "src/main.rs",
@@ -342,34 +349,51 @@ fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_windows
     assert!(ctx_search.contains("src/main.rs:2:"));
     let files_only = search_files(
         &guard,
+        &files,
         &json!({ "pattern": "fn main", "path": "src", "files_only": "true" }),
     )?;
     assert_eq!(files_only, "src/main.rs");
-    let with_groups = search_files(&guard, &json!({ "pattern": "let (x|y) = ([0-9]+);" }))?;
+    let with_groups = search_files(
+        &guard,
+        &files,
+        &json!({ "pattern": "let (x|y) = ([0-9]+);" }),
+    )?;
     assert_eq!(
         with_groups,
         "src/main.rs:2:    let x = 1;\nsrc/main.rs:3:    let y = 2;"
     );
     assert_eq!(
-        search_files(&guard, &json!({ "pattern": "zzzz_not_found" }))?,
+        search_files(&guard, &files, &json!({ "pattern": "zzzz_not_found" }))?,
         "No matches."
     );
 
     // 6. git_command validation & all 5 read-only actions
-    assert!(git_command(&json!({ "action": "commit" })).is_err());
-    assert!(git_command(&json!({ "action": "status", "path": "../etc/passwd" })).is_err());
-    assert!(git_command(&json!({ "action": "status", "path": ".git/config" })).is_err());
-    assert!(git_command(&json!({ "action": "log", "revision": "--exec=sh" })).is_err());
-    assert!(git_command(&json!({ "action": "blame" })).is_err());
-    let (diff_cmd, untracked) =
-        git_command(&json!({ "action": "diff", "stat": true, "path": "src/main.rs" }))?;
+    assert!(git_command(&guard, &json!({ "action": "commit" })).is_err());
+    assert!(git_command(
+        &guard,
+        &json!({ "action": "status", "path": "../etc/passwd" })
+    )
+    .is_err());
+    assert!(git_command(
+        &guard,
+        &json!({ "action": "status", "path": ".git/config" })
+    )
+    .is_err());
+    assert!(git_command(&guard, &json!({ "action": "log", "revision": "--exec=sh" })).is_err());
+    assert!(git_command(&guard, &json!({ "action": "blame" })).is_err());
+    let (diff_cmd, untracked) = git_command(
+        &guard,
+        &json!({ "action": "diff", "stat": true, "path": "src/main.rs" }),
+    )?;
     assert!(diff_cmd.contains(&"--stat".to_string()));
     assert!(untracked.is_some());
     let (log_cmd, _) = git_command(
+        &guard,
         &json!({ "action": "log", "max_count": 5, "stat": true, "patch": true, "revision": "HEAD" }),
     )?;
     assert!(log_cmd.contains(&"--patch".to_string()));
     let (show_cmd, _) = git_command(
+        &guard,
         &json!({ "action": "show", "stat": true, "revision": "HEAD:src/main.rs", "path": "src/main.rs" }),
     )?;
     assert!(!show_cmd.contains(&"--".to_string()));
@@ -378,7 +402,7 @@ fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_windows
         json!({ "action": "blame", "path": "src/main.rs", "start_line": 2 }),
         json!({ "action": "blame", "path": "src/main.rs", "end_line": 4 }),
     ] {
-        let (cmd, _) = git_command(&blame_args)?;
+        let (cmd, _) = git_command(&guard, &blame_args)?;
         assert!(cmd.iter().any(|c| c.starts_with("-L")));
     }
 
@@ -902,30 +926,31 @@ async fn code_fix_git_log_and_pull_request_opener_cover_errors_debug_and_codeown
         ],
     )?;
 
-    assert!(checkout_new_branch(&work, "", &redactor).await.is_err());
-    assert!(checkout_new_branch(&work, "-bad", &redactor).await.is_err());
-    checkout_new_branch(&work, "fix/test-branch", &redactor).await?;
+    let copy = WorkingCopy::open(&work).await?;
+    assert!(checkout_new_branch(&copy, "", &redactor).await.is_err());
+    assert!(checkout_new_branch(&copy, "-bad", &redactor).await.is_err());
+    checkout_new_branch(&copy, "fix/test-branch", &redactor).await?;
 
     fs::remove_file(work.join("del.txt"))?;
-    let changed = git_changed_files(&work, &redactor).await?;
+    let changed = git_changed_files(&copy, &redactor).await?;
     assert!(changed.iter().any(|p| p == "del.txt"));
 
     assert_eq!(
-        add_paths(&work, &["never-existed.txt".to_string()], &redactor).await?,
+        add_paths(&copy, &["never-existed.txt".to_string()], &redactor).await?,
         0
     );
     assert_eq!(
         add_paths(
-            &work,
+            &copy,
             &["del.txt".to_string(), "never-existed.txt".to_string()],
             &redactor
         )
         .await?,
         1
     );
-    commit_changes(&work, "   ", &redactor).await?;
+    commit_changes(&copy, "   ", &redactor).await?;
     let dummy_cloned = ClonedRepository {
-        repo_path: work.clone(),
+        copy,
         base_branch: "main".to_string(),
         remote_url: "https://gitlab.example.com/acme/app.git".to_string(),
         fallback: None,

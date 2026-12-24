@@ -9,15 +9,13 @@
 //!   environment via a temporary `0700` `GIT_ASKPASS` script (which contains no
 //!   secret itself) AND `GIT_CONFIG_COUNT` / `http.<origin>/.extraHeader` Basic
 //!   authentication scoped strictly to the remote's origin.
-//! - Commits and pushes run with `-c core.hooksPath=/dev/null` so repository hooks
-//!   cannot execute with git credentials, nor rewrite or refuse the commit.
+//! - Each git command is the Runner's own ([`crate::runner_git`]): it goes by the Runner's
+//!   settings, runs no hook, and has a bounded wall-clock timeout.
 //! - A repository that is not on GitHub is cloned from and pushed to only where this
 //!   Runner may go, pinned to the addresses that were checked ([`GitHostGuard`]).
 //! - Only the change is committed: the files the agent wrote, and what its repairs did,
 //!   never what the repository's own build and tests left behind ([`add_paths`]).
-//! - Every command runs with a bounded wall-clock timeout, without
-//!   `ONEUPTIME_RUNNER_*` environment variables, and with all output/errors
-//!   scrubbed through [`SecretRedactor`].
+//! - All output and errors are scrubbed through [`SecretRedactor`].
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
@@ -27,16 +25,15 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::Command;
 use url::Url;
 use uuid::Uuid;
 
-use crate::code_agent::{without_runner_own_environment, CodeAgentError};
-use crate::git_command_error::{describe_remote_failure, GitCommandError, RemoteAction};
+use crate::code_agent::CodeAgentError;
+use crate::git_command_error::{describe_remote_failure, RemoteAction};
 use crate::git_host_guard::GitHostGuard;
 use crate::governance::SecretRedactor;
+use crate::runner_git::{create_private_folder, RunnerGit, WorkingCopy, MAX_GIT_OUTPUT_BYTES};
 
 /// Default username for GitHub App installation tokens (`GITHUB_TOKEN_USERNAME`).
 pub const GITHUB_TOKEN_USERNAME: &str = "x-access-token";
@@ -44,7 +41,7 @@ pub const GITHUB_TOKEN_USERNAME: &str = "x-access-token";
 /// Code hosts supported by the Rust Runner (`SUPPORTED_CODE_HOSTS`).
 pub const SUPPORTED_CODE_HOSTS: &[&str] = &["GitHub", "GitLab", "Forgejo", "Git"];
 
-/// Git config option disabling repository hooks during credentialed push.
+/// Git config option with which git runs no hook.
 pub const NO_HOOKS_OPTION: &str = "core.hooksPath=/dev/null";
 
 /// Default author name for AI code-fix commits.
@@ -60,6 +57,10 @@ pub const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub const GIT_PUSH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Default wall-clock timeout for local git commands (`checkout`, `status`, `commit`, `rev-parse`).
 pub const GIT_DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What tells `git status` and `git diff` to leave the files of a repository inside this one
+/// (a submodule) alone: git would start another git there, which goes by that one's settings.
+pub(crate) const IGNORE_SUBMODULE_CHANGES: &str = "--ignore-submodules=dirty";
 
 const TOKEN_ENV_NAME: &str = "ONEUPTIME_GIT_ACCESS_TOKEN";
 const ASKPASS_SCRIPT: &str = "#!/bin/sh\n# Written by the OneUptime Runner. Contains no secret: the value is\n# supplied through the environment of the git process that runs this.\nprintf '%s' \"$ONEUPTIME_GIT_ACCESS_TOKEN\"\n";
@@ -206,10 +207,10 @@ impl fmt::Debug for CodeFixRepositoryToken {
 }
 
 /// Result of cloning a repository into the task workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ClonedRepository {
-    /// Full path to the cloned repository root.
-    pub repo_path: PathBuf,
+    /// The clone, as the Runner's own git works in it.
+    pub copy: WorkingCopy,
     /// Actual checked-out base branch resolved via `git rev-parse --abbrev-ref HEAD`.
     pub base_branch: String,
     /// Clean (unauthenticated) remote URL used for cloning.
@@ -258,14 +259,8 @@ impl GitCredentialHandle {
             redactor.register(token, "repository-token");
         }
         let temp_dir = parent_temp_dir.join(format!("oneuptime-git-cred-{}", Uuid::new_v4()));
-        fs::create_dir_all(&temp_dir)
+        create_private_folder(&temp_dir)
             .map_err(|e| CodeAgentError::Io(format!("create git credential dir: {e}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&temp_dir, fs::Permissions::from_mode(0o700))
-                .map_err(|e| CodeAgentError::Io(format!("chmod git credential dir: {e}")))?;
-        }
 
         let askpass_path = temp_dir.join("askpass.sh");
         fs::write(&askpass_path, ASKPASS_SCRIPT)
@@ -326,7 +321,7 @@ impl GitCredentialHandle {
 
 /// How many configuration entries the Runner's own environment already gives git
 /// (`readInheritedConfigCount`); a count git could not read either is read as none.
-fn inherited_config_count(raw: Option<String>) -> usize {
+pub(crate) fn inherited_config_count(raw: Option<String>) -> usize {
     raw.as_deref()
         .map(str::trim)
         .filter(|raw| !raw.is_empty() && raw.bytes().all(|byte| byte.is_ascii_digit()))
@@ -478,71 +473,6 @@ fn sanitize_dir_component(raw: &str) -> String {
     }
 }
 
-fn host_env_without_runner() -> BTreeMap<String, String> {
-    let base: BTreeMap<String, String> = std::env::vars_os()
-        .map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.to_string_lossy().into_owned(),
-            )
-        })
-        .collect();
-    without_runner_own_environment(&base)
-}
-
-/// Runs one git command in `cwd`, for at most `timeout`, with none of the Runner's own
-/// settings in its environment: the repository's commands, and the code agent's, have run in
-/// this tree, and a filter or an fsmonitor they set up runs inside git.
-async fn run_git(
-    cwd: &Path,
-    args: &[&str],
-    extra_env: Option<&BTreeMap<String, String>>,
-    timeout: Duration,
-    redactor: &SecretRedactor,
-) -> Result<String, GitCommandError> {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(cwd)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_clear();
-
-    let mut env = host_env_without_runner();
-    env.insert("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
-    if let Some(extra) = extra_env {
-        for (k, v) in extra {
-            env.insert(k.clone(), v.clone());
-        }
-    }
-    cmd.envs(env);
-
-    let output = match tokio::time::timeout(timeout, cmd.output()).await {
-        Err(_) => return Err(GitCommandError::new(args, "", true, redactor)),
-        Ok(Err(error)) => {
-            return Err(GitCommandError::new(
-                args,
-                &format!("could not start git: {error}"),
-                false,
-                redactor,
-            ))
-        }
-        Ok(Ok(output)) => output,
-    };
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(GitCommandError::new(
-            args,
-            &format!("{stderr}\n{stdout}"),
-            false,
-            redactor,
-        ));
-    }
-    Ok(stdout)
-}
-
 /// A repository's name as a person reads it, as its token names it.
 fn repository_label(spec: &CodeFixRepositorySpec, token_info: &CodeFixRepositoryToken) -> String {
     let named = |token: &Option<String>, spec: &str| {
@@ -561,7 +491,8 @@ fn repository_label(spec: &CodeFixRepositorySpec, token_info: &CodeFixRepository
 /// Clones `spec` into `work_dir` using ephemeral `GIT_ASKPASS` + origin-scoped
 /// Basic auth, falling back to the remote's default branch if `base_branch`
 /// does not exist on the remote (`cloneRepository`). A repository that is not on GitHub is
-/// dialled only where `guard` lets this Runner go.
+/// dialled only where `guard` lets this Runner go. The Runner's own repository folder for it
+/// is made beside it, before anything of the repository runs.
 pub async fn clone_repository(
     spec: &CodeFixRepositorySpec,
     token_info: &CodeFixRepositoryToken,
@@ -593,6 +524,7 @@ pub async fn clone_repository(
         redactor,
     )?;
 
+    let git = RunnerGit::create(work_dir).await?;
     let requested_branch = base_branch
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('-'));
@@ -607,10 +539,11 @@ pub async fn clone_repository(
             ]);
         }
         args.extend(["--".to_string(), remote_url.clone(), repo_path_str.clone()]);
-        let env = creds.env();
+        let (git, env) = (&git, creds.env());
         async move {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            run_git(work_dir, &args, Some(env), GIT_CLONE_TIMEOUT, redactor).await
+            git.run_clone(work_dir, &args, env, GIT_CLONE_TIMEOUT, redactor)
+                .await
         }
     };
 
@@ -640,16 +573,12 @@ pub async fn clone_repository(
         )));
     }
 
-    let checked_out_branch = run_git(
-        &repo_path,
-        &["rev-parse", "--abbrev-ref", "HEAD"],
-        None,
-        GIT_DEFAULT_TIMEOUT,
-        redactor,
-    )
-    .await?
-    .trim()
-    .to_string();
+    let copy = WorkingCopy::adopt(&repo_path, git)?;
+    let checked_out_branch = copy
+        .read_text(&["rev-parse", "--abbrev-ref", "HEAD"], redactor)
+        .await?
+        .trim()
+        .to_string();
 
     let resolved_base = if checked_out_branch.is_empty() || checked_out_branch == "HEAD" {
         requested_branch.unwrap_or("main").to_string()
@@ -658,16 +587,17 @@ pub async fn clone_repository(
     };
 
     Ok(ClonedRepository {
-        repo_path,
+        copy,
         base_branch: resolved_base,
         remote_url,
         fallback,
     })
 }
 
-/// Checks out a new fix branch `head_branch` inside `repo_path`.
+/// Checks out a new fix branch `head_branch` in `copy`, which nothing of the repository has
+/// run in yet.
 pub async fn checkout_new_branch(
-    repo_path: &Path,
+    copy: &WorkingCopy,
     head_branch: &str,
     redactor: &SecretRedactor,
 ) -> Result<(), CodeAgentError> {
@@ -676,15 +606,10 @@ pub async fn checkout_new_branch(
             "invalid head branch name `{head_branch}`"
         )));
     }
-    run_git(
-        repo_path,
-        &["checkout", "-b", head_branch],
-        None,
-        GIT_DEFAULT_TIMEOUT,
-        redactor,
-    )
-    .await?;
-    Ok(())
+    copy.write(&["checkout", "-b", head_branch], redactor)
+        .await?;
+    copy.show_branch(head_branch)
+        .map_err(|error| CodeAgentError::Io(format!("show the branch in the clone: {error}")))
 }
 
 /// Every path of `git status --porcelain -uall -z` (`GitPorcelain.dirtyPaths`), each once:
@@ -717,41 +642,65 @@ fn parse_dirty_paths(status: &str) -> Vec<String> {
     paths
 }
 
-/// Every changed or new path of the working tree (`getChangedFiles`), in git's order.
+/// Every changed or new path of the working tree (`getChangedFiles`), in git's order. A
+/// repository inside this one (a submodule) is one of them when it is at another commit; what
+/// changed in its files is its own.
 pub async fn git_changed_files(
-    repo_path: &Path,
+    copy: &WorkingCopy,
     redactor: &SecretRedactor,
 ) -> Result<Vec<String>, CodeAgentError> {
-    let status = run_git(
-        repo_path,
-        &["status", "--porcelain", "-uall", "-z"],
-        None,
-        GIT_DEFAULT_TIMEOUT,
-        redactor,
-    )
-    .await?;
+    let status = copy
+        .read_text(
+            &[
+                "status",
+                "--porcelain",
+                "-uall",
+                "-z",
+                IGNORE_SUBMODULE_CHANGES,
+            ],
+            redactor,
+        )
+        .await?;
     Ok(parse_dirty_paths(&status))
 }
 
 /// Stages `paths` and nothing else (`addPaths`): the repository's own build and tests may
 /// have run in this tree, and what they left behind is not part of the change. A path that is
 /// gone and was never tracked is passed over - a build step may have deleted it since - and
-/// one that is gone but tracked stages its deletion. Each is taken as written, never as a
-/// pattern (`app/[id]/page.tsx`). How many there were to stage.
+/// one that is gone but tracked stages its deletion. A repository inside this one (a
+/// submodule) is passed over too: its commits are its own. Each path is taken as written,
+/// never as a pattern (`app/[id]/page.tsx`). How many there were to stage.
+///
+/// A file the repository stores through a filter (Git LFS, encryption) that the Runner's git
+/// does not run is refused: it would be committed as it is on the disk, not as the repository
+/// stores it.
 pub async fn add_paths(
-    repo_path: &Path,
+    copy: &WorkingCopy,
     paths: &[String],
     redactor: &SecretRedactor,
 ) -> Result<usize, CodeAgentError> {
+    let found = |path: &str| fs::symlink_metadata(copy.path().join(path));
     let (mut stageable, missing): (Vec<String>, Vec<String>) = paths
         .iter()
         .filter(|path| !path.trim().is_empty())
+        .filter(|path| !found(path).is_ok_and(|entry| entry.is_dir()))
         .cloned()
-        .partition(|path| fs::symlink_metadata(repo_path.join(path)).is_ok());
+        .partition(|path| found(path).is_ok());
+    if let Some((path, filter)) = copy
+        .filter_not_run(
+            &stageable.iter().map(String::as_str).collect::<Vec<_>>(),
+            redactor,
+        )
+        .await?
+    {
+        return Err(CodeAgentError::Git(format!(
+            "{path} is stored through the git filter \"{filter}\", which is not in the git settings of the Runner's user, so the change cannot be committed as the repository stores it. Set the filter up there, and restart the Runner."
+        )));
+    }
     if !missing.is_empty() {
         let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
         args.extend(missing.iter().map(String::as_str));
-        match run_git(repo_path, &args, None, GIT_DEFAULT_TIMEOUT, redactor).await {
+        match copy.read_text(&args, redactor).await {
             Ok(tracked) => stageable.extend(
                 tracked
                     .split('\0')
@@ -768,7 +717,7 @@ pub async fn add_paths(
     }
     let mut args = vec!["--literal-pathspecs", "add", "--all", "--"];
     args.extend(stageable.iter().map(String::as_str));
-    run_git(repo_path, &args, None, GIT_DEFAULT_TIMEOUT, redactor).await?;
+    copy.write(&args, redactor).await?;
     Ok(stageable.len())
 }
 
@@ -776,7 +725,7 @@ pub async fn add_paths(
 /// (`commitChanges`): a setup command like `npm ci` installs husky, whose hooks would
 /// rewrite or refuse the commit. They are for the repository's own CI to run.
 pub async fn commit_changes(
-    repo_path: &Path,
+    copy: &WorkingCopy,
     commit_message: &str,
     redactor: &SecretRedactor,
 ) -> Result<(), CodeAgentError> {
@@ -786,24 +735,31 @@ pub async fn commit_changes(
     } else {
         clean
     };
+    // With nothing staged, `git commit` looks into the repositories inside this one.
+    let args = ["diff", "--cached", "--quiet", IGNORE_SUBMODULE_CHANGES];
+    let staged = copy
+        .read(&args, GIT_DEFAULT_TIMEOUT, MAX_GIT_OUTPUT_BYTES)
+        .await;
+    if staged.exit_code != Some(1) {
+        staged.text(&args, redactor)?;
+        return Err(CodeAgentError::Git(
+            "There is no change to commit.".to_string(),
+        ));
+    }
     let name = format!("user.name={AI_COMMIT_AUTHOR_NAME}");
     let email = format!("user.email={AI_COMMIT_AUTHOR_EMAIL}");
-    run_git(
-        repo_path,
+    copy.write(
         &[
             "-c",
             &name,
             "-c",
             &email,
-            "-c",
-            NO_HOOKS_OPTION,
             "commit",
             "--no-verify",
+            "--no-gpg-sign",
             "-m",
             &message,
         ],
-        None,
-        GIT_DEFAULT_TIMEOUT,
         redactor,
     )
     .await?;
@@ -811,9 +767,9 @@ pub async fn commit_changes(
 }
 
 /// Pushes the last commit to `head_branch` of the repository `cloned` came from
-/// (`pushBranch`): to the address OneUptime sent, whatever the tree's own settings say by
-/// now, with no hook of the repository's run and the credentials gone right after. A push
-/// the branch has moved past is refused, never forced.
+/// (`pushBranch`): to the address OneUptime sent, with no hook of the repository's run and
+/// the credentials gone right after. A push the branch has moved past is refused, never
+/// forced.
 pub async fn push_branch(
     spec: &CodeFixRepositorySpec,
     token_info: &CodeFixRepositoryToken,
@@ -828,19 +784,11 @@ pub async fn push_branch(
             "invalid push branch name `{head_branch}`"
         )));
     }
-    let (repo_path, remote_url) = (&cloned.repo_path, cloned.remote_url.as_str());
+    let remote_url = cloned.remote_url.as_str();
     let host_options = guard
         .git_options(remote_url, token_info.code_host.as_ref())
         .await
         .map_err(CodeAgentError::Git)?;
-    run_git(
-        repo_path,
-        &["remote", "set-url", "origin", remote_url],
-        None,
-        GIT_DEFAULT_TIMEOUT,
-        redactor,
-    )
-    .await?;
     let creds = GitCredentialHandle::create(
         cred_parent_dir,
         &token_info.token,
@@ -850,22 +798,11 @@ pub async fn push_branch(
     )?;
     let refspec = format!("HEAD:refs/heads/{head_branch}");
     let mut args: Vec<&str> = host_options.iter().map(String::as_str).collect();
-    args.extend([
-        "-c",
-        NO_HOOKS_OPTION,
-        "push",
-        "--set-upstream",
-        "origin",
-        &refspec,
-    ]);
-    let pushed = run_git(
-        repo_path,
-        &args,
-        Some(creds.env()),
-        GIT_PUSH_TIMEOUT,
-        redactor,
-    )
-    .await;
+    args.extend(["push", "--", remote_url, &refspec]);
+    let pushed = cloned
+        .copy
+        .reach_server(&args, creds.env(), GIT_PUSH_TIMEOUT, redactor)
+        .await;
     drop(creds);
     pushed.map_err(|error| {
         CodeAgentError::Git(describe_remote_failure(
@@ -875,15 +812,13 @@ pub async fn push_branch(
             token_info.code_host.is_some(),
             &error,
         ))
-    })?;
-    Ok(())
+    })
 }
 
 /// `git show` of the last commit with `options` - of `paths` alone, taken as written, when
-/// there are any - without its message. Nothing the tree configured reads the diff for git
-/// (an external diff, a text filter).
+/// there are any - without its message.
 pub(crate) async fn show_last_commit(
-    repo_path: &Path,
+    copy: &WorkingCopy,
     options: &[&str],
     paths: &[&str],
     redactor: &SecretRedactor,
@@ -893,7 +828,6 @@ pub(crate) async fn show_last_commit(
         "show",
         "--no-ext-diff",
         "--no-textconv",
-        "--no-color",
     ];
     args.extend(options);
     args.extend(["--format=", "HEAD"]);
@@ -901,7 +835,7 @@ pub(crate) async fn show_last_commit(
         args.push("--");
         args.extend(paths);
     }
-    Ok(run_git(repo_path, &args, None, GIT_DEFAULT_TIMEOUT, redactor).await?)
+    Ok(copy.read_text(&args, redactor).await?)
 }
 
 #[cfg(test)]

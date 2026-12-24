@@ -23,7 +23,7 @@ use ou_runbook::{
     CodeAgentError, CodeAgentServer, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
     LlmCallOptions, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
     ModelCallFailure, OpenPullRequestRequest, RunnerSandboxConfig, RunnerSandboxDriver,
-    SecretRedactor,
+    SecretRedactor, WorkingCopy,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -275,9 +275,8 @@ async fn run(
     agent: &InHouseCodeAgent,
     workspace: &TempDir,
 ) -> Result<ou_runbook::CodeAgentRunOutcome, CodeAgentError> {
-    agent
-        .run(&context(), workspace.path(), "oneuptime/fix", false)
-        .await
+    let copy = WorkingCopy::open(workspace.path()).await?;
+    agent.run(&context(), &copy, "oneuptime/fix", false).await
 }
 
 #[tokio::test]
