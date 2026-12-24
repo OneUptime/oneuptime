@@ -20,7 +20,7 @@
 # A COPY --from brings files and nothing else, so everything else the
 # release's runtime and enterprise stages set is set again here: the Debian
 # runtime libraries for PostgreSQL tools, CA certificates, numeric nonroot user
-# 65532:65532, the labels the manifest cannot carry, the environment, the
+# 1000:1000, the labels the manifest cannot carry, the environment, the
 # healthcheck, and the entrypoint.
 # Tests/Ops/IronBankApp.test.js holds them to rust/Dockerfile.app, and
 # Scripts/IronBank/PinRelease.js moves the release, its version and its commit
@@ -42,18 +42,18 @@ USER root
 # and libzstd1 for the PostgreSQL 16/17/18 pg_dump and pg_restore binaries
 # copied from the release (PGDG's libpq.so.5 is copied from the release below
 # because Debian 12's libpq5 is PostgreSQL 15 and lacks PG 17/18 symbols); and
-# numeric nonroot 65532:65532 matching rust/Dockerfile.app's distroless
-# nonroot user, with the telemetry write-ahead log's directory
-# (TELEMETRY_WAL_DIR) its own, as there. Iron Bank's pipeline reaches Debian's
-# repositories through its proxy and nothing else.
+# numeric nonroot 1000:1000, the user rust/Dockerfile.app runs as, with the
+# telemetry write-ahead log's directory (TELEMETRY_WAL_DIR) its own, as there.
+# Iron Bank's pipeline reaches Debian's repositories through its proxy and
+# nothing else.
 RUN apt-get update \
     && apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libgssapi-krb5-2 libldap-2.5-0 liblz4-1 libzstd1 \
     && update-ca-certificates \
-    && groupadd --gid 65532 --system nonroot \
-    && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
+    && groupadd --gid 1000 --system nonroot \
+    && useradd --uid 1000 --gid 1000 --system --no-create-home --shell /usr/sbin/nologin nonroot \
     && mkdir -p /var/lib/oneuptime/telemetry-wal \
-    && chown -R 65532:65532 /var/lib/oneuptime \
+    && chown -R 1000:1000 /var/lib/oneuptime \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -86,7 +86,7 @@ WORKDIR /usr/src/app
 
 EXPOSE 3002
 
-USER 65532:65532
+USER 1000:1000
 
 HEALTHCHECK --interval=15s --timeout=10s --start-period=20m --retries=10 \
     CMD ["/usr/local/bin/oneuptime-healthcheck"]

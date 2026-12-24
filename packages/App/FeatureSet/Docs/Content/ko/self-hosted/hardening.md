@@ -13,7 +13,7 @@ OneUptime용 DISA STIG는 없습니다. 이 가이드는 STIG와 SRG 검토가 K
 
 ## 최소 권한으로 컨테이너 실행하기
 
-앱, 워커, 텔레메트리 라이터는 이미지의 `node` 사용자(UID 1000)로 실행됩니다. Kubernetes에 이를 알리고, 이들이 사용하지 않는 것은 빼세요:
+앱, 워커, 텔레메트리 라이터는 UID 1000으로, 프로브는 UID 65532로 실행됩니다. Kubernetes에 이를 알리고, 이들이 사용하지 않는 것은 빼세요:
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 `worker`와 `telemetryWriter`를 실행한다면 그 아래에도 같은 값을 설정하세요. 각 서비스는 자체 `podSecurityContext`와 `containerSecurityContext`를 받으며, 최상위 값은 이를 설정하지 않은 모든 서비스에 적용됩니다. 먼저 자체 어드미션 정책을 적용한 스테이징 클러스터에서 설정을 시험해 보세요.
 
-두 컨테이너는 의도적으로 root로 시작합니다:
+컨테이너 하나는 의도적으로 root로 시작합니다:
 
 | 컨테이너 | 이유 | 제한하는 것 |
 | --- | --- | --- |
-| 프로브 | 각 합성 브라우저 검사를 서로 다른 저권한 사용자로 실행하는데, 그 사용자로 전환할 수 있는 것은 root뿐입니다. | 기본값인 `probeContainerSecurityContext`: 권한 상승 없음, 필요한 여섯 개를 제외한 모든 capability 제거, `RuntimeDefault` seccomp 프로필. |
 | 인그레스 게이트웨이(nginx) | 설치를 제공하는 유일한 진입점입니다. | 네트워크 정책과, 그 네임스페이스에 적용하는 Kubernetes Pod Security 수준. |
 
 ## 트래픽을 경계 안에 유지하기

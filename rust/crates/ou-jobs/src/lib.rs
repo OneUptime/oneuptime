@@ -395,8 +395,8 @@ const RECLAIM_EXHAUSTED_SQL: &str = r#"WITH target AS (
           COALESCE(BOOL_OR("waiting_dedup_key" IS NOT NULL), FALSE) AS "had_dedup"
    FROM expired"#;
 
-/// The columns a job keeps of its failed attempts, beside those
-/// [`PgJobQueue::ensure_schema`] creates `ou_jobs` with: added to a table an
+/// The columns a job keeps of its failed attempts, beside those [`JOB_TABLES`]
+/// creates `ou_jobs` with: added to a table an
 /// earlier release created, nullable and without a default, so adding one
 /// rewrites nothing and the earlier release goes on writing rows without it.
 const JOB_FAILURE_COLUMNS: &[(&str, &str, &str)] = &[
@@ -411,6 +411,114 @@ const JOB_FAILURE_COLUMNS: &[(&str, &str, &str)] = &[
     ("ou_job_dead_letters", "logs", "JSONB"),
     ("ou_job_dead_letters", "options", "JSONB"),
 ];
+
+/// The job queue's tables, in the order they are made: the name of each, with the statement that
+/// makes it.
+const JOB_TABLES: &[(&str, &str)] = &[
+    (
+        "ou_jobs",
+        r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
+        "id" BIGSERIAL PRIMARY KEY NOT NULL,
+        "queue" VARCHAR(100) NOT NULL,
+        "payload" JSONB NOT NULL,
+        "status" VARCHAR(32) NOT NULL DEFAULT 'queued',
+        "priority" INT4 NOT NULL DEFAULT 0,
+        "attempts" INT4 NOT NULL DEFAULT 0,
+        "max_attempts" INT4 NOT NULL DEFAULT 5,
+        "idempotency_key" VARCHAR(200) NULL,
+        "available_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        "locked_by" VARCHAR(128) NULL,
+        "lease_expires_at" TIMESTAMPTZ NULL,
+        "last_error" TEXT NULL,
+        "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )"#,
+    ),
+    (
+        "ou_job_dead_letters",
+        r#"CREATE TABLE IF NOT EXISTS "ou_job_dead_letters" (
+        "id" BIGSERIAL PRIMARY KEY NOT NULL,
+        "original_job_id" BIGINT NOT NULL,
+        "queue" VARCHAR(100) NOT NULL,
+        "payload" JSONB NOT NULL,
+        "attempts" INT4 NOT NULL,
+        "last_error" TEXT NULL,
+        "failed_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )"#,
+    ),
+    (
+        "ou_cron_leases",
+        r#"CREATE TABLE IF NOT EXISTS "ou_cron_leases" (
+        "job_name" VARCHAR(200) PRIMARY KEY NOT NULL,
+        "owner_id" VARCHAR(128) NOT NULL,
+        "lease_expires_at" TIMESTAMPTZ NOT NULL,
+        "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )"#,
+    ),
+    (
+        "ou_scheduled_job_runs",
+        r#"CREATE TABLE IF NOT EXISTS "ou_scheduled_job_runs" (
+        "job_name" VARCHAR(200) PRIMARY KEY NOT NULL,
+        "attempted_at" TIMESTAMPTZ NOT NULL,
+        "outcome" VARCHAR(32) NOT NULL,
+        "started_at" TIMESTAMPTZ NULL,
+        "finished_at" TIMESTAMPTZ NULL,
+        "duration_ms" BIGINT NULL,
+        "succeeded_at" TIMESTAMPTZ NULL,
+        "failed_at" TIMESTAMPTZ NULL,
+        "error" TEXT NULL,
+        "failures_in_a_row" BIGINT NOT NULL DEFAULT 0,
+        "skips_in_a_row" BIGINT NOT NULL DEFAULT 0,
+        "records_processed" BIGINT NULL,
+        "summary" TEXT NULL,
+        "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )"#,
+    ),
+];
+
+/// The indexes of `ou_jobs`, made after its columns ([`JOB_FAILURE_COLUMNS`]), one of which two
+/// of them read.
+const JOB_INDEXES: &[(&str, &str)] = &[
+    // One active job of an idempotency key in each queue.
+    (
+        "idx_ou_jobs_active_idem",
+        r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_ou_jobs_active_idem
+        ON "ou_jobs" ("queue", "idempotency_key")
+        WHERE "idempotency_key" IS NOT NULL AND "status" IN ('queued', 'running')"#,
+    ),
+    // A claim reads its queue's queued jobs in the order it takes them, and the stalled-job
+    // check its queue's running jobs by when their lease lapses: each from an index of those
+    // jobs alone, however many finished ones the table keeps.
+    (
+        "idx_ou_jobs_ready",
+        r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_ready
+        ON "ou_jobs" ("queue", "priority" DESC, "available_at", "id")
+        WHERE "status" = 'queued'"#,
+    ),
+    (
+        "idx_ou_jobs_running",
+        r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_running
+        ON "ou_jobs" ("queue", "lease_expires_at")
+        WHERE "status" = 'running'"#,
+    ),
+    (
+        "idx_ou_jobs_waiting_dedup",
+        r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_ou_jobs_waiting_dedup
+        ON "ou_jobs" ("queue", "waiting_dedup_key")
+        WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'queued'"#,
+    ),
+    (
+        "idx_ou_jobs_running_dedup",
+        r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_running_dedup
+        ON "ou_jobs" ("queue", "waiting_dedup_key")
+        WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'running'"#,
+    ),
+];
+
+/// The statement that adds `column`, one of [`JOB_FAILURE_COLUMNS`], to its table.
+fn add_column_sql((table, column, kind): &(&str, &str, &str)) -> String {
+    format!(r#"ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS "{column}" {kind} NULL"#)
+}
 
 /// The newest `$2` dead letters of queue `$1`, with what each kept.
 const LATEST_DEAD_LETTERS_SQL: &str = r#"SELECT "id", "original_job_id", "queue", "payload"::text AS "payload",
@@ -477,133 +585,45 @@ impl PgJobQueue {
         Self { pool }
     }
 
-    /// Ensures the `ou_jobs`, `ou_job_dead_letters`, and `ou_cron_leases` tables and
-    /// `ou_jobs`' indexes exist (idempotent): its active idempotency keys, its
-    /// queued jobs in the order claims take them (`idx_ou_jobs_ready`), and its
-    /// running jobs by when their lease lapses (`idx_ou_jobs_running`); and the
-    /// columns a failed job keeps, in tables an earlier release created
-    /// (`JOB_FAILURE_COLUMNS`).
+    /// Makes what the job queue lacks in this database: its tables ([`JOB_TABLES`]), the columns
+    /// a failed job keeps in tables an earlier release created ([`JOB_FAILURE_COLUMNS`]), and the
+    /// indexes of `ou_jobs` ([`JOB_INDEXES`]).
+    ///
+    /// What is there is not asked for again: `CREATE INDEX IF NOT EXISTS` locks the table though
+    /// the index is there, which ends an autovacuum of it and holds up every job meanwhile
+    /// (#17011).
     pub async fn ensure_schema(&self) -> Result<(), JobError> {
-        sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
-                "id" BIGSERIAL PRIMARY KEY NOT NULL,
-                "queue" VARCHAR(100) NOT NULL,
-                "payload" JSONB NOT NULL,
-                "status" VARCHAR(32) NOT NULL DEFAULT 'queued',
-                "priority" INT4 NOT NULL DEFAULT 0,
-                "attempts" INT4 NOT NULL DEFAULT 0,
-                "max_attempts" INT4 NOT NULL DEFAULT 5,
-                "idempotency_key" VARCHAR(200) NULL,
-                "available_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                "locked_by" VARCHAR(128) NULL,
-                "lease_expires_at" TIMESTAMPTZ NULL,
-                "last_error" TEXT NULL,
-                "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )"#,
-        )
-        .execute(&self.pool)
-        .await?;
-
-        sqlx::query(
-            r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_ou_jobs_active_idem
-               ON "ou_jobs" ("queue", "idempotency_key")
-               WHERE "idempotency_key" IS NOT NULL AND "status" IN ('queued', 'running')"#,
-        )
-        .execute(&self.pool)
-        .await?;
-
-        // A claim reads its queue's queued jobs in the order it takes them,
-        // and the stalled-job check its queue's running jobs by when their
-        // lease lapses: each from an index of those jobs alone, however many
-        // finished ones the table keeps.
-        sqlx::query(
-            r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_ready
-               ON "ou_jobs" ("queue", "priority" DESC, "available_at", "id")
-               WHERE "status" = 'queued'"#,
-        )
-        .execute(&self.pool)
-        .await?;
-
-        sqlx::query(
-            r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_running
-               ON "ou_jobs" ("queue", "lease_expires_at")
-               WHERE "status" = 'running'"#,
-        )
-        .execute(&self.pool)
-        .await?;
-
-        sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS "ou_job_dead_letters" (
-                "id" BIGSERIAL PRIMARY KEY NOT NULL,
-                "original_job_id" BIGINT NOT NULL,
-                "queue" VARCHAR(100) NOT NULL,
-                "payload" JSONB NOT NULL,
-                "attempts" INT4 NOT NULL,
-                "last_error" TEXT NULL,
-                "failed_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )"#,
-        )
-        .execute(&self.pool)
-        .await?;
-
-        sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS "ou_cron_leases" (
-                "job_name" VARCHAR(200) PRIMARY KEY NOT NULL,
-                "owner_id" VARCHAR(128) NOT NULL,
-                "lease_expires_at" TIMESTAMPTZ NOT NULL,
-                "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )"#,
-        )
-        .execute(&self.pool)
-        .await?;
-
-        sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS "ou_scheduled_job_runs" (
-                "job_name" VARCHAR(200) PRIMARY KEY NOT NULL,
-                "attempted_at" TIMESTAMPTZ NOT NULL,
-                "outcome" VARCHAR(32) NOT NULL,
-                "started_at" TIMESTAMPTZ NULL,
-                "finished_at" TIMESTAMPTZ NULL,
-                "duration_ms" BIGINT NULL,
-                "succeeded_at" TIMESTAMPTZ NULL,
-                "failed_at" TIMESTAMPTZ NULL,
-                "error" TEXT NULL,
-                "failures_in_a_row" BIGINT NOT NULL DEFAULT 0,
-                "skips_in_a_row" BIGINT NOT NULL DEFAULT 0,
-                "records_processed" BIGINT NULL,
-                "summary" TEXT NULL,
-                "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )"#,
-        )
-        .execute(&self.pool)
-        .await?;
-
+        self.make_missing(JOB_TABLES).await?;
         self.add_job_failure_columns().await?;
+        self.make_missing(JOB_INDEXES).await
+    }
 
-        sqlx::query(
-            r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_ou_jobs_waiting_dedup
-               ON "ou_jobs" ("queue", "waiting_dedup_key")
-               WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'queued'"#,
+    /// Runs the statement of each of `relations` this database has none of that name.
+    async fn make_missing(&self, relations: &[(&str, &str)]) -> Result<(), JobError> {
+        let names: Vec<&str> = relations.iter().map(|(name, _)| *name).collect();
+        let there: Vec<String> = sqlx::query_scalar(
+            r#"SELECT c."relname"::text
+               FROM "pg_catalog"."pg_class" c
+               JOIN "pg_catalog"."pg_namespace" n ON n."oid" = c."relnamespace"
+               WHERE n."nspname" = current_schema() AND c."relname" = ANY($1)"#,
         )
-        .execute(&self.pool)
+        .bind(names)
+        .fetch_all(&self.pool)
         .await?;
-
-        sqlx::query(
-            r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_running_dedup
-               ON "ou_jobs" ("queue", "waiting_dedup_key")
-               WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'running'"#,
-        )
-        .execute(&self.pool)
-        .await?;
-
+        for (_, statement) in relations
+            .iter()
+            .filter(|(name, _)| !there.iter().any(|found| found == name))
+        {
+            sqlx::query(sqlx::AssertSqlSafe(*statement))
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(())
     }
 
-    /// Adds each of [`JOB_FAILURE_COLUMNS`] its table lacks. Only a column
-    /// that is missing is added: `ALTER TABLE` waits for every transaction
-    /// on the table and holds up the ones after it, and this runs wherever
-    /// the schema is ensured, workers taking jobs meanwhile.
+    /// Adds each of [`JOB_FAILURE_COLUMNS`] its table lacks. Only a column that is missing is
+    /// added: `ALTER TABLE` waits for every transaction on the table and holds up the ones after
+    /// it, and other servers may be working the queue.
     async fn add_job_failure_columns(&self) -> Result<(), JobError> {
         let present: Vec<(String, String)> = sqlx::query_as(
             r#"SELECT "table_name"::text, "column_name"::text
@@ -613,15 +633,16 @@ impl PgJobQueue {
         )
         .fetch_all(&self.pool)
         .await?;
-        for (table, column, kind) in JOB_FAILURE_COLUMNS {
-            if present.iter().any(|(t, c)| t == table && c == column) {
+        for column in JOB_FAILURE_COLUMNS {
+            if present
+                .iter()
+                .any(|(table, name)| table == column.0 && name == column.1)
+            {
                 continue;
             }
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS "{column}" {kind} NULL"#
-            )))
-            .execute(&self.pool)
-            .await?;
+            sqlx::query(sqlx::AssertSqlSafe(add_column_sql(column)))
+                .execute(&self.pool)
+                .await?;
         }
         Ok(())
     }
@@ -1695,6 +1716,46 @@ fn listener_pool(pool: &PgPool) -> PgPool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Tables that lack nothing are left alone (#17011): `CREATE INDEX IF NOT EXISTS` locks its
+    /// table though the index is there, which ended every autovacuum of the queue's and held up
+    /// all jobs meanwhile. What an earlier release's tables lack is made.
+    #[tokio::test]
+    async fn only_what_the_queues_tables_lack_is_made() -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        for statement in [
+            r#"DROP TABLE "ou_scheduled_job_runs""#,
+            r#"DROP INDEX "idx_ou_jobs_running_dedup""#,
+            r#"ALTER TABLE "ou_job_dead_letters" DROP COLUMN "options""#,
+        ] {
+            sqlx::query(statement).execute(&pool).await?;
+        }
+        queue.ensure_schema().await?;
+        let made: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "relname"::text FROM pg_catalog.pg_class
+               WHERE "relname" IN ('ou_scheduled_job_runs', 'idx_ou_jobs_running_dedup')
+               UNION ALL
+               SELECT "column_name"::text FROM information_schema.columns
+               WHERE "table_name" = 'ou_job_dead_letters' AND "column_name" = 'options'"#,
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(made.len(), 3, "{made:?}");
+
+        // From here on, any statement that would change a table is an error.
+        for statement in [
+            "CREATE FUNCTION refuse() RETURNS event_trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'a schema change: %', tg_tag; END $$",
+            "CREATE EVENT TRIGGER refuse ON ddl_command_start EXECUTE FUNCTION refuse()",
+        ] {
+            sqlx::query(statement).execute(&pool).await?;
+        }
+        queue.ensure_schema().await?;
+        Ok(())
+    }
 
     /// Each job added is counted in `queue.enqueue.count` by how it went, as Node's queue
     /// counted it: added, or deduplicated when a job of its key is already waiting. The

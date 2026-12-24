@@ -8,7 +8,7 @@
 #   App      the Rust `oneuptime` binary runs, `oneuptime-healthcheck` is
 #            present, every bundled PostgreSQL 16/17/18 `pg_dump` and
 #            `pg_restore` links cleanly against PGDG `libpq.so.5` (with
-#            `LD_BIND_NOW=1`), and it runs as nonroot (65532). Full boot
+#            `LD_BIND_NOW=1`), and it runs as nonroot (1000). Full boot
 #            against datastores is also run by Tests/Ops/AppImageRuntime.test.js.
 #   Ingress  nginx loads nginx.conf and its modules (njs links libxml2, which
 #            Iron Bank's nginx image does not install). nginx.conf includes
@@ -41,7 +41,7 @@ App)
 	run /usr/local/bin/oneuptime --version
 	run sh -c 'test -x /usr/local/bin/oneuptime-healthcheck'
 	run sh -c 'set -eu; for major in 16 17 18; do for tool in pg_dump pg_restore; do LD_BIND_NOW=1 "/usr/lib/postgresql/${major}/bin/${tool}" --version; done; done'
-	run sh -c 'test "$(id -u)" = 65532 && echo "runs as nonroot (65532)"'
+	run sh -c 'test "$(id -u)" = 1000 && echo "runs as nonroot (1000)"'
 	;;
 Ingress)
 	run sh -c 'touch /etc/nginx/conf.d/default.conf && nginx -t'

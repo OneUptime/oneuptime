@@ -2520,9 +2520,11 @@ describe("the OpenTelemetry collector pin", () => {
  * The Rust images run as numeric nonroot 65532:65532: Kubernetes checks
  * runAsNonRoot only against a numeric user, so with a name a pod that sets
  * runAsNonRoot: true and no runAsUser is refused ("image has non-numeric
- * user (nonroot), cannot verify user is non-root"). The SIP voice gateway
- * runs as 1000:1000, numeric too: the chart runs it as that user (its
- * `node` preset) and its voices volume belongs to it, as when it ran on Node.js.
+ * user (nonroot), cannot verify user is non-root"). An image whose files on
+ * the host belong to 1000, the user it had on Node.js, runs as 1000:1000,
+ * numeric too: the App (the key files of the hardening guide, #17341), the
+ * resource AI agent (a Ceph keyring) and the SIP voice gateway (its voices
+ * volume).
  */
 describe("the Rust images run as a numeric non-root user", () => {
   const RUST_DOCKERFILES = [
@@ -2535,7 +2537,11 @@ describe("the Rust images run as a numeric non-root user", () => {
     "rust/Dockerfile.runner",
     "rust/Dockerfile.sip-voice-gateway",
   ];
-  const USERS = { "rust/Dockerfile.sip-voice-gateway": "USER 1000:1000" };
+  const USERS = {
+    "rust/Dockerfile.app": "USER 1000:1000",
+    "rust/Dockerfile.resource-ai-agent": "USER 1000:1000",
+    "rust/Dockerfile.sip-voice-gateway": "USER 1000:1000",
+  };
 
   test("every Rust Dockerfile is checked", () => {
     const found = fs
@@ -2552,7 +2558,7 @@ describe("the Rust images run as a numeric non-root user", () => {
   });
 
   test.each(RUST_DOCKERFILES)(
-    "%s runs as 65532:65532, distroless's nonroot user (the SIP voice gateway as 1000:1000)",
+    "%s runs as 65532:65532, distroless's nonroot user, or as the 1000:1000 its files belong to",
     (dockerfile) => {
       const stages = parseStages(read(dockerfile));
       const byName = new Map(

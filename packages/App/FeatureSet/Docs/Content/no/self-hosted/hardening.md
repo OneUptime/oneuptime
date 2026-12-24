@@ -13,7 +13,7 @@ Det finnes ingen DISA STIG for OneUptime. Denne veiledningen følger det STIG- o
 
 ## Kjør containerne med minst mulig rettigheter
 
-Appen, workeren og telemetry writeren kjører som imagets `node`-bruker, UID 1000. Si det til Kubernetes, og ta bort det de aldri bruker:
+Appen, workeren og telemetry writeren kjører som UID 1000, og sonden som UID 65532. Si det til Kubernetes, og ta bort det de aldri bruker:
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 Sett det samme under `worker` og `telemetryWriter` når du kjører dem. Hver tjeneste tar sin egen `podSecurityContext` og `containerSecurityContext`; de på toppnivå gjelder for hver tjeneste som ikke setter noen selv. Prøv innstillingene på en staging-klynge først, med dine egne admission-policyer.
 
-To containere starter som root, med vilje:
+Én container starter som root, med vilje:
 
 | Container | Hvorfor | Hva som begrenser den |
 | --- | --- | --- |
-| Sonde | Den kjører hver syntetiske nettlesersjekk som en egen bruker med lave rettigheter, og bare root kan bytte til en slik bruker. | `probeContainerSecurityContext` som standard: ingen rettighetseskalering, alle Linux-funksjoner fjernet unntatt de seks den trenger, og seccomp-profilen `RuntimeDefault`. |
 | Ingress-gateway (nginx) | Den er det ene inngangspunktet som betjener installasjonen. | Nettverkspolicyene dine og Kubernetes Pod Security-nivået du håndhever i navnerommet dens. |
 
 ## Hold trafikken innenfor sikkerhetsgrensen din

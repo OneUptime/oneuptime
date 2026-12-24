@@ -63,7 +63,7 @@ Boot probe (docker run as the image's own user, no network, no database):
 
 The Rust App image (rust/Dockerfile.app):
   metadata    the same labels, IS_ENTERPRISE_EDITION and ONEUPTIME_EDITION;
-              USER 65532:65532; Docker's health check runs
+              USER 1000:1000; Docker's health check runs
               /usr/local/bin/oneuptime-healthcheck; ONEUPTIME_FILES_ROOT is
               /usr/src
   contents    read from the image's exported filesystem (docker create and
@@ -197,7 +197,7 @@ checks = [
 
 if kind == "rust":
     checks += [
-        ("runs as the nonroot user", config.get("User") == "65532:65532"),
+        ("runs as the nonroot user", config.get("User") == "1000:1000"),
         ("Docker's health check runs /usr/local/bin/oneuptime-healthcheck",
          healthcheck == ["CMD", "/usr/local/bin/oneuptime-healthcheck"]),
         ("ONEUPTIME_FILES_ROOT is /usr/src", env.get("ONEUPTIME_FILES_ROOT") == "/usr/src"),

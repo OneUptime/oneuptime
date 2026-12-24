@@ -2,8 +2,10 @@
 //! on the volume Docker Compose mounts at `TELEMETRY_WAL_DIR`, and a server that starts with
 //! that directory writes it to ClickHouse once ClickHouse is back. Each server keeps its log in
 //! a directory of the volume of its own, and one that starts takes over those no running server
-//! holds.
+//! holds. A server that can write no directory keeps its log in memory (#17341).
 
+#[cfg(target_os = "linux")]
+use crate::support::{compose, image, mounted, on_a_stack_of_its_own, Services};
 use crate::support::{logged, TestResult};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, WalConfig};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
@@ -198,4 +200,41 @@ async fn a_server_that_starts_takes_over_the_logs_no_running_server_holds() -> T
     started.stop().await?;
     three.stop().await?;
     Ok(())
+}
+
+/// In a container whose file system is read-only the Node release started, and so does this one.
+/// Nobody can make a directory in /proc either, which stands in for that here.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_that_can_write_no_directory_starts_and_keeps_its_log_in_memory() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let files = image()?;
+        let name = format!("ou-telemetry-wal-{}", uuid::Uuid::new_v4().simple());
+        let unwritable = format!("/proc/{name}");
+        let env = services.env(&[
+            ("HOST", "oneuptime.example.com"),
+            ("ONEUPTIME_SECRET", concat!("read-only-", "cluster-key")),
+            ("ENCRYPTION_SECRET", concat!("read-only-", "encryption-key")),
+            ("TELEMETRY_WAL_DIR", unwritable.as_str()),
+        ]);
+        let server = compose(&env, files.path(), Vec::new()).await?;
+        mounted(&server).await?;
+        let kept_in = Path::new("/dev/shm").join(&name);
+        assert_eq!(
+            server
+                .routes
+                .otlp_service()
+                .ok_or("the OTLP service runs")?
+                .wal_writer
+                .wal()
+                .config()
+                .dir,
+            kept_in.join("replica-1")
+        );
+        std::fs::remove_dir_all(&kept_in)?;
+        Ok(())
+    })
 }

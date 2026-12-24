@@ -28,7 +28,7 @@ Each pod spec takes its securityContext from one include of
 oneuptime.securityContext.pod, and each container from one of
 oneuptime.securityContext.container:
 
-  {{`{{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.app.podSecurityContext "User" "nonroot" "Indent" 6) }}`}}
+  {{`{{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.app.podSecurityContext "User" "node" "Indent" 6) }}`}}
   {{`{{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.app.containerSecurityContext "Indent" 10) }}`}}
 
   Own      the workload's own context, such as app.podSecurityContext. Set,
@@ -58,12 +58,13 @@ capabilities' add and drop are each kept apart.
 {{- /*
 The user and group each image's processes run as, from the image itself:
 
-  nonroot     OneUptime's Rust App (rust/Dockerfile.app) and Runner
+  nonroot     OneUptime's Rust Home (rust/Dockerfile.oneuptime-home) and Runner
               (rust/Dockerfile.runner) images: numeric nonroot user, 65532.
-  node        OneUptime's Home, test and test-server images (USER node), the
-              E2E image, which starts as root and has the same node user, and
-              the Rust SIP Voice Gateway (rust/Dockerfile.sip-voice-gateway),
-              which keeps the uid and gid its Node.js image ran as, 1000.
+  node        OneUptime's Rust App (rust/Dockerfile.app) and SIP Voice Gateway
+              (rust/Dockerfile.sip-voice-gateway), which keep the uid and gid
+              their Node.js images ran as, 1000, the test and test-server
+              images (USER node), and the E2E image, which starts as root and
+              has the same node user.
   probe       the Rust Probe (rust/Dockerfile.probe), as 65532, with ping's sysctl.
   kubectl     the image the chart's kubectl Jobs run (_kubectl.tpl): the
               Rust Runner's, as 65532.

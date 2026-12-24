@@ -54,8 +54,13 @@ const { readJustifications } = require("../../Scripts/IronBank/NewFindings");
 
 const NAMES = ["App", "Ingress", "Runner", "Probe"];
 
-// Only Ingress runs as root (nginx master binds/renders config); Rust App, Probe, and Runner run as 65532:65532.
-const ROOT = ["Ingress"];
+// Each runs as the user its release runs as. Only Ingress runs as root (nginx master binds/renders config).
+const USERS = {
+  App: "1000:1000",
+  Ingress: "root",
+  Runner: "65532:65532",
+  Probe: "65532:65532",
+};
 const RUST_PROJECTS = ["App", "Runner", "Probe"];
 
 // Their new high and critical findings warn for now; the others' fail the job.
@@ -118,8 +123,8 @@ const ALLOWED_COMMANDS = [
   /^apt-get purge -y --auto-remove( [a-z0-9][a-z0-9.+_-]*)+$/,
   /^update-ca-certificates$/,
   /^setcap cap_net_raw\+p \/usr\/bin\/ping$/,
-  /^groupadd --gid 65532 --system nonroot$/,
-  /^useradd --uid 65532 --gid 65532 --system --no-create-home --shell \/usr\/sbin\/nologin nonroot$/,
+  /^groupadd --gid (\d+) --system nonroot$/,
+  /^useradd --uid (\d+) --gid \1 --system --no-create-home --shell \/usr\/sbin\/nologin nonroot$/,
   /^rm -rf( \/\S+)+$/,
   /^mkdir (-p )?\/\S+$/,
   /^chmod \d+ \/\S+$/,
@@ -133,7 +138,7 @@ const ALLOWED_COMMANDS = [
 
 // What a release's Dockerfile does that its copy repeats as it is.
 const REPEATED =
-  /^(npm config set |ln -s |mkdir \/tmp\/npm$|chmod 2777 \/tmp\/npm$|chown 1000:1000 \/tmp\/npm$|update-ca-certificates$|setcap cap_net_raw\+p \/usr\/bin\/ping$|groupadd --gid 65532 --system nonroot$|useradd --uid 65532 --gid 65532 --system --no-create-home --shell \/usr\/sbin\/nologin nonroot$)/;
+  /^(npm config set |ln -s |mkdir \/tmp\/npm$|chmod 2777 \/tmp\/npm$|chown 1000:1000 \/tmp\/npm$|update-ca-certificates$|setcap cap_net_raw\+p \/usr\/bin\/ping$|groupadd --gid \d+ --system nonroot$|useradd --uid \d+ --gid \d+ --system --no-create-home --shell \/usr\/sbin\/nologin nonroot$)/;
 
 const projects = Object.fromEntries(
   NAMES.map((name) => {
@@ -171,7 +176,7 @@ describe("the Iron Bank projects", () => {
         return {
           project: name,
           image: PinRelease.PROJECTS[name].repository,
-          root: ROOT.includes(name),
+          root: USERS[name] === "root",
           reportOnly: REPORT_ONLY.includes(name),
         };
       }),
@@ -409,10 +414,15 @@ describe.each(NAMES)("IronBank/%s follows Iron Bank's rules", (name) => {
     ]);
   });
 
-  test(`it runs as ${ROOT.includes(name) ? "root, as its release does" : "numeric nonroot 65532:65532"}, from an absolute WORKDIR`, () => {
-    expect(last(project.finalInstructions, "USER")).toBe(
-      ROOT.includes(name) ? "USER root" : "USER 65532:65532",
-    );
+  test(`it runs as ${USERS[name]}, as its release does, from an absolute WORKDIR`, () => {
+    expect(last(project.finalInstructions, "USER")).toBe(`USER ${USERS[name]}`);
+    // The account it makes is the one it runs as.
+    const uid = USERS[name].split(":")[0];
+    for (const command of commands(project.finalInstructions)) {
+      if (/^(groupadd|useradd) /.test(command)) {
+        expect(command).toMatch(new RegExp(`^\\w+ --[gu]id ${uid} `));
+      }
+    }
     for (const workdir of all(project.finalInstructions, "WORKDIR")) {
       expect(workdir).toMatch(/^WORKDIR \//);
     }

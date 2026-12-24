@@ -13,7 +13,7 @@ Det finns ingen DISA STIG för OneUptime. Den här guiden följer det som STIG- 
 
 ## Kör containrarna med minsta behörighet
 
-Appen, arbetaren och telemetriskrivaren körs som avbildningens användare `node`, UID 1000. Tala om det för Kubernetes, och ta bort det som de aldrig använder:
+Appen, arbetaren och telemetriskrivaren körs som UID 1000, och sonden som UID 65532. Tala om det för Kubernetes, och ta bort det som de aldrig använder:
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 Ange samma sak under `worker` och `telemetryWriter` när du kör dem. Varje tjänst tar sin egen `podSecurityContext` och `containerSecurityContext`; de på toppnivå gäller varje tjänst som inte anger några. Prova inställningarna på ett testkluster först, med dina egna admission-policyer.
 
-Två containrar startar som root, med avsikt:
+En container startar som root, med avsikt:
 
 | Container | Varför | Vad som begränsar den |
 | --- | --- | --- |
-| Sond | Den kör varje syntetisk webbläsarkontroll som en annan användare med låg behörighet, och bara root kan byta till en sådan. | `probeContainerSecurityContext` som standard: ingen eskalering av behörighet, alla capabilities borttagna utom de sex den behöver, och seccomp-profilen `RuntimeDefault`. |
 | Ingressgateway (nginx) | Den är den enda ingångspunkten som betjänar installationen. | Dina nätverkspolicyer och den Kubernetes Pod Security-nivå som du tillämpar på dess namnrymd. |
 
 ## Håll trafiken innanför din säkerhetsgräns

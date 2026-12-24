@@ -121,7 +121,7 @@ spec:
         spec:
           serviceAccountName: {{ $name }}
           restartPolicy: Never
-          {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "User" "nonroot" "Indent" 10) }}
+          {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "User" "node" "Indent" 10) }}
           nodeSelector:
             {{- include "oneuptime.nodeSelector" $.Values.nodeSelector | nindent 12 }}
           {{- with $.Values.tolerations }}
