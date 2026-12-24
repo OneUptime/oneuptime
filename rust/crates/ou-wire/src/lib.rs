@@ -5,11 +5,13 @@
 //! - Pagination envelopes (`ListData`) and wire header sanitizers
 //! - Whole numbers, however a body writes them ([`numbers`])
 //! - The key that active hours name their type under ([`restriction_type`])
+//! - The bytes of a file, held as text and sent as numbers ([`held_bytes`])
 //! - Stored JSON: made so that PostgreSQL takes it, and read back however deep it nests
 //!   ([`stored_json`])
 
 pub mod codec;
 pub mod error;
+pub mod held_bytes;
 pub mod numbers;
 pub mod object_type;
 pub mod pagination;
@@ -22,6 +24,9 @@ pub use error::{
     build_error_response, is_empty_error_phrase, is_valid_http_status, to_error_reference,
     with_server_error_reference, ErrorField, ExceptionCode, WireErrorResponse,
     UNEXPLAINED_SERVER_ERROR,
+};
+pub use held_bytes::{
+    bytes_of_buffer, hold_bytes, length_of_held_bytes, read_holding_bytes, AsSent,
 };
 pub use numbers::{read_whole_numbers, whole_number, whole_numbers_in_json};
 pub use object_type::ObjectType;

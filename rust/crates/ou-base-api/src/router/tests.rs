@@ -15,6 +15,7 @@ use ou_db_pg::{
     InMemoryPgExecutor, PermissionScope, PlanType, RbacEngine, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
 };
+use ou_schema_ir::find_pg_table;
 use tower::ServiceExt as _;
 
 const P1: &str = "11111111-1111-4111-8111-111111111111";
@@ -1808,6 +1809,38 @@ fn a_nested_body_takes_as_much_memory_as_a_flat_one() -> Result<(), Box<dyn std:
     let taken = ou_testkit::most_memory_kb()? - before;
     assert!(taken < 100_000, "{taken} kB");
     assert_eq!(serde_json::to_string(&read)?, body);
+    Ok(())
+}
+
+/// The bytes of a file are held as text, and not as a value for each.
+#[test]
+fn an_upload_is_read_in_little_more_memory_than_its_file() -> Result<(), Box<dyn std::error::Error>>
+{
+    let file = |bytes: Value| json!({ "data": { "name": "a.bin", "file": bytes } });
+    let bytes = vec![200_u8; 3_000_000];
+    let numbers = vec!["200"; bytes.len()].join(",");
+    let sent = format!(r#"{{"_type":"Buffer","value":{{"type":"Buffer","data":[{numbers}]}}}}"#);
+    drop(numbers);
+    let body = Bytes::from(format!(r#"{{"data":{{"name":"a.bin","file":{sent}}}}}"#));
+    drop(sent);
+    let table = find_pg_table("File").ok_or("File")?;
+    #[cfg(target_os = "linux")]
+    let before = ou_testkit::most_memory_kb()?;
+
+    let read = parse_record_body(table, &body)?;
+
+    #[cfg(target_os = "linux")]
+    {
+        let taken = ou_testkit::most_memory_kb()? - before;
+        assert!(taken < 40_000, "{taken} kB");
+    }
+    assert_eq!(Value::Object(read), file(ou_wire::hold_bytes(&bytes)));
+
+    // Everywhere else a body stands as it was sent.
+    let label = find_pg_table("Label").ok_or("Label")?;
+    let sent = r#"{"data":{"file":{"_type":"Buffer","value":{"type":"Buffer","data":[1,2]}}}}"#;
+    let read = parse_record_body(label, &Bytes::from(sent))?;
+    assert_eq!(serde_json::to_string(&read)?, sent);
     Ok(())
 }
 
