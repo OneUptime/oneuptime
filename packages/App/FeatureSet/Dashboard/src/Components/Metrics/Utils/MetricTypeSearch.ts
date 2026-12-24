@@ -4,6 +4,7 @@ import MetricTypeSearch, {
   METRIC_TYPE_SELECT,
 } from "./MetricTypeReads";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import { MutableRefObject, useEffect, useRef, useState } from "react";
 
 /*
@@ -143,9 +144,7 @@ export function useHeldMetricType(data: {
   isEnabled?: boolean | undefined;
 }): MetricType | undefined {
   const [held, setHeld] = useState<MetricType | undefined>(undefined);
-  const isKnown: boolean = data.known.some((metric: MetricType): boolean => {
-    return metric.name === data.name;
-  });
+  const isKnown: boolean = Boolean(findMetricType(data.known, data.name));
   const isEnabled: boolean = data.isEnabled !== false;
 
   useEffect(() => {

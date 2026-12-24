@@ -8,7 +8,7 @@
  *
  * A monitor keeps its metric's name as it was written, which one made by the
  * API or by Terraform may have in any case. It is read by this name, by the
- * server (ou-model-hooks, stored_metric_name.rs) and by the charts here.
+ * server (ou-model-hooks, metric_name.rs) and by the charts here.
  */
 const STORED_AS_NAMED: Array<string> = ["oneuptime.", "custom.monitor."];
 

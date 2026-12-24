@@ -18,6 +18,7 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import {
   SLO_METRIC_FILTER_MAX_LENGTH,
   SLO_METRIC_NAME_MAX_LENGTH,
@@ -165,11 +166,7 @@ const useHeldSloMetricType: (data: {
   metricTypes: Array<MetricType> | null;
 }): MetricType | undefined => {
   const [held, setHeld] = useState<MetricType | undefined>(undefined);
-  const isKnown: boolean = (data.metricTypes || []).some(
-    (metricType: MetricType): boolean => {
-      return metricType.name === data.name;
-    },
-  );
+  const isKnown: boolean = Boolean(findMetricType(data.metricTypes, data.name));
   const isRead: boolean = data.metricTypes !== null;
 
   useEffect(() => {
@@ -442,11 +439,8 @@ export const SloMetricUnitHint: FunctionComponent<SloMetricUnitHintProps> = (
   });
 
   const unit: string =
-    (
-      (metricTypes || []).find((metricType: MetricType): boolean => {
-        return metricType.name === props.metricName;
-      }) || heldMetricType
-    )?.unit || "";
+    (findMetricType(metricTypes, props.metricName) || heldMetricType)?.unit ||
+    "";
 
   if (!unit.trim()) {
     return null;
