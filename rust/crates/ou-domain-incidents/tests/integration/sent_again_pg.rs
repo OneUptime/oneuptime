@@ -659,11 +659,15 @@ async fn send_ada_a_test_page(w: &OnCallWorld) -> TestResult {
         Arc::new(SystemClock),
         IncidentsSharedParts::in_process(),
     );
+    let test = json!({
+        "userId": ADA, "recordKind": "Incident",
+        "severityId": Kind::Incident.severity(Severity::Critical),
+    });
     let request = Request::post("/on-call-test-page/page-person")
         .header(HEADER_PROJECT_ID, PROJECT.to_string())
         .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json")
-        .body(Body::from(json!({ "userId": ADA }).to_string()))?;
+        .body(Body::from(test.to_string()))?;
     let answer = ou_domain_incidents::build_router(state)
         .oneshot(request)
         .await?;

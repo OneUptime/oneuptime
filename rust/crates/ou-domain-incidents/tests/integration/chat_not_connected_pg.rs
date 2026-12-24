@@ -164,7 +164,7 @@ async fn a_test_page_to_a_chat_that_is_not_connected_says_where_to_connect_it() 
     let (slack, mut messages) = slack().await?;
     let who = (project, ada, team);
     let ada_signed_in = Ada::signed_in(&pool, slack.clone(), who)?;
-    let to_page = json!({ "userId": ada, "severityId": severity });
+    let to_page = json!({ "userId": ada, "recordKind": "Incident", "severityId": severity });
     let page = ada_signed_in
         .asks("POST", "/on-call-test-page/page-person", to_page.clone())
         .await?;

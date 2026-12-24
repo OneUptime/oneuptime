@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::fmt;
+use uuid::Uuid;
 
 // ============================================================================
 // Wave 3 Storage Trait & In-Memory Reference Implementation
@@ -284,6 +285,16 @@ impl IncidentsStore for InMemoryIncidentsStore {
 
     async fn upsert_project(&self, mut project: ProjectRecord) -> Result<(), DomainError> {
         project.id = project.id.to_lowercase();
+        // A project has severities from the start.
+        for (kind, severities) in [
+            ("Incident", &self.incident_severities),
+            ("Alert", &self.alert_severities),
+        ] {
+            if !severities.read().contains_key(&project.id) {
+                let id = Uuid::new_v4().to_string();
+                self.seed_project_severity(&project.id, kind, &id, "Critical");
+            }
+        }
         self.projects.write().insert(project.id.clone(), project);
         Ok(())
     }

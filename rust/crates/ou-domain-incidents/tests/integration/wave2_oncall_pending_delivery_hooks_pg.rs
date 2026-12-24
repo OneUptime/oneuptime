@@ -1413,6 +1413,17 @@ async fn live_notifications_all_channels_and_record_kinds_delivery_pg() -> TestR
         .bind(i_opt).bind(a_opt).bind(ie_opt).bind(ae_opt)
         .bind(Some(seed.user_id)).bind(page_msg).bind(page_again).bind(is_obs)
         .execute(&pool).await?;
+        if ev_type == "Test Page" {
+            sqlx::query(
+                r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                   SET "testPageRecordKind" = 'Incident', "testPageSeverityId" = $2
+                   WHERE "_id" = $1"#,
+            )
+            .bind(run_id)
+            .bind(seed.inc_sev_id)
+            .execute(&pool)
+            .await?;
+        }
         sqlx::query(
             r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline"
                ("_id", version, "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyEscalationRuleId", "userNotificationEventType", status, "statusMessage", "isAcknowledged", "isNextInRotation", "alertSentToUserId")
