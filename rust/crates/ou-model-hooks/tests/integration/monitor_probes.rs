@@ -1,8 +1,15 @@
 //! A monitor says whether a probe checks it - "No probes are enabled on this monitor", or every
 //! probe on it went away - and says it again whenever a probe is added to it, switched on or off
 //! on it, or taken off it (Node's `MonitorProbeService` and `MonitorService`).
+//!
+//! What a probe's last check shows the people who may read it, and how it hears of a
+//! "Test Monitor" run.
 
-use serde_json::{json, Value};
+use ou_cache::CacheBackend;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::InteractionProps;
+use ou_model_hooks::probe_pending_work::{feature, key_for, ProbePendingWork};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::support::{refusal, TestResult, World};
@@ -217,5 +224,151 @@ async fn a_probe_that_goes_away_is_said_by_the_monitors_only_it_checks() -> Test
         assert_eq!(world.says(alone).await?, says, "{connection}");
         assert_eq!(world.says(shared).await?, CHECKED, "{connection}");
     }
+    Ok(())
+}
+
+/// The one step of a monitor of an API, its token by the name of the secret.
+const STEP: &str = "0b7f5a66-52a8-4a87-9d3b-0a7c5f0e7a01";
+
+impl World {
+    /// The `columns` of a probe's row as `props` reads them.
+    async fn last_check(
+        &self,
+        row: Uuid,
+        columns: &[&str],
+        props: &InteractionProps,
+    ) -> TestResult<Map<String, Value>> {
+        let query = Map::from_iter([("_id".to_string(), json!(row))]);
+        let select = Map::from_iter(columns.iter().map(|name| (name.to_string(), json!(true))));
+        let table = find_table(ROW).ok_or("no MonitorProbe table")?;
+        let found = self
+            .svc
+            .find_by(table, query, Some(&select), None, 0, 10, props, false)
+            .await?;
+        Ok(found.rows.into_iter().next().ok_or("nothing is read")?)
+    }
+}
+
+/// A probe's last check is stored as the probe sent it, by this server and by the one before it:
+/// probe agreement judges it again. Everybody else reads what the monitor's logs keep of it.
+#[tokio::test]
+async fn a_probes_last_check_hides_credentials_and_customers_data_from_every_reader() -> TestResult
+{
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let monitor = world.add_monitor("API").await?;
+    let url = "https://{{monitorSecrets.Host}}/v1/me?env=live&token={{monitorSecrets.Token}}";
+    let steps = json!({"_type": "MonitorSteps", "value": {"monitorStepsInstanceArray": [{
+        "_type": "MonitorStep",
+        "value": {"id": STEP, "monitorDestination": {"_type": "URL", "value": url}},
+    }]}});
+    let root = InteractionProps::root_no_hooks();
+    let steps = json!({"monitorSteps": steps});
+    world.update("Monitor", &[monitor], steps, &root).await?;
+    let probe = world.add_probe("connected", false).await?;
+    let sent = json!({
+        "monitorStepId": {"_type": "ObjectID", "value": STEP},
+        "monitorDestination": {
+            "_type": "URL", "value": "https://api.example.com/v1/me?env=live&token=abc&key=secret123",
+        },
+        "isOnline": true, "responseCode": 200,
+        "responseHeaders": {
+            "content-type": "application/json", "set-cookie": "sid=abcdef0123456789; Path=/",
+            "authorization": "Bearer abc.def.ghi",
+        },
+        "responseBody": {
+            "access_token": "tok_live_1234567890",
+            "user": {"email": "jane.customer@example.com", "phone": "+1 555 0100", "plan": "free"},
+        },
+    });
+    let mut stored = world.on(monitor, probe);
+    stored["lastMonitoringLog"] = json!({STEP: sent, "taken-off": sent});
+    let row = world.insert(ROW, stored.clone()).await?;
+
+    let mut seen = sent.clone();
+    seen["monitorDestination"] =
+        json!("https://{{monitorSecrets.Host}}/v1/me?env=live&token=[REDACTED]");
+    seen["responseHeaders"]["set-cookie"] = json!("[REDACTED]");
+    seen["responseHeaders"]["authorization"] = json!("[REDACTED]");
+    seen["responseBody"]["access_token"] = json!("[REDACTED]");
+    seen["responseBody"]["user"]["email"] = json!("[REDACTED]");
+    seen["responseBody"]["user"]["phone"] = json!("[REDACTED]");
+    let mut of_no_step = seen.clone();
+    of_no_step["monitorDestination"] =
+        json!("https://api.example.com/v1/me?env=live&token=[REDACTED]&key=[REDACTED]");
+    let seen = json!({STEP: seen, "taken-off": of_no_step});
+
+    let viewer = world.as_person(world.add_member("grace").await?, "Viewer");
+    let mut viewing_key = world.as_api_key();
+    viewing_key.user_tenant_access_permission = viewer.user_tenant_access_permission.clone();
+    let readers = [
+        viewer.clone(),
+        viewing_key,
+        world.as_owner(),
+        world.as_api_key(),
+    ];
+    for reader in &readers {
+        let read = world
+            .last_check(row, &["lastMonitoringLog"], reader)
+            .await?;
+        assert_eq!(read["lastMonitoringLog"], seen);
+        // The monitor is read to know what to hide, and told only to those who ask for it.
+        assert_eq!(read.get("monitorId"), None);
+        let asked = ["monitorId", "lastMonitoringLog"];
+        let read = world.last_check(row, &asked, reader).await?;
+        assert_eq!(read["lastMonitoringLog"], seen);
+        assert_eq!(read["monitorId"], json!(monitor));
+    }
+
+    // OneUptime itself reads the check as it came.
+    let root = InteractionProps::root();
+    let read = world.last_check(row, &["lastMonitoringLog"], &root).await?;
+    assert_eq!(read["lastMonitoringLog"], stored["lastMonitoringLog"]);
+
+    // Of a monitor that is no longer there nobody knows whether it keeps the content.
+    sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+        .bind(monitor)
+        .execute(&world.pool)
+        .await?;
+    let read = world
+        .last_check(row, &["lastMonitoringLog"], &viewer)
+        .await?;
+    let check = &read["lastMonitoringLog"][STEP];
+    assert_eq!(check["isResponseContentOmitted"], true, "{check}");
+    assert_eq!(check.get("responseBody"), None, "{check}");
+    assert_eq!(check.get("responseHeaders"), None, "{check}");
+    Ok(())
+}
+
+/// "Test Monitor" is run within seconds: its probe is told at once that a test waits, instead of
+/// finding it at its next poll up to a minute later.
+#[tokio::test]
+async fn a_probe_is_told_of_a_monitor_test_as_soon_as_it_is_made() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let (probe, another) = (
+        world.add_probe("connected", false).await?,
+        world.add_probe("connected", false).await?,
+    );
+    let test = |steps: usize| {
+        let steps = vec![json!({"_type": "MonitorStep", "value": {}}); steps];
+        let steps = json!({"_type": "MonitorSteps", "value": {"monitorStepsInstanceArray": steps}});
+        json!({"projectId": world.project, "probeId": probe, "monitorType": "API", "monitorSteps": steps})
+    };
+    let is_told = async |probe: Uuid| -> TestResult<bool> {
+        let hint = world.cache.get(&key_for(&probe.to_string())).await?;
+        let hint = hint.as_deref().and_then(ProbePendingWork::from_json_str);
+        Ok(hint.is_some_and(|hint| hint.flags.get(feature::MONITOR_TESTS) == Some(&true)))
+    };
+
+    // One that is refused is no work.
+    let refused = world
+        .create("MonitorTest", test(101), &world.as_owner())
+        .await;
+    assert!(refusal(refused).contains("steps"));
+    assert!(!is_told(probe).await?);
+    world
+        .create("MonitorTest", test(1), &world.as_owner())
+        .await?;
+    assert!(is_told(probe).await?);
+    assert!(!is_told(another).await?);
     Ok(())
 }

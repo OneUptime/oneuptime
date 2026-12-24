@@ -29,6 +29,7 @@ mod on_call_rules;
 mod oncall_schedule_layers;
 mod owner_feeds;
 mod owner_picks;
+mod public_note_notifications;
 mod r3_t2_hooks;
 mod r3_t9_hooks;
 mod resource_ai_access;

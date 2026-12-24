@@ -100,23 +100,6 @@ pub(super) fn build_agreed_verdict(
     }
 }
 
-/// Extracts the configured destination string (URL / Hostname / IP) on `step`
-/// so stored check evidence preserves `{{monitorSecrets.*}}` templates instead
-/// of leaking resolved destination secrets.
-pub(super) fn configured_destination_of_step(step: &Map<String, Value>) -> Option<String> {
-    let dest = step.get("monitorDestination")?;
-    match dest {
-        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        Value::Object(obj) => obj
-            .get("value")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
-        _ => None,
-    }
-}
-
 pub(super) fn step_position(steps: &Value, current_step: &Map<String, Value>) -> (usize, usize) {
     let list: Vec<&Map<String, Value>> = steps
         .pointer("/value/monitorStepsInstanceArray")

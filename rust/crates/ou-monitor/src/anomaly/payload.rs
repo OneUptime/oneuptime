@@ -4,15 +4,14 @@
 use super::hour_baseline::{BaselineWindow, HourBaseline, JudgedHour};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
-/// The field of a metric check, and of each of its series, with a list of [`QueryBaseline`].
-pub(crate) const METRIC_BASELINES: &str = "metricBaselines";
-
-/// The field of a Logs or Traces check with a list of its `CountBaseline`s, and the one of an
-/// Exceptions check with a list of its `ExceptionBaseline`s.
-pub(crate) const COUNT_BASELINES: &str = "countBaselines";
-pub(crate) const EXCEPTION_BASELINES: &str = "exceptionBaselines";
+/// The fields they are in: lists of [`QueryBaseline`] for a metric check and for each of its
+/// series, of `CountBaseline` for a Logs or Traces check, and of `ExceptionBaseline` for an
+/// Exceptions check.
+pub(crate) use crate::evidence_redaction::{
+    COUNT_BASELINES, EXCEPTION_BASELINES, METRIC_BASELINES,
+};
 
 /// What is normal for a query of a metric step in one of the hours its data points are in.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -45,22 +44,10 @@ pub(crate) fn add_baselines<T: Serialize>(check: &mut Value, field: &str, baseli
     }
 }
 
-/// Takes them out of a check that is to be kept.
-pub(crate) fn remove_baselines(check: &mut Map<String, Value>) {
-    for field in [METRIC_BASELINES, COUNT_BASELINES, EXCEPTION_BASELINES] {
-        check.remove(field);
-    }
-    let series = check.get_mut("seriesBreakdown");
-    for series in series.and_then(Value::as_array_mut).into_iter().flatten() {
-        if let Some(series) = series.as_object_mut() {
-            series.remove(METRIC_BASELINES);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evidence_redaction::to_stored_check;
     use chrono::NaiveDate;
 
     #[test]
@@ -104,9 +91,9 @@ mod tests {
         for unreadable in [json!({}), json!({ METRIC_BASELINES: "none" })] {
             assert!(baselines_of::<QueryBaseline>(&unreadable, METRIC_BASELINES).is_empty());
         }
-        if let Some(check) = check.as_object_mut() {
-            remove_baselines(check);
+        for field in [COUNT_BASELINES, EXCEPTION_BASELINES] {
+            add_baselines(&mut check, field, &[baseline]);
         }
-        assert_eq!(check, without);
+        assert_eq!(to_stored_check(&check, None, None, true, true), without);
     }
 }

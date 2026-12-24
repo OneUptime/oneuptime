@@ -7,14 +7,14 @@
 //! - On update: rejects clearing `probeId`, rejects duplicate `(monitorId, probeId)` when
 //!   switching probes, resets `lastMonitoringLog`/`lastCheckTimes`/`lastPingAt`/`nextPingAt`
 //!   when `probeId` changed, and sets `nextPingAt = now` when re-enabled (`isEnabled = true`).
-//! - On find success: redacts response/request bodies and headers inside `lastMonitoringLog` for
-//!   non-root callers when the monitor's `keepResponseContent` is `false`.
+//! - On find success: everybody but OneUptime itself reads `lastMonitoringLog` as the monitor's
+//!   logs would keep it, whichever server stored it. It is stored as the probe sent it, for probe
+//!   agreement judges it again.
 //! - On create/update success: records a probe pending-work hint in Valkey (`deps.cache`).
 //! - On create/update/delete success: the monitor says again whether a probe checks it
 //!   ([`refresh_probe_flags`]).
 
 use crate::deps::HookCache;
-use crate::js;
 use crate::probe_pending_work;
 use crate::service_references::table_named;
 use async_trait::async_trait;
@@ -24,6 +24,7 @@ use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgRow, PgService, UpdateBy,
 };
+use ou_monitor_text::evidence_redaction::redact_last_checks;
 use ou_schema_ir::find_pg_table;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -56,13 +57,6 @@ pub const PROBEABLE_MONITOR_TYPES: &[&str] = &[
 
 /// The answer to a probe a monitor has already.
 const PROBE_ALREADY_ADDED: &str = "Probe is already added to this monitor.";
-
-const REDACTED_MONITOR_LOG_FIELDS: &[&str] = &[
-    "responseBody",
-    "requestBody",
-    "responseHeaders",
-    "requestHeaders",
-];
 
 /// The monitor a monitor probe's row belongs to.
 fn monitor_of(row: &PgRow) -> Option<Uuid> {
@@ -211,36 +205,54 @@ async fn write_changed_probe_flags(
     Ok(())
 }
 
-fn redact_log_entry(map: &mut Map<String, Value>) {
-    let mut removed_any = false;
-    for field in REDACTED_MONITOR_LOG_FIELDS {
-        if map.remove(*field).is_some() {
-            removed_any = true;
-        }
-    }
-    if removed_any {
-        map.insert("isResponseContentOmitted".to_string(), Value::Bool(true));
-    }
+/// What a monitor says of how its last checks are shown.
+struct LastChecksMonitor {
+    keeps_response_content: bool,
+    steps: Value,
 }
 
-/// Redacts request/response bodies and headers inside `lastMonitoringLog` (which is keyed by
-/// monitor step ID, or may carry fields directly) and marks `isResponseContentOmitted = true`.
-fn redact_monitoring_log(value: &mut Value) {
-    let Some(outer) = value.as_object_mut() else {
-        return;
-    };
+/// The monitors of `ids`, for [`redact_last_checks`] to go by.
+async fn monitors_of_last_checks(
+    service: &PgService,
+    ids: BTreeSet<Uuid>,
+) -> Result<HashMap<Uuid, LastChecksMonitor>, DbError> {
+    let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    let query = Map::from_iter([(
+        "_id".to_string(),
+        json!({"_type": "Includes", "value": ids}),
+    )]);
+    let select = ["_id", "keepResponseContent", "monitorSteps"]
+        .map(|column| (column.to_string(), Value::Bool(true)));
+    let found = service
+        .find_by(
+            table_named("Monitor")?,
+            query,
+            Some(&Map::from_iter(select)),
+            None,
+            0,
+            ou_wire::LIMIT_MAX,
+            &InteractionProps::root_no_hooks(),
+            false,
+        )
+        .await?;
+    let monitors = found.rows.into_iter().filter_map(|mut row| {
+        let id = Uuid::parse_str(row.get("_id")?.as_str()?).ok()?;
+        let monitor = LastChecksMonitor {
+            // It does, unless that was switched off.
+            keeps_response_content: row.get("keepResponseContent") != Some(&Value::Bool(false)),
+            steps: row.remove("monitorSteps").unwrap_or_default(),
+        };
+        Some((id, monitor))
+    });
+    Ok(monitors.collect())
+}
 
-    let has_top_level_sensitive = REDACTED_MONITOR_LOG_FIELDS
-        .iter()
-        .any(|f| outer.contains_key(*f));
-    if has_top_level_sensitive {
-        redact_log_entry(outer);
-    }
-
-    for entry in outer.values_mut() {
-        if let Some(step_obj) = entry.as_object_mut() {
-            redact_log_entry(step_obj);
-        }
+/// Whether a row holds a check to mask.
+fn holds_last_checks(row: &PgRow) -> bool {
+    match row.get("lastMonitoringLog") {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(checks)) => !checks.is_empty(),
+        Some(_) => true,
     }
 }
 
@@ -586,69 +598,18 @@ impl ModelHooks for MonitorProbeHooks {
             .get::<MonitorProbeFindCarry>()
             .is_some_and(|c| c.added_monitor_id);
 
-        let monitor_ids: BTreeSet<String> = rows
-            .iter()
-            .filter(|row| row.get("lastMonitoringLog").is_some_and(|v| !v.is_null()))
-            .filter_map(|row| {
-                row.get("monitorId")
-                    .and_then(Value::as_str)
-                    .map(js::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_ascii_lowercase())
-            })
-            .collect();
-
-        if !monitor_ids.is_empty() {
-            if let Some(monitor_table) = find_pg_table("Monitor") {
-                let ids_vec: Vec<String> = monitor_ids.into_iter().collect();
-                let mut query = Map::new();
-                query.insert(
-                    "_id".to_string(),
-                    json!({ "_type": "Includes", "value": ids_vec }),
-                );
-                let select = Map::from_iter([
-                    ("_id".to_string(), Value::Bool(true)),
-                    ("keepResponseContent".to_string(), Value::Bool(true)),
-                ]);
-                let found = ctx
-                    .service
-                    .find_by(
-                        monitor_table,
-                        query,
-                        Some(&select),
-                        None,
-                        0,
-                        ou_wire::LIMIT_MAX,
-                        &InteractionProps::root_no_hooks(),
-                        false,
-                    )
-                    .await?;
-
-                let mut keep_by_monitor: HashMap<String, bool> = HashMap::new();
-                for m in &found.rows {
-                    if let Some(id) = m.get("_id").and_then(Value::as_str) {
-                        let keep = m
-                            .get("keepResponseContent")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true);
-                        keep_by_monitor.insert(id.to_ascii_lowercase(), keep);
-                    }
-                }
-
-                for row in &mut rows {
-                    let monitor_id = row
-                        .get("monitorId")
-                        .and_then(Value::as_str)
-                        .map(|s| s.to_ascii_lowercase());
-                    let should_redact = monitor_id
-                        .as_deref()
-                        .and_then(|id| keep_by_monitor.get(id))
-                        .is_some_and(|keep| !*keep);
-                    if should_redact {
-                        if let Some(log_val) = row.get_mut("lastMonitoringLog") {
-                            redact_monitoring_log(log_val);
-                        }
-                    }
+        let with_checks = || rows.iter().filter(|row| holds_last_checks(row));
+        if with_checks().next().is_some() {
+            let ids = with_checks().filter_map(monitor_of).collect();
+            let monitors = monitors_of_last_checks(ctx.service, ids).await?;
+            for row in rows.iter_mut().filter(|row| holds_last_checks(row)) {
+                let monitor = monitor_of(row).and_then(|id| monitors.get(&id));
+                // Of a monitor that is not there nobody knows the switch: no content is shown.
+                let (steps, keeps) = monitor.map_or((&Value::Null, false), |monitor| {
+                    (&monitor.steps, monitor.keeps_response_content)
+                });
+                if let Some(checks) = row.get_mut("lastMonitoringLog") {
+                    *checks = redact_last_checks(checks, steps, keeps);
                 }
             }
         }

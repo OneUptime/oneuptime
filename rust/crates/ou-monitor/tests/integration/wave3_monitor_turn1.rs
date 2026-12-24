@@ -1391,12 +1391,15 @@ async fn issue_14050_telemetry_exceptions_formulas_promql_queued_sweep_and_monit
 }
 
 // ============================================================================
-// #14053 — Multi-Probe Body/Header Agreement with keepResponseContent = false
+// #14053 — Multi-Probe Body/Header Agreement, with and without keepResponseContent
 // ============================================================================
 
+/// Probes agree on what the site answered, which is kept as it came: readers of the last check
+/// see an address or a credential in it masked (#17162), the criteria do not.
 #[tokio::test]
-async fn issue_14053_multi_probe_body_header_agreement_with_keep_response_content_false(
+async fn issue_14053_multi_probe_body_header_agreement_whether_responses_are_kept_or_not(
 ) -> TestResult {
+    const BODY: &str = "scheduled maintenance: mail ops@example.com";
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
@@ -1443,7 +1446,7 @@ async fn issue_14053_multi_probe_body_header_agreement_with_keep_response_conten
                                     "changeMonitorStatus": true,
                                     "monitorStatusId": seeded.offline_status_id.to_string(),
                                     "filters": [
-                                        {"checkOn": "Response Body", "filterType": "Contains", "value": "maintenance"},
+                                        {"checkOn": "Response Body", "filterType": "Contains", "value": "mail ops@example.com"},
                                         {"checkOn": "Response Header Value", "filterType": "Contains", "value": "degraded"}
                                     ]
                                 }
@@ -1455,20 +1458,21 @@ async fn issue_14053_multi_probe_body_header_agreement_with_keep_response_conten
         }
     });
 
-    let monitor_id = insert_monitor(
-        &pool,
-        &store_mem,
-        &seeded,
-        "Redacted Multi-Probe API",
-        "API",
-        steps,
-        false,
-        Some(2),
-    )
-    .await?;
+    for keep_response_content in [false, true] {
+        let monitor_id = insert_monitor(
+            &pool,
+            &store_mem,
+            &seeded,
+            "Redacted Multi-Probe API",
+            "API",
+            steps.clone(),
+            keep_response_content,
+            Some(2),
+        )
+        .await?;
 
-    for pid in [probe_1, probe_2] {
-        sqlx::query(
+        for pid in [probe_1, probe_2] {
+            sqlx::query(
             r#"INSERT INTO "MonitorProbe" ("_id", "version", "projectId", "monitorId", "probeId", "isEnabled")
                VALUES ($1, 1, $2, $3, $4, true)"#,
         )
@@ -1478,63 +1482,78 @@ async fn issue_14053_multi_probe_body_header_agreement_with_keep_response_conten
         .bind(pid)
         .execute(&pool)
         .await?;
-    }
+        }
 
-    let now = Utc::now();
-    let r1 = evaluator
-        .evaluate_probe_response(
-            &json!({
-                "monitorId": monitor_id.to_string(),
-                "probeId": probe_1.to_string(),
-                "monitorStepId": "step-body-1",
-                "isOnline": true,
-                "responseCode": 200,
-                "responseBody": "scheduled maintenance in progress",
-                "responseHeaders": {"x-status": "degraded"},
-                "monitoredAt": now.to_rfc3339()
-            }),
-            now,
-        )
-        .await?;
-    assert!(
-        r1.status_changed_to.is_none(),
-        "only 1 of 2 probes reported so agreement must wait"
-    );
+        let now = Utc::now();
+        let r1 = evaluator
+            .evaluate_probe_response(
+                &json!({
+                    "monitorId": monitor_id.to_string(),
+                    "probeId": probe_1.to_string(),
+                    "monitorStepId": "step-body-1",
+                    "isOnline": true,
+                    "responseCode": 200,
+                    "responseBody": BODY,
+                    "responseHeaders": {"x-status": "degraded"},
+                    "monitoredAt": now.to_rfc3339()
+                }),
+                now,
+            )
+            .await?;
+        assert!(
+            r1.status_changed_to.is_none(),
+            "only 1 of 2 probes reported so agreement must wait"
+        );
 
-    let saved_log: Value = sqlx::query_scalar(
+        let saved_log: Value = sqlx::query_scalar(
         r#"SELECT "lastMonitoringLog" FROM "MonitorProbe" WHERE "monitorId" = $1 AND "probeId" = $2"#,
     )
     .bind(monitor_id)
     .bind(probe_1)
     .fetch_one(&pool)
     .await?;
-    assert!(saved_log.pointer("/step-body-1/responseBody").is_none());
-    assert!(saved_log.pointer("/step-body-1/responseHeaders").is_none());
+        assert_eq!(
+            saved_log.pointer("/step-body-1/responseBody"),
+            keep_response_content.then_some(&json!(BODY))
+        );
+        assert_eq!(
+            saved_log.pointer("/step-body-1/responseHeaders"),
+            keep_response_content.then_some(&json!({"x-status": "degraded"}))
+        );
 
-    let r2 = evaluator
-        .evaluate_probe_response(
-            &json!({
-                "monitorId": monitor_id.to_string(),
-                "probeId": probe_2.to_string(),
-                "monitorStepId": "step-body-1",
-                "isOnline": true,
-                "responseCode": 200,
-                "responseBody": "scheduled maintenance in progress",
-                "responseHeaders": {"x-status": "degraded"},
-                "monitoredAt": (now + ChronoDuration::seconds(5)).to_rfc3339()
-            }),
-            now + ChronoDuration::seconds(5),
-        )
-        .await?;
-    assert_eq!(
+        // Where responses are kept, the second probe reports to another server, which knows
+        // the first one's answer only from what is stored.
+        let another_server = build_evaluator(&pool, Arc::clone(&store_mem))?.0;
+        let evaluator = if keep_response_content {
+            &another_server
+        } else {
+            &evaluator
+        };
+        let r2 = evaluator
+            .evaluate_probe_response(
+                &json!({
+                    "monitorId": monitor_id.to_string(),
+                    "probeId": probe_2.to_string(),
+                    "monitorStepId": "step-body-1",
+                    "isOnline": true,
+                    "responseCode": 200,
+                    "responseBody": BODY,
+                    "responseHeaders": {"x-status": "degraded"},
+                    "monitoredAt": (now + ChronoDuration::seconds(5)).to_rfc3339()
+                }),
+                now + ChronoDuration::seconds(5),
+            )
+            .await?;
+        assert_eq!(
         r2.criteria_met_id.as_deref(),
         Some("crit-maint-body"),
-        "multi-probe body/header agreement must succeed with keepResponseContent=false"
+        "multi-probe body/header agreement must succeed with keepResponseContent={keep_response_content}"
     );
-    assert_eq!(
-        r2.status_changed_to.as_deref(),
-        Some(seeded.offline_status_id.to_string().as_str())
-    );
+        assert_eq!(
+            r2.status_changed_to.as_deref(),
+            Some(seeded.offline_status_id.to_string().as_str())
+        );
+    }
 
     Ok(())
 }

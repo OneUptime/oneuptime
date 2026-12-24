@@ -1,6 +1,7 @@
 //! Monitor/notification/on-call/repository validations and Team/User protection hooks.
 
 use super::*;
+use crate::probe_pending_work::{feature, mark_pending};
 use crate::scim_team_locks::identity_provider_owns_teams;
 use crate::service_references::table_named;
 use async_trait::async_trait;
@@ -47,13 +48,25 @@ impl ModelHooks for MonitorStepLimitHooks {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct MonitorTestLimitHooks {
+/// `MonitorTest`: how large a test is and how many a project runs, and its probe told that it
+/// waits.
+#[derive(Clone)]
+pub(super) struct MonitorTestHooks {
     pub(super) postgres: Option<PgPool>,
+    pub(super) cache: Option<Arc<dyn HookCache>>,
+}
+
+impl std::fmt::Debug for MonitorTestHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MonitorTestHooks")
+            .field("postgres", &self.postgres.is_some())
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
 }
 
 #[async_trait]
-impl ModelHooks for MonitorTestLimitHooks {
+impl ModelHooks for MonitorTestHooks {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
@@ -86,6 +99,21 @@ impl ModelHooks for MonitorTestLimitHooks {
             }
         }
         Ok(OnCreate::new(create_by))
+    }
+
+    /// The probe asks for the test within seconds, not at its next fallback poll up to a minute
+    /// later (`MonitorTestService.onCreateSuccess`).
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let probe = created.get("probeId").and_then(relation_id::read);
+        if let (Some(cache), Some(probe)) = (self.cache.as_deref(), probe) {
+            mark_pending(cache, &probe, feature::MONITOR_TESTS).await;
+        }
+        Ok(created)
     }
 }
 
