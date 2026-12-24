@@ -478,6 +478,34 @@ pub(super) async fn prom_query(
     }
 }
 
+/// When a range query is to be worked out: every `step_ms` from the first time to the last.
+struct AskedRange {
+    start_ms: i64,
+    end_ms: i64,
+    step_ms: i64,
+    times_ms: Vec<i64>,
+}
+
+impl AskedRange {
+    /// Reads it from the parameters of a request. Each must be there: with a time or a step of
+    /// our own choice we would answer another question.
+    fn of(params: &BTreeMap<String, String>) -> Result<Self, String> {
+        let given = |name: &str| params.get(name).filter(|value| !value.trim().is_empty());
+        let start = given("start").ok_or("The start parameter is required.")?;
+        let end = given("end").ok_or("The end parameter is required.")?;
+        let step = given("step").ok_or("The step parameter is required, such as 15s.")?;
+        let start_ms = parse_prom_time_ms(Some(start), 0)?;
+        let end_ms = parse_prom_time_ms(Some(end), 0)?;
+        let step_ms = parse_duration_ms(step).map_err(|_| "invalid step parameter")?;
+        Ok(Self {
+            start_ms,
+            end_ms,
+            step_ms,
+            times_ms: build_prom_range_timestamps(start_ms, end_ms, step_ms)?,
+        })
+    }
+}
+
 pub(super) async fn prom_query_range(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
@@ -501,36 +529,14 @@ pub(super) async fn prom_query_range(
         );
     };
     let now_ms = Utc::now().timestamp_millis();
-    let start_ms = match parse_prom_time_ms(params.get("start"), now_ms - 3_600_000) {
-        Ok(t) => t,
-        Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
-    };
-    let end_ms = match parse_prom_time_ms(params.get("end"), now_ms) {
-        Ok(t) => t,
-        Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
-    };
-    if end_ms < start_ms {
-        return prom_error(
-            StatusCode::BAD_REQUEST,
-            "bad_data",
-            "end timestamp must not be before start timestamp",
-        );
-    }
-    let step_ms = match params.get("step").map(|s| parse_duration_ms(s)).transpose() {
-        Ok(Some(ms)) if ms > 0 => ms,
-        Ok(None) => 60_000,
-        _ => {
-            return prom_error(
-                StatusCode::BAD_REQUEST,
-                "bad_data",
-                "invalid step parameter",
-            )
-        }
-    };
-
-    let timestamps = match build_prom_range_timestamps(start_ms, end_ms, step_ms) {
-        Ok(ts) => ts,
-        Err(msg) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", msg),
+    let AskedRange {
+        start_ms,
+        end_ms,
+        step_ms,
+        times_ms,
+    } = match AskedRange::of(&params) {
+        Ok(range) => range,
+        Err(refusal) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &refusal),
     };
 
     let expr = match parse_promql_rich(query_str) {
@@ -562,7 +568,7 @@ pub(super) async fn prom_query_range(
         service_filter: &filter,
         origins: None,
     };
-    match answer_promql(source, expr, (start_ms, end_ms), timestamps, range_answer).await {
+    match answer_promql(source, expr, (start_ms, end_ms), times_ms, range_answer).await {
         Ok(answer) => {
             set_cached_answer(&state.cache, &slot, &answer).await;
             json_response(answer)
