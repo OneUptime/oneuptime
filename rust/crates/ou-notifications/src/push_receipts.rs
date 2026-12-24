@@ -26,6 +26,7 @@ use crate::push_support::{
     DEFAULT_PUSH_NOTIFICATION_RELAY_URL, EXPO_DIRECT_RECEIPTS_URL, EXPO_DIRECT_SEND_URL,
     EXPO_PUSH_PENDING_KEY,
 };
+use crate::push_switch::is_push_turned_off;
 use crate::sending_health::{
     record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
 };
@@ -287,6 +288,7 @@ pub struct ExpoReceiptSweepSummary {
 /// Reads the receipts that are due at `now`, from Expo or from the push relay the push went
 /// through: `relay_url` where the push does not say which. A push that was not delivered is
 /// written on its log and on its on-call page, and the phone without the app is not sent another.
+/// While push is turned off for the whole server nobody is asked, and the receipts wait.
 pub async fn read_due_expo_push_receipts(
     pool: &PgPool,
     service: &PgService,
@@ -297,6 +299,10 @@ pub async fn read_due_expo_push_receipts(
 ) -> Result<ExpoReceiptSweepSummary, String> {
     let started = Instant::now();
     let mut summary = ExpoReceiptSweepSummary::default();
+    let is_push_off = is_push_turned_off(pool).await;
+    if is_push_off.map_err(|error| error.to_string())? {
+        return Ok(summary);
+    }
     let mut asked_for = 0;
     while asked_for < MOST_IN_A_RUN && started.elapsed() < LONGEST_RUN {
         let now = now + started.elapsed();
