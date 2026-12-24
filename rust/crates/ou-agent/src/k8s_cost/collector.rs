@@ -3,6 +3,7 @@
 use super::corrections::{Corrections, SentHour};
 use super::engine_pods::shown;
 use super::engines::{CostEngines, Engine};
+use super::price_metrics::{PriceMetrics, PricedEngine};
 use super::prometheus::MemoryPeaks;
 use super::*;
 use crate::health::HealthState;
@@ -79,54 +80,6 @@ pub fn assess_cost_health(input: CostHealthInput<'_>) -> (bool, Vec<String>) {
     (reasons.is_empty(), reasons)
 }
 
-/// Builds a Prometheus `http_sd` [`ScrapeTargetGroup`] from a discovered metrics URL
-/// (`http://host:port/metrics`).
-pub fn scrape_target_from_metrics_url(
-    metrics_url: &str,
-    engine: &str,
-) -> Option<ScrapeTargetGroup> {
-    let parsed = Url::parse(metrics_url).ok()?;
-    let host = parsed.host_str()?;
-    let port = parsed.port_or_known_default()?;
-    let mut labels = BTreeMap::new();
-    labels.insert("__metrics_path__".to_string(), parsed.path().to_string());
-    labels.insert("__scheme__".to_string(), parsed.scheme().to_string());
-    labels.insert("cost_engine".to_string(), engine.to_ascii_lowercase());
-    Some(ScrapeTargetGroup {
-        targets: vec![format!("{host}:{port}")],
-        labels,
-    })
-}
-
-pub(super) async fn probe_engine_metrics_url(
-    http: &Client,
-    candidates: &[String],
-) -> Result<String, String> {
-    let mut tried = Vec::new();
-    for url in candidates {
-        match http.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                let text = resp.text().await.unwrap_or_default();
-                if text.contains("node_cpu_hourly_cost")
-                    || text.contains("node_ram_hourly_cost")
-                    || text.contains("pv_hourly_cost")
-                    || text.contains("kubecost_")
-                {
-                    return Ok(url.clone());
-                }
-                tried.push(format!("{url} (no cost price metrics)"));
-            }
-            Ok(resp) => tried.push(format!("{url} (HTTP {})", resp.status().as_u16())),
-            Err(err) => tried.push(format!("{url} ({err})")),
-        }
-    }
-    Err(if tried.is_empty() {
-        "no candidate metrics URLs".to_string()
-    } else {
-        tried.join("; ")
-    })
-}
-
 /// Native Kubernetes Cost Collector (`--collector=k8s-cost`).
 #[derive(Debug)]
 pub struct K8sCostCollector {
@@ -158,9 +111,32 @@ impl K8sCostCollector {
         &self,
         engine_http: Client,
         ctx: CollectorContext,
-        mut shutdown: watch::Receiver<bool>,
+        shutdown: watch::Receiver<bool>,
     ) -> AgentResult<()> {
         let cfg = K8sCostConfig::from_env(&ctx.env)?;
+        let api = kubernetes_api(&cfg, &ctx.env).map(Arc::new);
+        let mut prices = PriceMetrics::new(engine_http.clone(), api.clone(), ctx.health.clone());
+        if let Some(interval) = self.poll_interval_override {
+            prices.look_again_after = interval;
+        }
+        let (in_use, engine) = watch::channel(None);
+        // Side by side: an hour's costs do not wait for the price metrics, nor these for them.
+        tokio::select! {
+            ended = self.read_costs(cfg, engine_http, api, &ctx, shutdown, in_use) => ended,
+            () = prices.keep_looking(engine) => Ok(()),
+        }
+    }
+
+    /// Sends the costs of each hour, and says to `in_use` which engine they come from.
+    async fn read_costs(
+        &self,
+        cfg: K8sCostConfig,
+        engine_http: Client,
+        api: Result<Arc<KubernetesApi>, String>,
+        ctx: &CollectorContext,
+        mut shutdown: watch::Receiver<bool>,
+        in_use: watch::Sender<Option<PricedEngine>>,
+    ) -> AgentResult<()> {
         let ship_http = build_http_client_with_proxy(
             ctx.config.http_proxy.as_deref(),
             ctx.config.https_proxy.as_deref(),
@@ -168,10 +144,8 @@ impl K8sCostCollector {
             Duration::from_secs(60),
             true,
         )?;
-        let api = kubernetes_api(&cfg, &ctx.env).map(Arc::new);
         let mut engines = CostEngines::new(&cfg, engine_http.clone(), api.clone());
-        let mut peaks = MemoryPeaks::new(&cfg, engine_http.clone(), api);
-        let look_again_after = Duration::from_secs(cfg.rediscovery_seconds);
+        let mut peaks = MemoryPeaks::new(&cfg, engine_http, api);
 
         let shipper = CostShipper::new(
             cfg.oneuptime_url.clone(),
@@ -219,8 +193,7 @@ impl K8sCostCollector {
                             last_poll_error = Some(why.clone());
                             ctx.health.set_cost_engine(None, None);
                             ctx.health.set_cost_prometheus(None, None, None);
-                            ctx.health.set_cost_engine_metrics(None, None);
-                            ctx.health.set_scrape_targets(Vec::new());
+                            price_metrics::tell(&in_use, None);
                             ctx.health.set_cost_status(Some(why), last_ship_error.clone(), windows_completed);
                             let (healthy, reasons) = assess_cost_health(CostHealthInput {
                                 consecutive_poll_failures,
@@ -240,7 +213,7 @@ impl K8sCostCollector {
                         }
                     };
                     tell_health(engine, &ctx.health);
-                    look_for_prices(engine, &engine_http, look_again_after, &ctx.health).await;
+                    price_metrics::tell(&in_use, Some(engine.priced()));
                     peaks.look_when_due(engine, &ctx.health).await;
 
                     let mut next_end_ms = match last_shipped_end_ms {
@@ -357,36 +330,6 @@ fn kubernetes_api(cfg: &K8sCostConfig, env: &EnvSource) -> Result<KubernetesApi,
         cfg.kubernetes_token_path.clone(),
     )
     .map_err(|error| error.to_string())
-}
-
-/// Finds where the engine serves its prices for the metrics collector: at every look until they
-/// are found, then every `again_after`.
-async fn look_for_prices(
-    engine: &mut Engine,
-    http: &Client,
-    again_after: Duration,
-    health: &HealthState,
-) {
-    let is_known = engine
-        .prices_looked_for
-        .is_some_and(|(at, found)| found && at.elapsed() < again_after);
-    if is_known {
-        return;
-    }
-    let found = probe_engine_metrics_url(http, &engine.price_urls()).await;
-    engine.prices_looked_for = Some((Instant::now(), found.is_ok()));
-    match found {
-        Ok(url) => {
-            let kind = engine.client.engine_kind().unwrap_or_default();
-            let group = scrape_target_from_metrics_url(&url, kind);
-            health.set_cost_engine_metrics(Some(url), None);
-            health.set_scrape_targets(group.into_iter().collect());
-        }
-        Err(error) => {
-            health.set_cost_engine_metrics(None, Some(error));
-            health.set_scrape_targets(Vec::new());
-        }
-    }
 }
 
 /// What OneUptime is told with the costs: the engine that priced them, and whose Prometheus the

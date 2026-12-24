@@ -2,10 +2,12 @@ mod corrections;
 mod coverage;
 mod engines;
 mod hours;
+mod price_metrics;
 mod prices;
 mod prometheus;
 mod world;
 
+use super::price_metrics::scrape_target;
 use super::prometheus::{peaks_of, Series};
 use super::*;
 use crate::config::{AgentRuntimeConfig, CollectorKind};
@@ -768,11 +770,9 @@ fn issue_14471_cost_discovery_window_hold_corrections_and_503_health() -> TestRe
     assert_eq!(cfg.health_stale_windows, 5);
 
     // 2. Scrape target group is built cleanly for /scrape-targets.
-    let target = scrape_target_from_metrics_url(
-        "http://kubecost-cost-analyzer.kubecost.svc.cluster.local:9003/metrics",
-        "Kubecost",
-    )
-    .ok_or("target group builds")?;
+    let target =
+        scrape_target("http://kubecost-cost-analyzer.kubecost.svc.cluster.local:9003/metrics")
+            .ok_or("target group builds")?;
     assert_eq!(
         target.targets,
         vec!["kubecost-cost-analyzer.kubecost.svc.cluster.local:9003"]
