@@ -135,18 +135,18 @@ Un épisode parcourt vos états d'alerte, la même liste que celle des alertes, 
 
 ## Qui un épisode alerte
 
-Les propres politiques d'astreinte d'une alerte s'exécutent à sa création, avant le regroupement, qu'elle rejoigne un épisode ou non. Un épisode ajoute les siennes :
+Une nouvelle alerte est d'abord regroupée. Ses propres politiques d'astreinte s'exécutent juste après, qu'elle rejoigne un épisode ou non. Un épisode ajoute les siennes :
 
 ```mermaid title="Une alerte qui ouvre un épisode alerte deux fois ; une qui le rejoint, une fois"
 flowchart TB
-    alert["Nouvelle alerte"] --> own["Ses propres politiques<br/>s'exécutent"]
-    own --> grouped{"Regroupement"}
-    grouped -->|"Ouvre un épisode"| ep["Celles de l'épisode<br/>s'exécutent aussi"]
-    grouped -->|"Rejoint un épisode"| none["Rien d'autre<br/>ne s'exécute"]
+    alert["Nouvelle alerte"] --> grouped{"Regroupement"}
+    grouped -->|"Ouvre un épisode"| ep["Les politiques de<br/>l'épisode s'exécutent"]
+    grouped -->|"Rejoint un épisode"| own["Les politiques de<br/>l'alerte s'exécutent"]
+    ep --> own
 ```
 
 - **Un nouvel épisode** exécute les **Politiques d'astreinte** de la règle, plus celles de toute règle correspondante de l'onglet **Règles d'épisode** de **Alertes → Règles → Règles d'astreinte**.
-- **Une alerte qui rejoint un épisode ouvert** n'exécute que ses propres politiques. Celles de l'épisode ne s'exécutent pas à nouveau.
+- **Une alerte qui rejoint un épisode ouvert** n'exécute que ses propres politiques. Celles de l'épisode ne s'exécutent pas à nouveau. Avec **Notifier sur l'épisode plutôt que chaque alerte** activé, ni elle ni l'alerte qui a ouvert l'épisode n'exécutent leurs propres politiques : seul l'épisode alerte.
 - **Une alerte qui attend d'autres alertes** n'exécute elle aussi que ses propres politiques. Quand **Attendre d'autres alertes** est activé et que les politiques de la règle sont les seules à alerter, une alerte isolée n'alerte personne tant qu'il n'y en a pas assez en cours.
 - **Répondre à l'appel d'un épisode** prend en compte l'épisode, et avec lui chaque alerte qu'il contient.
 

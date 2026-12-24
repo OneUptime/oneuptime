@@ -31,7 +31,7 @@ flowchart TB
 | Planen **Growth** på OneUptime Cloud | Et prosjekt trenger den for å få sin egen Twilio-konfigurasjon. |
 | En OneUptime-server som Twilio kan nå, hvis du drifter den selv | Twilio sender hvert anrop til `https://<your host>/notification/incoming-call/voice`, utfallet av hver oppringning til `https://<your host>/notification/incoming-call/dial-status/...`, og at et anrop er over, til `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** slått på i prosjektet | Nummeret til hver ingeniør verifiseres med en kode som sendes på SMS. |
-| Et verifisert nummer for hver ingeniør | En regel ringer bare personer som har lagt til og verifisert et nummer for innkommende anrop i prosjektet. |
+| Et verifisert nummer for hver ingeniør | En regel ringer en person på nummeret personen har verifisert for innkommende anrop i prosjektet, eller ellers på det personen har verifisert for vaktanrop. Den hopper over alle som ikke har noen av dem. |
 
 ## Sett opp en policy
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Setter<br/>innringeren<br/>over
 ```
 
-En regel hoppes over, uten at noen ringes, når ingen kan ringes for den akkurat nå: vaktplanen har ingen på vakt, personen har ikke noe verifisert nummer for innkommende anrop i dette prosjektet, eller personen er ikke lenger medlem av prosjektet. Når ingen regel har noen å ringe, hører innringeren **Melding ved ingen tilgjengelige**. Med **Besvar anrop** slått av besvarer en policy hvert anrop med "Sorry, this service is currently disabled." og legger på.
+En regel hoppes over, uten at noen ringes, når ingen kan ringes for den akkurat nå: vaktplanen har ingen på vakt, personen har ikke noe verifisert nummer i dette prosjektet, verken for innkommende anrop eller for vaktanrop, eller personen er ikke lenger medlem av prosjektet. Når ingen regel har noen å ringe, hører innringeren **Melding ved ingen tilgjengelige**. Med **Besvar anrop** slått av besvarer en policy hvert anrop med "Sorry, this service is currently disabled." og legger på.
 
 OneUptime sjekker Twilios signatur på hver forespørsel med Auth Token fra Twilio-konfigurasjonen, og avviser en forespørsel den ikke kan verifisere.
 
@@ -151,7 +151,7 @@ For å frigi et nummer klikker du på **Frigi nummer** ved siden av det og bekre
 
 ## Ingeniørenes telefonnumre
 
-En regel ringer en person på nummeret personen har verifisert for innkommende anrop i dette prosjektet, og hopper over alle som ikke har et. Hver person legger til sitt eget:
+En regel ringer en person på nummeret personen har verifisert for innkommende anrop i dette prosjektet. Den som ikke har et, ringes på nummeret personen har verifisert for vaktanrop, under **Telefonnumre for anropsvarslinger**. Den som ikke har noen av dem, hoppes over. Hver person legger til sitt eget:
 
 :::steps
 1. Åpne **Brukerinnstillinger** > **Tilkallinger og anrop** > **Innkommende telefonnumre**. **Tilkallinger og anrop** er en del av sidemenyen som starter sammenslått.
@@ -198,7 +198,7 @@ Hvert anrop står på policyens side **Anropslogger**, under **Grunnleggende** i
 | **Fullført** | Noen svarte, og innringeren ble satt over. |
 | **Ingen svar** | Alle eskaleringsregler ble prøvd, og ingen svarte. Innringeren hørte **Melding ved ingen svar**. |
 | **Innringer la på** | Innringeren la på før noen svarte. |
-| **Mislyktes** | Ingen kunne ringes: ingen eskaleringsregel hadde en bruker på vakt med et verifisert nummer for innkommende anrop (innringeren hørte **Melding ved ingen tilgjengelige**), eller **Besvar anrop** er slått av. |
+| **Mislyktes** | Ingen kunne ringes: ingen eskaleringsregel hadde en bruker på vakt med et verifisert nummer for innkommende anrop eller vaktanrop (innringeren hørte **Melding ved ingen tilgjengelige**), eller **Besvar anrop** er slått av. |
 
 ## Tapte anrop
 
@@ -269,7 +269,7 @@ En policys meldinger er `greetingMessage`, `noAnswerMessage` og `noOneAvailableM
 :::
 
 :::details Anropet besvares, men ingen ringes
-Anropsloggen sier **Mislyktes**. Sjekk at **Besvar anrop** er slått på under policyens **Innstillinger**, at vaktplanen i hver regel har noen på vakt akkurat nå, og at personene reglene ringer, har et verifisert nummer under **Brukerinnstillinger** > **Tilkallinger og anrop** > **Innkommende telefonnumre**, i dette prosjektet. Regler ringer bare medlemmer av prosjektet.
+Anropsloggen sier **Mislyktes**. Sjekk at **Besvar anrop** er slått på under policyens **Innstillinger**, at vaktplanen i hver regel har noen på vakt akkurat nå, og at personene reglene ringer, har et verifisert nummer under **Brukerinnstillinger** > **Tilkallinger og anrop** > **Innkommende telefonnumre** eller, for vaktanrop, under **Brukerinnstillinger** > **Varslingsmetoder**, i dette prosjektet. Regler ringer bare medlemmer av prosjektet.
 :::
 
 :::details En innringer la på, og anropsloggen sier det først en dag senere

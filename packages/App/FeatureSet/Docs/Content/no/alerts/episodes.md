@@ -135,18 +135,18 @@ En episode går gjennom varseltilstandene dine, den samme listen som varsler bru
 
 ## Hvem en episode tilkaller
 
-Et varsels egne vaktpolicyer kjører når det opprettes, før gruppering, uansett om det blir med i en episode. En episode legger til sine egne:
+Et nytt varsel grupperes først. Dets egne vaktpolicyer kjører rett etterpå, uansett om det blir med i en episode. En episode legger til sine egne:
 
 ```mermaid title="Et varsel som åpner en episode, tilkaller to ganger; et som blir med, én gang"
 flowchart TB
-    alert["Nytt varsel"] --> own["Varselets egne<br/>policyer kjører"]
-    own --> grouped{"Gruppering"}
-    grouped -->|"Åpner en episode"| ep["Episodens policyer<br/>kjører også"]
-    grouped -->|"Blir med i en episode"| none["Ingenting mer kjører"]
+    alert["Nytt varsel"] --> grouped{"Gruppering"}
+    grouped -->|"Åpner en episode"| ep["Episodens<br/>policyer kjører"]
+    grouped -->|"Blir med i en episode"| own["Varselets egne<br/>policyer kjører"]
+    ep --> own
 ```
 
 - **En ny episode** kjører regelens **Vaktpolicyer** pluss dem fra enhver samsvarende regel på fanen **Episoderegler** under **Varsler → Regler → Vaktregler**.
-- **Et varsel som blir med i en åpen episode**, kjører bare sine egne policyer. Episodens kjører ikke på nytt.
+- **Et varsel som blir med i en åpen episode**, kjører bare sine egne policyer. Episodens kjører ikke på nytt. Med **Varsle på episoden i stedet for hvert varsel** slått på kjører verken det eller varselet som åpnet episoden, sine egne policyer: bare episoden tilkaller.
 - **Et varsel som venter på flere varsler**, kjører også bare sine egne policyer. Når **Vent på flere varsler** er slått på og regelens policyer er de eneste som tilkaller, tilkaller et enkelt varsel ingen før nok av dem pågår.
 - **Svarer noen på en episodes tilkalling**, bekreftes episoden og dermed hvert varsel i den.
 

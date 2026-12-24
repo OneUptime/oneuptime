@@ -31,7 +31,7 @@ flowchart TB
 | Planen **Growth** på OneUptime Cloud | Et projekt skal have den for at få sin egen Twilio-konfiguration. |
 | En OneUptime-server, som Twilio kan nå, hvis du selv hoster den | Twilio sender hvert opkald til `https://<your host>/notification/incoming-call/voice`, udfaldet af hver opringning til `https://<your host>/notification/incoming-call/dial-status/...`, og at et opkald er slut, til `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** slået til i projektet | Hver ingeniørs nummer bekræftes med en kode, der sendes via SMS. |
-| Et bekræftet nummer for hver ingeniør | En regel ringer kun til personer, der har tilføjet og bekræftet et nummer til indgående opkald i projektet. |
+| Et bekræftet nummer for hver ingeniør | En regel ringer til en person på det nummer, personen har bekræftet til indgående opkald i projektet, eller ellers på det, personen har bekræftet til vagtopkald. Den springer alle over, der ikke har nogen af dem. |
 
 ## Opsæt en politik
 
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Stiller<br/>opkalderen<br/>igennem
 ```
 
-En regel springes over, uden at der ringes til nogen, når der lige nu ikke er nogen at ringe til for den: dens vagtplan har ingen på vagt, personen har intet bekræftet nummer til indgående opkald i dette projekt, eller personen er ikke længere medlem af projektet. Når ingen regel har nogen at ringe til, hører opkalderen **Besked ved ingen tilgængelige**. Med **Besvar opkald** slået fra besvarer en politik hvert opkald med "Sorry, this service is currently disabled." og lægger på.
+En regel springes over, uden at der ringes til nogen, når der lige nu ikke er nogen at ringe til for den: dens vagtplan har ingen på vagt, personen har intet bekræftet nummer i dette projekt, hverken til indgående opkald eller til vagtopkald, eller personen er ikke længere medlem af projektet. Når ingen regel har nogen at ringe til, hører opkalderen **Besked ved ingen tilgængelige**. Med **Besvar opkald** slået fra besvarer en politik hvert opkald med "Sorry, this service is currently disabled." og lægger på.
 
 OneUptime kontrollerer Twilios signatur på hver forespørgsel med Twilio-konfigurationens Auth Token og afviser en forespørgsel, den ikke kan verificere.
 
@@ -151,7 +151,7 @@ For at frigive et nummer skal du klikke på **Frigiv nummer** ud for det og bekr
 
 ## Ingeniørernes telefonnumre
 
-En regel ringer til en person på det nummer, personen har bekræftet til indgående opkald i dette projekt, og springer alle over, der ikke har et. Hver person tilføjer sit eget:
+En regel ringer til en person på det nummer, personen har bekræftet til indgående opkald i dette projekt. Den, der ikke har et, ringes op på det nummer, personen har bekræftet til vagtopkald under **Telefonnumre til opkaldsnotifikationer**. Den, der ikke har nogen af dem, springes over. Hver person tilføjer sit eget:
 
 :::steps
 1. Åbn **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre**. **Tilkaldelser og opkald** er et afsnit i sidemenuen, der starter foldet sammen.
@@ -198,7 +198,7 @@ Hvert opkald står på politikkens side **Opkaldslogs** under **Grundlæggende**
 | **Fuldført** | Nogen svarede, og opkalderen blev stillet igennem. |
 | **Intet svar** | Alle eskaleringsregler blev prøvet, og ingen svarede. Opkalderen hørte din **Besked ved intet svar**. |
 | **Den, der ringede, lagde på** | Opkalderen lagde på, før nogen svarede. |
-| **Mislykkedes** | Der kunne ikke ringes til nogen: ingen eskaleringsregel havde en bruger på vagt med et bekræftet nummer til indgående opkald (opkalderen hørte din **Besked ved ingen tilgængelige**), eller **Besvar opkald** er slået fra. |
+| **Mislykkedes** | Der kunne ikke ringes til nogen: ingen eskaleringsregel havde en bruger på vagt med et bekræftet nummer til indgående opkald eller vagtopkald (opkalderen hørte din **Besked ved ingen tilgængelige**), eller **Besvar opkald** er slået fra. |
 
 ## Ubesvarede opkald
 
@@ -269,7 +269,7 @@ En politiks beskeder er dens `greetingMessage`, `noAnswerMessage` og `noOneAvail
 :::
 
 :::details Opkaldet besvares, men der ringes ikke til nogen
-Opkaldsloggen siger **Mislykkedes**. Tjek, at **Besvar opkald** er slået til under politikkens **Indstillinger**, at hver regels vagtplan har nogen på vagt lige nu, og at de personer, reglerne ringer til, har et bekræftet nummer under **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre** i dette projekt. Regler ringer kun til projektets medlemmer.
+Opkaldsloggen siger **Mislykkedes**. Tjek, at **Besvar opkald** er slået til under politikkens **Indstillinger**, at hver regels vagtplan har nogen på vagt lige nu, og at de personer, reglerne ringer til, har et bekræftet nummer under **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre** eller, til vagtopkald, under **Brugerindstillinger** > **Notifikationsmetoder** i dette projekt. Regler ringer kun til projektets medlemmer.
 :::
 
 :::details En opkalder lagde på, og opkaldsloggen siger det først en dag senere

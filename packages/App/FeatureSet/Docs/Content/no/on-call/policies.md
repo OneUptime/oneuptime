@@ -152,7 +152,7 @@ flowchart TB
 | **Utføres** | Kjøringen tilkaller. OneUptime fører den et steg videre hvert minutt. Et steg som feiler et øyeblikk, for eksempel fordi databasen ikke kunne nås, prøves igjen et minutt senere, så 2 og 4 minutter senere, og deretter hvert 5. minutt. |
 | **Utførelse fullført** | Noen bekreftet, hendelsen eller varselet ble løst, alle regler og gjentakelser ble brukt, eller policyen ble arkivert. |
 | **Utførelse fullført - ingen varslet** | Kjøringen gikk gjennom alle regler og tilkalte ingen: som regel en vaktplan der ingen har vakt, eller et nivå uten mottakere. |
-| **Feil** | Kjøringen mislyktes: et steg feilet på en måte et nytt forsøk ikke kan rette, for eksempel en slettet eskaleringsregel, eller feilet 10 forsøk på rad over omtrent 37 minutter. **Vis statusmelding** sier hvorfor. |
+| **Feil** | Kjøringen mislyktes: et steg feilet 10 forsøk på rad over omtrent 37 minutter, uansett årsak. **Vis statusmelding** sier hvorfor. En slettet eskaleringsregel avslutter ikke kjøringen: den neste regelen varsler. |
 
 Du finner utførelseslogger tre steder:
 

@@ -38,7 +38,7 @@ flowchart TB
     end
     subgraph more["경고에 붙는 것"]
         direction LR
-        label["레이블 규칙"] --> oncall["온콜 규칙"]
+        label["레이블 규칙"] --> oncall["온콜 규칙"] --> grouping["그룹화 규칙"]
     end
     subgraph page["경고가 시작하는 것"]
         direction LR
@@ -46,7 +46,7 @@ flowchart TB
     end
     subgraph follow["그 이후"]
         direction LR
-        grouping["그룹화 규칙"] --> reminder["리마인더 규칙"]
+        reminder["리마인더 규칙"]
     end
     shape --> more
     more --> page
