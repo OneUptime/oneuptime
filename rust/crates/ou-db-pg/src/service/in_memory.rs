@@ -1033,6 +1033,7 @@ pub(super) fn eval_field_cond(
         Some((false, Some(fk), rel)) => {
             if cond.is_string()
                 || cond.is_null()
+                || cond.is_array()
                 || cond.as_object().and_then(|m| m.get("_type")).is_some()
             {
                 return eval_scalar_cond(row.get(fk), cond);
@@ -1246,7 +1247,8 @@ pub(super) fn eval_scalar_cond(cell: Option<&Value>, cond: &Value) -> bool {
             }
         }
     }
-    scalar_eq(cell, cond)
+    let is_any_of = |values: &Vec<Value>| values.iter().any(|value| scalar_eq(cell, value));
+    cond.as_array().is_some_and(is_any_of) || scalar_eq(cell, cond)
 }
 
 pub(super) fn scalar_eq(cell: Option<&Value>, cond: &Value) -> bool {
