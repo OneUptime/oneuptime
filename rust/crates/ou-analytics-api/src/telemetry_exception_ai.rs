@@ -41,6 +41,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_ai::ai_context::{read_project_ai_context, with_project_ai_context};
 use ou_ai::code_fix::exception_fix::{read_task_type, ExceptionFixes, ExceptionToFix};
 use ou_ai::code_task::readiness::CodeFixReadiness;
+use ou_ai::stack_frame_enricher::{enrich, EnrichInput};
 use ou_ai::telemetry_ai::digest::{
     build_exception_digest_prompt, parse_exception_digest_response, read_exception_ai_digest,
     DigestException, DigestKind, ExceptionDigest, EXCEPTION_DIGEST_CACHE_NAMESPACE,
@@ -973,13 +974,9 @@ async fn write_explanation(
         .as_deref()
         .and_then(|user| Uuid::parse_str(user).ok());
     let response = state.llm.execute_with_logging(request).await?;
-    let stack_trace = if evidence.stack_trace.is_empty() {
-        exception.stack_trace.as_deref().unwrap_or("")
-    } else {
-        evidence.stack_trace.as_str()
-    };
-    let explanation = parse_exception_explanation_response(&response.content, stack_trace)
-        .ok_or_else(|| AnalyticsApiError::BadData(AI_NO_EXPLANATION_MESSAGE.to_string()))?;
+    let explanation =
+        parse_exception_explanation_response(&response.content, &evidence.stack_trace)
+            .ok_or_else(|| AnalyticsApiError::BadData(AI_NO_EXPLANATION_MESSAGE.to_string()))?;
     let generated_at = Utc::now();
     let kept = explanation.to_json();
     // Kept on the exception, so the next person reads it without paying for it again.
@@ -1130,6 +1127,7 @@ async fn gather_evidence(
         tokio::join!(spans, logs)
     };
 
+    let stack_trace = resolved_stack_trace(state, exception, latest.as_ref()).await;
     let ExplanationTrace {
         spans,
         exception_span_attributes,
@@ -1137,7 +1135,7 @@ async fn gather_evidence(
     ExceptionExplanationEvidence {
         exception_type: exception.exception_type.clone().unwrap_or_default(),
         message: exception.message.clone().unwrap_or_default(),
-        stack_trace: exception.stack_trace.clone().unwrap_or_default(),
+        stack_trace,
         resource_name,
         resource_type: filled(exception.primary_entity_type.as_deref()),
         environment: filled(exception.environment.as_deref()),
@@ -1161,6 +1159,51 @@ async fn gather_evidence(
         logs,
         changes,
     }
+}
+
+/// The stack trace the explanation is written from, and the frames it names are held to: its
+/// lines as the source maps of the release name them - the release of the latest occurrence, else
+/// the one the exception was last seen in, else the one it was first seen in. As it was sent when
+/// none of them resolves a line, or when resolving takes too long.
+async fn resolved_stack_trace(
+    state: &TelemetryExceptionAiState,
+    exception: &ExplainedException,
+    latest: Option<&LatestOccurrence>,
+) -> String {
+    let sent = exception.stack_trace.as_deref().unwrap_or_default();
+    let service_id = exception.primary_entity_id.to_string();
+    let releases = [
+        latest.and_then(|latest| latest.release.as_deref()),
+        exception.last_seen_in_release.as_deref(),
+        exception.first_seen_in_release.as_deref(),
+    ];
+    let mut tried: Vec<&str> = Vec::new();
+    for release in releases.into_iter().flatten().map(str::trim) {
+        if release.is_empty() || tried.contains(&release) {
+            continue;
+        }
+        tried.push(release);
+        let told = enrich(
+            state.analytics.pg_pool(),
+            EnrichInput {
+                project_id: exception.project_id,
+                service_id: Some(&service_id),
+                service_version: Some(release),
+                fallback_service_version: None,
+                stack_trace: sent,
+                include_snippets: false,
+            },
+            state.analytics.source_map_max_bytes(),
+        )
+        .await;
+        if told.is_resolved() {
+            return told.enriched_stack_trace;
+        }
+        if told.timed_out {
+            break;
+        }
+    }
+    sent.to_string()
 }
 
 /// One of an explanation's reads of `table`, as the person asking may read it: the reader
