@@ -61,7 +61,7 @@ impl ApiError {
 }
 
 /// The text of a request error with all its causes.
-pub(super) fn told(error: &reqwest::Error) -> String {
+pub(crate) fn told(error: &reqwest::Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(error) = cause {

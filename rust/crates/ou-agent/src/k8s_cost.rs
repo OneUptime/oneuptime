@@ -14,7 +14,7 @@ use crate::framework::{
     build_http_client_with_proxy, build_in_cluster_http_client, parse_retry_after, AgentError,
     AgentResult, Collector, CollectorContext, MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
 };
-use crate::health::{CostEngineHealth, CostPrometheusHealth, ScrapeTargetGroup};
+use crate::health::{CostEngineHealth, ScrapeTargetGroup};
 use crate::otlp::{compute_retry_delay, gzip_bytes, is_retryable_status};
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
@@ -31,8 +31,10 @@ use url::Url;
 
 mod collector;
 mod corrections;
+mod engine_pods;
 mod engines;
 mod pricing;
+mod prometheus;
 mod readings;
 mod services;
 
@@ -83,8 +85,9 @@ pub struct K8sCostConfig {
     pub prometheus_url: Option<String>,
     /// Whether `prometheus_url` is the chart's bundled Prometheus (`COST_PROMETHEUS_BUNDLED`).
     pub prometheus_bundled: bool,
-    /// Prometheus cAdvisor job label (default `"kubernetes-nodes-cadvisor"`).
-    pub cadvisor_job: String,
+    /// The scrape job of the containers' figures, when it is not to be read off the Prometheus
+    /// (`COST_PROMETHEUS_CADVISOR_JOB`).
+    pub cadvisor_job: Option<String>,
     /// Allocation window length in seconds (default 3600).
     pub window_seconds: i64,
     /// Poll interval in seconds (default 300).
@@ -181,9 +184,7 @@ impl K8sCostConfig {
         let prometheus_bundled = env
             .get_non_empty("COST_PROMETHEUS_BUNDLED")
             .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-        let cadvisor_job = env
-            .get_non_empty("COST_PROMETHEUS_CADVISOR_JOB")
-            .unwrap_or_else(|| "kubernetes-nodes-cadvisor".to_string());
+        let cadvisor_job = env.get_non_empty("COST_PROMETHEUS_CADVISOR_JOB");
         let window_seconds = env
             .get_non_empty("WINDOW_SECONDS")
             .and_then(|s| s.parse::<i64>().ok())
