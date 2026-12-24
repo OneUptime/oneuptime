@@ -43,6 +43,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 const BILLING_LOCK_NAMESPACE: &str = "vercel-marketplace-billing";
+/// The table of the keys telemetry is sent with, of which every resource has one.
+pub(crate) const INGESTION_KEYS: &str = "TelemetryIngestionKey";
 /// A month's last hour is reported a minute after it ends; its invoice waits a little
 /// longer than that.
 const INVOICE_DELAY_IN_HOURS: i64 = 2;
@@ -536,6 +538,22 @@ fn vercel_said(err: MarketplaceApiError) -> String {
     err.message
 }
 
+/// Changes `column` of the ingestion key `id` through `records`, as its page in the Dashboard
+/// does, so that every server that remembers the key hears of it. One that is gone needs no
+/// change.
+pub(crate) async fn change_ingestion_key(
+    records: &PgService,
+    id: Uuid,
+    column: &str,
+    value: Value,
+) -> Result<(), String> {
+    let keys = find_table(INGESTION_KEYS).ok_or(DbError::NotFound(INGESTION_KEYS.to_string()));
+    let change = Map::from_iter([(column.to_string(), value)]);
+    let root = InteractionProps::root();
+    let changed = records.update_one_by_id(keys.map_err(said)?, id, change, None, &root);
+    changed.await.map(|_| ()).map_err(said)
+}
+
 impl VercelBilling<'_> {
     /// The hourly job (`runAll`): starts no installation once its deadline has passed, and
     /// its next run starts with the ones this one did not reach. One passed over loses
@@ -591,11 +609,13 @@ impl VercelBilling<'_> {
     }
 
     /// The team uninstalled OneUptime (`requestDeletion`): its resources' telemetry stops at
-    /// once; deleting their projects and the final invoice are [`Self::finish_deletion`]'s.
+    /// once, their keys turned off in `records`; deleting their projects and the final invoice
+    /// are [`Self::finish_deletion`]'s.
     /// Answers whether the installation is done with already - no resource was ever added -
     /// which is Vercel's `finalized`.
     pub async fn request_deletion(
         &self,
+        records: &PgService,
         installation: &VercelInstallation,
     ) -> Result<bool, String> {
         if installation.status == INSTALLATION_DELETED {
@@ -617,7 +637,7 @@ impl VercelBilling<'_> {
         .await
         .map_err(said)?;
         for purchase in &purchases {
-            self.stop_telemetry(purchase).await;
+            stop_telemetry(records, purchase).await;
         }
         Ok(false)
     }
@@ -1167,6 +1187,22 @@ fn resource_name(purchase: &MarketplacePurchase) -> String {
 // Ending a resource (`VercelMarketplaceResources`)
 // ============================================================================
 
+/// The resource's ingestion key is turned off in `records`: its telemetry stops at once. Its
+/// project may already be gone, and the key with it.
+async fn stop_telemetry(records: &PgService, purchase: &MarketplacePurchase) {
+    let key = purchase
+        .details
+        .as_ref()
+        .and_then(|details| details["telemetryIngestionKeyId"].as_str())
+        .and_then(|key| Uuid::parse_str(key).ok());
+    let Some(key) = key else {
+        return;
+    };
+    if let Err(err) = change_ingestion_key(records, key, "isEnabled", json!(false)).await {
+        tracing::warn!("The ingestion key {key} of a Vercel resource that ended could not be turned off: {err}");
+    }
+}
+
 impl VercelBilling<'_> {
     /// The resource is gone from Vercel - deleted there, or OneUptime uninstalled
     /// (`deprovision`): stop taking its telemetry, bill what it used since the last hourly
@@ -1178,7 +1214,7 @@ impl VercelBilling<'_> {
         records: &PgService,
         purchase: &MarketplacePurchase,
     ) -> Result<(), String> {
-        self.stop_telemetry(purchase).await;
+        stop_telemetry(records, purchase).await;
         if purchase.status != Some(PurchaseStatus::Cancelled) {
             if purchase.status == Some(PurchaseStatus::Active) && purchase.project_id.is_some() {
                 self.marketplace.report_final_usage(purchase).await;
@@ -1285,30 +1321,6 @@ impl VercelBilling<'_> {
             tracing::error!("Could not tell Vercel that resource {resource} changed. {err}");
         }
         Ok(())
-    }
-
-    /// The resource's ingestion key is turned off: its telemetry stops at once. Its project
-    /// may already be gone, and the key with it.
-    pub async fn stop_telemetry(&self, purchase: &MarketplacePurchase) {
-        let key = purchase
-            .details
-            .as_ref()
-            .and_then(|details| details["telemetryIngestionKeyId"].as_str())
-            .and_then(|key| Uuid::parse_str(key).ok());
-        let Some(key) = key else {
-            return;
-        };
-        let stopped = sqlx::query(
-            r#"UPDATE "TelemetryIngestionKey"
-               SET "isEnabled" = false, "updatedAt" = NOW(), "version" = "version" + 1
-               WHERE "_id" = $1"#,
-        )
-        .bind(key)
-        .execute(self.marketplace.pool)
-        .await;
-        if let Err(err) = stopped {
-            tracing::debug!("The ingestion key {key} could not be turned off: {err}");
-        }
     }
 
     /// The billing job's sweep (`deleteProjectsOfEndedResources`): every ended Vercel
