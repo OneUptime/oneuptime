@@ -1,0 +1,186 @@
+//! What the records of one read take in memory, and how much they may.
+//!
+//! What they take is counted while they arrive, a related record once for each record it is
+//! copied into. A read that takes more than its room ends there, and says how to ask for less.
+
+use crate::props::{DbError, InteractionProps};
+use serde_json::{Map, Value};
+use std::mem::size_of;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+const MIB: usize = 1024 * 1024;
+
+/// How many entries a node of a `Map` has room for: it takes that room for its first one.
+const NODE_ENTRIES: usize = 11;
+/// What such a node takes.
+const NODE_BYTES: usize = NODE_ENTRIES * (size_of::<String>() + size_of::<Value>());
+/// How many entries a node of a large `Map` holds at least.
+const FULL_NODE_ENTRIES: usize = NODE_ENTRIES / 2;
+
+/// Whose read it is, which says how much room it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// A list somebody asks for.
+    List,
+    /// One record somebody asks for: a file is as large as it was uploaded.
+    Record,
+    /// What OneUptime reads for its own work, which nobody can ask to be less.
+    OwnWork,
+}
+
+impl Read {
+    const fn room(self) -> usize {
+        match self {
+            Self::List => 256 * MIB,
+            Self::Record | Self::OwnWork => 1024 * MIB,
+        }
+    }
+
+    fn refusal(self) -> DbError {
+        match self {
+            Self::List => DbError::BadData(
+                "One list may hold 256 MB, and this one holds more. Ask for fewer records at a time, or for fewer of their fields.".to_string(),
+            ),
+            Self::Record => DbError::BadData(
+                "One record may hold 1 GB in an answer, and this one holds more. Ask for fewer of its fields.".to_string(),
+            ),
+            Self::OwnWork => DbError::Database(
+                "OneUptime stopped reading records for its own work: they hold more than 1 GB, the most it reads at once.".to_string(),
+            ),
+        }
+    }
+}
+
+/// The room the records of one read have in memory, and what they have taken of it: counted
+/// together however many statements the read makes.
+#[derive(Debug, Clone)]
+pub struct RecordMemory {
+    read: Read,
+    taken: Arc<AtomicUsize>,
+}
+
+impl RecordMemory {
+    /// The room of a read of up to `limit` records made with `props`.
+    pub(crate) fn of(props: &InteractionProps, limit: u32) -> Self {
+        Self::of_read(match limit {
+            _ if props.is_root => Read::OwnWork,
+            1 => Read::Record,
+            _ => Read::List,
+        })
+    }
+
+    /// The room of what the server reads for its own work, and before it writes.
+    pub(crate) fn of_own_work() -> Self {
+        Self::of_read(Read::OwnWork)
+    }
+
+    fn of_read(read: Read) -> Self {
+        Self {
+            read,
+            taken: Arc::default(),
+        }
+    }
+
+    pub(crate) fn taken(&self) -> usize {
+        self.taken.load(Ordering::Relaxed)
+    }
+
+    /// Counts `bytes` more, or refuses the read that has no room for them.
+    pub(crate) fn take(&self, bytes: usize) -> Result<(), DbError> {
+        let before = self.taken.fetch_add(bytes, Ordering::Relaxed);
+        if before.saturating_add(bytes) > self.read.room() {
+            return Err(self.read.refusal());
+        }
+        Ok(())
+    }
+
+    /// Back to the `taken` of before: what was read since is no longer held.
+    pub(crate) fn back_to(&self, taken: usize) {
+        self.taken.store(taken, Ordering::Relaxed);
+    }
+}
+
+/// What `record` takes in memory.
+pub(crate) fn bytes_of(record: &Map<String, Value>) -> usize {
+    let nodes = match record.len() {
+        0 => 0,
+        entries if entries <= NODE_ENTRIES => 1,
+        entries => entries.div_ceil(FULL_NODE_ENTRIES),
+    };
+    let entries = record.iter();
+    let held = entries.map(|(key, value)| key.len() + held_by(value));
+    nodes * NODE_BYTES + held.sum::<usize>()
+}
+
+/// What `value` holds beside the place it stands in.
+fn held_by(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::String(text) => text.len(),
+        Value::Array(items) => {
+            let held = items.iter().map(held_by).sum::<usize>();
+            items.len() * size_of::<Value>() + held
+        }
+        Value::Object(fields) => bytes_of(fields),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn record(value: Value) -> Map<String, Value> {
+        match value {
+            Value::Object(fields) => fields,
+            _ => Map::new(),
+        }
+    }
+
+    #[test]
+    fn a_record_takes_what_its_texts_lists_and_nodes_take() {
+        assert_eq!(bytes_of(&Map::new()), 0);
+        let long = "x".repeat(5000);
+        assert_eq!(
+            bytes_of(&record(json!({ "logs": long }))),
+            NODE_BYTES + 4 + 5000
+        );
+        // A file's bytes: each is a number of a list, in a place of its own.
+        let bytes: Vec<u8> = vec![7; 1000];
+        assert_eq!(
+            bytes_of(&record(json!({ "data": bytes }))),
+            NODE_BYTES + 4 + 1000 * size_of::<Value>()
+        );
+        // A small object takes a whole node, however little it holds.
+        let steps: Vec<Value> = (0..100).map(|n| json!({ "a": n })).collect();
+        assert!(bytes_of(&record(json!({ "steps": steps }))) > 100 * NODE_BYTES);
+        let wide: Map<String, Value> = (0..1000).map(|n| (n.to_string(), json!(n))).collect();
+        assert!(bytes_of(&wide) > 1000 * (size_of::<String>() + size_of::<Value>()));
+    }
+
+    #[test]
+    fn a_list_has_less_room_than_one_record_and_the_servers_own_reads() -> Result<(), DbError> {
+        let somebody = InteractionProps::default();
+        let list = RecordMemory::of(&somebody, 10);
+        list.take(200 * MIB)?;
+        let before = list.taken();
+        list.take(56 * MIB)?;
+        let refused = list.clone().take(1).map_err(|error| error.to_string());
+        assert_eq!(
+            refused,
+            Err("One list may hold 256 MB, and this one holds more. Ask for fewer records at a time, or for fewer of their fields.".to_string())
+        );
+        // What is no longer held makes room again.
+        list.back_to(before);
+        list.take(50 * MIB)?;
+
+        for (reader, limit) in [(somebody, 1), (InteractionProps::root(), 10_000)] {
+            let memory = RecordMemory::of(&reader, limit);
+            memory.take(1000 * MIB)?;
+            let refused = memory.take(25 * MIB).map_err(|error| error.to_string());
+            assert!(refused.is_err_and(|words| words.contains("1 GB")));
+        }
+        Ok(())
+    }
+}

@@ -16,6 +16,7 @@ use crate::metadata::{find_column, find_relation, find_table, join_table_columns
 use crate::pending_invitee_profiles::{ProfileReader, USER_TABLE_NAME};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::ScopedQueryBranch;
+use crate::record_memory::RecordMemory;
 use crate::relation_id;
 use ou_schema_ir::{PgRelationDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -371,6 +372,7 @@ impl PgService {
                 include_deleted,
                 use_read_replica: false,
                 audience_project_id: None,
+                memory: RecordMemory::of_own_work(),
             })
             .await?;
         Ok(rows)

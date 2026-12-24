@@ -1839,6 +1839,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             props: root.clone(),
             include_deleted: false,
             use_read_replica: true,
+            memory: RecordMemory::of(&root, 10),
         })
         .await
         .is_err());

@@ -1,6 +1,8 @@
 //! HTTP CRUD, list, count, markdown-files, ownership, move, and archivable-usage handlers.
 
 use super::*;
+use ou_db_pg::PgRow;
+use std::cell::Cell;
 
 // ============================================================================
 // HTTP Handlers & Wire Helpers
@@ -491,6 +493,21 @@ pub(super) async fn handle_create(
     }
 }
 
+/// A record of a list, dropped as soon as it is written: the answer takes the records' place in
+/// memory, instead of standing beside them.
+struct WrittenOnce {
+    table: &'static PgTableDescriptor,
+    row: Cell<Option<PgRow>>,
+}
+
+impl Serialize for WrittenOnce {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let row = self.row.take();
+        let row = row.ok_or_else(|| serde::ser::Error::custom("the record was written before"))?;
+        encode_row_for_wire(self.table, row).serialize(serializer)
+    }
+}
+
 pub(super) async fn handle_get_list(
     state: &BaseApiState,
     table: &'static PgTableDescriptor,
@@ -605,13 +622,17 @@ pub(super) async fn handle_get_list(
     // The skip and limit the list was read with. (Node's `Response.sendJsonArrayResponse` reads
     // them again from the query string alone, so a list paged by its body says skip 0 and
     // limit 10 there, whatever it served; this says what it served.)
-    let wire_rows: Vec<_> = list
-        .rows
-        .into_iter()
-        .map(|row| encode_row_for_wire(table, row))
-        .collect();
-    let envelope = ListData::new(wire_rows, count.count, pagination.skip, pagination.limit)
-        .with_count_capped(count.is_capped);
+    let records = list.rows.into_iter().map(|row| WrittenOnce {
+        table,
+        row: Cell::new(Some(row)),
+    });
+    let envelope = ListData::new(
+        records.collect(),
+        count.count,
+        pagination.skip,
+        pagination.limit,
+    )
+    .with_count_capped(count.is_capped);
     json_response(StatusCode::OK, envelope, Vec::new())
 }
 
@@ -1399,33 +1420,22 @@ pub fn render_rows_as_csv(rows: &[Map<String, Value>]) -> String {
         return String::new();
     };
     let columns: Vec<&String> = first.keys().collect();
-    let header = columns
-        .iter()
-        .map(|column| csv_quoted(column))
-        .collect::<Vec<_>>()
-        .join(",");
-    let lines: Vec<String> = rows
-        .iter()
-        .filter_map(|row| {
-            let cells: Vec<Option<String>> = columns
-                .iter()
-                .map(|column| csv_cell(row.get(*column)))
-                .collect();
-            cells.iter().any(Option::is_some).then(|| {
-                cells
-                    .into_iter()
-                    .map(Option::unwrap_or_default)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-        })
-        .collect();
-    let body = lines.join("\n");
-    if header.is_empty() || body.is_empty() {
-        format!("{header}{body}")
-    } else {
-        format!("{header}\n{body}")
+    let names: Vec<String> = columns.iter().map(|column| csv_quoted(column)).collect();
+    let mut csv = names.join(",");
+    for row in rows {
+        let cells = columns.iter().map(|column| csv_cell(row.get(*column)));
+        let cells: Vec<Option<String>> = cells.collect();
+        if cells.iter().all(Option::is_none) {
+            continue;
+        }
+        let mut before = "\n";
+        for cell in cells {
+            csv.push_str(before);
+            csv.push_str(&cell.unwrap_or_default());
+            before = ",";
+        }
     }
+    csv
 }
 
 /// One cell as json2csv writes it, after OneUptime's formula guard (`sanitizeCsvRow`); `None`
