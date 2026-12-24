@@ -178,3 +178,158 @@ async fn a_rule_is_saved_to_post_only_updates_its_kind_of_rule_has() -> TestResu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_rule_with_a_setting_that_cannot_work_is_refused_created_or_changed() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let in_teams = |event_type: &str, posts: Value| {
+        let mut rule = rule(event_type, posts);
+        rule["workspaceType"] = json!("MicrosoftTeams");
+        rule
+    };
+    let cannot_work = [
+        (
+            rule("Incident", json!({"updatesToPost": ["State Changes"]})),
+            "updatesToPost lists \"State Changes\", which Incident rules cannot choose. They choose any of: ResolvedAndReopened, StateChanges, SeverityChanges, ",
+        ),
+        (
+            rule("Monitor", json!({"shouldPostUpdatesInThread": true})),
+            "Monitor rules cannot post updates in a thread: leave shouldPostUpdatesInThread out. Incident, alert, episode and scheduled maintenance rules can.",
+        ),
+        (
+            in_teams("Incident", json!({"shouldBroadcastKeyUpdatesInChannel": true})),
+            "MicrosoftTeams rules cannot mirror thread replies to the channel: leave shouldBroadcastKeyUpdatesInChannel out. Slack rules can.",
+        ),
+        (
+            rule("Incident", json!({"shouldMentionWhoIsOnCall": true})),
+            "Incident rules do not mention who is on call: leave shouldMentionWhoIsOnCall out. On-call policy rules can.",
+        ),
+        (
+            rule("Incident", json!({"shouldMentionWhoIsOnCall": "yes"})),
+            "shouldMentionWhoIsOnCall is true or false: whether a hand-off's line mentions the person who comes on call.",
+        ),
+    ];
+    for (row, why) in cannot_work {
+        let refused = refusal(world.create(RULE, row.clone(), &owner).await);
+        assert!(refused.starts_with(why), "{refused}");
+        let mut saved = row.clone();
+        saved["notificationRule"] = json!({});
+        let saved = world.insert(RULE, saved).await?;
+        let edit = json!({"notificationRule": row["notificationRule"]});
+        let refused = refusal(world.update(RULE, &[saved], edit, &owner).await);
+        assert!(refused.starts_with(why), "{refused}");
+        assert_eq!(
+            world.stored(RULE, "notificationRule", &[saved]).await?,
+            [json!({})]
+        );
+    }
+    Ok(())
+}
+
+/// The JSON of a rule with one condition, on what `checked` names.
+fn on_any_of(checked: &str, ids: &[String]) -> Value {
+    json!({
+        "filterCondition": "All",
+        "filters": [{"checkOn": checked, "conditionType": "Contains Any", "value": ids}],
+    })
+}
+
+#[tokio::test]
+async fn a_rules_conditions_name_people_teams_and_policies_of_its_project() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let elsewhere = world.add_project("Elsewhere").await?;
+    let policy = |name: &str, more: Value| {
+        let mut policy = json!({"name": name, "slug": name});
+        for (column, value) in more.as_object().into_iter().flatten() {
+            policy[column.as_str()] = value.clone();
+        }
+        world.insert("OnCallDutyPolicy", policy)
+    };
+    let pages = policy("pages", json!({})).await?;
+    let archived = policy("archived", json!({"isArchived": true})).await?;
+    let theirs = policy("theirs", json!({"projectId": elsewhere})).await?;
+    let stranger = world.add_user("eve").await?;
+
+    // Ids are written as the database writes them, which is how they are compared.
+    for (kind, checked, ours) in [
+        ("Incident", "Incident Owner", vec![world.owner, world.team]),
+        (ON_CALL, "On-Call Policy", vec![pages]),
+    ] {
+        let ours: Vec<String> = ours.iter().map(Uuid::to_string).collect();
+        let typed: Vec<String> = ours
+            .iter()
+            .map(|id| format!(" {} ", id.to_uppercase()))
+            .collect();
+        let created = world
+            .create(RULE, rule(kind, on_any_of(checked, &typed)), &owner)
+            .await?;
+        let stored = world.row(RULE, created).await?;
+        assert_eq!(
+            stored["notificationRule"]["filters"][0]["value"],
+            json!(ours)
+        );
+    }
+
+    let person = |id: Uuid| {
+        format!("The \"Incident Owner\" condition names a person or team that is not in this project: {id}. Pick people and teams of the project.")
+    };
+    let no_policy = |id: Uuid| {
+        format!("The \"On-Call Policy\" condition names an on-call policy that is not in this project, or is archived: {id}. Pick one of the project's on-call policies.")
+    };
+    let no_id = "Invalid ID in the \"On-Call Policy\" condition: \"payments\". An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\".";
+    for (kind, checked, named, why) in [
+        (
+            "Incident",
+            "Incident Owner",
+            stranger.to_string(),
+            person(stranger),
+        ),
+        (
+            ON_CALL,
+            "On-Call Policy",
+            theirs.to_string(),
+            no_policy(theirs),
+        ),
+        (
+            ON_CALL,
+            "On-Call Policy",
+            archived.to_string(),
+            no_policy(archived),
+        ),
+        (
+            ON_CALL,
+            "On-Call Policy",
+            "payments".to_string(),
+            no_id.to_string(),
+        ),
+    ] {
+        let posts = on_any_of(checked, std::slice::from_ref(&named));
+        let created = world.create(RULE, rule(kind, posts.clone()), &owner).await;
+        assert_eq!(refusal(created), why);
+        let saved = world.insert(RULE, rule(kind, json!({}))).await?;
+        let edit = json!({"notificationRule": posts});
+        let edited = world.update(RULE, &[saved], edit, &owner).await;
+        assert_eq!(refusal(edited), why);
+    }
+
+    // Who left the project, or a policy archived since, stays in the rule that names them.
+    let left = on_any_of("Incident Owner", &[stranger.to_string()]);
+    let names_them = world.insert(RULE, rule("Incident", left)).await?;
+    let said = [stranger.to_string().to_uppercase(), world.owner.to_string()];
+    let edit = json!({"notificationRule": on_any_of("Incident Owner", &said)});
+    world
+        .update(RULE, &[names_them], edit.clone(), &owner)
+        .await?;
+    let stored = world.row(RULE, names_them).await?;
+    assert_eq!(
+        stored["notificationRule"]["filters"][0]["value"],
+        json!([stranger, world.owner])
+    );
+    // Not in another rule of the same edit.
+    let other = world.insert(RULE, rule("Incident", json!({}))).await?;
+    let edited = world.update(RULE, &[names_them, other], edit, &owner).await;
+    assert_eq!(refusal(edited), person(stranger));
+    Ok(())
+}
