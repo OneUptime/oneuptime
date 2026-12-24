@@ -34,9 +34,11 @@ use ou_model_hooks::js;
 use ou_model_hooks::required_tags::normalize_cloud_tag_key;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::execution::JobDeadline;
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,11 +50,8 @@ pub const WATCH_CLOUD_TAGS_JOB: &str = "Cloud:WatchCloudTags";
 /// How far back a resource is new, at most (`CLOUD_TAG_NEW_WINDOW_HOURS`).
 pub const NEW_WINDOW_HOURS: i64 = 24;
 
-/// The new resources one run looks at, at most (`CLOUD_TAG_NEW_PER_RUN`).
-pub const NEW_PER_RUN: i64 = 2000;
-
-/// The open findings one run reads again, at most (`CLOUD_TAG_OPEN_PER_RUN`).
-pub const OPEN_PER_RUN: i64 = 2000;
+/// The new resources, or the findings, that are read at a time.
+const PAGE_SIZE: i64 = 2000;
 
 /// How long a finding waits for who created it before it is told without
 /// (`CLOUD_TAG_CREATOR_WAIT_MINUTES`).
@@ -354,19 +353,63 @@ fn rules_of_subject(rules: &[Rule], accounts: &[WatchedAccount], subject: &Subje
     )
 }
 
+/// The time and id of the last row of a page: the next page is what comes after them.
+type Place = (DateTime<Utc>, Uuid);
+
+/// Before every row.
+const FROM_THE_FIRST: Place = (DateTime::<Utc>::UNIX_EPOCH, Uuid::nil());
+
+/// The resources of a project (`$1`) listed after a place (`$2`, `$3`).
+const NEW_RESOURCES: &str = r#""CloudResource" r
+    WHERE r."projectId" = $1 AND r."cloudResourceKind" = 'resource'
+      AND r."cloudConnectionId" IS NOT NULL AND r."isArchived" = FALSE
+      AND (r."createdAt", r."_id") > ($2, $3) AND r."deletedAt" IS NULL"#;
+
+/// The open findings of a project (`$1`) after a place (`$2`, `$3`).
+const OPEN_FINDINGS: &str = r#""CloudTagFinding" f
+    WHERE f."projectId" = $1 AND f."resolvedAt" IS NULL AND f."deletedAt" IS NULL
+      AND (f."foundAt", f."_id") > ($2, $3)"#;
+
 /// One project's run, with what it reads once.
 #[derive(Debug)]
 struct ProjectRun<'a> {
     deps: &'a ExecutorDeps,
+    deadline: &'a JobDeadline,
     project_id: Uuid,
     rules: Vec<Rule>,
     accounts: Vec<WatchedAccount>,
     now: DateTime<Utc>,
+    page_size: i64,
 }
+
+/// An open finding as a run reads it again.
+type OpenFinding = (Uuid, Uuid, Option<Value>, DateTime<Utc>);
 
 impl ProjectRun<'_> {
     fn pool(&self) -> &PgPool {
         &self.deps.pool
+    }
+
+    /// Whether the run's time is up. The log then says how many of `rows` it leaves for the
+    /// project's next run.
+    async fn stops_before(&self, what: &str, rows: &str, place: Place) -> Result<bool, WatchError> {
+        if !self.deadline.has_passed() {
+            return Ok(false);
+        }
+        let sql = format!("SELECT count(*) FROM {rows}");
+        let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(self.project_id)
+            .bind(place.0)
+            .bind(place.1)
+            .fetch_one(self.pool())
+            .await?;
+        if left > 0 {
+            tracing::warn!(
+                project_id = %self.project_id,
+                "CloudTagWatcher: {left} {what} are left for the project's next run"
+            );
+        }
+        Ok(true)
     }
 
     /// Step 1: the new resources that lack a required tag become findings.
@@ -377,23 +420,45 @@ impl ProjectRun<'_> {
     ) -> Result<u64, WatchError> {
         let since = watched_since.max(self.now - Duration::hours(NEW_WINDOW_HOURS));
         let sql = format!(
-            r#"SELECT {SUBJECT_COLUMNS} FROM "CloudResource" r
-               WHERE r."projectId" = $1 AND r."cloudResourceKind" = 'resource'
-                 AND r."cloudConnectionId" IS NOT NULL AND r."isArchived" = FALSE
-                 AND r."createdAt" > $2 AND r."deletedAt" IS NULL
-               ORDER BY r."createdAt" ASC, r."_id" ASC
-               LIMIT $3"#
+            r#"SELECT {SUBJECT_COLUMNS} FROM {NEW_RESOURCES}
+               ORDER BY r."createdAt" ASC, r."_id" ASC LIMIT $4"#
         );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(self.project_id)
-            .bind(since)
-            .bind(NEW_PER_RUN)
-            .fetch_all(self.pool())
-            .await?;
-        let resources: Vec<Subject> = rows
-            .iter()
-            .map(Subject::from_row)
-            .collect::<Result<_, _>>()?;
+        let mut found = 0;
+        // Those made at `since` itself are not new.
+        let mut place: Place = (since, Uuid::max());
+        while !self
+            .stops_before("new resources", NEW_RESOURCES, place)
+            .await?
+        {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(self.project_id)
+                .bind(place.0)
+                .bind(place.1)
+                .bind(self.page_size)
+                .fetch_all(self.pool())
+                .await?;
+            let resources: Vec<Subject> = rows
+                .iter()
+                .map(Subject::from_row)
+                .collect::<Result<_, _>>()?;
+            let Some((created_at, id)) = resources
+                .last()
+                .and_then(|last| Some((last.created_at?, last.id)))
+            else {
+                break;
+            };
+            place = (created_at, id);
+            found += self.find_among(resources, state).await?;
+        }
+        Ok(found)
+    }
+
+    /// The new findings among `resources`.
+    async fn find_among(
+        &self,
+        resources: Vec<Subject>,
+        state: &WatchState,
+    ) -> Result<u64, WatchError> {
         // Only those made after their account's first full listing was seen.
         let candidates: Vec<Subject> = resources
             .into_iter()
@@ -469,23 +534,38 @@ impl ProjectRun<'_> {
         Ok(found)
     }
 
-    /// Step 2: each open finding read again - closed when its resource carries every tag now
+    /// Step 2: every open finding read again - closed when its resource carries every tag now
     /// or is gone, what it lacks brought up to date otherwise.
     async fn read_open_findings_again(&self) -> Result<u64, WatchError> {
-        let open: Vec<(Uuid, Uuid, Option<Value>)> = sqlx::query_as(
-            r#"SELECT "_id", "cloudResourceId", "missingTags" FROM "CloudTagFinding"
-               WHERE "projectId" = $1 AND "resolvedAt" IS NULL AND "deletedAt" IS NULL
-               ORDER BY "foundAt" ASC, "_id" ASC
-               LIMIT $2"#,
-        )
-        .bind(self.project_id)
-        .bind(OPEN_PER_RUN)
-        .fetch_all(self.pool())
-        .await?;
-        if open.is_empty() {
-            return Ok(0);
+        let sql = format!(
+            r#"SELECT f."_id", f."cloudResourceId", f."missingTags", f."foundAt" FROM {OPEN_FINDINGS}
+               ORDER BY f."foundAt" ASC, f."_id" ASC LIMIT $4"#
+        );
+        let mut resolved = 0;
+        let mut place = FROM_THE_FIRST;
+        while !self
+            .stops_before("open findings", OPEN_FINDINGS, place)
+            .await?
+        {
+            let open: Vec<OpenFinding> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(self.project_id)
+                .bind(place.0)
+                .bind(place.1)
+                .bind(self.page_size)
+                .fetch_all(self.pool())
+                .await?;
+            let Some((last, _, _, found_at)) = open.last() else {
+                break;
+            };
+            place = (*found_at, *last);
+            resolved += self.read_again(&open).await?;
         }
-        let ids: Vec<Uuid> = open.iter().map(|(_, resource, _)| *resource).collect();
+        Ok(resolved)
+    }
+
+    /// Closes those of `open` whose resource lacks nothing now or is gone.
+    async fn read_again(&self, open: &[OpenFinding]) -> Result<u64, WatchError> {
+        let ids: Vec<Uuid> = open.iter().map(|(_, resource, ..)| *resource).collect();
         let live: Vec<Subject> = subjects_by_ids(self.pool(), self.project_id, &ids)
             .await?
             .into_iter()
@@ -496,7 +576,7 @@ impl ProjectRun<'_> {
         })
         .await?;
         let mut resolved = 0;
-        for (finding, resource, kept) in &open {
+        for (finding, resource, kept, _) in open {
             let entry = still_lacking
                 .iter()
                 .find(|entry| entry.subject.id == *resource);
@@ -542,27 +622,46 @@ impl ProjectRun<'_> {
     /// log, and the member of the project they are.
     async fn find_creators(&self) -> Result<u64, WatchError> {
         let looked_since = self.now - Duration::hours(CREATOR_LOOKUP_HOURS);
-        let pending = sqlx::query(
-            r#"SELECT f."_id", r."_id" AS "resourceId", r."cloudProvider", r."providerResourceId",
+        let without_creator = format!(r#"{OPEN_FINDINGS} AND f."creatorActor" IS NULL"#);
+        let sql = format!(
+            r#"SELECT pending.*, r."_id" AS "resourceId", r."cloudProvider", r."providerResourceId",
                       r."createdAt" AS "resourceCreatedAt"
-               FROM "CloudTagFinding" f
-               LEFT JOIN "CloudResource" r ON r."_id" = f."cloudResourceId" AND r."deletedAt" IS NULL
-               WHERE f."projectId" = $1 AND f."resolvedAt" IS NULL AND f."creatorActor" IS NULL
-                 AND f."foundAt" > $2 AND f."deletedAt" IS NULL
-               ORDER BY f."foundAt" ASC, f."_id" ASC
-               LIMIT $3"#,
-        )
-        .bind(self.project_id)
-        .bind(looked_since)
-        .bind(OPEN_PER_RUN)
-        .fetch_all(self.pool())
-        .await?;
+               FROM (SELECT f."_id", f."foundAt", f."cloudResourceId" FROM {without_creator}
+                     ORDER BY f."foundAt" ASC, f."_id" ASC LIMIT $4) pending
+               LEFT JOIN "CloudResource" r
+                    ON r."_id" = pending."cloudResourceId" AND r."deletedAt" IS NULL
+               ORDER BY pending."foundAt" ASC, pending."_id" ASC"#
+        );
+        let mut creators_found = 0;
+        let mut place: Place = (looked_since, Uuid::max());
+        while !self
+            .stops_before("findings without a creator", &without_creator, place)
+            .await?
+        {
+            let pending = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(self.project_id)
+                .bind(place.0)
+                .bind(place.1)
+                .bind(self.page_size)
+                .fetch_all(self.pool())
+                .await?;
+            let Some(last) = pending.last() else {
+                break;
+            };
+            place = (last.try_get("foundAt")?, last.try_get("_id")?);
+            creators_found += self.find_creators_of(&pending).await?;
+        }
+        Ok(creators_found)
+    }
+
+    /// The creators of the findings in `pending`.
+    async fn find_creators_of(&self, pending: &[PgRow]) -> Result<u64, WatchError> {
         // Each finding with its resource: (finding, resource, its names in the logs).
         let mut waiting: Vec<(Uuid, Uuid, Vec<String>)> = Vec::new();
         let mut row_ids: Vec<String> = Vec::new();
         let mut all_log_ids: Vec<String> = Vec::new();
         let mut earliest = self.now;
-        for row in &pending {
+        for row in pending {
             let Some(resource) = row.try_get::<Option<Uuid>, _>("resourceId")? else {
                 continue;
             };
@@ -667,7 +766,7 @@ impl ProjectRun<'_> {
                LIMIT $2"#,
         )
         .bind(self.project_id)
-        .bind(OPEN_PER_RUN)
+        .bind(self.page_size)
         .fetch_all(self.pool())
         .await?;
         let mut notices: Vec<Notice> = Vec::new();
@@ -898,6 +997,7 @@ pub async fn run_for_project(
     deps: &ExecutorDeps,
     project_id: Uuid,
     now: DateTime<Utc>,
+    deadline: &JobDeadline,
 ) -> Result<WatchResult, WatchError> {
     let mut result = WatchResult::default();
     let rules = read_rules(&deps.pool, project_id).await?;
@@ -926,10 +1026,12 @@ pub async fn run_for_project(
     }
     let run = ProjectRun {
         deps,
+        deadline,
         project_id,
         rules,
         accounts,
         now,
+        page_size: PAGE_SIZE,
     };
     result.found = run.find_new_resources(&state, watched_since).await?;
     result.resolved = run.read_open_findings_again().await?;
@@ -987,7 +1089,7 @@ pub async fn run_all(
             report.left_for_later = (projects.len() - index) as u64;
             break;
         }
-        match run_for_project(deps, *project_id, now).await {
+        match run_for_project(deps, *project_id, now, &ctx.deadline).await {
             Ok(done) => {
                 report.projects += 1;
                 report.done += done;
@@ -1250,7 +1352,7 @@ mod tests {
         .bind(pid)
         .execute(&pool)
         .await?;
-        let second = run_for_project(&deps, pid, Utc::now())
+        let second = run_for_project(&deps, pid, Utc::now(), &JobDeadline::none())
             .await
             .map_err(|e| format!("{e:?}"))?;
         assert_eq!(second.days_counted, 1);
@@ -1262,10 +1364,121 @@ mod tests {
         .bind(res_id)
         .execute(&pool)
         .await?;
-        let third = run_for_project(&deps, pid, Utc::now())
+        let third = run_for_project(&deps, pid, Utc::now(), &JobDeadline::none())
             .await
             .map_err(|e| format!("{e:?}"))?;
         assert!(third.resolved >= 1);
+        Ok(())
+    }
+
+    /// Two rows are read at a time here. One run comes to a new resource behind those that have
+    /// their tags, to an open finding behind those that stay open, and to one whose creator is
+    /// known behind those whose creator is not.
+    #[tokio::test]
+    async fn a_run_looks_at_everything_new_and_everything_open(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (_ch, clickhouse) = ou_testkit::or_skip!(
+            ou_db_ch::testing::fresh_clickhouse_tables(&["ChangeEventV1"]).await?
+        );
+        let project = Uuid::new_v4();
+        let seed = format!(
+            r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ('{project}', 1, 'Acme', 'acme');
+               INSERT INTO "CloudConnection" (version, "projectId", name, provider, secrets)
+               VALUES (1, '{project}', 'AWS', 'aws', 'x');
+               INSERT INTO "CloudAccount" (version, "projectId", name, provider, "accountId")
+               VALUES (1, '{project}', 'prod', 'aws', '111111111111');
+               INSERT INTO "CloudRequiredTag" (version, "projectId", "tagKey")
+               VALUES (1, '{project}', 'team');
+               INSERT INTO "CloudResource" (version, "projectId", name, slug, "resourceIdentifier",
+                   "cloudProvider", "cloudAccountId", "cloudResourceKind", "cloudResourceType",
+                   "providerResourceId", "cloudConnectionId", "cloudTags", "createdAt")
+               SELECT 1, '{project}', kind || n, kind || n, kind || n, 'aws', '111111111111',
+                   'resource', 'AWS::EC2::Instance',
+                   'arn:aws:ec2:us-east-1:111111111111:instance/' || kind || n, connection._id,
+                   CASE WHEN kind = 'open' AND n < 5 OR kind = 'new' AND n = 5
+                        THEN '{{}}'::jsonb ELSE '{{"team": "web"}}' END,
+                   now() - age + n * interval '1 second'
+               FROM "CloudConnection" connection, generate_series(1, 5) n,
+                    (VALUES ('open', interval '10 days'), ('new', interval '1 hour')) of (kind, age);
+               INSERT INTO "CloudTagFinding" (version, "projectId", "cloudResourceId", "foundAt")
+               SELECT 1, "projectId", _id, "createdAt" + interval '9 days 22 hours'
+               FROM "CloudResource" WHERE name LIKE 'open%';"#
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(seed))
+            .execute(&pool)
+            .await?;
+        let now = Utc::now();
+        let created = json!({
+            "projectId": project, "_id": Uuid::new_v4(), "eventType": "config-change",
+            "title": "RunInstances", "time": ou_db_ch::format_clickhouse_datetime64(now - Duration::days(9)),
+            "retentionDate": "2099-01-01 00:00:00",
+            "attributes": {
+                "oneuptime.change.source": "cloud", "oneuptime.change.status": "succeeded",
+                "cloud.provider": "aws", "oneuptime.cloud.operation": "ec2:RunInstances",
+                "oneuptime.cloud.actor": "alice@example.com", "oneuptime.cloud.resource_ids": "open4",
+            },
+        });
+        clickhouse
+            .insert_json_each_row_bytes("ChangeEventV1", format!("{created}\n").as_bytes())
+            .await?;
+
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(pool.clone(), service, cache).with_clickhouse(clickhouse);
+        let deadline = JobDeadline::none();
+        let run = ProjectRun {
+            deps: &deps,
+            deadline: &deadline,
+            project_id: project,
+            rules: read_rules(&pool, project).await?,
+            accounts: read_accounts(&pool, project).await?,
+            now,
+            page_size: 2,
+        };
+        let watched_since = now - Duration::days(2);
+        let mut state = WatchState::default();
+        for account in &run.accounts {
+            let account = account.key.row_id.clone();
+            state.accounts.insert(account, iso(watched_since));
+        }
+        assert_eq!(run.find_new_resources(&state, watched_since).await?, 1);
+        assert_eq!(run.read_open_findings_again().await?, 1);
+        assert_eq!(run.find_creators().await?, 1);
+        let findings: Vec<(String, bool, Option<String>)> = sqlx::query_as(
+            r#"SELECT r.name, f."resolvedAt" IS NOT NULL, f."creatorActor"
+               FROM "CloudTagFinding" f JOIN "CloudResource" r ON r._id = f."cloudResourceId"
+               ORDER BY r.name"#,
+        )
+        .fetch_all(&pool)
+        .await?;
+        let finding = |name: &str, resolved: bool, creator: Option<&str>| {
+            (name.to_string(), resolved, creator.map(str::to_string))
+        };
+        assert_eq!(
+            findings,
+            [
+                finding("new5", false, None),
+                finding("open1", false, None),
+                finding("open2", false, None),
+                finding("open3", false, None),
+                finding("open4", false, Some("alice@example.com")),
+                finding("open5", true, None),
+            ]
+        );
+
+        // A run whose time is up says how many it left.
+        deadline.end(ou_workers::execution::DeadlineReason::Timeout(
+            "test".into(),
+        ));
+        let log = ou_testkit::CapturedLog::default();
+        let _listening = log.listen();
+        assert_eq!(run.read_open_findings_again().await?, 0);
+        let left = "5 open findings are left for the project's next run";
+        assert!(log.lines().iter().any(|line| line.contains(left)));
         Ok(())
     }
 }

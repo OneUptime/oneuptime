@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 mod assigned_exceptions;
 mod finished_sessions;
+mod pinned_copies;
 mod rule_minutes;
 mod waiting_sessions;
 

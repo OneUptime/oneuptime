@@ -26,6 +26,7 @@ use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::support::{
     decode_session_replay_blob_segment, delete_session_replay_blobs, failed, ExecutorDeps,
 };
+use crate::rotation::{order_for_rotation, read_cursor, RotationRun};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_blob::BlobError;
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
@@ -38,9 +39,11 @@ use uuid::Uuid;
 /// (Node's `MAX_PINS_PER_RUN`).
 const MAX_PINS_PER_RUN: i64 = 100;
 
-/// Maximum pinned sessions examined per `Rum:ReconcilePinnedCopies` run
-/// (Node's `MAX_PINNED_SESSIONS_PER_RECONCILE`).
-const MAX_PINNED_SESSIONS_PER_RECONCILE: i64 = 500;
+/// The job that asks whether each session with a pinned copy is still pinned.
+const RECONCILE_PINNED_COPIES_JOB: &str = "Rum:ReconcilePinnedCopies";
+
+/// The sessions whose pins are read at a time.
+const PINS_READ_AT_ONCE: usize = 500;
 
 /// How long `replay:pin:reverted:<projectId>:<sessionId>` is kept (24 hours,
 /// matching Node's `REVERTED_PIN_MARKER_TTL_SECONDS`).
@@ -715,11 +718,9 @@ async fn reconcile_lapsed_pins(
            WHERE "deletedAt" IS NULL
              AND "expiresAt" IS NOT NULL
              AND "expiresAt" <= $1
-           ORDER BY "_id" ASC
-           LIMIT $2"#,
+           ORDER BY "_id" ASC"#,
     )
     .bind(now)
-    .bind(MAX_PINNED_SESSIONS_PER_RECONCILE)
     .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
@@ -761,6 +762,7 @@ async fn reconcile_lapsed_pins(
     Ok(worked)
 }
 
+/// A session with a pinned copy, as ClickHouse names it.
 #[derive(Debug, Deserialize)]
 struct PinnedSessionKey {
     #[serde(rename = "projectId")]
@@ -771,6 +773,48 @@ struct PinnedSessionKey {
     session_id: String,
 }
 
+/// A session with a pinned copy.
+#[derive(Debug)]
+struct PinnedSession {
+    project_id: Uuid,
+    app_id: Uuid,
+    session_id: String,
+}
+
+impl PinnedSession {
+    /// Where it comes in the order the job goes through them.
+    fn key(&self) -> String {
+        format!("{}/{}/{}", self.project_id, self.app_id, self.session_id)
+    }
+}
+
+/// Every session with a pinned copy that is kept.
+async fn sessions_with_a_pinned_copy(
+    ch: &ClickHouseClient,
+) -> Result<Vec<PinnedSession>, HandlerError> {
+    let mut stmt = Statement::from_sql("SELECT projectId, rumApplicationId, sessionId FROM ");
+    stmt.push_identifier(ch.database());
+    stmt.push_sql(
+        ".RumSessionV1 WHERE isPinnedCopy = true AND retentionDate >= now() \
+         GROUP BY projectId, rumApplicationId, sessionId",
+    );
+    let rows = ch
+        .query_statement_rows::<PinnedSessionKey>(&stmt, &pinned_query_settings(30))
+        .await
+        .map_err(failed)?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| !row.session_id.is_empty())
+        .filter_map(|row| {
+            Some(PinnedSession {
+                project_id: Uuid::parse_str(row.project_id.trim()).ok()?,
+                app_id: Uuid::parse_str(row.rum_application_id.trim()).ok()?,
+                session_id: row.session_id,
+            })
+        })
+        .collect())
+}
+
 #[derive(Debug, Clone)]
 struct LoadedPin {
     id: Uuid,
@@ -778,12 +822,131 @@ struct LoadedPin {
     materialized_at: Option<DateTime<Utc>>,
 }
 
+/// The pins of `sessions`, by [`PinnedSession::key`].
+async fn pins_of(
+    pool: &sqlx::PgPool,
+    sessions: &[(String, PinnedSession)],
+) -> Result<HashMap<String, LoadedPin>, sqlx::Error> {
+    type PinRow = (
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+    );
+    let of = |id: fn(&PinnedSession) -> Uuid| -> Vec<Uuid> {
+        sessions.iter().map(|(_, session)| id(session)).collect()
+    };
+    let session_ids: Vec<&str> = sessions
+        .iter()
+        .map(|(_, session)| session.session_id.as_str())
+        .collect();
+    let rows: Vec<PinRow> = sqlx::query_as(
+        r#"SELECT "_id", "projectId", "rumApplicationId", "sessionId", "expiresAt", "materializedAt"
+           FROM "RumSessionPin"
+           WHERE ("projectId", "rumApplicationId", "sessionId")
+                 IN (SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[]))
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(of(|session| session.project_id))
+    .bind(of(|session| session.app_id))
+    .bind(session_ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, project_id, app_id, session_id, expires_at, materialized_at)| {
+                let session = PinnedSession {
+                    project_id,
+                    app_id,
+                    session_id,
+                };
+                let pin = LoadedPin {
+                    id,
+                    expires_at,
+                    materialized_at,
+                };
+                (session.key(), pin)
+            },
+        )
+        .collect())
+}
+
+/// What becomes of one session's pinned copy: kept and topped up while it is pinned, taken back
+/// to its normal retention once it is not.
+async fn reconcile_pinned_session(
+    deps: &ExecutorDeps,
+    ch_ctx: &PinnedChContext<'_>,
+    target: &PinnedSessionTarget<'_>,
+    pin: Option<&LoadedPin>,
+    now: DateTime<Utc>,
+    counters: &mut ReconcileCounters,
+) -> Result<(), String> {
+    let pid_str = target.project_id.to_string();
+    let session_id = target.session_id;
+    match pin {
+        None => {
+            if was_session_recently_reverted(deps, &pid_str, session_id).await {
+                return Ok(());
+            }
+            match revert_pinned_session(deps, ch_ctx, target, now).await? {
+                RevertOutcome::Reverted => {
+                    counters.unpinned = counters.unpinned.saturating_add(1);
+                }
+                RevertOutcome::Erased => {
+                    counters.skipped_erased = counters.skipped_erased.saturating_add(1);
+                }
+            }
+        }
+        Some(pin) if pin.expires_at.is_some_and(|exp| exp <= now) => {
+            let outcome = revert_pinned_session(deps, ch_ctx, target, now).await?;
+            delete_pin_row(&deps.pool, pin.id).await?;
+            match outcome {
+                RevertOutcome::Reverted => {
+                    counters.lapsed = counters.lapsed.saturating_add(1);
+                }
+                RevertOutcome::Erased => {
+                    counters.skipped_erased = counters.skipped_erased.saturating_add(1);
+                }
+            }
+        }
+        Some(pin) if pin.materialized_at.is_none() => {
+            // Mid-flight in `Rum:MaterializePinnedSessions`: do not race it.
+        }
+        Some(pin) => {
+            // Pre-topup fail-closed GDPR erasure check (#16363).
+            if is_session_erased(deps, &pid_str, session_id).await? {
+                counters.skipped_erased = counters.skipped_erased.saturating_add(1);
+                return Ok(());
+            }
+            let pinned_retention = pin
+                .expires_at
+                .unwrap_or_else(|| now + ChronoDuration::days(SESSION_REPLAY_PIN_FAR_FUTURE_DAYS))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            let version_ms = Utc::now().timestamp_millis().max(1) as u64;
+            copy_chunks_to_pinned(ch_ctx, target, version_ms, &pinned_retention).await?;
+            // Post-topup fail-closed GDPR erasure re-check (#16363).
+            if is_session_erased(deps, &pid_str, session_id).await? {
+                delete_erased_session_rows(ch_ctx, &pid_str, session_id).await?;
+                delete_pin_row(&deps.pool, pin.id).await?;
+                counters.skipped_erased = counters.skipped_erased.saturating_add(1);
+                return Ok(());
+            }
+            counters.topped_up = counters.topped_up.saturating_add(1);
+        }
+    }
+    Ok(())
+}
+
 /// Reconciles pinned session copies in ClickHouse: explicitly reverts lapsed pins,
 /// tops up live materialized pins with late-arriving chunks (guarding with
 /// fail-closed `is_session_erased` before and after INSERT), reverts unpinned
 /// copies to ordinary retention derived from remaining non-pinned chunks while
 /// skipping erased or recently-reverted sessions, and reports partial failures
-/// via `CronRunReport::partial` (`#16363`).
+/// via `CronRunReport::partial` (`#16363`). A run whose time is up is carried on by the next.
 pub(super) async fn reconcile_pinned_copies(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -824,169 +987,54 @@ pub(super) async fn reconcile_pinned_copies(
         return Ok(counters.lapsed);
     }
 
-    // 2. Enumerate live pinned copies in ClickHouse, grouped by project.
-    let mut enum_stmt = Statement::from_sql("SELECT projectId, rumApplicationId, sessionId FROM ");
-    enum_stmt.push_identifier(db);
-    enum_stmt.push_sql(&format!(
-        ".RumSessionV1 WHERE isPinnedCopy = true AND retentionDate >= now() \
-         GROUP BY projectId, rumApplicationId, sessionId LIMIT {MAX_PINNED_SESSIONS_PER_RECONCILE}"
-    ));
-    let pinned_sessions = ch
-        .query_statement_rows::<PinnedSessionKey>(&enum_stmt, &pinned_query_settings(30))
-        .await
-        .map_err(failed)?;
-
-    let mut by_project: BTreeMap<Uuid, Vec<(Uuid, String)>> = BTreeMap::new();
-    let mut examined_rows = 0_u64;
-    for item in pinned_sessions {
-        let Ok(pid) = Uuid::parse_str(item.project_id.trim()) else {
-            continue;
-        };
-        let Ok(aid) = Uuid::parse_str(item.rum_application_id.trim()) else {
-            continue;
-        };
-        if item.session_id.is_empty() {
-            continue;
-        }
-        examined_rows = examined_rows.saturating_add(1);
-        by_project
-            .entry(pid)
-            .or_default()
-            .push((aid, item.session_id));
-    }
-
-    for (project_id, sessions) in by_project {
-        if deadline.has_passed() {
-            break;
-        }
-        let session_ids: Vec<String> = sessions.iter().map(|(_, sid)| sid.clone()).collect();
-        type PinQueryRow = (
-            Uuid,
-            Uuid,
-            String,
-            Option<DateTime<Utc>>,
-            Option<DateTime<Utc>>,
-        );
-        let loaded_pins: Result<Vec<PinQueryRow>, sqlx::Error> = sqlx::query_as(
-            r#"SELECT "_id", "rumApplicationId", "sessionId", "expiresAt", "materializedAt"
-               FROM "RumSessionPin"
-               WHERE "projectId" = $1
-                 AND "sessionId" = ANY($2)
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(&session_ids)
-        .fetch_all(&deps.pool)
-        .await;
-
-        let loaded_pins = match loaded_pins {
-            Ok(rows) => rows,
+    // 2. Every session with a pinned copy, from where the last run stopped.
+    let place = read_cursor(deps.cache.as_ref(), RECONCILE_PINNED_COPIES_JOB).await;
+    let sessions = order_for_rotation(
+        sessions_with_a_pinned_copy(ch).await?,
+        |session| Some(session.key()),
+        place.as_deref(),
+    );
+    let mut rotation = RotationRun::new(deps.cache.as_ref(), RECONCILE_PINNED_COPIES_JOB);
+    let mut total_worked = lapsed_worked;
+    'run: for batch in sessions.chunks(PINS_READ_AT_ONCE) {
+        let pins = match pins_of(&deps.pool, batch).await {
+            Ok(pins) => pins,
             Err(err) => {
-                // Never treat a Postgres error as "all sessions unpinned" — leave the
-                // project's pinned copies untouched and record partial failure.
-                let msg = format!("could not load pins for project {project_id}: {err}");
+                // Never treat a Postgres error as "all sessions unpinned": their pinned copies
+                // stay as they are, and the next run looks at them again.
+                let msg = format!("could not load the pins of {} sessions: {err}", batch.len());
                 tracing::error!("Rum:ReconcilePinnedCopies: {msg}");
-                counters.record_failure(u64::try_from(sessions.len()).unwrap_or(1), msg);
+                let count = u64::try_from(batch.len()).unwrap_or(1);
+                counters.record_failure(count, msg);
+                total_worked = total_worked.saturating_add(count);
                 continue;
             }
         };
-
-        let mut pin_map: HashMap<(Uuid, String), LoadedPin> = HashMap::new();
-        for (id, app_id, session_id, expires_at, materialized_at) in loaded_pins {
-            pin_map.insert(
-                (app_id, session_id),
-                LoadedPin {
-                    id,
-                    expires_at,
-                    materialized_at,
-                },
-            );
-        }
-
-        let pid_str = project_id.to_string();
-
-        for (app_id, session_id) in sessions {
-            if deadline.has_passed() {
-                break;
+        for (key, session) in batch {
+            if !rotation.begin(key, deadline).await {
+                break 'run;
             }
-            let pin = pin_map.get(&(app_id, session_id.clone()));
+            total_worked = total_worked.saturating_add(1);
             let target = PinnedSessionTarget {
-                project_id,
-                app_id,
-                session_id: &session_id,
+                project_id: session.project_id,
+                app_id: session.app_id,
+                session_id: &session.session_id,
             };
-            let res: Result<(), String> = async {
-                match pin {
-                    None => {
-                        if was_session_recently_reverted(deps, &pid_str, &session_id).await {
-                            return Ok(());
-                        }
-                        match revert_pinned_session(deps, &ch_ctx, &target, now).await? {
-                            RevertOutcome::Reverted => {
-                                counters.unpinned = counters.unpinned.saturating_add(1);
-                            }
-                            RevertOutcome::Erased => {
-                                counters.skipped_erased = counters.skipped_erased.saturating_add(1);
-                            }
-                        }
-                    }
-                    Some(pin) if pin.expires_at.is_some_and(|exp| exp <= now) => {
-                        let outcome = revert_pinned_session(deps, &ch_ctx, &target, now).await?;
-                        delete_pin_row(&deps.pool, pin.id).await?;
-                        match outcome {
-                            RevertOutcome::Reverted => {
-                                counters.lapsed = counters.lapsed.saturating_add(1);
-                            }
-                            RevertOutcome::Erased => {
-                                counters.skipped_erased = counters.skipped_erased.saturating_add(1);
-                            }
-                        }
-                    }
-                    Some(pin) if pin.materialized_at.is_none() => {
-                        // Mid-flight in `Rum:MaterializePinnedSessions`: do not race it.
-                    }
-                    Some(pin) => {
-                        // Pre-topup fail-closed GDPR erasure check (#16363).
-                        if is_session_erased(deps, &pid_str, &session_id).await? {
-                            counters.skipped_erased = counters.skipped_erased.saturating_add(1);
-                            return Ok(());
-                        }
-                        let pinned_retention = pin
-                            .expires_at
-                            .unwrap_or_else(|| {
-                                now + ChronoDuration::days(SESSION_REPLAY_PIN_FAR_FUTURE_DAYS)
-                            })
-                            .format("%Y-%m-%d %H:%M:%S")
-                            .to_string();
-                        let version_ms = Utc::now().timestamp_millis().max(1) as u64;
-                        copy_chunks_to_pinned(&ch_ctx, &target, version_ms, &pinned_retention)
-                            .await?;
-                        // Post-topup fail-closed GDPR erasure re-check (#16363).
-                        if is_session_erased(deps, &pid_str, &session_id).await? {
-                            delete_erased_session_rows(&ch_ctx, &pid_str, &session_id).await?;
-                            delete_pin_row(&deps.pool, pin.id).await?;
-                            counters.skipped_erased = counters.skipped_erased.saturating_add(1);
-                            return Ok(());
-                        }
-                        counters.topped_up = counters.topped_up.saturating_add(1);
-                    }
-                }
-                Ok(())
-            }
-            .await;
-
-            if let Err(err) = res {
+            let done =
+                reconcile_pinned_session(deps, &ch_ctx, &target, pins.get(key), now, &mut counters)
+                    .await;
+            if let Err(err) = done {
                 tracing::error!(
-                    project_id = %project_id,
-                    session_id = %session_id,
+                    project_id = %session.project_id,
+                    session_id = %session.session_id,
                     "Rum:ReconcilePinnedCopies: could not reconcile pinned session: {err}"
                 );
                 counters.record_failure(1, err);
             }
         }
     }
+    rotation.finish(sessions.len());
 
-    let total_worked = lapsed_worked.saturating_add(examined_rows);
     let done = total_worked.saturating_sub(counters.failed);
     report.partial(
         "pinned sessions",

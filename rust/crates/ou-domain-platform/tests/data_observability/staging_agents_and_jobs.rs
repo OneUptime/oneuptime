@@ -433,6 +433,7 @@ async fn database_agents_hand_out_work_and_accept_results_end_to_end() -> TestRe
     let ctx = AgentCollectContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
     };
@@ -596,7 +597,15 @@ async fn database_agents_hand_out_work_and_accept_results_end_to_end() -> TestRe
         .and_hms_opt(12, 30, 0)
         .map(|dt| dt.and_utc())
         .unwrap_or_else(Utc::now);
-    let bq_plan = plan_due_checks(&pool, &service, store_ok, "bigquery", now_mid_hour).await?;
+    let bq_plan = plan_due_checks(
+        &pool,
+        &service,
+        ctx.cache,
+        store_ok,
+        "bigquery",
+        now_mid_hour,
+    )
+    .await?;
     assert!(bq_plan.wait_when_busy);
     assert!(bq_plan
         .planned
@@ -610,8 +619,15 @@ async fn database_agents_hand_out_work_and_accept_results_end_to_end() -> TestRe
     // BigQuery outside first 5 min of hour skips freshness SQL.
     assert_eq!(bq_plan.freshness_reads[0].sql, None);
     // Reset nextRunAt or query agent plan for dropped/refused checks too.
-    let agent_plan =
-        plan_due_checks_for_agent(&pool, &service, store_ok, "postgresql", Utc::now()).await?;
+    let agent_plan = plan_due_checks_for_agent(
+        &pool,
+        &service,
+        ctx.cache,
+        store_ok,
+        "postgresql",
+        Utc::now(),
+    )
+    .await?;
     assert!(!agent_plan.checks.is_empty());
 
     // accept_result edge cases & happy path.
@@ -1201,6 +1217,7 @@ async fn table_health_ingest_restored_many_column_changes_partial_lineage_spend_
     let col_ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &LocalGuard,

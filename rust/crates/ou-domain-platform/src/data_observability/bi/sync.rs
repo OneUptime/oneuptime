@@ -38,6 +38,7 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::{CreateBy, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
 use ou_security_connectors::ConnectorTransport;
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -50,7 +51,6 @@ const MAX_ERROR_LENGTH: usize = 500;
 const MAX_WARNING_LENGTH: usize = 1_000;
 const MAX_STORES: i64 = 1_000;
 const MAX_ASSETS: i64 = 50_000;
-const MAX_CONNECTIONS: i64 = 1_000;
 /// The tools OneUptime reads (`DataBiTool`).
 const DATA_BI_TOOLS: [&str; 7] = [
     "Metabase",
@@ -715,26 +715,30 @@ pub async fn sync_bi_connection_with_options(
 }
 
 /// Every enabled tool, a few at a time (`DataBiSync.syncAll`): one that fails never stops the
-/// others. How many were read, each whether or not its read failed.
+/// others. The one read longest ago comes first, so what a run has no time for is what the next
+/// begins with. How many were read, each whether or not its read failed.
 pub async fn sync_all_bi_connections(
     service: &PgService,
     pool: &PgPool,
     transport: &dyn ConnectorTransport,
     now: DateTime<Utc>,
+    deadline: &JobDeadline,
 ) -> Result<usize, DbError> {
     let connections: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "_id" FROM "DataBiConnection"
            WHERE "isEnabled" = true AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC LIMIT $1"#,
+           ORDER BY "lastSyncedAt" ASC NULLS FIRST, "createdAt" ASC, "_id" ASC"#,
     )
-    .bind(MAX_CONNECTIONS)
     .fetch_all(pool)
     .await
     .map_err(db)?;
     let next = AtomicUsize::new(0);
     let read_next = || async {
         let mut read = 0;
-        while let Some(connection) = connections.get(next.fetch_add(1, Ordering::SeqCst)) {
+        while !deadline.has_passed() {
+            let Some(connection) = connections.get(next.fetch_add(1, Ordering::SeqCst)) else {
+                break;
+            };
             match sync_bi_connection_with_options(
                 service,
                 pool,
@@ -756,5 +760,14 @@ pub async fn sync_all_bi_connections(
     };
     let readers = MAX_TOOLS_READ_AT_ONCE.min(connections.len());
     let counts = futures::future::join_all((0..readers).map(|_| read_next())).await;
+    let left = connections
+        .len()
+        .saturating_sub(next.load(Ordering::SeqCst));
+    if left > 0 {
+        tracing::warn!(
+            "DataObservability:SyncBiDashboards: {left} of {} BI tools are left for the next run",
+            connections.len()
+        );
+    }
     Ok(counts.into_iter().sum())
 }

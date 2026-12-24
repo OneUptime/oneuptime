@@ -13,7 +13,9 @@
 
 use crate::data_observability::asset_facts::read_data_asset_columns;
 use crate::data_observability::check_ingest::{record_check_results, IngestStore};
-use crate::data_observability::check_planner::plan_due_checks_for_agent;
+use crate::data_observability::check_planner::{
+    keep_change_times_not_read, plan_due_checks_for_agent,
+};
 use crate::data_observability::collection::TABLE_HEALTH_CLAIM_IN_MINUTES;
 use crate::data_observability::metric_rows::MetricRowsWriter;
 use crate::data_observability::table_health::{
@@ -25,6 +27,7 @@ use crate::data_observability::table_health_ingest::{
     record_failure, record_snapshot, IngestContext, WatchedTableRoom,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_cache::CacheBackend;
 use ou_database_agent::check_types::asset_kind;
 use ou_database_agent::js::{is_js_uuid, js_number, utf16_prefix};
 use ou_database_agent::rows::{read_segment, CheckValue};
@@ -211,16 +214,25 @@ pub async fn claim_due_stores_for_agent(
 }
 
 /// What a Database Agent's work and results need.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct AgentCollectContext<'a> {
     /// The primary database.
     pub pool: &'a PgPool,
     /// The records' service, hooks and all.
     pub service: &'a PgService,
+    /// Where a store's collection keeps which of its tables it asked last.
+    pub cache: &'a dyn CacheBackend,
     /// Where metric rows go.
     pub writer: &'a dyn MetricRowsWriter,
     /// How many more tables a project may watch.
     pub watched_tables: &'a dyn WatchedTableRoom,
+}
+
+impl std::fmt::Debug for AgentCollectContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentCollectContext")
+            .finish_non_exhaustive()
+    }
 }
 
 fn engine_words(engine: DatabaseAgentEngine) -> &'static str {
@@ -306,9 +318,16 @@ pub async fn hand_out_work(
                 .map_err(read)?;
             continue;
         }
-        let plan = plan_due_checks_for_agent(ctx.pool, ctx.service, store_id, engine.as_str(), now)
-            .await
-            .map_err(read)?;
+        let plan = plan_due_checks_for_agent(
+            ctx.pool,
+            ctx.service,
+            ctx.cache,
+            store_id,
+            engine.as_str(),
+            now,
+        )
+        .await
+        .map_err(read)?;
         let store = IngestStore {
             id: store_id,
             project_id: agent.project_id,
@@ -431,6 +450,9 @@ pub async fn accept_result(
     else {
         return Ok(Err(NOT_A_SNAPSHOT.to_string()));
     };
+    keep_change_times_not_read(ctx.pool, data_store_id, &mut snapshot.tables)
+        .await
+        .map_err(|e| e.to_string())?;
     let store = IngestStore {
         id: data_store_id,
         project_id: agent.project_id,
