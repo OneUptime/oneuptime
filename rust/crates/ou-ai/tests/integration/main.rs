@@ -83,6 +83,7 @@ mod resource_command_policy_at_enqueue;
 mod resource_telemetry_and_code_reads_live;
 mod run_limits;
 mod run_queue;
+mod runs_a_limit_stops;
 mod service_knowledge_live;
 mod setup_action_run;
 mod setup_plan_limits;

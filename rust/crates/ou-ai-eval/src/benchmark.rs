@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::agentic::{
     AgenticStepRunRequest, AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor,
-    ToolExecutionOutcome,
+    RunEnd, ToolExecutionOutcome,
 };
 use ou_ai::governance::{AIAgentRunLimits, AIRunLane, AIRunTimeLimitSource};
 use ou_ai::investigation_engine::{
@@ -878,6 +878,7 @@ impl InvestigationBenchmark {
         request.max_tokens = INVESTIGATION_MAX_OUTPUT_TOKENS;
         request.run_limits = Some(run_limits.unwrap_or(BENCHMARK_RUN_LIMITS));
         request.run_lane = Some(lane);
+        request.run_end = RunEnd::WithAnswer;
 
         let runner = AgenticStepRunner::new(model, executor.clone());
         let loop_result = runner.run(&request).await;

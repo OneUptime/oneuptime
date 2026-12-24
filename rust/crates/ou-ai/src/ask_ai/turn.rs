@@ -29,9 +29,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::agentic::{
-    toolbox_result_for_model, AgenticStepRunRequest, AgenticStepRunner, CancellationProbe,
-    LlmCompletionBackend, ObservabilityToolExecutor, PausedStep, ResumedUsage,
-    ToolExecutionOutcome,
+    citations_left_out, toolbox_result_for_model, AgenticStepRunRequest, AgenticStepRunner,
+    CancellationProbe, LlmCompletionBackend, ObservabilityToolExecutor, PausedStep, ResumedUsage,
+    RunEnd, ToolExecutionOutcome,
 };
 use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::external_mcp::toolkit::{
@@ -77,7 +77,7 @@ use super::page_infrastructure::{
 use super::prompt::{build_system_prompt, PromptInputs};
 use super::records_seen::{
     extract_records_seen_from_citations, latest_records_seen, mark_from_earlier_answers,
-    record_seen_for_tool_result, RecordSeen,
+    record_seen_for_tool_result, records_seen_in_turn, RecordSeen,
 };
 use super::store::{AskAiStore, FinishedAnswer, ProjectAiSettings, RunCounts, RunEvent};
 use super::tools::citation_label;
@@ -231,6 +231,8 @@ struct Tally {
     /// How many of the citations the model had when it last answered: what it wrote the calls
     /// of that answer with.
     citations_answered_from: usize,
+    /// Those of them whose results the conversation had left out by then.
+    citations_left_out: HashSet<String>,
     egress: Vec<Value>,
     last_stop_reason: Option<StopReason>,
     /// Why the turn failed, in words for the person, when a model call or a write did.
@@ -376,7 +378,10 @@ impl Turn {
             .citations
             .get(..tally.citations_answered_from)
             .unwrap_or(&tally.citations);
-        combined.extend(extract_records_seen_from_citations(answered_from));
+        combined.extend(records_seen_in_turn(
+            answered_from,
+            &tally.citations_left_out,
+        ));
         latest_records_seen(combined)
     }
 
@@ -541,6 +546,7 @@ impl LlmCompletionBackend for TurnLlm {
             }
             tally.last_stop_reason = answer.stop_reason;
             tally.citations_answered_from = tally.citations.len();
+            tally.citations_left_out = citations_left_out(&request.messages);
         }
         turn.emit(event("LlmCallCompleted")).await;
         // A call whose arguments the model garbled is refused to it by the loop; its line in
@@ -1335,6 +1341,7 @@ async fn run_loop(
         mcp: mcp.clone(),
     }));
     step.resumed_usage = resumed;
+    step.run_end = RunEnd::WithAnswer;
 
     let mut context = ProjectLlmCallContext::new(request.project_id, request.feature());
     context.user_id = Some(request.user_id);
@@ -1375,7 +1382,7 @@ async fn run_loop(
     if let Some(paused) = result.paused {
         return pause(turn, paused, result.tool_call_count).await;
     }
-    if !result.success && result.stop_reason.is_none() {
+    if !result.has_ended() {
         return Err(result
             .error_message
             .unwrap_or_else(|| "The answer could not be finished.".to_string()));
@@ -1560,6 +1567,7 @@ fn restore_paused(turn: &Turn, state: &Value) -> Option<PausedTurn> {
         .unwrap_or(0);
     tally.citations = list("citations");
     tally.citations_answered_from = tally.citations.len();
+    tally.citations_left_out = citations_left_out(&messages);
     tally.widgets = list("widgets");
     tally.egress = list("egressToolEntries");
     tally.tool_actions = ToolActions::from_json(state.get("toolActions"));

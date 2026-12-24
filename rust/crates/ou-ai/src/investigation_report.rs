@@ -1310,10 +1310,11 @@ pub fn build_branded_report(
     tool_call_count: u64,
     model_name: Option<&str>,
 ) -> String {
-    let mut markdown = format!(
-        "## 🧠 AI — {AI_ROOT_CAUSE_REPORT_HEADING}\n\n{}",
-        FeedMarkdown::ai_written(analysis).into_string()
-    );
+    let mut markdown = format!("## 🧠 AI — {AI_ROOT_CAUSE_REPORT_HEADING}");
+    if !analysis.trim().is_empty() {
+        markdown.push_str("\n\n");
+        markdown.push_str(FeedMarkdown::ai_written(analysis).as_str());
+    }
     if let Some(stop_note) = stop_note_markdown.filter(|note| !note.trim().is_empty()) {
         markdown.push_str("\n\n");
         markdown.push_str(stop_note);

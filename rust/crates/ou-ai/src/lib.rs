@@ -164,6 +164,7 @@ use thiserror::Error;
 /// The in-memory observability stand-in exists in test builds only (#14408).
 #[cfg(any(test, feature = "testkit"))]
 pub use agentic::InMemoryObservabilityExecutor;
+pub use agentic::RunEnd;
 pub use agentic::{
     build_observability_toolbox_definitions, build_observability_toolbox_instructions,
     build_structured_output_instructions, build_structured_output_repair_prompt,
