@@ -585,12 +585,12 @@ fn insert_pg_model_schemas(
                     serde_json::json!({ "$ref": pg_query_filter_ref(col) }),
                 );
                 select_props.insert(name(), serde_json::json!({ "type": "boolean" }));
-                if is_sortable_pg_column(col) {
+                if col.is_sortable() {
                     sort_props.insert(name(), sort_order.clone());
                 }
             }
         }
-        if col.primary || col.hide_column_in_documentation || is_written_only_by_oneuptime(col) {
+        if col.primary || col.hide_column_in_documentation || col.is_written_only_by_oneuptime() {
             continue;
         }
         let is_open_to =
