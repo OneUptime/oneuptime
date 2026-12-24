@@ -81,6 +81,7 @@ mod series_records;
 mod server_reports;
 mod several_steps;
 mod silence_beside_others;
+mod silence_leaves_open;
 mod silent_devices;
 mod silent_series;
 mod silent_servers;

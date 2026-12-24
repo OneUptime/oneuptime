@@ -347,7 +347,9 @@ pub(super) fn criteria_that_polls_decide(criteria: &[&Map<String, Value>]) -> Ve
 
 /// Whether the monitor has its status from a criteria that could not be judged now. A criteria
 /// before that one decides on the status all the same, and so does any that finds a problem with
-/// a device that does not answer: its ports cannot be read because it is down.
+/// a device or a server that does not answer: what it has to say cannot be read because it is
+/// down. That no email comes is a problem too, and takes back that the last one was fine, but not
+/// a problem which that one told of.
 pub(super) fn is_status_undecided(
     criteria: &[&Map<String, Value>],
     verdict: &StepVerdict,
@@ -356,11 +358,15 @@ pub(super) fn is_status_undecided(
     default_status: Option<&str>,
 ) -> bool {
     let deciding = verdict.status_met.as_ref();
-    if check.pointer("/snmpResponse/isOnline") == Some(&Value::Bool(false))
-        && deciding.is_some_and(|met| sets_a_problem_status(&met.criteria, default_status))
-    {
+    let is_a_problem =
+        |criteria: &Map<String, Value>| sets_a_problem_status(criteria, default_status);
+    let is_down = check.pointer("/snmpResponse/isOnline") == Some(&Value::Bool(false))
+        || is_unheard_of(check);
+    if is_down && deciding.is_some_and(|met| is_a_problem(&met.criteria)) {
         return false;
     }
+    let is_silence_a_problem = is_look_for_email(check)
+        && deciding.is_some_and(|met| default_status.is_none() || is_a_problem(&met.criteria));
     criteria
         .iter()
         .map(|criteria| (stored_id(criteria.get("id")).unwrap_or_default(), criteria))
@@ -368,6 +374,7 @@ pub(super) fn is_status_undecided(
         .filter(|(id, criteria)| {
             verdict.undecided_criteria_ids.contains(id) && changes_monitor_status(criteria)
         })
+        .filter(|(_, criteria)| !is_silence_a_problem || is_a_problem(criteria))
         .filter_map(|(_, criteria)| stored_id(criteria.get("monitorStatusId")))
         .any(|status| same_id(current_status, &status))
 }
