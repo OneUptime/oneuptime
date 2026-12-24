@@ -10,7 +10,7 @@ use crate::config::ProbeConfig;
 use crate::monitors::snmp::{poll_snmp_monitor, walk_oid_tree, SnmpPollConfig, SnmpWalkRequest};
 use crate::monitors::MonitorExecutor;
 use crate::unreadable;
-use crate::wire::SnmpMonitorResponse;
+use crate::wire::{PingFallback, SnmpMonitorResponse};
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use http::StatusCode;
@@ -65,6 +65,10 @@ pub struct DeviceReachabilityCheck {
     /// Number of echo replies received.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub packets_received: Option<u32>,
+    /// Set when the probe, which cannot ping, connected to a port of the device instead. What
+    /// nothing answered then says nothing of the device (#17751).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ping_fallback: Option<PingFallback>,
 }
 
 /// Wire poll report posted to `/probe/network-device/response/ingest[-batch]`.
@@ -222,6 +226,7 @@ pub async fn poll_network_device(
                     resolved_address: None,
                     packets_sent: Some(0),
                     packets_received: Some(0),
+                    ping_fallback: None,
                 },
                 None,
             ),
@@ -313,6 +318,16 @@ pub(crate) fn unread_diagnostic(job: &Value) -> Option<Value> {
     }))
 }
 
+/// What a person who asked for a ping is told by a probe that cannot send one.
+fn without_ping(port: u16, has_answered: bool) -> String {
+    let answer = if has_answered {
+        "and the device answered."
+    } else {
+        "and nothing came back. That does not say whether the device is up."
+    };
+    format!("This probe cannot send pings: its page says why. It connected to TCP port {port} of the device instead, {answer}")
+}
+
 /// Runs one on-demand network device diagnostic (`Ping`, `Traceroute`, `SNMP Walk`)
 /// and returns its JSON report ready for `POST /probe/network-device-diagnostic/response/ingest`.
 pub async fn run_network_device_diagnostic(
@@ -375,11 +390,12 @@ pub async fn run_network_device_diagnostic(
                 .check_device_reachability_pinned(hostname, &approved_ips, timeout)
                 .await;
             // `NetworkDeviceDiagnosticPingResult`: without packets when ping could not run.
-            let mut result = json!({
-                "isOnline": reach.is_online,
-                "failureCause": reach.failure_cause.unwrap_or_default(),
-            });
-            if let Some(packets) = ping_response {
+            let cause = match &reach.ping_fallback {
+                Some(instead) => without_ping(instead.port, reach.is_online),
+                None => reach.failure_cause.unwrap_or_default(),
+            };
+            let mut result = json!({ "isOnline": reach.is_online, "failureCause": cause });
+            if let Some(packets) = ping_response.filter(|_| reach.ping_fallback.is_none()) {
                 result["pingResponse"] = json!(packets);
             }
             Some(json!({
@@ -1045,6 +1061,7 @@ mod tests {
                     resolved_address: None,
                     packets_sent: Some(5),
                     packets_received: Some(5),
+                    ping_fallback: None,
                 },
                 snmp_response: None,
                 monitored_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -1341,6 +1358,7 @@ mod tests {
             resolved_address: Some("10.20.0.1".to_string()),
             packets_sent: Some(5),
             packets_received: Some(5),
+            ping_fallback: None,
         };
         let v = serde_json::to_value(&dns_check)?;
         assert_eq!(v["resolvedHost"], json!("core-sw-01.corp.example"));
@@ -1357,6 +1375,7 @@ mod tests {
             resolved_address: None,
             packets_sent: Some(5),
             packets_received: Some(0),
+            ping_fallback: None,
         };
         let v_ip = serde_json::to_value(&ip_check)?;
         assert!(v_ip.get("resolvedHost").is_none());
