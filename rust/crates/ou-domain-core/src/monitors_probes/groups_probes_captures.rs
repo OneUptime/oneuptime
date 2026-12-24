@@ -512,8 +512,18 @@ pub(super) async fn monitor_group_uptime_summary(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Response, DomainError> {
-    let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
+    let summary = uptime_summary_of_group(state, props, group_id, qp).await;
+    Ok(refused_in_error(summary))
+}
+
+async fn uptime_summary_of_group(
+    state: Arc<CoreDomainState>,
+    props: InteractionProps,
+    group_id: String,
+    qp: HashMap<String, String>,
+) -> Result<Response, DomainError> {
+    let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(
         &props,

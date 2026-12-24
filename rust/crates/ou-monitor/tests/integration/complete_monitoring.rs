@@ -659,6 +659,23 @@ async fn multi_probe_agreement_all_quorum_any_disconnected_and_valkey_verdicts()
         Some(seeded.offline_status_id.to_string().as_str())
     );
     assert_eq!(r3.incidents_opened.len(), 1);
+    // The incident and the status event name both probes, the one added last first.
+    for (read, id) in [
+        (
+            r#"SELECT "rootCause" FROM "Incident" WHERE "_id" = $1"#,
+            r3.incidents_opened[0],
+        ),
+        (
+            r#"SELECT "rootCause" FROM "MonitorStatusTimeline" WHERE "monitorId" = $1"#,
+            mon_all,
+        ),
+    ] {
+        let root_cause: String = sqlx::query_scalar(read).bind(id).fetch_one(&pool).await?;
+        assert!(
+            root_cause.contains("\n**Probes in Agreement**: EU-West, US-East\n"),
+            "{root_cause}"
+        );
+    }
     let timeline = store.list_monitor_timeline(&mon_all.to_string()).await?;
     assert_eq!(timeline.len(), 1);
     assert!(

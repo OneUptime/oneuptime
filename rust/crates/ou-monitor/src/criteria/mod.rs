@@ -43,6 +43,7 @@ use crate::evaluation_summary::{
     MonitorEvaluationCriteriaResult, MonitorEvaluationEvent, MonitorEvaluationFilterResult,
     MonitorEvaluationSeries, MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
 };
+use crate::evidence_redaction::redact_url;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::history::{
     describe_minutes, describe_recovered, describe_recovery_held, has_match_history,
@@ -954,37 +955,6 @@ pub(crate) fn typed_text(value: Option<&Value>) -> Option<String> {
     .filter(|text| !text.is_empty())
 }
 
-/// A destination URL as Request Details in root causes writes it: userinfo
-/// passwords, query strings, and fragments replaced with `[REDACTED]`.
-/// (Check logs and evidence use selective masking via [`crate::evidence_redaction::redact_url`].)
-pub fn redact_destination(url: &str) -> String {
-    const REDACTED: &str = "[REDACTED]";
-    let Some(scheme_end) = url.find("://") else {
-        return url.to_string();
-    };
-    let authority_start = scheme_end + 3;
-    let rest = &url[authority_start..];
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let authority = match authority.rfind('@') {
-        Some(at) => {
-            let user_info = &authority[..at];
-            let masked = match user_info.find(':') {
-                Some(colon) => format!("{}:{REDACTED}", &user_info[..colon]),
-                None => REDACTED.to_string(),
-            };
-            format!("{masked}{}", &authority[at..])
-        }
-        None => authority.to_string(),
-    };
-    let tail = &rest[authority_end..];
-    let tail = match tail.find(['?', '#']) {
-        Some(cut) => format!("{}{}{REDACTED}", &tail[..cut], &tail[cut..=cut]),
-        None => tail.to_string(),
-    };
-    format!("{}{authority}{tail}", &url[..authority_start])
-}
-
 /// A response time as the root cause writes it (`formatMilliseconds`).
 pub fn format_milliseconds(value: f64) -> String {
     let places = if value < 100.0 {
@@ -1055,7 +1025,7 @@ pub fn request_context(
         .or_else(|| typed_text(response.get("monitorDestination")));
     request.extend(destination.map(|destination| {
         let shown = if destination.contains("://") {
-            redact_destination(&destination)
+            redact_url(&destination)
         } else {
             destination
         };
