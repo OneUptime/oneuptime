@@ -8,9 +8,10 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
+use ou_ingest::auth::MemoryIngestBuffer;
 use ou_ingest::auth::{
-    CloudStreamConnection, IngestSignal, IngestionKeyError, IoTDeviceCredential,
-    MemoryIngestBuffer, OidcClaims, TelemetryKeyPolicy, TelemetryKeyStore, TelemetryState,
+    CloudStreamConnection, IngestSignal, IngestionKeyError, IoTDeviceCredential, OidcClaims,
+    TelemetryKeyPolicy, TelemetryKeyStore, TelemetryState,
 };
 use ou_ingest::secondary::{
     self, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener, FIREHOSE_MAX_WIRE_BYTES,
@@ -597,6 +598,100 @@ fn ws_masked_binary_frame(payload: &[u8]) -> Vec<u8> {
         frame.push(b ^ mask[i % 4]);
     }
     frame
+}
+
+/// An AWS account's logs are of the resources that their log groups name, and have the level
+/// their lines say. A line that came in no log group is of the connection alone.
+#[tokio::test]
+async fn an_aws_accounts_streamed_logs_are_of_the_resources_they_come_from() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "proj-1", "fh-secret"));
+    let app = secondary::router(state);
+    let delivery = |group: &str, message: &str| {
+        json!({
+            "messageType": "DATA_MESSAGE",
+            "owner": "123456789012",
+            "logGroup": group,
+            "logStream": "s-1",
+            "logEvents": [{ "id": "e-1", "timestamp": 1_766_499_990_000_i64, "message": message }],
+        })
+        .to_string()
+    };
+    let function = delivery(
+        "/aws/lambda/checkout",
+        r#"{"level":"warn","message":"slow"}"#,
+    );
+    let task = delivery("/ecs/web", "started");
+    let records = [format!("{function}{task}"), "a line\n".to_string()];
+    let records = records.map(|record| json!({ "data": BASE64_STD.encode(record) }));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/aws-firehose/v1/logs")
+        .header("x-amz-firehose-access-key", "fh-secret")
+        .header(
+            "x-amz-firehose-source-arn",
+            "arn:aws:firehose:eu-west-1:210987654321:deliverystream/logs",
+        )
+        .body(Body::from(
+            json!({ "requestId": "logs-1", "records": records }).to_string(),
+        ))?;
+    assert_eq!(send(&app, request).await?.0, StatusCode::OK);
+
+    let mut logs = buffer.rows_for_table("LogItemV3");
+    logs.sort_by_key(|log| log["body"].to_string());
+    let read: Vec<Value> = logs
+        .iter()
+        .map(|log| {
+            let of = |name: &str| log["attributes"][format!("resource.{name}")].clone();
+            json!([
+                log["body"],
+                log["severityText"],
+                of("cloud.resource_id"),
+                of("cloud.platform"),
+                of("aws.ecs.task.family"),
+                [
+                    of("cloud.account.id"),
+                    of("cloud.region"),
+                    of("aws.log.group.name")
+                ],
+                of("oneuptime.cloud.connection.id"),
+            ])
+        })
+        .collect();
+    let function = "arn:aws:lambda:eu-west-1:123456789012:function:checkout";
+    assert_eq!(
+        read,
+        [
+            json!([
+                "a line",
+                "Unspecified",
+                null,
+                null,
+                null,
+                [null, "eu-west-1", null],
+                "aws-1"
+            ]),
+            json!([
+                "started",
+                "Unspecified",
+                null,
+                "aws_ecs",
+                "web",
+                ["123456789012", "eu-west-1", "/ecs/web"],
+                "aws-1"
+            ]),
+            json!([
+                r#"{"level":"warn","message":"slow"}"#,
+                "Warning",
+                function,
+                "aws_lambda",
+                null,
+                ["123456789012", "eu-west-1", "/aws/lambda/checkout"],
+                "aws-1"
+            ]),
+        ]
+    );
+    Ok(())
 }
 
 /// A Google Cloud project's logs are of the resources that their entries name, and an audit log's
