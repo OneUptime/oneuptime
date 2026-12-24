@@ -55,6 +55,8 @@ flowchart TB
 
 새 설치는 `postgres:17`을 실행합니다. PostgreSQL이 처음 시작하기 전에 `npm start`가 `config.env`에 `POSTGRES_VERSION=17`을 설정하기 때문입니다. `config.env`에 `POSTGRES_VERSION`이 없는 설치는 [PostgreSQL을 더 새로운 메이저 버전으로 옮기기](#postgresql을-더-새로운-메이저-버전으로-옮기기)에 나온 대로 `npm run upgrade-postgres`가 PostgreSQL 17과 `postgres-17` 볼륨으로 옮길 때까지 `postgres:15`를 실행합니다. 독립 실행 빠른 시작은 `postgres:15`를 실행합니다.
 
+Valkey가 없으면 `app`은 Valkey가 보관할 것을 자신의 메모리에 보관합니다. 멈출 때 이를 PostgreSQL에 기록하므로 OneUptime을 재시작하거나 업데이트해도 아무것도 잃지 않습니다. 강제로 종료되거나 서버가 고장 나도 호출하려던 사람은 모두 호출됩니다. 몇몇 집계의 마지막 몇 초만 사라지고, 그 순간 로그인하던 사람은 처음부터 다시 합니다. 나중에 OneUptime에 Valkey를 마련하면, 다음에 시작할 때 보관하던 것을 그리로 옮깁니다.
+
 > [!NOTE]
 > `valkey` 서비스를 실행하려면 `config.env`에서 `COMPOSE_PROFILES`에 `ha`를 추가하고 `VALKEY_HOST=valkey`로 설정하세요. 이 서비스는 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 실행하며, `VALKEY_*` 설정으로 구성합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 동작합니다. 원한다면 관리형 Redis로 `VALKEY_HOST`를 지정하세요. 이 설정들은 13.0.0까지 `REDIS_*`라는 이름이었습니다. 예전 이름도 계속 읽히고, 컨테이너는 여전히 호스트 이름 `redis`에도 응답합니다. 이전 `config.env`는 수정할 필요가 없습니다. 그 `VALKEY_HOST`나 `REDIS_HOST`가 `valkey` 서비스를 가리키는데 이를 시작하는 것이 없으면, `npm start`가 그 설정을 비우고 알려 줍니다.
 

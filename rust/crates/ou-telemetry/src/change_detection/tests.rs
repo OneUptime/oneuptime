@@ -2,7 +2,7 @@
 //! once.
 
 use super::*;
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -216,9 +216,9 @@ async fn a_late_report_of_the_version_before_hides_no_later_deploy() -> TestResu
         scope_key(&["service-version", PROJECT, SHOP.0, ""])
     );
     assert_eq!(shop(&server, "1.0.0", 0).await, [""; 0]);
-    let before = server.local.get(&state_key).await?.ok_or("the state")?;
+    let before = server.cache.get(&state_key).await?.ok_or("the state")?;
     assert_eq!(shop(&server, "2.0.0", 10).await, ["Deployed shop 2.0.0"]);
-    server.local.set(&state_key, before, SCOPE_TTL).await?;
+    server.cache.set(&state_key, before, SCOPE_TTL).await?;
     assert_eq!(shop(&server, "2.0.0", 80).await, [""; 0]);
     let said = [("service.version", "3.0.0")];
     let deployed = changes(&server, Some(SHOP), &said, 90).await;
@@ -230,11 +230,32 @@ async fn a_late_report_of_the_version_before_hides_no_later_deploy() -> TestResu
     Ok(())
 }
 
+/// The next server on the same cache knows what a service ran before: a deploy while OneUptime
+/// starts again is told of.
+#[tokio::test]
+async fn a_deploy_while_the_server_starts_again_is_told_of() -> TestResult {
+    for cache in ou_cache::testing::each_server_cache().await? {
+        let service_id = uuid::Uuid::new_v4().to_string();
+        let service = Some((service_id.as_str(), "shop"));
+        let stopped = ChangeDetector::new(Arc::clone(&cache));
+        let before = changes(&stopped, service, &[("service.version", "1.0.0")], 0).await;
+        assert_eq!(before, []);
+        let next = ChangeDetector::new(cache);
+        let deployed = changes(&next, service, &[("service.version", "2.0.0")], 60).await;
+        let titles: Vec<&str> = deployed
+            .iter()
+            .map(|change| change.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Deployed shop 2.0.0"]);
+    }
+    Ok(())
+}
+
 /// Servers behind one Valkey each see the new version, and one of them tells of it.
 #[tokio::test]
 async fn servers_that_share_valkey_tell_of_a_deploy_once() -> TestResult {
     let url = ou_testkit::or_skip!(ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)?);
-    let valkey: Arc<dyn CacheBackend> = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let valkey: Arc<dyn ServerCache> = Arc::new(ValkeyCacheBackend::connect(&url).await?);
     let servers = [
         ChangeDetector::new(Arc::clone(&valkey)),
         ChangeDetector::new(Arc::clone(&valkey)),

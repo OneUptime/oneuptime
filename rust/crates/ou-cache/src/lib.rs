@@ -492,6 +492,33 @@ pub trait CacheBackend: Send + Sync {
     fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
         None
     }
+    /// Where the set at `key` is, when it must outlive the process of a server without Valkey.
+    fn kept_set(&self, _key: &str) -> Option<&dyn KeptSets> {
+        None
+    }
+}
+
+/// Whether `key` is one of `namespace`: the namespace, `-` or `:`, and a name.
+pub fn is_in_namespace(key: &str, namespace: &str) -> bool {
+    key.strip_prefix(namespace)
+        .is_some_and(|name| name.starts_with(['-', ':']))
+}
+
+/// The sets a server without Valkey keeps outside its process, of which each member has a time of
+/// its own.
+#[async_trait]
+pub trait KeptSets: Send + Sync {
+    /// Adds `members` to the set at `key`, each for `ttl` from now on.
+    async fn add_members(
+        &self,
+        key: &str,
+        members: &[String],
+        ttl: Duration,
+    ) -> Result<(), CacheError>;
+    async fn has_member(&self, key: &str, member: &str) -> Result<bool, CacheError>;
+    /// Takes `members` out of the set at `key`.
+    async fn remove_members(&self, key: &str, members: &[String]) -> Result<(), CacheError>;
+    async fn members(&self, key: &str) -> Result<Vec<String>, CacheError>;
 }
 
 /// A shared cache is one too, so what takes a cache takes it as a server hands it around.
@@ -529,6 +556,10 @@ impl<T: CacheBackend + ?Sized> CacheBackend for Arc<T> {
 
     fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
         (**self).as_valkey()
+    }
+
+    fn kept_set(&self, key: &str) -> Option<&dyn KeptSets> {
+        (**self).kept_set(key)
     }
 }
 

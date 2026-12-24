@@ -1,5 +1,5 @@
 //! `Rum:FinalizeEndedSessions`, `Rum:FinalizeSessions` and
-//! `Rum:SweepNeverFinalizedSessions` against a real ClickHouse and Valkey:
+//! `Rum:SweepNeverFinalizedSessions` against a real ClickHouse and the server's cache:
 //! sessions are recorded as the ingest records them - a provisional header
 //! and its chunks, and the spans and exceptions their requests stamped -
 //! each job runs as the worker runs it, and the header it seals is read
@@ -8,10 +8,11 @@
 //! cases are Node's (`SessionReplayFinalizer.test.ts`,
 //! `SessionReplayFinalizerClickhouse.test.ts`, `FinalizeSessionsAggregates.test.ts`).
 
-use crate::common::{clickhouse_with, deps, AnyError, TestResult};
+use crate::common::{clickhouse_with, deps, stores_on, AnyError, TestResult};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use ou_cache::{CacheBackend, CacheError, ValkeyCacheBackend};
+use ou_cache::testing::each_server_cache;
+use ou_cache::{CacheBackend, CacheError, CacheStructures};
 use ou_db_ch::ClickHouseClient;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
@@ -130,23 +131,9 @@ fn is_finalized(header: &Value) -> bool {
     header["isFinalized"] == json!(true) || header["isFinalized"] == json!(1)
 }
 
-async fn valkey_command(
-    valkey: &ValkeyCacheBackend,
-    command: &'static str,
-    args: Vec<String>,
-) -> TestResult {
-    let _: fred::types::Value = fred::interfaces::ClientLike::custom(
-        valkey.client(),
-        fred::types::CustomCommand::new_static(command, fred::types::ClusterHash::FirstKey, false),
-        args,
-    )
-    .await?;
-    Ok(())
-}
-
 #[tokio::test]
 async fn sessions_are_sealed_under_nodes_reasons_with_their_traces_and_exceptions() -> TestResult {
-    // The finalizers read and write ClickHouse and Valkey only.
+    // The finalizers read and write ClickHouse and the server's cache only.
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
     let (_chdb, ch) = ou_testkit::or_skip!(
         clickhouse_with(&[
@@ -157,13 +144,9 @@ async fn sessions_are_sealed_under_nodes_reasons_with_their_traces_and_exception
         ])
         .await?
     );
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(());
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    let deps = deps(&pool)
-        .with_clickhouse(ch.clone())
-        .with_valkey(Arc::clone(&valkey));
+    // Valkey where the tests have one, and the server's own cache where they do not.
+    let cache = each_server_cache().await?.pop().ok_or("no cache")?;
+    let deps = stores_on(&pool, cache.clone()).with_clickhouse(ch.clone());
     let project = Uuid::new_v4();
     let application = Uuid::new_v4();
     let now = Utc::now();
@@ -267,23 +250,13 @@ async fn sessions_are_sealed_under_nodes_reasons_with_their_traces_and_exception
 
     let erased_key = format!("replay:erased:{project}");
     let hint_key = format!("replay:seal:{project}:budget");
-    valkey_command(
-        &valkey,
-        "SADD",
-        vec![erased_key.clone(), "erased".to_string()],
-    )
-    .await?;
-    valkey_command(
-        &valkey,
-        "SET",
-        vec![
-            hint_key.clone(),
-            "budget".to_string(),
-            "EX".to_string(),
-            "300".to_string(),
-        ],
-    )
-    .await?;
+    let while_testing = std::time::Duration::from_secs(300);
+    cache
+        .set_add_with_expiry(&erased_key, "erased", while_testing)
+        .await?;
+    cache
+        .set(&hint_key, "budget".to_string(), while_testing)
+        .await?;
 
     // The sweep: what is lost is sealed as lost, what is not, as Node seals it.
     run(&deps, "Rum:SweepNeverFinalizedSessions").await?;
@@ -324,8 +297,8 @@ async fn sessions_are_sealed_under_nodes_reasons_with_their_traces_and_exception
     // No chunks yet: the sweep's, once it can no longer receive any.
     assert!(!is_finalized(&header(&ch, project, "no-chunks").await?));
 
-    valkey_command(&valkey, "DEL", vec![erased_key]).await?;
-    valkey_command(&valkey, "DEL", vec![hint_key]).await?;
+    cache.delete(&erased_key).await?;
+    cache.delete(&hint_key).await?;
     Ok(())
 }
 
@@ -381,8 +354,8 @@ async fn without_valkey_zero_valkey_uses_local_cache_and_failing_cache_fails_clo
         &header(&ch, project, "quiet-fail-closed").await?
     ));
 
-    // 2. Zero-Valkey single-node install (`deps.cache` = `LocalCacheBackend`):
-    //    honors tombstones in `deps.cache` and seals non-erased sessions (`A4-T4-07`).
+    // 2. A server without Valkey: honors the tombstones in its own cache and seals the sessions
+    //    that were not erased (`A4-T4-07`).
     let local_deps = deps(&pool).with_clickhouse(ch.clone());
     record(
         &ch,
@@ -397,9 +370,9 @@ async fn without_valkey_zero_valkey_uses_local_cache_and_failing_cache_fails_clo
     .await?;
     local_deps
         .cache
-        .set(
-            &format!("replay:erased:{project}:quiet-erased"),
-            "1".to_string(),
+        .set_add_with_expiry(
+            &format!("replay:erased:{project}"),
+            "quiet-erased",
             std::time::Duration::from_secs(600),
         )
         .await?;

@@ -296,16 +296,16 @@ async fn replay_budget_metrics_handles_lock_lost_deadline_mismatch_and_store_err
 
     // Tombstone empty-member no-op and WRONGTYPE read error.
     let req_id = Uuid::new_v4().to_string();
-    remember_erasure_user_keys(Some(&valkey), &req_id, &[]).await?;
+    remember_erasure_user_keys(valkey.as_ref(), &req_id, &[]).await?;
     let user_keys_key = erasure_user_keys_key(&req_id);
     let _: () = valkey
         .client()
         .set(&user_keys_key, "wrongtype-string", None, None, false)
         .await?;
-    assert!(read_erasure_user_keys(Some(&valkey), &req_id)
+    assert!(read_erasure_user_keys(valkey.as_ref(), &req_id)
         .await
         .is_err());
-    forget_erasure_user_keys(Some(&valkey), &req_id).await;
+    forget_erasure_user_keys(valkey.as_ref(), &req_id).await;
     let _: i64 = valkey.client().del(&user_keys_key).await?;
 
     // Passed deadline via execute stops cleanly.
