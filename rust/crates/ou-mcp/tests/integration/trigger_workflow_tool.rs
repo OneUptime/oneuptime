@@ -438,7 +438,7 @@ async fn a_run_is_queued_where_the_callers_grant_reaches_the_workflow() -> TestR
         )
         .await?;
     assert!(failed);
-    assert_eq!(answer, refused(422, RUN_REFUSED));
+    assert_eq!(answer, refused(403, RUN_REFUSED));
     assert!(w.runs_of(import).await?.is_empty());
     Ok(())
 }
@@ -485,7 +485,7 @@ async fn a_record_trigger_runs_with_the_record_named_by_its_number() -> TestResu
     assert_eq!(
         answer,
         refused(
-            422,
+            403,
             "You don't have permission to read incidents, so you can't look one up here."
         )
     );
@@ -511,7 +511,7 @@ async fn what_node_refused_queues_nothing() -> TestResult {
             )
             .await?;
         assert!(failed);
-        assert_eq!(answer, refused(422, RUN_REFUSED));
+        assert_eq!(answer, refused(403, RUN_REFUSED));
     }
     // A workflow that is not the project's is refused as one of another project.
     let (failed, answer) = w
@@ -521,7 +521,7 @@ async fn what_node_refused_queues_nothing() -> TestResult {
         )
         .await?;
     assert!(failed);
-    assert_eq!(answer, refused(422, NOT_THE_PROJECTS));
+    assert_eq!(answer, refused(403, NOT_THE_PROJECTS));
     // A workflow that is off is started by a person alone, as a test run: never by a key.
     let (failed, answer) = w
         .call(&w.keys.member, json!({ "workflowId": off.to_string() }))

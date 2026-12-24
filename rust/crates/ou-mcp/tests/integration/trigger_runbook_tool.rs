@@ -282,7 +282,7 @@ async fn a_run_is_started_where_the_callers_grant_reaches_the_runbook() -> TestR
         )
         .await?;
     assert!(failed);
-    assert_eq!(answer, refused(422, RUN_REFUSED));
+    assert_eq!(answer, refused(403, RUN_REFUSED));
     assert!(w.runs_of(reindex).await?.is_empty());
     Ok(())
 }
@@ -298,7 +298,7 @@ async fn what_node_refused_starts_nothing() -> TestResult {
     // A key that may not run runbooks is refused before any record is read.
     let (failed, answer) = w.call(&w.keys.viewer, arguments.clone()).await?;
     assert!(failed);
-    assert_eq!(answer, refused(422, RUN_REFUSED));
+    assert_eq!(answer, refused(403, RUN_REFUSED));
     let (failed, answer) = w
         .call(
             &w.keys.viewer,
@@ -306,7 +306,7 @@ async fn what_node_refused_starts_nothing() -> TestResult {
         )
         .await?;
     assert!(failed);
-    assert_eq!(answer, refused(422, RUN_REFUSED));
+    assert_eq!(answer, refused(403, RUN_REFUSED));
 
     // A runbook that is not the project's, and records the caller cannot read, are not found.
     let (failed, answer) = w

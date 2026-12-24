@@ -8,6 +8,7 @@ use crate::empty_values::read_empty_lists;
 use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::{CreateBy, FailedStatement, HookContext, ModelHooks, OnCreate, UpdateBy};
+use crate::id_values::refuse_values_that_are_no_id;
 use crate::longest_texts::refuse_longer_texts;
 use crate::metadata::{
     find_column, is_server_owned_on_create, list_order_spec, operational_wildcard_for,
@@ -296,6 +297,8 @@ impl PgService {
         refuse_values_no_switch_stores(table, &raw_data)?;
         refuse_unknown_time_zones(table, &raw_data)?;
         let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
+        // What is taken out of the create, or written over, may be anything.
+        refuse_values_that_are_no_id(table, &rbac_res.data, &server_only_sent)?;
         let hooks = hooks.filter(|_| !props.ignore_hooks);
         let mut data = rbac_res.data;
         // Read off what the caller sent, before anything is added to it.
@@ -808,6 +811,7 @@ impl PgService {
         refuse_values_no_switch_stores(table, &data)?;
         refuse_unknown_time_zones(table, &data)?;
         let server_only_sent = server_only_columns_sent(table, &checked.data, props);
+        refuse_values_that_are_no_id(table, &checked.data, &server_only_sent)?;
         let mut create_by = CreateBy {
             data: checked.data,
             misc_data_props: Map::new(),

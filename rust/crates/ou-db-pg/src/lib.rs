@@ -24,6 +24,7 @@ mod file_references;
 pub mod grant_ceiling;
 pub mod heap_future;
 pub mod hooks;
+mod id_values;
 pub mod instance_change_events;
 pub mod job_with_record;
 mod kept_columns;
@@ -106,6 +107,7 @@ pub use hooks::{
     HookRegistryError, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy,
     WriteStep,
 };
+pub use id_values::invalid_id_in_query;
 pub use labelled_references::LabelJoin;
 pub use longest_texts::check_text_length;
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};

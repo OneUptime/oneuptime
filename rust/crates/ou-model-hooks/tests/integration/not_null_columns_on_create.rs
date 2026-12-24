@@ -277,7 +277,8 @@ async fn r3_t9_04_iot_device_credential_duplicate_guard_and_cache_generation_bum
         "expected cross-tenant fleet refusal, got {cross_tenant_err:?}"
     );
 
-    // 2. Create always server-generates secretKey (ignores caller-supplied weak secret).
+    // 2. Create always server-generates secretKey (ignores a caller-supplied one).
+    let own_key = "33333333-3333-4333-8333-333333333333";
     let created = create(
         &svc,
         "IoTDeviceCredential",
@@ -285,14 +286,14 @@ async fn r3_t9_04_iot_device_credential_duplicate_guard_and_cache_generation_bum
             "projectId": proj_a,
             "iotFleetId": fleet_a,
             "externalId": "Sensor-01",
-            "secretKey": "caller-weak-secret",
+            "secretKey": own_key,
         }),
     )
     .await?;
     let cred_id = id_of(&created)?;
-    assert_ne!(
-        created.get("secretKey").and_then(Value::as_str),
-        Some("caller-weak-secret"),
+    let key = &created["secretKey"];
+    assert!(
+        !key.is_null() && !key.to_string().contains(own_key),
         "secretKey must always be server-generated"
     );
 
