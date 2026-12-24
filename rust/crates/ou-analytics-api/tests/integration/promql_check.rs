@@ -20,8 +20,10 @@ fn the_functions_a_model_is_told_of_are_the_ones_the_engine_runs() -> TestResult
     for name in PROMQL_FUNCTION_NAMES {
         assert!(promql_function(name).is_some(), "{name}");
     }
-    assert!(promql_function("holt_winters").is_none());
-    assert_eq!(PROMQL_FUNCTION_NAMES.len(), 48);
+    for name in ["holt_winters", "present_over_time", "sort_by_label", "pi"] {
+        assert!(PROMQL_FUNCTION_NAMES.contains(&name), "{name}");
+    }
+    assert!(promql_function("no_such_function").is_none());
     Ok(())
 }
 
@@ -105,6 +107,11 @@ fn queries_this_server_runs_pass() -> TestResult {
         "hour()",
         r#"label_replace(up, "a", "$1", "b", "(.*)")"#,
         "topk(5, up)",
+        "holt_winters(up[5m], 0.5, 0.5)",
+        "present_over_time(up[5m])",
+        "days_in_month()",
+        r#"sort_by_label_desc(up, "job", "instance")"#,
+        "sin(up) atan2 vector(pi())",
         "up offset 1h",
         "1 > bool 2",
     ] {
@@ -127,8 +134,8 @@ fn queries_this_server_does_not_run_are_refused_in_node_words() -> TestResult {
             "Argument 1 of rate() must be a range vector, but it is an instant vector. Add a range, such as [5m], after the selector.",
         ),
         (
-            "holt_winters(x[5m], 0.5, 0.5)",
-            "Unknown function \"holt_winters\". The docs list every function OneUptime evaluates.",
+            "no_such_function(x[5m], 0.5, 0.5)",
+            "Unknown function \"no_such_function\". The docs list every function OneUptime evaluates.",
         ),
         (
             "histogram_sum(x)",
