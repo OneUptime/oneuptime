@@ -127,10 +127,11 @@ async fn every_answer_carries_node_s_headers() -> TestResult {
 #[tokio::test]
 async fn unrouted_requests_answer_as_node_does() -> TestResult {
     let uri: axum::http::Uri = "/nothing?x=1".parse()?;
-    let get_404 = not_found(&Method::GET, &uri);
-    assert_eq!(get_404.status(), StatusCode::NOT_FOUND);
-    let patch_404 = not_found(&Method::PATCH, &uri);
-    assert_eq!(patch_404.status(), StatusCode::NOT_FOUND);
+    let missing = not_found(&uri);
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let told = missing.into_body().collect().await?.to_bytes();
+    let told: serde_json::Value = serde_json::from_slice(&told)?;
+    assert_eq!(told["message"], "Page not found - /nothing?x=1");
     let starting = not_ready().into_response();
     assert_eq!(starting.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(

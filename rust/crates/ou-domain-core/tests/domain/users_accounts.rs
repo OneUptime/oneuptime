@@ -433,7 +433,7 @@ async fn an_administrator_removes_a_user_from_a_project() -> TestResult {
         .await?
         .assert_error(
             StatusCode::BAD_REQUEST,
-            "Invalid UUID \"nope\". Expected a UUID such as 550e8400-e29b-41d4-a716-446655440000.",
+            "Invalid ID format: \"nope\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
         );
 
     let reply = fx

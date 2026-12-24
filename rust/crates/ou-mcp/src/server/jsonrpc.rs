@@ -424,7 +424,12 @@ async fn dispatch_jsonrpc_request(
                 .unwrap_or_default();
             match call_tool(state, name, &arguments, explicit_toolsets, cred).await {
                 Ok(result) => jsonrpc_ok(id, result),
-                Err(message) => jsonrpc_error(id, JSONRPC_METHOD_NOT_FOUND, &message),
+                // As the SDK Node uses words its own errors (`McpError`).
+                Err(message) => jsonrpc_error(
+                    id,
+                    JSONRPC_METHOD_NOT_FOUND,
+                    &format!("MCP error {JSONRPC_METHOD_NOT_FOUND}: {message}"),
+                ),
             }
         }
         _ => jsonrpc_ok(id, json!({})),
