@@ -149,6 +149,7 @@ pub(super) fn build_record_evidence<'a>(
         evaluation_details: None,
         telemetry_query: extract_telemetry_query(judged.step),
         probe_name: judged.probe_name.as_deref(),
+        exceptions: Vec::new(),
     }
 }
 

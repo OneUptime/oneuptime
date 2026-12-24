@@ -11,18 +11,23 @@ pub(super) struct RecordWords {
     pub(super) root_cause: String,
 }
 
-/// What the `texts` of a template can place in a record: the check, and the series the record is
-/// about. The words that name the series come with it.
+/// What the `texts` of a template can place in a record: the check, and the series or the
+/// exceptions the record is about. The words that name the series come with it.
 fn placeable(
     opening: &Opening<'_>,
     texts: &[&str],
     series: Option<&SeriesToOpen<'_>>,
+    exceptions: &[Json],
 ) -> (Json, SeriesWords) {
     let labels = series.and_then(|series| series.labels);
     let context = series.and_then(|series| series.context);
     let monitor_type = &opening.monitor.monitor_type;
     let words = SeriesWords::new(monitor_type, opening.check, labels, context);
     let mut map = storage_map(opening.monitor, opening.check, texts);
+    if let (Json::Object(entries), false) = (&mut map, exceptions.is_empty()) {
+        let exceptions = Json::Array(exceptions.to_vec());
+        upsert_json_object_entry(entries, "exceptions".to_string(), exceptions);
+    }
     if let Some(labels) = labels {
         inject_series_labels_into_storage_map(&mut map, labels);
     }
@@ -44,6 +49,7 @@ pub(super) fn words_of_record(
     opening: &Opening<'_>,
     template: &Map<String, Value>,
     about: &About<'_>,
+    exceptions: &[Json],
 ) -> Option<RecordWords> {
     let text = |key: &str| {
         template
@@ -54,9 +60,9 @@ pub(super) fn words_of_record(
     let markdown = |key: &str, map: &Json| render_markdown(Some(text(key)), map).text;
     let texts = ["title", "description", "remediationNotes"].map(text);
     let (map, series) = match about {
-        About::One(series) => placeable(opening, &texts, Some(series)),
+        About::One(series) => placeable(opening, &texts, Some(series), exceptions),
         // The record of many series reads as one of the whole monitor.
-        About::Rest(_) | About::AllSilent(_) => placeable(opening, &texts, None),
+        About::Rest(_) | About::AllSilent(_) => placeable(opening, &texts, None, exceptions),
     };
     let title = {
         let title_map = title_storage_map(&opening.monitor.monitor_type, &map);
@@ -98,7 +104,7 @@ pub(super) fn words_of_record(
     };
 
     // What a template says of one series only is said of the first of them.
-    let (of_the_first, _) = placeable(opening, &texts, rollup.series.first());
+    let (of_the_first, _) = placeable(opening, &texts, rollup.series.first(), exceptions);
     let criteria_name = opening.criteria.get("name").and_then(Value::as_str);
     let names = [criteria_name, opening.monitor.name.as_deref()];
     Some(RecordWords {

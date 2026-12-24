@@ -63,6 +63,8 @@ pub struct RecordEvidence<'a> {
     pub evaluation_details: Option<Value>,
     pub telemetry_query: Option<Value>,
     pub probe_name: Option<&'a str>,
+    /// The exceptions the texts of a record can place. They are not kept with it.
+    pub exceptions: Vec<Json>,
 }
 
 impl Default for RecordEvidence<'_> {
@@ -74,6 +76,7 @@ impl Default for RecordEvidence<'_> {
             evaluation_details: None,
             telemetry_query: None,
             probe_name: None,
+            exceptions: Vec::new(),
         }
     }
 }
@@ -876,6 +879,7 @@ mod cloud_parents;
 mod data_alerts;
 mod emails;
 mod formatting;
+mod named_exceptions;
 mod series_pass;
 mod series_rollup;
 mod store;
@@ -883,6 +887,7 @@ mod store;
 use cloud_parents::SeriesOfParents;
 pub(crate) use emails::{EmailRecord, EmailRecords};
 use formatting::*;
+pub(crate) use named_exceptions::NamedExceptions;
 pub(crate) use series_pass::{OwnRecords, RecordToOpen, SeriesToOpen};
 pub(crate) use store::read_project_states;
 pub use store::MonitorRecords;
