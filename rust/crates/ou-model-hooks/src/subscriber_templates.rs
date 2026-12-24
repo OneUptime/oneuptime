@@ -25,6 +25,7 @@
 
 use async_trait::async_trait;
 use ou_config::js::is_whitespace as is_js_space;
+use ou_config::{TextRoom, MAX_FILLED_MB};
 use ou_db_pg::metadata::{find_column, find_relation};
 use ou_db_pg::relation_id::{is_present, read_consistent};
 use ou_db_pg::{
@@ -138,8 +139,10 @@ pub fn placeholder_names(texts: &[Option<&str>]) -> BTreeSet<String> {
 /// for its name, and left as written when it answers none
 /// (`SubscriberNotificationTemplateCompiler.fillPlaceholders`). One pass, so a placeholder inside
 /// a value is not filled. The senders fill the templates with this, so a template sends only what
-/// [`assert_can_place`] was asked about when it was saved.
+/// [`assert_can_place`] was asked about when it was saved. A placeholder also stays when its value
+/// would add more to the text than [`MAX_FILLED_MB`] leaves.
 pub fn fill_placeholders(template: &str, render: impl Fn(&str) -> Option<String>) -> String {
+    let room = TextRoom::of_megabytes(MAX_FILLED_MB);
     let mut filled = String::with_capacity(template.len());
     let mut at = 0;
     while let Some(found) = template[at..].find("{{") {
@@ -148,7 +151,7 @@ pub fn fill_placeholders(template: &str, render: impl Fn(&str) -> Option<String>
             Some((name, length)) => {
                 let end = start + length;
                 filled.push_str(&template[at..start]);
-                match render(name) {
+                match render(name).filter(|value| room.take(value.len()).is_ok()) {
                     Some(value) => filled.push_str(&value),
                     None => filled.push_str(&template[start..end]),
                 }
@@ -161,6 +164,11 @@ pub fn fill_placeholders(template: &str, render: impl Fn(&str) -> Option<String>
         }
     }
     filled.push_str(&template[at..]);
+    if let Err(too_long) = room.check() {
+        tracing::warn!(
+            "Values were left out of a message to a status page's subscribers: with them it would be {too_long}"
+        );
+    }
     filled
 }
 
@@ -579,6 +587,17 @@ mod tests {
         ("{{}} {{ }} {{note}", "{{}} {{ }} {{note}"),
         ("{{ {{note}} }}", "{{ <note> }}"),
     ];
+
+    #[test]
+    fn what_a_template_takes_of_its_values_has_a_limit() {
+        let long = "x".repeat(1024 * 1024);
+        let filled = |times: usize| {
+            let filled = fill_placeholders(&"{{note}}".repeat(times), |_| Some(long.clone()));
+            (filled.len() / long.len(), filled.ends_with("x{{note}}"))
+        };
+        assert_eq!(filled(16), (16, false));
+        assert_eq!(filled(17), (16, true));
+    }
 
     #[test]
     fn a_template_is_filled_where_its_placeholders_are_read() {

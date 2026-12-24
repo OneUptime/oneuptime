@@ -2,6 +2,7 @@
 //! and a step's own text with the case's values in it. What people wrote - a playbook's name, a
 //! case's title - stays text in a line.
 
+use ou_config::{TextRoom, MAX_FILLED_MB};
 use ou_markdown::escape::escape_markdown_value;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 
@@ -217,8 +218,10 @@ impl CaseValues {
     }
 
     /// `template` with each `{{case.…}}` it names filled in as text; one it does not know stays
-    /// as written (`renderSecurityCaseTemplate`).
+    /// as written (`renderSecurityCaseTemplate`), and so does one that there is no room for
+    /// ([`MAX_FILLED_MB`]).
     pub fn render(&self, template: &str) -> MarkdownText {
+        let room = TextRoom::of_megabytes(MAX_FILLED_MB);
         let mut rendered = String::with_capacity(template.len());
         let mut rest = template;
         while let Some(start) = rest.find("{{") {
@@ -226,7 +229,8 @@ impl CaseValues {
             let placeholder = &rest[start..];
             match read_placeholder(placeholder) {
                 Some((name, length)) => {
-                    match self.get(name) {
+                    let value = self.get(name);
+                    match value.filter(|value| room.take(value.len()).is_ok()) {
                         Some(value) => rendered.push_str(&escape_markdown_value(value, false)),
                         None => rendered.push_str(&placeholder[..length]),
                     }
@@ -292,6 +296,24 @@ mod tests {
             playbook_stopped("Contain", 3, "").as_str(),
             "🏁 Playbook **Contain** stopped at step 3, as it says to."
         );
+    }
+
+    #[test]
+    fn what_a_template_takes_of_the_case_has_a_limit() {
+        let values = CaseValues {
+            title: "x".repeat(1024 * 1024),
+            ..CaseValues::default()
+        };
+        let rendered = |times: usize| {
+            let rendered = values.render(&"{{case.title}}".repeat(times));
+            let text = rendered.as_str();
+            (
+                text.len() / values.title.len(),
+                text.ends_with("x{{case.title}}"),
+            )
+        };
+        assert_eq!(rendered(16), (16, false));
+        assert_eq!(rendered(17), (16, true));
     }
 
     #[test]
