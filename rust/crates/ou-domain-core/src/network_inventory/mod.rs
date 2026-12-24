@@ -10,6 +10,7 @@ mod ai_access_status;
 mod ai_access_types;
 mod ai_logs_insights;
 mod cloud;
+mod device_refresh;
 mod devices_and_sites;
 mod discovery_and_rules;
 mod fleet;

@@ -18,12 +18,12 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use tower::ServiceExt;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const PROJECT: &str = "10000000-0000-4000-8000-000000000001";
+pub(super) const PROJECT: &str = "10000000-0000-4000-8000-000000000001";
 const OWNER: &str = "11000000-0000-4000-8000-000000000001";
 /// Noon of 1 December 2026, when the pages of the fixture were asked.
-const ASKED_AT_MS: u64 = 1_796_126_400_000;
+pub(super) const ASKED_AT_MS: u64 = 1_796_126_400_000;
 
 /// One page Node was asked, and what it answered.
 #[derive(Deserialize)]
@@ -35,7 +35,7 @@ struct Page {
 }
 
 /// A server that asks `pool`, at the time of the fixture, and its project's owner.
-fn server(pool: &PgPool) -> TestResult<(Router, String)> {
+pub(super) fn server(pool: &PgPool) -> TestResult<(Router, String)> {
     let resolver = Arc::new(InMemoryAuthResolver::new("network-pages-secret"));
     resolver.add_project(ProjectAuthState {
         project_id: PROJECT.to_string(),
@@ -73,7 +73,12 @@ fn server(pool: &PgPool) -> TestResult<(Router, String)> {
     Ok((build_router(Arc::new(state)), token))
 }
 
-async fn ask(app: &Router, token: &str, route: &str, body: &Value) -> TestResult<(u16, Value)> {
+pub(super) async fn ask(
+    app: &Router,
+    token: &str,
+    route: &str,
+    body: &Value,
+) -> TestResult<(u16, Value)> {
     let request = Request::builder()
         .method(Method::POST)
         .uri(format!("/api{route}"))
