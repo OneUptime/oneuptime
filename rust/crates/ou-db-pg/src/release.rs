@@ -373,6 +373,12 @@ fn newest_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         SqlMigration {
+            timestamp: 1_809_358_470_000,
+            name: "AddEmailsToAllUsers".to_string(),
+            sql: include_str!("../migrations/1809358470000-AddEmailsToAllUsers.sql").to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
             timestamp: 1_809_358_485_000,
             name: "FindTasksByWhatPeopleAddToThem".to_string(),
             sql: include_str!("../migrations/1809358485000-FindTasksByWhatPeopleAddToThem.sql")
