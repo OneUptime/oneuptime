@@ -46,6 +46,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use ou_base_api::wire_response::encode_row_for_wire;
+use ou_db_pg::rows_kept::rows_kept;
 use ou_db_pg::unwrap_typed_wire_scalar;
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -168,6 +169,14 @@ impl Table {
         Some(self.descriptor.singular_name)
             .filter(|name| !name.is_empty())
             .unwrap_or(fallback)
+    }
+
+    /// What a run is told of the `count` records its delete left, if it left any.
+    fn kept_on_delete(self, count: u64) -> Option<String> {
+        let kept = rows_kept(self.name()).filter(|_| count > 0)?;
+        let one = self.singular_or(self.name());
+        let many = Some(self.descriptor.plural_name).filter(|name| !name.is_empty());
+        Some(kept.describe(count, one, many.unwrap_or(one)))
     }
 
     /// Whether the model has a field `key`: a column, or a related record.

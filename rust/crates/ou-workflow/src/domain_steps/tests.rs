@@ -1018,6 +1018,7 @@ async fn page_on_call_policy_surfaces_create_one_error_without_pushing_started_i
             _table_name: &str,
             _principal: &RunPrincipal,
             _query: &Map<String, Value>,
+            _skip: usize,
             _limit: usize,
         ) -> Result<usize, WorkflowError> {
             Ok(0)

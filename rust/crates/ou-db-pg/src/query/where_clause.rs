@@ -8,6 +8,7 @@ use crate::metadata::{
     OwnerTableRegistry,
 };
 use crate::props::{DbError, InteractionProps};
+use crate::rows_kept::RowsKept;
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use ou_wire::ObjectType;
 use serde_json::{Map, Value};
@@ -159,6 +160,13 @@ pub enum ScopePredicate {
         project_id: Uuid,
         /// What the record meets, against its table's alias.
         predicates: Vec<ScopePredicate>,
+    },
+    /// The rows of a state timeline a delete by query leaves (`rows_kept`), or those it may take.
+    KeptOnDelete {
+        /// What it leaves.
+        kept: &'static RowsKept,
+        /// Whether the rows are those that stay.
+        stays: bool,
     },
     /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
     Or(Vec<ScopePredicate>),
@@ -413,6 +421,10 @@ impl ScopePredicate {
                     "EXISTS (SELECT 1 FROM {table} {sub} WHERE {})",
                     conds.join(" AND ")
                 ))
+            }
+            Self::KeptOnDelete { kept, stays } => {
+                let not = if *stays { "" } else { "NOT " };
+                Ok(format!("{not}{}", kept.compile(alias, binder)))
             }
             Self::PrivateRecord(condition) => condition.compile(alias, binder),
             Self::AiRun(condition) => condition.compile(alias, binder),
