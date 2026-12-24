@@ -5,6 +5,7 @@
 //! and `FormFollowUpRecordAPI`.
 
 mod embedded_and_maintenance;
+mod follow_up_people;
 mod follow_up_records;
 mod follow_up_reply;
 mod form_submission_automations;
@@ -14,6 +15,7 @@ mod status_pages;
 mod status_pages_items;
 
 pub use embedded_and_maintenance::*;
+use follow_up_people::*;
 use follow_up_records::*;
 pub use follow_up_records::{
     notify_form_followers_of_state_change, FormFollowUpStateChangeInput,
