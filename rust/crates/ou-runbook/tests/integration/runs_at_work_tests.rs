@@ -194,7 +194,7 @@ impl Server {
     /// Has its worker take what is queued, until the test ends or the worker is killed. Its jobs
     /// are its own for `lease` at a time, and it looks for those of workers that are gone each
     /// `look_for_lost`.
-    fn work(&self, lease: Duration, look_for_lost: Duration) -> AbortHandle {
+    pub(crate) fn work(&self, lease: Duration, look_for_lost: Duration) -> AbortHandle {
         let settings = DriverSettings {
             lock_duration: Some(lease),
             stalled_check_every: Some(look_for_lost),
@@ -205,7 +205,7 @@ impl Server {
     }
 
     /// Starts a run of a new runbook of `project` that holds `steps`.
-    async fn start(&self, project: Uuid, steps: Value) -> TestResult<Uuid> {
+    pub(crate) async fn start(&self, project: Uuid, steps: Value) -> TestResult<Uuid> {
         let runbook = runbook(project, steps);
         self.state.store().upsert_runbook(&runbook).await?;
         Ok(start(&self.state.engine(), runbook).await?)
@@ -221,7 +221,7 @@ impl Server {
         Ok(row)
     }
 
-    async fn is(&self, run: Uuid, status: &str) -> TestResult {
+    pub(crate) async fn is(&self, run: Uuid, status: &str) -> TestResult {
         eventually(&format!("the run is {status}"), || async {
             Ok((self.row(run).await?["status"] == status).then_some(()))
         })
@@ -334,7 +334,7 @@ pub(crate) async fn runner(server: &Server, project: Uuid) -> TestResult<Uuid> {
 }
 
 /// A lease no busy machine lets lapse, and a look for lost jobs that never comes in a test.
-const LONG: Duration = Duration::from_secs(600);
+pub(crate) const LONG: Duration = Duration::from_secs(600);
 
 /// #16939: the look at a Runner's job that comes when its claim window ends, the Runner's answer
 /// and a person's click each asked for the run to go on, and each was a job of its own. While one

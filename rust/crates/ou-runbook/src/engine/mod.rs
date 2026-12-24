@@ -14,7 +14,7 @@ use crate::variables::{
     get_http_step_ca_certificate_run_refusal, get_http_step_ca_certificate_variable,
     get_http_step_certificate_settings, get_http_step_variable_references,
     redact_http_step_secrets, resolve_runbook_variables, RunbookVariableAccess,
-    RunbookVariableRecord, RunbookVariableReference, HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE,
+    RunbookVariableRecord, HTTP_STEP_VARIABLES_OUTSIDE_RUN_MESSAGE,
     HTTP_STEP_VARIABLES_UNREAD_MESSAGE,
 };
 use async_trait::async_trait;

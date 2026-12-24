@@ -106,11 +106,6 @@ impl RunbookVariableReference {
         format!("{{{{{prefix}{}}}}}", self.name)
     }
 
-    /// What a step's message calls the variable (`quoteVariable`).
-    pub(crate) fn label(&self) -> String {
-        format!("the variable \"{}\"", self.name)
-    }
-
     /// Where the variable's value is changed (`whereVariableIsKept`).
     pub(crate) fn kept_under(&self) -> &'static str {
         match self.scope {
@@ -1310,7 +1305,7 @@ pub fn get_http_step_ca_certificate_run_refusal(
         let pem = settings.ca_certificate.as_deref().unwrap_or("");
         let problem = get_ca_certificate_pem_problem(pem)?;
         let where_kept = reference.kept_under();
-        let var_label = reference.label();
+        let var_label = format!("the variable \"{}\"", reference.name);
         return Some(match problem {
             CaCertificateProblem::NotACertificate | CaCertificateProblem::VariableAmongText => {
                 format!(

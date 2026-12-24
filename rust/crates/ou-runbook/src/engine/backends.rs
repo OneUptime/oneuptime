@@ -521,14 +521,12 @@ impl DefaultWorkerStepExecutor {
         };
 
         let mut tls_options = TlsOptions::default();
-        let ca_label = ca_variable.as_ref().map(RunbookVariableReference::label);
         let certificate_check = if cert_settings.skips_certificate_checks {
             StepCertificateCheck::Skipped
         } else if let Some(ca_pem) = cert_settings.ca_certificate {
             tls_options.ca_pems = Some(vec![ca_pem]);
-            let named = ca_variable.as_ref().zip(ca_label.as_deref());
-            StepCertificateCheck::ByItsCa(named.map(|(variable, label)| StepCaVariable {
-                label,
+            StepCertificateCheck::ByItsCa(ca_variable.as_ref().map(|variable| StepCaVariable {
+                name: &variable.name,
                 kept_under: variable.kept_under(),
             }))
         } else {

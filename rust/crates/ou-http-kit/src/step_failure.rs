@@ -33,8 +33,8 @@ impl From<StepCertificateCheck<'_>> for CertificateCheck {
 /// The variable a step's CA certificate names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepCaVariable<'a> {
-    /// What a sentence calls it: `the variable "INTERNAL_CA"`.
-    pub label: &'a str,
+    /// Its name.
+    pub name: &'a str,
     /// Where its value is changed.
     pub kept_under: &'a str,
 }
@@ -154,7 +154,7 @@ impl StepRequest<'_> {
         ];
         if untrusted.iter().any(|problem| problem.code() == code) {
             return match self.certificate_check {
-                StepCertificateCheck::ByItsCa(Some(StepCaVariable { label, kept_under })) => format!("The server's certificate is not signed by the step's CA certificate, {label}, so the request was not sent. Under {kept_under}, replace its value with the certificate of the CA that signed it, or the server's own certificate when it is self-signed."),
+                StepCertificateCheck::ByItsCa(Some(StepCaVariable { name, kept_under })) => format!("The server's certificate is not signed by the step's CA certificate, the variable \"{name}\", so the request was not sent. Under {kept_under}, replace its value with the certificate of the CA that signed it, or the server's own certificate when it is self-signed."),
                 StepCertificateCheck::ByItsCa(None) => "The server's certificate is not signed by the step's CA certificate, so the request was not sent. Under the step's More fields, paste the certificate of the CA that signed it, or the server's own certificate when it is self-signed.".to_string(),
                 _ => "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent. Under the step's More fields, paste that CA's certificate in CA certificate, or turn on Allow self-signed certificates.".to_string(),
             };
