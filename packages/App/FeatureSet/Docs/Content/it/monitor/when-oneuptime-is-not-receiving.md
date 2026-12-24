@@ -17,6 +17,13 @@ flowchart TB
     grace --> again["Ricezione"]
 ```
 
+Alcuni impiegano più di questi 2 minuti a farsi sentire di nuovo, perciò OneUptime li aspetta prima di considerarli silenziosi:
+
+- Un agente di infrastruttura di una versione precedente alla 18.8.0 può fare una pausa di 5 minuti prima di riprovare. Il suo server è dichiarato offline non prima di 6 minuti dopo che OneUptime torna a ricevere. Lo stesso vale per una sonda di una di queste versioni avviata durante l'interruzione.
+- Un cron job, o qualsiasi altra cosa che invia secondo un orario, non invia nulla due volte. Ciò che ha inviato durante l'interruzione è perso, e il prossimo invio arriva quando è il suo momento. I monitor di richieste in arrivo e di email in arrivo lo aspettano ancora per quanto tempo non era arrivato nulla al ritorno di OneUptime, ma non più a lungo dei minuti dei loro criteri, e al massimo un'ora.
+
+Ciò che era già silenzioso da troppo tempo prima dell'interruzione non viene aspettato.
+
 Un riavvio che dura meno di 90 secondi non è un'interruzione: i collector inviano di nuovo ciò che non sono riusciti a consegnare.
 
 ## Cosa cambia in quel tempo

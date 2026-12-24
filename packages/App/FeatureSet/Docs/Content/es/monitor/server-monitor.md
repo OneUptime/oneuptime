@@ -144,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-Al iniciarse, el agente comprueba la clave secreta con OneUptime y envía su primer informe de inmediato. Mientras no puede alcanzar OneUptime, sigue intentándolo: de nuevo a los 5 segundos y luego el doble de tiempo cada vez, hasta cada 5 minutos.
+Al iniciarse, el agente comprueba la clave secreta con OneUptime y envía su primer informe de inmediato. Mientras no puede alcanzar OneUptime, sigue intentándolo: de nuevo a los 5 segundos y luego el doble de tiempo cada vez, hasta más o menos una vez por minuto.
 
 ### Comprobar que informa
 

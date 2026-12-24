@@ -17,6 +17,13 @@ flowchart TB
     grace --> again["Receiving"]
 ```
 
+Some take longer than these 2 minutes to report again, so OneUptime waits for them before it calls them silent:
+
+- An infrastructure agent from a release before 18.8.0 may pause for 5 minutes before it tries again. Its server is called offline no sooner than 6 minutes after OneUptime receives again. The same goes for a probe from such a release that was started during the gap.
+- A cron job, or anything else that sends on a schedule, sends nothing twice. What it sent during the gap is lost, and the next one comes when it is due. Incoming Request and Incoming Email monitors wait for that as long again as nothing had come when OneUptime was back, but no longer than the minutes in their criteria, and an hour at most.
+
+What had been silent for too long before the gap is not waited for.
+
 A restart that takes less than 90 seconds is not a gap: collectors send again what they could not deliver.
 
 ## What changes during that time

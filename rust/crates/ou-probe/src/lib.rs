@@ -46,3 +46,5 @@ pub(crate) mod unreadable;
 pub mod vmware;
 pub mod wire;
 pub mod xcp_ng;
+
+pub use registration::LONGEST_REGISTRATION_WAIT;
