@@ -251,7 +251,7 @@ pub trait MarkdownFilesResolver: Send + Sync {
 }
 
 /// What a record that is not there for the caller is answered with.
-pub(crate) fn record_not_found(table: &PgTableDescriptor) -> DbError {
+pub fn record_not_found(table: &PgTableDescriptor) -> DbError {
     let kind = match table.singular_name {
         "" => "Record",
         singular => singular,
