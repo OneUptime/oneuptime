@@ -7,7 +7,7 @@
 
 use crate::governance::{validate_branding_image_data_url, BrandingSettings, SniffedImageKind};
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_config::EnvSource;
+use ou_config::{js, EnvSource};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -324,7 +324,7 @@ pub fn validate_help_link(value: Option<&Value>) -> Result<String, &'static str>
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or("Enter the link people should open.")?;
-    if raw.len() > HELP_LINK_MAX_LENGTH {
+    if js::utf16_len(raw) > HELP_LINK_MAX_LENGTH {
         return Err("The link can be at most 2000 characters.");
     }
     let parsed = Url::parse(raw).ok();
@@ -390,7 +390,7 @@ pub fn validate_invite_message(value: Option<&Value>) -> Result<String, &'static
         .join("\n")
         .trim()
         .to_string();
-    if normalized.len() > INVITE_MESSAGE_MAX_LENGTH {
+    if js::utf16_len(&normalized) > INVITE_MESSAGE_MAX_LENGTH {
         return Err("The message can be at most 1000 characters.");
     }
     if normalized.contains('<') || normalized.contains('>') {
@@ -713,7 +713,7 @@ pub const fn image_extension(kind: SniffedImageKind) -> &'static str {
 
 /// Validates a white-label product name (`ProductBrandingUtil.getProductNameProblem`).
 pub fn validate_product_name(value: &str) -> Result<(), String> {
-    if value.len() > PRODUCT_NAME_MAX_LENGTH {
+    if js::utf16_len(value) > PRODUCT_NAME_MAX_LENGTH {
         return Err(format!(
             "The product name can be at most {PRODUCT_NAME_MAX_LENGTH} characters."
         ));
@@ -728,7 +728,7 @@ pub fn validate_product_name(value: &str) -> Result<(), String> {
 
 /// Validates a white-label website URL (`getWebsiteUrlProblem`).
 pub fn validate_website_url(value: &str) -> Result<(), String> {
-    if value.len() > WEBSITE_URL_MAX_LENGTH {
+    if js::utf16_len(value) > WEBSITE_URL_MAX_LENGTH {
         return Err(format!(
             "The website can be at most {WEBSITE_URL_MAX_LENGTH} characters."
         ));
