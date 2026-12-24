@@ -264,6 +264,8 @@ struct ApplyVerdictRequest<'a> {
     response: &'a Value,
     verdict: StepVerdict,
     hold_status: bool,
+    /// Whether the check only sets the status: its probes agree on nothing else.
+    sets_status_only: bool,
     agreement: Option<&'a ProbeAgreementResult>,
     now: DateTime<Utc>,
     evaluation: Evaluation,
