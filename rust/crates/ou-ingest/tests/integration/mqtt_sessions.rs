@@ -8,16 +8,19 @@ use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_ingest::auth::{
     IoTDeviceCredential, MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState,
 };
-use ou_ingest::secondary::{self, MqttBroker, MqttPacket, MQTT_CONNACK_ACCEPTED};
+use ou_ingest::secondary::{
+    self, MqttBroker, MqttPacket, MQTT_CONNACK_ACCEPTED, MQTT_CONNACK_BAD_CREDENTIALS,
+    MQTT_CONNACK_UNAVAILABLE,
+};
 use ou_testkit::FailingListener;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use uuid::Uuid;
 
@@ -55,6 +58,11 @@ struct Installation {
 }
 
 impl Installation {
+    /// One without Valkey.
+    fn of_one() -> Self {
+        Self::with(Arc::new(LocalCacheBackend::new(100)))
+    }
+
     fn with(cache: Arc<dyn ServerCache>) -> Self {
         let (state, store, buffer, _, _) = TelemetryState::in_memory();
         for (id, project, (_, secret)) in [
@@ -84,11 +92,20 @@ impl Installation {
     /// One more server. A client that asks for no keep-alive may be quiet for `quiet` over
     /// WebSocket.
     async fn server(&self, quiet: Duration) -> TestResult<Server> {
+        self.server_for(8, |broker| broker.with_idle_timeout(quiet))
+            .await
+    }
+
+    /// One more server, for `clients` over each way in.
+    async fn server_for(
+        &self,
+        clients: usize,
+        set_up: impl FnOnce(MqttBroker) -> MqttBroker,
+    ) -> TestResult<Server> {
         let buffer = Arc::clone(&self.buffer);
-        let broker = MqttBroker::new(Arc::clone(&self.state.key_store), buffer.clone(), 8)
-            .with_cache(Arc::clone(&self.cache))
-            .with_idle_timeout(quiet);
-        let broker = Arc::new(broker);
+        let broker = MqttBroker::new(Arc::clone(&self.state.key_store), buffer.clone(), clients)
+            .with_cache(Arc::clone(&self.cache));
+        let broker = Arc::new(set_up(broker));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let tcp = listener.local_addr()?;
         let serving = Arc::clone(&broker);
@@ -120,8 +137,7 @@ struct Server {
 impl Server {
     /// The one server of an installation.
     async fn start(quiet: Duration) -> TestResult<Self> {
-        let cache = Arc::new(LocalCacheBackend::new(100));
-        Installation::with(cache).server(quiet).await
+        Installation::of_one().server(quiet).await
     }
 
     /// Waits until `count` connections are left.
@@ -771,5 +787,127 @@ async fn a_publish_that_is_dropped_is_confirmed_and_the_log_says_why() -> TestRe
     for secret in [KEY.1, DEVICE.1] {
         assert!(log.with(secret).is_empty());
     }
+    Ok(())
+}
+
+const FULL: MqttPacket = MqttPacket::ConnAck {
+    session_present: false,
+    return_code: MQTT_CONNACK_UNAVAILABLE,
+};
+
+/// A server holds as many clients over TCP as it is set to, and as many over WebSocket. A device
+/// that comes back has the place of the connection it lost.
+#[tokio::test]
+async fn a_device_that_is_back_is_taken_on_a_server_that_is_full() -> TestResult {
+    let (log, _listening) = Logged::start();
+    let server = Installation::of_one()
+        .server_for(1, |broker| broker)
+        .await?;
+    for (way, named) in [(Way::Tcp, "TCP"), (Way::WebSocket, "WebSocket")] {
+        let mut lost = server.reach(way).await?;
+        let device = format!("pump-{way:?}");
+        assert_eq!(lost.ask(&sign_in(&device, KEY, 60)).await?, Some(ACCEPTED));
+        for another in ["pump-3", "pump-4"] {
+            let mut another_device = server.reach(way).await?;
+            let sign_in = sign_in(another, KEY, 60);
+            assert_eq!(another_device.ask(&sign_in).await?, Some(FULL), "{way:?}");
+            assert_eq!(another_device.answer().await?, None);
+        }
+        // It says who it is first: a wrong password is told from a server that is full.
+        let mut stranger = server.reach(way).await?;
+        let wrong = (None, "77777777-7777-4777-8777-777777777777");
+        let refused = MqttPacket::ConnAck {
+            session_present: false,
+            return_code: MQTT_CONNACK_BAD_CREDENTIALS,
+        };
+        assert_eq!(stranger.ask(&sign_in("s", wrong, 60)).await?, Some(refused));
+        assert_eq!(stranger.answer().await?, None);
+
+        let mut back = server.reach(way).await?;
+        assert_eq!(back.ask(&sign_in(&device, KEY, 60)).await?, Some(ACCEPTED));
+        assert_eq!(lost.answer().await?, None, "{way:?}");
+        let answer = back.ask(&MqttPacket::PingReq).await?;
+        assert_eq!(answer, Some(MqttPacket::PingResp));
+        let said = format!("MQTT: clients are refused over {named}, as 1 are connected.");
+        assert_eq!(log.with(&said).len(), 1, "{:?}", log.lines());
+        drop(back);
+        server.has_connections(0).await;
+    }
+    Ok(())
+}
+
+/// A connection takes no device's place before its client has signed in. There is room for as
+/// many of those as for devices, and what comes on top is closed at once.
+#[tokio::test]
+async fn connections_that_never_sign_in_take_no_device_s_place() -> TestResult {
+    let server = Installation::of_one()
+        .server_for(2, |broker| broker)
+        .await?;
+    for way in [Way::Tcp, Way::WebSocket] {
+        let _silent = server.reach(way).await?;
+        let mut devices = Vec::new();
+        for device in ["pump-1", "pump-3"] {
+            let mut client = server.reach(way).await?;
+            let sign_in = sign_in(&format!("{device}-{way:?}"), KEY, 60);
+            assert_eq!(client.ask(&sign_in).await?, Some(ACCEPTED), "{way:?}");
+            devices.push(client);
+        }
+
+        let _silent_too = server.reach(way).await?;
+        match way {
+            Way::Tcp => assert_eq!(server.reach(way).await?.answer().await?, None),
+            Way::WebSocket => {
+                let refused = server.reach(way).await.err().ok_or("it was taken")?;
+                let Some(tungstenite::Error::Http(answer)) = refused.downcast_ref() else {
+                    return Err(refused);
+                };
+                assert_eq!(answer.status(), 503);
+                assert_eq!(answer.headers()["retry-after"], "5");
+            }
+        }
+        for device in &mut devices {
+            let answer = device.ask(&MqttPacket::PingReq).await?;
+            assert_eq!(answer, Some(MqttPacket::PingResp), "{way:?}");
+        }
+    }
+    Ok(())
+}
+
+/// The time to sign in is for all of it, and does not start again with each byte that comes.
+#[tokio::test]
+async fn a_client_has_its_time_to_sign_in_once() -> TestResult {
+    let limit = Duration::from_millis(300);
+    let server = Installation::of_one()
+        .server_for(8, |broker| broker.with_connect_timeout(limit))
+        .await?;
+    let mut slow = server.reach(Way::Tcp).await?;
+    let started = Instant::now();
+    for byte in sign_in("pump-1", KEY, 60).encode() {
+        if slow.send(vec![byte]).await.is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(server.broker.active_connections(), 0);
+    Ok(())
+}
+
+/// What a client says over WebSocket is not read to its end when it is larger than a packet is.
+#[tokio::test]
+async fn a_websocket_message_that_is_too_large_ends_the_connection() -> TestResult {
+    let server = Server::start(LONG).await?;
+    let mut device = server.reach(Way::WebSocket).await?;
+    let sign_in = sign_in("pump-1", KEY, 60);
+    assert_eq!(device.ask(&sign_in).await?, Some(ACCEPTED));
+    // The head of a message of a megabyte, and nothing of the message.
+    let mut head = vec![0x82, 0x80 | 127];
+    head.extend_from_slice(&(1_u64 << 20).to_be_bytes());
+    head.extend_from_slice(&[0; 4]);
+    if let Client::WebSocket(socket) = &mut device {
+        socket.get_mut().write_all(&head).await?;
+    }
+    assert_eq!(device.answer().await?, None);
+    server.has_connections(0).await;
     Ok(())
 }
