@@ -1,0 +1,712 @@
+//! What is kept of the checks that a probe runs on an OpenStack cloud, and what is stored of them.
+
+use super::check_report::{CheckReport, Found};
+use super::collection_tests::{merged, Site, TestResult};
+use super::ProbeIngestQueueConsumer;
+use super::ProbeIngestQueueKind::{OpenStackChecks, OpenStackCollection};
+use chrono::{TimeDelta, Utc};
+use serde_json::{json, Value};
+use std::error::Error;
+use uuid::Uuid;
+
+/// The version of the settings that each check has.
+const SETTINGS: i64 = 2;
+
+/// A check of a cloud that the project's probe collects.
+struct Check<'a> {
+    site: &'a Site,
+    cloud: Uuid,
+    id: Uuid,
+}
+
+impl<'a> Check<'a> {
+    /// One that is on, but for what `with` says.
+    async fn new(site: &'a Site, with: Value) -> Result<Self, Box<dyn Error>> {
+        let name = json!({ "name": format!("Berlin {}", Uuid::new_v4().simple()) });
+        let cloud = site.record(OpenStackCollection, name).await?;
+        let check = json!({
+            "openStackCloudId": cloud, "settingsVersion": SETTINGS,
+            "isApiCheckEnabled": true, "isLifecycleCheckEnabled": true,
+        });
+        let check = merged(vec![check, with]);
+        let id = site.seed("OpenStackCloudCheck", check).await?;
+        Ok(Self { site, cloud, id })
+    }
+
+    /// Has the worker take what `probe` found, with the settings the check has but for what
+    /// `found` says.
+    async fn report_of(&self, probe: Uuid, found: Value) -> TestResult {
+        let report = json!({ "openStackCloudCheckId": self.id, "settingsVersion": SETTINGS });
+        let report = merged(vec![report, found]);
+        ProbeIngestQueueConsumer::new(self.site.deps.clone(), OpenStackChecks)
+            .process_payload(&json!({ "probeId": probe, "report": report }))
+            .await?;
+        Ok(())
+    }
+
+    async fn report(&self, found: Value) -> TestResult {
+        self.report_of(self.site.probe, found).await
+    }
+
+    async fn row(&self) -> Result<Value, Box<dyn Error>> {
+        self.site.row_of("OpenStackCloudCheck", self.id).await
+    }
+
+    /// The readings stored since this was asked last, a line for each: `metric{label=text} value`.
+    fn readings(&self) -> Vec<String> {
+        let text = |value: &Value| value.as_str().unwrap_or("?").to_string();
+        let exports = self.site.metrics();
+        let resources = exports
+            .iter()
+            .map(|(.., export)| &export["resourceMetrics"][0]);
+        let metrics = resources.filter_map(|of| of["scopeMetrics"][0]["metrics"].as_array());
+        let mut lines = Vec::new();
+        for metric in metrics.flatten() {
+            let name = text(&metric["name"]);
+            let points = metric["gauge"]["dataPoints"].as_array();
+            for point in points.into_iter().flatten() {
+                let labels = point["attributes"].as_array().into_iter().flatten();
+                let labels = labels.map(|label| {
+                    let value = text(&label["value"]["stringValue"]);
+                    format!("{}={value}", text(&label["key"]))
+                });
+                let labels = Vec::from_iter(labels).join(",");
+                lines.push(format!("{name}{{{labels}}} {}", point["asDouble"]));
+            }
+        }
+        lines
+    }
+}
+
+/// API checks that found nothing but a token.
+fn token_only(regions: &[&str]) -> Value {
+    json!({ "kind": "api", "api": {
+        "startedAt": Utc::now(), "durationInMs": 500, "regionNames": regions,
+        "token": { "status": "Passed", "durationInMs": 500 },
+        "services": [], "certificates": [], "warnings": [],
+    } })
+}
+
+/// A run of a minute and a half that finished so many minutes ago, but for what `with` says.
+fn run(id: &str, region: &str, status: &str, minutes_ago: i64, with: Value) -> Value {
+    let finished = Utc::now() - TimeDelta::minutes(minutes_ago);
+    let run = json!({
+        "runId": id, "regionName": region, "status": status,
+        "startedAt": finished - TimeDelta::seconds(90), "finishedAt": finished,
+        "steps": [{ "step": "token", "status": "Passed", "durationInMs": 300 }],
+        "phases": { "credential": "Passed" },
+        "leftoverCount": 0, "requestCount": 40, "writeCount": 6, "warnings": [],
+    });
+    merged(vec![run, with])
+}
+
+fn lifecycle(runs: Vec<Value>) -> Value {
+    json!({ "kind": "lifecycle", "lifecycle": runs })
+}
+
+#[tokio::test]
+async fn what_the_api_checks_found_is_kept_and_stored_as_readings_of_the_cloud() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let refused = json!({ "checkError": "Give these checks a credential." });
+    let check = Check::new(&site, refused).await?;
+    let result = json!({
+        "startedAt": Utc::now(), "durationInMs": 1840, "regionNames": ["north", "south"],
+        "token": { "status": "Passed", "durationInMs": 412 },
+        "services": [
+            {
+                "regionName": "north", "serviceType": "compute", "serviceName": "nova",
+                "read": "GET /servers?limit=1", "outcome": "Answered", "status": 200,
+                "durationInMs": 95,
+            },
+            {
+                "regionName": "north", "serviceType": "image", "serviceName": "glance",
+                "read": "GET /v2/images?limit=1", "outcome": "Refused", "status": 403,
+                "durationInMs": 20, "message": "This credential may not read that.",
+            },
+            {
+                "regionName": "south", "serviceType": "volumev3", "serviceName": "cinderv3",
+                "read": "GET /volumes?limit=1", "outcome": "Failing", "durationInMs": 10000,
+                "message": "It did not answer in 10 seconds.",
+            },
+            {
+                "regionName": "south", "serviceType": "dns", "serviceName": "designate",
+                "read": "GET /v2/zones?limit=1", "outcome": "NotChecked", "durationInMs": 0,
+            },
+        ],
+        "certificates": [
+            {
+                "host": "north.example.com", "port": 5000, "subject": "CN=north.example.com",
+                "validTo": Utc::now() + TimeDelta::days(10), "regionNames": ["north"],
+                "serviceTypes": ["compute", "image"],
+            },
+            {
+                "host": "cloud.example.com", "port": 443, "regionNames": [], "serviceTypes": [],
+                "validTo": Utc::now() - TimeDelta::hours(36),
+            },
+        ],
+        "warnings": ["The catalog names no image service for south."],
+    });
+    let mut sent = result.clone();
+    let unknown = json!({ "serviceType": "key-manager", "outcome": "Paused", "durationInMs": 5 });
+    if let Some(services) = sent["services"].as_array_mut() {
+        services.insert(1, unknown);
+    }
+    check.report(json!({ "kind": "api", "api": sent })).await?;
+
+    let row = check.row().await?;
+    assert_eq!(row["apiCheckResult"], result);
+    assert!(row["lastApiCheckAt"].is_string());
+    assert_eq!(row["checkError"], Value::Null);
+    assert_eq!(row["version"], 2);
+    assert_eq!(row["lastLifecycleCheckAt"], Value::Null);
+    let imports = site.metrics();
+    let [(project, source, export)] = imports.as_slice() else {
+        return Err(format!("{} exports", imports.len()).into());
+    };
+    assert_eq!(*project, site.project);
+    assert_eq!(*source, format!("probe-openstack-checks:{}", check.id));
+    let cloud = site.row_of("OpenStackCloud", check.cloud).await?;
+    assert_eq!(
+        export["resourceMetrics"][0]["resource"]["attributes"],
+        json!([
+            { "key": "openstack.check.source", "value": { "stringValue": "probe" } },
+            { "key": "openstack.cloud.name", "value": { "stringValue": cloud["name"] } },
+        ])
+    );
+
+    check
+        .report(json!({ "kind": "api", "api": result }))
+        .await?;
+    let service = |region: &str, service_type: &str, name: &str| {
+        format!("openstack.region.name={region},service_name={name},service_type={service_type}")
+    };
+    let answer = |region: &str, outcome: &str, service_type: &str, name: &str| {
+        format!("openstack.region.name={region},outcome={outcome},service_name={name},service_type={service_type}")
+    };
+    let expected = [
+        format!("api_duration_seconds{{{}}} 0.095", service("north", "compute", "nova")),
+        format!("api_duration_seconds{{{}}} 0.02", service("north", "image", "glance")),
+        format!("api_duration_seconds{{{}}} 10.0", service("south", "volumev3", "cinderv3")),
+        format!("api_success{{{}}} 1.0", answer("north", "Answered", "compute", "nova")),
+        format!("api_success{{{}}} 1.0", answer("north", "Refused", "image", "glance")),
+        format!("api_success{{{}}} 0.0", answer("south", "Failing", "volumev3", "cinderv3")),
+        "certificate_expiry_days{host=north.example.com,openstack.region.name=north,port=5000} 10.0".to_string(),
+        "certificate_expiry_days{host=cloud.example.com,openstack.region.name=north,port=443} -1.5".to_string(),
+        "certificate_expiry_days{host=cloud.example.com,openstack.region.name=south,port=443} -1.5".to_string(),
+        "token_duration_seconds{openstack.region.name=north} 0.412".to_string(),
+        "token_duration_seconds{openstack.region.name=south} 0.412".to_string(),
+        "token_success{openstack.region.name=north} 1.0".to_string(),
+        "token_success{openstack.region.name=south} 1.0".to_string(),
+    ];
+    assert_eq!(
+        check.readings(),
+        expected.map(|line| format!("openstack_check_{line}"))
+    );
+    Ok(())
+}
+
+/// While a probe waits before it tries a refused credential again, nothing says how fast
+/// Keystone is.
+#[tokio::test]
+async fn a_token_that_was_not_issued_reads_as_failing() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let check = Check::new(&site, json!({})).await?;
+    for (status, kept, lines) in [
+        (
+            "Failed",
+            "Failed",
+            vec!["duration_seconds{openstack.region.name=north} 0.5"],
+        ),
+        ("BackingOff", "BackingOff", vec![]),
+        (
+            "Postponed",
+            "Failed",
+            vec!["duration_seconds{openstack.region.name=north} 0.5"],
+        ),
+    ] {
+        let mut found = token_only(&["north"]);
+        found["api"]["token"]["status"] = json!(status);
+        check.report(found).await?;
+        let row = check.row().await?;
+        assert_eq!(row["apiCheckResult"]["token"]["status"], kept, "{status}");
+        let failing = "success{openstack.region.name=north} 0.0";
+        let expected = lines.into_iter().chain([failing]);
+        let expected = expected.map(|line| format!("openstack_check_token_{line}"));
+        assert_eq!(check.readings(), Vec::from_iter(expected), "{status}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_page_shows_what_each_region_last_came_to() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let check = Check::new(&site, json!({})).await?;
+    let fault = json!({ "source": "nova", "code": 500, "message": "No valid host was found." });
+    let failed = run(
+        "north-1",
+        "north",
+        "Failed",
+        90,
+        json!({
+            "failedStep": "server_active", "fault": fault, "traceId": "4bf92f3577b34da6",
+            "steps": [
+                { "step": "server_create", "status": "Passed", "durationInMs": 900 },
+                { "step": "server_active", "status": "Failed", "durationInMs": 60000, "fault": fault },
+            ],
+            "phases": { "credential": "Passed", "boot": "Failed", "volume": "NotReached", "cleanup": "Passed" },
+            "janitor": {
+                "removed": [{ "kind": "server", "id": "a1", "name": "oneuptime-check-1", "ageInMinutes": 70 }],
+                "remainingCount": 0, "errors": [],
+            },
+        }),
+    );
+    let booted = json!([{ "step": "server_active", "status": "Passed", "durationInMs": 41500 }]);
+    let south = run(
+        "south-1",
+        "south",
+        "Succeeded",
+        90,
+        json!({ "steps": booted }),
+    );
+    check
+        .report(lifecycle(vec![failed.clone(), south.clone()]))
+        .await?;
+    let row = check.row().await?;
+    assert!(row["lastLifecycleCheckAt"].is_string());
+    assert_eq!(row["lastApiCheckAt"], Value::Null);
+    let boot_failed = json!({ "credential": "Passed", "boot": "Failed", "cleanup": "Passed" });
+    let brief = json!({
+        "runId": "north-1", "finishedAt": failed["finishedAt"], "status": "Failed",
+        "durationInMs": 90000, "failedStep": "server_active", "fault": fault,
+        "traceId": "4bf92f3577b34da6",
+    });
+    let started = json!({
+        "runId": "south-1", "finishedAt": south["finishedAt"], "status": "Succeeded",
+        "durationInMs": 90000, "bootInMs": 41500,
+    });
+    assert_eq!(
+        row["lifecycleRecords"],
+        json!({
+            "north": {
+                "regionName": "north", "lastVerdict": failed, "phaseVerdicts": boot_failed,
+                "recent": [brief],
+            },
+            "south": {
+                "regionName": "south", "lastVerdict": south,
+                "phaseVerdicts": { "credential": "Passed" }, "recent": [started],
+            },
+        })
+    );
+
+    // A run that says nothing of the cloud stands beside the last one that did. South is no
+    // longer one of the check's regions.
+    let message = json!({ "message": "Another run is still going." });
+    let skipped = run("north-2", "north", "Skipped", 60, message);
+    check.report(lifecycle(vec![skipped.clone()])).await?;
+    let records = check.row().await?["lifecycleRecords"].take();
+    let regions = records.as_object().into_iter().flatten();
+    assert_eq!(Vec::from_iter(regions.map(|(region, _)| region)), ["north"]);
+    let north = &records["north"];
+    assert_eq!(north["lastVerdict"], failed);
+    assert_eq!(north["lastAttempt"], skipped);
+    assert_eq!(north["phaseVerdicts"], boot_failed);
+    assert_eq!(north["recent"][0]["runId"], "north-2");
+    assert_eq!(north["recent"][1], brief);
+
+    // One that could not log in knows no region, and speaks for each that is known.
+    let credential = json!({ "phases": { "credential": "Failed" }, "failedStep": "token" });
+    let locked_out = run("any-3", "", "Failed", 30, credential);
+    check.report(lifecycle(vec![locked_out])).await?;
+    let records = check.row().await?["lifecycleRecords"].take();
+    assert_eq!(records.as_object().map(serde_json::Map::len), Some(1));
+    let north = &records["north"];
+    assert_eq!(north["lastVerdict"]["runId"], "any-3");
+    assert_eq!(north["lastVerdict"]["regionName"], "north");
+    assert_eq!(north.get("lastAttempt"), None);
+    let nothing_else = json!({ "credential": "Failed", "boot": "Failed", "cleanup": "Passed" });
+    assert_eq!(north["phaseVerdicts"], nothing_else);
+
+    // What is switched off is said no more. A job that runs twice counts once.
+    let phases =
+        json!({ "credential": "Passed", "boot": "Passed", "cleanup": "Off", "sleep": "Passed" });
+    let fine = run(
+        "north-4",
+        "north",
+        "Succeeded",
+        0,
+        json!({ "phases": phases }),
+    );
+    for _ in 0..2 {
+        check.report(lifecycle(vec![fine.clone()])).await?;
+        let north = check.row().await?["lifecycleRecords"]["north"].take();
+        let verdicts = json!({ "credential": "Passed", "boot": "Passed" });
+        assert_eq!(north["phaseVerdicts"], verdicts);
+        assert_eq!(north["recent"].as_array().map(Vec::len), Some(4));
+    }
+    let more = (5..30).map(|n| run(&format!("north-{n}"), "north", "Succeeded", 0, json!({})));
+    for run in more {
+        check.report(lifecycle(vec![run])).await?;
+    }
+    let north = check.row().await?["lifecycleRecords"]["north"].take();
+    let recent = north["recent"].as_array().into_iter().flatten();
+    let recent = Vec::from_iter(recent.map(|run| run["runId"].as_str().unwrap_or("?")));
+    let newest_first = (10..30).rev().map(|n| format!("north-{n}"));
+    assert_eq!(recent, Vec::from_iter(newest_first));
+    Ok(())
+}
+
+/// The lifecycle check runs every half hour, and an alert looks at the last minutes.
+#[tokio::test]
+async fn what_the_last_run_found_is_said_with_each_report_while_it_is_of_now() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let check = Check::new(&site, json!({ "lifecycleCheckIntervalInMinutes": 30 })).await?;
+    let removed = json!({ "kind": "volume", "id": "v1", "name": "oneuptime-check-0" });
+    let north = json!({
+        "steps": [
+            { "step": "token", "status": "Passed", "durationInMs": 300 },
+            { "step": "server_active", "status": "Failed", "durationInMs": 60000 },
+        ],
+        "phases": { "credential": "Passed", "boot": "Failed", "volume": "NotReached" },
+        "leftoverCount": 2, "janitor": { "removed": [removed], "remainingCount": 1, "errors": [] },
+    });
+    let runs = vec![
+        run("1", "north", "Failed", 10, north),
+        run(
+            "2",
+            "south",
+            "Succeeded",
+            74,
+            json!({ "steps": [], "phases": {} }),
+        ),
+        // Two and a half intervals ago: nothing is known of it any more.
+        run("3", "east", "Failed", 76, json!({})),
+        run(
+            "4",
+            "west",
+            "Refused",
+            0,
+            json!({ "message": "This credential is an admin's." }),
+        ),
+    ];
+    check.report(lifecycle(runs)).await?;
+    // The reading of a run's age is another each time.
+    let lines = |readings: Vec<String>| {
+        let lines = readings
+            .into_iter()
+            .filter(|line| !line.contains("_run_age_"));
+        Vec::from_iter(lines.map(|line| line.replace("openstack_check_lifecycle_", "")))
+    };
+    let expected = [
+        "janitor_removed{openstack.region.name=north} 1.0",
+        "janitor_removed{openstack.region.name=south} 0.0",
+        "leftovers{openstack.region.name=north} 2.0",
+        "leftovers{openstack.region.name=south} 0.0",
+        "phase_success{openstack.region.name=north,phase=credential} 1.0",
+        "phase_success{openstack.region.name=north,phase=boot} 0.0",
+        "refused{openstack.region.name=east} 0.0",
+        "refused{openstack.region.name=north} 0.0",
+        "refused{openstack.region.name=south} 0.0",
+        "refused{openstack.region.name=west} 1.0",
+        "run_duration_seconds{openstack.region.name=north} 90.0",
+        "run_duration_seconds{openstack.region.name=south} 90.0",
+        "step_duration_seconds{openstack.region.name=north,step=token} 0.3",
+        "step_success{openstack.region.name=north,step=token} 1.0",
+        "step_success{openstack.region.name=north,step=server_active} 0.0",
+        "success{openstack.region.name=north} 0.0",
+        "success{openstack.region.name=south} 1.0",
+    ];
+    assert_eq!(lines(check.readings()), expected);
+    check.report(token_only(&[])).await?;
+    let readings = check.readings();
+    let age = readings.iter().find_map(|line| {
+        line.strip_prefix("openstack_check_lifecycle_run_age_seconds{openstack.region.name=north} ")
+    });
+    let age: f64 = age.ok_or("no age")?.parse()?;
+    assert!((600.0..660.0).contains(&age), "{age}");
+    assert_eq!(lines(readings), expected);
+
+    // Of a check that no longer runs instances, only what the API checks find is said.
+    let records = check.row().await?["lifecycleRecords"].take();
+    let off = json!({ "isLifecycleCheckEnabled": false, "lifecycleRecords": records });
+    let check = Check::new(&site, off).await?;
+    check.report(token_only(&["north"])).await?;
+    let said = check.readings();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.iter().all(|line| line.contains("_token_")), "{said:?}");
+    Ok(())
+}
+
+/// What a run found with former settings can be of another project, or of another credential.
+#[tokio::test]
+async fn a_report_changes_nothing_unless_its_probe_runs_the_check_and_with_these_settings(
+) -> TestResult {
+    let Some(mut site) = Site::new().await? else {
+        return Ok(());
+    };
+    let other_project = Uuid::new_v4();
+    let project = json!({ "_id": other_project, "name": "Bakery" });
+    site.seed("Project", project).await?;
+    let (probe, colleague) = (site.probe, site.probe_of(Some(site.project)).await?);
+    let strangers = site.probe_of(Some(other_project)).await?;
+    let shared = site.probe_of(None).await?;
+    // Nobody pays for a shared probe that checks a customer's own cloud.
+    site.deps = site.deps.clone().with_billing_enabled(true);
+    let deleted = json!({ "deletedAt": "2026-12-01T00:00:00Z" });
+    let current = json!({ "settingsVersion": SETTINGS });
+    let former = json!({ "settingsVersion": SETTINGS - 1 });
+    let cases = [
+        ("another probe's", json!({}), colleague, &current, false),
+        (
+            "another project's probe",
+            json!({ "probeId": strangers }),
+            strangers,
+            &current,
+            false,
+        ),
+        (
+            "a shared probe",
+            json!({ "probeId": shared }),
+            shared,
+            &current,
+            false,
+        ),
+        ("former settings", json!({}), probe, &former, false),
+        ("deleted", deleted, probe, &current, false),
+        // One with a probe of its own is not run by the probe that collects the cloud.
+        (
+            "the cloud's probe",
+            json!({ "probeId": colleague }),
+            probe,
+            &current,
+            false,
+        ),
+        (
+            "its own probe",
+            json!({ "probeId": colleague }),
+            colleague,
+            &current,
+            true,
+        ),
+        (
+            "the cloud's probe, with none of its own",
+            json!({}),
+            probe,
+            &current,
+            true,
+        ),
+    ];
+    for (case, with, probe, settings, is_kept) in cases {
+        let check = Check::new(&site, with).await?;
+        let before = check.row().await?;
+        let runs = lifecycle(vec![run("1", "north", "Failed", 0, json!({}))]);
+        for found in [token_only(&["north"]), runs] {
+            let found = merged(vec![found, settings.clone()]);
+            check.report_of(probe, found).await?;
+        }
+        assert_eq!(check.row().await? != before, is_kept, "{case}");
+        assert_eq!(site.metrics().len(), if is_kept { 2 } else { 0 }, "{case}");
+    }
+    // On an installation of one's own, it is one's own probe.
+    site.deps = site.deps.clone().with_billing_enabled(false);
+    let check = Check::new(&site, json!({ "probeId": shared })).await?;
+    check.report_of(shared, token_only(&["north"])).await?;
+    assert_eq!(site.metrics().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_report_that_holds_nothing_a_check_found_changes_nothing() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let check = Check::new(&site, json!({})).await?;
+    let before = check.row().await?;
+    let without_a_time = json!({ "kind": "api", "api": { "regionNames": ["north"] } });
+    let unknown = run("1", "north", "Paused", 0, json!({}));
+    let nameless = run("", "north", "Failed", 0, json!({}));
+    for found in [
+        json!({}),
+        json!({ "kind": "api" }),
+        json!({ "kind": "usage", "api": token_only(&["north"])["api"] }),
+        without_a_time,
+        lifecycle(vec![]),
+        lifecycle(vec![unknown, nameless]),
+        merged(vec![
+            token_only(&["north"]),
+            json!({ "openStackCloudCheckId": "north" }),
+        ]),
+        merged(vec![
+            token_only(&["north"]),
+            json!({ "settingsVersion": null }),
+        ]),
+    ] {
+        check.report(found.clone()).await?;
+        assert_eq!(check.row().await?, before, "{found}");
+        assert_eq!(site.metrics(), [], "{found}");
+    }
+    Ok(())
+}
+
+/// Whoever swaps the credential for one of another project of the same name is told so.
+#[tokio::test]
+async fn the_project_that_the_first_run_was_in_is_kept() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let check = Check::new(&site, json!({})).await?;
+    for (status, project, kept) in [
+        ("Refused", Some("p-admin"), Value::Null),
+        ("Failed", None, Value::Null),
+        ("Failed", Some("p-1"), json!("p-1")),
+        ("Succeeded", Some("p-2"), json!("p-1")),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        let run = run(
+            &id,
+            "north",
+            status,
+            0,
+            json!({ "verifiedProjectId": project }),
+        );
+        check.report(lifecycle(vec![run])).await?;
+        let row = check.row().await?;
+        assert_eq!(
+            row["pinnedLifecycleProjectId"], kept,
+            "{status} in {project:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A check that is switched off keeps its credential for one thing: to delete what it had made.
+#[tokio::test]
+async fn a_check_that_is_off_forgets_its_credential_once_nothing_of_it_is_left() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let kept = json!({
+        "credentialSecret": "encrypted", "osProfilerKey": "encrypted", "isCredentialSet": true,
+        "isOsProfilerKeySet": true, "credentialBinding": { "probeId": site.probe },
+        "pinnedLifecycleProjectId": "p-1", "isSweepPending": true,
+    });
+    let forgotten = json!({
+        "credentialSecret": null, "osProfilerKey": null, "isCredentialSet": false,
+        "isOsProfilerKeySet": false, "credentialBinding": null,
+        "pinnedLifecycleProjectId": null, "isSweepPending": false,
+    });
+    let swept = |status: &str, left: &[u32]| {
+        let runs = left.iter().map(|left| {
+            let janitor = json!({ "removed": [], "remainingCount": left, "errors": [] });
+            let id = Uuid::new_v4().to_string();
+            run(
+                &id,
+                &format!("region-{left}"),
+                status,
+                0,
+                json!({ "janitor": janitor }),
+            )
+        });
+        lifecycle(runs.collect())
+    };
+    let without_a_word = lifecycle(vec![run("1", "north", "Swept", 0, json!({}))]);
+    let once_off = merged(vec![kept.clone(), json!({ "isSweepPending": false })]);
+    for (case, is_api_on, found, left) in [
+        (
+            "two servers are left",
+            false,
+            swept("Swept", &[0, 2]),
+            &kept,
+        ),
+        ("it does not say what is left", false, without_a_word, &kept),
+        (
+            "the API checks use it still",
+            true,
+            swept("Swept", &[0, 0]),
+            &once_off,
+        ),
+        (
+            "nothing is left",
+            false,
+            swept("Swept", &[0, 0]),
+            &forgotten,
+        ),
+    ] {
+        let off = json!({ "isApiCheckEnabled": is_api_on, "isLifecycleCheckEnabled": false });
+        let check = Check::new(&site, merged(vec![kept.clone(), off])).await?;
+        check.report(found).await?;
+        let row = check.row().await?;
+        for (column, value) in left.as_object().into_iter().flatten() {
+            assert_eq!(&row[column], value, "{case}: {column}");
+        }
+        assert!(row["lastLifecycleCheckAt"].is_string(), "{case}");
+        // It is no run of the cloud, and nothing is said of one.
+        assert_eq!(row["lifecycleRecords"], Value::Null, "{case}");
+        assert_eq!(site.metrics(), [], "{case}");
+    }
+    Ok(())
+}
+
+/// The page lists what is kept, and every region of a certificate is a reading of its own.
+#[test]
+fn a_report_is_cut_to_what_a_page_can_show() -> TestResult {
+    let long = "x".repeat(5_000);
+    let texts = |count: usize| Vec::from_iter((0..count).map(|n| format!("region-{n}")));
+    let service = json!({
+        "regionName": "north", "serviceType": "compute", "outcome": "Failing", "message": long,
+    });
+    let certificate = json!({
+        "host": "cloud.example.com", "port": 443, "validTo": Utc::now(),
+        "regionNames": texts(100), "serviceTypes": ["compute"],
+    });
+    let api = json!({
+        "openStackCloudCheckId": Uuid::new_v4(), "settingsVersion": SETTINGS, "kind": "api",
+        "api": {
+            "startedAt": Utc::now(), "durationInMs": -5, "regionNames": texts(100),
+            "services": vec![service; 2_000], "certificates": vec![certificate; 300],
+            "warnings": vec![format!("  {long}"); 30],
+        },
+    });
+    let Some(Found::Api { api }) = CheckReport::read(&api).map(|report| report.found) else {
+        return Err("the report of the API checks cannot be read".into());
+    };
+    let kept = json!(api);
+    let length = |list: &Value| list.as_array().map(Vec::len);
+    assert_eq!(kept["durationInMs"], 0);
+    assert_eq!(length(&kept["regionNames"]), Some(64));
+    assert_eq!(length(&kept["services"]), Some(1_024));
+    assert_eq!(kept["services"][0]["message"], long[..1_000]);
+    assert_eq!(length(&kept["certificates"]), Some(256));
+    assert_eq!(length(&kept["certificates"][0]["regionNames"]), Some(64));
+    assert_eq!(length(&kept["warnings"]), Some(20));
+    assert_eq!(kept["warnings"][0], long[..1_000]);
+
+    let step = json!({ "step": "ping", "status": "Passed", "durationInMs": 1.5 });
+    let removed = json!({ "kind": "server", "id": "a", "name": "b", "ageInMinutes": 1 });
+    let janitor = json!({ "removed": vec![removed; 100], "remainingCount": 0, "errors": [] });
+    let with = json!({ "steps": vec![step; 50], "janitor": janitor, "fault": { "code": 5 } });
+    let runs = vec![run("1", "north", "Failed", 0, with); 80];
+    let report = merged(vec![
+        json!({ "openStackCloudCheckId": Uuid::new_v4(), "settingsVersion": SETTINGS }),
+        lifecycle(runs),
+    ]);
+    let Some(Found::Lifecycle { lifecycle }) = CheckReport::read(&report).map(|read| read.found)
+    else {
+        return Err("the report of the lifecycle check cannot be read".into());
+    };
+    let kept = json!(lifecycle);
+    assert_eq!(length(&kept), Some(64));
+    assert_eq!(length(&kept[0]["steps"]), Some(32));
+    assert_eq!(kept[0]["steps"][0]["durationInMs"], 1);
+    assert_eq!(length(&kept[0]["janitor"]["removed"]), Some(64));
+    // A fault without a word of what it was says nothing.
+    assert_eq!(kept[0].get("fault"), None);
+    Ok(())
+}
