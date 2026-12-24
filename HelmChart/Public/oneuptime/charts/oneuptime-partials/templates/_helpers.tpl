@@ -6136,3 +6136,15 @@ serve inserts when it is set, to prevent forwarding loops).
   value: http://{{ $.Release.Name }}-telemetry-writer.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.telemetryWriter.ports.http }}
 {{- end }}
 {{- end }}
+
+{{/*
+TELEMETRY_WAL_HANDOFF_URL of the worker pods: where one hands what its jobs
+brought and its log still holds as it stops while ClickHouse is away (#14872,
+#18216). A pod that takes telemetry keeps it in its own log and writes it to
+ClickHouse: one of the ingest tier where that runs, else one of the app.
+*/}}
+{{- define "oneuptime.env.workerTelemetryWalHandoffUrl" }}
+{{- $tier := ternary "ingest" "app" (eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true") }}
+- name: TELEMETRY_WAL_HANDOFF_URL
+  value: {{ printf "http://%s-%s.%s.svc.%s:%v" $.Release.Name $tier $.Release.Namespace $.Values.global.clusterDomain (index $.Values $tier).ports.http | quote }}
+{{- end }}

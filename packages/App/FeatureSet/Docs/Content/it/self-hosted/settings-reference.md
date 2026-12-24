@@ -1101,7 +1101,7 @@ Su Kubernetes, un'impostazione impostata in modo diverso per parti diverse di On
 | `PORT` | The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on. | text |  |  | npm start / helm upgrade |
 | `PROBE_INGEST_URL` |  | text |  |  | npm start / helm upgrade |
 | `RUN_DATABASE_MIGRATIONS_ON_BOOT` |  | true or false | `true` |  | npm start / helm upgrade |
-| `TELEMETRY_WAL_HANDOFF_URL` | Where a pod hands the telemetry its write-ahead log still holds as it stops, when ClickHouse did not take it (#14872): the Kubernetes Service of its own Deployment, whose other pods keep it in their logs and write it to ClickHouse. The Helm chart sets it on the app's and the ingest's pods; Docker Compose keeps the log on a volume instead (TELEMETRY_WAL_DIR). | an address |  |  | npm start / helm upgrade |
+| `TELEMETRY_WAL_HANDOFF_URL` | Where a pod hands the telemetry its write-ahead log still holds as it stops, when ClickHouse did not take it (#14872): the Kubernetes Service of pods that take telemetry, which keep it in their logs and write it to ClickHouse. The Helm chart sets it on the app's, the ingest's and the workers' pods; Docker Compose keeps the log on a volume instead (TELEMETRY_WAL_DIR). | an address |  |  | npm start / helm upgrade |
 | `UPDATE_CHANNEL` | The release channel the update check offers releases of (#12895): Docker Compose sets it to APP_TAG, the chart to updateCheck.channel. | text |  | `updateCheck.channel` | npm start / helm upgrade |
 
 ## Families of names

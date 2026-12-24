@@ -202,6 +202,7 @@ spec:
             - name: CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS
               value: {{ $.Values.worker.clickhouseIngestMaxOpenConnections | default ($.Values.worker.clickhouseMaxOpenConnections | default 100) | squote }}
             {{- include "oneuptime.env.telemetryWriterUrl" . | nindent 12 }}
+            {{- include "oneuptime.env.workerTelemetryWalHandoffUrl" . | nindent 12 }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.criticalWorker.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $.Values.criticalWorker.preStopSleepSeconds "DefaultPreStopSleepSeconds" 0 "ExtraEnv" $criticalWorkerExtraEnv) | nindent 12 }}
             {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $criticalWorkerExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
