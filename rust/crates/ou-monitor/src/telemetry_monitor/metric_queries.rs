@@ -15,11 +15,12 @@ use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{
     aggregation_bucket_seconds, build_distribution_metric_sql, build_scalar_metric_sql, ch_in_list,
     ch_quote, ch_ts, convert_value_for_legend, default_metric_lookback_seconds,
-    extract_group_by_keys, extract_lookback_seconds_with_default, load_metric_catalog,
-    longest_bucket_ms, metric_config_for_step, names_services, non_empty_str, of_services,
-    resolve_infra_scope, string_list, FinishedPods, ResolvedInfraScope,
+    extract_group_by_keys, extract_lookback_seconds_with_default, latest_reading_clause,
+    load_metric_catalog, longest_bucket_ms, metric_config_for_step, names_services, non_empty_str,
+    of_services, resolve_infra_scope, string_list, FinishedPods, ResolvedInfraScope,
     DEFAULT_LLM_LOOKBACK_SECONDS, DEFAULT_PROFILES_LOOKBACK_SECONDS, IS_PRESENT,
-    MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS,
+    MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS, METRIC_ROW_HAS_VALUE_SQL,
+    SCALAR_ROW_HAS_VALUE_SQL,
 };
 use crate::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
@@ -146,6 +147,7 @@ struct MetricStepRead<'a> {
     catalog: &'a MetricCatalog,
     baselines_asked: &'a BaselinesAsked,
     judges_freshness: bool,
+    judges_latest_reading: bool,
 }
 
 /// What one query of a metric step read.
@@ -167,6 +169,8 @@ struct AggregatedMetricQuery<'a> {
     /// The pods whose rows do not count.
     finished_pods: Option<&'a FinishedPods>,
     aggregation_type: Option<&'a str>,
+    /// Whether a data point is what its series said last in the point's time, and not all it said.
+    reads_latest: bool,
     /// The attributes the rows are grouped by, and the label each is in a series.
     group_by: &'a [String],
     labels: &'a [String],
@@ -594,6 +598,7 @@ impl TelemetryMonitorEvaluator {
             catalog: &catalog,
             baselines_asked: &baselines_asked,
             judges_freshness: step_judges_freshness(step),
+            judges_latest_reading: judge_latest_reading,
         };
         let mut named_series: Vec<NamedMetricSeries> = Vec::new();
         let mut counting: Vec<String> = Vec::new();
@@ -793,6 +798,8 @@ impl TelemetryMonitorEvaluator {
                 narrowed_by: &narrowed_by,
                 finished_pods: finished_pods.as_ref(),
                 aggregation_type: spec.agg_type.as_deref(),
+                // The one value of a whole window is made of all that was said in it.
+                reads_latest: step.judges_latest_reading && step.bucket_secs.is_some(),
                 group_by: &group_by,
                 labels: step.group_by,
             })
@@ -879,6 +886,7 @@ impl TelemetryMonitorEvaluator {
             narrowed_by,
             finished_pods,
             aggregation_type,
+            reads_latest,
             group_by,
             labels,
         } = *query;
@@ -890,14 +898,29 @@ impl TelemetryMonitorEvaluator {
             in_window,
         ];
         let clauses = [&metric_in_window, narrowed_by, of_pods.as_slice()].concat();
+        let rows_read = |has_value: &str| {
+            let latest = reads_latest
+                .then(|| latest_reading_clause(&clauses, has_value, group_by, bucket_secs, now));
+            clauses.iter().cloned().chain(latest).collect::<Vec<_>>()
+        };
 
-        let dist_sql =
-            build_distribution_metric_sql(&clauses, aggregation_type, group_by, bucket_secs, now);
+        let dist_sql = build_distribution_metric_sql(
+            &rows_read(METRIC_ROW_HAS_VALUE_SQL),
+            aggregation_type,
+            group_by,
+            bucket_secs,
+            now,
+        );
         let rows = match self.query_rows(&dist_sql).await {
             Ok(r) => r,
             Err(err) if is_unknown_column_error(&err) => {
-                let scalar_sql =
-                    build_scalar_metric_sql(&clauses, aggregation_type, group_by, bucket_secs, now);
+                let scalar_sql = build_scalar_metric_sql(
+                    &rows_read(SCALAR_ROW_HAS_VALUE_SQL),
+                    aggregation_type,
+                    group_by,
+                    bucket_secs,
+                    now,
+                );
                 self.query_rows(&scalar_sql).await?
             }
             Err(err) => return Err(err),

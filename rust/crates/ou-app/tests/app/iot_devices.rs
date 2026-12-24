@@ -215,6 +215,7 @@ fn a_device_is_up_while_it_sends_readings_and_offline_once_it_is_cut_off() -> Te
         }
         assert_eq!(ups(3).await?, [1.0, 0.0, 1.0]);
         inventory_says(&pool, true).await?;
+        assert!(monitors.judge(monitor, &worker).await?.is_empty());
 
         over_tcp.set_zero_linger()?;
         drop(over_tcp);
