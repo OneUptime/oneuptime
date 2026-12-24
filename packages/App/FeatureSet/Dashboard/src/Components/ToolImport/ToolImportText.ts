@@ -339,6 +339,9 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   [ToolImportNoteCode.PolicyNextOnCall]: translationKey(
     "A step pages whoever is on call next. OneUptime pages whoever is on call now.",
   ),
+  [ToolImportNoteCode.PolicyOneRotation]: translationKey(
+    "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.",
+  ),
   [ToolImportNoteCode.PolicyTeamAdmins]: translationKey(
     "A step pages a team's admins. OneUptime pages every member of the team.",
   ),

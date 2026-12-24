@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "Een stap roept de beheerders van een team op. OneUptime roept elk lid van het team op.",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "Een stap roept zijn personen om de beurt op. OneUptime roept iedereen in de stap tegelijk op.",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "Een stap roept zijn personen meer dan eens op. OneUptime roept ze eenmaal op, en het hele beleid kan zich herhalen.",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "Een stap roept in {{tool}} alleen {{rotation}} op. OneUptime roept op wie dienst heeft in het schema {{schedule}}, waarin ook andere rotaties staan. Geef die rotatie een eigen schema om alleen die op te roepen.",
   "A step pages something OneUptime cannot page. It is left out.": "Een stap roept iets op dat OneUptime niet kan oproepen. Deze wordt weggelaten.",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "Een stap roept op wie hierna dienst heeft. OneUptime roept op wie nu dienst heeft.",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "Een stap lost de waarschuwing zelf op. OneUptime laat dat over aan de opgeroepen personen, dus deze wordt weggelaten.",

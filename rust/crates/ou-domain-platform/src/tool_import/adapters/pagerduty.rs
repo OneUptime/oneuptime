@@ -21,7 +21,7 @@ use crate::tool_import::types::{
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const PAGE_SIZE: usize = 100;
 const KEY_ADVICE: &str = "Check that you copied the whole key, that it is a REST API key from Integrations > API Access Keys and not an integration key, and that you picked the region your PagerDuty account is in.";
@@ -434,6 +434,7 @@ async fn read_policies(
                 person_source_ids: Vec::new(),
                 team_source_ids: Vec::new(),
                 schedule_source_ids: Vec::new(),
+                rotation_keys_by_schedule: BTreeMap::new(),
             };
             for target in as_array(field(rule, "targets")) {
                 let kind =
