@@ -8,7 +8,8 @@
 //! its event - `<model>-on-create`, `-on-update` or `-on-delete`, and the model's
 //! `-on-create-or-update` for a create or an update when it has both - unless the record is a
 //! private incident, alert or episode, or part of one, or that cannot be read
-//! ([`crate::private_records`]). An update starts a workflow whose `listen-on` names fields
+//! ([`crate::private_records`]). A public note that waits for approval starts none until it is
+//! published. An update starts a workflow whose `listen-on` names fields
 //! only when it wrote one of them. Each run is handed what Node hands it: `{ data: { _id,
 //! miscData } }`, with `what-happened` for a create-or-update trigger, and an update's
 //! `miscData.updatedFields`. It is queued as [`PgRunQueue`] queues it, on the queue the
@@ -35,6 +36,13 @@ use crate::run_queue::{PgRunQueue, QueuedRun, RunQueueError, RunRequest};
 
 /// The column a hashed column's salt is written to, beside it.
 const PASSWORD_SALT_COLUMN: &str = "passwordSalt";
+
+/// The records that a project can hold back until somebody approves them.
+const PUBLIC_NOTE_TABLES: [&str; 3] = [
+    "IncidentPublicNote",
+    "IncidentEpisodePublicNote",
+    "ScheduledMaintenancePublicNote",
+];
 
 /// The most workflows one event starts (`LIMIT_MAX`).
 const MAX_LISTENING_WORKFLOWS: i64 = 10_000;
@@ -108,6 +116,17 @@ impl PgWorkflowTriggerEmitter {
         if is_private {
             return Ok(Vec::new());
         }
+        let is_public_note = PUBLIC_NOTE_TABLES.contains(&table.table_name);
+        if is_public_note
+            && event.trigger != "on-delete"
+            && !self.is_published(table, &event.record_id).await?
+        {
+            return Ok(Vec::new());
+        }
+        // A public note that waited is new to workflows once it is published, so the write that
+        // publishes it is part of its create.
+        let is_part_of_create = event.is_part_of_create
+            || (is_public_note && event.data.get("isPublished") == Some(&Value::Bool(true)));
         let data = self.request_data(table, event).await?;
         let mut runs = Vec::with_capacity(workflows.len());
         for workflow in workflows {
@@ -115,7 +134,7 @@ impl PgWorkflowTriggerEmitter {
             // Node's OnTriggerBaseModel.initTrigger: an update the record's own create made
             // (before its `on-create` event went out) is skipped by `-on-create-or-update`,
             // while `-on-update` still hears it.
-            if event.trigger == "on-update" && event.is_part_of_create && is_create_or_update {
+            if event.trigger == "on-update" && is_part_of_create && is_create_or_update {
                 continue;
             }
             if event.trigger == "on-update"
@@ -169,6 +188,21 @@ impl PgWorkflowTriggerEmitter {
             .fetch_optional(&self.pool)
             .await?;
         Ok(project.flatten())
+    }
+
+    /// Whether the public note `id` of `table` is published now. One held for approval starts no
+    /// workflow, whatever is written to it (`PublicNoteApprovalEngine.isPublishedNow`).
+    async fn is_published(&self, table: &PgTableDescriptor, id: &str) -> Result<bool, sqlx::Error> {
+        let sql = format!(
+            "SELECT COALESCE(\"isPublished\", TRUE) FROM \"{}\" \
+             WHERE \"_id\" = $1::uuid AND \"deletedAt\" IS NULL",
+            table.table_name
+        );
+        let is_published: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(is_published.unwrap_or(false))
     }
 
     /// The enabled workflows of `project_id` that are not archived and listen on one of

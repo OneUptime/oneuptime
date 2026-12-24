@@ -753,6 +753,150 @@ async fn a_private_record_and_its_parts_start_no_workflow() -> TestResult {
     Ok(())
 }
 
+/// The incident, the episode or the maintenance event that a public note of `table` is of.
+async fn seed_record_of_notes(pool: &PgPool, project: &str, table: &str) -> Fallible<Uuid> {
+    if table != "ScheduledMaintenance" {
+        let needs = seed_incident_needs(pool, project).await?;
+        if table == "Incident" {
+            return seed_incident(pool, project, needs, false, false).await;
+        }
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO \"IncidentEpisode\" (\"_id\", version, \"projectId\", title, \
+             \"currentIncidentStateId\") VALUES ($1, 1, $2::uuid, 'Database down', $3)",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(needs.0)
+        .execute(pool)
+        .await?;
+        return Ok(id);
+    }
+    let (state, id) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO \"ScheduledMaintenanceState\" (\"_id\", version, \"projectId\", name, slug, \
+         color, \"order\") VALUES ($1, 1, $2::uuid, 'Scheduled', $3, '#000000', 1)",
+    )
+    .bind(state)
+    .bind(project)
+    .bind(format!("scheduled-{state}"))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO \"ScheduledMaintenance\" (\"_id\", version, \"projectId\", title, slug, \
+         \"currentScheduledMaintenanceStateId\", \"startsAt\", \"endsAt\") \
+         VALUES ($1, 1, $2::uuid, 'Database upgrade', $3, $4, now(), now() + interval '1 hour')",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(format!("maintenance-{id}"))
+    .bind(state)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A public note that waits for approval starts no workflow, whoever writes or changes it. Those
+/// of its create start once, when it is published; from then on it is a record like any other. One
+/// that is deleted while it waits still starts On Delete.
+#[tokio::test]
+async fn a_public_note_starts_its_workflows_once_it_is_published() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    for (record, column, model) in [
+        ("Incident", "incidentId", "incident-public-note"),
+        (
+            "IncidentEpisode",
+            "incidentEpisodeId",
+            "incident-episode-public-note",
+        ),
+        (
+            "ScheduledMaintenance",
+            "scheduledMaintenanceId",
+            "scheduled-maintenance-public-note",
+        ),
+    ] {
+        let project = seed_project(pool, None, None, false).await?;
+        let mut names = BTreeMap::new();
+        for trigger in ["create", "update", "create-or-update", "delete"] {
+            let id = format!("{model}-on-{trigger}");
+            names.insert(seed_workflow(pool, &project, &id, None, ON).await?, trigger);
+        }
+        let of = seed_record_of_notes(pool, &project, record).await?;
+        let table = find_table(&format!("{record}PublicNote")).ok_or("the notes")?;
+        let props = in_project(&project);
+        let mut started = 0;
+        // The workflows that started since this was asked last, by their triggers.
+        let mut since = async || -> Fallible<Vec<String>> {
+            let logs = run_logs(pool, &project).await?;
+            let mut runs: Vec<String> = logs[started..]
+                .iter()
+                .map(|log| {
+                    let happened = log
+                        .trigger_values
+                        .as_ref()
+                        .and_then(|values| values.get("what-happened")?.as_str());
+                    let trigger = names.get(&log.workflow_id).copied().unwrap_or("another");
+                    happened.map_or(trigger.to_string(), |happened| {
+                        format!("{trigger}: {happened}")
+                    })
+                })
+                .collect();
+            started = logs.len();
+            runs.sort();
+            Ok(runs)
+        };
+        let mut notes = Vec::new();
+        for text in ["We are looking into it", "Never mind"] {
+            let created = app
+                .service
+                .create(
+                    table,
+                    row(json!({
+                        "projectId": project, column: of, "note": text, "isPublished": false,
+                    })),
+                    &props,
+                    Vec::new(),
+                )
+                .await?;
+            let id = created.record.get("_id").and_then(Value::as_str);
+            notes.push(Uuid::parse_str(id.ok_or("the note's id")?)?);
+        }
+        let update = async |written: Value| {
+            app.service
+                .update_one_by_id(table, notes[0], row(written), None, &props)
+                .await
+        };
+        update(json!({ "note": "We found the cause" })).await?;
+        assert_eq!(since().await?, Vec::<String>::new(), "{record}: it waits");
+
+        update(json!({ "isPublished": true })).await?;
+        assert_eq!(since().await?, ["update"], "{record}: it is published");
+        app.service
+            .start_workflows_of_create(table, notes[0], Some(project.clone()))
+            .await;
+        assert_eq!(
+            since().await?,
+            ["create", "create-or-update: created"],
+            "{record}: it is new"
+        );
+
+        update(json!({ "note": "It is fixed" })).await?;
+        assert_eq!(
+            since().await?,
+            ["create-or-update: updated", "update"],
+            "{record}: it changed"
+        );
+        app.service
+            .delete_one_by_id(table, notes[1], false, &props)
+            .await?;
+        assert_eq!(since().await?, ["delete"], "{record}: one that waited");
+    }
+    Ok(())
+}
+
 /// An incident the database layer creates starts the project's workflows on it, as long as it
 /// is not private.
 #[tokio::test]
