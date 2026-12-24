@@ -650,10 +650,12 @@ impl PgInstallationHealthFindings {
         .into_iter()
         .filter_map(|(reachable, name)| (!reachable).then_some(name))
         .collect();
-        // Runners are silent by the time OneUptime was receiving, where that is known.
+        // Runners are silent by the time OneUptime was receiving. While that is not known, nobody
+        // can say which of them are.
         let silent_before = match &core.receiving {
-            Ok(Ok(history)) => history.silent_before(RUNNER_ALIVE_WINDOW),
-            _ => Utc::now() - RUNNER_ALIVE_WINDOW,
+            Ok(Ok(history)) => Ok(history.silent_before(RUNNER_ALIVE_WINDOW)),
+            Ok(Err(err)) => Err(UncheckedReason::Failed(first_line(&err.to_string()))),
+            Err(reason) => Err(reason.clone()),
         };
         let history = match &core.receiving {
             Ok(Ok(history)) => Some(history),
@@ -661,14 +663,14 @@ impl PgInstallationHealthFindings {
         };
         self.judge_valkey_health(checks, core.valkey_health, history);
         self.judge_receiving(checks, core.receiving, &unreachable);
-        match core.runners {
-            Ok(Ok(runners)) => {
+        match (core.runners, silent_before) {
+            (Ok(Ok(runners)), Ok(silent_before)) => {
                 for found in global_runner_findings(&runners, silent_before, self.install_kind) {
                     checks.push(found);
                 }
             }
-            Ok(Err(err)) => checks.failed(GLOBAL_RUNNERS_CHECK, err),
-            Err(reason) => checks.not_run(GLOBAL_RUNNERS_CHECK, reason),
+            (Ok(Err(err)), _) => checks.failed(GLOBAL_RUNNERS_CHECK, err),
+            (Err(reason), _) | (_, Err(reason)) => checks.not_run(GLOBAL_RUNNERS_CHECK, reason),
         }
         // What the global probes' checks judge each by (#12772, #12962): what
         // its copies reported, and since when this server's release runs here.

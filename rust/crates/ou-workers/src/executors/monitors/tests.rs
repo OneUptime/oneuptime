@@ -2,6 +2,10 @@ use super::probe_status::*;
 use super::template_sync::*;
 use super::*;
 use crate::executors::support::AutoImportRuleMonitors;
+use crate::receiving_coverage::{
+    gaps_from_periods, get_receiving_window_start, with_loss_gaps, IngestLossPeriod,
+    ReceivingCoverage, ReceivingPeriod,
+};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::{DbError, HookContext, ModelHooks, OnUpdate, PgHookRegistry};
@@ -9,6 +13,29 @@ use ou_model_hooks::monitor_template_change::{running_criteria_change, ResolvedR
 use serde_json::json;
 
 use ou_cache::LocalCacheBackend;
+
+/// Since when a source is silent for `minutes`, by a record with these stretches of receiving
+/// and of lost telemetry.
+fn silence_cutoff(
+    received: &[(DateTime<Utc>, DateTime<Utc>)],
+    lost: &[(DateTime<Utc>, DateTime<Utc>)],
+    minutes: i64,
+    now: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let period =
+        |&(started_at, last_receiving_at): &(DateTime<Utc>, DateTime<Utc>)| ReceivingPeriod {
+            started_at,
+            last_receiving_at,
+        };
+    let loss = |&(started_at, last_lost_at): &(DateTime<Utc>, DateTime<Utc>)| IngestLossPeriod {
+        started_at,
+        last_lost_at,
+    };
+    let received: Vec<ReceivingPeriod> = received.iter().map(period).collect();
+    let lost: Vec<IngestLossPeriod> = lost.iter().map(loss).collect();
+    let gaps = with_loss_gaps(&gaps_from_periods(&received, None, now), &lost);
+    get_receiving_window_start(&gaps, now, minutes * 60_000, None)
+}
 
 #[tokio::test]
 async fn probe_downtime_grace_suppresses_disconnects_after_missed_tick_and_respects_cooldown() {
@@ -37,7 +64,7 @@ fn receiving_silence_cutoff_walks_past_outage_and_reconnect_grace() {
         .unwrap_or_else(|_| Utc::now());
     // No ledger rows -> plain 3 minutes ago.
     assert_eq!(
-        compute_receiving_silence_cutoff_from_periods(&[], &[], 3, base),
+        silence_cutoff(&[], &[], 3, base),
         base - ChronoDuration::minutes(3)
     );
     // Outage from 11:45 to 11:57 (12 min down), resumed at 11:57 -> 2 min reconnect grace
@@ -50,7 +77,7 @@ fn receiving_silence_cutoff_walks_past_outage_and_reconnect_grace() {
         ),
         (base - ChronoDuration::minutes(3), base),
     ];
-    let cutoff = compute_receiving_silence_cutoff_from_periods(&periods, &[], 3, base);
+    let cutoff = silence_cutoff(&periods, &[], 3, base);
     assert_eq!(cutoff, base - ChronoDuration::minutes(17));
 }
 
@@ -259,13 +286,13 @@ fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now());
     let loss = vec![(base - ChronoDuration::minutes(2), base)];
-    let cutoff_loss = compute_receiving_silence_cutoff_from_periods(&[], &loss, 3, base);
+    let cutoff_loss = silence_cutoff(&[], &loss, 3, base);
     assert_eq!(cutoff_loss, base - ChronoDuration::minutes(5));
     let open_gap = vec![(
         base - ChronoDuration::minutes(30),
         base - ChronoDuration::minutes(10),
     )];
-    let cutoff_open = compute_receiving_silence_cutoff_from_periods(&open_gap, &[], 3, base);
+    let cutoff_open = silence_cutoff(&open_gap, &[], 3, base);
     assert!(cutoff_open < base - ChronoDuration::minutes(10));
 }
 
@@ -1223,18 +1250,18 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         now - ChronoDuration::minutes(35),
         now - ChronoDuration::minutes(25),
     );
-    let cutoff = compute_receiving_silence_cutoff_from_periods(&[p1, p2], &[loss], 15, now);
+    let cutoff = silence_cutoff(&[p1, p2], &[loss], 15, now);
     assert!(cutoff < now - ChronoDuration::minutes(15));
     // Huge loss triggers earliest_ms cap!
     let huge_loss = (now - ChronoDuration::hours(24), now);
-    let capped = compute_receiving_silence_cutoff_from_periods(&[], &[huge_loss], 5, now);
+    let capped = silence_cutoff(&[], &[huge_loss], 5, now);
     assert!(capped <= now - ChronoDuration::minutes(5));
     // Short silence with receiving time before gap breaks out early!
     let old_gap = (
         now - ChronoDuration::minutes(60),
         now - ChronoDuration::minutes(40),
     );
-    let early_break = compute_receiving_silence_cutoff_from_periods(&[], &[old_gap], 5, now);
+    let early_break = silence_cutoff(&[], &[old_gap], 5, now);
     assert_eq!(
         early_break.timestamp_millis(),
         (now - ChronoDuration::minutes(5)).timestamp_millis()
@@ -1297,7 +1324,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     // Non-billing with empty owners returns cleanly
     notify_probe_owners_on_status_change(&deps, &global_probe, None, now).await?;
 
-    // Seed InstanceReceivingPeriod + InstanceIngestLossPeriod and verify read_probe_stale_cutoff reads both tables!
+    // Seed InstanceReceivingPeriod + InstanceIngestLossPeriod and verify that the cutoff reads both tables!
     crate::test_helpers::seed_row(
         &pool,
         &pid_str,
@@ -1318,7 +1345,10 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         }),
     )
     .await?;
-    let live_cutoff = read_probe_stale_cutoff(&pool, now).await;
+    let coverage = ReceivingCoverage::new(pool.clone());
+    let live_cutoff = coverage
+        .get_heartbeat_cutoff(PROBE_OFFLINE_AFTER_MINUTES, now)
+        .await?;
     assert!(live_cutoff < now);
 
     // 7. apply_unlink_template_from_monitor: skipped (different tpl), unchanged (none), changed with clear_template_settings=true & empty template_name!

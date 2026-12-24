@@ -373,13 +373,13 @@ struct Cutoffs<'a> {
 }
 
 impl Cutoffs<'_> {
-    async fn of(&mut self, minutes: i64) -> DateTime<Utc> {
+    async fn of(&mut self, minutes: i64) -> Result<DateTime<Utc>, sqlx::Error> {
         if let Some(cutoff) = self.by_minutes.get(&minutes) {
-            return *cutoff;
+            return Ok(*cutoff);
         }
-        let cutoff = self.coverage.get_silence_cutoff(minutes, self.now).await;
+        let cutoff = self.coverage.get_silence_cutoff(minutes, self.now).await?;
         self.by_minutes.insert(minutes, cutoff);
-        cutoff
+        Ok(cutoff)
     }
 }
 
@@ -420,7 +420,7 @@ impl Sweep<'_> {
                LIMIT $3"#,
             active_project_sql("$4")
         );
-        let min_cutoff = cutoffs.of(MIN_STALE_AFTER_IN_MINUTES).await;
+        let min_cutoff = cutoffs.of(MIN_STALE_AFTER_IN_MINUTES).await?;
         let mut after_id: Option<Uuid> = None;
         let mut probe_cache: HashMap<Uuid, StalePollProbe> = HashMap::new();
         while !self.is_over() {
@@ -485,9 +485,9 @@ impl Sweep<'_> {
         summary: &mut StalePollSweepSummary,
     ) -> Result<(), EvaluationError> {
         let base_minutes = stale_after_in_minutes(device.polling_interval_in_minutes);
-        let base_cutoff = cutoffs.of(base_minutes).await;
+        let base_cutoff = cutoffs.of(base_minutes).await?;
         let backlog_cutoff = match probe.and_then(probe_backlog_in_minutes) {
-            Some(extra) => Some(cutoffs.of(base_minutes + extra).await),
+            Some(extra) => Some(cutoffs.of(base_minutes + extra).await?),
             None => None,
         };
         let monitors = sqlx::query(

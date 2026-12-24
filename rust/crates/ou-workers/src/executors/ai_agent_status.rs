@@ -14,10 +14,9 @@
 //!    when it has none, each on every channel their "AI agent status changed" setting has on. A
 //!    global agent's owners are not told on a server that bills (OneUptime Cloud).
 //!
-//! Time OneUptime itself was down or behind does not count as an agent's silence: an agent cannot
-//! check in while OneUptime restarts, upgrades or catches up on its ingest queue (Node's
-//! `ReceivingCoverage`, issue #2825). An agent whose status could not be written fails the run,
-//! once the others are written (#13052).
+//! Time OneUptime itself was down does not count as an agent's silence: an agent cannot check in
+//! while OneUptime restarts or upgrades (`ReceivingCoverage`, issue #2825). An agent whose status
+//! could not be written fails the run, once the others are written (#13052).
 
 use chrono::{DateTime, Utc};
 use ou_notifications::email_templates::EmailEnvelope;
@@ -29,10 +28,10 @@ use uuid::Uuid;
 
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
-use crate::executors::monitors::read_silence_cutoff;
 use crate::executors::owner_notifications::{build_whatsapp_payload, resolve_resource_owners};
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
+use crate::receiving_coverage::ReceivingCoverage;
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -430,8 +429,11 @@ pub async fn update_ai_agent_connection_status_at(
     deadline: &JobDeadline,
     now: DateTime<Utc>,
 ) -> Result<AiAgentStatusRun, HandlerError> {
-    // Three minutes of the time OneUptime was receiving: with no gap, three minutes ago.
-    let silent_before = read_silence_cutoff(&deps.pool, now, AI_AGENT_STALE_AFTER_MINUTES).await;
+    // Three minutes of the time OneUptime was receiving: with no gap, three minutes ago. While
+    // that cannot be read no agent is called disconnected: the next run looks again (#17766).
+    let coverage = ReceivingCoverage::new(deps.pool.clone());
+    let silent_before = coverage.get_heartbeat_cutoff(AI_AGENT_STALE_AFTER_MINUTES, now);
+    let silent_before = silent_before.await.map_err(failed)?;
     let mut run = AiAgentStatusRun::default();
     for status in [
         AiAgentConnectionStatus::Disconnected,

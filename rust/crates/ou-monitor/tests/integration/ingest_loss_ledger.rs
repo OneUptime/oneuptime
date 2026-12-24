@@ -77,7 +77,7 @@ async fn a_loss_starts_a_stretch_that_later_losses_extend_and_add_to() -> TestRe
     let coverage = ReceivingCoverage::new(pool.clone()).without_cache();
     let gaps = coverage
         .get_gaps(now - Duration::minutes(10), Utc::now(), Utc::now())
-        .await;
+        .await?;
     assert!(gaps
         .iter()
         .any(|gap| gap.starts_at <= now - Duration::minutes(4) && gap.ends_at >= now));

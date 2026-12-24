@@ -521,6 +521,18 @@ async fn a_silent_global_runner_is_found_unless_its_products_are_off() -> TestRe
         ids(&report)
     );
 
+    // It cannot be read when OneUptime was down, so nobody can say whether the Runner is silent.
+    let rename = r#"ALTER TABLE "InstanceReceivingPeriod" RENAME TO "Away""#;
+    sqlx::query(rename).execute(&pool).await?;
+    let report = PgInstallationHealthFindings::new(pool.clone())
+        .evaluate_detailed()
+        .await;
+    assert!(!ids(&report).contains(&silent.as_str()));
+    let unread = format!("unchecked-{GLOBAL_RUNNERS_CHECK}");
+    assert!(ids(&report).contains(&unread.as_str()), "{report:?}");
+    let rename = r#"ALTER TABLE "Away" RENAME TO "InstanceReceivingPeriod""#;
+    sqlx::query(rename).execute(&pool).await?;
+
     // Only the monitors are kept on, not Runbooks or Code: no work waits for it.
     sqlx::query(r#"DELETE FROM "InstanceReceivingPeriod""#)
         .execute(&pool)
