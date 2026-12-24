@@ -15,15 +15,15 @@ use serde_json::{json, Value};
 use super::http::{authorize_loki_caller, loki_eval_error_response, parse_loki_bounds};
 use super::labels::{
     append_logql_matcher_sql, label_name_of_attribute, label_of_key_sql, logql_labels_of,
-    matches_all_labels, row_severity_number, DETECTED_LEVEL_SQL, LOGQL_DETECTED_LEVEL_LABEL,
+    row_severity_number, DETECTED_LEVEL_SQL, LOGQL_DETECTED_LEVEL_LABEL,
 };
-use super::parser::{parse_logql_ast, LogQLAst, RichLogSelector};
+use super::parser::{parse_logql_within, LogQLAst, RichLogSelector};
 use super::source::{LogRange, LogSource};
 use crate::caller::RequestCaller;
 use crate::kept_lists::{list_budget, FoundList, Keep, ReadWindow, SortedBy, PROJECT_LIST};
 use crate::promql_loki::matcher_sql::values_of_keys;
 use crate::promql_loki::prom_http::{list_success, MultiParams};
-use crate::promql_loki::{LabelMap, PromEvalError};
+use crate::promql_loki::{LabelMap, PromEvalError, QueryPatterns};
 use crate::scope::TelemetryServiceFilter;
 use crate::AnalyticsApiState;
 
@@ -92,7 +92,7 @@ impl<'a> Lists<'a> {
         if query.is_empty() {
             return Ok((RichLogSelector::default(), query));
         }
-        Ok((selector_of(query)?, query))
+        Ok((selector_of(query, &mut QueryPatterns::default())?, query))
     }
 
     /// The list that `statement` answers in its column `column`, or the one kept of it.
@@ -221,7 +221,8 @@ impl<'a> Lists<'a> {
     async fn series(&self) -> Result<FoundList<LabelMap>, PromEvalError> {
         let window = self.window()?.widened(Keep::Values);
         let asked: BTreeSet<&String> = self.params.match_raw().iter().collect();
-        let selectors = asked.iter().map(|query| selector_of(query));
+        let mut patterns = QueryPatterns::default();
+        let selectors = asked.iter().map(|query| selector_of(query, &mut patterns));
         let selectors = selectors.collect::<Result<Vec<_>, _>>()?;
         let source = self.source();
         let read = || async {
@@ -248,8 +249,7 @@ impl<'a> Lists<'a> {
                     row_severity_number(row),
                     row.get("severityText").and_then(Value::as_str),
                 );
-                let is_asked =
-                    |selector: &RichLogSelector| matches_all_labels(&labels, &selector.matchers);
+                let is_asked = |selector: &RichLogSelector| selector.stream.accepts(&labels);
                 let is_wanted = selectors.is_empty() || selectors.iter().any(is_asked);
                 is_wanted.then_some(labels)
             });
@@ -268,8 +268,11 @@ impl<'a> Lists<'a> {
 }
 
 /// The logs a list is asked of, such as `{service_name="api"}`.
-fn selector_of(query: &str) -> Result<RichLogSelector, PromEvalError> {
-    match parse_logql_ast(query).map_err(PromEvalError::BadData)? {
+fn selector_of(
+    query: &str,
+    patterns: &mut QueryPatterns,
+) -> Result<RichLogSelector, PromEvalError> {
+    match parse_logql_within(query, patterns).map_err(PromEvalError::BadData)? {
         LogQLAst::Logs(selector) => Ok(selector),
         LogQLAst::Metric(_) => Err(PromEvalError::BadData(
             "selector must be a valid LogQL stream selector".to_string(),
@@ -282,7 +285,7 @@ fn append_any_of(stmt: &mut Statement, selectors: &[RichLogSelector]) {
     for (place, selector) in selectors.iter().enumerate() {
         stmt.push_sql(if place == 0 { " AND (" } else { " OR " });
         stmt.push_sql("(1 = 1");
-        for matcher in &selector.matchers {
+        for matcher in &selector.stream.matchers {
             append_logql_matcher_sql(stmt, matcher);
         }
         stmt.push_sql(")");

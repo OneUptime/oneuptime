@@ -887,7 +887,7 @@ mod tests {
         };
         assert_eq!(asked(100)?, [("last x".to_string(), 1.0)]);
         let refused = asked(101).map_err(|error| error.to_string());
-        let expected = "the regular expression in label_replace() has more than 100 groups";
+        let expected = "in label_replace(): it has more than 100 groups";
         assert!(refused.is_err_and(|told| told.contains(expected)));
         Ok(())
     }

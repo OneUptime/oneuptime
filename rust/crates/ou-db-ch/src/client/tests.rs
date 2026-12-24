@@ -679,6 +679,46 @@ fn describe_error_userinfo_decoding_multipart_collision_and_wal_helpers() {
 }
 
 #[tokio::test]
+async fn others_have_their_turn_while_many_rows_are_read() -> Result<(), Box<dyn std::error::Error>>
+{
+    let answer: String = (0..20_000).map(|id| format!("{{\"id\":{id}}}\n")).collect();
+    let answer = answer.into_bytes();
+    let (url, server) = spawn_custom_ch_server(move |_, _| ("200 OK", answer.clone())).await?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(url))?;
+    let turns = Arc::new(AtomicUsize::new(0));
+    let other = Arc::clone(&turns);
+    let other = tokio::spawn(async move {
+        loop {
+            other.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+        }
+    });
+
+    let stmt = Statement::from_sql("SELECT id FROM t");
+    let settings = QuerySettings::interactive();
+    let mut rows = client.stream_statement_json_rows(&stmt, &settings).await?;
+    let (mut read, mut turn) = (0, 0);
+    let (mut since, mut most) = (0, 0);
+    while rows.next_row().await?.is_some() {
+        read += 1;
+        since += 1;
+        most = most.max(since);
+        let now = turns.load(Ordering::Relaxed);
+        if now != turn {
+            (turn, since) = (now, 0);
+        }
+    }
+    other.abort();
+    server.abort();
+    assert_eq!(read, 20_000);
+    assert!(
+        most <= 200,
+        "{most} rows between two turns of the other task"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn streaming_rows_observer_read_endpoint_ping_and_readonly_error_paths(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // 1. Streaming happy path (blank lines + trailing row without final newline) and mid-stream errors.
