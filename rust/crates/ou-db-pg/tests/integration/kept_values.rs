@@ -1,8 +1,9 @@
-//! What a server without Valkey keeps in PostgreSQL (`ou_db_pg::kept_values`, #17552, #17582).
+//! What a server keeps in PostgreSQL and not in its cache (`ou_db_pg::kept_values`, #17552, #17582,
+//! #18722).
 
 use std::time::Duration;
 
-use ou_cache::{AtomicCacheBackend, CacheBackend, CacheStructures, KeptSets, LocalCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, KeptSets};
 use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::seal::Seal;
 use ou_db_pg::testing::fresh_pool;
@@ -217,39 +218,56 @@ async fn a_set_takes_an_id_with_a_zero_character() -> TestResult {
     Ok(())
 }
 
-/// A server that is given a Valkey goes on with what the one without it kept.
+/// What a Valkey held is taken over with the time it had left. Of two values under one key the
+/// one that was written later counts, on whichever side it is.
 #[tokio::test]
-async fn a_valkey_takes_over_what_was_kept_without_it() -> TestResult {
+async fn what_a_valkey_held_is_taken_over() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
-    let kept = PgKeptValues::new(pool.clone());
-    for key in ["over", "level-1", "level-2"] {
-        kept.set(key, "before".to_string(), HOUR).await?;
-    }
+    let kept = PgKeptValues::new(pool.clone()).sealing(Seal::new("one", None), &["webhook"]);
+    let two_hours = 2 * HOUR;
+    kept.set("earlier", "here".to_string(), HOUR).await?;
+    kept.set("later", "here".to_string(), two_hours).await?;
+    kept.set("over", "here".to_string(), two_hours).await?;
     move_its_end(&pool, "over", "-1 hour").await?;
-    let valkey = LocalCacheBackend::new(10);
-    valkey.set("level-2", "since".to_string(), HOUR).await?;
+    for (key, left, holds) in [
+        ("new", HOUR, "there"),
+        ("earlier", two_hours, "there"),
+        ("later", HOUR, "here"),
+        ("over", HOUR, "there"),
+        ("webhook-1", HOUR, "there"),
+    ] {
+        kept.take_over(key, "there", left).await?;
+        assert_eq!(kept.get(key).await?.as_deref(), Some(holds), "{key}");
+    }
+    let stored: String =
+        sqlx::query_scalar(r#"SELECT "value" FROM "ou_kept_values" WHERE "key" = 'webhook-1'"#)
+            .fetch_one(&pool)
+            .await?;
+    assert_ne!(stored, "there", "it holds a secret");
 
-    assert_eq!(kept.hand_over_to(&valkey).await?, 2);
-    assert_eq!(valkey.get("level-1").await?.as_deref(), Some("before"));
-    assert_eq!(valkey.get("level-2").await?.as_deref(), Some("since"));
-    assert_eq!(valkey.get("over").await?, None);
-    assert_eq!(kept.get("level-1").await?, None);
-    assert_eq!(kept.hand_over_to(&valkey).await?, 0);
+    // What is used up does not come back from a server that had read the same there. Another value
+    // under that key does.
+    for key in ["new", "webhook-1"] {
+        assert_eq!(kept.take(key).await?.as_deref(), Some("there"), "{key}");
+        kept.take_over(key, "there", HOUR).await?;
+        assert_eq!(kept.get(key).await?, None, "{key}");
+        kept.take_over(key, "since", HOUR).await?;
+        assert_eq!(kept.get(key).await?.as_deref(), Some("since"), "{key}");
+    }
 
-    // Its sets too, and what is sealed, opened. What was sealed with another secret stays here.
-    let sealing = |secret: &str| {
-        PgKeptValues::new(pool.clone()).sealing(Seal::new(secret, None), &["webhook"])
-    };
-    let (before, now) = (sealing("one"), sealing("two"));
-    before.set("webhook-1", "1".to_string(), HOUR).await?;
-    now.set("webhook-2", "2".to_string(), HOUR).await?;
-    let members: Vec<String> = (0..700).map(|member| member.to_string()).collect();
-    now.add_members("erased", &members, HOUR).await?;
-    assert_eq!(now.hand_over_to(&valkey).await?, 701);
-    assert_eq!(valkey.get("webhook-1").await?, None);
-    assert_eq!(valkey.get("webhook-2").await?.as_deref(), Some("2"));
-    assert_eq!(valkey.set_members("erased").await?.len(), 700);
-    assert!(now.members("erased").await?.is_empty());
-    assert_eq!(before.get("webhook-1").await?.as_deref(), Some("1"));
+    // A member that was added here since stays as long as it would have.
+    let sessions = ["session-1", "session-2"].map(str::to_string);
+    kept.add_members("erased", &sessions[..1], two_hours)
+        .await?;
+    kept.add_members("erased", &sessions, Duration::from_secs(60))
+        .await?;
+    let left: Vec<(String, bool)> = sqlx::query_as(
+        r#"SELECT "member", "expires_at" > now() + interval '1 hour'
+           FROM "ou_kept_members" WHERE "key" = 'erased' ORDER BY "member""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let [one, two] = sessions;
+    assert_eq!(left, [(one, true), (two, false)]);
     Ok(())
 }

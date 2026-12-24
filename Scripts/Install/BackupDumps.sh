@@ -190,12 +190,12 @@ backup_dumps_installed_version() {
 }
 
 # What pg_dump leaves out of a backup while OneUptime runs (#17692): the rows
-# of its own queue, when each workflow with a schedule runs next, and what a
-# server without Valkey keeps of its work under way. By the time the backup is
-# restored all of it has run, and would run again. With OneUptime stopped, as
-# for a move to another server, nothing is left out: what waits has not run
-# yet. `oneuptime backup` (ou-ops) and the Enterprise Edition's backups leave
-# out the same tables.
+# of its own queue, when each workflow with a schedule runs next, and what the
+# server keeps of its work under way. By the time the backup is restored all
+# of it has run, and would run again. With OneUptime stopped, as for a move to
+# another server, nothing is left out: what waits has not run yet.
+# `oneuptime backup` (ou-ops) and the Enterprise Edition's backups leave out
+# the same tables.
 backup_dump_left_out() {
     local table
 

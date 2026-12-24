@@ -43,6 +43,7 @@ mod identity;
 mod incident_analysis;
 mod incoming_emails;
 mod iot_devices;
+mod kept_beside_valkey;
 mod keys;
 mod kubernetes_ai_agent;
 mod latest_arrivals;

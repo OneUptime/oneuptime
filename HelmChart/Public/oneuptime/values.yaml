@@ -2226,18 +2226,18 @@ valkey:
       ports:
         valkey: "6379"
     # Off by default: Valkey keeps nothing on disk, and a restarted Valkey
-    # starts empty. That loses no job: OneUptime's jobs are in PostgreSQL, and
-    # it makes the caches, rate limit counters and locks it keeps here again as
-    # it goes. The workflow approvals nobody has answered yet are lost, and when
-    # each scheduled job last ran. Keeping it all costs every install:
+    # starts empty. That loses nothing that must be kept: OneUptime's jobs, the
+    # pages under way and the workflow approvals nobody has answered yet are in
+    # PostgreSQL, and it makes the caches, rate limit counters and locks it
+    # keeps here again as it goes. Keeping those too costs every install:
     #   - a slow node disk stalls Valkey's single thread on fsync, slowing
     #     every cache read with it;
     #   - rewriting the append-only file forks the server, and the fork's
     #     copy-on-write pages count against the same memory limit (maxmemory
     #     below is derived lower with persistence on, to leave room for it).
     #
-    # Turn it on for approvals and counters that must survive a restart, on a
-    # fast disk (SSD): the server then writes an append-only file
+    # Turn it on for counters that must survive a restart, on a fast disk
+    # (SSD): the server then writes an append-only file
     # (appendonly yes, appendfsync everysec - at most a second of writes lost)
     # to a PersistentVolumeClaim mounted at /data. Turning it on or off on a
     # release that is already installed changes the StatefulSet's

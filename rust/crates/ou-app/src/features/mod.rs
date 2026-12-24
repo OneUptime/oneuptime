@@ -241,6 +241,8 @@ pub struct Started {
     incoming_request_stores: OnceCell<ingest::IncomingRequestStores>,
     /// What the process before this one counted, taken back, and copied from then on.
     cache_copy: OnceCell<()>,
+    /// What an older release kept in Valkey alone, moved to PostgreSQL behind the start (#18722).
+    left_in_valkey: OnceCell<()>,
 }
 
 impl Composition {
@@ -252,7 +254,15 @@ impl Composition {
         let hooked = self.database.config().hooks.table_names();
         tracing::info!(tables = ?hooked, "the models' hooks are registered");
         workers::ensure_queue(&self.datastores.postgres).await?;
-        self.datastores.take_over_kept_values(&self.env).await;
+        self.started
+            .left_in_valkey
+            .get_or_init(|| async {
+                if let Some(left) = self.datastores.left_in_valkey.clone() {
+                    tokio::spawn(left.finish(self.gate.clone()));
+                }
+            })
+            .await;
+        self.datastores.take_over_copied_values(&self.env).await;
         self.started
             .cache_copy
             .get_or_init(|| self.go_on_counting())

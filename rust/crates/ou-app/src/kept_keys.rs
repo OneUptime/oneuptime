@@ -1,14 +1,13 @@
-//! What Valkey holds is still there when OneUptime restarts, is updated or is killed. A server
-//! without one holds it in its own memory, so what its next process needs is named here, by how
-//! the keys start:
+//! What must not be lost with the server's cache, by how the keys start:
 //!
 //! - [`KEPT_IN_POSTGRES`]: marks that are written rarely, and of which none may be lost. They are
-//!   in PostgreSQL alone, before anything goes on.
-//! - [`copied_keys_start`]: what changes too often for that. It is copied every ten seconds, so a
-//!   server that is killed loses the last seconds of it.
+//!   in PostgreSQL alone, before anything goes on, on every server: a Valkey is empty again after
+//!   a restart that keeps nothing on disk, and may evict what it holds (#18722).
+//! - [`copied_keys_start`]: what changes too often for that. A server without Valkey copies it
+//!   every ten seconds, so one that is killed loses the last seconds of it.
 //!
-//! All else is written down when the server stops as it should, and is lost when it is killed
-//! ([`CacheCopy`](crate::cache_copy::CacheCopy)).
+//! All else such a server holds is written down when it stops as it should, and is lost when it is
+//! killed ([`CacheCopy`](crate::cache_copy::CacheCopy)).
 
 use ou_admin::delivery_ledger::LEDGER_KEYS_START;
 use ou_admin::process_registry::PROCESS_REGISTRY_KEYS;
@@ -49,8 +48,7 @@ use ou_workers::executors::monitors::PROBE_GRACE_NAMESPACE;
 use ou_workers::executors::runner_status::RUNNER_DOWNTIME_GRACE_NAMESPACE;
 use ou_workflow::api::HUNTRESS_DELIVERY_CACHE_NAMESPACE;
 
-/// What a server without Valkey keeps in PostgreSQL and not in its memory, by the namespace of its
-/// keys.
+/// What every server keeps in PostgreSQL and not in its cache, by the namespace of its keys.
 pub const KEPT_IN_POSTGRES: &[&str] = &[
     // What the next server needs to finish the pages this one is killed in the middle of (#17552).
     LEVELS_IN_FLIGHT_NAMESPACE,
