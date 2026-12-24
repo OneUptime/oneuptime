@@ -250,8 +250,9 @@ impl PgRunbookStore {
         })
     }
 
-    /// Inserts or updates a `Runner` row (and binds `"KubernetesCluster"."aiAccessRunnerId"`
-    /// when `runner.is_kubernetes_agent` and `runner.cluster_identifier` are set).
+    /// Writes a `Runner` row as it is given, and binds the cluster of a Kubernetes agent's to it.
+    /// Tests start from such rows: a Runner that registers goes through
+    /// [`Self::register_in_cluster_runner`], which asks what it may be given.
     pub async fn upsert_runner(
         &self,
         runner: &RegisteredRunner,
