@@ -3,9 +3,11 @@
 //! with the key=value lines and severity texts Node's own code read for the
 //! fixture (tests/fixtures/node_key_values_and_severities.json).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use ou_telemetry::otlp_codec::{LogItemV3, MetricItemV3, ScalarEntityKeys, SpanItemV3};
+use ou_telemetry::otlp_codec::{
+    LogItemV3, MetricItemV3, ScalarEntityKeys, SentAttributes, SpanItemV3,
+};
 use ou_telemetry::pipelines::{
     log_severity_number_from_text, normalize_log_severity, normalize_target_prefix,
     parse_key_value_pairs, resolve_key_value_parser_options, CategoryRule, DropFilterAction,
@@ -38,7 +40,7 @@ fn log(body: &str, pairs: &[(&str, &str)]) -> LogItemV3 {
         severity_text: "Information".to_string(),
         severity_number: 9,
         attributes: attributes(pairs),
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
@@ -71,7 +73,7 @@ fn span(name: Option<&str>, kind: Option<&str>, pairs: &[(&str, &str)]) -> SpanI
         parent_span_id: None,
         trace_state: None,
         attributes: attributes(pairs),
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),

@@ -1,6 +1,8 @@
 //! Replay scrubbing, LogScrubRuleService, TraceScrubRuleService, and secret hiding.
 
 use super::*;
+use crate::otlp_codec::{SentAs, SentAttributes};
+use crate::scrub_json_keys::hide_every_text;
 use ou_config::js::utf16_len;
 use std::collections::BTreeSet;
 
@@ -177,12 +179,10 @@ pub fn scrub_replay_number(
         match compiled.rule.pattern_type {
             ScrubPatternType::NamedKeys => {}
             ScrubPatternType::SensitiveKeys => {
-                let names_secret = compiled.regex.as_ref().is_some_and(|re| re.is_match(key));
-                let hides = names_secret
-                    && matches!(
-                        sensitive_key_numbers(key, &serde_json::Value::Number(number.clone())),
-                        HiddenNumbers::Written(ref written) if written.contains(&text)
-                    );
+                let hides = names_key(compiled, key) && {
+                    let sent = serde_json::Value::Number(number.clone());
+                    is_sensitive_number(key, &FieldValue::from(&sent))
+                };
                 if hides {
                     return (
                         Some(apply_scrub_action(
@@ -245,7 +245,7 @@ pub fn scrub_replay_tags(
         severity_text: String::new(),
         severity_number: 0,
         attributes: tags.clone(),
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: crate::otlp_codec::ScalarEntityKeys::default(),
@@ -421,7 +421,7 @@ impl LogScrubRuleService {
         {
             if let Some(body) = log.body.as_mut() {
                 let (scrubbed, n) =
-                    hide_json_secrets(body, compiled, &log.project_id, encryption_secret);
+                    hide_json_secrets(body, false, compiled, &log.project_id, encryption_secret);
                 if n > 0 {
                     *body = scrubbed;
                     record_value_count(&mut counts, &compiled.rule.id, n);
@@ -476,17 +476,21 @@ impl LogScrubRuleService {
                     if is_key_targeted && correlation_keys.contains(k.as_str()) {
                         continue;
                     }
-                    let held = held_value(&log.nested_attributes, k);
-                    let changed_n = scrub_kv_value(
-                        k,
-                        k,
-                        held,
-                        v,
-                        compiled,
-                        &log.project_id,
-                        encryption_secret,
-                        capture_addresses.then_some(&mut recorded_addresses),
-                    );
+                    let sent_as = log.sent.own.get(k).copied();
+                    let changed_n = if is_key_targeted {
+                        hide_by_key(k, sent_as, v, compiled, &log.project_id, encryption_secret)
+                    } else {
+                        scrub_kv_value(
+                            k,
+                            k,
+                            held_value(sent_as),
+                            v,
+                            compiled,
+                            &log.project_id,
+                            encryption_secret,
+                            capture_addresses.then_some(&mut recorded_addresses),
+                        )
+                    };
                     if changed_n > 0 {
                         record_value_count(&mut counts, &compiled.rule.id, changed_n);
                     }
@@ -624,16 +628,21 @@ impl TraceScrubRuleService {
                     if !reads_text && correlation_keys.contains(k.as_str()) {
                         continue;
                     }
-                    let n = scrub_kv_value(
-                        k,
-                        k,
-                        held_value(&span.nested_attributes, k),
-                        v,
-                        compiled,
-                        &span.project_id,
-                        encryption_secret,
-                        capture_addresses.then_some(&mut recorded_addresses),
-                    );
+                    let sent_as = span.sent.own.get(k).copied();
+                    let n = if reads_text {
+                        scrub_kv_value(
+                            k,
+                            k,
+                            held_value(sent_as),
+                            v,
+                            compiled,
+                            &span.project_id,
+                            encryption_secret,
+                            capture_addresses.then_some(&mut recorded_addresses),
+                        )
+                    } else {
+                        hide_by_key(k, sent_as, v, compiled, &span.project_id, encryption_secret)
+                    };
                     if n > 0 {
                         record_value_count(&mut counts, &compiled.rule.id, n);
                     }
@@ -646,91 +655,59 @@ impl TraceScrubRuleService {
             let reads_under_key = !compiled.own_pattern_only
                 && built_in_finder(compiled.rule.pattern_type)
                     .is_some_and(BuiltInFinder::reads_under_key);
-            let reads_values = !matches!(
-                compiled.rule.pattern_type,
-                ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
-            );
-            let mut maps: Vec<(String, &mut serde_json::Map<String, serde_json::Value>)> =
-                Vec::new();
+            let mut maps: Vec<PartAttributes<'_>> = Vec::new();
             if reads.attributes {
-                maps.extend(
-                    span.links
-                        .iter_mut()
-                        .filter_map(|link| link.get_mut("attributes"))
-                        .filter_map(serde_json::Value::as_object_mut)
-                        .map(|attributes| (String::new(), attributes)),
-                );
+                let numbers = &span.sent.numbers_of_links;
+                maps.extend(span.links.iter_mut().enumerate().filter_map(|(at, link)| {
+                    Some(PartAttributes {
+                        prefix: String::new(),
+                        attributes: link.get_mut("attributes")?.as_object_mut()?,
+                        numbers: numbers.get(at),
+                    })
+                }));
             }
             // Event attributes (e.g. exception.message / exception.stacktrace)
             if reads.events {
-                for event in &mut span.events {
-                    let prefix = format!(
-                        "{}.",
-                        event
-                            .get("name")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default()
-                    );
-                    if let Some(attributes) = event
-                        .get_mut("attributes")
-                        .and_then(serde_json::Value::as_object_mut)
-                    {
-                        maps.push((prefix, attributes));
-                    }
-                }
+                let numbers = &span.sent.numbers_of_events;
+                maps.extend(
+                    span.events
+                        .iter_mut()
+                        .enumerate()
+                        .filter_map(|(at, event)| {
+                            let name = event.get("name").and_then(serde_json::Value::as_str);
+                            Some(PartAttributes {
+                                prefix: format!("{}.", name.unwrap_or_default()),
+                                attributes: event.get_mut("attributes")?.as_object_mut()?,
+                                numbers: numbers.get(at),
+                            })
+                        }),
+                );
             }
-            for (prefix, attrs_obj) in maps {
-                for (k, val) in attrs_obj.iter_mut() {
+            for part in maps {
+                for (k, val) in part.attributes.iter_mut() {
+                    if !reads_text {
+                        let digits_are_numbers = part.numbers.is_some_and(|keys| keys.contains(k));
+                        let n = hide_json_by_key(
+                            k,
+                            val,
+                            digits_are_numbers,
+                            compiled,
+                            &span.project_id,
+                            encryption_secret,
+                        );
+                        if n > 0 {
+                            record_value_count(&mut counts, &compiled.rule.id, n);
+                        }
+                        continue;
+                    }
                     let prefixed;
-                    let read_under: &str = if reads_under_key && !prefix.is_empty() {
-                        prefixed = format!("{prefix}{k}");
+                    let read_under: &str = if reads_under_key && !part.prefix.is_empty() {
+                        prefixed = format!("{}{k}", part.prefix);
                         &prefixed
                     } else {
                         k
                     };
                     let nested = val.is_array() || val.is_object();
-                    if !reads_values && (nested || val.is_number()) {
-                        let numbers = match compiled.rule.pattern_type {
-                            ScrubPatternType::NamedKeys if compiled.keys.matches(k) => {
-                                Some(HiddenNumbers::All)
-                            }
-                            ScrubPatternType::SensitiveKeys
-                                if compiled.regex.as_ref().is_some_and(|re| re.is_match(k)) =>
-                            {
-                                Some(sensitive_key_numbers(k, val))
-                            }
-                            ScrubPatternType::SensitiveKeys if nested => {
-                                let (scrubbed, n) = hide_json_secrets(
-                                    &val.to_string(),
-                                    compiled,
-                                    &span.project_id,
-                                    encryption_secret,
-                                );
-                                if let Some(read) = (n > 0)
-                                    .then(|| serde_json::from_str(&scrubbed).ok())
-                                    .flatten()
-                                {
-                                    *val = read;
-                                    record_value_count(&mut counts, &compiled.rule.id, n);
-                                }
-                                None
-                            }
-                            _ => None,
-                        };
-                        if let Some(numbers) = numbers {
-                            let n = hide_texts_of_value(
-                                val,
-                                &numbers,
-                                &compiled.rule,
-                                &span.project_id,
-                                encryption_secret,
-                            );
-                            if n > 0 {
-                                record_value_count(&mut counts, &compiled.rule.id, n);
-                            }
-                        }
-                        continue;
-                    }
                     let (mut owned, held) = match val {
                         serde_json::Value::String(text) => (text.clone(), HeldValue::Text),
                         serde_json::Value::Number(number)
@@ -739,9 +716,7 @@ impl TraceScrubRuleService {
                         {
                             (number.to_string(), HeldValue::Number)
                         }
-                        serde_json::Value::Array(_) | serde_json::Value::Object(_)
-                            if reads_values =>
-                        {
+                        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
                             (val.to_string(), HeldValue::Nested)
                         }
                         _ => continue,
@@ -801,6 +776,15 @@ impl TraceScrubRuleService {
     }
 }
 
+/// The attributes of one of a span's events or links, as a rule reads them.
+struct PartAttributes<'s> {
+    /// What stands before each key for a pattern rule: an event's name.
+    prefix: String,
+    attributes: &'s mut serde_json::Map<String, serde_json::Value>,
+    /// Those in which digits are whole numbers.
+    numbers: Option<&'s BTreeSet<String>>,
+}
+
 /// What of a span a rule reads, as Node's `TraceScrubEngine` reads it: a
 /// Sensitive Attribute Keys rule everything, a Named Attributes rule saved
 /// for the name everything (it reads no name), any other rule what it was
@@ -837,32 +821,43 @@ impl SpanFieldsRead {
 /// of a list or a map, the texts under each key inside it that names a secret, a key inside an OTLP
 /// `{key, value}` pair naming its value, and the JSON texts its strings hold read the same way
 /// (`hideUnderSensitiveKeys`, #8993, #6513). Any other text is kept as it is.
-pub(super) fn hide_json_secrets(
+fn hide_json_secrets(
     text: &str,
+    digits_are_numbers: bool,
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
 ) -> (String, u64) {
-    let is_sensitive_key = |key: &str| compiled.regex.as_ref().is_some_and(|re| re.is_match(key));
+    let is_sensitive_key = |key: &str| names_key(compiled, key);
     let mut hide_text = |text: &str| apply_scrub_action(text, &compiled.rule, project_id, secret);
-    let mut rule = JsonKeysRule::new(&is_sensitive_key, &mut hide_text);
+    let mut rule = JsonKeysRule::new(&is_sensitive_key, &mut hide_text)
+        .with_digits_as_numbers(digits_are_numbers);
     let scrubbed = hide_under_sensitive_keys(text, &mut rule);
     let hidden = rule.hidden();
     (scrubbed, hidden)
 }
 
-/// Which numbers of a value a rule of keys hides.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum HiddenNumbers {
+/// Which numbers of a list or a map under a key that a rule names it hides.
+#[derive(Debug)]
+enum HiddenNumbers {
     /// Every one: a Named Attributes rule hides the whole value of what it names.
     All,
     /// Those written as one of these: what Data Security finds sensitive data in (#11565).
     Written(HashSet<String>),
 }
 
+impl HiddenNumbers {
+    fn hold(&self, digits: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Written(written) => written.contains(digits),
+        }
+    }
+}
+
 /// The longest JSON text of a list or a map read for the numbers in it: what a scan reads of a
 /// value (`MAX_STORED_TEXT_LENGTH`), in UTF-16 code units.
-pub(super) const MAX_STORED_TEXT_LENGTH: usize = 64 * 1024;
+const MAX_STORED_TEXT_LENGTH: usize = 64 * 1024;
 
 /// `text`'s first `units` UTF-16 code units, a character never cut.
 pub(super) fn first_utf16_units(text: &str, units: usize) -> &str {
@@ -876,100 +871,50 @@ pub(super) fn first_utf16_units(text: &str, units: usize) -> &str {
     text
 }
 
-/// The numbers of a value under a key that looks secret a Sensitive Attribute Keys rule hides
-/// (`findSensitiveKeyNumbers`, #11565): a number Data Security finds sensitive data in, read as
-/// the field it classifies - a card's or an SSN's digits - and in a list or a map the numbers a
-/// finding in its JSON text is on, or every one of them under a key that names a type found by its
-/// name alone. An AI call's token counts, a count, a timestamp stay the numbers they are.
-pub(super) fn sensitive_key_numbers(key: &str, value: &serde_json::Value) -> HiddenNumbers {
+/// Whether Data Security finds sensitive data in a number under a key that looks secret, read as
+/// the field it classifies (`isSensitiveDataInNumber`, #11565): a card's or an SSN's digits. An AI
+/// call's token counts, a count, a time stay the numbers they are.
+fn is_sensitive_number(key: &str, number: &FieldValue) -> bool {
     let read_key = first_utf16_units(key, MAX_FIELD_PATH_LENGTH);
-    let mut written = HashSet::new();
-    match value {
-        serde_json::Value::Number(number) => {
-            let is_sensitive = number
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .is_some_and(|value| {
-                    !classify_field(read_key, &[FieldValue::Number(value)], Scanner::built_in())
-                        .is_empty()
-                });
-            if is_sensitive {
-                written.insert(number.to_string());
-            }
-        }
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            let stored = value.to_string();
-            let numbers = numbers_of_json_text(&stored);
-            if numbers.is_empty() {
-                return HiddenNumbers::Written(written);
-            }
-            let hinted = hinted_data_type_ids(JsString::from(read_key).as_js(), &[]);
-            if hinted
-                .iter()
-                .any(|id| built_in_data_type(id).is_some_and(|info| info.is_found_by_name))
-            {
-                return HiddenNumbers::All;
-            }
-            let text = first_utf16_units(&stored, MAX_STORED_TEXT_LENGTH);
-            let options = TextScanOptions {
-                hinted_data_type_ids: &hinted,
-                recognized: &[],
-            };
-            let found: Vec<(usize, usize)> =
-                find_sensitive_values_with(text, Scanner::built_in(), &options)
-                    .into_iter()
-                    .map(|found| (found.start, found.end))
-                    .collect();
-            for (start, end) in utf16_ranges_to_bytes(text, &found) {
-                for &(number_start, number_end) in &numbers {
-                    if start < number_end && number_start < end {
-                        written.insert(stored[number_start..number_end].to_string());
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-    HiddenNumbers::Written(written)
+    let values = std::slice::from_ref(number);
+    !classify_field(read_key, values, Scanner::built_in()).is_empty()
 }
 
-/// Every text of `value` hidden with the rule's action - a map's keys as they are - and each
-/// number `numbers` names written as the rule's text, in place; how many pieces it hid.
-pub(super) fn hide_texts_of_value(
-    value: &mut serde_json::Value,
-    numbers: &HiddenNumbers,
-    rule: &ScrubRule,
-    project_id: &str,
-    secret: &str,
-) -> u64 {
-    match value {
-        serde_json::Value::String(text) if !text.is_empty() => {
-            *text = apply_scrub_action(text, rule, project_id, secret);
-            1
-        }
-        serde_json::Value::Number(number) => {
-            let written = number.to_string();
-            let hides = match numbers {
-                HiddenNumbers::All => true,
-                HiddenNumbers::Written(texts) => texts.contains(&written),
-            };
-            if !hides {
-                return 0;
-            }
-            *value =
-                serde_json::Value::String(apply_scrub_action(&written, rule, project_id, secret));
-            1
-        }
-        serde_json::Value::Array(items) => items
-            .iter_mut()
-            .map(|item| hide_texts_of_value(item, numbers, rule, project_id, secret))
-            .sum(),
-        serde_json::Value::Object(map) => map
-            .values_mut()
-            .map(|item| hide_texts_of_value(item, numbers, rule, project_id, secret))
-            .sum(),
-        _ => 0,
+/// The numbers in the JSON text of a list or a map under a key that looks secret that a Sensitive
+/// Attribute Keys rule hides (`findSensitiveKeyNumbers`, #11565): those a finding of Data Security
+/// in that text is on, or every one of them under a key that names a type found by its name alone.
+fn sensitive_numbers(key: &str, json: &str, digits_are_numbers: bool) -> HiddenNumbers {
+    let mut written = HashSet::new();
+    let numbers = numbers_of_json_text(json, digits_are_numbers);
+    if numbers.is_empty() {
+        return HiddenNumbers::Written(written);
     }
+    let read_key = JsString::from(first_utf16_units(key, MAX_FIELD_PATH_LENGTH));
+    let hinted = hinted_data_type_ids(read_key.as_js(), &[]);
+    if hinted
+        .iter()
+        .any(|id| built_in_data_type(id).is_some_and(|info| info.is_found_by_name))
+    {
+        return HiddenNumbers::All;
+    }
+    let text = first_utf16_units(json, MAX_STORED_TEXT_LENGTH);
+    let options = TextScanOptions {
+        hinted_data_type_ids: &hinted,
+        recognized: &[],
+    };
+    let found: Vec<(usize, usize)> =
+        find_sensitive_values_with(text, Scanner::built_in(), &options)
+            .into_iter()
+            .map(|found| (found.start, found.end))
+            .collect();
+    for (start, end) in utf16_ranges_to_bytes(text, &found) {
+        for &(number_start, number_end) in &numbers {
+            if start < number_end && number_start < end {
+                written.insert(json[number_start..number_end].to_string());
+            }
+        }
+    }
+    HiddenNumbers::Written(written)
 }
 
 fn snapshot_span_user_values(span: &SpanItemV3) -> Vec<String> {
@@ -981,22 +926,138 @@ fn snapshot_span_user_values(span: &SpanItemV3) -> Vec<String> {
     values
 }
 
-/// What the value of the attribute `key` is: `nested` holds the keys of a row's attributes that
-/// were sent as a list or a map.
-fn held_value(nested: &BTreeSet<String>, key: &str) -> HeldValue {
-    if nested.contains(key) {
-        HeldValue::Nested
-    } else {
-        HeldValue::Text
+/// Whether a rule that reads keys names this one: Sensitive Attribute Keys by its denylist, Named
+/// Attributes by the keys it was given.
+fn names_key(compiled: &CompiledScrubRule, key: &str) -> bool {
+    match compiled.rule.pattern_type {
+        ScrubPatternType::NamedKeys => compiled.keys.matches(key),
+        _ => compiled.regex.as_ref().is_some_and(|re| re.is_match(key)),
     }
 }
 
-/// One rule over an attribute's value `v`, in place, and how many pieces it hid: a key-targeted
-/// rule reads the key `k`, a pattern rule the value - a text, a number's text or a list's or a
-/// map's JSON text (`held`) - as the key it is read under says (`read_under`: `k`, or an event's
-/// name before it, #11383).
+/// Whether a Sensitive Attribute Keys rule keeps the value of a key that looks secret: a number in
+/// which Data Security finds nothing, true and false. A text that was written over a number since
+/// it was sent is a text.
+fn stays_under_a_secret_key(key: &str, sent_as: Option<SentAs>, value: &str) -> bool {
+    match sent_as {
+        Some(SentAs::Flag) => matches!(value, "true" | "false"),
+        Some(SentAs::Number) => value.parse::<f64>().is_ok_and(|number| {
+            !number.is_finite() || !is_sensitive_number(key, &FieldValue::from(value))
+        }),
+        Some(SentAs::Nested { .. }) | None => false,
+    }
+}
+
+/// One rule that reads keys over the attribute `key`, in place, and how many pieces of it it hid.
+///
+/// Under a key that the rule names, a text is hidden whole, and a list or a map text by text: it
+/// keeps its shape, and each text has the token it has alone. A Named Attributes rule hides
+/// numbers too, whatever it names; a Sensitive Attribute Keys rule keeps them, and true and false,
+/// but for a number in which Data Security finds sensitive data. Under any other key the latter
+/// hides the secrets under the keys of a JSON text (#8993).
+fn hide_by_key(
+    key: &str,
+    sent_as: Option<SentAs>,
+    value: &mut String,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> u64 {
+    let hides_all = compiled.rule.pattern_type == ScrubPatternType::NamedKeys;
+    let digits_are_numbers = sent_as
+        == Some(SentAs::Nested {
+            digits_are_numbers: true,
+        });
+    if value.is_empty() {
+        return 0;
+    }
+    if !names_key(compiled, key) {
+        if hides_all {
+            return 0;
+        }
+        let (scrubbed, hidden) =
+            hide_json_secrets(value, digits_are_numbers, compiled, project_id, secret);
+        if hidden > 0 {
+            *value = scrubbed;
+        }
+        return hidden;
+    }
+    if !hides_all && stays_under_a_secret_key(key, sent_as, value) {
+        return 0;
+    }
+    let mut hide_text = |text: &str| apply_scrub_action(text, &compiled.rule, project_id, secret);
+    if let Some(SentAs::Nested { .. }) = sent_as {
+        let numbers = if hides_all {
+            HiddenNumbers::All
+        } else {
+            sensitive_numbers(key, value, digits_are_numbers)
+        };
+        let hides_number = |digits: &str| numbers.hold(digits);
+        let is_sensitive_key = |_: &str| true;
+        let mut rule = JsonKeysRule::new(&is_sensitive_key, &mut hide_text)
+            .with_digits_as_numbers(digits_are_numbers)
+            .with_numbers(&hides_number);
+        if let Some(scrubbed) = hide_every_text(value, &mut rule) {
+            *value = scrubbed;
+            return rule.hidden();
+        }
+    }
+    *value = hide_text(value);
+    1
+}
+
+/// [`hide_by_key`] over an attribute of an event or a link, which JSON holds as what it is, but for
+/// whole numbers: those are texts there (`digits_are_numbers`).
+fn hide_json_by_key(
+    key: &str,
+    value: &mut serde_json::Value,
+    digits_are_numbers: bool,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> u64 {
+    if compiled.rule.pattern_type == ScrubPatternType::NamedKeys && !names_key(compiled, key) {
+        return 0;
+    }
+    let sent_as = match value {
+        serde_json::Value::Null => return 0,
+        serde_json::Value::String(text) => {
+            let sent_as = digits_are_numbers.then_some(SentAs::Number);
+            return hide_by_key(key, sent_as, text, compiled, project_id, secret);
+        }
+        serde_json::Value::Bool(_) => SentAs::Flag,
+        serde_json::Value::Number(_) => SentAs::Number,
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+            SentAs::Nested { digits_are_numbers }
+        }
+    };
+    let mut text = value.to_string();
+    let hidden = hide_by_key(key, Some(sent_as), &mut text, compiled, project_id, secret);
+    if hidden > 0 {
+        *value = match sent_as {
+            SentAs::Nested { .. } => {
+                serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))
+            }
+            SentAs::Number | SentAs::Flag => serde_json::Value::String(text),
+        };
+    }
+    hidden
+}
+
+/// What an attribute of a log or a span is to a pattern rule: it reads the texts of a list or a
+/// map one by one, and a number as the text a row keeps of it.
+fn held_value(sent_as: Option<SentAs>) -> HeldValue {
+    match sent_as {
+        Some(SentAs::Nested { .. }) => HeldValue::Nested,
+        Some(SentAs::Number | SentAs::Flag) | None => HeldValue::Text,
+    }
+}
+
+/// One pattern rule over the value `v` of the attribute `k`, in place, and how many pieces it hid:
+/// a text, a number's text or a list's or a map's JSON text (`held`), read as the key it is held
+/// under says (`read_under`: `k`, or an event's name before it, #11383).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn scrub_kv_value(
+fn scrub_kv_value(
     k: &str,
     read_under: &str,
     held: HeldValue,
@@ -1006,50 +1067,22 @@ pub(super) fn scrub_kv_value(
     secret: &str,
     recorded_addresses: Option<&mut Vec<(String, String)>>,
 ) -> u64 {
-    if v.is_empty() {
+    if v.is_empty() || (!compiled.keys.is_empty() && !compiled.keys.matches(k)) {
         return 0;
     }
-    match compiled.rule.pattern_type {
-        ScrubPatternType::NamedKeys => {
-            if compiled.keys.matches(k) {
-                *v = apply_scrub_action(v, &compiled.rule, project_id, secret);
-                1
-            } else {
-                0
-            }
-        }
-        ScrubPatternType::SensitiveKeys => {
-            if compiled.regex.as_ref().is_some_and(|re| re.is_match(k)) {
-                *v = apply_scrub_action(v, &compiled.rule, project_id, secret);
-                1
-            } else {
-                // The secrets under the keys of a JSON text it holds (#8993).
-                let (scrubbed, n) = hide_json_secrets(v, compiled, project_id, secret);
-                if n > 0 {
-                    *v = scrubbed;
-                }
-                n
-            }
-        }
-        _ => {
-            if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
-                return 0;
-            }
-            let scrubbed = scrub_value_under_keys(
-                v,
-                &[read_under],
-                held,
-                compiled,
-                project_id,
-                secret,
-                recorded_addresses,
-            );
-            scrubbed.map_or(0, |(scrubbed, n)| {
-                *v = scrubbed;
-                n
-            })
-        }
-    }
+    let scrubbed = scrub_value_under_keys(
+        v,
+        &[read_under],
+        held,
+        compiled,
+        project_id,
+        secret,
+        recorded_addresses,
+    );
+    scrubbed.map_or(0, |(scrubbed, n)| {
+        *v = scrubbed;
+        n
+    })
 }
 
 #[cfg(test)]

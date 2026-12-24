@@ -29,14 +29,14 @@ use ou_data_classifier::FieldValue;
 use ou_database_agent::js::js_trim;
 use ou_database_agent::rows::js_date_parse;
 use ou_db_ch::{ClickHouseClient, QuerySettings, SettingValue, Statement, TimeoutOverflowMode};
-use ou_telemetry::otlp_codec::{LogItemV3, ScalarEntityKeys, SpanItemV3};
+use ou_telemetry::otlp_codec::{LogItemV3, ScalarEntityKeys, SentAttributes, SpanItemV3};
 use ou_telemetry::pipelines::{
     compile_scrub_rules, scrub_replay_tags, CompiledScrubRule, LogScrubRuleService,
     ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
     TraceScrubRuleService,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 /// Checks if a plan can be proven on ClickHouse records (`isProvablePlan`).
@@ -420,7 +420,7 @@ pub(super) fn empty_span(project_id: &str, owner_id: &str) -> SpanItemV3 {
         parent_span_id: None,
         trace_state: None,
         attributes: BTreeMap::new(),
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
@@ -468,7 +468,7 @@ pub(super) fn empty_log(project_id: &str, owner_id: &str) -> LogItemV3 {
         severity_text: String::new(),
         severity_number: 0,
         attributes: BTreeMap::new(),
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),

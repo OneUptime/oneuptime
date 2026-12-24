@@ -7,6 +7,7 @@
 
 use crate::pipelines::{make_log, make_span};
 use chrono::Utc;
+use ou_telemetry::otlp_codec::SentAs;
 use ou_telemetry::pipelines::{
     compile_scrub_rules, does_scrub_rule_find, scrub_replay_text, LogScrubRuleService,
     ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
@@ -93,13 +94,16 @@ fn a_rule_leaves_of_a_json_text_what_node_left_of_it() -> TestResult {
             continue;
         };
         let nested: Value = serde_json::from_str(sent)?;
+        let sent_as = SentAs::Nested {
+            digits_are_numbers: false,
+        };
         let mut log = make_log("", "INFO", 9, &[("note", &nested.to_string())]);
-        log.nested_attributes.insert("note".to_string());
+        log.sent.own.insert("note".to_string(), sent_as);
         LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
         let left = serde_json::from_str(&log.attributes["note"])?;
         compare("a log's list", &left, value);
         let mut span = make_span("", "SPAN_KIND_SERVER", &[("note", &nested.to_string())]);
-        span.nested_attributes.insert("note".to_string());
+        span.sent.own.insert("note".to_string(), sent_as);
         span.events = vec![json!({"name": "x", "attributes": {"note": nested}})];
         span.links = vec![json!({"attributes": {"note": nested}})];
         TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
