@@ -11,7 +11,7 @@
 use super::aws_changes::{ChangesResult, CloudAuditRecord};
 use super::change_window::{
     change_place, health_window_start, is_health_paused, is_older_than, keep_new_changes,
-    mark_health_read, pause_health, window_start, LogOrder,
+    mark_health_read, pause_health, window_start, LogOrder, LookBack,
 };
 use super::changes::{ChangeKind, CloudChange, TouchedResource};
 use super::gcp_inventory::{gcp_zone_region, mark_project_read_for, project_read_at};
@@ -304,6 +304,31 @@ pub async fn read_changes(
     budget: &ReadBudget,
     keep_audit_records: bool,
 ) -> Result<ChangesResult, CloudError> {
+    let audit = keep_audit_records;
+    read_projects(clouds, settings, state, now, budget, audit, None).await
+}
+
+/// What changed in the projects that `look_back` names. Service Health is not asked.
+pub(super) async fn look_back(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    state: &mut Map<String, Value>,
+    budget: &ReadBudget,
+    look_back: &LookBack,
+) -> Result<ChangesResult, CloudError> {
+    let (until, look_back) = (look_back.until, Some(look_back));
+    read_projects(clouds, settings, state, until, budget, false, look_back).await
+}
+
+async fn read_projects(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    state: &mut Map<String, Value>,
+    now: DateTime<Utc>,
+    budget: &ReadBudget,
+    keep_audit_records: bool,
+    look_back: Option<&LookBack>,
+) -> Result<ChangesResult, CloudError> {
     let mut result = ChangesResult {
         complete: true,
         ..ChangesResult::default()
@@ -316,9 +341,12 @@ pub async fn read_changes(
     } else {
         named_projects(settings)
     };
+    let is_read = |id: &String| look_back.is_none_or(|look_back| look_back.place(id).is_some());
+    let candidates: Vec<String> = candidates.into_iter().filter(is_read).collect();
     let projects = order_least_recently_read(candidates, |project| {
         project_read_at(state, project, "changesReadAt")
     });
+    let since = look_back.map(|look_back| look_back.since);
     let key = read_key(settings)?;
     let token = match sign_in(clouds, settings, &key).await {
         Ok(token) => token,
@@ -330,7 +358,7 @@ pub async fn read_changes(
     };
     let starts: Vec<DateTime<Utc>> = projects
         .iter()
-        .map(|project| window_start(state, &change_place(project, ""), now, None))
+        .map(|project| window_start(state, &change_place(project, ""), now, since))
         .collect();
     let outcomes: Vec<Result<(Vec<Value>, bool), ReadError>> = stream::iter(
         projects
@@ -365,7 +393,7 @@ pub async fn read_changes(
                     changes,
                     now,
                     complete,
-                    false,
+                    look_back.is_some(),
                     LogOrder::OldestFirst,
                 ));
                 if !complete {
@@ -404,7 +432,7 @@ pub async fn read_changes(
         );
     }
 
-    if is_older_than(state, "healthReadAt", HEALTH_INTERVAL_MINUTES, now) {
+    if look_back.is_none() && is_older_than(state, "healthReadAt", HEALTH_INTERVAL_MINUTES, now) {
         for project_id in &projects {
             if budget.is_spent() {
                 break;

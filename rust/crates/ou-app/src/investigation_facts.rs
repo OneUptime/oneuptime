@@ -1,15 +1,19 @@
 //! What an investigation is told that `ou-ai` cannot read itself
 //! ([`ou_ai::investigation_facts`]): the security cases that name what an incident affects are
-//! `ou-domain-platform`'s, and the state of an OpenStack cloud is `ou-domain-core`'s. The server
-//! installs them as it starts, in every role (`features::shared_wiring`).
+//! `ou-domain-platform`'s, the state of an OpenStack cloud and what was changed in a cloud account
+//! are `ou-domain-core`'s. The server installs them as it starts, in every role
+//! (`features::shared_wiring`).
 
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_ai::investigation_facts::{
-    InvestigatedRecord, InvestigationFacts, NamingSecurityCase, OpenStackFacts,
+    InvestigatedClouds, InvestigatedRecord, InvestigationFacts, NamingSecurityCase, OpenStackFacts,
 };
+use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgService, ReadAudience};
+use ou_domain_core::cloud_reads::look_back::{self, LookBackDeps, LOOK_BACK_MAX_DURATION};
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::openstack_investigation;
 use ou_domain_platform::security_incident_security::cases_naming_what_it_affects;
 use serde_json::Value;
@@ -17,7 +21,10 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Reads them from the server's own databases.
+use crate::datastores::Datastores;
+use crate::keys;
+
+/// Reads them from the server's own databases, and a cloud's changes from the cloud.
 #[derive(Debug)]
 pub struct ServerInvestigationFacts {
     /// Reads records for whoever may see the investigated one.
@@ -26,6 +33,26 @@ pub struct ServerInvestigationFacts {
     pub pool: PgPool,
     /// The telemetry.
     pub clickhouse: ClickHouseClient,
+    /// Reads the clouds; none on a server without their clients.
+    pub clouds: Option<LookBackDeps>,
+}
+
+/// What the changes of the projects' clouds are read with, on `datastores` and set up from `env`.
+pub(crate) fn cloud_changes(env: &EnvSource, datastores: &Datastores) -> Option<LookBackDeps> {
+    let clouds = Clouds::new(Arc::new(env.clone())).inspect_err(|error| {
+        tracing::warn!(%error, "An investigation cannot read what was changed in a cloud account");
+    });
+    Some(LookBackDeps {
+        pool: datastores.postgres.clone(),
+        clickhouse: datastores.clickhouse.clone(),
+        clouds: clouds.ok()?,
+        claims: datastores.atomic_cache(),
+        cache: datastores.cache_backend(),
+        env: env.clone(),
+        encryption_secret: keys::encryption_secret(env),
+        previous_encryption_secret: env.previous_encryption_secret(),
+        max_duration: LOOK_BACK_MAX_DURATION,
+    })
 }
 
 /// A name that somebody else wrote, fit to be put before a model.
@@ -81,5 +108,23 @@ impl InvestigationFacts for ServerInvestigationFacts {
             text: told.text,
             part_id: told.part_id,
         }
+    }
+
+    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) {
+        let Some(deps) = &self.clouds else {
+            return;
+        };
+        let about = look_back::InvestigatedClouds {
+            project_id: clouds.project_id,
+            record_id: clouds.record_id,
+            cloud_resource_ids: clouds.cloud_resource_ids,
+            since: clouds.since,
+            until: clouds.until,
+        };
+        let read = look_back::read_clouds_of_record(deps, about).await;
+        tracing::debug!(
+            record_id = %clouds.record_id, connections = read.connections, stored = read.recorded,
+            "The clouds of an investigated record were read for their changes"
+        );
     }
 }
