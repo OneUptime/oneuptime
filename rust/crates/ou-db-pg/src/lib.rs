@@ -31,6 +31,7 @@ pub mod migration_progress;
 pub mod milestones;
 pub mod monitor_metric_retention;
 pub mod named_records;
+pub mod node_takeover;
 pub mod on_call_run_feed;
 pub mod owned_scope;
 mod parent_write;

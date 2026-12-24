@@ -6,7 +6,7 @@
 //! (`LinkedAffectedResources`).
 
 use crate::feed::{GREEN_500, RED_500};
-use crate::record_entries::{RecordEntry, RecordFeeds};
+use crate::record_entries::{feed_of, RecordEntry, RecordFeeds};
 use crate::DashboardUrl;
 use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
@@ -14,6 +14,8 @@ use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
+use sqlx::{AssertSqlSafe, PgPool};
+use uuid::Uuid;
 
 /// A relation of a record to resources of the project (`LinkedAffectedResourceRelation`).
 struct Resources {
@@ -530,15 +532,61 @@ impl RecordFeeds {
         let Some(kind) = kind_of(record.event_type) else {
             return Ok(false);
         };
-        let is_episode = matches!(
-            record.event_type,
-            WorkspaceEventType::IncidentEpisode | WorkspaceEventType::AlertEpisode
-        );
+        let heading = heading_told_by(record.event_type, &kind);
         self.has_entry(service, record, kind.event_type, |said| {
-            !is_episode || said.starts_with(kind.heading.0)
+            said.starts_with(heading)
         })
         .await
     }
+}
+
+/// What the entry that says a record was created begins with, where another entry is of the same
+/// type: an episode's feed says in one which grouping rule opened it.
+fn heading_told_by(record: WorkspaceEventType, kind: &Kind) -> &'static str {
+    match record {
+        WorkspaceEventType::IncidentEpisode | WorkspaceEventType::AlertEpisode => kind.heading.0,
+        _ => "",
+    }
+}
+
+/// The records of a kind created from `since` until `until` whose feed does not say so
+/// ([`RecordFeeds::has_created_entry`]), each with its project: their creates came to no end.
+///
+/// # Errors
+///
+/// When the database cannot be read.
+pub async fn records_without_created_entry(
+    pool: &PgPool,
+    record: WorkspaceEventType,
+    since: DateTime<Utc>,
+    until: DateTime<Utc>,
+) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    let (Some(kind), Some(feed), Some(table)) = (kind_of(record), feed_of(record), record.table())
+    else {
+        return Ok(Vec::new());
+    };
+    // Project by project, as the tables are indexed.
+    sqlx::query_as(AssertSqlSafe(format!(
+        r#"SELECT p."_id", r."_id" FROM "Project" p CROSS JOIN LATERAL (
+               SELECT "_id" FROM "{table}" r
+               WHERE r."projectId" = p."_id" AND r."createdAt" >= $1 AND r."createdAt" < $2
+                 AND r."deletedAt" IS NULL
+                 AND NOT EXISTS (
+                     SELECT 1 FROM "{feed_table}" f
+                     WHERE f."{record_column}" = r."_id" AND f."{event_type_column}" = $3
+                       AND starts_with(f."feedInfoInMarkdown", $4) AND f."deletedAt" IS NULL
+                 )
+           ) r WHERE p."deletedAt" IS NULL"#,
+        feed_table = feed.table,
+        record_column = feed.record_column,
+        event_type_column = feed.event_type_column,
+    )))
+    .bind(since)
+    .bind(until)
+    .bind(kind.event_type)
+    .bind(heading_told_by(record, &kind))
+    .fetch_all(pool)
+    .await
 }
 
 #[cfg(test)]

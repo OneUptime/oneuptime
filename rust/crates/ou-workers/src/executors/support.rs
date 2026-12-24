@@ -8,6 +8,7 @@
 //! write Node makes straight to the table (`getRepository().update`, a query
 //! of its own) is made straight to the table here too.
 
+use crate::consumers::accepted_batches::AcceptedBatchIngest;
 use crate::cron::HandlerError;
 use async_trait::async_trait;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
@@ -207,6 +208,9 @@ pub struct ExecutorDeps {
     /// Where telemetry a job reads itself is ingested: the server's own metrics ingest, which
     /// the server sets. None where it set none: such a job reads nothing it cannot hand on.
     pub telemetry_importer: Option<Arc<dyn TelemetryImporter>>,
+    /// What stores the batches a Node.js server had accepted and not yet stored, which the server
+    /// sets where it has the Valkey they wait in.
+    pub accepted_batches: Option<Arc<dyn AcceptedBatchIngest>>,
     /// Optional explicit [`BlobStore`] (e.g. injected in tests or server bootstrap). When
     /// `None`, [`Self::effective_blob_store`] resolves from `BLOB_STORE_BACKEND` /
     /// `BLOB_STORE_LOCAL_DIR` in [`Self::env`] if explicitly configured.
@@ -243,6 +247,7 @@ impl fmt::Debug for ExecutorDeps {
             .field("enterprise_features", &self.enterprise_features)
             .field("has_claims", &self.claims.is_some())
             .field("telemetry_importer", &self.telemetry_importer)
+            .field("accepted_batches", &self.accepted_batches)
             .field("has_blob_store", &self.blob_store.is_some())
             .finish_non_exhaustive()
     }
@@ -274,6 +279,7 @@ impl ExecutorDeps {
             claims: None,
             trial_gate: Arc::new(NothingHeldBack),
             telemetry_importer: None,
+            accepted_batches: None,
             blob_store: None,
         }
     }
@@ -308,6 +314,13 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_telemetry_importer(mut self, importer: Arc<dyn TelemetryImporter>) -> Self {
         self.telemetry_importer = Some(importer);
+        self
+    }
+
+    /// The same stores, handing `ingest` what a Node.js server had accepted and not yet stored.
+    #[must_use]
+    pub fn with_accepted_batches(mut self, ingest: Arc<dyn AcceptedBatchIngest>) -> Self {
+        self.accepted_batches = Some(ingest);
         self
     }
 

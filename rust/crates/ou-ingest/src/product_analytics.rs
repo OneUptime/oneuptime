@@ -15,13 +15,15 @@ use crate::replay_policy::{
 };
 use crate::replay_valkey::{is_usable_user_ref, ReplayValkey};
 use crate::rum_metrics::{
-    Application, Counted, DEVICE_TYPE_ATTRIBUTE, EVENTS, EVENT_NAME_ATTRIBUTE, PAGE_VIEWS, SESSIONS,
+    Application, Counted, RumMetrics, DEVICE_TYPE_ATTRIBUTE, EVENTS, EVENT_NAME_ATTRIBUTE,
+    PAGE_VIEWS, SESSIONS,
 };
 use crate::session_replay::{
     admit_recorder, derive_identified_user_key, hash_route, is_valid_visitor_id,
     read_replay_headers, scrub_hash_route, scrub_path, scrub_replay_url, trusted_country_code,
     SessionReplayState,
 };
+use crate::wire::write_ch_rows;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -29,6 +31,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_config::{js, js_json};
+use ou_db_ch::IngestBuffer;
 use ou_monitor::json::js_number_text;
 use ou_telemetry::auth::resolve_telemetry_client_origin;
 use serde_json::{json, Value};
@@ -495,7 +498,7 @@ pub fn read_batch(
 
 /// A `RumProductAnalyticsEventV1` row per event (`buildEventRows`).
 pub fn event_rows(
-    policy: &SessionReplayGatePolicy,
+    application: &Application,
     batch: &Batch,
     identity: &Identity,
     country_code: &str,
@@ -505,8 +508,8 @@ pub fn event_rows(
         .iter()
         .map(|event| {
             json!({
-                "projectId": policy.project_id,
-                "rumApplicationId": policy.rum_application_id,
+                "projectId": application.project_id,
+                "rumApplicationId": application.id,
                 "kind": event.kind.as_str(),
                 "name": event.name,
                 "time": event.time.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
@@ -705,8 +708,20 @@ async fn file_batch(
     } else {
         String::new()
     };
-    if let Err(error) =
-        store_batch(state, valkey, &policy, &batch, &country_code, received_at).await
+    let application = Application {
+        project_id: policy.project_id.clone(),
+        id: policy.rum_application_id.clone(),
+    };
+    let identity = Identity::of(&policy, &batch, &state.settings.encryption_secret);
+    let stores = BatchStores {
+        events: state.chunk_storage.ingest_buffer(),
+        metrics: &state.rum_metrics,
+        valkey,
+        remembered_for_seconds: state.settings.product_analytics_batch_claim_ttl_seconds,
+    };
+    if let Err(error) = stores
+        .store(&application, &batch, &identity, &country_code, received_at)
+        .await
     {
         tracing::error!(%error, "could not store a product analytics batch of project {}", policy.project_id);
         // Given back, so the batch lands when its recorder sends it again.
@@ -784,57 +799,136 @@ async fn decide_batch(
     Ok(policy)
 }
 
-/// Writes the batch's events, counts them, and writes its metric points
-/// (`processFromQueue`).
-async fn store_batch(
-    state: &SessionReplayState,
-    valkey: &dyn ReplayValkey,
-    policy: &SessionReplayGatePolicy,
-    batch: &Batch,
-    country_code: &str,
-    received_at: DateTime<Utc>,
-) -> Result<(), String> {
-    let application = Application {
-        project_id: policy.project_id.clone(),
-        id: policy.rum_application_id.clone(),
-    };
-    // A batch sent again after its metric points failed must not file its
-    // events again: that they were written is remembered.
-    let written = format!(
-        "{BATCH_WRITTEN_KEY_PREFIX}{}:{}",
-        policy.project_id, batch.batch_id
-    );
-    let has_both = !batch.events.is_empty() && !batch.metrics.is_empty();
-    let are_events_written = has_both && matches!(valkey.get(&written).await, Ok(Some(_)));
-    if !batch.events.is_empty() && !are_events_written {
-        let identity = Identity::of(policy, batch, &state.settings.encryption_secret);
-        let rows = event_rows(policy, batch, &identity, country_code);
-        state
-            .chunk_storage
-            .write_rows("RumProductAnalyticsEventV1", &rows)
-            .await?;
-        state
-            .rum_metrics
-            .count(event_counts(&application, batch))
-            .await;
+/// Where batches are stored.
+#[derive(Clone, Copy)]
+pub struct BatchStores<'a> {
+    /// Their events.
+    pub events: &'a dyn IngestBuffer,
+    /// Their metric points, and what is counted of their events.
+    pub metrics: &'a RumMetrics,
+    /// Where it is remembered which batches' events are stored already,
+    pub valkey: &'a dyn ReplayValkey,
+    /// and for how long.
+    pub remembered_for_seconds: u64,
+}
+
+impl std::fmt::Debug for BatchStores<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BatchStores")
+            .field("metrics", &self.metrics)
+            .field("valkey", &self.valkey)
+            .finish_non_exhaustive()
     }
-    let metrics = state
-        .rum_metrics
-        .write_gauges(&application, &batch.metrics, received_at)
-        .await;
-    if metrics.is_err() && has_both {
-        if let Err(error) = valkey
-            .set_if_absent(
-                &written,
-                "1",
-                state.settings.product_analytics_batch_claim_ttl_seconds,
-            )
-            .await
-        {
-            tracing::warn!(%error, "could not remember that a product analytics batch's events are written");
+}
+
+impl BatchStores<'_> {
+    /// Writes the batch's events, counts them, and writes its metric points
+    /// (`processFromQueue`).
+    async fn store(
+        &self,
+        application: &Application,
+        batch: &Batch,
+        identity: &Identity,
+        country_code: &str,
+        received_at: DateTime<Utc>,
+    ) -> Result<(), String> {
+        // A batch sent again after its metric points failed must not file its
+        // events again: that they were written is remembered.
+        let written = format!(
+            "{BATCH_WRITTEN_KEY_PREFIX}{}:{}",
+            application.project_id, batch.batch_id
+        );
+        let has_both = !batch.events.is_empty() && !batch.metrics.is_empty();
+        let are_events_written = has_both && matches!(self.valkey.get(&written).await, Ok(Some(_)));
+        if !batch.events.is_empty() && !are_events_written {
+            let rows = event_rows(application, batch, identity, country_code);
+            write_ch_rows(self.events, "RumProductAnalyticsEventV1", &rows)
+                .await
+                .map_err(|error| error.to_string())?;
+            self.metrics.count(event_counts(application, batch)).await;
         }
+        let metrics = self
+            .metrics
+            .write_gauges(application, &batch.metrics, received_at)
+            .await;
+        if metrics.is_err() && has_both {
+            if let Err(error) = self
+                .valkey
+                .set_if_absent(&written, "1", self.remembered_for_seconds)
+                .await
+            {
+                tracing::warn!(%error, "could not remember that a product analytics batch's events are written");
+            }
+        }
+        metrics
     }
-    metrics
+
+    /// Stores the batch of `project_id` that a Node.js server had taken and left queued as `job`
+    /// (`ProductAnalyticsEventsJobData`): it was checked, and its user made a one-way key, when it
+    /// was taken.
+    pub async fn store_queued(&self, project_id: &str, job: &Value) -> Result<(), String> {
+        let text = |name: &str| {
+            let text = job.get(name).and_then(Value::as_str);
+            text.unwrap_or_default().to_string()
+        };
+        let application = Application {
+            project_id: project_id.to_string(),
+            id: text("rumApplicationId"),
+        };
+        let identity = Identity {
+            user_key: text("identifiedUserKey"),
+            user_properties: properties(job.get("userProperties")),
+        };
+        let batch = Batch {
+            batch_id: text("batchId"),
+            session_id: text("sessionId"),
+            visitor_id: text("visitorId"),
+            user_ref: String::new(),
+            user_properties: BTreeMap::new(),
+            context: context(job.get("context")),
+            events: items(job.get("events"))
+                .iter()
+                .filter_map(queued_event)
+                .collect(),
+            metrics: items(job.get("metrics"))
+                .iter()
+                .filter_map(queued_metric)
+                .collect(),
+        };
+        let received_at = queued_time(job, "receivedAtUnixMs").unwrap_or_else(Utc::now);
+        self.store(
+            &application,
+            &batch,
+            &identity,
+            &text("countryCode"),
+            received_at,
+        )
+        .await
+    }
+}
+
+/// The time a queued batch holds under `name`, in milliseconds since 1970.
+fn queued_time(of: &Value, name: &str) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(of.get(name)?.as_i64()?)
+}
+
+fn queued_event(event: &Value) -> Option<Event> {
+    Some(Event {
+        kind: EventKind::read(event.get("kind"))?,
+        name: event.get("name")?.as_str()?.to_string(),
+        time: queued_time(event, "time")?,
+        page: event.get("page")?.as_str()?.to_string(),
+        properties: properties(event.get("properties")),
+    })
+}
+
+fn queued_metric(metric: &Value) -> Option<MetricPoint> {
+    Some(MetricPoint {
+        name: metric.get("name")?.as_str()?.to_string(),
+        value: metric.get("value")?.as_f64()?,
+        time: queued_time(metric, "time")?,
+        attributes: properties(metric.get("attributes")),
+    })
 }
 
 #[cfg(test)]

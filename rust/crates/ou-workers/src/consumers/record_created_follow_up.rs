@@ -10,6 +10,7 @@
 //!   as a monitor's evaluation, written in its record's feed and posted in its channels.
 //! - `EpisodeMembersAddedPost`: the records added to an episode at once, in one entry.
 
+use crate::bullmq_cutover::kept_creates::create_kept_by_node;
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
@@ -309,9 +310,9 @@ impl RecordCreatedFollowUpConsumer {
                 create_by.misc_data_props = kept.misc_data_props;
                 (create_by, kept.handed_on)
             }
-            None => (
-                CreateBy::new(PgRow::new(), creator_of(row, &record.project_id)),
-                Value::Null,
+            None => create_kept_by_node(
+                data.get("context").unwrap_or(&Value::Null),
+                creator_of(row, &record.project_id),
             ),
         };
         // The request that created the record is over.

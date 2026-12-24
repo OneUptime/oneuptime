@@ -105,6 +105,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
+use crate::accepted_batches::AcceptedBatchRoutes;
 use crate::datastores::Datastores;
 use crate::enterprise::EnterpriseBranding;
 use crate::features::{Composition, SharedWiring, WiringParts};
@@ -884,10 +885,6 @@ pub(crate) async fn start_with(
         })
         .map_err(not_started)?;
 
-    if let Some(valkey) = &composition.datastores.cache {
-        let _ = ou_workers::bullmq_cutover::warn_on_legacy_bullmq_backlog(valkey).await;
-    }
-
     let clickhouse = health::check_clickhouse(&composition.datastores.clickhouse)
         .await
         .is_ok();
@@ -908,6 +905,11 @@ pub(crate) async fn start_with(
         settings,
         shutting_down(composition.gate.clone()),
     );
+    tokio::spawn(ou_workers::bullmq_cutover::finish_node_work(
+        deps,
+        queue,
+        shutting_down(composition.gate.clone()),
+    ));
     Ok(BackgroundJobs { runtime, driver })
 }
 
@@ -1057,6 +1059,12 @@ fn executor_deps_watching(
     ));
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
+        let ingest = AcceptedBatchRoutes::new(
+            deps.clone(),
+            composition.datastores.clickhouse.clone(),
+            valkey,
+        );
+        deps = deps.with_accepted_batches(Arc::new(ingest));
     }
     // One engine for the on-call user groups, which keeps the Microsoft Teams
     // tokens it reads between the job's runs.

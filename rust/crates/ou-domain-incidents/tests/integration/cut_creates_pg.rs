@@ -18,8 +18,9 @@ use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
 use ou_testkit::TestPgDatabase;
+use ou_workers::bullmq_cutover::finish_node_work;
 use ou_workers::queues::QueueName;
-use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerRuntime};
+use ou_workers::{ExecutorDeps, JobProcessOutcome, PgQueueBackend, WorkerRuntime};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
@@ -188,6 +189,15 @@ impl Create {
             }),
             misc,
         );
+        create_by
+    }
+
+    /// The same create with nothing asked for that its row does not say, nor what its creator may
+    /// do: they may change a monitor's status only where that is known.
+    fn told_by_its_row(self, acme: &Acme) -> CreateBy {
+        let mut create_by = self.in_project(acme);
+        create_by.misc_data_props.clear();
+        create_by.data.remove("changeMonitorStatusToId");
         create_by
     }
 }
@@ -633,6 +643,17 @@ impl Server {
     /// Creates a record on a server that stops at `step`: where it first reads or writes the table
     /// of that name or, for `table: name`, where it writes that row.
     async fn create_and_stop(&self, acme: &Acme, create: Create, step: &str) -> TestResult {
+        self.stop_over(acme, create.table(), create.in_project(acme), step)
+            .await
+    }
+
+    async fn stop_over(
+        &self,
+        acme: &Acme,
+        table: &str,
+        create_by: CreateBy,
+        step: &str,
+    ) -> TestResult {
         let mut holder = self.pool.begin().await?;
         let hold = match step.split_once(": ") {
             Some((table, name)) => format!(
@@ -645,8 +666,7 @@ impl Server {
             .execute(&mut *holder)
             .await?;
 
-        let table = find_table(create.table()).ok_or("no table")?;
-        let create_by = create.in_project(acme);
+        let table = find_table(table).ok_or("no table")?;
         let options = self.pool.connect_options().as_ref().clone();
         let options = options.application_name(STOPPED_SERVER);
         let (stop, stopped) = oneshot::channel::<()>();
@@ -738,6 +758,59 @@ impl Server {
         }
         Ok(wrong)
     }
+}
+
+/// What a Node.js release left of a create it was stopped at, with no job of ours: the row, and
+/// what its first steps wrote.
+async fn left_by_node(server: &Server, create: Create, step: &str) -> TestResult<Acme> {
+    let acme = Acme::seed(&server.pool, false).await?;
+    let create_by = create.told_by_its_row(&acme);
+    server
+        .stop_over(&acme, create.table(), create_by, step)
+        .await?;
+    sqlx::query(r#"DELETE FROM "ou_jobs""#)
+        .execute(&server.pool)
+        .await?;
+    let sql = format!(
+        r#"UPDATE "{}" SET "createdAt" = NOW() - INTERVAL '5 minutes'
+           WHERE "projectId" = $1 AND "title" = $2"#,
+        create.table()
+    );
+    sqlx::query(AssertSqlSafe(sql))
+        .bind(acme.project)
+        .bind(TITLE)
+        .execute(&server.pool)
+        .await?;
+    Ok(acme)
+}
+
+/// Makes the database one that a Node.js release used until now.
+async fn node_used_until_now(pool: &PgPool) -> TestResult {
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "createdAt" = NOW() - INTERVAL '1 year'"#)
+        .execute(pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "ou_schema_migrations" ("name", "timestamp") VALUES ('First1', 1)"#)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Starts another server, which has no Valkey, until it has queued `jobs` follow-up jobs.
+async fn start_another(server: &Server, jobs: usize) -> TestResult {
+    let deps = ExecutorDeps::new(
+        server.pool.clone(),
+        Arc::clone(&server.service),
+        Arc::new(LocalCacheBackend::new(1_000)),
+    );
+    let queue = Arc::new(PgQueueBackend::new(server.pool.clone()));
+    let queued = async {
+        while !matches!(server.waiting_jobs().await, Ok(waiting) if waiting.len() >= jobs) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    finish_node_work(deps, queue, queued).await;
+    assert_eq!(server.waiting_jobs().await?.len(), jobs);
+    Ok(())
 }
 
 /// A row as the same step writes it in another project.
@@ -986,6 +1059,77 @@ fn a_maintenance_event_is_finished_wherever_its_server_stopped() -> TestResult {
         let wrong = server
             .stop_at(Create::MaintenanceEvent, false, &steps)
             .await?;
+        assert_none(&wrong);
+        Ok(())
+    })
+}
+
+#[test]
+fn what_a_node_release_did_not_finish_is_finished_once() -> TestResult {
+    on_a_deep_stack(|| async {
+        let Some(server) = Server::start().await? else {
+            return Ok(());
+        };
+        node_used_until_now(&server.pool).await?;
+        let stopped_at = [
+            (Create::IncidentByAPerson, "IncidentPrivacyRule"),
+            (Create::IncidentByAMonitor, "IncidentOwnerRule"),
+            (Create::AlertByAMonitor, "AlertPrivacyRule"),
+            (Create::IncidentEpisode, "IncidentEpisodePrivacyRule"),
+            (Create::AlertEpisode, "AlertEpisodePrivacyRule"),
+            (
+                Create::MaintenanceEvent,
+                "ScheduledMaintenanceStateTimeline",
+            ),
+        ];
+        let mut left = Vec::new();
+        for (create, step) in stopped_at {
+            let whole = Acme::seed(&server.pool, false).await?;
+            let table = find_table(create.table()).ok_or("no table")?;
+            server
+                .service
+                .create_with(table, create.told_by_its_row(&whole))
+                .await?;
+            server.follow_up().await?;
+            let expected = server.contents(&whole).await?;
+            let acme = left_by_node(&server, create, step).await?;
+            left.push((create, acme, expected));
+        }
+        let puts_offline =
+            left_by_node(&server, Create::IncidentByAPerson, "IncidentPrivacyRule").await?;
+        sqlx::query(
+            r#"UPDATE "Incident" SET "changeMonitorStatusToId" = $2
+               WHERE "projectId" = $1 AND "title" = $3"#,
+        )
+        .bind(puts_offline.project)
+        .bind(puts_offline.id_of("Offline"))
+        .bind(TITLE)
+        .execute(&server.pool)
+        .await?;
+
+        start_another(&server, stopped_at.len() + 1).await?;
+        server.follow_up().await?;
+        // Its row does not say what the person who declared it may do: OneUptime itself puts the
+        // monitor in the status of the incident.
+        let status: Uuid = sqlx::query_scalar(
+            r#"SELECT "currentMonitorStatusId" FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(puts_offline.id_of("Checkout"))
+        .fetch_one(&server.pool)
+        .await?;
+        assert_eq!(status, puts_offline.id_of("Offline"));
+        // The next start finds what is new, and nothing of what the first one finished.
+        left_by_node(&server, Create::AlertByAMonitor, "AlertPrivacyRule").await?;
+        start_another(&server, 1).await?;
+        server.follow_up().await?;
+
+        let mut wrong = Vec::new();
+        for (create, acme, expected) in &left {
+            let differences = differences(expected, &server.contents(acme).await?);
+            if !differences.is_empty() {
+                wrong.push(format!("{create:?}:\n{differences}"));
+            }
+        }
         assert_none(&wrong);
         Ok(())
     })

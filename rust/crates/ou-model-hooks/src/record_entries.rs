@@ -89,6 +89,11 @@ fn kind_of(record: WorkspaceEventType) -> Option<Kind> {
     }
 }
 
+/// The feed of a kind of record; none for a kind that has none.
+pub(crate) fn feed_of(record: WorkspaceEventType) -> Option<FeedTable> {
+    kind_of(record).map(|kind| kind.feed)
+}
+
 /// A record as an entry names it: "Incident INC-7", and its page in the Dashboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordName {

@@ -142,6 +142,8 @@ export const INSTALLATION_HEALTH_FINDING_COMPONENTS: Readonly<
     InstallationHealthComponent.Clickhouse,
   [InstallationHealthFindingId.QueueBacklog]:
     InstallationHealthComponent.BackgroundQueues,
+  [InstallationHealthFindingId.EarlierReleaseJobsNotRead]:
+    InstallationHealthComponent.BackgroundQueues,
   [InstallationHealthFindingId.BackgroundJobsFailing]:
     InstallationHealthComponent.BackgroundQueues,
   // "could not be stored in ClickHouse", retried once ClickHouse accepts them.
