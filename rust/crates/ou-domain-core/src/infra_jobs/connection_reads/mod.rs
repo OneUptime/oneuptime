@@ -59,7 +59,7 @@ pub(super) use crate::network_controller::runner::{
 pub(super) use crate::state::CloudConnectionClient;
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, SubsecRound, Utc};
-pub(super) use ou_cache::ValkeyCacheBackend;
+pub(super) use ou_cache::CacheBackend;
 pub(super) use ou_config::EnvSource;
 pub(super) use ou_db_ch::ClickHouseClient;
 pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
@@ -68,7 +68,7 @@ pub(super) use ou_runtime::app_metrics::access::CONNECTION_READ_DUE_UNCLAIMED;
 pub(super) use ou_telemetry::aws_stream_stack::{aws_stream_coverage, AwsStreamCoverage};
 pub(super) use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 pub(super) use ou_telemetry::cloud_stream_readings::{
-    load as load_streamed_readings, LoadedStreamedReadings, ValkeyStreamReadingsStore,
+    load as load_streamed_readings, LoadedStreamedReadings,
 };
 pub(super) use ou_telemetry::discovery::cloud_app_resource::link_platform_resources_safely;
 pub(super) use ou_workers::catalog::{
