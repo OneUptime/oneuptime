@@ -19,7 +19,7 @@ use crate::metadata::{
     BillingPlanGateRegistry, LinkTableRelation, OwnerTableEntry, OwnerTableRegistry,
     ParentAccessRule, ParentListRule,
 };
-use crate::owned_scope::{has_owners, narrows_records, owned_records_condition, owned_through};
+use crate::owned_scope::{narrows_records, owned_records_condition, owned_through};
 use crate::pending_invitee_profiles;
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission,
@@ -817,10 +817,8 @@ impl HeldPermissions {
 /// but holds narrower label- or owned-scoped grants for specific sensitive columns.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ColumnWithholdingPlan {
-    /// Columns restricted to rows carrying at least one of these label UUIDs (and not blocked).
+    /// Columns restricted to rows carrying at least one of these label UUIDs.
     pub columns_kept_to_labels: HashMap<String, Vec<Uuid>>,
-    /// Columns blocked on rows carrying any of these label UUIDs.
-    pub columns_blocked_on_labels: HashMap<String, Vec<Uuid>>,
     /// Columns restricted to rows owned by caller (`user_id` or strictly grant-row `team_ids`).
     pub columns_kept_to_owners: HashMap<String, (Option<Uuid>, Vec<Uuid>)>,
 }
@@ -828,9 +826,7 @@ pub struct ColumnWithholdingPlan {
 impl ColumnWithholdingPlan {
     /// Returns `true` when no columns need per-record withholding.
     pub fn is_empty(&self) -> bool {
-        self.columns_kept_to_labels.is_empty()
-            && self.columns_blocked_on_labels.is_empty()
-            && self.columns_kept_to_owners.is_empty()
+        self.columns_kept_to_labels.is_empty() && self.columns_kept_to_owners.is_empty()
     }
 
     /// Adds `other`'s rules to this plan: a column kept back by either is kept back, on the
@@ -853,14 +849,6 @@ impl ColumnWithholdingPlan {
                 labels,
             );
         }
-        for (column, labels) in &other.columns_blocked_on_labels {
-            add(
-                self.columns_blocked_on_labels
-                    .entry(column.clone())
-                    .or_default(),
-                labels,
-            );
-        }
         for (column, (user, teams)) in &other.columns_kept_to_owners {
             let entry = self
                 .columns_kept_to_owners
@@ -871,57 +859,32 @@ impl ColumnWithholdingPlan {
         }
     }
 
-    /// Leaves `column`, whose readers are `readers`, out of the records the caller reads by other
-    /// grants than theirs: those a block with labels takes it away on, and those no grant of its
-    /// readers reaches (Node's `AccessControlPermission.getColumnsKeptToLabels` and
-    /// `OwnedScopePermission.getColumnsKeptToOwners`).
+    /// Leaves `column` out of the records the caller reads by other grants than those that read it:
+    /// the ones carrying none of their labels, and the ones nobody of theirs owns (Node's
+    /// `AccessControlPermission.getColumnsKeptToLabels` and `OwnedScopePermission
+    /// .getColumnsKeptToOwners`). Grants alone are weighed: a block with labels takes the records
+    /// it names away from the read, and no column.
     fn hold_to_readers(
         &mut self,
-        (table, column): (&PgTableDescriptor, &PgColumnDescriptor),
-        readers: &[&str],
+        table: &PgTableDescriptor,
+        column: &PgColumnDescriptor,
         props: &InteractionProps,
         held: &HeldPermissions,
-        reach: &ColumnReach<'_>,
     ) {
-        let wildcard = column_wildcard_for(table, DatabaseRequestType::Read, readers);
-        let blocked_labels = held.matching_labelled_block_ids(readers, wildcard);
-        if !blocked_labels.is_empty() {
-            self.columns_blocked_on_labels
-                .insert(column.name.to_string(), blocked_labels);
-        }
-
-        let granting = held.matching_allow_rows(readers, wildcard);
-        let is_read_by_everyone = readers.iter().any(|&reader| {
-            matches!(reader, "Public" | "CurrentUser") && held.allowed_project_wide.contains(reader)
-        });
-        if is_read_by_everyone
-            || granting.is_empty()
-            || granting.iter().any(|row| row.is_project_wide())
-            || reach.reads_wherever_the_record_is(readers, &granting)
-        {
-            return;
-        }
-        let as_uuid = |id: &str| Uuid::parse_str(id.trim()).ok();
-        // A grant that reaches less than the project is limited to labels, or scoped to Owned
-        // (`UserPermission::is_project_wide`).
-        let (labelled, owned): (Vec<_>, Vec<_>) = granting
-            .into_iter()
-            .partition(|row| row.is_limited_to_labels());
-        let labels: BTreeSet<Uuid> = labelled
-            .iter()
-            .flat_map(|row| &row.label_ids)
-            .filter_map(|id| as_uuid(id))
-            .collect();
-        if !labels.is_empty() {
+        let (labels, teams) = match kept_columns::kept_to_labels(table, column, props, held) {
+            Some(grant) => (Some(grant.label_ids), grant.owned_team_ids),
+            None => (
+                None,
+                kept_columns::read_where_owned(table, column, props, held),
+            ),
+        };
+        if let Some(labels) = labels {
             self.columns_kept_to_labels
                 .insert(column.name.to_string(), labels.into_iter().collect());
         }
-        if !owned.is_empty() {
-            let teams: BTreeSet<Uuid> = owned
-                .iter()
-                .filter_map(|row| row.team_id.as_deref().and_then(as_uuid))
-                .collect();
-            let caller = props.user_id.as_deref().and_then(as_uuid);
+        if let Some(teams) = teams {
+            let caller = props.user_id.as_deref();
+            let caller = caller.and_then(|id| Uuid::parse_str(id.trim()).ok());
             self.columns_kept_to_owners.insert(
                 column.name.to_string(),
                 (caller, teams.into_iter().collect()),
@@ -937,11 +900,6 @@ impl ColumnWithholdingPlan {
         row_owner_user_ids: &[Uuid],
         row_owner_team_ids: &[Uuid],
     ) {
-        for (col, blocked_labels) in &self.columns_blocked_on_labels {
-            if row_label_ids.iter().any(|id| blocked_labels.contains(id)) {
-                row.remove(col);
-            }
-        }
         for (col, allowed_labels) in &self.columns_kept_to_labels {
             let label_ok = row_label_ids.iter().any(|id| allowed_labels.contains(id));
             let owner_ok = self
@@ -965,68 +923,6 @@ impl ColumnWithholdingPlan {
                 row.remove(col);
             }
         }
-    }
-}
-
-/// What a caller reads a table's records by, which a column read by fewer of their permissions is
-/// weighed against.
-struct ColumnReach<'a> {
-    /// The rows that let the caller read the records.
-    record_rows: Vec<&'a UserPermission>,
-    /// Whether a permission every caller holds reads the records too.
-    is_read_by_everyone: bool,
-    /// Whether the records carry labels of their own.
-    has_labels: bool,
-    /// Whether a read by a grant scoped to Owned reaches every record: a model without owners, or
-    /// one other records are set up with.
-    owned_reads_every_record: bool,
-    /// Who may change the records, of a model whose records have owners.
-    owners_change_by: &'static [&'static str],
-}
-
-impl<'a> ColumnReach<'a> {
-    fn of(table: &PgTableDescriptor, held: &'a HeldPermissions) -> Self {
-        let read = DatabaseRequestType::Read;
-        let readers = RbacEngine::table_permissions(table, read);
-        Self {
-            record_rows: held.matching_allow_rows(readers, operational_wildcard_for(table, read)),
-            is_read_by_everyone: readers.iter().any(|&reader| {
-                matches!(reader, "Public" | "CurrentUser")
-                    && held.allowed_project_wide.contains(reader)
-            }),
-            has_labels: label_join_of(table).is_some(),
-            owned_reads_every_record: !narrows_records(table, read),
-            owners_change_by: if has_owners(table) {
-                RbacEngine::table_permissions(table, DatabaseRequestType::Update)
-            } else {
-                &[]
-            },
-        }
-    }
-
-    /// Whether `granting`, the rows that let the caller read a column its `readers` read, read it
-    /// on every record the caller reads - so nothing is left out of any
-    /// (Node's `AccessControlPermission.getColumnsKeptToLabels` and `OwnedScopePermission
-    /// .getColumnsKeptToOwners`):
-    ///
-    /// - a grant scoped to Owned that reads every record reads its columns there too, but for the
-    ///   ones only those who may change the record read (a probe's key), which keep to its owners;
-    /// - a record without labels of its own has none to weigh a grant by: it is read by the records
-    ///   it names, and every grant that reads it there reads the column too.
-    fn reads_wherever_the_record_is(&self, readers: &[&str], granting: &[&UserPermission]) -> bool {
-        let is_kept_to_owners = self.owned_reads_every_record
-            && granting.iter().all(|row| row.is_owned_scoped())
-            && !self.owners_change_by.is_empty()
-            && readers
-                .iter()
-                .all(|reader| self.owners_change_by.contains(reader));
-        if is_kept_to_owners {
-            return false;
-        }
-        (self.owned_reads_every_record && granting.iter().any(|row| row.is_owned_scoped()))
-            || (!self.has_labels
-                && !self.is_read_by_everyone
-                && self.record_rows.iter().all(|row| granting.contains(row)))
     }
 }
 
