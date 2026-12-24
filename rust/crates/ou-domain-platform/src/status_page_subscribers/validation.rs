@@ -58,6 +58,19 @@ pub fn unsubscribe_token_matches(stored: Option<&str>, presented: &str) -> bool 
     presented_valid && stored_valid && equal
 }
 
+/// Whether `presented`, the code of a link that confirms a subscription, is the one the
+/// subscription keeps (`StatusPageSubscriberConfirmationCode.matches`). A server that ran on Node
+/// sent shorter ones than this server does, and their links work for a day too.
+pub(super) fn confirmation_code_matches(kept: &str, presented: &str) -> bool {
+    let presented = presented.trim().to_ascii_lowercase();
+    !kept.is_empty() && timing_safe_equal(&presented, kept)
+}
+
+/// Whether a subscription keeps a code somebody could guess: Node sent six digits until October.
+pub(super) fn is_short_confirmation_code(kept: &str) -> bool {
+    (1..32).contains(&kept.len())
+}
+
 /// Normalizes a subscriber language (`"de-AT"` -> `Some("de")`, `"zh-Hant"` ->
 /// `Some("zh-TW")`, `"zh"` -> `Some("zh-CN")`, `"nb"` -> `Some("no")`,
 /// empty/null -> `None`), rejecting languages outside Node's exact 18

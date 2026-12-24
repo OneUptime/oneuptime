@@ -325,6 +325,66 @@ impl PgPlatformStore {
         Ok(())
     }
 
+    /// Of the openings of one link, the first to write the row confirms the subscription; the
+    /// others find it confirmed (`StatusPageSubscriberService.confirmSubscription`).
+    pub(crate) async fn pg_confirm_subscriber(
+        &self,
+        subscriber_id: &str,
+        code: &str,
+    ) -> StoreResult<bool> {
+        let Some(sub_uuid) = id_of(subscriber_id) else {
+            return Ok(false);
+        };
+        let confirmed: Option<(Uuid, bool)> = sqlx::query_as(
+            r#"UPDATE "StatusPageSubscriber"
+               SET "isSubscriptionConfirmed" = true, "version" = "version" + 1, "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "subscriptionConfirmationToken" = $2
+                 AND "isSubscriptionConfirmed" = false AND "deletedAt" IS NULL
+               RETURNING "projectId", "isUnsubscribed""#,
+        )
+        .bind(sub_uuid)
+        .bind(code)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some((project_uuid, is_unsubscribed)) = confirmed else {
+            return Ok(false);
+        };
+        if !is_unsubscribed {
+            self.milestones().reach_in_background(
+                project_uuid.to_string(),
+                ou_db_pg::milestones::ActivationMilestone::FirstStatusPageSubscriberAdded,
+                None,
+            );
+        }
+        Ok(true)
+    }
+
+    /// Without hooks, as `StatusPageSubscriberService.retireShortConfirmationCode`: nothing the
+    /// team would hear of has changed.
+    pub(crate) async fn pg_give_up_confirmation_code(
+        &self,
+        subscriber_id: &str,
+        code: &str,
+    ) -> StoreResult<()> {
+        let Some(sub_uuid) = id_of(subscriber_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "StatusPageSubscriber"
+               SET "subscriptionConfirmationToken" = NULL, "version" = "version" + 1,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "subscriptionConfirmationToken" = $2
+                 AND "isSubscriptionConfirmed" = false AND "deletedAt" IS NULL"#,
+        )
+        .bind(sub_uuid)
+        .bind(code)
+        .execute(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
     pub(crate) async fn pg_soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {
         let Some(sub_uuid) = id_of(subscriber_id) else {
             return Ok(());
