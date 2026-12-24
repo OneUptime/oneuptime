@@ -672,8 +672,8 @@ impl ChangeTelemetry for ClickHouseRepositoryReads {
     }
 }
 
-/// The exception types of a service first seen in `version`, first seen between `from` and `to`
-/// (`RecentChangesContext.readNewExceptionTypes`).
+/// The exception types of a service first seen in `version`, first seen between `from` and `to`,
+/// without those merged into another one (`RecentChangesContext.readNewExceptionTypes`).
 pub(crate) async fn read_new_exception_types(
     pool: &PgPool,
     project_id: Uuid,
@@ -687,6 +687,8 @@ pub(crate) async fn read_new_exception_types(
            FROM "TelemetryException"
            WHERE "projectId" = $1 AND "primaryEntityId" = $2 AND "firstSeenInRelease" = $3
              AND "firstSeenAt" >= $4 AND "firstSeenAt" <= $5 AND "deletedAt" IS NULL
+             AND "mergedIntoTelemetryExceptionId" IS NULL
+             AND "formerFingerprintOfTelemetryExceptionId" IS NULL
            ORDER BY "occuranceCount" DESC NULLS LAST
            LIMIT 5"#,
     )

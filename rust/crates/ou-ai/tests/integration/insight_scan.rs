@@ -316,6 +316,7 @@ struct BareExceptionSeed<'a> {
     last_seen_at: DateTime<Utc>,
     error_class: &'a str,
     is_resolved: bool,
+    merged_into: Option<Uuid>,
 }
 
 async fn seed_bare_exception(
@@ -326,9 +327,10 @@ async fn seed_bare_exception(
     sqlx::query(
         r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId",
                "message", "exceptionType", "stackTrace", "fingerprint", "occuranceCount",
-               "firstSeenAt", "lastSeenAt", "errorClass", "isResolved")
+               "firstSeenAt", "lastSeenAt", "errorClass", "isResolved",
+               "mergedIntoTelemetryExceptionId")
            VALUES ($1, 1, $2, $3, $4, 'TimeoutError', $5, $6, $7, NOW() - INTERVAL '10 days',
-                   $8, $9, $10)"#,
+                   $8, $9, $10, $11)"#,
     )
     .bind(id)
     .bind(seed.project_id)
@@ -340,6 +342,7 @@ async fn seed_bare_exception(
     .bind(seed.last_seen_at)
     .bind(seed.error_class)
     .bind(seed.is_resolved)
+    .bind(seed.merged_into)
     .execute(pool)
     .await?;
     Ok(id)
@@ -362,6 +365,7 @@ async fn the_exceptions_lane_files_a_service_whose_exceptions_carry_no_stack_tra
         last_seen_at: now - Duration::hours(2),
         error_class: "unknown",
         is_resolved: false,
+        merged_into: None,
     };
 
     // checkout: two exceptions without a stack trace (none and empty), 25 times together.
@@ -409,8 +413,32 @@ async fn the_exceptions_lane_files_a_service_whose_exceptions_carry_no_stack_tra
         },
     )
     .await?;
-    // payments: 19 times is a one-off. A host's exceptions are nobody's code.
-    seed_bare_exception(&pool, bare(payments, "card declined", 19)).await?;
+    // Nor what was merged into another one, which counts it: without a stack trace or with one.
+    for stack_trace in [
+        None,
+        Some("TimeoutError: slow\n    at refund (/app/src/refund.ts:4:1)"),
+    ] {
+        seed_bare_exception(
+            &pool,
+            BareExceptionSeed {
+                stack_trace,
+                merged_into: Some(loudest),
+                ..bare(checkout, "deadline 7654321 was exceeded", 500)
+            },
+        )
+        .await?;
+    }
+    // payments: 19 times is a one-off, and the 10 of the one merged into it are among them.
+    // A host's exceptions are nobody's code.
+    let one_off = seed_bare_exception(&pool, bare(payments, "card declined", 19)).await?;
+    seed_bare_exception(
+        &pool,
+        BareExceptionSeed {
+            merged_into: Some(one_off),
+            ..bare(payments, "card was declined", 10)
+        },
+    )
+    .await?;
     seed_bare_exception(&pool, bare(Uuid::new_v4(), "disk full", 900)).await?;
 
     let scanner = InsightScanner::new(pool.clone(), None, products(&pool, ""), None);
@@ -778,6 +806,132 @@ async fn spiking_exceptions_and_error_logs_are_counted_in_clickhouse() -> TestRe
         "payments"
     );
     assert_eq!(evidence["logSpike"]["topServices"][0]["count"], 150);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_merged_exception_is_found_once_as_the_one_it_was_merged_into() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let service_id = seed_service(&pool, project_id, "payments").await?;
+    let now = Utc::now();
+    let seed = |message: &'static str,
+                fingerprint: &'static str,
+                count: i32,
+                hours: i64,
+                merged_into: Option<Uuid>| ExceptionSeed {
+        project_id,
+        entity_id: service_id,
+        message,
+        fingerprint,
+        count,
+        first_seen_at: now - Duration::hours(hours),
+        error_class: "unknown",
+        merged_into,
+    };
+
+    // One known for days and one that is new, each with another merged into it, whose
+    // occurrences its own count holds as well.
+    let rising = seed_exception(&pool, seed("card declined", "fp-rising", 60, 72, None)).await?;
+    seed_exception(
+        &pool,
+        seed(
+            "card was declined",
+            "fp-rising-merged",
+            30,
+            72,
+            Some(rising),
+        ),
+    )
+    .await?;
+    let new = seed_exception(&pool, seed("order 12 not found", "fp-new", 40, 3, None)).await?;
+    seed_exception(
+        &pool,
+        seed("order 34 not found", "fp-new-merged", 20, 2, Some(new)),
+    )
+    .await?;
+    // A row that only keeps a fingerprint the exception had before.
+    let former = seed_exception(&pool, seed("card declined", "fp-former", 30, 72, None)).await?;
+    sqlx::query(
+        r#"UPDATE "TelemetryException" SET "formerFingerprintOfTelemetryExceptionId" = $2
+            WHERE "_id" = $1"#,
+    )
+    .bind(former)
+    .bind(rising)
+    .execute(&pool)
+    .await?;
+
+    // Each rose enough in the last hour to be a spike of its own.
+    let mut occurrences = Vec::new();
+    for fingerprint in ["fp-rising", "fp-rising-merged", "fp-former"] {
+        for minute in 0..10 {
+            let at = now - Duration::minutes(5 + minute);
+            occurrences.push(json!({
+                "_id": Uuid::new_v4().to_string(),
+                "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+                "time": ch_time(at),
+                "timeUnixNano": at.timestamp_nanos_opt().unwrap_or(0),
+                "projectId": project_id.to_string(),
+                "primaryEntityId": service_id.to_string(),
+                "fingerprint": fingerprint,
+                "exceptionType": "TypeError",
+                "retentionDate": "2099-01-01 00:00:00"
+            }));
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("ExceptionItemV3", ndjson(&occurrences).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    let mut found = Vec::new();
+    for row in insights(&pool, project_id).await? {
+        let evidence: Value = row.try_get("evidence")?;
+        let exception = &evidence["exception"];
+        found.push((
+            row.try_get::<String, _>("insightType")?,
+            row.try_get::<Option<Uuid>, _>("telemetryExceptionId")?,
+            row.try_get::<String, _>("severity")?,
+            exception["recentOccurrenceCount"].as_i64(),
+            exception["totalOccurrenceCount"].as_i64(),
+        ));
+    }
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            (
+                "ExceptionSpike".to_string(),
+                Some(rising),
+                "High".to_string(),
+                Some(20),
+                Some(60)
+            ),
+            (
+                "NewException".to_string(),
+                Some(new),
+                "Medium".to_string(),
+                None,
+                Some(40)
+            ),
+        ]
+    );
+    assert_eq!(summary.created, 2, "{summary:?}");
+
+    // Archived, neither is found again, nor what was merged into it.
+    sqlx::query(r#"UPDATE "TelemetryException" SET "isArchived" = TRUE WHERE "_id" = ANY($1)"#)
+        .bind(vec![rising, new])
+        .execute(&pool)
+        .await?;
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((summary.created, summary.refreshed), (0, 0), "{summary:?}");
     Ok(())
 }
 
