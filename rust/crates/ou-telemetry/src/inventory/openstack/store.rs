@@ -6,7 +6,7 @@
 //! hundred thousand parts is read every two minutes, and most of it is as it was.
 
 use super::finish::{inventory_fact_key, RouterWithoutAgents};
-use super::{is_empty_when_stopped, kind, regional, OptionalServiceScrape, Part};
+use super::{is_empty_when_stopped, kind, regional, OptionalServiceScrape, Part, CORE_SERVICES};
 use crate::inventory::container_host::{parse_id, InventoryWriteError};
 use crate::inventory::heartbeat::{self, Extras, MetadataValue, OPENSTACK_CLOUD};
 use crate::inventory::js::js_number_value;
@@ -32,7 +32,12 @@ const MAX_ROW_TOUCH_INTERVAL_IN_SECONDS: u64 = 5 * 60;
 static ROW_TOUCH_INTERVAL_IN_SECONDS: AtomicU64 = AtomicU64::new(MAX_ROW_TOUCH_INTERVAL_IN_SECONDS);
 
 /// `OPENSTACK_EMPTY_ANSWER_SINCE_FACT`: since when a service answers with nothing at all.
-const EMPTY_ANSWER_SINCE_FACT: &str = "emptyAnswerSince";
+pub const EMPTY_ANSWER_SINCE_FACT: &str = "emptyAnswerSince";
+
+/// When a service that every cloud runs had last answered in the region, as of the latest answer
+/// with nothing in it. While Keystone can't be logged in to, every answer is empty and this
+/// stands still: only what was empty while others answered has left the cloud.
+pub const CORE_ANSWERED_AT_FACT: &str = "coreAnsweredAt";
 
 /// The columns a batch leaves as they are when it does not say them.
 const KEPT_COLUMNS: [&str; 14] = [
@@ -359,10 +364,26 @@ impl Cloud {
             }
             let empty_since = if is_empty {
                 format!(
-                    r#"|| jsonb_build_object('{EMPTY_ANSWER_SINCE_FACT}', COALESCE("facts"->>'{EMPTY_ANSWER_SINCE_FACT}', $4::text))"#
+                    r#"|| jsonb_build_object(
+                         '{EMPTY_ANSWER_SINCE_FACT}', COALESCE("facts"->>'{EMPTY_ANSWER_SINCE_FACT}', $4::text),
+                         '{CORE_ANSWERED_AT_FACT}', (
+                           SELECT MAX(answer."at" COLLATE "C")
+                           FROM "OpenStackResource" AS core
+                           CROSS JOIN LATERAL (VALUES
+                             (core."facts"->>'vouchedAt'), (core."facts"->>'previousVouchedAt')
+                           ) AS answer ("at")
+                           WHERE core."projectId" = $1 AND core."openStackCloudId" = $2
+                             AND core."kind" = '{api}'
+                             AND core."name" IN ('{core}')
+                             AND core."regionName" IS NOT DISTINCT FROM "OpenStackResource"."regionName"
+                             AND answer."at" COLLATE "C" <= $4::text))"#,
+                    api = kind::API,
+                    core = CORE_SERVICES.join("', '"),
                 )
             } else if has_samples {
-                format!("|| jsonb_build_object('{EMPTY_ANSWER_SINCE_FACT}', NULL::text)")
+                format!(
+                    "|| jsonb_build_object('{EMPTY_ANSWER_SINCE_FACT}', NULL::text, '{CORE_ANSWERED_AT_FACT}', NULL::text)"
+                )
             } else {
                 String::new()
             };
