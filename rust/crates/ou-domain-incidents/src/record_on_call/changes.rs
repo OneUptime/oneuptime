@@ -16,12 +16,13 @@ use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_locks::{LockName, LockTimes, RecordLock};
 use crate::rule_entries::changed_in_words;
-use crate::state::DomainError;
+use crate::state::{DomainError, EpisodeKind};
 use chrono::Utc;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_workers::consumers::record_created_follow_up::RECORD_CHANGED_PAGING_JOB;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::PgConnection;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -153,4 +154,47 @@ impl RecordChange {
         }
         done
     }
+}
+
+/// Queues on `conn` the job that starts the policies of an episode that wait, where a rule pages for
+/// them now that the episode's title or description is another: they are written anew as records
+/// join it and leave it, when they name how many it holds (`countIncidentsAdded` and
+/// `countAlertsAdded`). None is queued while no policy waits.
+pub(crate) async fn queue_pages_of_new_texts(
+    conn: &mut PgConnection,
+    episodes: EpisodeKind,
+    (project_id, episode_id): (Uuid, Uuid),
+) -> Result<(), sqlx::Error> {
+    let (kind, triggered_by) = match episodes {
+        EpisodeKind::Incident => (
+            TriggeredRecordKind::IncidentEpisode,
+            "triggeredByIncidentEpisodeId",
+        ),
+        EpisodeKind::Alert => (
+            TriggeredRecordKind::AlertEpisode,
+            "triggeredByAlertEpisodeId",
+        ),
+    };
+    let does_one_wait: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "{triggered_by}" = $1 AND "status" = 'Waiting' AND "deletedAt" IS NULL)"#
+    )))
+    .bind(episode_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !does_one_wait {
+        return Ok(());
+    }
+    let change = RecordChange {
+        kind,
+        project_id,
+        record_id: episode_id,
+        changed: Changed::Details,
+    };
+    let job = JobWithRecord {
+        held_for: Duration::ZERO,
+        ..change.job(Uuid::new_v4())
+    };
+    job.queue_on(conn).await
 }

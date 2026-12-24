@@ -26,7 +26,9 @@ use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{EpisodeTemplateVariables, EPISODE_MEMBERS_ADDED_TOGETHER};
 use crate::monitor_pause::{give_monitors_back, LetGo};
 use crate::policy_runs::run_starter::RunStarterRelay;
-use crate::record_on_call::{is_being_created, is_noted_in_create, Changed, RecordChange};
+use crate::record_on_call::{
+    is_being_created, is_noted_in_create, queue_pages_of_new_texts, Changed, RecordChange,
+};
 use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_runbook_rules, follow_moved_start,
     refresh_reminder_schedule, ReminderRecordKind, RuleRecordKind,

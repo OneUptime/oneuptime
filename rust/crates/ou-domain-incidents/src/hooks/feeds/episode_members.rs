@@ -125,7 +125,8 @@ pub(crate) async fn most_severe_severity_of_records(
 /// `added` is true), and re-renders count-based title/description templates without triggering
 /// episode update hooks (matching Node's `countIncidentsAdded` / `countAlertsAdded`). Records
 /// that went from it start the episode's workflows, as they do in Node (`updateIncidentCount` /
-/// `updateAlertCount`); records added do not. Returns the updated member count.
+/// `updateAlertCount`); records added do not. A new title or description may let a policy of the
+/// episode page that waits. Returns the updated member count.
 pub(crate) async fn sync_episode_count_and_templates(
     pool: &PgPool,
     is_incident: bool,
@@ -203,25 +204,32 @@ pub(crate) async fn sync_episode_count_and_templates(
         .map(|tpl| EpisodeTemplateVariables::render_with_count(tpl, kind, count_usize.max(1)));
 
     let now = Utc::now();
-    if added {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "{ep_table}"
+    let failed = |error: sqlx::Error| DbError::Database(error.to_string());
+    let mut tx = pool.begin().await.map_err(failed)?;
+    let mut changed: Vec<&str> = Vec::new();
+    let are_texts_new = if added {
+        let is_new: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{ep_table}" e
                SET "{count_col}" = $2,
-                   "{last_col}" = GREATEST(COALESCE("{last_col}", $3), $3),
-                   "title" = COALESCE($4, "title"),
-                   "description" = COALESCE($5, "description"),
+                   "{last_col}" = GREATEST(COALESCE(e."{last_col}", $3), $3),
+                   "title" = COALESCE($4, e."title"),
+                   "description" = COALESCE($5, e."description"),
                    "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                   "version" = e."version" + 1
+               FROM (SELECT "title", "description" FROM "{ep_table}" WHERE "_id" = $1) old
+               WHERE e."_id" = $1 AND e."deletedAt" IS NULL
+               RETURNING e."title" IS DISTINCT FROM old."title"
+                           OR e."description" IS DISTINCT FROM old."description""#
         )))
         .bind(episode_id)
         .bind(count_i32)
         .bind(now)
         .bind(rendered_title)
         .bind(rendered_desc)
-        .execute(pool)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
+        .map_err(failed)?;
+        is_new.unwrap_or_default()
     } else {
         let is_new: Option<(bool, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "{ep_table}" e
@@ -241,28 +249,41 @@ pub(crate) async fn sync_episode_count_and_templates(
         .bind(count_i32)
         .bind(rendered_title)
         .bind(rendered_desc)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
+        .map_err(failed)?;
         let (count, title, description) = is_new.unwrap_or_default();
-        let changed: Vec<&str> = [
+        let columns = [
             (count_col, count),
             ("title", title),
             ("description", description),
-        ]
-        .into_iter()
-        .filter_map(|(column, is_new)| is_new.then_some(column))
-        .collect();
-        announce_update(ep_table, &[episode_id], &changed).await;
+        ];
+        changed.extend(
+            columns
+                .into_iter()
+                .filter_map(|(column, is_new)| is_new.then_some(column)),
+        );
+        title || description
+    };
+    if are_texts_new {
+        queue_pages_of_new_texts(&mut tx, kind, (project_id, episode_id))
+            .await
+            .map_err(failed)?;
     }
+    tx.commit().await.map_err(failed)?;
+    announce_update(ep_table, &[episode_id], &changed).await;
     Ok(count_i32)
 }
 
-/// Raises the episode's severity through `PgService::update_by` when any record in `record_ids`
-/// has a strictly higher severity (lower `order`) than the episode's current severity (or the
-/// episode has none), matching Node's `IncidentEpisodeService.updateEpisodeSeverity(..., true)` /
-/// `AlertEpisodeService.updateEpisodeSeverity(..., true)` so feed entries, waiting on-call rule
-/// re-evaluation, and `On Update` workflows fire on actual severity increases.
+/// How often a raise compares an episode's severity and writes a more severe one over it, before it
+/// gives up (`MAX_SEVERITY_RAISE_ATTEMPTS`).
+const MAX_SEVERITY_RAISES: usize = 10;
+
+/// Raises an episode to the most severe of the severities of `record_ids`, when that is more severe
+/// than its own or it has none, as an update of it (`updateEpisodeSeverity` with `onlyIfHigher` in
+/// Node's episode services): its feed says so, its policies that wait page where a rule lets them
+/// now, and its workflows run. Written only over the severity it was compared with: of two records
+/// that join at the same moment, the episode takes the more severe one's.
 pub(crate) async fn raise_episode_severity_via_service(
     pool: &PgPool,
     service: &PgService,
@@ -272,65 +293,59 @@ pub(crate) async fn raise_episode_severity_via_service(
     record_ids: &[Uuid],
     caller: &InteractionProps,
 ) -> Result<bool, DbError> {
-    let Some(candidate_sev) =
-        most_severe_severity_of_records(pool, is_incident, record_ids).await?
-    else {
-        return Ok(false);
-    };
     let (ep_table, sev_col, sev_table) = if is_incident {
         ("IncidentEpisode", "incidentSeverityId", "IncidentSeverity")
     } else {
         ("AlertEpisode", "alertSeverityId", "AlertSeverity")
     };
-    let current_sev: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "{sev_col}" FROM "{ep_table}"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
-    )))
-    .bind(episode_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?
-    .flatten();
-
-    let should_raise = match current_sev {
-        None => true,
-        Some(cur) if cur == candidate_sev => false,
-        Some(cur) => {
-            let orders: Vec<(Uuid, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "_id", COALESCE("order", 1000)::int FROM "{sev_table}"
-                   WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#
-            )))
-            .bind(&[cur, candidate_sev][..])
-            .fetch_all(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            let cand_order = orders
-                .iter()
-                .find(|(id, _)| *id == candidate_sev)
-                .map(|(_, o)| *o);
-            let cur_order = orders.iter().find(|(id, _)| *id == cur).map(|(_, o)| *o);
-            match (cand_order, cur_order) {
-                (Some(cand), Some(cur_o)) => cand < cur_o,
-                (Some(_), None) => true,
-                _ => false,
-            }
-        }
-    };
-    if !should_raise {
-        return Ok(false);
-    }
-
-    let Some(ep_desc) = find_table(ep_table) else {
+    let (Some(severity), Some(episodes)) = (
+        most_severe_severity_of_records(pool, is_incident, record_ids).await?,
+        find_table(ep_table),
+    ) else {
         return Ok(false);
     };
-    let mut data = PgRow::new();
-    data.insert(sev_col.to_string(), json!(candidate_sev.to_string()));
     let props = actor_root_props(&project_id.to_string(), caller);
-    let _ = service
-        .update_by(ep_desc, UpdateBy::by_id(episode_id, data, props))
-        .await?;
-    Ok(true)
+    for _ in 0..MAX_SEVERITY_RAISES {
+        let less_severe: Option<Option<Uuid>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT episode."{sev_col}"
+               FROM "{ep_table}" episode
+               JOIN "{sev_table}" raised ON raised."_id" = $3
+               LEFT JOIN "{sev_table}" held
+                 ON held."_id" = episode."{sev_col}" AND held."deletedAt" IS NULL
+               WHERE episode."_id" = $1 AND episode."projectId" = $2
+                 AND episode."deletedAt" IS NULL
+                 AND (held."_id" IS NULL
+                      OR COALESCE(raised."order", 1000) < COALESCE(held."order", 1000))"#
+        )))
+        .bind(episode_id)
+        .bind(project_id)
+        .bind(severity)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        let Some(less_severe) = less_severe else {
+            return Ok(false);
+        };
+        let as_compared = Map::from_iter([
+            ("_id".to_string(), json!(episode_id)),
+            (
+                sev_col.to_string(),
+                less_severe.map_or_else(|| json!({ "_type": "IsNull" }), |id| json!(id)),
+            ),
+        ]);
+        let raised = PgRow::from_iter([(sev_col.to_string(), json!(severity))]);
+        let written = service
+            .update_by(episodes, UpdateBy::new(as_compared, raised, props.clone()))
+            .await?;
+        if written > 0 {
+            return Ok(true);
+        }
+    }
+    warn!(
+        episode_id = %episode_id,
+        "the severity of an episode is changed all the time, so it could not be raised"
+    );
+    Ok(false)
 }
 
 /// Updates an incident's `incidentEpisodeId` or alert's `alertEpisodeId` through
