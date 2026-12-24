@@ -289,7 +289,7 @@ Webbläsarna körs i en container bredvid sonden, `browser-runner`. Har den en m
 
 Webbläsarna följer med i Docker-avbildningen `oneuptime/browser-runner`, så en självhostad sond får nyare webbläsare när du uppdaterar den avbildningen.
 
-Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
+Docker Compose, Helm-chartet och sondens installationsskript startar en `browser-runner` bredvid sonden. En sond som du kör på något annat sätt behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#run-synthetic-monitors). På en sond som du kör själv sätter du gränserna ovan på båda containrarna.
 
 ## Felsökning
 
@@ -306,7 +306,7 @@ Händelselyssnare kan inte korsa isoleringsgränsen. Använd `page.waitForEvent(
 :::
 
 :::details Ingen sond kan kontrollera den här monitorn
-Ingen av dess sonder har en `browser-runner` som svarar, så kontrollerna körs inte. Sondens sida säger varför, under **Självkontroller**. Med Docker Compose startar `npm start` den som hör till `probe-1`. En sond som du kör själv behöver en egen: se [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+Ingen av dess sonder har en `browser-runner` som svarar, så kontrollerna körs inte. Sondens sida säger varför, under **Självkontroller**. Med Docker Compose startar `npm start` den som hör till `probe-1`. En sond som du kör själv behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Nästa steg
