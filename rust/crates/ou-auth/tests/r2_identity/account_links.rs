@@ -18,6 +18,7 @@ use ou_auth::account_mail::{
 use ou_auth::crypto_tokens::{
     generate_totp_code, generate_totp_secret, totp_otp_url, SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
+use ou_auth::pg_store::IDENTITY_STORE_UNAVAILABLE_MESSAGE;
 use ou_auth::request_origin::RequestOriginEmailVars;
 use ou_auth::router::{
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
@@ -253,6 +254,10 @@ async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestRe
     let account = app.account("ada@example.com").await?;
     assert!(account.is_email_verified);
     assert_eq!(account.magic_link_token, None);
+    // Nobody had ever signed in with its password, so that is gone, and its owner is told.
+    let told = app.outbox().await?;
+    assert_eq!(told.len(), 3, "{told:?}");
+    assert_eq!(told[2].kind, AccountMailKind::SignUpPasswordRemoved);
     let (status, _, body) = app
         .post(sign_in, json!({ "data": { "magicLinkToken": latest } }))
         .await?;
@@ -693,6 +698,48 @@ async fn reset_password_enforces_password_rule_and_clears_pending_magic_link() -
     Ok(())
 }
 
+/// A reset link that could not end the sessions changed nothing: the old password and the link
+/// still work, and nobody is told of a new one. Once it can, it does both.
+async fn a_reset_link_that_cannot_end_the_sessions_changes_nothing() -> TestResult {
+    let app = App::new()?;
+    sends_email(&app);
+    let ada = user("ada@example.com", "Old-Strong-Password-1!")?;
+    let ada = app.store.upsert_user(ada).await?;
+    app.store.create_session(&ada.id, true, None, None).await?;
+    let asked = json!({ "data": { "email": "ada@example.com" } });
+    let (status, _, answer) = app.post("/api/identity/forgot-password", asked).await?;
+    assert_eq!((status, answer), (StatusCode::OK, json!({})));
+    let sent = app.outbox().await?;
+    let token = token_of(sent.last().ok_or("no email")?, "reset-password")?;
+    let before = serde_json::to_value(app.account("ada@example.com").await?)?;
+    let password = "Brand-New-Strong-Pass-99!";
+    let chosen = json!({ "data": { "resetPasswordToken": token, "password": password } });
+
+    app.store.simulate_session_revocation_outage(true);
+    let (status, _, answer) = app
+        .post("/api/identity/reset-password", chosen.clone())
+        .await?;
+    let refused = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        message(IDENTITY_STORE_UNAVAILABLE_MESSAGE),
+    );
+    assert_eq!((status, answer), refused);
+    let after = serde_json::to_value(app.account("ada@example.com").await?)?;
+    assert_eq!(after, before);
+    assert_eq!(app.store.list_user_sessions(&ada.id).await?.len(), 1);
+    assert!(app.mailer.sent_security().is_empty());
+
+    app.store.simulate_session_revocation_outage(false);
+    let (status, _, answer) = app.post("/api/identity/reset-password", chosen).await?;
+    assert_eq!((status, answer), (StatusCode::OK, json!({})));
+    let after = app.account("ada@example.com").await?;
+    assert_ne!(after.password_hash, ada.password_hash);
+    assert!(after.reset_password_token.is_none());
+    assert!(app.store.list_user_sessions(&ada.id).await?.is_empty());
+    assert_eq!(app.mailer.sent_security().len(), 1);
+    Ok(())
+}
+
 const ROUTES: [&str; 2] = [
     "/api/identity/forgot-password",
     "/api/identity/send-magic-link",
@@ -1036,5 +1083,6 @@ ou_auth::twin_tests!(
     a_sign_in_link_is_spent_only_once_its_second_step_passes,
     while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in,
     reset_password_enforces_password_rule_and_clears_pending_magic_link,
+    a_reset_link_that_cannot_end_the_sessions_changes_nothing,
     reset_password_emails_owner_and_verify_paths_seed_notification_defaults,
 );
