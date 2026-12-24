@@ -7,10 +7,12 @@
 //! monitor that is quiet.
 //!
 //! What a poll of a network device did not bring is told of the device itself, and to nobody
-//! here: a site that is cut off would have a message for each of its devices.
+//! here: a site that is cut off would have a message for each of its devices. Nor is what a look
+//! for silence leaves to the next email, report or poll.
 
 use super::{Judged, PgMonitorEvaluator};
 use crate::criteria::{may_stay_undecided, stored_id};
+use crate::criteria_types::{is_look_for_email, is_unheard_of};
 use crate::records::step_ids;
 use crate::retry_hints::{conditions_of, judged_conditions};
 use ou_cache::{CacheBackend, CacheError};
@@ -58,10 +60,12 @@ impl PgMonitorEvaluator {
         };
         let mut conditions = judged_conditions(judged.step).into_iter();
         let may_be_undecided = conditions.any(may_stay_undecided);
-        // Neither a trap nor a poll that the device did not answer says whether they can be judged.
+        // Neither a trap nor a poll that the device did not answer says whether they can be judged,
+        // nor does a look for what did not come.
         let is_offline =
             judged.check.pointer("/snmpResponse/isOnline") == Some(&Value::Bool(false));
-        if judged.is_event || is_offline || !may_be_undecided {
+        let is_look = is_look_for_email(judged.check) || is_unheard_of(judged.check);
+        if judged.is_event || is_offline || is_look || !may_be_undecided {
             return;
         }
         let undecided: Vec<&Map<String, Value>> = undecided
