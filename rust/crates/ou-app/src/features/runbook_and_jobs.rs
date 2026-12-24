@@ -262,8 +262,8 @@ impl AiBackedRunbookStepExecutor {
     async fn run_ai_step_with_trigger(
         &self,
         ctx: &AiStepExecutionContext<'_>,
-        trigger_type: Option<RunbookTriggerType>,
-        trigger_details: Option<&str>,
+        trigger_type: Option<&RunbookTriggerType>,
+        trigger_details: Option<&Map<String, Value>>,
         step: &RunbookStep,
         inputs: &Map<String, Value>,
     ) -> RunnerJobResult {
@@ -552,15 +552,17 @@ fn build_read_only_mcp_extra_tools() -> Vec<ExternalReadOnlyMcpTool> {
 async fn build_trigger_context(
     pool: Option<&PgPool>,
     ctx: &AiStepExecutionContext<'_>,
-    trigger_type: Option<RunbookTriggerType>,
-    trigger_details: Option<&str>,
+    trigger_type: Option<&RunbookTriggerType>,
+    trigger_details: Option<&Map<String, Value>>,
     inputs: &Map<String, Value>,
 ) -> String {
     let mut sections: Vec<String> = Vec::new();
-    let parsed_trigger_details: Option<Value> = trigger_details
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let detail = |name: &str| {
+        trigger_details
+            .and_then(|details| details.get(name))
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+    };
 
     if let Some(pool) = pool {
         if let Some(incident_id) = ctx.incident_id {
@@ -577,12 +579,7 @@ async fn build_trigger_context(
 
     match trigger_type {
         Some(RunbookTriggerType::Schedule) => {
-            let scheduled_for = parsed_trigger_details
-                .as_ref()
-                .and_then(|d| d.get("scheduledFor"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty());
-            sections.push(match scheduled_for {
+            sections.push(match detail("scheduledFor") {
                 Some(ts) => format!(
                     "This runbook was started by its schedule, for the run due at {ts} (UTC)."
                 ),
@@ -596,6 +593,15 @@ async fn build_trigger_context(
         }
         Some(RunbookTriggerType::Workflow) => {
             sections.push("This runbook was started by a workflow.".to_owned());
+        }
+        Some(RunbookTriggerType::SecurityPlaybook) => {
+            let case = match detail("caseNumber") {
+                Some(number) => format!("security case {number}"),
+                None => "a security case".to_owned(),
+            };
+            sections.push(format!(
+                "This runbook was started by a security playbook, for {case}. The inputs below describe the case."
+            ));
         }
         _ => {}
     }
@@ -1189,12 +1195,12 @@ impl WorkerStepExecutor for AiBackedRunbookStepExecutor {
     async fn execute_ai_step_with_trigger(
         &self,
         ctx: &AiStepExecutionContext<'_>,
-        trigger_type: RunbookTriggerType,
-        trigger_details: Option<&str>,
+        trigger_type: Option<&RunbookTriggerType>,
+        trigger_details: Option<&Map<String, Value>>,
         step: &RunbookStep,
         inputs: &serde_json::Map<String, serde_json::Value>,
     ) -> RunnerJobResult {
-        self.run_ai_step_with_trigger(ctx, Some(trigger_type), trigger_details, step, inputs)
+        self.run_ai_step_with_trigger(ctx, trigger_type, trigger_details, step, inputs)
             .await
     }
 }
@@ -1696,6 +1702,7 @@ mod tests {
             next_scheduled_run_at: None,
             steps: vec![ai_step(json!({
                 "prompt": "Classify incident",
+                "includeTriggerContext": true,
                 "outputSchema": {
                     "type": "object",
                     "properties": {
@@ -1712,14 +1719,16 @@ mod tests {
                 ou_runbook::StartRunbookRequest {
                     project_id,
                     runbook_id,
-                    trigger_type: RunbookTriggerType::Manual,
+                    trigger_type: RunbookTriggerType::Schedule,
                     triggered_by_user_id: None,
                     incident_id: None,
                     alert_id: None,
                     scheduled_maintenance_id: None,
                     inputs_body: None,
                     raw_body_len: None,
-                    trigger_details: None,
+                    trigger_details: json!({ "scheduledFor": "2026-12-23T14:00:00.000Z" })
+                        .as_object()
+                        .cloned(),
                 },
                 now,
             )
@@ -1734,7 +1743,62 @@ mod tests {
         let seen = llm.requests.lock().map_err(|_| "lock poisoned")?;
         assert_eq!(seen.len(), 1);
         assert!(!seen[0].store_content_previews);
+        // The step is told what the run knows of its start (#16982).
+        let asked = &seen[0].messages[1].content;
+        assert!(
+            asked.contains("for the run due at 2026-12-23T14:00:00.000Z (UTC)."),
+            "{asked}"
+        );
         Ok(())
+    }
+
+    /// What an AI step is told of what started its run, in Node's words (`buildTriggerContext`).
+    #[tokio::test]
+    async fn an_ai_step_is_told_what_started_its_run() {
+        let ctx = AiStepExecutionContext {
+            project_id: Uuid::new_v4(),
+            runbook_id: Uuid::new_v4(),
+            execution_id: Uuid::new_v4(),
+            runbook_name: "Restart API",
+            incident_id: None,
+            alert_id: None,
+            scheduled_maintenance_id: None,
+            triggered_by_user_id: None,
+            previous_steps: &[],
+        };
+        let nothing = "No trigger information is available for this execution.";
+        let no_inputs = Map::new();
+        for (trigger, details, told) in [
+            (
+                "Schedule",
+                json!({ "scheduledFor": "2026-12-23T14:00:00.000Z", "isCatchUp": true }),
+                "This runbook was started by its schedule, for the run due at 2026-12-23T14:00:00.000Z (UTC).",
+            ),
+            ("Schedule", Value::Null, "This runbook was started by its schedule."),
+            (
+                "Webhook",
+                json!({ "callerIp": "203.0.113.7" }),
+                "This runbook was started by another tool calling its webhook URL.",
+            ),
+            (
+                "SecurityPlaybook",
+                json!({ "caseNumber": "CASE-12", "playbookName": "Contain host" }),
+                "This runbook was started by a security playbook, for security case CASE-12. The inputs below describe the case.",
+            ),
+            (
+                "SecurityPlaybook",
+                Value::Null,
+                "This runbook was started by a security playbook, for a security case. The inputs below describe the case.",
+            ),
+            ("Rule", Value::Null, nothing),
+            ("Manual", Value::Null, nothing),
+        ] {
+            let trigger = RunbookTriggerType::from(trigger.to_string());
+            let context =
+                build_trigger_context(None, &ctx, Some(&trigger), details.as_object(), &no_inputs)
+                    .await;
+            assert_eq!(context, told);
+        }
     }
 
     /// Regression test for `A4-T6-11`: agentic observability toolbox loop executes multi-turn
@@ -1783,7 +1847,7 @@ mod tests {
         let res = exec
             .execute_ai_step_with_trigger(
                 &ctx,
-                RunbookTriggerType::Webhook,
+                Some(&RunbookTriggerType::Webhook),
                 None,
                 &ai_step(json!({
                     "prompt": "Check active incidents before deciding.",
@@ -2004,8 +2068,8 @@ mod tests {
         let res_pub = exec
             .execute_ai_step_with_trigger(
                 &ctx_pub,
-                RunbookTriggerType::Schedule,
-                Some(r#"{"scheduledFor":"2026-12-23T06:00:00Z"}"#),
+                Some(&RunbookTriggerType::Schedule),
+                json!({ "scheduledFor": "2026-12-23T06:00:00.000Z" }).as_object(),
                 &ai_step(json!({ "prompt": "Summarize trigger" })),
                 &Map::new(),
             )
@@ -2049,7 +2113,7 @@ mod tests {
             assert!(p0.contains("INC-42") && p0.contains("Checkout 500 spike"));
             assert!(p0.contains("Critical") && p0.contains("Investigating"));
             assert!(p0.contains("Public status: mitigating checkout latency"));
-            assert!(p0.contains("Alice SRE") && p0.contains("2026-12-23T06:00:00Z"));
+            assert!(p0.contains("Alice SRE") && p0.contains("2026-12-23T06:00:00.000Z"));
             assert!(
                 !p0.contains("TOP SECRET INTERNAL NOTE DO NOT EXPOSE"),
                 "IncidentInternalNote must never leak into runbook AI step prompt"

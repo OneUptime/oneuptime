@@ -21,7 +21,7 @@ use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
 use ou_telemetry::exception::sha256_hex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
@@ -302,13 +302,9 @@ pub async fn start_runbook_execution_in_pg(
         incident_id,
         alert_id,
         trigger_type,
-        trigger_details: json!({
-            "incidentId": incident_id.map(|u| u.to_string()),
-            "alertId": alert_id.map(|u| u.to_string()),
-            "triggeredByUserId": triggered_by_user_id.map(|u| u.to_string()),
-        }),
+        trigger_details: Map::new(),
         triggered_by_user_id,
-        inputs: serde_json::Map::new(),
+        inputs: Map::new(),
     };
     match start_runbook(pool, None, start, Utc::now()).await {
         Ok(Ok(started)) => Ok(started.execution_id),

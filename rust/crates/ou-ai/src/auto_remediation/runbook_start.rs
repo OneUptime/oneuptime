@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_jobs::runbook_execution_job;
 use serde_json::{json, Map, Value};
+use sqlx::types::Json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -38,8 +39,8 @@ pub struct RunbookStart<'a> {
     pub alert_id: Option<Uuid>,
     /// What starts it (`RunbookTriggerType`).
     pub trigger_type: &'a str,
-    /// More about that, as the run keeps it.
-    pub trigger_details: Value,
+    /// More about that, as the run keeps it; empty where the run itself says it all.
+    pub trigger_details: Map<String, Value>,
     /// The person who started it, or who approved what did.
     pub triggered_by_user_id: Option<Uuid>,
     /// The values it starts with.
@@ -171,7 +172,7 @@ async fn write_run(
     .bind(name.chars().take(MAX_NAME_CHARS).collect::<String>())
     .bind(waiting_steps(steps))
     .bind(start.trigger_type)
-    .bind(&start.trigger_details)
+    .bind((!start.trigger_details.is_empty()).then_some(Json(&start.trigger_details)))
     .bind(Value::Object(start.inputs.clone()))
     .bind(now + Duration::minutes(STUCK_AFTER_MINUTES))
     .bind(start.incident_id)

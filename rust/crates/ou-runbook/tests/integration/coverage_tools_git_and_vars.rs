@@ -1151,18 +1151,6 @@ async fn engine_status_wire_formats_approval_helpers_and_manual_steps_are_covere
     assert_eq!(truncate_step_output("hello"), "hello");
     assert!(truncate_step_output(&"a".repeat(60_000)).contains("[output truncated]"));
 
-    for t in [
-        RunbookTriggerType::Manual,
-        RunbookTriggerType::Webhook,
-        RunbookTriggerType::Schedule,
-        RunbookTriggerType::Incident,
-        RunbookTriggerType::Alert,
-        RunbookTriggerType::ScheduledMaintenance,
-        RunbookTriggerType::Workflow,
-    ] {
-        assert!(!t.as_str().is_empty());
-    }
-
     for st in [
         RunbookExecutionStatus::Scheduled,
         RunbookExecutionStatus::Running,

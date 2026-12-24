@@ -155,13 +155,13 @@ pub trait WorkerStepExecutor: Send + Sync + std::fmt::Debug {
     ) -> RunnerJobResult {
         self.execute_ai_step(step, inputs).await
     }
-    /// Executes an agentic AI step with full execution context plus trigger type and trigger
-    /// metadata (`AIStepExecutor.ts`, `A4-T6-11`).
+    /// Executes an agentic AI step with full execution context, and with what started the run
+    /// (`AIStepExecutor.ts`, `A4-T6-11`).
     async fn execute_ai_step_with_trigger(
         &self,
         ctx: &AiStepExecutionContext<'_>,
-        _trigger_type: RunbookTriggerType,
-        _trigger_details: Option<&str>,
+        _trigger_type: Option<&RunbookTriggerType>,
+        _trigger_details: Option<&Map<String, Value>>,
         step: &RunbookStep,
         inputs: &Map<String, Value>,
     ) -> RunnerJobResult {

@@ -222,7 +222,7 @@ impl RunbookExecutionEngine {
             .values()
             .filter(|e| {
                 e.runbook_id == runbook_id
-                    && e.trigger_type == RunbookTriggerType::Webhook
+                    && e.trigger_type == Some(RunbookTriggerType::Webhook)
                     && e.status.is_active()
             })
             .count()
@@ -337,8 +337,8 @@ impl RunbookExecutionEngine {
             version: 1,
             step_executions,
             inputs,
-            trigger_type: req.trigger_type,
-            trigger_details: req.trigger_details,
+            trigger_type: Some(req.trigger_type),
+            trigger_details: req.trigger_details.filter(|details| !details.is_empty()),
             incident_id: req.incident_id,
             alert_id: req.alert_id,
             scheduled_maintenance_id: req.scheduled_maintenance_id,
@@ -376,7 +376,7 @@ impl RunbookExecutionEngine {
             action: "runbook.start".to_string(),
             details: json!({
                 "runbookId": execution.runbook_id,
-                "triggerType": execution.trigger_type.as_str(),
+                "triggerType": execution.trigger_type,
             }),
         });
 

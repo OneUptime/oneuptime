@@ -624,7 +624,7 @@ impl PgRunbookStore {
         if let Some(exec_id) = runbook_execution_id {
             if let Some(exec) = self.get_execution(exec_id).await? {
                 inputs = Value::Object(exec.inputs);
-                trigger = Some(exec.trigger_type.as_str().to_string());
+                trigger = exec.trigger_type.map(String::from);
                 secret_variable_names = exec
                     .step_executions
                     .into_iter()

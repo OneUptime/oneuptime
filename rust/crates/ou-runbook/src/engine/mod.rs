@@ -18,7 +18,7 @@ use crate::variables::{
     HTTP_STEP_VARIABLES_UNREAD_MESSAGE,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
     CertificateCheck, HttpClientError, PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions,
@@ -96,40 +96,6 @@ pub fn resolve_step_timeout_ms(raw_ms: u64) -> u64 {
 // ============================================================================
 // Domain Models
 // ============================================================================
-
-/// How a runbook execution was triggered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RunbookTriggerType {
-    /// Started manually by an authenticated operator.
-    Manual,
-    /// Started via public runbook webhook URL.
-    Webhook,
-    /// Started by a cron schedule.
-    Schedule,
-    /// Started from an Incident trigger.
-    Incident,
-    /// Started from an Alert trigger.
-    Alert,
-    /// Started from a ScheduledMaintenance trigger.
-    ScheduledMaintenance,
-    /// Started from a Workflow `RunbookRun` action.
-    Workflow,
-}
-
-impl RunbookTriggerType {
-    /// Canonical string handed in `ONEUPTIME_TRIGGER` / `args.trigger`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Manual => "Manual",
-            Self::Webhook => "Webhook",
-            Self::Schedule => "Schedule",
-            Self::Incident => "Incident",
-            Self::Alert => "Alert",
-            Self::ScheduledMaintenance => "ScheduledMaintenance",
-            Self::Workflow => "Workflow",
-        }
-    }
-}
 
 /// Lifecycle status of a `RunbookExecution`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -960,10 +926,11 @@ pub struct RunbookExecution {
     pub step_executions: Vec<RunbookStepExecutionState>,
     /// Validated input values passed to steps as data.
     pub inputs: Map<String, Value>,
-    /// Trigger kind.
-    pub trigger_type: RunbookTriggerType,
-    /// Trigger metadata (e.g., caller IP for webhook).
-    pub trigger_details: Option<String>,
+    /// What started the run. Runs from before that was kept have none.
+    pub trigger_type: Option<RunbookTriggerType>,
+    /// More about that, in the shape of whoever starts runs of its kind: the time a schedule's run
+    /// was due, the address that called the webhook. Written when the run starts, and never again.
+    pub trigger_details: Option<Map<String, Value>>,
     /// Optional linked Incident ID (verified same project).
     pub incident_id: Option<Uuid>,
     /// Optional linked Alert ID (verified same project).
@@ -1023,10 +990,10 @@ pub struct StartRunbookRequest {
     pub runbook_id: Uuid,
     /// Caller's project ID (must match runbook and any linked records).
     pub project_id: Uuid,
-    /// Trigger source.
+    /// What starts it.
     pub trigger_type: RunbookTriggerType,
-    /// Trigger metadata (e.g., caller IP or user note).
-    pub trigger_details: Option<String>,
+    /// More about that, as the run keeps it. There is none when a person starts it.
+    pub trigger_details: Option<Map<String, Value>>,
     /// Raw optional JSON inputs body.
     pub inputs_body: Option<Value>,
     /// Optional raw body byte length (for strict 64 KiB cap check).
@@ -1132,12 +1099,14 @@ mod jobs_and_sweeps;
 mod pass;
 mod records;
 mod step_type;
+mod trigger;
 
 use backends::failed_step_result;
 pub use backends::*;
 use executor::RUN_CHANGED_MESSAGE;
 use jobs_and_sweeps::*;
 pub use step_type::AuthoredStepType;
+pub use trigger::RunbookTriggerType;
 
 // ============================================================================
 // RunbookExecutionEngine

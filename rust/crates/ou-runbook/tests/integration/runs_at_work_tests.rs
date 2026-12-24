@@ -44,9 +44,9 @@ use tokio::task::AbortHandle;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const RUNNER_KEY: &str = concat!("key-of-", "the-projects-runner");
+pub(crate) const RUNNER_KEY: &str = concat!("key-of-", "the-projects-runner");
 
 /// How long a test waits for what workers do: far more than they take on a busy machine.
 const WITHIN: Duration = Duration::from_secs(60);
@@ -130,9 +130,9 @@ impl Target {
 }
 
 /// A server on `pool`: its routes, and the worker of its runs.
-struct Server {
+pub(crate) struct Server {
     pool: PgPool,
-    state: PgRunbookServerState,
+    pub(crate) state: PgRunbookServerState,
     runtime: Arc<WorkerRuntime>,
 }
 
@@ -164,7 +164,7 @@ async fn worker(
 }
 
 impl Server {
-    async fn new(pool: &PgPool, name: &str) -> TestResult<Self> {
+    pub(crate) async fn new(pool: &PgPool, name: &str) -> TestResult<Self> {
         let steps = DefaultWorkerStepExecutor {
             ssrf_policy: SsrfPolicy {
                 allowlist: vec![AllowlistEntry::ExactHost("api.test".to_owned())],
@@ -211,7 +211,7 @@ impl Server {
     }
 
     /// The run's row.
-    async fn row(&self, run: Uuid) -> TestResult<Value> {
+    pub(crate) async fn row(&self, run: Uuid) -> TestResult<Value> {
         let sql = r#"SELECT to_jsonb(run) FROM "RunbookExecution" run WHERE "_id" = $1"#;
         let Json(row) = sqlx::query_scalar::<_, Json<Value>>(sql)
             .bind(run)
@@ -288,7 +288,7 @@ async fn start(
 }
 
 /// A database that holds a project, with the queue's tables; `None` to skip.
-async fn database() -> TestResult<Option<(ou_testkit::TestPgDatabase, PgPool, Uuid)>> {
+pub(crate) async fn database() -> TestResult<Option<(ou_testkit::TestPgDatabase, PgPool, Uuid)>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -299,7 +299,7 @@ async fn database() -> TestResult<Option<(ou_testkit::TestPgDatabase, PgPool, Uu
 }
 
 /// The project's Runner.
-async fn runner(server: &Server, project: Uuid) -> TestResult<Uuid> {
+pub(crate) async fn runner(server: &Server, project: Uuid) -> TestResult<Uuid> {
     let runner = Uuid::new_v4();
     server
         .state

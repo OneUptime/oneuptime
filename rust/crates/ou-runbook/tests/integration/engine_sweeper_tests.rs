@@ -1,7 +1,7 @@
 //! The engine's recovery sweeps: scheduled runbooks that are due, runs that
 //! were never picked up, and Runners that went quiet.
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_runbook::{
     InMemoryRunbookQueue, Runbook, RunbookExecutionEngine, RunbookExecutionStatus, RunbookStep,
     RunbookStepType, RunbookTriggerType, RunnerConnectionStatus, StartRunbookRequest,
@@ -86,7 +86,13 @@ async fn a_due_runbook_starts_once_and_is_scheduled_again() -> TestResult {
     assert_eq!(summary.affected_count, 3);
     for run_id in &summary.affected_ids {
         let run = engine.get_execution(*run_id).ok_or("run not kept")?;
-        assert_eq!(run.trigger_type, RunbookTriggerType::Schedule);
+        assert_eq!(run.trigger_type, Some(RunbookTriggerType::Schedule));
+        // The time it was due, as JavaScript writes one.
+        let scheduled_for = due.to_rfc3339_opts(SecondsFormat::Millis, true);
+        assert_eq!(
+            json!(run.trigger_details),
+            json!({ "scheduledFor": scheduled_for })
+        );
         assert_eq!(run.status, RunbookExecutionStatus::Scheduled);
     }
     assert_eq!(queue.snapshot().len(), 3);

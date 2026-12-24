@@ -1736,7 +1736,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             StartRunbookRequest {
                 runbook_id: rb_ai_fail,
                 project_id,
-                trigger_type: RunbookTriggerType::Alert,
+                trigger_type: RunbookTriggerType::Rule,
                 trigger_details: None,
                 inputs_body: None,
                 raw_body_len: None,
@@ -1753,12 +1753,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         RunbookExecutionStatus::Failed
     );
 
-    // Trigger type strings & start_execution queue-failure rollback
-    assert_eq!(RunbookTriggerType::Incident.as_str(), "Incident");
-    assert_eq!(
-        RunbookTriggerType::ScheduledMaintenance.as_str(),
-        "ScheduledMaintenance"
-    );
+    // start_execution queue-failure rollback
     queue.fail_next_enqueue("queue down");
     assert!(matches!(
         engine

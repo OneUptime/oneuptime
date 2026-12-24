@@ -1,6 +1,7 @@
 //! Scheduled runbook dispatching, lost-run requeue, and stuck-execution timeouts.
 
 use super::*;
+use chrono::SecondsFormat;
 use ou_jobs::{runbook_execution_job, RUNBOOK_QUEUE_NAME};
 use ou_model_hooks::runbook::FiveFieldCron;
 use std::time::Duration;
@@ -348,7 +349,7 @@ pub(super) async fn start_scheduled_runbooks(
         let mut details = Map::new();
         details.insert(
             "scheduledFor".to_string(),
-            Value::String(due_at.to_rfc3339()),
+            Value::String(due_at.to_rfc3339_opts(SecondsFormat::Millis, true)),
         );
         if is_missed {
             details.insert("isCatchUp".to_string(), Value::Bool(true));
@@ -449,7 +450,7 @@ pub(super) async fn start_scheduled_runbooks(
         }
 
         let details = json!({
-            "scheduledFor": queued_for.to_rfc3339(),
+            "scheduledFor": queued_for.to_rfc3339_opts(SecondsFormat::Millis, true),
             "waitedForPreviousRun": true,
         });
         if start_scheduled_runbook_execution(

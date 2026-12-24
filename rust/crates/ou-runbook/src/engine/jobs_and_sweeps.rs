@@ -383,27 +383,30 @@ impl RunbookExecutionEngine {
 
     /// `Runbook:StartScheduledRuns` — starts every enabled runbook whose `next_scheduled_run_at <= now`.
     pub async fn sweep_start_scheduled_runs(&self, now: DateTime<Utc>) -> SweeperSummary {
-        let due: Vec<(Uuid, Uuid, Option<i64>)> = self
+        let due: Vec<(Uuid, Uuid, DateTime<Utc>, Option<i64>)> = self
             .runbooks
             .read()
             .values()
-            .filter(|rb| {
-                rb.is_enabled
-                    && !rb.steps.is_empty()
-                    && rb.next_scheduled_run_at.is_some_and(|t| t <= now)
+            .filter(|rb| rb.is_enabled && !rb.steps.is_empty())
+            .filter_map(|rb| {
+                let due_at = rb.next_scheduled_run_at.filter(|at| *at <= now)?;
+                Some((rb.id, rb.project_id, due_at, rb.schedule_interval_secs))
             })
-            .map(|rb| (rb.id, rb.project_id, rb.schedule_interval_secs))
             .collect();
 
         let mut summary = SweeperSummary::default();
-        for (rb_id, project_id, interval_secs) in due {
+        for (rb_id, project_id, due_at, interval_secs) in due {
+            let scheduled_for = due_at.to_rfc3339_opts(SecondsFormat::Millis, true);
             if let Ok(exec) = self
                 .start_execution(
                     StartRunbookRequest {
                         runbook_id: rb_id,
                         project_id,
                         trigger_type: RunbookTriggerType::Schedule,
-                        trigger_details: Some("scheduled cron".to_string()),
+                        trigger_details: Some(Map::from_iter([(
+                            "scheduledFor".to_string(),
+                            json!(scheduled_for),
+                        )])),
                         inputs_body: None,
                         raw_body_len: None,
                         incident_id: None,

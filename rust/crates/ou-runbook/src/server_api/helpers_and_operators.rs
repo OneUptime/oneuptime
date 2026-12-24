@@ -737,7 +737,7 @@ pub(super) async fn handle_operator_run_runbook(
                 runbook_id,
                 project_id: principal.project_id,
                 trigger_type: crate::engine::RunbookTriggerType::Manual,
-                trigger_details: Some(format!("user:{}", principal.user_id)),
+                trigger_details: None,
                 inputs_body,
                 raw_body_len: Some(body.len()),
                 incident_id,
@@ -1083,7 +1083,10 @@ pub(super) async fn handle_webhook_post(
                 runbook_id: runbook.id,
                 project_id: runbook.project_id,
                 trigger_type: crate::engine::RunbookTriggerType::Webhook,
-                trigger_details: client.0.as_deref().map(|ip| format!("webhook:{ip}")),
+                trigger_details: client
+                    .0
+                    .as_ref()
+                    .map(|ip| Map::from_iter([("callerIp".to_string(), json!(ip))])),
                 inputs_body: parsed_inputs,
                 raw_body_len: Some(body.len()),
                 incident_id: None,

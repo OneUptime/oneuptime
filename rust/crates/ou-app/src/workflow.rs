@@ -1374,3 +1374,7 @@ mod tests {
 #[cfg(test)]
 #[path = "workflow_error_tests.rs"]
 mod workflow_error_tests;
+
+#[cfg(test)]
+#[path = "runbook_trigger_tests.rs"]
+mod runbook_trigger_tests;

@@ -283,8 +283,8 @@ impl Pass<'_> {
         };
         let asked = self.engine.worker_executor.execute_ai_step_with_trigger(
             &context,
-            run.trigger_type,
-            run.trigger_details.as_deref(),
+            run.trigger_type.as_ref(),
+            run.trigger_details.as_ref(),
             &run.step_executions[index].step,
             &run.inputs,
         );
@@ -374,7 +374,7 @@ impl Pass<'_> {
             payload: step.payload.clone(),
             secret_variable_names: step.secret_variable_names.clone(),
             inputs: Value::Object(self.run.inputs.clone()),
-            trigger: Some(self.run.trigger_type.as_str().to_string()),
+            trigger: self.run.trigger_type.clone().map(String::from),
             timeout_in_ms,
             created_at: now,
             claimed_at: None,

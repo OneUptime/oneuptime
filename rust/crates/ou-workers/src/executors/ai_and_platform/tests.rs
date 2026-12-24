@@ -2,6 +2,7 @@ use super::*;
 use crate::catalog::find_job_spec;
 use crate::execution::{DeadlineReason, JobDeadline};
 use crate::test_helpers::seed_row;
+use chrono::SecondsFormat;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use std::sync::Arc;
@@ -1503,5 +1504,67 @@ fn a_runbooks_next_run_is_read_from_its_schedule_as_its_save_reads_it() -> TestR
             "{cron} after {after}"
         );
     }
+    Ok(())
+}
+
+/// What a schedule's run says of its start is what Node's said (#16982): the time it was due, as
+/// JavaScript writes one, that it is made up for, and that it waited for the run before it.
+#[tokio::test]
+async fn a_scheduled_run_says_which_time_it_is_for() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = insert_project(&pool, "Schedules", false, false).await?;
+    let deps = test_deps(&pool);
+    let runbook = json!({
+        "name": "Back up", "isEnabled": true, "isScheduleEnabled": true,
+        "scheduleCron": "0 * * * *", "scheduleOverlapPolicy": "RunAfter",
+        "steps": [{ "id": "check", "title": "Check", "type": "Manual" }],
+    });
+    let runbook: Uuid = seed_row(&pool, &project.to_string(), "Runbook", runbook)
+        .await?
+        .parse()?;
+    let start_at = async |due: DateTime<Utc>| -> Result<u64, Box<dyn std::error::Error>> {
+        sqlx::query(r#"UPDATE "Runbook" SET "scheduleNextRunAt" = $2 WHERE "_id" = $1"#)
+            .bind(runbook)
+            .bind(due)
+            .execute(&pool)
+            .await?;
+        Ok(start_scheduled_runbooks(&deps, &JobDeadline::none()).await?)
+    };
+    // The run that was started, which is over from then on.
+    let end_run = async || -> Result<Value, Box<dyn std::error::Error>> {
+        Ok(sqlx::query_scalar(
+            r#"UPDATE "RunbookExecution" SET "status" = 'Completed'
+               WHERE "status" = 'Scheduled' RETURNING "triggerDetails""#,
+        )
+        .fetch_one(&pool)
+        .await?)
+    };
+    let written = |time: DateTime<Utc>| time.to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    let on_time = Utc::now() - ChronoDuration::seconds(30);
+    assert_eq!(start_at(on_time).await?, 1);
+    // The next is due while that one is at work, and starts once it is over.
+    let next = Utc::now() - ChronoDuration::seconds(10);
+    assert_eq!(start_at(next).await?, 0);
+    assert_eq!(
+        end_run().await?,
+        json!({ "scheduledFor": written(on_time) })
+    );
+    assert_eq!(
+        start_scheduled_runbooks(&deps, &JobDeadline::none()).await?,
+        1
+    );
+    assert_eq!(
+        end_run().await?,
+        json!({ "scheduledFor": written(next), "waitedForPreviousRun": true })
+    );
+    // One that was due while no server was there.
+    let missed = Utc::now() - ChronoDuration::minutes(30);
+    assert_eq!(start_at(missed).await?, 1);
+    assert_eq!(
+        end_run().await?,
+        json!({ "scheduledFor": written(missed), "isCatchUp": true })
+    );
     Ok(())
 }
