@@ -44,6 +44,7 @@ use uuid::Uuid;
 use crate::router_support::{
     delete_with_headers, post_json, router, send, FakeProvider, TestAuthFixture, TestResult,
 };
+use crate::slack_teams_home_and_bot_posts_pg::save_all_notes;
 
 const BOT_APP_ID: &str = "11111111-2222-3333-4444-555555555555";
 const TEAMS_TENANT: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -354,7 +355,7 @@ async fn teams_message_reaction_webhook_does_not_create_bogus_or_duplicate_notes
     );
     assert_eq!(public_after_webhook, 0);
 
-    // 2. Run MicrosoftTeamsReactionNotes::sync_all_projects — saves exactly 1 private and 1 public note with real text.
+    // 2. Read the channels as the job does: exactly 1 private and 1 public note are saved, with real text.
     let mut teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
     teams_client.sign_in_origin_override = Some(mock_base.clone());
     teams_client.graph_origin_override = Some(mock_base.clone());
@@ -374,11 +375,11 @@ async fn teams_message_reaction_webhook_does_not_create_bogus_or_duplicate_notes
         "https://oneuptime.com/dashboard",
         "OneUptime",
     );
-    let first_saved = sync.sync_all_projects(|| true).await?;
+    let first_saved = save_all_notes(&sync).await?;
     assert_eq!(first_saved, 2);
 
     // Second pass produces zero duplicates.
-    let second_saved = sync.sync_all_projects(|| true).await?;
+    let second_saved = save_all_notes(&sync).await?;
     assert_eq!(second_saved, 0);
 
     let private_rows: Vec<(String, Option<String>)> = sqlx::query_as(
