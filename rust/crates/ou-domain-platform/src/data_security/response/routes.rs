@@ -1,6 +1,6 @@
 //! HTTP routes for Data Security store response actions and issue containment:
 //!
-//! - `POST /data-store/{id}/response-actions` (`DS_READ`)
+//! - `POST /data-store/{id}/response-actions` (`DS_READ_BY_KEY`)
 //! - `POST /data-store/{id}/respond` (`DS_OPERATE`)
 //! - `POST /data-security-issue/{id}/containment` (`DS_READ_ISSUES`)
 
@@ -9,7 +9,7 @@ use super::containment::read_issue_containment;
 use super::service::{get_availability, run, RunResponseInput};
 use super::ResponseOutcome;
 use crate::data_security::ai::proposal_actions::Press;
-use crate::security_data::{DS_OPERATE, DS_READ, DS_READ_ISSUES};
+use crate::security_data::{DS_OPERATE, DS_READ_BY_KEY, DS_READ_ISSUES};
 use crate::served_route::{route, Call};
 use crate::state::PlatformDomainState;
 use axum::routing::post;
@@ -158,7 +158,7 @@ pub(crate) async fn respond(
 route!(
     /// `POST /data-store/{id}/response-actions`: which response actions the store can take now.
     read_response_actions,
-    DS_READ,
+    DS_READ_BY_KEY,
     |call| {
         let store_id = call.path_id("Not found.")?;
         read_store_for_caller(&call, store_id).await?;

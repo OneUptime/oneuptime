@@ -817,10 +817,13 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             unavailable(STORE_UNAVAILABLE),
             unavailable(STORE_UNAVAILABLE),
         ),
-        for_members(
-            "/api/data-security-custom-data-type/draft-with-ai",
-            Some("Describing a data type takes a role that can create data types."),
-            STORE_UNAVAILABLE,
+        Route::post("/api/data-security-custom-data-type/draft-with-ai").answers(
+            unavailable(STORE_UNAVAILABLE),
+            sign_in_required(),
+            not_authorized("Describing a data type takes a role that can create data types."),
+            not_authorized(
+                "This takes a signed-in person of the project, not an API key. Do it in the dashboard.",
+            ),
         ),
         Route::get(format!("/api/data-observability/data-products/{id}/badge?token=t")).answers(
             Answer::Text(StatusCode::INTERNAL_SERVER_ERROR, STORE_UNAVAILABLE.to_string()),

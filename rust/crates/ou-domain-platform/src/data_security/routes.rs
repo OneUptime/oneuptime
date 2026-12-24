@@ -34,7 +34,8 @@ use super::scan_now::{scan_now_refusal, ScanFacts, ScanProbe};
 use super::similar_findings::{apply_to_similar, list_similar};
 use super::store_change_access::{assert_may_change, STORE_RECORD_CHANGE_REFUSED_MESSAGE};
 use crate::security_data::{
-    DESCRIBE_DATA_TYPE, DS_OPERATE, DS_READ, DS_READ_ISSUES, DS_SIMILAR, DS_WORK_ISSUES,
+    DESCRIBE_DATA_TYPE, DS_OPERATE, DS_OPERATE_BY_KEY, DS_READ, DS_READ_BY_KEY, DS_READ_ISSUES,
+    DS_SIMILAR, DS_WORK_ISSUES,
 };
 use crate::security_data_hooks::compliance_catalog::is_data_store_resource_kind;
 use crate::served_route::{ai_route, route, Call};
@@ -91,7 +92,7 @@ async fn assert_updatable_store(call: &Call, store_id: Uuid) -> Result<(), DbErr
 route!(
     /// `POST /data-security/overview`.
     read_overview,
-    DS_READ,
+    DS_READ_BY_KEY,
     |call| {
         // The reader's zone, which the page sends: the issue trend counts the reader's days.
         let timezone = call.body.get("timezone").and_then(Value::as_str);
@@ -166,7 +167,7 @@ route!(
     /// scheduled scan. Only what a claim would hand out is scanned: never a store whose scanning a
     /// person turned off, nor one nothing will scan.
     scan_store_now,
-    DS_OPERATE,
+    DS_OPERATE_BY_KEY,
     |call| {
         call.assert_may_use(TrialHeldBackFeature::DataSecurityScans)
             .await?;
@@ -196,7 +197,7 @@ route!(
     /// `POST /data-store/:id/check-now`: reads the store's cloud connection (scoped to the
     /// store's AWS account when applicable) and runs the project's checks now.
     check_store_now,
-    DS_OPERATE,
+    DS_OPERATE_BY_KEY,
     |call| {
         let id = call.path_id("Not found.")?;
         assert_updatable_store(&call, id).await?;
@@ -237,7 +238,7 @@ route!(
     /// its page (`getDeclaredStore`) - what it holds, why, for how long and who can read it. The
     /// store is read as the caller: one they may not read is one they are not told of.
     read_declared_store,
-    DS_READ,
+    DS_READ_BY_KEY,
     |call| {
         let id = call.path_id("Not found.")?;
         let table = find_table("DataStore")
@@ -284,7 +285,7 @@ route!(
     /// processing, of the stores the caller may read - or one of them, `{ dataStoreId }`, with
     /// the facts its drafts rest on.
     read_record_of_processing,
-    DS_READ,
+    DS_READ_BY_KEY,
     |call| {
         let data_store_id = call
             .body
@@ -357,7 +358,7 @@ route!(
     /// their open issues, less what each store's resource turned off - and, for the reader, why
     /// and by whom, each resource named as they may see it (#9629).
     read_compliance,
-    DS_READ,
+    DS_READ_BY_KEY,
     |call| {
         ResourceCompliance {
             service: &call.service,
@@ -373,7 +374,7 @@ route!(
     /// and Compliance pages show, and the ones whose compliance it owns. The resource is read as
     /// the caller: one they may not read is not found.
     read_resource_scope,
-    DS_READ,
+    DS_READ_BY_KEY,
     |call| {
         let resource = resource_of(&call.body)?;
         ResourceCompliance {
@@ -391,7 +392,7 @@ route!(
     /// scored over its stores, with what is turned off where its compliance is set. The resource
     /// is read as the caller: one they may not read is not found.
     read_resource_compliance,
-    DS_READ,
+    DS_READ_BY_KEY,
     |call| {
         let resource = resource_of(&call.body)?;
         ResourceCompliance {
