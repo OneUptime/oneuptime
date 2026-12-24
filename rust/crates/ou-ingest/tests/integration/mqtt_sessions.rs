@@ -6,7 +6,7 @@ use ou_ingest::auth::{
     IoTDeviceCredential, MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState,
 };
 use ou_ingest::secondary::{self, MqttBroker, MqttPacket, MQTT_CONNACK_ACCEPTED};
-use serde_json::Value;
+use serde_json::{json, Value};
 use socket2::{Domain, Socket, Type};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -436,5 +436,51 @@ async fn a_reading_says_that_its_device_is_up() -> TestResult {
             assert_eq!(row["attributes"]["zone"], "north");
         }
     }
+    Ok(())
+}
+
+/// Whose a reading is, its topic says, whoever signed in, and nothing in the reading changes it.
+#[tokio::test]
+async fn a_reading_is_of_the_device_of_its_topic_whatever_it_says() -> TestResult {
+    let server = Server::start(LONG).await?;
+    let attributes = json!({
+        "device.id": "pump-9",
+        " device.id ": "pump-9",
+        "resource.iot.fleet.name": "another",
+        "resource.service.name": "another",
+        " zone ": " north ",
+        "note": "n".repeat(300),
+        "n".repeat(300): "a name that is too long",
+    });
+    for (device, credentials) in [("pump-1", KEY), ("pump-2", DEVICE)] {
+        let mut client = server.reach(Way::Tcp).await?;
+        let sign_in = sign_in(device, credentials, 60);
+        assert_eq!(client.ask(&sign_in).await?, Some(ACCEPTED));
+        for (about, payload) in [
+            (
+                "telemetry",
+                json!({ "temp": 21.5, "attributes": attributes }),
+            ),
+            (
+                "metrics/temp",
+                json!({ "value": 21.5, "attributes": attributes }),
+            ),
+        ] {
+            let publish = publish(device, about, &payload.to_string());
+            assert_eq!(client.ask(&publish).await?, Some(TAKEN));
+        }
+        let rows = server.rows(device);
+        assert_eq!(rows.len(), 4, "a reading and that the device is up, twice");
+        for row in rows {
+            let of = |name: &str| row["attributes"][name].clone();
+            assert_eq!(of("resource.iot.fleet.name"), "plant");
+            assert_eq!(of("resource.service.name"), "iot/plant");
+            assert_eq!(of("zone"), "north");
+            assert_eq!(of("note"), "n".repeat(256));
+            let names = row["attributes"].as_object().ok_or("attributes")?;
+            assert!(names.keys().all(|name| name.len() <= 256));
+        }
+    }
+    assert!(server.rows("pump-9").is_empty());
     Ok(())
 }
