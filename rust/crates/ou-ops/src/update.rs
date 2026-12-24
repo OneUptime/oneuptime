@@ -15,6 +15,7 @@ use clap::Args;
 use crate::backup::{self, BackupArgs};
 use crate::compose::{compose, words};
 use crate::console::{listed, Console, OK, STOP, WARN};
+use crate::doctor::services::compose_check_of;
 use crate::files::{not_written_reason_of, rewrite_config, unreadable_finding_of};
 use crate::install::{Context, Install};
 use crate::runner::{Command, Output, Runner};
@@ -841,7 +842,7 @@ fn pull_and_restart_stack(
         }
     }
 
-    if !connection_pooler_is_usable(reloaded, runner, console) {
+    if !datastores_are_usable(reloaded, runner, console) {
         return false;
     }
 
@@ -864,16 +865,39 @@ fn pull_and_restart_stack(
     true
 }
 
-/// Whether the release just pulled can use the PostgreSQL that is not Compose's own, asked by a
-/// one-off container while the release before it still runs (`CheckConnectionPooler.js`, #17259).
-/// Only a pooler that keeps no prepared statements stops the update: the server waits for the rest.
-fn connection_pooler_is_usable(
+/// What turns TLS to a datastore on, when it is set and not false.
+const TLS_SETTINGS: [&str; 13] = [
+    "DATABASE_SSL_ENABLED",
+    "DATABASE_SSL_CA",
+    "DATABASE_SSL_CERT",
+    "VALKEY_TLS_ENABLED",
+    "VALKEY_TLS_CA",
+    "VALKEY_TLS_CERT",
+    "REDIS_TLS_ENABLED",
+    "REDIS_TLS_CA",
+    "REDIS_TLS_CERT",
+    "CLICKHOUSE_IS_HOST_HTTPS",
+    "CLICKHOUSE_TLS_ENABLED",
+    "CLICKHOUSE_TLS_CA",
+    "CLICKHOUSE_TLS_CERT",
+];
+
+/// Whether the release just pulled can use the datastores, asked by a one-off container while the
+/// release before it still runs (`CheckConnectionPooler.js`): with a PostgreSQL that is not
+/// Compose's own, or TLS to one of them. A pooler that keeps no prepared statements (#17259) stops
+/// the update, and a certificate the release refuses (#17370). The server waits for the rest.
+fn datastores_are_usable(
     install: &Install,
     runner: &dyn Runner,
     console: &mut Console<'_>,
 ) -> bool {
     let host = install.env.or("DATABASE_HOST", "postgres");
-    if ["postgres", "pgbouncer"].contains(&host.trim().to_lowercase().as_str()) {
+    let is_bundled = ["postgres", "pgbouncer"].contains(&host.trim().to_lowercase().as_str());
+    let has_tls = TLS_SETTINGS.iter().any(|name| {
+        let value = install.env.or(name, "").trim().to_lowercase();
+        !value.is_empty() && value != "false"
+    });
+    if is_bundled && !has_tls {
         return true;
     }
     let ask = |args: &[&str]| runner.run(&compose(&install.folder, &install.env, &words(args)));
@@ -889,15 +913,23 @@ fn connection_pooler_is_usable(
         "migrate",
         "--check-connection",
     ]);
-    let loses = |said: &str| said.contains("does not keep prepared statements");
-    if !loses(&asked.stdout) && !loses(&asked.stderr) {
-        return true;
+    let said = || asked.stdout.lines().chain(asked.stderr.lines());
+    let mut refused: Vec<String> = said()
+        .filter(|line| line.starts_with("could not use ") && line.contains(": TLS failed: "))
+        .map(|line| format!("This release {}", compose_check_of(line.trim_end())))
+        .collect();
+    if said().any(|line| line.contains("does not keep prepared statements")) {
+        refused.push(format!(
+            "The connection pooler at {host}:{} (DATABASE_HOST in {CONFIG_FILE}) does not keep prepared statements, so this release cannot start behind it. Set max_prepared_statements to 200 in PgBouncer (1.21 or later), or point DATABASE_HOST and DATABASE_PORT at PostgreSQL itself.",
+            install.env.or("DATABASE_PORT", "5432")
+        ));
     }
-    console.say(&format!(
-        "  {STOP} The connection pooler at {host}:{} (DATABASE_HOST in {CONFIG_FILE}) does not keep prepared statements, so this release cannot start behind it. Set max_prepared_statements to 200 in PgBouncer (1.21 or later), or point DATABASE_HOST and DATABASE_PORT at PostgreSQL itself, then run oneuptime update again. The release that runs was left running.",
-        install.env.or("DATABASE_PORT", "5432")
-    ));
-    false
+    for why in &refused {
+        console.say(&format!(
+            "  {STOP} {why} Then run oneuptime update again. The release that runs was left running."
+        ));
+    }
+    refused.is_empty()
 }
 
 /// Runs `oneuptime update`; returns exit code (`0` ok, `1` stopped/failed).

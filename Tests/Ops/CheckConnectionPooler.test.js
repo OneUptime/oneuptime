@@ -4,7 +4,8 @@
  * Scripts/Install/CheckConnectionPooler.js, a step of `npm start` before
  * Compose replaces anything (#17259): the Rust server cannot start behind a
  * connection pooler that does not keep prepared statements, where the
- * Node.js release before it ran, so an update asks first.
+ * Node.js release before it ran, nor while it refuses the certificate of a
+ * datastore (#17370), so an update asks first.
  */
 
 const fs = require("fs");
@@ -22,6 +23,10 @@ const ASK_RUNNING = "docker compose ps --quiet app";
 const ASK_POOLER = ["docker"].concat(CHECK_COMMAND).join(" ");
 const POOLED =
   "DATABASE_HOST=pooler.example.com\nDATABASE_PORT=6432\nHOST=oneuptime.example.com\n";
+const EXPIRED =
+  "could not use Valkey at valkey.example.com:6380: TLS failed: its certificate has expired (CERT_HAS_EXPIRED). Check the dates of Valkey's certificate, and renew it if this server's clock is right.";
+const NOT_SIGNED =
+  "could not use ClickHouse at clickhouse.example.com:8443: TLS failed: no CA this server trusts signed its certificate (UNABLE_TO_VERIFY_LEAF_SIGNATURE). Check CLICKHOUSE_TLS_CA in config.env (Helm: externalClickhouse.tls.ca): it has to hold the CA that signed ClickHouse's certificate, or that certificate itself if it is self-signed.";
 const REFUSED = {
   status: 1,
   stdout: "",
@@ -78,11 +83,62 @@ describe("npm start asks before it replaces a release that runs", () => {
     expect(result.text).toContain("The release that runs was left running.");
   });
 
+  test("a certificate this release refuses stops it, each with what to set", () => {
+    const result = check(
+      "DATABASE_HOST=postgres\nVALKEY_TLS_ENABLED=true\nHOST=oneuptime.example.com\n",
+      {
+        asked: {
+          status: 1,
+          stdout: "",
+          stderr: ` Container oneuptime-app-run Created\n${NOT_SIGNED}\n${EXPIRED}\n`,
+        },
+      },
+    );
+
+    expect(result.goesOn).toBe(false);
+    expect(result.calls).toEqual([ASK_RUNNING, ASK_POOLER]);
+    expect(result.text.split("\n")).toEqual([
+      // As Compose reads it: without the Helm chart's names.
+      "  ✗ This release could not use ClickHouse at clickhouse.example.com:8443: TLS failed: no CA this server trusts signed its certificate (UNABLE_TO_VERIFY_LEAF_SIGNATURE). Check CLICKHOUSE_TLS_CA in config.env: it has to hold the CA that signed ClickHouse's certificate, or that certificate itself if it is self-signed. Then run npm start. The release that runs was left running.",
+      "  ✗ This release could not use Valkey at valkey.example.com:6380: TLS failed: its certificate has expired (CERT_HAS_EXPIRED). Check the dates of Valkey's certificate, and renew it if this server's clock is right. Then run npm start. The release that runs was left running.",
+    ]);
+  });
+
+  test.each([
+    ["DATABASE_SSL_ENABLED=true", true],
+    ["DATABASE_SSL_CA=-----BEGIN CERTIFICATE-----", true],
+    ["VALKEY_TLS_CA=-----BEGIN CERTIFICATE-----", true],
+    ["REDIS_TLS_ENABLED=true", true],
+    ["CLICKHOUSE_IS_HOST_HTTPS=true", true],
+    ["CLICKHOUSE_TLS_CERT=-----BEGIN CERTIFICATE-----", true],
+    // As config.example.env has them, with no TLS.
+    [
+      "DATABASE_SSL_REJECT_UNAUTHORIZED=true\nDATABASE_SSL_ENABLED=\nVALKEY_TLS_ENABLED=false",
+      false,
+    ],
+  ])("with %s, Compose's own datastores are asked: %s", (setting, asked) => {
+    const result = check(
+      `DATABASE_HOST=postgres\n${setting}\nHOST=oneuptime.example.com\n`,
+      { asked: { status: 0, stdout: '{"postgres":"ok"}', stderr: "" } },
+    );
+
+    expect(result.goesOn).toBe(true);
+    expect(result.calls).toEqual(asked ? [ASK_RUNNING, ASK_POOLER] : []);
+  });
+
   test.each([
     ["one that keeps them", { status: 0, stdout: '{"postgres":"ok"}' }],
     [
       "a PostgreSQL that is away",
       { status: 1, stderr: "could not use PostgreSQL: connection refused" },
+    ],
+    [
+      "one that hung up during the TLS handshake",
+      {
+        status: 1,
+        stderr:
+          "could not use PostgreSQL at db.example.com:5432 (DATABASE_HOST, DATABASE_PORT): the connection was closed during the TLS handshake (ECONNRESET)",
+      },
     ],
     [
       "an image that does not know the question",
@@ -124,10 +180,16 @@ describe("npm start asks before it replaces a release that runs", () => {
 
   test("it knows the answer by the server's own words", () => {
     // Said by the server, and read by oneuptime update as by this step.
-    for (const file of ["ou-db-pg/src/pooler.rs", "ou-ops/src/update.rs"]) {
+    for (const [file, words] of [
+      ["crates/ou-db-pg/src/pooler.rs", LOST_STATEMENTS],
+      ["crates/ou-ops/src/update.rs", LOST_STATEMENTS],
+      ["crates/ou-admin/src/datastore_failure.rs", '"TLS failed: '],
+      ["bins/oneuptime/src/datastores.rs", '"could not use {} at {target}: '],
+      ["crates/ou-ops/src/update.rs", '"could not use "'],
+    ]) {
       expect(
-        fs.readFileSync(path.join(REPO_ROOT, "rust/crates", file), "utf8"),
-      ).toContain(LOST_STATEMENTS);
+        fs.readFileSync(path.join(REPO_ROOT, "rust", file), "utf8"),
+      ).toContain(words);
     }
   });
 });
