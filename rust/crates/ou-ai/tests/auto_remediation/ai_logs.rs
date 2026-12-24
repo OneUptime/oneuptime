@@ -53,7 +53,7 @@ impl LlmCompletionBackend for Provider {
 
 impl World {
     /// The project's records, as the API reads them.
-    fn records(&self) -> TestResult<Arc<PgService>> {
+    pub(crate) fn records(&self) -> TestResult<Arc<PgService>> {
         let mut hooks = PgHookRegistry::new();
         register_model_hooks(&mut hooks, &ServerProductsSource::default())?;
         Ok(Arc::new(PgService::new(
@@ -65,8 +65,12 @@ impl World {
         )))
     }
 
-    /// The server's AI service, which writes the AI Logs, with [`Provider`] behind it.
-    fn ai_service(&self, records: &Arc<PgService>) -> Arc<AiService> {
+    /// The server's AI service, which writes the AI Logs, with `provider` behind it.
+    pub(crate) fn ai_service(
+        &self,
+        records: &Arc<PgService>,
+        provider: Arc<dyn LlmCompletionBackend>,
+    ) -> Arc<AiService> {
         let store = Arc::new(PgAiStore::new(self.pool.clone(), Arc::clone(records)));
         Arc::new(AiService::new(
             store.clone(),
@@ -80,12 +84,12 @@ impl World {
                 false,
             ),
             AiBilling::new(store, RechargeGuard::without_valkey(), false, None),
-            Arc::new(Provider),
+            provider,
         ))
     }
 
     /// An investigation of the incident, waiting for its turn.
-    async fn queued_investigation(&self) -> TestResult<Uuid> {
+    pub(crate) async fn queued_investigation(&self) -> TestResult<Uuid> {
         Ok(sqlx::query_scalar(
             r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "triggeredByIncidentId")
                VALUES (1, $1, 'Investigation', 'Queued', $2) RETURNING "_id""#,
@@ -130,7 +134,7 @@ async fn who_reads_ai_logs_but_no_incidents_reads_nothing_an_investigation_or_a_
     let investigation = world.queued_investigation().await?;
 
     let records = world.records()?;
-    let ai = world.ai_service(&records);
+    let ai = world.ai_service(&records, Arc::new(Provider));
     for run in [investigation, fix] {
         world.work(run, &ai).await?;
     }
