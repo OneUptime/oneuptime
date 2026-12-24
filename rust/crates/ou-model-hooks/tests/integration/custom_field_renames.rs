@@ -5,14 +5,15 @@
 use crate::support::{refusal, TestResult, World};
 use ou_db_pg::DbError;
 use serde_json::{json, Value};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
 use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
 use std::time::Duration;
 use uuid::Uuid;
 
 /// Every kind of custom field, the tables that keep its values, and a list whose saved views name
 /// its fields, where one does.
-const KINDS: [(&str, &[&str], Option<&str>); 11] = [
+pub const KINDS: [(&str, &[&str], Option<&str>); 11] = [
     (
         "IncidentCustomField",
         &["Incident", "IncidentTemplate"],
@@ -66,14 +67,15 @@ const PLACES: [&str; 8] = [
 ];
 
 /// A world whose records are quickly made.
-struct Records {
-    world: World,
+pub struct Records {
+    pub world: World,
     places: HashMap<&'static str, Uuid>,
-    elsewhere: Uuid,
+    /// Another project.
+    pub elsewhere: Uuid,
 }
 
 impl Records {
-    async fn new() -> TestResult<Option<Self>> {
+    pub async fn new() -> TestResult<Option<Self>> {
         let Some(world) = World::new().await? else {
             return Ok(None);
         };
@@ -101,7 +103,7 @@ impl Records {
 
     /// A record of `table` with `custom_fields`, changed last at [`CHANGED_AT`] in its third
     /// version.
-    async fn add(&self, table: &str, project: Uuid, custom_fields: &Value) -> TestResult<Uuid> {
+    pub async fn add(&self, table: &str, project: Uuid, custom_fields: &Value) -> TestResult<Uuid> {
         let slug = Uuid::new_v4().to_string();
         let mut row = match table {
             "Incident" => json!({
@@ -147,41 +149,63 @@ impl Records {
         };
         row["projectId"] = json!(project);
         let id = self.world.insert(table, row).await?;
-        let stamp = format!(
-            r#"UPDATE "{table}" SET "customFields" = $2, "version" = 3,
-                 "updatedAt" = $3::text::timestamptz WHERE "_id" = $1"#
-        );
-        sqlx::query(AssertSqlSafe(stamp))
+        let holds = format!(r#"UPDATE "{table}" SET "customFields" = $2 WHERE "_id" = $1"#);
+        sqlx::query(AssertSqlSafe(holds))
             .bind(id)
             .bind(Some(custom_fields).filter(|fields| !fields.is_null()))
-            .bind(CHANGED_AT)
             .execute(&self.world.pool)
             .await?;
+        self.date(table, id).await?;
         Ok(id)
     }
 
-    /// A saved view of `list` with the column and the chip of the field `name`.
-    async fn save_view(&self, list: &str, project: Uuid, name: &str) -> TestResult<Uuid> {
-        let mut view = view_of(name);
+    /// Dates the last change of a row to [`CHANGED_AT`], in its third version.
+    pub async fn date(&self, table: &str, id: Uuid) -> TestResult {
+        let date = format!(
+            r#"UPDATE "{table}" SET "version" = 3, "updatedAt" = $2::text::timestamptz
+               WHERE "_id" = $1"#
+        );
+        sqlx::query(AssertSqlSafe(date))
+            .bind(id)
+            .bind(CHANGED_AT)
+            .execute(&self.world.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// A saved view of `list` that keeps `view`.
+    pub async fn save_view(&self, list: &str, project: Uuid, mut view: Value) -> TestResult<Uuid> {
         view["name"] = json!("By impact");
         view["tableId"] = json!(list);
         view["projectId"] = json!(project);
         view["itemsOnPage"] = json!(10);
         view["sort"] = json!({});
         let id = self.world.insert("TableView", view).await?;
-        sqlx::query(
-            r#"UPDATE "TableView" SET "version" = 3, "updatedAt" = $2::text::timestamptz
-               WHERE "_id" = $1"#,
-        )
-        .bind(id)
-        .bind(CHANGED_AT)
-        .execute(&self.world.pool)
-        .await?;
+        self.date("TableView", id).await?;
         Ok(id)
     }
 
+    /// What `write` answers while `table` has no `column`.
+    pub async fn without_column<T>(
+        &self,
+        table: &str,
+        column: &str,
+        write: impl Future<Output = T>,
+    ) -> TestResult<T> {
+        let call_it = |from: &str, to: &str| {
+            sqlx::query(AssertSqlSafe(format!(
+                r#"ALTER TABLE "{table}" RENAME COLUMN "{from}" TO "{to}""#
+            )))
+            .execute(&self.world.pool)
+        };
+        call_it(column, "hidden").await?;
+        let answer = write.await;
+        call_it("hidden", column).await?;
+        Ok(answer)
+    }
+
     /// The record, which nobody has changed since it was made.
-    async fn untouched(&self, table: &str, id: Uuid) -> TestResult<Value> {
+    pub async fn untouched(&self, table: &str, id: Uuid) -> TestResult<Value> {
         let row = self.world.row(table, id).await?;
         assert_eq!(row["version"], json!(3), "{table}");
         assert_eq!(row["updatedAt"], json!(CHANGED_AT), "{table}");
@@ -201,6 +225,24 @@ impl Records {
             .update(fields, &[field], json!({"name": name}), &owner)
             .await
     }
+}
+
+/// Commits `first` as soon as somebody waits for what it holds.
+pub async fn commit_once_waited_for(pool: &PgPool, first: Transaction<'_, Postgres>) -> TestResult {
+    for _ in 0..250 {
+        let is_somebody_waiting: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE "datname" = current_database() AND "wait_event_type" = 'Lock')"#,
+        )
+        .fetch_one(pool)
+        .await?;
+        if is_somebody_waiting {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    first.commit().await?;
+    Ok(())
 }
 
 /// What a saved view keeps of a list that shows the field `name` and filters by it.
@@ -261,14 +303,18 @@ async fn a_renamed_field_of_any_kind_takes_its_values_along() -> TestResult {
         }
         let mut views = Vec::new();
         if let Some(list) = list {
-            views.push(records.save_view(list, project, "Impact").await?);
+            views.push(records.save_view(list, project, view_of("Impact")).await?);
         }
         let other_views = [
             records
-                .save_view("workflows-table", project, "Impact")
+                .save_view("workflows-table", project, view_of("Impact"))
                 .await?,
             records
-                .save_view(list.unwrap_or("service-table"), records.elsewhere, "Impact")
+                .save_view(
+                    list.unwrap_or("service-table"),
+                    records.elsewhere,
+                    view_of("Impact"),
+                )
                 .await?,
         ];
 
@@ -335,7 +381,7 @@ async fn a_field_whose_values_cannot_move_keeps_its_name() -> TestResult {
     let incident = records.add("Incident", world.project, &bag).await?;
     let template = records.add("IncidentTemplate", world.project, &bag).await?;
     let view = records
-        .save_view("all-incidents-table", world.project, "Impact")
+        .save_view("all-incidents-table", world.project, view_of("Impact"))
         .await?;
 
     // The incidents move first; then their templates cannot, or the saved views.
@@ -343,15 +389,8 @@ async fn a_field_whose_values_cannot_move_keeps_its_name() -> TestResult {
         ("IncidentTemplate", "customFields"),
         ("TableView", "facets"),
     ] {
-        let hide = |from: &str, to: &str| {
-            sqlx::query(AssertSqlSafe(format!(
-                r#"ALTER TABLE "{table}" RENAME COLUMN "{from}" TO "{to}""#
-            )))
-            .execute(&world.pool)
-        };
-        hide(column, "hidden").await?;
-        let failed = records.rename(fields, impact, "Business Impact").await;
-        hide("hidden", column).await?;
+        let rename = records.rename(fields, impact, "Business Impact");
+        let failed = records.without_column(table, column, rename).await?;
         assert_eq!(
             failed,
             Err(DbError::ServiceUnavailable(
@@ -400,24 +439,11 @@ async fn a_field_renamed_twice_at_once_keeps_its_values() -> TestResult {
     ] {
         sqlx::query(write).bind(id).execute(&mut *first).await?;
     }
-    let let_go = async {
-        for _ in 0..250 {
-            let is_second_waiting: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                     WHERE "datname" = current_database() AND "wait_event_type" = 'Lock')"#,
-            )
-            .fetch_one(&world.pool)
-            .await?;
-            if is_second_waiting {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        first.commit().await?;
-        TestResult::Ok(())
-    };
-    let (second, let_go) = tokio::join!(records.rename(fields, tier, "Service level"), let_go);
-    let_go?;
+    let (second, first) = tokio::join!(
+        records.rename(fields, tier, "Service level"),
+        commit_once_waited_for(&world.pool, first)
+    );
+    first?;
     assert_eq!(second?, 1);
 
     assert_eq!(world.row(fields, tier).await?["name"], "Service level");
