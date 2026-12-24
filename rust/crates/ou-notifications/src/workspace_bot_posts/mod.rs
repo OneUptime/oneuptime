@@ -1419,7 +1419,15 @@ impl WorkspaceBotPosts {
         let images = if channels.is_empty() {
             HashMap::new()
         } else {
-            self.upload_slack_images(token, post.blocks).await
+            let texts: Vec<&str> = post
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    PostBlock::Markdown(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            self.slack.upload_images_in(token, &texts).await
         };
         let blocks = if images.is_empty() {
             without_images.clone()
@@ -1493,35 +1501,6 @@ impl WorkspaceBotPosts {
             }
         }
         Ok(response)
-    }
-
-    /// Gives Slack the images a message's Markdown holds, for its blocks to show: the file of each,
-    /// by its data. One Slack does not take is its alt text.
-    async fn upload_slack_images(
-        &self,
-        token: &str,
-        blocks: &[PostBlock],
-    ) -> HashMap<String, String> {
-        let images: Vec<ChatMarkdownPiece> = blocks
-            .iter()
-            .filter_map(|block| match block {
-                PostBlock::Markdown(text) => Some(ChatInlineImages::split(text).pieces),
-                _ => None,
-            })
-            .flatten()
-            .filter(|piece| matches!(piece, ChatMarkdownPiece::Image(_)))
-            .collect();
-        if images.is_empty() {
-            return HashMap::new();
-        }
-        let images: Vec<_> = images
-            .iter()
-            .filter_map(|piece| match piece {
-                ChatMarkdownPiece::Image(shown) => Some((&shown.image, shown.alt_text.as_str())),
-                ChatMarkdownPiece::Markdown(_) => None,
-            })
-            .collect();
-        self.slack.upload_inline_images(token, &images).await
     }
 
     /// Posts blocks in a channel, joining it first when the bot is not in it: in one message,

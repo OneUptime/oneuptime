@@ -6,9 +6,10 @@
 //! ([`SlackChannelNames`]).
 
 use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_markdown::ChatInlineImages;
 use ou_notifications::slack::{
-    BuiltSlackBlocks, NamedSlackChannel, SlackChannelNames, SlackClient, SlackError,
-    SlackPostResult,
+    build_slack_blocks, BuiltSlackBlocks, NamedSlackChannel, SlackBlockInput, SlackChannelNames,
+    SlackClient, SlackError, SlackPostResult,
 };
 use ou_notifications::workspace_refusal::{channel_not_found_reason, describe_slack_error};
 use ou_notifications::workspace_user_groups::organization::{
@@ -30,6 +31,20 @@ fn is_channel_id(target: &str) -> bool {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
 }
 
+/// What is posted in a channel.
+pub(crate) enum SlackMessage<'a> {
+    /// Markdown, with the pictures in it shown where they are.
+    Markdown(&'a str),
+    /// Blocks as they are, and what a notification says of them.
+    Blocks(&'a [Value], &'a str),
+}
+
+/// A message as it is sent, and what a notification says of it.
+struct ReadyMessage {
+    built: BuiltSlackBlocks,
+    text: String,
+}
+
 /// A project's connection to Slack, to post through as its bot.
 pub(crate) struct ConnectedSlack<'a> {
     pub(crate) slack: &'a SlackClient,
@@ -45,21 +60,22 @@ impl ConnectedSlack<'_> {
     pub(crate) async fn post(
         &self,
         target: &str,
-        text: &str,
-        built: &BuiltSlackBlocks,
+        message: &SlackMessage<'_>,
     ) -> Result<SlackPostResult, String> {
         let channel = target.trim().trim_start_matches('#').trim();
         if channel.is_empty() {
             return Err("Connected Slack Channel cannot be empty.".to_owned());
         }
         let posted = if is_channel_id(channel) {
-            self.post_in(channel, text, built).await
+            let ready = self.ready(message).await;
+            self.post_in(channel, &ready).await
         } else {
             let not_found = || channel_not_found_reason(WorkspaceType::Slack, channel);
             let refused = |error: SlackError| describe_slack_error(&error);
             let found = self.find_channel(channel).await.map_err(refused)?;
             let found = found.ok_or_else(not_found)?;
-            match self.post_in(&found.id, text, built).await {
+            let ready = self.ready(message).await;
+            match self.post_in(&found.id, &ready).await {
                 Err(SlackError::Api { code, .. })
                     if found.was_kept && code == "channel_not_found" =>
                 {
@@ -71,7 +87,7 @@ impl ConnectedSlack<'_> {
                         .await
                         .map_err(refused)?
                         .ok_or_else(not_found)?;
-                    self.post_in(&found.id, text, built).await
+                    self.post_in(&found.id, &ready).await
                 }
                 posted => posted,
             }
@@ -79,12 +95,34 @@ impl ConnectedSlack<'_> {
         posted.map_err(|error| describe_slack_error(&error))
     }
 
+    /// A message as it is sent, once Slack was given the pictures in it. One that Slack does not
+    /// take is its name.
+    async fn ready(&self, message: &SlackMessage<'_>) -> ReadyMessage {
+        match *message {
+            SlackMessage::Markdown(markdown) => {
+                let token = &self.auth.auth_token;
+                let images = self.slack.upload_images_in(token, &[markdown]).await;
+                let blocks = [SlackBlockInput::Markdown(markdown.to_owned())];
+                ReadyMessage {
+                    built: build_slack_blocks(&blocks, &images, false),
+                    text: ChatInlineImages::to_text(markdown),
+                }
+            }
+            SlackMessage::Blocks(blocks, text) => ReadyMessage {
+                built: BuiltSlackBlocks {
+                    blocks: blocks.to_vec(),
+                    blocks_without_images: blocks.to_vec(),
+                },
+                text: text.to_owned(),
+            },
+        }
+    }
+
     /// Posts in a channel; when Slack says that the bot is not in it, joins it and posts then.
     async fn post_in(
         &self,
         channel_id: &str,
-        text: &str,
-        built: &BuiltSlackBlocks,
+        ReadyMessage { built, text }: &ReadyMessage,
     ) -> Result<SlackPostResult, SlackError> {
         let token = &self.auth.auth_token;
         let posted = self

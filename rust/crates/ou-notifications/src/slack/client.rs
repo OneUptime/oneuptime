@@ -371,6 +371,27 @@ impl SlackClient {
         file_ids
     }
 
+    /// Gives Slack the images that Markdown `texts` hold, for the blocks of those texts to show: the
+    /// file of each, by its data. One that Slack does not take is its alt text there.
+    pub async fn upload_images_in(
+        &self,
+        auth_token: &str,
+        texts: &[&str],
+    ) -> HashMap<String, String> {
+        let pieces: Vec<ChatMarkdownPiece> = texts
+            .iter()
+            .flat_map(|text| ChatInlineImages::split(text).pieces)
+            .collect();
+        let images: Vec<_> = pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                ChatMarkdownPiece::Image(shown) => Some((&shown.image, shown.alt_text.as_str())),
+                ChatMarkdownPiece::Markdown(_) => None,
+            })
+            .collect();
+        self.upload_inline_images(auth_token, &images).await
+    }
+
     /// Executes the 3-step Slack private upload for one raster image.
     pub async fn upload_single_image(
         &self,
