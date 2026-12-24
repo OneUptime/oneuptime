@@ -175,6 +175,8 @@ Alerts for payments:
 | `seriesResourceBlock` | 序列的所有标签，以 Markdown 列表形式。最适合用在描述中。 |
 | `seriesDebugCommands` | 针对这一资源的只读命令(例如 `kubectl` 或 `docker`)，以 Markdown 列表形式。 |
 
+标签和命令是给你的团队看的。模板没有放入的内容，OneUptime 会加到描述末尾，放在 **Affected resource** 和 **Start here** 之下。状态页、它的 RSS 订阅源以及发给订阅者的消息所显示的描述都不含这两个部分。标题按原样显示，其中包含序列的名称。
+
 ## 按监视器类型划分的变量
 
 ### 网站和 API 监视器

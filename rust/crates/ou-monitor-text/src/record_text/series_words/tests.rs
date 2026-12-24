@@ -1,5 +1,6 @@
 use super::*;
 use crate::record_text::kept_title;
+use ou_markdown::description_for_visitors;
 use serde_json::json;
 use std::error::Error;
 
@@ -38,6 +39,13 @@ fn a_record_names_its_series_as_node_names_it() -> Result<(), Box<dyn Error>> {
         assert_eq!(json!(title), node["title"], "{name}");
         let description = words.in_description(written("description"));
         assert_eq!(json!(description), node["description"], "{name}");
+        // A visitor of a status page reads what the template says, without the parts added to
+        // it, also when the template places them.
+        let [shown, own] = [description.as_str(), written("description")]
+            .map(|text| description_for_visitors(Some(text)));
+        assert_eq!(shown.trim(), own.trim(), "{name}");
+        assert!(!shown.contains("**Affected resource**"), "{name}");
+        assert!(!shown.contains("**Start here**"), "{name}");
         let [suffix, summary, block, _] = words.renderings().map(|(_, text)| json!(text));
         assert_eq!(suffix, node["suffix"], "{name}");
         assert_eq!(summary, node["summary"], "{name}");

@@ -8,6 +8,7 @@
 use ou_config::js;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_markdown::series_labels::find_label_value;
+use ou_markdown::FIRST_COMMANDS_HEADING;
 use serde_json::{Map, Value};
 
 /// The most commands a record names.
@@ -877,6 +878,6 @@ impl Series<'_> {
         }
         let commands: Vec<MarkdownArg<'_>> = commands.iter().map(MarkdownArg::Markdown).collect();
         let commands = FeedMarkdown::join(&commands, "\n");
-        format!("**Start here**\n{}", commands.as_str())
+        format!("{FIRST_COMMANDS_HEADING}\n{}", commands.as_str())
     }
 }

@@ -129,24 +129,6 @@ fn end_block(out: &mut String, is_paragraph: bool) {
     }
 }
 
-/// Where what an OpenStack failure reaches starts in an alert or incident description
-/// (`OPENSTACK_REACH_HEADING` in `Common/Types/OpenStack/OpenStackBlastRadius.ts`).
-///
-/// Everything under this line is for the team alone and is stripped before an incident's
-/// description is shown on a status page or sent to status page subscribers.
-pub const OPENSTACK_REACH_HEADING: &str =
-    "**In this cloud** (for your team, never shown on a status page):";
-
-/// Strips `OPENSTACK_REACH_HEADING` and everything after it from an incident description before
-/// showing it outside the team (`removeOpenStackReachFromDescription`).
-pub fn remove_openstack_reach_from_description(description: Option<&str>) -> String {
-    let text = description.unwrap_or("");
-    match text.find(OPENSTACK_REACH_HEADING) {
-        Some(start) => text[..start].trim_end().to_string(),
-        None => text.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,27 +189,5 @@ mod tests {
             ),
             "Col A Col B\none two"
         );
-    }
-
-    #[test]
-    fn openstack_reach_section_is_stripped_for_status_pages() {
-        let full = format!(
-            "nova-compute is down.\n\n{OPENSTACK_REACH_HEADING}\n\n**What this affects:** 3 instances in 2 projects."
-        );
-        assert_eq!(
-            remove_openstack_reach_from_description(Some(&full)),
-            "nova-compute is down."
-        );
-        assert_eq!(
-            remove_openstack_reach_from_description(Some("Operator note only.")),
-            "Operator note only."
-        );
-        assert_eq!(
-            remove_openstack_reach_from_description(Some(&format!(
-                "{OPENSTACK_REACH_HEADING}\n\nsecret"
-            ))),
-            ""
-        );
-        assert_eq!(remove_openstack_reach_from_description(None), "");
     }
 }
