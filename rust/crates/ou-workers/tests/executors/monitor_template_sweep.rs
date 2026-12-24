@@ -451,6 +451,54 @@ async fn a_linked_monitor_keeps_its_own_labels_and_custom_fields() -> TestResult
     Ok(())
 }
 
+/// What the person who asked for a change may do cannot be read for a moment. That does not end the
+/// change: it goes on once it is picked up again (#18712).
+#[tokio::test]
+async fn a_change_goes_on_later_when_its_persons_rights_cannot_be_read() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _) = deps(&pool, Vec::new());
+    let project_id = project(&pool).await?;
+    let owner_id = insert_owner_user(&pool, project_id).await?;
+    let (template_id, monitor_id) = insert_template_and_monitor(&pool, project_id).await?;
+    let change_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplateChange"
+             (version, "projectId", "monitorTemplateId", "createdByUserId", status, settings,
+              "monitorIds", results, progress, "resumeCount")
+           VALUES (1, $1, $2, $3, 'Queued', '{"kind": "link"}', $4, '{"lines": []}', '{}', 0)
+           RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(template_id)
+    .bind(owner_id)
+    .bind(json!([monitor_id.to_string()]))
+    .fetch_one(&pool)
+    .await?;
+
+    sqlx::query(r#"ALTER TABLE "TeamPermission" RENAME TO "Away""#)
+        .execute(&pool)
+        .await?;
+    let run = run_template_change_job(&deps, project_id, change_id).await;
+    assert!(run.is_err(), "{run:?}");
+    let waits = read(&pool, change_id).await?;
+    assert_eq!((waits.status.as_str(), waits.error), ("Running", None));
+
+    sqlx::raw_sql(
+        r#"ALTER TABLE "Away" RENAME TO "TeamPermission";
+           UPDATE "MonitorTemplateChange" SET "resumeCount" = 1"#,
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        run_template_change_job(&deps, project_id, change_id).await?,
+        1
+    );
+    let done = read(&pool, change_id).await?;
+    assert_eq!(done.status, "Completed");
+    assert_eq!(done.progress["changed"], 1);
+    Ok(())
+}
+
 /// Terminal `"Completed"` and `"Cancelled"` template changes are never overwritten
 /// back to `"Failed"` by the sweep (#16143).
 #[tokio::test]

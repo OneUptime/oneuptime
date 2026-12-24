@@ -1,14 +1,15 @@
 //! A monitor that OneUptime made for a network device checks that device in every step. It is
 //! deleted together with the device, and it is why the device gets no second one, so nobody turns
 //! it into a monitor of something else, or of nothing
-//! (`DeviceMonitorTemplateUtil.assertProvenanceFits`).
+//! (`DeviceMonitorTemplateUtil.assertProvenanceFits`). A device has one monitor from each template.
 
 use super::*;
-use crate::cloud_shared::select_of;
+use crate::cloud_shared::{read_text, select_of};
 use crate::monitors_parity::{
     is_device_target_monitor_type, is_device_url_monitor_type, is_non_empty_destination,
     read_device_url_host, read_id_string, read_step_url_text, steps_of, unwrap_step_container,
 };
+use ou_db_pg::unique_constraints::DEVICE_HAS_MONITOR_OF_TEMPLATE_REFUSAL;
 
 const MADE_FOR: [&str; 2] = [
     "autoProvisionedNetworkDeviceId",
@@ -64,6 +65,63 @@ fn problem_of(monitor_type: &str, steps: &[Value], device: &str) -> Option<&'sta
     (!does).then_some(if checks_urls { NO_URL } else { NO_ADDRESS })
 }
 
+/// A device has one monitor from each template: refuses to link `monitors` to `template` when a
+/// device that one of them was made for has another monitor of it, and names that monitor to
+/// whoever may read it (`MonitorService.assertDeviceHasNoMonitorOfTemplate`).
+async fn check_devices_have_no_other(
+    ctx: HookContext<'_>,
+    props: &InteractionProps,
+    monitors: &[PgRow],
+    template: &str,
+) -> Result<(), DbError> {
+    let is_linked_already = |monitor: &&PgRow| {
+        let linked = monitor.get(TEMPLATE[0]).and_then(relation_id::read);
+        linked.is_some_and(|linked| linked.eq_ignore_ascii_case(template))
+    };
+    let devices: Vec<String> = monitors
+        .iter()
+        .filter(|monitor| !is_linked_already(monitor))
+        .filter_map(|monitor| monitor.get(MADE_FOR[0]).and_then(relation_id::read))
+        .collect();
+    if devices.is_empty() {
+        return Ok(());
+    }
+    let query = Map::from_iter([
+        (
+            MADE_FOR[0].to_string(),
+            json!({ "_type": "Includes", "value": devices }),
+        ),
+        (TEMPLATE[0].to_string(), json!(template)),
+    ]);
+    // As OneUptime: the index holds for monitors that the person may not see, too.
+    let root = InteractionProps::root_no_hooks();
+    let id = select_of(&["_id"]);
+    let others = ctx
+        .service
+        .find_by(ctx.table, query, Some(&id), None, 0, 1, &root, false)
+        .await?;
+    let Some(other) = others.rows.first() else {
+        return Ok(());
+    };
+    let other_id = other.get("_id").and_then(relation_id::read);
+    let mut name = String::new();
+    if let Some(id) = other_id.and_then(|id| Uuid::parse_str(&id).ok()) {
+        let select = select_of(&["name"]);
+        let as_the_person = ctx
+            .service
+            .find_one_by_id(ctx.table, id, Some(&select), props);
+        if let Ok(Some(other)) = as_the_person.await {
+            name = read_text(other.get("name"));
+        }
+    }
+    let refusal = if name.is_empty() {
+        DEVICE_HAS_MONITOR_OF_TEMPLATE_REFUSAL.to_string()
+    } else {
+        format!("The device this monitor was made for already has a monitor linked to this template: {name}. Delete one of the two, or link this one to another template.")
+    };
+    Err(DbError::BadData(refusal))
+}
+
 /// Holds the monitors made for network devices to their devices.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MonitorsOfDevicesHooks;
@@ -98,12 +156,18 @@ impl ModelHooks for MonitorsOfDevicesHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if update_by.data.contains_key(STEPS) {
-            let select = select_of(&["_id", "monitorType", MADE_FOR[0]]);
-            let monitors = ctx
-                .service
-                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-                .await?;
+        let template =
+            relation_id::read_consistent(&update_by.data, &TEMPLATE, "Monitor Template")?;
+        let writes_steps = update_by.data.contains_key(STEPS);
+        if !writes_steps && template.is_none() {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let select = select_of(&["_id", "monitorType", MADE_FOR[0], TEMPLATE[0]]);
+        let monitors = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        if writes_steps {
             let steps = steps_of(update_by.data.get(STEPS));
             for monitor in &monitors {
                 let monitor_type = monitor.get("monitorType").and_then(Value::as_str);
@@ -115,6 +179,9 @@ impl ModelHooks for MonitorsOfDevicesHooks {
                     return Err(DbError::BadData(problem.to_string()));
                 }
             }
+        }
+        if let Some(template) = template {
+            check_devices_have_no_other(ctx, &update_by.props, &monitors, &template).await?;
         }
         Ok(OnUpdate::new(update_by))
     }
