@@ -31,6 +31,7 @@ ou-delivery-ledger.workspace = true
 ou-http-kit.workspace = true
 ou-i18n.workspace = true
 ou-ical.workspace = true
+ou-jobs.workspace = true
 ou-markdown.workspace = true
 ou-monitor-text.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
@@ -71,7 +72,6 @@ ou-domain-core = { version = "18.8.0", path = "../ou-domain-core", features = ["
 ou-domain-incidents = { path = ".", features = ["testing"] }
 # An outbound proxy, and tests run again in a child process behind it.
 ou-http-kit = { workspace = true, features = ["testing"] }
-ou-jobs.workspace = true
 # A monitor's incidents and alerts are created as the server creates them: by its evaluator.
 ou-monitor.workspace = true
 # The routes a call to a schedule comes in through.

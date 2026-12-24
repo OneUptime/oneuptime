@@ -161,7 +161,6 @@ fn runner_job(
         script: "echo hello".to_string(),
         payload,
         secret_variable_names: Vec::new(),
-        external_mcp_server_id: None,
         inputs: json!({}),
         trigger: None,
         timeout_in_ms: 30_000,
@@ -662,14 +661,10 @@ async fn worker_tick_and_stale_upsert_never_reset_claimed_runner_job_to_pending(
         steps: vec![RunbookStep {
             id: "bash-1".to_owned(),
             name: "Run script".to_owned(),
-            step_type: RunbookStepType::Bash,
+            step_type: RunbookStepType::Bash.into(),
             script: "echo hello".to_owned(),
             payload: json!({}),
             runner_id: Some(runner_id),
-            resource_ai_agent_id: None,
-            cluster_identifier: None,
-            resource_identifier: None,
-            external_mcp_server_id: None,
             secret_variable_names: Vec::new(),
             claim_timeout_ms: Some(120_000),
             timeout_in_ms: 120_000,
@@ -704,9 +699,10 @@ async fn worker_tick_and_stale_upsert_never_reset_claimed_runner_job_to_pending(
 
     // Tick 1: worker creates and persists the new Pending RunnerJob.
     worker.execute_by_id(exec.id).await?;
-    let jobs_after_tick1 = store.list_jobs_for_execution(exec.id).await?;
-    assert_eq!(jobs_after_tick1.len(), 1);
-    let stale_pending_job = jobs_after_tick1[0].0.clone();
+    let stale_pending_job = store
+        .latest_step_job(exec.id, "bash-1")
+        .await?
+        .ok_or("the step sent no job")?;
     assert_eq!(stale_pending_job.status, RunnerJobStatus::Pending);
 
     // Runner 1 claims the job via HTTP ingress -> status = Claimed, leaseExpiresAt populated.
@@ -756,6 +752,12 @@ async fn worker_tick_and_stale_upsert_never_reset_claimed_runner_job_to_pending(
     assert_eq!(after_tick2.status, RunnerJobStatus::Claimed);
     assert_eq!(after_tick2_claimer, Some(runner_id));
     assert_eq!(after_tick2.lease_expires_at, Some(lease_before));
+    let sent: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "RunnerJob" WHERE "runbookExecutionId" = $1"#)
+            .bind(exec.id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(sent, 1, "the step sent its job once");
 
     // 4. Second Runner polling for work must NOT be able to double-claim the job.
     let (status, second_claim) = send(
@@ -812,15 +814,11 @@ async fn job_result_reloads_runbook_variable_and_external_mcp_secrets_from_postg
         steps: vec![RunbookStep {
             id: "bash-secrets".to_owned(),
             name: "Run with secrets".to_owned(),
-            step_type: RunbookStepType::Bash,
+            step_type: RunbookStepType::Bash.into(),
             script: "echo {{global.variables.GLOBAL_TOKEN}} {{local.variables.LOCAL_PASS}}"
                 .to_owned(),
             payload: json!({}),
             runner_id: Some(runner_id),
-            resource_ai_agent_id: None,
-            cluster_identifier: None,
-            resource_identifier: None,
-            external_mcp_server_id: None,
             secret_variable_names: Vec::new(),
             claim_timeout_ms: Some(120_000),
             timeout_in_ms: 120_000,
@@ -1089,14 +1087,10 @@ async fn global_runner_uuid_is_refused_for_bash_ssh_k8s_and_clamped_for_js() -> 
         steps: vec![RunbookStep {
             id: "js-global".to_owned(),
             name: "Long JS".to_owned(),
-            step_type: RunbookStepType::JavaScript,
+            step_type: RunbookStepType::JavaScript.into(),
             script: "return 42;".to_owned(),
             payload: json!({}),
             runner_id: Some(global_runner_id),
-            resource_ai_agent_id: None,
-            cluster_identifier: None,
-            resource_identifier: None,
-            external_mcp_server_id: None,
             secret_variable_names: Vec::new(),
             claim_timeout_ms: Some(60_000),
             timeout_in_ms: 600_000,

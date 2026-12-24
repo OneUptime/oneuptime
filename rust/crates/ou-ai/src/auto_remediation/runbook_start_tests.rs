@@ -54,7 +54,7 @@ async fn start_runbook_covers_refusals_step_ordering_queueing_and_fail_run() -> 
         incident_id: None,
         alert_id: None,
         trigger_type: "AiAutoRemediation",
-        trigger_details: json!({"source": "test"}),
+        trigger_details: Map::from_iter([("source".to_string(), json!("test"))]),
         triggered_by_user_id: None,
         inputs: Map::new(),
     };

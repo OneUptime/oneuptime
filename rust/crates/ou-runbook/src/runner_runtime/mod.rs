@@ -66,7 +66,6 @@ pub(crate) use step_executor::{
 use ingest_client::build_runner_http_client;
 use job_lifecycle::{handle_prometheus_metrics, run_claimed_job_detailed};
 use runtime_loop::wait_for_shutdown;
-use step_executor::step_type_name;
 
 // ============================================================================
 // Constants

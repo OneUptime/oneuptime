@@ -16,7 +16,7 @@ use ou_runbook::{
     ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob, RegisteredKubernetesAiAgent,
     RegisteredResourceAiAgent, RegisteredRunner, Runbook, RunbookExecutionEngine,
     RunbookExecutionStatus, RunbookServerState, RunbookStep, RunbookStepExecutionStatus,
-    RunbookStepType, RunbookTriggerType, RunnerCapabilitySet, RunnerConnectionStatus,
+    RunbookStepType, RunbookTriggerType, RunnerCapabilitySet, RunnerConnectionStatus, RunnerJob,
     RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, ServerSecurityConfig, StartRunbookRequest,
     WorkerStepExecutor as _, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, DEFAULT_CLAIM_TIMEOUT_MS,
     MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS, RUNBOOK_INPUTS_MAX_BYTES,
@@ -38,14 +38,10 @@ fn make_step(id: &str, step_type: RunbookStepType) -> RunbookStep {
     RunbookStep {
         id: id.to_string(),
         name: format!("step-{id}"),
-        step_type,
+        step_type: step_type.into(),
         script: String::new(),
         payload: json!({}),
         runner_id: None,
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 30_000,
@@ -53,6 +49,40 @@ fn make_step(id: &str, step_type: RunbookStepType) -> RunbookStep {
         order: None,
         require_approval_before_running: false,
         require_approval: false,
+    }
+}
+
+/// A job for `runner_id` that no runbook's step can send, as OneUptime sends it itself.
+fn job_of_oneuptime(
+    project_id: Uuid,
+    runner_id: Uuid,
+    step_type: RunbookStepType,
+    payload: Value,
+) -> RunnerJob {
+    RunnerJob {
+        job_id: Uuid::new_v4(),
+        project_id,
+        runbook_execution_id: None,
+        runner_id: Some(runner_id),
+        kubernetes_ai_agent_id: None,
+        resource_ai_agent_id: None,
+        cluster_identifier: None,
+        resource_identifier: None,
+        origin: RunnerJobOrigin::Runbook,
+        step_id: "own-1".to_string(),
+        step_type,
+        status: RunnerJobStatus::Pending,
+        script: String::new(),
+        payload,
+        secret_variable_names: Vec::new(),
+        inputs: json!({}),
+        trigger: None,
+        timeout_in_ms: 30_000,
+        created_at: Utc::now(),
+        claimed_at: None,
+        lease_expires_at: None,
+        resolved_secret_values: Vec::new(),
+        result: None,
     }
 }
 
@@ -258,7 +288,9 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
 
     // Cancel active runs so concurrency clears, then hit Step 6 (per-runbook rate limit = 4/min).
     for id in started_ids {
-        engine.cancel_execution(id, project_id, Some(user_id), Utc::now())?;
+        engine
+            .cancel_execution(id, project_id, Some(user_id), Utc::now())
+            .await?;
     }
     // 2 more succeed (total 4 calls reached per-runbook bucket), next returns 429 + Retry-After.
     let (st_rb_rl, hdrs_rl, _) = send_req(
@@ -546,7 +578,8 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     );
     let paused_version = exec.version;
 
-    // Queue dispatch failure -> 503 AND rolls back execution status & version atomically!
+    // Queue dispatch failure -> 503, and the run waits for its person again. Its version has
+    // grown, as each write of a run has it grow.
     queue.fail_next_enqueue("postgres queue unavailable");
     let (st_rb, _, _) = send_req(
         &app,
@@ -562,7 +595,12 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         after_rollback.status,
         RunbookExecutionStatus::WaitingForManualStep
     );
-    assert_eq!(after_rollback.version, paused_version);
+    assert_eq!(
+        serde_json::to_value(&after_rollback.step_executions)?,
+        serde_json::to_value(&exec.step_executions)?
+    );
+    let paused_again_version = after_rollback.version;
+    assert_eq!(paused_again_version, paused_version + 2);
 
     // Retry manual complete succeeds & writes AuditLog.
     let (st_done, _, _) = send_req(
@@ -570,7 +608,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         Method::POST,
         &format!("/runbook/execution/{exec_id}/step/manual/complete"),
         &op_hdrs,
-        serde_json::to_vec(&json!({ "version": paused_version, "note": "approved" }))?,
+        serde_json::to_vec(&json!({ "version": paused_again_version, "note": "approved" }))?,
     )
     .await?;
     assert_eq!(st_done, StatusCode::OK);
@@ -588,7 +626,6 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     let job_id = exec_parked.step_executions[3]
         .runner_job_id
         .ok_or("job id")?;
-    // Verify delayed check-back job was scheduled with 5s claim timeout!
     // The step whose job went to its Runner waits for it, and so does the run.
     let bash = |outcome: &'static str| [("runbook.step.type", "Bash"), ("outcome", outcome)];
     assert_eq!(RUNBOOK_STEP_COUNT.sum_of(&bash("waiting")), 1.0);
@@ -596,14 +633,15 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         RUNBOOK_EXECUTION_COUNT.sum_of(&[("outcome", "waiting")]),
         2.0
     );
+    // The run looks again a second after the 5 seconds a Runner has to take the job.
     let queued_after_park = queue.drain();
     assert_eq!(queued_after_park.len(), 1);
-    assert_eq!(queued_after_park[0].delay, Duration::from_millis(5_000));
+    assert_eq!(queued_after_park[0].delay, Duration::from_secs(6));
 
     // Verify PgRunbookQueueDispatcher converts QueuedRunbookJob cleanly onto "Runbook" queue.
     let pg_enq = PgRunbookQueueDispatcher::to_enqueue_job(&queued_after_park[0]);
     assert_eq!(pg_enq.queue, "Runbook");
-    assert_eq!(pg_enq.delay, Duration::from_millis(5_000));
+    assert_eq!(pg_enq.delay, Duration::from_secs(6));
 
     // Runner claims job via LEGACY alias `/runbook-agent-ingest/claim-next-job`!
     let (st_claim, _, claim_body) = send_req(
@@ -1027,41 +1065,17 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     assert!(hdrs_dup.contains_key(header::RETRY_AFTER));
 
     // Ephemeral secret omission: Runbook job on k8s-agent runner NEVER resolves project secrets!
-    let rb_k8s_id = Uuid::new_v4();
-    let mut k8s_step = make_step("k1", RunbookStepType::Kubectl);
-    k8s_step.runner_id = Some(k8s_runner_id);
-    k8s_step.cluster_identifier = Some("eks-prod".to_string());
-    k8s_step.script = "kubectl get pods # {{variables.TOP_SECRET}}".to_string();
-    k8s_step.secret_variable_names = vec!["TOP_SECRET".to_string()];
-    engine.upsert_runbook(Runbook {
-        id: rb_k8s_id,
+    let mut k8s_job = job_of_oneuptime(
         project_id,
-        name: "K8s Secret Omission".to_string(),
-        is_enabled: true,
-        is_webhook_enabled: false,
-        webhook_secret_key: None,
-        steps: vec![k8s_step],
-        next_scheduled_run_at: None,
-        schedule_interval_secs: None,
-    });
-    let k8s_exec = engine
-        .start_execution(
-            StartRunbookRequest {
-                runbook_id: rb_k8s_id,
-                project_id,
-                trigger_type: RunbookTriggerType::Manual,
-                trigger_details: None,
-                inputs_body: None,
-                raw_body_len: None,
-                incident_id: None,
-                alert_id: None,
-                scheduled_maintenance_id: None,
-                triggered_by_user_id: None,
-            },
-            Utc::now(),
-        )
-        .await?;
-    let _ = engine.run_execution(k8s_exec.id, Utc::now()).await?;
+        k8s_runner_id,
+        RunbookStepType::Kubectl,
+        json!({}),
+    );
+    k8s_job.cluster_identifier = Some("eks-prod".to_string());
+    k8s_job.script = "kubectl get pods # {{variables.TOP_SECRET}}".to_string();
+    k8s_job.secret_variable_names = vec!["TOP_SECRET".to_string()];
+    let k8s_job_id = k8s_job.job_id;
+    engine.upsert_job(k8s_job, None);
 
     let (st_kclaim, _, kclaim_body) = send_req(
         &app,
@@ -1079,6 +1093,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     )
     .await?;
     assert_eq!(st_kclaim, StatusCode::OK);
+    assert_eq!(kclaim_body["job"]["jobId"], k8s_job_id.to_string());
     // Secret MUST NOT be substituted for k8s-agent runner!
     assert!(!kclaim_body["job"]["script"]
         .as_str()
@@ -1155,39 +1170,15 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     assert_eq!(st_404, StatusCode::NOT_FOUND);
 
     // McpProxy credential injection on Project Runner
-    let rb_mcp = Uuid::new_v4();
-    let mut mcp_step = make_step("mcp1", RunbookStepType::McpProxy);
-    mcp_step.runner_id = Some(proj_runner_id);
-    mcp_step.external_mcp_server_id = Some(mcp_id);
-    engine.upsert_runbook(Runbook {
-        id: rb_mcp,
-        project_id,
-        name: "MCP Step".to_string(),
-        is_enabled: true,
-        is_webhook_enabled: false,
-        webhook_secret_key: None,
-        steps: vec![mcp_step],
-        next_scheduled_run_at: None,
-        schedule_interval_secs: None,
-    });
-    let mcp_exec = engine
-        .start_execution(
-            StartRunbookRequest {
-                runbook_id: rb_mcp,
-                project_id,
-                trigger_type: RunbookTriggerType::Manual,
-                trigger_details: None,
-                inputs_body: None,
-                raw_body_len: None,
-                incident_id: None,
-                alert_id: None,
-                scheduled_maintenance_id: None,
-                triggered_by_user_id: None,
-            },
-            Utc::now(),
-        )
-        .await?;
-    let _ = engine.run_execution(mcp_exec.id, Utc::now()).await?;
+    engine.upsert_job(
+        job_of_oneuptime(
+            project_id,
+            proj_runner_id,
+            RunbookStepType::McpProxy,
+            json!({ "serverId": mcp_id.to_string() }),
+        ),
+        None,
+    );
     let (st_mclaim, _, mclaim_body) = send_req(
         &app,
         Method::POST,
@@ -1538,7 +1529,6 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         QueuedRunbookJob {
             runbook_execution_id: Uuid::new_v4(),
             delay: Duration::ZERO,
-            idempotency_key: None,
             enqueued_at: Utc::now(),
         },
     );
@@ -1746,7 +1736,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             StartRunbookRequest {
                 runbook_id: rb_ai_fail,
                 project_id,
-                trigger_type: RunbookTriggerType::Alert,
+                trigger_type: RunbookTriggerType::Rule,
                 trigger_details: None,
                 inputs_body: None,
                 raw_body_len: None,
@@ -1763,12 +1753,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         RunbookExecutionStatus::Failed
     );
 
-    // Trigger type strings & start_execution queue-failure rollback
-    assert_eq!(RunbookTriggerType::Incident.as_str(), "Incident");
-    assert_eq!(
-        RunbookTriggerType::ScheduledMaintenance.as_str(),
-        "ScheduledMaintenance"
-    );
+    // start_execution queue-failure rollback
     queue.fail_next_enqueue("queue down");
     assert!(matches!(
         engine
@@ -2011,12 +1996,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     let mut ssh_pin = make_step("sp", RunbookStepType::Ssh);
     ssh_pin.runner_id = Some(runner_id);
     ssh_pin.payload = json!({ "hostKey": "SHA256:abc", "script": "uptime" });
-    let mut mcp_s = make_step("mp", RunbookStepType::McpProxy);
-    mcp_s.runner_id = Some(runner_id);
 
-    for step in [k_script, ssh_pin, mcp_s] {
+    let mut gated_types = Vec::new();
+    for step in [k_script, ssh_pin] {
         let rb_fg = Uuid::new_v4();
-        let st_type = step.step_type;
+        gated_types.extend(step.step_type.known());
         engine.upsert_runbook(Runbook {
             id: rb_fg,
             project_id,
@@ -2046,6 +2030,14 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             )
             .await?;
         let _ = engine.run_execution(ex_fg.id, now).await?;
+    }
+    engine.upsert_job(
+        job_of_oneuptime(project_id, runner_id, RunbookStepType::McpProxy, json!({})),
+        None,
+    );
+    gated_types.push(RunbookStepType::McpProxy);
+    assert_eq!(gated_types.len(), 3);
+    for st_type in gated_types {
         // Claim with EMPTY `features: []` -> server refuses & returns `{ job: null }`!
         let (st, _, body) = send_req(
             &app,

@@ -662,7 +662,7 @@ impl RunnerRuntime {
         let otlp = self.otlp_exporter.clone();
         let job_hb = Duration::from_millis(self.config.job_heartbeat_interval_ms);
         let job_id_str = job.job_id.to_string();
-        let subtype = step_type_name(job.step_type);
+        let subtype = job.step_type.name();
         let span = tracing::info_span!(
             "runner.job",
             job.kind = "runbook",
@@ -699,7 +699,7 @@ impl RunnerRuntime {
                     if let Err(err) = exporter
                         .export_job_span(
                             "runbook",
-                            &subtype,
+                            subtype,
                             &job_id_str,
                             outcome,
                             err_msg.as_deref(),
@@ -738,7 +738,7 @@ impl RunnerRuntime {
                             &msg,
                             &[
                                 ("job.kind", "runbook"),
-                                ("job.subtype", subtype.as_str()),
+                                ("job.subtype", subtype),
                                 ("runner.job.id", job_id_str.as_str()),
                                 ("runner.job.outcome", outcome),
                             ],

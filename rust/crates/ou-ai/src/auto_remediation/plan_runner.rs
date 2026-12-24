@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use serde_json::Value;
+use serde_json::Map;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
@@ -1184,9 +1184,9 @@ async fn start_picked_runbook(
             incident_id: fix.incident_id,
             alert_id: fix.alert_id,
             trigger_type: "AutoRemediation",
-            trigger_details: Value::Null,
+            trigger_details: Map::new(),
             triggered_by_user_id: None,
-            inputs: serde_json::Map::new(),
+            inputs: Map::new(),
         },
         now,
     )
@@ -1284,7 +1284,7 @@ mod tests {
     use async_trait::async_trait;
     use ou_db_pg::testing::RecordedChannels;
     use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
-    use serde_json::Map;
+    use serde_json::Value;
     use std::sync::Mutex;
 
     #[derive(Debug)]
