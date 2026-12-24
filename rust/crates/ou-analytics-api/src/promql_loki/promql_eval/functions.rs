@@ -701,11 +701,13 @@ async fn eval_transform_call<'a>(
         }
         let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
         for s in &mut series {
-            let joined: String = src_labels
+            let parts: Vec<&str> = src_labels
                 .iter()
                 .map(|k| s.labels.get(k).map(String::as_str).unwrap_or(""))
-                .collect::<Vec<_>>()
-                .join(&sep);
+                .collect();
+            let length = parts.iter().map(|part| part.len() + sep.len()).sum();
+            ctx.made_labels.take(length)?;
+            let joined = parts.join(&sep);
             if joined.is_empty() {
                 s.labels.remove(&dst);
             } else {
@@ -739,7 +741,9 @@ async fn eval_transform_call<'a>(
         let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
         for s in &mut series {
             let src_val = s.labels.get(&src).map(String::as_str).unwrap_or("");
-            if let Some(new_val) = apply_simple_label_replace(src_val, &pattern, &replacement) {
+            let replaced =
+                apply_simple_label_replace(src_val, &pattern, &replacement, &ctx.made_labels)?;
+            if let Some(new_val) = replaced {
                 if new_val.is_empty() {
                     s.labels.remove(&dst);
                 } else {
