@@ -67,11 +67,25 @@ pub(crate) struct PageLinks<'a> {
     pub(crate) escalate: &'a str,
 }
 
-/// How much of a record's title and of a message a push says. A push service takes 4 KB with the
-/// links and names around them, and a character of many languages takes three bytes: a longer
-/// one is refused whole.
-const LONGEST_TITLE_IN_A_PUSH: usize = 100;
-const LONGEST_MESSAGE_IN_A_PUSH: usize = 200;
+/// How many characters of a record's title and of a message are said.
+#[derive(Debug, Clone, Copy)]
+struct Longest {
+    title: usize,
+    message: usize,
+}
+
+/// A push service takes 4 KB with the links and names around them, and a character of many
+/// languages takes three bytes: a longer push is refused whole.
+const IN_A_PUSH: Longest = Longest {
+    title: 100,
+    message: 200,
+};
+
+/// All of them.
+const WHOLE: Longest = Longest {
+    title: usize::MAX,
+    message: usize::MAX,
+};
 
 /// A push message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,7 +342,7 @@ impl PageWords<'_> {
     /// Its push message. How bad it is comes first in the body: of a long one, a phone shows only
     /// the start.
     pub(crate) fn push(&self) -> PushWords {
-        let said = self.push_without_severity();
+        let said = self.announcement(IN_A_PUSH);
         PushWords {
             body: match self.severity_line() {
                 Some(severity) => format!("{severity}\n{}", said.body),
@@ -338,9 +352,19 @@ impl PageWords<'_> {
         }
     }
 
-    fn push_without_severity(&self) -> PushWords {
+    /// What the service of a custom channel is told, in English whoever is paged: their push
+    /// message, with the whole title. How bad it is has a field of its own there.
+    pub(crate) fn custom_channel(&self) -> PushWords {
+        let in_english = PageWords {
+            translator: ServerTranslator::plain(None),
+            ..self.clone()
+        };
+        in_english.announcement(WHOLE)
+    }
+
+    fn announcement(&self, longest: Longest) -> PushWords {
         let (record, project) = (self.record(), self.project.trim());
-        let title = &shortened(self.title.trim(), LONGEST_TITLE_IN_A_PUSH);
+        let title = &shortened(self.title.trim(), longest.title);
         if self.is_observer {
             let body = about(
                 self.kind,
@@ -362,7 +386,7 @@ impl PageWords<'_> {
             };
         }
         if let Some(asked) = self.asked_for {
-            return self.push_asked_for(asked, &record, title);
+            return self.announcement_asked_for(asked, &record, title, longest);
         }
         let identifier = match self.number.trim() {
             "" => title.clone(),
@@ -398,7 +422,13 @@ impl PageWords<'_> {
         }
     }
 
-    fn push_asked_for(&self, asked: &AskedFor, record: &str, title: &str) -> PushWords {
+    fn announcement_asked_for(
+        &self,
+        asked: &AskedFor,
+        record: &str,
+        title: &str,
+        longest: Longest,
+    ) -> PushWords {
         let t = self.translator;
         let project = self.project.trim();
         let what = if project.is_empty() {
@@ -409,7 +439,7 @@ impl PageWords<'_> {
                 &[("title", title), ("project", project)],
             )
         };
-        let message = shortened(&asked.message(), LONGEST_MESSAGE_IN_A_PUSH);
+        let message = shortened(&asked.message(), longest.message);
         let text = if message.is_empty() {
             what
         } else {

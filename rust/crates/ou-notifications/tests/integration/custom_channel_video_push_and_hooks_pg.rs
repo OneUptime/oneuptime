@@ -128,12 +128,12 @@ async fn custom_channel_payloads_http_and_health_pg() -> TestResult {
         record_type: "alert".into(),
         record: CustomChannelRecord {
             id: "a-1".into(),
-            number: Some("ALT-9".into()),
+            number: "ALT-9".into(),
             title: "CPU High".into(),
             description: huge_desc,
-            severity: Some("High".into()),
-            state: Some("Triggered".into()),
-            url: None,
+            severity: "High".into(),
+            state: "Triggered".into(),
+            url: String::new(),
         },
         on_call_policy: None,
         escalation_rule: Some(CustomChannelReference {
@@ -148,9 +148,9 @@ async fn custom_channel_payloads_http_and_health_pg() -> TestResult {
             resolve: "https://ou.test/res".into(),
         },
     });
-    assert!(page["record"]["description"]
-        .as_str()
-        .is_some_and(|s| s.ends_with("...") && s.chars().count() < MAX_CUSTOM_CHANNEL_TEXT_LENGTH));
+    assert!(page["record"]["description"].as_str().is_some_and(
+        |s| s.ends_with("full text)") && s.chars().count() < MAX_CUSTOM_CHANNEL_TEXT_LENGTH
+    ));
 
     for (name, email, expect_who) in [
         ("Alice", "a@t.io", "Alice"),
