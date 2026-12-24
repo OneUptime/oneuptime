@@ -38,12 +38,6 @@ pub const AUDIT_LOG_EXPORT_DEFAULT_SYSLOG_UDP_MAX_BYTES: usize = 8192;
 /// Minimum allowed UDP datagram size for syslog exports (`1024` bytes).
 pub const AUDIT_LOG_EXPORT_MIN_SYSLOG_UDP_MAX_BYTES: usize = 1024;
 
-/// Maximum serialized string length stored inside an audit log change value.
-pub const AUDIT_LOG_MAX_STRING_CHARS: usize = 2048;
-
-/// Maximum serialized JSON byte length stored inside an audit log change value.
-pub const AUDIT_LOG_MAX_JSON_BYTES: usize = 16 * 1024;
-
 /// Exact 49 top-level tables with their own Audit Logs tab (`AUDIT_LOG_ROOT_RESOURCE_TABLES`).
 pub const AUDIT_LOG_ROOT_RESOURCE_TABLES: &[&str] = &[
     "Alert",
@@ -556,45 +550,6 @@ pub fn infer_root_resource_column(
     infer_root_resource_from_relations(table.table_name, &rels)
 }
 
-/// Bounds large string or JSON values so huge payloads never flood ClickHouse `AuditLogV2`.
-pub fn limit_audit_value(value: Value) -> Value {
-    match value {
-        Value::String(s) => {
-            if s.chars().count() <= AUDIT_LOG_MAX_STRING_CHARS {
-                Value::String(s)
-            } else {
-                let prefix: String = s.chars().take(AUDIT_LOG_MAX_STRING_CHARS).collect();
-                Value::String(format!("{prefix}… (truncated)"))
-            }
-        }
-        Value::Object(map) => {
-            let encoded = Value::Object(map.clone()).to_string();
-            if encoded.len() <= AUDIT_LOG_MAX_JSON_BYTES {
-                Value::Object(map)
-            } else {
-                Value::String(format!(
-                    "[JSON object: {} keys, {} bytes]",
-                    map.len(),
-                    encoded.len()
-                ))
-            }
-        }
-        Value::Array(items) => {
-            let encoded = Value::Array(items.clone()).to_string();
-            if encoded.len() <= AUDIT_LOG_MAX_JSON_BYTES {
-                Value::Array(items)
-            } else {
-                Value::String(format!(
-                    "[JSON array: {} items, {} bytes]",
-                    items.len(),
-                    encoded.len()
-                ))
-            }
-        }
-        other => other,
-    }
-}
-
 /// The fields of `project_id`'s entry about a session event, in Node's order
 /// (`AuditLogSessionEntries.getSessionEntryChanges`, `getStatusPageSessionEntryChanges`): each
 /// only when it is known. A project's own single sign-on provider is named in that project's
@@ -921,23 +876,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_value_limits_session_changes_and_secrets_roundtrip() {
-        let short = limit_audit_value(json!("hello"));
-        assert_eq!(short, json!("hello"));
-        let long_s = limit_audit_value(json!("x".repeat(AUDIT_LOG_MAX_STRING_CHARS + 50)));
-        assert!(long_s.as_str().unwrap_or("").ends_with("… (truncated)"));
-
-        let small_obj = limit_audit_value(json!({"a": 1}));
-        assert_eq!(small_obj, json!({"a": 1}));
-        let big_obj = limit_audit_value(json!({"big": "z".repeat(AUDIT_LOG_MAX_JSON_BYTES + 10)}));
-        assert!(big_obj.as_str().unwrap_or("").starts_with("[JSON object:"));
-
-        let small_arr = limit_audit_value(json!([1, 2]));
-        assert_eq!(small_arr, json!([1, 2]));
-        let big_arr = limit_audit_value(json!(vec!["w".repeat(1024); 20]));
-        assert!(big_arr.as_str().unwrap_or("").starts_with("[JSON array:"));
-        assert_eq!(limit_audit_value(json!(42)), json!(42));
-
+    fn session_changes_and_secrets_roundtrip() {
         let now = Utc::now();
         // A session entry says what is known, in Node's order, and a project's own provider only
         // in that project's audit log.

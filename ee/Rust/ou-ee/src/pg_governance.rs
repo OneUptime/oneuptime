@@ -9,9 +9,8 @@
 
 use crate::audit_export::{
     build_session_audit_changes, build_sign_in_failure_changes, infer_root_resource_column,
-    is_audit_secret_column, is_operation_excluded_from_audit, limit_audit_value,
-    looks_like_secret_name, resource_name_columns_for_table, resource_name_relation,
-    AUDIT_NAME_LIKE_COLUMNS,
+    is_audit_secret_column, is_operation_excluded_from_audit, resource_name_columns_for_table,
+    resource_name_relation, AUDIT_NAME_LIKE_COLUMNS,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use async_trait::async_trait;
@@ -43,11 +42,16 @@ use uuid::Uuid;
 
 mod audited_fields;
 mod branding_help;
+mod columns_in_words;
+mod entry_values;
+mod leaving_entries;
 mod routes;
 mod settings_cache;
 mod store_and_export;
 use audited_fields::{is_personal, AuditedFields, Held};
 pub use branding_help::ShownBranding;
+use columns_in_words::InWords;
+use entry_values::{is_same, marked, told_change, told_value};
 pub use routes::*;
 pub use settings_cache::{
     GOVERNANCE_SETTINGS_CACHE_TTL_MS, GOVERNANCE_SETTINGS_FAILURE_BACKOFF_MS,
@@ -184,33 +188,11 @@ fn is_redacted_column(table_name: &str, col: &PgColumnDescriptor) -> bool {
     is_audit_secret_column(table_name, col.name, Some(col))
 }
 
-fn redact_json_value(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut out = Map::new();
-            for (k, v) in map {
-                let shaped = if looks_like_secret_name(k) {
-                    if v.is_null() {
-                        Value::Null
-                    } else {
-                        Value::String(AUDIT_LOG_REDACTED_VALUE.to_string())
-                    }
-                } else {
-                    redact_json_value(v)
-                };
-                out.insert(k.clone(), shaped);
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(redact_json_value).collect()),
-        other => other.clone(),
-    }
-}
-
 /// The records `value` names, each by its id and by its name where the change says it, whatever
 /// else a request sent of them (`AuditLogRecorder.serializeRelationReference`).
 fn reference_of(value: &Value) -> Value {
     let (id, name) = match value {
+        Value::Null => return Value::Null,
         Value::Array(records) => return Value::Array(records.iter().map(reference_of).collect()),
         Value::Object(record) => {
             let id = record.get("_id").or(record.get("id"));
@@ -223,14 +205,39 @@ fn reference_of(value: &Value) -> Value {
     Value::Object(said.into_iter().flatten().collect())
 }
 
-/// A field's value as an entry holds it: nothing where there was nothing.
-fn shape_audited_value(held: Held, value: &Value) -> Value {
-    match held {
-        _ if value.is_null() => Value::Null,
-        Held::Marker => Value::String(AUDIT_LOG_REDACTED_VALUE.to_string()),
-        Held::Reference => limit_audit_value(reference_of(value)),
-        Held::Value => limit_audit_value(redact_json_value(value)),
+/// A field that changed from `was` to `is`, as an entry holds it; nothing where what is told of it
+/// stayed the same.
+fn changed_field(
+    table_name: &str,
+    field: &str,
+    held: Held,
+    [was, is]: [&Value; 2],
+) -> Option<Value> {
+    if is_same(was, is) {
+        return None;
     }
+    let told = |tell: fn(&Value) -> Value| serde_json::json!({ "field": field, "oldValue": tell(was), "newValue": tell(is) });
+    match (held, InWords::of(table_name, field)) {
+        (Held::Marker, _) => Some(told(marked)),
+        (Held::Reference, _) => Some(told(reference_of)),
+        (Held::Value, Some(words)) => words.told_change(field, was, is),
+        (Held::Value, None) => Some(told_change(field, was, is)),
+    }
+}
+
+/// A field of a record that was created or deleted, as an entry holds it under `side`.
+fn held_field(table_name: &str, field: &str, held: Held, side: &str, value: &Value) -> Value {
+    let words = InWords::of(table_name, field).filter(|_| held == Held::Value);
+    if let Some(words) = words {
+        let (size, steps) = (words.size(value), words.steps(value));
+        return serde_json::json!({ "field": field, side: size, "summary": steps });
+    }
+    let value = match held {
+        Held::Marker => marked(value),
+        Held::Reference => reference_of(value),
+        Held::Value => told_value(value),
+    };
+    serde_json::json!({ "field": field, side: value })
 }
 
 /// Resolves `(resource_type, resource_name, root_resource_type, root_resource_id)` from
@@ -293,7 +300,8 @@ pub fn resolve_audit_resource_metadata(
 }
 
 /// Builds redacted Node-format audit `changes` JSON entries for `Create`, `Update`, or `Delete`,
-/// skipping volatile/unreadable/reported/worker-timestamp columns and limiting large JSON values.
+/// skipping volatile/unreadable/reported/worker-timestamp columns and telling large values by what
+/// changed in them.
 pub fn build_redacted_audit_changes(
     action: &str,
     table: Option<&PgTableDescriptor>,
@@ -314,6 +322,7 @@ pub fn build_redacted_audit_changes_including(
     include_columns: &[&str],
 ) -> Vec<Value> {
     let fields = AuditedFields::of(table, include_columns);
+    let table_name = table.map_or("", |table| table.table_name);
     let mut changes = Vec::new();
 
     if action == "Update" {
@@ -327,15 +336,8 @@ pub fn build_redacted_audit_changes_including(
             let Some(held) = fields.held(key) else {
                 continue;
             };
-            let old_raw = old_map.get(key).unwrap_or(&Value::Null);
-            let new_raw = new_map.get(key).unwrap_or(&Value::Null);
-            if old_raw != new_raw {
-                changes.push(serde_json::json!({
-                    "field": key,
-                    "oldValue": shape_audited_value(held, old_raw),
-                    "newValue": shape_audited_value(held, new_raw),
-                }));
-            }
+            let sides = [old_map, new_map].map(|side| side.get(key).unwrap_or(&Value::Null));
+            changes.extend(changed_field(table_name, key, held, sides));
         }
         return changes;
     }
@@ -352,10 +354,7 @@ pub fn build_redacted_audit_changes_including(
             let Some(held) = fields.held(key).filter(|_| !raw.is_null()) else {
                 continue;
             };
-            changes.push(serde_json::json!({
-                "field": key,
-                value_key: shape_audited_value(held, raw),
-            }));
+            changes.push(held_field(table_name, key, held, value_key, raw));
         }
     }
     changes
