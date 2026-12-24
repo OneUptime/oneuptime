@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 /// Default per-IP edge rate limit (`60 req/s`).
 pub const DEFAULT_EDGE_RATE_LIMIT_RPS: f64 = 60.0;
@@ -224,6 +224,9 @@ struct TokenBucket {
     last_refill: Instant,
 }
 
+/// How many clients' buckets are kept at a time.
+const MOST_BUCKETS: usize = 100_000;
+
 /// Per-IP token-bucket edge rate limiter protecting public feeds and endpoints.
 #[derive(Debug)]
 pub struct EdgeRateLimiter {
@@ -256,10 +259,19 @@ impl EdgeRateLimiter {
     /// Attempts to consume 1 token for `client_ip` at instant `now`. Returns `false` if rate-limited (`429`).
     pub fn check(&self, client_ip: IpAddr, now: Instant) -> bool {
         let mut guard = self.buckets.lock();
-        if guard.len() > 100_000 {
-            guard.retain(|_, b| {
-                now.saturating_duration_since(b.last_refill) < Duration::from_secs(60)
+        if guard.len() > MOST_BUCKETS {
+            // A bucket that had the time to fill up is what a client without one begins with.
+            let fills_in = (self.burst / self.rps).min(60.0);
+            guard.retain(|_, bucket| {
+                now.saturating_duration_since(bucket.last_refill)
+                    .as_secs_f64()
+                    < fills_in
             });
+            // With so many clients at once all of them begin anew, or this would be done again
+            // at each of the next requests.
+            if guard.len() > MOST_BUCKETS / 2 {
+                guard.clear();
+            }
         }
         let bucket = guard.entry(client_ip).or_insert(TokenBucket {
             tokens: self.burst,
@@ -774,6 +786,17 @@ pub fn gzip_bytes_level5(data: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rate_limiter_keeps_so_many_clients_at_most() {
+        let limiter = EdgeRateLimiter::default();
+        let now = Instant::now();
+        let kept = (0..250_000_u32).map(|n| {
+            limiter.check(IpAddr::from(n.to_be_bytes()), now);
+            limiter.buckets.lock().len()
+        });
+        assert_eq!(kept.max(), Some(MOST_BUCKETS + 1));
+    }
 
     #[test]
     fn primary_host_and_request_id_rules() {
