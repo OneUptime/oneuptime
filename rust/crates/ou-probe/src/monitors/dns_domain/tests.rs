@@ -1006,7 +1006,7 @@ fn rdap_without_entities_or_events_reports_only_the_domain() {
 }
 
 #[test]
-fn rdap_parser_reads_unsigned_delegations_and_rdap_update_events() {
+fn rdap_parser_reads_unsigned_delegations_and_leaves_the_time_of_the_database_out() {
     let rdap_min = parse_rdap_json(
         "min.example",
         &json!({
@@ -1027,10 +1027,7 @@ fn rdap_parser_reads_unsigned_delegations_and_rdap_update_events() {
     );
     assert_eq!(rdap_min.dnssec.as_deref(), Some("unsigned"));
     assert_eq!(rdap_min.registrar_url.as_deref(), Some("https://reg.test"));
-    assert_eq!(
-        rdap_min.updated_date.as_deref(),
-        Some("2025-01-01T00:00:00Z")
-    );
+    assert_eq!(rdap_min.updated_date, None);
     assert!(rdap_min.name_servers.is_none());
     assert!(rdap_min.domain_status.is_none());
 }
