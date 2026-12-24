@@ -3,7 +3,7 @@
 Beredskap besvarar en fråga innan en incident gör det: om något utlöstes just nu, skulle då alla som dina jourpolicyer larmar faktiskt nås? Sidan listar varje mottagare i projektet, säger vem som är klar och vem som inte är det, och låter dig påminna personer om att slutföra sina inställningar. Rapporten **Användarens jourtid** visar sedan hur länge varje person hade jour.
 
 :::cards
-- [Så avgörs en status](#så-avgörs-en-status): Klar, Needs setup eller Unreachable, och varför.
+- [Så avgörs en status](#så-avgörs-en-status): Klar, Behöver konfigureras eller Onåbar, och varför.
 - [Sidan Beredskap](#sidan-beredskap): Varje mottagare i projektet, i en lista.
 - [Påminn personer om att slutföra inställningarna](#påminn-personer-om-att-slutföra-inställningarna): Ett e-postmeddelande som säger vad som saknas.
 - [Använd standardordningen](#använd-standardordningen): Projektets standardordning, för de personer du väljer.
