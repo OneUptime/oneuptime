@@ -2,11 +2,11 @@ use super::builder::{
     format_branding_image, keep_offered_choices, normalize_field_type, read_form_fields,
 };
 use super::submission::{
-    answer_uuids, build_form_submission_note, build_submission_answers_array,
-    collect_stored_file_ids, create_form_target_and_submission, extract_uuid_value,
-    format_answer_display_value, merge_uuids, option_label, pg_load_record_options,
-    resolve_template_fallback_ids, sort_form_answers, target_setting_bool, target_setting_string,
-    target_setting_uuid, target_setting_uuids,
+    answer_uuids, build_submission_answers_array, collect_stored_file_ids,
+    create_form_target_and_submission, extract_uuid_value, format_answer_display_value,
+    merge_uuids, option_label, pg_load_record_options, resolve_template_fallback_ids,
+    sort_form_answers, target_setting_bool, target_setting_string, target_setting_uuid,
+    target_setting_uuids,
 };
 use super::validation::{
     clean_answer, clean_multi_line_answer, clean_scalar_answer, clean_single_line_answer,
@@ -562,8 +562,16 @@ fn submission_formatting_sorting_note_and_setting_helpers_cover_all_branches() {
         Some("alice@acme.test"),
         Some("Major Outage"),
         &[
-            ("Repro".into(), "**Steps**".into(), true),
-            ("".into(), "Plain".into(), false),
+            FormNoteAnswer {
+                label: "Repro".into(),
+                display_value: "**Steps**".into(),
+                format: FormNoteAnswerFormat::Markdown,
+            },
+            FormNoteAnswer {
+                label: String::new(),
+                display_value: "Plain".into(),
+                format: FormNoteAnswerFormat::SingleLine,
+            },
         ],
     );
     assert!(full_note.contains("the form **Outage Intake** by Alice (<alice@acme.test>)."));
