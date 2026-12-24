@@ -129,7 +129,7 @@ impl ChannelDispatcher {
         presentation: &PushPresentation,
     ) -> ChannelDeliveryOutcome {
         let channel = DeliveryChannel::Push;
-        if let Some(refused) = self.refuse_for_blocked_project(channel, about).await {
+        if let Some(refused) = self.refuse_forbidden_push(about).await {
             return refused;
         }
         let mut delivery = self.start_delivery(channel, about);
