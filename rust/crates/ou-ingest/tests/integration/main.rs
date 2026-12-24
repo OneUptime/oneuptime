@@ -30,6 +30,7 @@ mod mqtt_refusals_counted;
 mod mqtt_sessions;
 mod network_device_work_on_postgres;
 mod node_refusals;
+mod openlineage_on_postgres;
 mod openstack_checks_work;
 mod otlp_service;
 mod pinned_key_protocols;

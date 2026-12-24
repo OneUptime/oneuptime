@@ -698,21 +698,26 @@ pub(super) async fn openlineage_ingest(
     }
 
     let accepted = if let Some(ref feed_store) = state.feed_store {
+        let not_recorded = |error: &str| {
+            tracing::warn!(
+                project_id = %policy.project_id,
+                error,
+                "openlineage feed persistence failed"
+            );
+            json_refusal(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                UNEXPLAINED_SERVER_ERROR_MESSAGE,
+            )
+        };
         let outcome = feed_store
             .record_openlineage(&policy.project_id, &valid_events)
             .await
-            .map_err(|err| {
-                tracing::warn!(
-                    project_id = %policy.project_id,
-                    error = %err,
-                    "openlineage feed persistence failed"
-                );
-                json_refusal(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    UNEXPLAINED_SERVER_ERROR_MESSAGE,
-                )
-            })?;
+            .map_err(|error| not_recorded(&error.to_string()))?;
+        // The runs that ended are recorded, so their values are written now or never.
         write_data_pipeline_metric_rows(&state, &policy.project_id, &outcome.metric_rows).await?;
+        if let Some(error) = &outcome.interrupted_by {
+            return Err(not_recorded(error));
+        }
         outcome.accepted
     } else {
         let count = valid_events.len();
