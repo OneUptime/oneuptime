@@ -22,7 +22,9 @@ use crate::scim::{
     SCIM_MAX_BODY_BYTES, SCIM_OAUTH_TOKEN_TTL_SECS, SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA,
     SERVER_ERROR,
 };
-use crate::scim_log::{client_secret_refusal, ScimLogEntry, ScimSteps, REMOVES_NOBODY_STEP};
+use crate::scim_log::{
+    client_secret_refusal, ScimLogEntry, ScimSteps, BELOW_PLAN_STEP, REMOVES_NOBODY_STEP,
+};
 use crate::scim_people::{table, write_fail};
 use crate::scim_routes;
 use async_trait::async_trait;
@@ -853,8 +855,12 @@ impl PgScimStore {
         self.get_status_page_user(conn, &reader.to_string()).await
     }
 
-    /// Updates or deactivates a `"StatusPagePrivateUser"`, supporting PATCH & PUT `userName`/
-    /// `emails` updates with email validation and hard-deleting on deactivate (`#14489` #11).
+    /// Applies a `PUT` or a `PATCH` to a status page's user: another address is theirs from then on,
+    /// and one who is deactivated is taken off the page, where the connection removes people
+    /// (`#14489` #11).
+    ///
+    /// Below the plan SCIM needs, they are still taken off, and keep their address. A request that
+    /// asks for nothing new is answered, and one with another address is refused.
     pub(crate) async fn update_status_page_user(
         &self,
         conn: &PgScimConnection,
@@ -865,15 +871,8 @@ impl PgScimStore {
     ) -> Result<serde_json::Value, ScimFailure> {
         let mut user = self.get_status_page_user(conn, user_id_raw).await?;
         let user_id = parse_uuid_or_not_found(&user.record.id, "User not found")?;
-        if requested_user_active(body, is_put) == Some(false) {
-            if conn.auto_deprovision_users {
-                self.delete_status_page_user(conn, user_id_raw).await?;
-            } else {
-                conn.note(REMOVES_NOBODY_STEP);
-            }
-            user.record.active = false;
-            return Ok(Self::render_user_view(base_url, &user));
-        }
+        let deactivates = requested_user_active(body, is_put) == Some(false);
+        let is_taken_off = deactivates && conn.auto_deprovision_users;
         // Of a reader, only the address they sign in with is kept. A change of another one, such as
         // the one at home, leaves it as it is.
         let kept = Map::from_iter([(
@@ -883,7 +882,18 @@ impl PgScimStore {
         let described = Value::Object(merge_scim_user_attributes(&kept, body, is_put));
         let address = status_page_reader_address(&described)
             .filter(|address| !address.eq_ignore_ascii_case(&user.email));
-        if let Some(address) = address {
+        if conn.config.below_plan {
+            if address.is_some() && !is_taken_off {
+                return Err(ScimFailure::below_plan(&conn.config.stopped_message()));
+            }
+            conn.note(BELOW_PLAN_STEP);
+        }
+        if deactivates && !is_taken_off {
+            conn.note(REMOVES_NOBODY_STEP);
+        }
+        if is_taken_off {
+            self.delete_status_page_user(conn, user_id_raw).await?;
+        } else if let Some(address) = address {
             if !is_valid_email(address) {
                 return Err(ScimFailure::bad_request("Email is not in valid format"));
             }
@@ -902,11 +912,12 @@ impl PgScimStore {
             user.record.user_name = address.clone();
             user.record.display_name = address.clone();
             user.email = address;
-        } else {
+        } else if !deactivates {
             conn.note(
                 "The request changes nothing: of a status page's user, only the address is kept.",
             );
         }
+        user.record.active = !deactivates;
         Ok(Self::render_user_view(base_url, &user))
     }
 
