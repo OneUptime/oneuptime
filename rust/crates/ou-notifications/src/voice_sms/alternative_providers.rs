@@ -24,6 +24,7 @@ use ou_cache::CacheBackend;
 use ou_delivery_ledger::DeliveryConfig;
 use ou_http_kit::{pinned_client, trusting_only, trusting_process_roots, SsrfPolicy};
 use ou_markdown::{fit_text_to_length, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::{redirect, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -363,6 +364,7 @@ impl AlternativeTelephonyDispatcher {
                 DeliveryConfig::Server
             },
         )
+        .outside()
         .await?;
         Ok(ProviderDispatchResult {
             provider: TelephonyProviderKind::Smpp,
@@ -410,6 +412,7 @@ impl AlternativeTelephonyDispatcher {
                 reject_unauthorized: cfg.reject_unauthorized != Some(false),
             },
         )
+        .outside()
         .await?;
         Ok(ProviderDispatchResult {
             provider: TelephonyProviderKind::Snpp,
