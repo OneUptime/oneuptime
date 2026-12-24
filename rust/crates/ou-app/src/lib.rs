@@ -85,6 +85,7 @@ use axum::Router;
 use ou_config::{AppConfig, EnvSource};
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::DashboardUrl;
+use ou_notifications::custom_channel::webhook_allowlist_warning;
 use ou_runtime::{build_runtime_router, RuntimeState};
 
 pub use boot::{BootPolicy, BootProgress, BootStep};
@@ -231,8 +232,9 @@ pub struct AppServer {
 /// config in flight at once (`MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG`), and how
 /// long a shared cache generation read from Valkey is gone by
 /// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`). What is wrong with the core
-/// routes' own settings is said here too, once, though each part of the
-/// server that serves them reads them ([`core_domain::setting_warnings`]).
+/// routes' own settings, and with the private servers webhooks may reach, is
+/// said here too, once, though each part of the server that needs them reads
+/// them ([`core_domain::setting_warnings`], [`webhook_allowlist_warning`]).
 pub fn apply_process_settings(env: &EnvSource) {
     let mut warnings = Vec::new();
     let default = ou_notifications::email::DEFAULT_MAX_IN_FLIGHT_PER_CONFIG;
@@ -248,6 +250,7 @@ pub fn apply_process_settings(env: &EnvSource) {
     );
     ou_cache::generations::apply_env_settings(env, &mut warnings);
     warnings.extend(core_domain::setting_warnings(env));
+    warnings.extend(webhook_allowlist_warning(env));
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }

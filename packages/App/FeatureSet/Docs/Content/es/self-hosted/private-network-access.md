@@ -99,7 +99,7 @@ Las entradas de la lista de permitidos pueden separarse con comas, espacios o sa
 - una dirección IPv4 o IPv6 – `10.20.30.40`, `fd00::1`
 - un CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-El esquema, el puerto, la ruta o la información de usuario de una entrada se eliminan, así que pegar la URL de webhook que ya tienes funciona.
+El esquema, el puerto, la ruta o la información de usuario de una entrada se eliminan, así que pegar la URL de webhook que ya tienes funciona. Una entrada que no es ni un nombre de host ni una dirección, como `10.0.0.256`, no permite nada: el servidor la nombra en su registro al iniciarse.
 
 Un nombre de host incluido en la lista de permitidos se acepta **sin comprobación DNS**: ese es precisamente el motivo de nombrarlo, ya que se espera que se resuelva en algo que la lista de bloqueo rechazaría. Una entrada de dirección se compara con el literal de la URL y con cada dirección que el DNS devuelve para ella.
 

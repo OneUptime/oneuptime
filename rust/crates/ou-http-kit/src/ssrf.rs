@@ -57,7 +57,8 @@ pub enum AllowlistEntry {
 }
 
 impl AllowlistEntry {
-    /// Parses a single `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` token.
+    /// Parses one entry written as it is meant: a host, `*.suffix`, an address or a range. The
+    /// setting an administrator writes is read by [`crate::WebhookAllowlist`].
     pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim().to_ascii_lowercase();
         if trimmed.is_empty() {
@@ -112,6 +113,10 @@ impl AllowlistEntry {
             (Self::Ipv4Cidr(net, prefix), IpAddr::V4(v4)) => {
                 (u32::from(v4) & ipv4_mask(*prefix)) == *net
             }
+            // `::ffff:10.1.2.3` is the IPv4 address 10.1.2.3.
+            (Self::Ipv4Cidr(_, _), IpAddr::V6(v6)) => v6
+                .to_ipv4_mapped()
+                .is_some_and(|v4| self.matches_ip(IpAddr::V4(v4))),
             (Self::Ipv6Cidr(net, prefix), IpAddr::V6(v6)) => {
                 (u128::from(v6) & ipv6_mask(*prefix)) == *net
             }

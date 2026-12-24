@@ -99,7 +99,7 @@ Poster i tilladelseslisten kan adskilles med kommaer, mellemrum eller linjeskift
 - en IPv4- eller IPv6-adresse – `10.20.30.40`, `fd00::1`
 - en CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-Et skema, en port, en sti eller brugeroplysninger i en post fjernes, så det virker at indsætte den webhook-URL, du allerede har.
+Et skema, en port, en sti eller brugeroplysninger i en post fjernes, så det virker at indsætte den webhook-URL, du allerede har. En post, der hverken er et værtsnavn eller en adresse, såsom `10.0.0.256`, tillader intet: serveren nævner den i sin log, når den starter.
 
 Et værtsnavn, der er nævnt i tilladelseslisten, stoles på **uden DNS-tjek** – det er netop meningen med at nævne det, da det forventes at blive slået op til noget, som blokeringslisten ville afvise. En adressepost sammenlignes med den bogstavelige værdi i URL'en og med hver adresse, DNS returnerer for den.
 

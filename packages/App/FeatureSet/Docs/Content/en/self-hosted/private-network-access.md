@@ -99,7 +99,7 @@ Allowlist entries may be separated by commas, spaces or newlines, and each one m
 - an IPv4 or IPv6 address — `10.20.30.40`, `fd00::1`
 - a CIDR — `10.20.0.0/16`, `fd12:3456::/32`
 
-A scheme, port, path or userinfo on an entry is stripped, so pasting the webhook URL you already have works.
+A scheme, port, path or userinfo on an entry is stripped, so pasting the webhook URL you already have works. An entry that is neither a host name nor an address, such as `10.0.0.256`, allows nothing: the server names it in its log as it starts.
 
 A hostname named in the allowlist is trusted **without a DNS check** — that is the point of naming it, since it is expected to resolve somewhere the blocklist would refuse. An address entry is matched against the literal in the URL and against every address DNS returns for it.
 

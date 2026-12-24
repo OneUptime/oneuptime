@@ -99,7 +99,7 @@ Le voci della allowlist possono essere separate da virgole, spazi o a capo, e ci
 - un indirizzo IPv4 o IPv6 – `10.20.30.40`, `fd00::1`
 - un CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-Schema, porta, percorso o informazioni utente di una voce vengono rimossi, quindi incollare l'URL del webhook che hai già funziona.
+Schema, porta, percorso o informazioni utente di una voce vengono rimossi, quindi incollare l'URL del webhook che hai già funziona. Una voce che non è né un nome host né un indirizzo, come `10.0.0.256`, non consente nulla: il server la nomina nel suo log all'avvio.
 
 Un nome host indicato nella allowlist è considerato attendibile **senza controllo DNS**: è proprio per questo che lo si nomina, dato che ci si aspetta che si risolva in qualcosa che la blocklist rifiuterebbe. Una voce di indirizzo viene confrontata con il letterale nell'URL e con ogni indirizzo che il DNS restituisce per esso.
 
