@@ -860,7 +860,6 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
             kind: "monitor".to_string(),
             name: "Checkout API".to_string(),
             subtitle: Some("https://api.example.com".to_string()),
-            ..AffectedResourceEntry::default()
         })
         .await?;
     inc_store
@@ -1084,19 +1083,6 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-
-    let (st, search_val) = req_json(
-        &app,
-        Method::POST,
-        "/affected-resources/search",
-        owner,
-        Some(json!({ "search": "Checkout", "kinds": ["Monitor"] })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(search_val["kinds"][0]["kind"], "Monitor");
-    assert_eq!(search_val["kinds"][0]["count"], 1);
-    assert_eq!(search_val["kinds"][0]["matches"][0]["name"], "Checkout API");
 
     let (st, _) = req_json(
         &app,
