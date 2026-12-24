@@ -28,9 +28,9 @@ pub use auth::{
     HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
 };
 pub use markdown_files::{
-    read_record_files, MarkdownFile, MarkdownFileLeftOut, MarkdownFileLeftOutReason,
-    MarkdownFileReference, MarkdownFiles, MarkdownFilesResolver, PgMarkdownFilesResolver,
-    MARKDOWN_FILES_MAX_COUNT, MARKDOWN_FILES_MAX_REFERENCES,
+    read_record_files, record_not_found, MarkdownFile, MarkdownFileLeftOut,
+    MarkdownFileLeftOutReason, MarkdownFileReference, MarkdownFiles, MarkdownFilesResolver,
+    PgMarkdownFilesResolver, MARKDOWN_FILES_MAX_COUNT, MARKDOWN_FILES_MAX_REFERENCES,
     MARKDOWN_FILES_MAX_TOTAL_SIZE_IN_BYTES, MARKDOWN_FILE_MAX_SIZE_IN_BYTES,
 };
 pub use method_adds::{NotificationMethodAddLimit, TABLES_WHOSE_ADDS_ARE_COUNTED};

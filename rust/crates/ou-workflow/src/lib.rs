@@ -38,6 +38,7 @@ mod openstack_fix;
 pub mod principal;
 pub mod private_records;
 pub mod production_verify;
+mod record_attachments;
 pub mod record_events;
 mod record_fields;
 mod record_files;
@@ -82,9 +83,9 @@ pub use components::{
     static_builtin_descriptors, workflow_private_record_refusal, ApprovalDecision, ApprovalRecord,
     ApprovalStatus, ApprovalStore, BaseModelStore, ChildWorkflowInvoker, ComponentCategory,
     ComponentDescriptor, ComponentRegistry, ComponentRunContext, ComponentRunOutcome,
-    CustomFieldMergeUpdate, IntegrationBackend, StoredWorkflowFile,
-    API_COMPONENT_MAX_RESPONSE_BYTES, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS,
-    PRIVATE_RECORD_TABLES, WORKFLOW_PRIVATE_RECORDS_SENTENCE,
+    CustomFieldMergeUpdate, IntegrationBackend, API_COMPONENT_MAX_RESPONSE_BYTES,
+    FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS, PRIVATE_RECORD_TABLES,
+    WORKFLOW_PRIVATE_RECORDS_SENTENCE,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use components::{InMemoryBaseModelStore, RecordingIntegrationBackend};
@@ -118,6 +119,9 @@ pub use production_verify::{
     ComparedVersions, MonitorObservation, ObservedRequests, ProductionHealthQuery,
     ProductionHealthReader, ProductionHealthSnapshot, ReleaseComparison, ReleaseTraffic,
     ReleaseVerdict, ServiceRequests, SloObservation, WorseMetric,
+};
+pub use record_attachments::{
+    RecordAttachment, RecordAttachmentLeftOut, RecordAttachmentLeftOutReason, RecordAttachments,
 };
 pub use record_events::PgWorkflowTriggerEmitter;
 pub use redaction::{

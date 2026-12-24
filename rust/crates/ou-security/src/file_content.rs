@@ -2,11 +2,42 @@
 //!
 //! A file's type is whatever its sender said it is, and a browser goes by the name's extension:
 //! a web page renamed to `report.pdf` is sent as `application/pdf`. So the first bytes of a file
-//! are read as well: every kind of file a form takes begins with a signature of its own, and a
-//! text file is text. Only the start of the file is read, in a single pass.
+//! are read as well: every kind of file a form or a custom field takes begins with a signature of
+//! its own, and a text file is text. Only the start of the file is read, in a single pass.
 
 /// How much of a file is read to check it (`FILE_CONTENT_HEAD_LENGTH`).
-const HEAD_LENGTH: usize = 8192;
+pub const HEAD_LENGTH: usize = 8192;
+
+/// The kinds of file a file custom field takes (`CUSTOM_FIELD_FILE_TYPES`), and so a form, and
+/// what a workflow is handed of a record: documents, pictures, text and data, archives and packet
+/// captures. Never an SVG, which can carry script.
+pub const CUSTOM_FIELD_FILE_MIME_TYPES: &[&str] = &[
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.oasis.opendocument.text",
+    "application/rtf",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.oasis.opendocument.presentation",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/tiff",
+    "image/avif",
+    "image/heic",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/json",
+    "application/zip",
+    "application/vnd.tcpdump.pcap",
+];
 
 /// Readers find a PDF's header anywhere in its first kilobyte.
 const PDF_HEADER_WINDOW: usize = 1024;
@@ -44,15 +75,15 @@ const HEIC_BRANDS: &[&[u8]] = &[
     b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1",
 ];
 
-/// Whether `bytes`, a whole file, hold what the type `file_type` says, judged by how they begin.
-/// An empty file holds nothing of any type, and a type with no rule here is refused: nothing is
-/// taken on its name alone.
-pub(super) fn is_file_content_of_type(file_type: &str, bytes: &[u8]) -> bool {
-    if bytes.is_empty() {
+/// Whether a file of `size` bytes holds what the type `file_type` says, judged by how it begins:
+/// `head` is all of it, or at least its first [`HEAD_LENGTH`] bytes. An empty file holds nothing
+/// of any type, and a type with no rule here is refused: nothing is taken on its name alone.
+pub fn is_file_content_of_type(file_type: &str, head: &[u8], size: usize) -> bool {
+    if head.is_empty() {
         return false;
     }
-    let head = &bytes[..bytes.len().min(HEAD_LENGTH)];
-    let is_whole_file = head.len() == bytes.len();
+    let head = &head[..head.len().min(HEAD_LENGTH)];
+    let is_whole_file = head.len() >= size;
     match file_type {
         "image/png" => head.starts_with(PNG),
         "image/jpeg" => head.starts_with(JPEG),
@@ -158,6 +189,11 @@ mod tests {
 
     const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
+    /// Whether the whole file `bytes` holds what `file_type` says.
+    fn holds(file_type: &str, bytes: &[u8]) -> bool {
+        is_file_content_of_type(file_type, bytes, bytes.len())
+    }
+
     /// Each type with a file that is one, as `FileContentCheck.ts` reads it.
     fn files() -> Vec<(&'static str, Vec<u8>)> {
         let late_pdf = [vec![b'\n'; 1019], b"%PDF-1.7".to_vec()].concat();
@@ -201,10 +237,7 @@ mod tests {
     #[test]
     fn a_file_is_taken_for_what_it_holds() {
         for (file_type, bytes) in files() {
-            assert!(
-                is_file_content_of_type(file_type, &bytes),
-                "{file_type}: {bytes:?}"
-            );
+            assert!(holds(file_type, &bytes), "{file_type}: {bytes:?}");
         }
     }
 
@@ -212,9 +245,9 @@ mod tests {
     fn a_file_that_does_not_hold_what_its_type_says_is_refused() {
         let page = b"<!doctype html><script>alert(1)</script>".to_vec();
         for (file_type, _) in files() {
-            assert!(!is_file_content_of_type(file_type, b""), "{file_type}");
+            assert!(!holds(file_type, b""), "{file_type}");
             if !file_type.starts_with("text/") {
-                assert!(!is_file_content_of_type(file_type, &page), "{file_type}");
+                assert!(!holds(file_type, &page), "{file_type}");
             }
         }
         let refused: Vec<(&str, Vec<u8>)> = vec![
@@ -242,10 +275,7 @@ mod tests {
             ("", b"text".to_vec()),
         ];
         for (file_type, bytes) in refused {
-            assert!(
-                !is_file_content_of_type(file_type, &bytes),
-                "{file_type}: {bytes:?}"
-            );
+            assert!(!holds(file_type, &bytes), "{file_type}: {bytes:?}");
         }
     }
 
@@ -254,16 +284,13 @@ mod tests {
         // Two bytes of the three of a euro sign end what is read of a longer file.
         let mut long = vec![b'a'; HEAD_LENGTH - 2];
         long.extend_from_slice("\u{20ac} and more".as_bytes());
-        assert!(is_file_content_of_type("text/plain", &long));
+        assert!(holds("text/plain", &long));
         // The same two bytes end this file.
-        assert!(!is_file_content_of_type("text/plain", b"a\xe2\x82"));
+        assert!(!holds("text/plain", b"a\xe2\x82"));
         // What comes after the part that is read is not looked at.
         let mut late = vec![b'a'; HEAD_LENGTH];
         late.push(0);
-        assert!(is_file_content_of_type("text/plain", &late));
-        assert!(!is_file_content_of_type(
-            "text/plain",
-            &late[HEAD_LENGTH - 1..]
-        ));
+        assert!(holds("text/plain", &late));
+        assert!(!holds("text/plain", &late[HEAD_LENGTH - 1..]));
     }
 }

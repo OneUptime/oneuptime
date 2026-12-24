@@ -73,7 +73,7 @@ const LIMIT_PER_PROJECT: f64 = 10_000.0;
 const DEFAULT_LIMIT: f64 = 10.0;
 
 /// What Node's `logComponentError` writes before the reason.
-const ERROR_RUNNING_COMPONENT: &str = "Error running component";
+pub(crate) const ERROR_RUNNING_COMPONENT: &str = "Error running component";
 
 /// What JavaScript says when a step reads the keys of a JSON `null`.
 const NULL_DOCUMENT: &str = "Cannot read properties of null (reading '_id')";
