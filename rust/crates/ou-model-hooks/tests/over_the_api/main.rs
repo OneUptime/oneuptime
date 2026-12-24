@@ -4,6 +4,7 @@
 
 mod account_address;
 mod after_create_columns;
+mod created_records;
 mod databases;
 mod domains;
 mod monitor_parents;
