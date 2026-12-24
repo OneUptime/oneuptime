@@ -762,6 +762,22 @@ Jeder von ihnen sendet `X-Forwarded-Proto`, das OneUptime sagt, dass ein Besuche
 > [!NOTE]
 > OTLP über HTTP (`/otlp`) erreicht OneUptime über Ihren Proxy, wie es ist. Für OTLP über gRPC lassen Sie Ihren Proxy es an Port 4317 weiterreichen: siehe [Über Ihren eigenen Proxy](#über-ihren-eigenen-proxy).
 
+### Let probes, agents and the CLI through a firewall
+
+A web application firewall in front of OneUptime, such as Cloudflare's or AWS WAF, can turn away requests that do not come from a browser. OneUptime's programs name themselves in the `User-Agent` header of every request, so you can write a rule that lets them through:
+
+| Program | `User-Agent` |
+| --- | --- |
+| [Probes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| Agents on your [servers](/docs/monitor/server-monitor), [Docker hosts](/docs/telemetry/docker-host) and [Kubernetes clusters](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
+| The Kubernetes AI agent | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| The other [infrastructure AI agents](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
+| The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+
+Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
+
 ### Eigene Domains hinter Ihrem eigenen Proxy
 
 Statusseiten, Dashboards und Formulare auf eigenen Domains erreichen OneUptime ebenfalls über Ihren Proxy, daher muss der Proxy jede dieser Domains über HTTPS ausliefern. Zwei Einrichtungen tun das, ohne dass der Proxy geändert werden muss, wenn jemand eine Domain hinzufügt, und nur für eine Domain, deren CNAME-Eintrag OneUptime verifiziert hat:
