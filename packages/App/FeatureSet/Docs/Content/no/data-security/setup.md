@@ -187,6 +187,8 @@ Datasikkerhet tar prøver av PostgreSQL-, MySQL- og SQL Server-databaser, og av 
 - **Fra OneUptimes workers.** I datalagerets **Innstillinger** setter du **Tilkoblingsstreng** til en som bare kan lese, som `postgresql://reader:password@db.internal:5432/app`, eller `https://reader:password@search.internal:9200` for en søkeklynge. Den krypteres ved lagring og returneres aldri av API-et. Gi den en bruker som kan lese og ikke noe annet. I OneUptime Cloud når workerne bare adresser på internett.
 - **Fra en sonde i nettverket ditt.** Velg sonden under **Skann fra sonde**, og skriv inn i **Tilkoblingsvariabel for sonde** navnet på miljøvariabelen på sonden som inneholder tilkoblingsstrengen. Sonden leser datalageret fra innsiden av nettverket ditt og sender bare tilbake det den fant: tilkoblingsstrengen når aldri OneUptime. Se [Egendefinerte sonder](/docs/probe/custom-probe) for å kjøre en sonde. En sonde fra en tidligere utgivelse får bare databaser: Oppdater den for å skanne en søkeklynge.
 
+A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+
 ### Tilkoblingsstrengen til en søkeklynge
 
 Elasticsearch og OpenSearch har ingen egen tilkoblingsstreng, så OneUptime tar adressen til klyngen, slik curl når den, med en skrivebeskyttet bruker i den, eller en Elasticsearch-API-nøkkel etter den, skrevet som `id:key` eller som den kodede verdien Elasticsearch gir ut:

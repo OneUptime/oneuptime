@@ -187,6 +187,8 @@
 - **从 OneUptime 的工作进程读取。** 在数据存储的 **设置** 中，将 **连接字符串** 设为一个只能读取的连接字符串，例如 `postgresql://reader:password@db.internal:5432/app`，对于搜索集群则例如 `https://reader:password@search.internal:9200`。它会被静态加密，API 也从不返回它。请为它使用一个只能读取、不能做其他任何事的用户。在 OneUptime Cloud 上，工作进程只能访问互联网上的地址。
 - **从你网络中的探测器读取。** 在 **从探测器扫描** 下选择探测器，并在 **探测器连接变量** 中输入该探测器上保存连接字符串的环境变量的名称。探测器从你的网络内部读取数据存储，只发回它找到的内容：连接字符串永远不会到达 OneUptime。要运行探测器，请参阅 [自定义探测器](/docs/probe/custom-probe)。早期版本的探测器只会接到数据库：要扫描搜索集群，请更新它。
 
+A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+
 ### 搜索集群的连接字符串
 
 Elasticsearch 和 OpenSearch 没有自己的连接字符串，因此 OneUptime 采用 curl 访问集群时所用的地址：在地址中带上一个只读用户，或在地址后面带上 Elasticsearch API 密钥，写成 `id:key`，或写成 Elasticsearch 发放的编码值：

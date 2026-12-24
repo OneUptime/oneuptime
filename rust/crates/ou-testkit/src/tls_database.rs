@@ -1,9 +1,10 @@
-//! A PostgreSQL and a MySQL that speak TLS and let nobody in. A driver hears of the refusal
-//! ([`TlsDatabase::REFUSAL`]) only once it has taken their certificate, and says why otherwise.
+//! A PostgreSQL and a MySQL that let nobody in, and say whether they were asked over TLS
+//! ([`TlsDatabase::REFUSAL`]) or without it ([`TlsDatabase::REFUSAL_WITHOUT_TLS`]). A driver
+//! hears of that only once it has taken their certificate, and says why otherwise.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::rustls::ServerConfig;
@@ -11,6 +12,12 @@ use tokio_rustls::TlsAcceptor;
 
 /// What a MySQL 8.0.18 that has TLS says first.
 const MYSQL_GREETING: &[u8] = b"\n8.0.18\x00\x19\x00\x00\x00\x114aB0c\x06g\x00\xff\xff\xff\x02\x00\xff\xc7\x15\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00tL\x03s\x0f[4\rl4. \x00caching_sha2_password\x00";
+/// Where the greeting says that the server has TLS: a byte, and the bit of it.
+const MYSQL_HAS_TLS: (usize, u8) = (22, 0x08);
+/// What a client that asks for TLS sends: PostgreSQL's number for it, and the length of MySQL's
+/// packet, shorter than any login.
+const POSTGRES_ASKS_FOR_TLS: [u8; 4] = [0x04, 0xd2, 0x16, 0x2f];
+const MYSQL_ASKS_FOR_TLS: usize = 32;
 
 /// The protocol a [`TlsDatabase`] speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +28,15 @@ pub enum DatabaseProtocol {
     MySql,
 }
 
+/// The TLS a [`TlsDatabase`] has.
+#[derive(Clone)]
+enum Tls {
+    None,
+    /// It hangs up on whoever begins a handshake.
+    Broken,
+    Works(TlsAcceptor),
+}
+
 /// A database that runs until it is dropped.
 #[derive(Debug)]
 pub struct TlsDatabase {
@@ -29,23 +45,38 @@ pub struct TlsDatabase {
 }
 
 impl TlsDatabase {
-    /// What it answers every login with.
-    pub const REFUSAL: &'static str = "this database lets nobody in";
+    /// What it answers every login over TLS with.
+    pub const REFUSAL: &'static str = "this database lets nobody in over TLS";
+    /// What it answers every other login with.
+    pub const REFUSAL_WITHOUT_TLS: &'static str = "this database lets nobody in without TLS";
 
     /// Starts one that shows the certificate of `tls`.
     pub async fn start(protocol: DatabaseProtocol, tls: ServerConfig) -> std::io::Result<Self> {
+        Self::listen(protocol, Tls::Works(TlsAcceptor::from(Arc::new(tls)))).await
+    }
+
+    /// Starts one that has no TLS.
+    pub async fn without_tls(protocol: DatabaseProtocol) -> std::io::Result<Self> {
+        Self::listen(protocol, Tls::None).await
+    }
+
+    /// Starts one that offers TLS and cannot do it.
+    pub async fn with_broken_tls(protocol: DatabaseProtocol) -> std::io::Result<Self> {
+        Self::listen(protocol, Tls::Broken).await
+    }
+
+    async fn listen(protocol: DatabaseProtocol, tls: Tls) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
-        let acceptor = TlsAcceptor::from(Arc::new(tls));
         let accepting = tokio::spawn(async move {
             // Ended with this task, and the connections with them.
             let mut clients = JoinSet::new();
             while let Ok((stream, _)) = listener.accept().await {
-                let acceptor = acceptor.clone();
+                let tls = tls.clone();
                 clients.spawn(async move {
                     match protocol {
-                        DatabaseProtocol::Postgres => refuse_as_postgres(stream, acceptor).await,
-                        DatabaseProtocol::MySql => refuse_as_mysql(stream, acceptor).await,
+                        DatabaseProtocol::Postgres => refuse_as_postgres(stream, tls).await,
+                        DatabaseProtocol::MySql => refuse_as_mysql(stream, tls).await,
                     }
                 });
             }
@@ -65,21 +96,37 @@ impl Drop for TlsDatabase {
     }
 }
 
-async fn refuse_as_postgres(mut stream: TcpStream, acceptor: TlsAcceptor) -> std::io::Result<()> {
-    // The driver asks for TLS: a length and a number.
-    stream.read_exact(&mut [0; 8]).await?;
-    stream.write_all(b"S").await?;
-    let mut stream = acceptor.accept(stream).await?;
+async fn refuse_as_postgres(mut stream: TcpStream, tls: Tls) -> std::io::Result<()> {
+    if read_postgres_message(&mut stream).await? == POSTGRES_ASKS_FOR_TLS {
+        match tls {
+            Tls::None => stream.write_all(b"N").await?,
+            Tls::Broken => return stream.write_all(b"S").await,
+            Tls::Works(acceptor) => {
+                stream.write_all(b"S").await?;
+                let mut stream = acceptor.accept(stream).await?;
+                read_postgres_message(&mut stream).await?;
+                return refuse_postgres_login(stream, TlsDatabase::REFUSAL).await;
+            }
+        }
+        read_postgres_message(&mut stream).await?;
+    }
+    refuse_postgres_login(stream, TlsDatabase::REFUSAL_WITHOUT_TLS).await
+}
+
+/// The first message of a connection, without its length.
+async fn read_postgres_message(stream: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
     let length = stream.read_u32().await? as usize;
-    stream
-        .read_exact(&mut vec![0; length.saturating_sub(4)])
-        .await?;
+    let mut message = vec![0; length.saturating_sub(4)];
+    stream.read_exact(&mut message).await?;
+    Ok(message)
+}
+
+async fn refuse_postgres_login(
+    mut stream: impl AsyncWrite + Unpin,
+    refusal: &str,
+) -> std::io::Result<()> {
     let mut fields = Vec::new();
-    for (kind, value) in [
-        (b'S', "FATAL"),
-        (b'C', "28000"),
-        (b'M', TlsDatabase::REFUSAL),
-    ] {
+    for (kind, value) in [(b'S', "FATAL"), (b'C', "28000"), (b'M', refusal)] {
         fields.push(kind);
         fields.extend_from_slice(value.as_bytes());
         fields.push(0);
@@ -91,21 +138,45 @@ async fn refuse_as_postgres(mut stream: TcpStream, acceptor: TlsAcceptor) -> std
     stream.shutdown().await
 }
 
-async fn refuse_as_mysql(mut stream: TcpStream, acceptor: TlsAcceptor) -> std::io::Result<()> {
-    write_mysql_packet(&mut stream, 0, MYSQL_GREETING).await?;
-    // The driver asks for TLS: a packet of 32 bytes.
-    stream.read_exact(&mut [0; 36]).await?;
+async fn refuse_as_mysql(mut stream: TcpStream, tls: Tls) -> std::io::Result<()> {
+    let mut greeting = MYSQL_GREETING.to_vec();
+    if matches!(tls, Tls::None) {
+        let (byte, bit) = MYSQL_HAS_TLS;
+        greeting[byte] &= !bit;
+    }
+    write_mysql_packet(&mut stream, 0, &greeting).await?;
+    let (number, length) = read_mysql_packet(&mut stream).await?;
+    if length != MYSQL_ASKS_FOR_TLS {
+        return refuse_mysql_login(stream, number, TlsDatabase::REFUSAL_WITHOUT_TLS).await;
+    }
+    let Tls::Works(acceptor) = tls else {
+        return Ok(());
+    };
     let mut stream = acceptor.accept(stream).await?;
+    let (number, _) = read_mysql_packet(&mut stream).await?;
+    refuse_mysql_login(stream, number, TlsDatabase::REFUSAL).await
+}
+
+/// The number and the length of the next packet.
+async fn read_mysql_packet(stream: &mut (impl AsyncRead + Unpin)) -> std::io::Result<(u8, usize)> {
     let mut header = [0; 4];
     stream.read_exact(&mut header).await?;
     let [low, middle, high, number] = header;
     let length = u32::from_le_bytes([low, middle, high, 0]) as usize;
     stream.read_exact(&mut vec![0; length]).await?;
-    let mut refusal = vec![0xff];
-    refusal.extend_from_slice(&1045_u16.to_le_bytes());
-    refusal.extend_from_slice(b"#28000");
-    refusal.extend_from_slice(TlsDatabase::REFUSAL.as_bytes());
-    write_mysql_packet(&mut stream, number.wrapping_add(1), &refusal).await?;
+    Ok((number, length))
+}
+
+async fn refuse_mysql_login(
+    mut stream: impl AsyncWrite + Unpin,
+    number: u8,
+    refusal: &str,
+) -> std::io::Result<()> {
+    let mut answer = vec![0xff];
+    answer.extend_from_slice(&1045_u16.to_le_bytes());
+    answer.extend_from_slice(b"#28000");
+    answer.extend_from_slice(refusal.as_bytes());
+    write_mysql_packet(&mut stream, number.wrapping_add(1), &answer).await?;
     stream.shutdown().await
 }
 

@@ -52,19 +52,22 @@ use ou_data_classifier::unplaced_fields::{
     UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN, MAX_UNPLACED_LOCATION_LENGTH,
 };
 use ou_data_classifier::{Scanner, ScannerOptions};
+use ou_database_agent::connection_string::{
+    mysql_error, mysql_options, postgres_error, postgres_options,
+};
 use ou_database_agent::js::{js_trim, utf16_len, utf16_prefix};
+use ou_database_agent::session::connect_mysql;
 use ou_runtime::faults::{self, Panicked};
 use ou_sandbox::js::regexp::JsRegExp;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{Certificate, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow};
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
-use sqlx::{AssertSqlSafe, ConnectOptions as _, Connection as _, Executor as _, Row as _};
+use sqlx::mysql::{MySqlConnection, MySqlRow};
+use sqlx::postgres::{PgConnection, PgRow};
+use sqlx::{AssertSqlSafe, Connection as _, Executor as _, Row as _};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use tiberius::{

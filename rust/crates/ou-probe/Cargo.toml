@@ -28,7 +28,7 @@ md-5.workspace = true
 mongodb.workspace = true
 ou-config.workspace = true
 ou-data-classifier.workspace = true
-ou-database-agent.workspace = true
+ou-database-agent = { workspace = true, features = ["openssl"] }
 ou-http-kit.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-mongodb-relay.workspace = true

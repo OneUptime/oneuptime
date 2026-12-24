@@ -559,6 +559,13 @@ master admin turned off ClickHouse's disk notification.
   key, token and password that was typed into a step, keep the new ones in
   secret [workflow variables](/docs/workflows/variables), and delete what your
   destination holds from that time.
+- **OneUptime now does what `ssl-mode` in a MySQL connection string says.**
+  For Data Observability and Data Security, releases up to 18.7 passed over
+  that setting and connected without TLS. Where it asks for TLS, a database
+  that offers none, or whose certificate is not trusted, is refused now, and
+  the error names the setting to change.
+  [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql)
+  lists what each value does.
 - **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`
