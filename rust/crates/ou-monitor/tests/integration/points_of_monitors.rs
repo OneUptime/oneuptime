@@ -55,9 +55,12 @@ async fn describe(pool: &PgPool, project: Uuid, monitor: Uuid) -> TestResult {
 }
 
 /// A point that is stored: its metric, its value and its attributes.
-type Point = (String, f64, BTreeMap<String, String>);
+pub(super) type Point = (String, f64, BTreeMap<String, String>);
 
-async fn points_of(clickhouse: &ClickHouseClient, monitor: Uuid) -> TestResult<Vec<Point>> {
+pub(super) async fn points_of(
+    clickhouse: &ClickHouseClient,
+    monitor: Uuid,
+) -> TestResult<Vec<Point>> {
     let sql = format!(
         "SELECT name, value, attributes FROM MetricItemV3
          WHERE primaryEntityId = '{monitor}'
