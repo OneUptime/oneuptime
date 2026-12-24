@@ -527,7 +527,8 @@ fn transport_error(err: std::io::Error) -> DnsWireError {
 /// Sends a DNS wire query over UDP, falling back to TCP if the `TC` (truncated) bit is set.
 ///
 /// Datagrams that do not come from `server` or do not carry this query's transaction ID
-/// are discarded (RFC 5452 section 9.1) while waiting for the answer.
+/// are discarded (RFC 5452 section 9.1) while waiting for the answer. The socket is connected, so
+/// that a host on which no DNS server listens says so at once.
 pub async fn query_dns_wire(
     server: SocketAddr,
     domain: &str,
@@ -542,21 +543,17 @@ pub async fn query_dns_wire(
     let sock = UdpSocket::bind(wildcard_bind_addr(server))
         .await
         .map_err(transport_error)?;
-    sock.send_to(&query, server)
-        .await
-        .map_err(transport_error)?;
+    sock.connect(server).await.map_err(transport_error)?;
+    sock.send(&query).await.map_err(transport_error)?;
 
     let mut buf = [0u8; 4096];
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        let (n, from) = tokio::time::timeout_at(deadline, sock.recv_from(&mut buf))
+        let n = tokio::time::timeout_at(deadline, sock.recv(&mut buf))
             .await
             .map_err(|_| DnsWireError::Transport("DNS UDP query timed out".to_string()))?
             .map_err(transport_error)?;
-        let is_answer = from.ip() == server.ip()
-            && from.port() == server.port()
-            && buf[..n].starts_with(&id.to_be_bytes());
-        if is_answer {
+        if buf[..n].starts_with(&id.to_be_bytes()) {
             let decoded = decode_dns_response(&buf[..n])?;
             if decoded.truncated {
                 return query_dns_tcp(server, &query, timeout).await;
