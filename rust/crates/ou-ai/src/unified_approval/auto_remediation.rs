@@ -11,6 +11,7 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{DatabaseRequestType, PgService};
 use ou_markdown::escape::escape_markdown_inline;
+use ou_model_hooks::runbook_access::RUNBOOK_RUN_REFUSED_MESSAGE;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -48,9 +49,6 @@ pub(super) const RUNBOOK_RUN_PERMISSIONS: &[&str] = &[
 /// Why the inbox offers a fix no Approve (`AutoRemediationApprovalAdapter.normalizeSuggestion`).
 pub(super) const FIX_APPROVAL_MISSING_PERMISSION_MESSAGE: &str =
     "You do not have permission to execute runbooks or approve fixes in this project.";
-/// A refused approval (`RUNBOOK_RUN_REFUSED_MESSAGE`).
-pub(super) const RUNBOOK_RUN_REFUSED_MESSAGE: &str =
-    "You do not have permission to start runbook executions in this project.";
 /// A refused dismissal (`FIX_DISMISS_REFUSED_MESSAGE`).
 pub(super) const FIX_DISMISS_REFUSED_MESSAGE: &str = "You do not have permission to dismiss this fix. Dismissing a fix needs the same permission as approving one: starting runbook executions in this project.";
 
