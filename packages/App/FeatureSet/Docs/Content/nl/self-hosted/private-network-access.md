@@ -99,7 +99,7 @@ Items in de allowlist kunnen worden gescheiden door komma's, spaties of nieuwe r
 - een IPv4- of IPv6-adres – `10.20.30.40`, `fd00::1`
 - een CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-Een schema, poort, pad of gebruikersinformatie in een item wordt verwijderd, dus de webhook-URL plakken die u al hebt, werkt.
+Een schema, poort, pad of gebruikersinformatie in een item wordt verwijderd, dus de webhook-URL plakken die u al hebt, werkt. Een vermelding die geen hostnaam en geen adres is, zoals `10.0.0.256`, staat niets toe: de server noemt haar in zijn log bij het starten.
 
 Een hostnaam die in de allowlist staat, wordt vertrouwd **zonder DNS-controle** – dat is precies waarom u hem noemt, want hij hoort te verwijzen naar iets wat de blokkeerlijst zou weigeren. Een adresitem wordt vergeleken met de letterlijke waarde in de URL en met elk adres dat DNS ervoor teruggeeft.
 

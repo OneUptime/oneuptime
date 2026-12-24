@@ -25,8 +25,9 @@ use ou_db_ch::{
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_domain_incidents::policy_runs::jobs::paging_engine;
-use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
+use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
+use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_runbook::{
     move_approvals_before_their_steps, PgRunbookQueueDispatcher, QueuedRunbookJob,
     RunbookQueueDispatcher, RunbookStep,
@@ -80,18 +81,13 @@ fn build_webhook_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     // `PrivateNetworkWebhookConfig`): `TRUE` or `1` keeps them shut, and is said in the log.
     let allow_private =
         env.parse_switch("ALLOW_PRIVATE_NETWORK_WEBHOOKS", false, true, &mut warnings);
-    let allowlist = env
-        .get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
-        .map(|raw| {
-            raw.split(',')
-                .filter_map(AllowlistEntry::parse)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
     SsrfPolicy {
         allow_private_networks: allow_private,
-        allowlist,
-        ..SsrfPolicy::default()
+        ..ssrf_policy_from_webhook_env(
+            None,
+            env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
+                .as_deref(),
+        )
     }
 }
 
@@ -947,6 +943,7 @@ mod tests {
     use ou_config::EnvSource;
     use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_http_kit::AllowlistEntry;
     use ou_workflow::{
         ProductionHealthQuery, ProductionHealthReader, RunbookStartBackend, RunbookStartRequest,
         WorkflowError,
@@ -994,9 +991,18 @@ mod tests {
         );
         let policy = build_webhook_ssrf_policy(&EnvSource::from_pairs([(
             "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
-            "10.0.0.0/8,hooks.internal",
+            "10.0.0.0/8,hooks.internal\nhttps://mattermost.internal:8065/hooks/abc jira.internal.",
         )]));
-        assert_eq!(policy.allowlist.len(), 2);
+        // What the notifications allow, read the same way.
+        assert_eq!(
+            policy.allowlist,
+            [
+                AllowlistEntry::Ipv4Cidr(10 << 24, 8),
+                AllowlistEntry::ExactHost("hooks.internal".to_string()),
+                AllowlistEntry::ExactHost("mattermost.internal".to_string()),
+                AllowlistEntry::ExactHost("jira.internal".to_string()),
+            ]
+        );
     }
 
     #[tokio::test]

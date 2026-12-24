@@ -4,6 +4,7 @@
 
 use ou_config::EnvSource;
 use ou_notifications::email::{max_in_flight_per_config, HttpMailApi};
+use ou_testkit::CapturedLog;
 use std::time::Duration;
 
 #[test]
@@ -60,4 +61,26 @@ fn what_is_wrong_with_the_core_routes_settings_is_told_to_oneuptime_health_at_st
     }
     // A value it takes is not named.
     assert!(!invalid.contains(&"NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES".to_string()));
+}
+
+#[test]
+fn an_entry_of_the_private_server_list_that_cannot_be_read_is_named_once_in_the_log() {
+    let log = CapturedLog::default();
+    let _listening = log.listen();
+    let env = EnvSource::from_pairs([(
+        "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
+        "mattermost.internal 10.0.0.256",
+    )]);
+    ou_app::apply_process_settings(&env);
+    let said: Vec<String> = log
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("WARN "), "{said:?}");
+    assert!(
+        said[0].contains("allow nothing: \"10.0.0.256\"."),
+        "{said:?}"
+    );
 }

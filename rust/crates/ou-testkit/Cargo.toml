@@ -14,8 +14,6 @@ reqwest.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-tracing.workspace = true

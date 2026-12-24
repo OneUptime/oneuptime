@@ -99,7 +99,7 @@ Poster i tillåtelselistan kan separeras med kommatecken, mellanslag eller radbr
 - en IPv4- eller IPv6-adress – `10.20.30.40`, `fd00::1`
 - en CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-Ett schema, en port, en sökväg eller användarinformation i en post tas bort, så det fungerar att klistra in den webhook-URL du redan har.
+Ett schema, en port, en sökväg eller användarinformation i en post tas bort, så det fungerar att klistra in den webhook-URL du redan har. En post som varken är ett värdnamn eller en adress, som `10.0.0.256`, tillåter ingenting: servern nämner den i sin logg när den startar.
 
 Ett värdnamn som anges i tillåtelselistan betros **utan DNS-kontroll** – det är just poängen med att ange det, eftersom det förväntas slås upp till något som blockeringslistan skulle neka. En adresspost jämförs med den bokstavliga adressen i URL:en och med varje adress som DNS returnerar för den.
 

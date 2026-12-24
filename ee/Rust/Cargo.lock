@@ -4677,6 +4677,7 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "tracing",
  "url",
  "uuid",
 ]
