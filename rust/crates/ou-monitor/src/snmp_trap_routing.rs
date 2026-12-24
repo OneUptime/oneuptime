@@ -1129,22 +1129,30 @@ pub(crate) async fn find_steps_of_device(
     project_id: Uuid,
     device_id: Uuid,
 ) -> Result<Vec<(Uuid, Option<String>)>, sqlx::Error> {
-    let monitor_ids = find_monitors_for_network_device(pool, project_id, device_id).await?;
-    if monitor_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let monitors: Vec<(Uuid, Option<Value>)> =
-        sqlx::query_as(r#"SELECT "_id", "monitorSteps" FROM "Monitor" WHERE "_id" = ANY($1)"#)
-            .bind(&monitor_ids)
-            .fetch_all(pool)
-            .await?;
     let mut found = Vec::new();
-    for (monitor_id, steps) in monitors {
-        let steps = steps.unwrap_or_default();
+    for (monitor_id, steps) in find_monitors_of_device(pool, project_id, device_id).await? {
         let of_device = steps_naming(&steps, device_id).into_iter();
         found.extend(of_device.map(|step| (monitor_id, stored_id(step.get("id")))));
     }
     Ok(found)
+}
+
+/// The `Network Device` monitors that watch a device, each with its steps.
+pub(crate) async fn find_monitors_of_device(
+    pool: &PgPool,
+    project_id: Uuid,
+    device_id: Uuid,
+) -> Result<Vec<(Uuid, Value)>, sqlx::Error> {
+    let monitor_ids = find_monitors_for_network_device(pool, project_id, device_id).await?;
+    if monitor_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        r#"SELECT "_id", COALESCE("monitorSteps", 'null') FROM "Monitor" WHERE "_id" = ANY($1)"#,
+    )
+    .bind(&monitor_ids)
+    .fetch_all(pool)
+    .await
 }
 
 /// Those of a monitor's `steps` that watch the device `device_id`.

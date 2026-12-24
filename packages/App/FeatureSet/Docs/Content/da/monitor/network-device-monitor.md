@@ -876,7 +876,7 @@ Kriterier tjekker hvert pollingresultat og hver trap og opretter hændelser elle
 | SNMP OID Value | Den værdi, én OID returnerede. | Vurderes ikke |
 | SNMP OID Exists | Om en OID returnerer en værdi. | Vurderes ikke |
 | SNMP OID Rate (per second) | Hvor hurtigt en tæller-OID er vokset pr. sekund siden den forrige polling: en tæller vokser kun, så advar på dette, ikke på dens værdi. Ingen vurdering, før den er læst to gange. | Vurderes ikke |
-| SNMP Interface Is Down | Sand, når et administrativt aktiveret interface er driftsmæssigt nede. | Vurderes ikke |
+| SNMP Interface Is Down | Sand, når et administrativt aktiveret interface er driftsmæssigt nede, eller når enheden ikke længere viser det interface, som kriteriet nævner. | Vurderes ikke |
 | SNMP Interface Utilization (in %) | Linkudnyttelsen på det travleste interface. | Vurderes ikke |
 | SNMP Interface Errors (per second) | Fejlraten på det værste interface. | Vurderes ikke |
 | SNMP Fibre Channel Counter (per second) | Én Fibre Channel-tæller for en SAN-switchs porte — CRC-fejl, kasserede rammer, kredittab og resten — pr. sekund, på den værste port i omfanget; `*` udløser én advarsel pr. port. | Vurderes ikke |
