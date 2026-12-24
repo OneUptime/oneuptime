@@ -604,6 +604,15 @@ impl JsRegExp {
     /// included (`regexp_linear`). An error says the matches of a pattern built to take longer
     /// were not all found.
     pub fn match_ranges(&self, text: &str) -> Result<Vec<(usize, usize)>, SandboxError> {
+        self.match_ranges_up_to(text, usize::MAX)
+    }
+
+    /// The first `most` matches of [`Self::match_ranges`]: the ones after them are not looked for.
+    pub fn match_ranges_up_to(
+        &self,
+        text: &str,
+        most: usize,
+    ) -> Result<Vec<(usize, usize)>, SandboxError> {
         let automata = match self.matcher.as_ref() {
             CompiledMatcher::Automata(automata) if !automata.repeats_nothing => Some(automata),
             _ => None,
@@ -611,10 +620,13 @@ impl JsRegExp {
         let mut ranges = Vec::new();
         let Some(automata) = automata else {
             if let Some(linear) = self.matcher.parsed().linear() {
-                return linear.match_ranges(text);
+                return linear.match_ranges(text, most);
             }
             let mut matches = self.matches_within(text, Work::of_text(text));
-            while let Some(found) = matches.next_match()? {
+            while ranges.len() < most {
+                let Some(found) = matches.next_match()? else {
+                    break;
+                };
                 ranges.push((found.byte_start, found.byte_end));
             }
             return Ok(ranges);
@@ -626,6 +638,9 @@ impl JsRegExp {
                 break;
             };
             ranges.push((start, end));
+            if ranges.len() >= most {
+                break;
+            }
             next = after_match(text, start, end);
         }
         Ok(ranges)
