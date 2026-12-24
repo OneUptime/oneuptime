@@ -15,7 +15,7 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
-use ou_mcp::telemetry_tools::FILTER_PROBLEM_SUGGESTION;
+use ou_mcp::api_calls::FILTER_PROBLEM_SUGGESTION;
 use ou_mcp::*;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgPoolOptions;
@@ -31,50 +31,6 @@ const PROJECT_A: &str = "a1111111-1111-4111-8111-111111111111";
 const PROJECT_B: &str = "b2222222-2222-4222-8222-222222222222";
 const USER: &str = "c3333333-3333-4333-8333-333333333333";
 const DELEGATION_TOKEN: &str = "delegation-token-of-a-signed-in-client";
-
-/// The app's routes as the MCP server calls them in process (`AppRouterApiClient`).
-#[derive(Debug, Clone)]
-struct Routes(Router);
-
-#[async_trait::async_trait]
-impl McpApiClient for Routes {
-    async fn post_json(
-        &self,
-        path: &str,
-        body: Value,
-        headers: &[(String, String)],
-    ) -> Result<McpApiResponse, String> {
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json");
-        for (name, value) in headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        let request = request
-            .body(Body::from(body.to_string()))
-            .map_err(|e| e.to_string())?;
-        let response = match self.0.clone().oneshot(request).await {
-            Ok(response) => response,
-            Err(never) => match never {},
-        };
-        let status = response.status().as_u16();
-        let bytes = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|e| e.to_string())?
-            .to_bytes();
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes)
-                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
-        };
-        Ok(McpApiResponse { status, body })
-    }
-}
 
 /// A pool that never connects: neither the routes nor the tools here read Postgres.
 fn no_database() -> Result<PgPool, sqlx::Error> {
@@ -180,9 +136,10 @@ fn mcp(
         Arc::new(SqlxPgExecutor::new(no_database()?, None)),
         PgServiceConfig::default(),
     ));
-    let backend =
-        PgMcpBackend::new(Arc::clone(&service)).with_api_client(Arc::new(Routes(routes.clone())));
-    let endpoint_backend = PgMcpBackend::new(service).with_api_client(Arc::new(Routes(routes)));
+    let backend = PgMcpBackend::new(Arc::clone(&service))
+        .with_api_client(Arc::new(RouterApiClient::over(routes.clone())));
+    let endpoint_backend =
+        PgMcpBackend::new(service).with_api_client(Arc::new(RouterApiClient::over(routes)));
 
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(

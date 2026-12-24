@@ -4,8 +4,18 @@
 //! request through its own router, in the same process, so a tool reads what the dashboard and the
 //! status page read, with their permissions and their checks (#14465).
 
+use std::sync::{Arc, OnceLock};
+
 use async_trait::async_trait;
+use axum::body::{to_bytes, Body};
+use axum::http::{header, HeaderMap, Method, Request};
+use axum::Router;
+use ou_wire::HEADER_FIELDS_LEFT_OUT;
 use serde_json::Value;
+use tower::ServiceExt as _;
+
+/// The biggest answer a call to a route of this process reads.
+const ANSWER_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
 /// What a route answered: its status code and its JSON body (`null` when it had none).
 #[derive(Debug, Clone, PartialEq)]
@@ -55,8 +65,162 @@ pub trait McpApiClient: Send + Sync + std::fmt::Debug {
         headers: &[(String, String)],
     ) -> Result<McpApiResponse, String> {
         let _ = headers;
-        Err(format!(
-            "This server's API client cannot send GET {path}, so nothing was read."
-        ))
+        Err(cannot_send("GET", path, "read"))
     }
+
+    /// [`Self::post_json`] of a record to make: with what the route answered, the names of the
+    /// fields it left out of the record because only OneUptime writes them
+    /// (`X-OneUptime-Fields-Left-Out`). A client that reads no headers names none.
+    async fn post_record(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(String, String)],
+    ) -> Result<(McpApiResponse, Vec<String>), String> {
+        Ok((self.post_json(path, body, headers).await?, Vec::new()))
+    }
+
+    /// `PUT`s `body` as JSON to `path`, with `headers`, and answers with what the route
+    /// answered. A client that cannot send a `PUT` fails the request.
+    async fn put_json(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        let _ = (body, headers);
+        Err(cannot_send("PUT", path, "changed"))
+    }
+
+    /// Sends a `DELETE` to `path`, with `headers`, and answers with what the route answered. A
+    /// client that cannot send a `DELETE` fails the request.
+    async fn delete_json(
+        &self,
+        path: &str,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        let _ = headers;
+        Err(cannot_send("DELETE", path, "deleted"))
+    }
+}
+
+/// Calls the routes of a router in this process: the app's own for its MCP server, which are all
+/// mounted only after the MCP server is made (Node's called the API over HTTP). A call before
+/// [`Self::serve`] is refused.
+#[derive(Debug, Clone, Default)]
+pub struct RouterApiClient {
+    router: Arc<OnceLock<Router>>,
+}
+
+impl RouterApiClient {
+    /// A client that calls `router`, for tests.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn over(router: Router) -> Self {
+        let client = Self::default();
+        client.serve(router);
+        client
+    }
+
+    /// Calls `router` from now on. A client that has a router keeps it.
+    pub fn serve(&self, router: Router) {
+        let _ = self.router.set(router);
+    }
+
+    /// Sends `method` to `path`, with `body` as JSON when there is one, and answers with what the
+    /// route answered, and with its headers.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        headers: &[(String, String)],
+    ) -> Result<(McpApiResponse, HeaderMap), String> {
+        let router = self.router.get().cloned();
+        let router = router.ok_or_else(|| "the server is still starting".to_owned())?;
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::ACCEPT, "application/json");
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
+        let request = request.body(body).map_err(|error| error.to_string())?;
+        let response = match router.oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        let (answered, body) = response.into_parts();
+        let bytes = to_bytes(body, ANSWER_LIMIT_BYTES).await;
+        let bytes = bytes.map_err(|error| error.to_string())?;
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+        };
+        let status = answered.status.as_u16();
+        Ok((McpApiResponse { status, body }, answered.headers))
+    }
+}
+
+#[async_trait]
+impl McpApiClient for RouterApiClient {
+    async fn post_json(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        let sent = self.send(Method::POST, path, Some(body), headers);
+        Ok(sent.await?.0)
+    }
+
+    async fn get_json(
+        &self,
+        path: &str,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        Ok(self.send(Method::GET, path, None, headers).await?.0)
+    }
+
+    async fn post_record(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(String, String)],
+    ) -> Result<(McpApiResponse, Vec<String>), String> {
+        let sent = self.send(Method::POST, path, Some(body), headers);
+        let (answer, answered) = sent.await?;
+        let left_out = answered.get(HEADER_FIELDS_LEFT_OUT);
+        let names = left_out.and_then(|names| names.to_str().ok());
+        let names = names.unwrap_or_default().split(',').map(str::trim);
+        let names = names.filter(|name| !name.is_empty()).map(str::to_owned);
+        Ok((answer, names.collect()))
+    }
+
+    async fn put_json(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        let sent = self.send(Method::PUT, path, Some(body), headers);
+        Ok(sent.await?.0)
+    }
+
+    async fn delete_json(
+        &self,
+        path: &str,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        Ok(self.send(Method::DELETE, path, None, headers).await?.0)
+    }
+}
+
+fn cannot_send(method: &str, path: &str, done: &str) -> String {
+    format!("This server's API client cannot send {method} {path}, so nothing was {done}.")
 }
