@@ -1020,13 +1020,6 @@ impl<'a> StatementGenerator<'a> {
         let ts_col = req.aggregation_timestamp_column_name.as_str();
         let has_attr_keys = !req.group_by_attribute_keys.is_empty();
 
-        let mut sort_terms: Vec<(&str, SortOrder)> = Vec::with_capacity(req.sort.len());
-        for (column, direction) in &req.sort {
-            sort_terms.push((column.as_str(), *direction));
-        }
-        if sort_terms.is_empty() {
-            sort_terms.push((ts_col, SortOrder::Asc));
-        }
         let mut columns = vec![agg_col.to_string(), ts_col.to_string()];
         columns.extend(req.group_by.iter().cloned());
         if has_attr_keys && !columns.iter().any(|c| c == "attributes") {
@@ -1088,20 +1081,7 @@ impl<'a> StatementGenerator<'a> {
             }
         };
 
-        stmt.push_sql(" ORDER BY ");
-        for (idx, (column, direction)) in sort_terms.iter().enumerate() {
-            if idx > 0 {
-                stmt.push_sql(", ");
-            }
-            stmt.push_identifier(column);
-            stmt.push_sql(" ");
-            stmt.push_sql(direction.as_sql());
-        }
-        let limit = if req.limit == 0 { 1000 } else { req.limit };
-        stmt.push_sql(" LIMIT ");
-        stmt.push_param(ChParamType::Int32, limit.to_string());
-        stmt.push_sql(" OFFSET ");
-        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        push_aggregate_page(&mut stmt, req);
         let settings = QuerySettings::for_aggregate();
         stmt.push_sql(&settings.to_sql_clause());
 
