@@ -83,3 +83,97 @@ fn oneuptime_binary_home_role_stops_cleanly_on_sigterm() -> Result<(), Box<dyn s
     assert!(status.success(), "expected clean exit, got {status}");
     Ok(())
 }
+
+/// The settings of a server whose PostgreSQL is at `url`, and which has no other datastore.
+#[cfg(unix)]
+fn postgres_settings(url: &str) -> Result<Vec<(&'static str, String)>, url::ParseError> {
+    let url = url::Url::parse(url)?;
+    Ok(vec![
+        (
+            "DATABASE_HOST",
+            url.host_str().unwrap_or_default().to_string(),
+        ),
+        ("DATABASE_PORT", url.port().unwrap_or(5432).to_string()),
+        ("DATABASE_USERNAME", url.username().to_string()),
+        (
+            "DATABASE_PASSWORD",
+            url.password().unwrap_or_default().to_string(),
+        ),
+        (
+            "DATABASE_NAME",
+            url.path().trim_start_matches('/').to_string(),
+        ),
+        ("OPENTELEMETRY_PROMETHEUS_PORT", "off".to_string()),
+        ("BIND_HOST", "127.0.0.1".to_string()),
+        // No listener for telemetry, whose ports another test may hold.
+        ("RECEIVES_INGRESS_TRAFFIC", "false".to_string()),
+    ])
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pooler_that_keeps_no_prepared_statements_is_named_with_what_to_set(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ou_testkit::{PreparedStatements, TestPgDatabase, TransactionPooler};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    let bin = env!("CARGO_BIN_EXE_oneuptime");
+    let database = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+    let loses = TransactionPooler::start(database.url(), PreparedStatements::Lost).await?;
+    let settings = postgres_settings(loses.url())?;
+    let what_to_set = "The connection pooler in front of PostgreSQL does not keep prepared statements. Set max_prepared_statements in PgBouncer (1.21 or later), or connect to PostgreSQL directly.";
+
+    // Before an update stops the release that runs, and before anything is migrated.
+    for arguments in [&["migrate", "--check-connection"][..], &["migrate"]] {
+        let refused = tokio::process::Command::new(bin)
+            .args(arguments)
+            .envs(settings.clone())
+            .output()
+            .await?;
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{arguments:?}");
+        assert!(said.contains(what_to_set), "{arguments:?}: {said}");
+    }
+
+    // The server says so at once, and goes on trying.
+    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = free.local_addr()?.port().to_string();
+    drop(free);
+    let mut server = tokio::process::Command::new(bin)
+        .args(["--role", "all", "--port", &port])
+        .envs(settings)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut lines = BufReader::new(server.stdout.take().ok_or("missing stdout")?).lines();
+    let mut errors = server.stderr.take().ok_or("missing stderr")?;
+    let line = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(line) = lines.next_line().await? {
+            if line.contains("Waiting for PostgreSQL") {
+                return Ok(line);
+            }
+        }
+        let mut said = String::new();
+        errors.read_to_string(&mut said).await?;
+        Err::<_, Box<dyn std::error::Error>>(format!("the server ended: {said}").into())
+    })
+    .await??;
+    assert!(
+        line.contains("the connection pooler in front of it does not keep prepared statements (42P05). Check max_prepared_statements in PgBouncer, and set it to 200 (PgBouncer 1.21 or later), or connect to PostgreSQL directly"),
+        "{line}"
+    );
+    assert!(server.try_wait()?.is_none());
+
+    // One that keeps them is as good as PostgreSQL itself.
+    let keeps = TransactionPooler::start(database.url(), PreparedStatements::Kept).await?;
+    for url in [keeps.url(), database.url()] {
+        let taken = tokio::process::Command::new(bin)
+            .args(["migrate", "--check-connection"])
+            .envs(postgres_settings(url)?)
+            .output()
+            .await?;
+        assert!(taken.status.success(), "{taken:?}");
+    }
+    Ok(())
+}

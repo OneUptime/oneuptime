@@ -782,6 +782,95 @@ fn custom_domains_point_at_host() -> TestResult {
     Ok(())
 }
 
+/// #17210: a config.env of an older release names the Valkey Compose started
+/// then, and the server would wait for it forever.
+#[test]
+fn a_valkey_that_nothing_starts_is_taken_out_of_the_settings() -> TestResult {
+    // The stack as Compose renders it: `app` reaches `host`, beside `more` services.
+    let stack = |host: &str, more: Value| {
+        let mut config = rendered();
+        config["services"]["app"] = json!({"environment": {"VALKEY_HOST": host}});
+        if let Some(services) = more.as_object() {
+            for (name, service) in services {
+                config["services"][name] = service.clone();
+            }
+        }
+        ok(&config.to_string())
+    };
+    let ran_with = |contents: &str, config: Finished, running: Finished| -> std::io::Result<Ran> {
+        let folder = configured(&format!("HOST=localhost\n{contents}"))?;
+        let answers = with(&[("docker compose config", config), ("docker ps", running)]);
+        Ok(init_in(folder.path(), InitArgs::default(), &answers, &[]))
+    };
+    let alone = json!({});
+
+    for (setting, host) in [("VALKEY_HOST", "valkey"), ("REDIS_HOST", "redis")] {
+        let ran = ran_with(
+            &format!("{setting}={host}\n"),
+            stack(host, alone.clone()),
+            ok("\n"),
+        )?;
+        assert_eq!(
+            Settings::parse(&ran.config).get(setting),
+            Some(""),
+            "{ran:?}"
+        );
+        assert!(ran.said.contains(&format!("  ✓ Emptied {setting} in config.env: {setting}={host} made OneUptime wait for a Valkey that Compose no longer starts by itself and that does not run here. OneUptime keeps its cache in its own process instead. To run Valkey, set VALKEY_HOST=valkey and add ha to COMPOSE_PROFILES in config.env.\n")), "{ran:?}");
+        assert!(ran.commands.contains(&"docker ps --quiet --filter label=com.docker.compose.project=oneuptime --filter label=com.docker.compose.service=valkey".to_string()), "{ran:?}");
+    }
+
+    // Wanted all the same, its profile is turned on.
+    for (contents, because, profiles) in [
+        ("VALKEY_HOST=valkey\nCOMPOSE_PROFILES=clamav\nONEUPTIME_KEEP_OLD_DEFAULTS=VALKEY_HOST\n", "ONEUPTIME_KEEP_OLD_DEFAULTS keeps VALKEY_HOST", "clamav,ha"),
+        ("VALKEY_HOST=valkey\nONEUPTIME_TIERS_ON_OTHER_HOSTS=worker\n", "a scale tier config.env names shares it", "ha"),
+    ] {
+        let ran = ran_with(contents, stack("valkey", alone.clone()), ok(""))?;
+        let settings = Settings::parse(&ran.config);
+        assert_eq!(settings.get("COMPOSE_PROFILES"), Some(profiles), "{ran:?}");
+        assert_eq!(settings.get("VALKEY_HOST"), Some("valkey"));
+        assert!(ran.said.contains(&format!("  ✓ Added ha to COMPOSE_PROFILES in config.env, so that Compose starts Valkey: VALKEY_HOST=valkey makes OneUptime wait for it, and nothing started it. It is not emptied, as {because}.\n")), "{ran:?}");
+    }
+
+    // One that runs, one Compose starts, one of the operator's own, and a
+    // Docker that does not answer: nothing changes.
+    for (config, running) in [
+        (stack("valkey", alone.clone()), ok("0123456789ab\n")),
+        (
+            stack(
+                "redis",
+                json!({"valkey": {"networks": {"oneuptime": {"aliases": ["redis"]}}}}),
+            ),
+            ok(""),
+        ),
+        (
+            stack(
+                "valkey",
+                json!({"cache": {"container_name": "valkey", "networks": {"oneuptime": null}}}),
+            ),
+            ok(""),
+        ),
+        (
+            stack(
+                "valkey",
+                json!({"app": {"environment": {"VALKEY_HOST": "valkey"}, "extra_hosts": ["valkey=192.0.2.10"]}}),
+            ),
+            ok(""),
+        ),
+        (stack("cache.example.com", alone.clone()), ok("")),
+        (failed(1, "no such file"), ok("")),
+        (stack("valkey", alone.clone()), failed(1, "Cannot connect")),
+    ] {
+        let ran = ran_with("VALKEY_HOST=valkey\n", config, running)?;
+        assert_eq!(
+            Settings::parse(&ran.config).get("VALKEY_HOST"),
+            Some("valkey"),
+            "{ran:?}"
+        );
+        assert!(!ran.said.contains("Valkey"), "{ran:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn https_is_set_up_as_the_installer_sets_it() -> TestResult {
     let cases: Vec<(InitArgs, Vec<Setting<'_>>, &str, &str)> = vec![

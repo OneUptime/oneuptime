@@ -11,7 +11,7 @@ Docker Compose से एक ही Linux सर्वर पर पूरा, �
 
 ## यह कैसे काम करता है
 
-Docker Compose, OneUptime के हर हिस्से को आपके सर्वर पर कंटेनर के रूप में चलाता है। सारा ट्रैफ़िक `ingress` कंटेनर से आता है, जो उसे `app` तक भेजता है। ऐप अपना डेटा PostgreSQL, ClickHouse और Valkey में रखता है। साथ आने वाला प्रोब आपके मॉनिटरों की जाँच चलाता है और ingress के ज़रिए नतीजे वापस भेजता है।
+Docker Compose, OneUptime के हर हिस्से को आपके सर्वर पर कंटेनर के रूप में चलाता है। सारा ट्रैफ़िक `ingress` कंटेनर से आता है, जो उसे `app` तक भेजता है। ऐप अपना डेटा PostgreSQL और ClickHouse में रखता है। साथ आने वाला प्रोब आपके मॉनिटरों की जाँच चलाता है और ingress के ज़रिए नतीजे वापस भेजता है।
 
 ```mermaid title="Docker Compose डिप्लॉयमेंट"
 flowchart TB
@@ -27,7 +27,6 @@ flowchart TB
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|नतीजे| Ingress
     Runner -->|जॉब| App
     Probe -->|जाँच| Targets
@@ -53,12 +51,12 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | साथ आने वाला ग्लोबल Runner, जो हर प्रोजेक्ट के लिए रनबुक के JavaScript चरण और OneUptime AI के कोड सुधार चलाता है। |
 | `postgres` | `postgres:17` | कॉन्फ़िगरेशन और स्थिति: मॉनिटर, घटनाएं, उपयोगकर्ता। `postgres` वॉल्यूम में रखा जाता है। |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | टेलीमेट्री: लॉग, मेट्रिक्स, ट्रेस और एक्सेप्शन। `clickhouse` वॉल्यूम में रखी जाती है। |
-| `valkey` | `valkey/valkey:9.1-alpine` | कैश और क्यू। यह डिस्क पर कुछ नहीं रखती, जब तक आप `VALKEY_APPEND_ONLY=yes` सेट न करें, जिससे क्यू में रखे जॉब और स्वीकार की गई टेलीमेट्री रीस्टार्ट के बाद भी `valkey` वॉल्यूम में बने रहते हैं। |
+| `valkey` | `valkey/valkey:9.1-alpine` | एक कैश, जिसे कई OneUptime सर्वर साझा करते हैं। अकेली `app` अपना कैश अपनी ही प्रोसेस में रखती है, इसलिए यह सेवा अपने आप शुरू नहीं होती: इसे `COMPOSE_PROFILES` की `ha` प्रोफ़ाइल शुरू करती है, और स्केल ओवरले की कोई भी प्रोफ़ाइल भी। |
 
 नया इंस्टॉल `postgres:17` चलाता है: PostgreSQL के पहली बार शुरू होने से पहले `npm start` `config.env` में `POSTGRES_VERSION=17` सेट करता है। जिस इंस्टॉल की `config.env` में `POSTGRES_VERSION` नहीं है, वह `postgres:15` चलाता है, जब तक `npm run upgrade-postgres` उसे PostgreSQL 17 और `postgres-17` वॉल्यूम पर नहीं ले जाता, जैसा [PostgreSQL को नए मेजर संस्करण पर ले जाएँ](#postgresql-को-नए-मेजर-संस्करण-पर-ले-जाएँ) में बताया गया है। स्टैंडअलोन त्वरित शुरुआत `postgres:15` चलाती है।
 
 > [!NOTE]
-> `valkey` सेवा [Valkey](https://valkey.io) चलाती है, जो Redis 7.2 का BSD लाइसेंस वाला फ़ोर्क है, और `config.env` की `VALKEY_*` सेटिंग्स से कॉन्फ़िगर होती है। Redis प्रोटोकॉल वाला कोई भी सर्वर काम करता है — चाहें तो `VALKEY_HOST` को किसी मैनेज्ड Redis की ओर करें। 13.0.0 तक इन सेटिंग्स के नाम `REDIS_*` थे; पुराने नाम अब भी पढ़े जाते हैं, कंटेनर अब भी होस्टनेम `redis` पर जवाब देता है, और `npm run update` उन्हें दोबारा नहीं लिखता, इसलिए पुराने `config.env` में बदलाव की ज़रूरत नहीं है।
+> `valkey` सेवा चलाने के लिए, `config.env` में `COMPOSE_PROFILES` में `ha` जोड़ें और `VALKEY_HOST=valkey` सेट करें। यह [Valkey](https://valkey.io) चलाती है, जो Redis 7.2 का BSD लाइसेंस वाला फ़ोर्क है, और `VALKEY_*` सेटिंग्स से कॉन्फ़िगर होती है। Redis प्रोटोकॉल वाला कोई भी सर्वर काम करता है: चाहें तो `VALKEY_HOST` को किसी मैनेज्ड Redis की ओर करें। 13.0.0 तक इन सेटिंग्स के नाम `REDIS_*` थे; पुराने नाम अब भी पढ़े जाते हैं, और कंटेनर अब भी होस्टनेम `redis` पर जवाब देता है। पुराने `config.env` में बदलाव की ज़रूरत नहीं है: जब उसका `VALKEY_HOST` या `REDIS_HOST` `valkey` सेवा की ओर हो और उसे कुछ भी शुरू न करता हो, तो `npm start` उस सेटिंग को खाली कर देता है और यह बताता है।
 
 बड़े पैमाने के प्रोडक्शन के लिए, या जब आपको हाई अवेलेबिलिटी चाहिए, इसके बजाय Kubernetes पर [Helm चार्ट](https://artifacthub.io/packages/helm/oneuptime/oneuptime) इस्तेमाल करें: Docker Compose एक सर्वर पर हर सेवा की एक ही कॉपी चलाता है। किसी इंस्टॉलेशन को उसके डेटा और उसकी कुंजियों के साथ दूसरी जगह ले जाने के लिए [OneUptime को स्थानांतरित करें](/docs/installation/move) देखें।
 

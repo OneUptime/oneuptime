@@ -201,6 +201,10 @@ describe("npm run upgrade's script", () => {
       "node ./Scripts/Install/ReplacePlaceholderSecrets.js",
       "node ./Scripts/Install/FollowIngressPort.js",
       "node ./Scripts/Install/PointCnameRecordsAtHost.js",
+      // A Valkey config.env names and nothing starts (#17210).
+      "node ./Scripts/Install/MissingValkey.js",
+      // Before anything is stopped: the pooler this release cannot use (#17259).
+      "node ./Scripts/Install/CheckConnectionPooler.js",
       // Stops the containers of services config.env turns off (#13069).
       "node ./Scripts/Install/StopTurnedOffServices.js",
       "node ./Scripts/Install/CheckIngressPorts.js",

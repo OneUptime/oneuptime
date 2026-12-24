@@ -11,7 +11,7 @@
 
 ## Как это работает
 
-Docker Compose запускает каждую часть OneUptime в виде контейнера на вашем сервере. Весь трафик входит через контейнер `ingress`, который направляет его в `app`. Приложение хранит данные в PostgreSQL, ClickHouse и Valkey. Встроенный зонд выполняет проверки ваших мониторов и отправляет результаты обратно через ingress.
+Docker Compose запускает каждую часть OneUptime в виде контейнера на вашем сервере. Весь трафик входит через контейнер `ingress`, который направляет его в `app`. Приложение хранит данные в PostgreSQL и ClickHouse. Встроенный зонд выполняет проверки ваших мониторов и отправляет результаты обратно через ingress.
 
 ```mermaid title="Развёртывание с Docker Compose"
 flowchart TB
@@ -27,7 +27,6 @@ flowchart TB
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|результаты| Ingress
     Runner -->|задания| App
     Probe -->|проверки| Targets
@@ -53,12 +51,12 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | Встроенный глобальный Runner, который выполняет шаги JavaScript runbook-ов и исправления кода от OneUptime AI для всех проектов. |
 | `postgres` | `postgres:17` | Конфигурация и состояние: мониторы, инциденты, пользователи. Хранится в томе `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Телеметрия: логи, метрики, трассировки и исключения. Хранится в томе `clickhouse`. |
-| `valkey` | `valkey/valkey:9.1-alpine` | Кэш и очереди. Ничего не хранит на диске, если не задать `VALKEY_APPEND_ONLY=yes`: тогда задания в очереди и уже принятая телеметрия сохраняются в томе `valkey` и переживают перезапуск. |
+| `valkey` | `valkey/valkey:9.1-alpine` | Кэш, который используют сообща несколько серверов OneUptime. Один `app` держит кэш в собственном процессе, поэтому этот сервис сам не запускается: его запускает профиль `ha` в `COMPOSE_PROFILES` или любой профиль оверлея масштабирования. |
 
 Новая установка запускает `postgres:17`: `npm start` задаёт `POSTGRES_VERSION=17` в `config.env` до первого запуска PostgreSQL. Установка, в `config.env` которой нет `POSTGRES_VERSION`, запускает `postgres:15`, пока `npm run upgrade-postgres` не переведёт её на PostgreSQL 17 и том `postgres-17`, как описано в разделе [Перенесите PostgreSQL на новую основную версию](#перенесите-postgresql-на-новую-основную-версию). Автономный быстрый старт запускает `postgres:15`.
 
 > [!NOTE]
-> Сервис `valkey` запускает [Valkey](https://valkey.io), форк Redis 7.2 под лицензией BSD, который настраивается параметрами `VALKEY_*` в `config.env`. Подойдёт любой сервер с протоколом Redis — при желании направьте `VALKEY_HOST` на управляемый Redis. До 13.0.0 эти параметры назывались `REDIS_*`; старые имена по-прежнему читаются, контейнер по-прежнему отвечает на имя хоста `redis`, а `npm run update` их не переписывает, поэтому старый `config.env` не требует правок.
+> Чтобы запустить сервис `valkey`, добавьте `ha` в `COMPOSE_PROFILES` и задайте `VALKEY_HOST=valkey` в `config.env`. Он запускает [Valkey](https://valkey.io), форк Redis 7.2 под лицензией BSD, который настраивается параметрами `VALKEY_*`. Подойдёт любой сервер с протоколом Redis: при желании направьте `VALKEY_HOST` на управляемый Redis. До 13.0.0 эти параметры назывались `REDIS_*`; старые имена по-прежнему читаются, а контейнер по-прежнему отвечает на имя хоста `redis`. Старый `config.env` не требует правок: если его `VALKEY_HOST` или `REDIS_HOST` указывает на сервис `valkey`, а его ничто не запускает, `npm start` очищает этот параметр и сообщает об этом.
 
 Для продакшена большого масштаба или когда нужна высокая доступность используйте вместо этого [Helm-чарт](https://artifacthub.io/packages/helm/oneuptime/oneuptime) в Kubernetes: Docker Compose запускает по одной копии каждого сервиса на одном сервере. Как перенести установку вместе с её данными и ключами, описано на странице [Перенос OneUptime](/docs/installation/move).
 

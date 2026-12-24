@@ -3379,6 +3379,48 @@ describe("defaults a release changed on purpose (#12836)", () => {
     );
   });
 
+  /*
+   * #17210: REDIS_HOST, VALKEY_HOST's name before 13.0.0, stays in a
+   * config.env of that time, and Compose starts no Valkey for it any more.
+   */
+  test("a config.env of 12.0.0: REDIS_HOST=redis is emptied as VALKEY_HOST=valkey is, and VALKEY_HOST is not added beside it", () => {
+    const config = fs.readFileSync(
+      path.join(__dirname, "Fixtures", "config.env.12.0.0"),
+      "utf8",
+    );
+
+    expect(readSettings(config).get("REDIS_HOST")).toBe("redis");
+
+    return inWorkspace("18.9.0", config, (directory) => {
+      const out = logger();
+
+      mergeConfig({ cwd: directory, log: out.log, release: "18.9.0" });
+
+      const settings = readSettings(contentsIn(directory));
+
+      expect(settings.get("REDIS_HOST")).toBe("");
+      expect(settings.has("VALKEY_HOST")).toBe(false);
+      expect(contentsIn(directory)).toContain(
+        "# npm run update to 18.9.0 changed REDIS_HOST from redis: ",
+      );
+      expect(out.lines).toContainEqual(
+        expect.stringMatching(
+          /^ {2}✓ Changed REDIS_HOST in config\.env from redis, the default up to OneUptime 12\.0\.34, to empty: /,
+        ),
+      );
+
+      // A second update has nothing more to say of it.
+      const again = logger();
+
+      mergeConfig({ cwd: directory, log: again.log, release: "18.9.0" });
+      expect(
+        again.lines.filter((line) => {
+          return line.includes("Changed ");
+        }),
+      ).toEqual([]);
+    });
+  });
+
   test("a config.env with every setting, one at an old default: written, and only that one is said", () => {
     const config = TEMPLATE.replace(
       /^TELEMETRY_WAIT_FOR_ASYNC_INSERT=true$/m,

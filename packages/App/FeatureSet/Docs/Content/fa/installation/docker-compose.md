@@ -11,7 +11,7 @@
 
 ## چگونه کار می‌کند
 
-Docker Compose هر بخش از OneUptime را به‌صورت یک کانتینر روی سرور شما اجرا می‌کند. همهٔ ترافیک از کانتینر `ingress` وارد می‌شود و این کانتینر آن را به `app` می‌فرستد. برنامه داده‌هایش را در PostgreSQL، ClickHouse و Valkey نگه می‌دارد. یک پراب همراه، بررسی‌های مانیتورهای شما را اجرا می‌کند و نتیجه را از راه ingress گزارش می‌دهد.
+Docker Compose هر بخش از OneUptime را به‌صورت یک کانتینر روی سرور شما اجرا می‌کند. همهٔ ترافیک از کانتینر `ingress` وارد می‌شود و این کانتینر آن را به `app` می‌فرستد. برنامه داده‌هایش را در PostgreSQL و ClickHouse نگه می‌دارد. یک پراب همراه، بررسی‌های مانیتورهای شما را اجرا می‌کند و نتیجه را از راه ingress گزارش می‌دهد.
 
 ```mermaid title="استقرار با Docker Compose"
 flowchart TB
@@ -27,7 +27,6 @@ flowchart TB
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|نتیجه‌ها| Ingress
     Runner -->|کارها| App
     Probe -->|بررسی‌ها| Targets
@@ -53,12 +51,12 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | Runner سراسری همراه، که گام‌های JavaScript رانبوک‌ها و اصلاح‌های کد OneUptime AI را برای همه پروژه‌ها اجرا می‌کند. |
 | `postgres` | `postgres:17` | پیکربندی و وضعیت: مانیتورها، رخدادها، کاربران. در ولوم `postgres` ذخیره می‌شود. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | تله‌متری: لاگ‌ها، متریک‌ها، تریس‌ها و استثناها. در ولوم `clickhouse` ذخیره می‌شود. |
-| `valkey` | `valkey/valkey:9.1-alpine` | حافظهٔ نهان و صف‌ها. چیزی روی دیسک نگه نمی‌دارد، مگر اینکه `VALKEY_APPEND_ONLY=yes` را تنظیم کنید؛ آن‌گاه کارهای در صف و تله‌متری پذیرفته‌شده را در ولوم `valkey` پس از راه‌اندازی دوباره نگه می‌دارد. |
+| `valkey` | `valkey/valkey:9.1-alpine` | حافظهٔ نهانی که چند سرور OneUptime با هم به کار می‌برند. یک `app` تنها حافظهٔ نهانش را در فرایند خودش نگه می‌دارد، پس این سرویس خودبه‌خود راه نمی‌افتد: پروفایل `ha` در `COMPOSE_PROFILES` آن را راه می‌اندازد، و هر پروفایل هم‌پوشان مقیاس هم همین‌طور. |
 
 یک نصب تازه `postgres:17` را اجرا می‌کند: `npm start` پیش از نخستین راه‌اندازی PostgreSQL، `POSTGRES_VERSION=17` را در `config.env` تنظیم می‌کند. نصبی که `config.env` آن `POSTGRES_VERSION` ندارد، `postgres:15` را اجرا می‌کند تا وقتی `npm run upgrade-postgres` آن را به PostgreSQL 17 و ولوم `postgres-17` ببرد، همان‌طور که [PostgreSQL را به نسخهٔ اصلی جدیدتری منتقل کنید](#postgresql-را-به-نسخهٔ-اصلی-جدیدتری-منتقل-کنید) شرح می‌دهد. شروع سریع مستقل `postgres:15` را اجرا می‌کند.
 
 > [!NOTE]
-> سرویس `valkey` برنامهٔ [Valkey](https://valkey.io) را اجرا می‌کند که انشعابی با پروانهٔ BSD از Redis 7.2 است و با تنظیمات `VALKEY_*` در `config.env` پیکربندی می‌شود. هر سروری که پروتکل Redis را پشتیبانی کند کار می‌کند — اگر ترجیح می‌دهید، `VALKEY_HOST` را به یک Redis مدیریت‌شده نشانه بروید. نام این تنظیمات تا نسخهٔ 13.0.0 `REDIS_*` بود؛ نام‌های قدیمی هنوز خوانده می‌شوند، کانتینر هنوز به نام میزبان `redis` پاسخ می‌دهد و `npm run update` آن‌ها را بازنویسی نمی‌کند، پس یک `config.env` قدیمی‌تر به هیچ ویرایشی نیاز ندارد.
+> برای اجرای سرویس `valkey`، در `config.env` مقدار `ha` را به `COMPOSE_PROFILES` بیفزایید و `VALKEY_HOST=valkey` را تنظیم کنید. این سرویس برنامهٔ [Valkey](https://valkey.io) را اجرا می‌کند که انشعابی با پروانهٔ BSD از Redis 7.2 است و با تنظیمات `VALKEY_*` پیکربندی می‌شود. هر سروری که پروتکل Redis را پشتیبانی کند کار می‌کند: اگر ترجیح می‌دهید، `VALKEY_HOST` را به یک Redis مدیریت‌شده نشانه بروید. نام این تنظیمات تا نسخهٔ 13.0.0 `REDIS_*` بود؛ نام‌های قدیمی هنوز خوانده می‌شوند و کانتینر هنوز به نام میزبان `redis` پاسخ می‌دهد. یک `config.env` قدیمی‌تر به هیچ ویرایشی نیاز ندارد: وقتی `VALKEY_HOST` یا `REDIS_HOST` آن به سرویس `valkey` اشاره کند و چیزی آن را راه نیندازد، `npm start` آن تنظیم را خالی می‌کند و این را می‌گوید.
 
 برای محیط عملیاتی در مقیاس بزرگ، یا وقتی به دسترس‌پذیری بالا نیاز دارید، به‌جای آن از [چارت Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) روی Kubernetes استفاده کنید: Docker Compose از هر سرویس فقط یک نسخه را روی یک سرور اجرا می‌کند. برای انتقال یک نصب، همراه با داده‌ها و کلیدهایش، [انتقال OneUptime](/docs/installation/move) را ببینید.
 

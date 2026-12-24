@@ -8536,7 +8536,7 @@ describe("settings still at a default a release changed on purpose (#12836)", ()
         }),
       }).toEqual({
         key: entry.key,
-        named: template.get(entry.key) === entry.newDefault,
+        named: template.get(entry.renamedTo || entry.key) === entry.newDefault,
       });
     }
 
