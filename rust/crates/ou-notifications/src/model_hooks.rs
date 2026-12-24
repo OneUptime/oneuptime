@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::aws_sts::is_valid_aws_iam_role_arn;
 use crate::policy_phone_numbers::PolicyNumbers;
 use crate::video_calls::{VideoCallCreateHooks, ALERT_VIDEO_CALL_TABLE, INCIDENT_VIDEO_CALL_TABLE};
+use crate::voice_sms::{CALL_LANGUAGE_VOICES, CALL_VOICES};
 
 /// The table of the links between a OneUptime user and their Slack or Microsoft Teams
 /// account (`WorkspaceUserAuthToken`).
@@ -199,6 +200,33 @@ impl ModelHooks for WorkspaceUserAuthTokenHooks {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IncomingCallPolicyHooks;
 
+/// Keeps the language a policy's callers are greeted in as the voices name it, and an empty one
+/// as none, which is English; one no voice speaks is refused (`assertGreetingLanguageIsValid`).
+fn keep_greeting_language(data: &mut Map<String, Value>) -> Result<(), DbError> {
+    let Some(written) = data.get("greetingLanguage") else {
+        return Ok(());
+    };
+    let voices = CALL_VOICES.iter().chain(CALL_LANGUAGE_VOICES);
+    let mut spoken: Vec<&str> = voices.map(|voice| voice.reader_language).collect();
+    spoken.dedup();
+    let language = match written {
+        Value::Null => None,
+        Value::String(language) => Some(language.trim()).filter(|language| !language.is_empty()),
+        _ => Some(""),
+    };
+    if language.is_some_and(|language| !spoken.contains(&language)) {
+        let written = written.as_str().map_or(written.to_string(), str::to_owned);
+        return Err(DbError::BadData(format!(
+            "The greeting language \"{}\" is not one an incoming call can be spoken in. Choose one of {}, or leave it empty for English.",
+            written.chars().take(100).collect::<String>(),
+            spoken.join(", ")
+        )));
+    }
+    let stored = json!(language);
+    data.insert("greetingLanguage".to_owned(), stored);
+    Ok(())
+}
+
 fn validate_incoming_call_policy_data(data: &Map<String, Value>) -> Result<(), DbError> {
     if let Some(times_val) = data.get("repeatPolicyIfNoOneAnswersTimes") {
         if !times_val.is_null() {
@@ -215,21 +243,6 @@ fn validate_incoming_call_policy_data(data: &Map<String, Value>) -> Result<(), D
             }
         }
     }
-    if let Some(lang_val) = data.get("greetingLanguage") {
-        if let Some(s) = lang_val.as_str() {
-            let t = s.trim();
-            if !t.is_empty()
-                && (!t
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                    || t.len() > 20)
-            {
-                return Err(DbError::BadData(
-                    "greetingLanguage must be a valid language code.".to_owned(),
-                ));
-            }
-        }
-    }
     Ok(())
 }
 
@@ -238,18 +251,20 @@ impl ModelHooks for IncomingCallPolicyHooks {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         validate_incoming_call_policy_data(&create_by.data)?;
+        keep_greeting_language(&mut create_by.data)?;
         Ok(OnCreate::new(create_by))
     }
 
     async fn on_before_update(
         &self,
         _ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         validate_incoming_call_policy_data(&update_by.data)?;
+        keep_greeting_language(&mut update_by.data)?;
         Ok(OnUpdate::new(update_by))
     }
 

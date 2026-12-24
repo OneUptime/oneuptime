@@ -917,6 +917,10 @@ async fn cloud_parity_connection_and_notification_hooks_reconcile_secrets_and_de
     c2.insert("name".to_string(), json!("Twilio Calls"));
     c2.insert("providerType".to_string(), json!("Twilio"));
     c2.insert("usedFor".to_string(), json!("Calls only"));
+    c2.insert(
+        "twilioPrimaryPhoneNumber".to_string(),
+        json!("+15555550100"),
+    );
     c2.insert("isProjectDefault".to_string(), json!(true));
     let r2 = service.create(sms_table, c2, &root, Vec::new()).await?;
     let id2 = Uuid::parse_str(r2.record.get("_id").and_then(Value::as_str).unwrap_or(""))?;

@@ -1,7 +1,8 @@
-//! A database or a database's endpoint somebody adds by hand: it gets the address its telemetry
-//! finds it by, in the one form ingest and discovery look for, so that its calls land on it and
-//! no second one is made (Node's `DatabaseServerService` and `DatabaseServerEndpointService`).
-//! What OneUptime writes itself brings its address along and passes.
+//! A queue, a database or a database's endpoint somebody adds by hand: it gets the identity its
+//! telemetry finds it by, in the one form ingest and discovery look for, so that its data lands
+//! on it and no second one is made (Node's `MessageQueueService`, `DatabaseServerService` and
+//! `DatabaseServerEndpointService`). What OneUptime writes itself brings its identity along and
+//! passes.
 
 use crate::feed::{columns, create_feed_item, text_of, FeedItem, GRAY_500, RED_500};
 use crate::js;
@@ -20,14 +21,18 @@ use ou_db_pg::{
     InteractionProps, ModelHooks, OnCreate, OnDelete, PgHookRegistry, PgRow, PgService,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_message_queues::identity::build_message_queue_display_name;
+use ou_message_queues::manual::{quote_typed, resolve_manual_message_queue};
+use ou_message_queues::system::messaging_system_display_name;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+const QUEUE: &str = "MessageQueue";
 const DATABASE: &str = "DatabaseServer";
 const ENDPOINT: &str = "DatabaseServerEndpoint";
 
-/// What found a database a person adds.
+/// What found a queue or a database a person adds.
 const ADDED_BY_HAND: &str = "manual";
 /// Who gave a database an endpoint: a person, or OneUptime for one.
 const PERSONS_ENDPOINT: &str = "user";
@@ -46,6 +51,7 @@ pub(crate) fn register(
     else {
         return Err(HookRegistryError::UnknownTable(DATABASE.to_string()));
     };
+    registry.register_additional(QUEUE, Arc::new(MessageQueueHooks))?;
     registry.register_additional(DATABASE, Arc::new(DatabaseServerHooks))?;
     registry.register_additional(
         ENDPOINT,
@@ -95,6 +101,64 @@ async fn already_exists(
     };
     let name = name.map_or_else(String::new, |name| format!(": \"{name}\""));
     DbError::BadData(format!("{what} already exists{name}."))
+}
+
+#[derive(Debug, Default)]
+struct MessageQueueHooks;
+
+#[async_trait]
+impl ModelHooks for MessageQueueHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if create_by.props.is_root {
+            return Ok(OnCreate::new(create_by));
+        }
+        let project = create_project(&create_by)
+            .ok_or_else(|| bad("Project ID is required to add a queue."))?;
+        let data = &create_by.data;
+        let queue = resolve_manual_message_queue(
+            typed(data, "messagingSystem"),
+            typed(data, "destinationName"),
+            typed(data, "brokerScope"),
+        )
+        .map_err(DbError::BadData)?;
+        let same = json!({ "projectId": project, "queueIdentifier": queue.queue_identifier });
+        if let Some(row) = find_one(ctx.service, QUEUE, same, &["_id"], &lookup_props()).await? {
+            let namespace = if queue.broker_scope.is_empty() {
+                String::new()
+            } else {
+                format!(" in the {} namespace", quote_typed(&queue.broker_scope))
+            };
+            let what = format!(
+                "The {} queue {}{namespace}",
+                messaging_system_display_name(&queue.system),
+                quote_typed(&queue.destination)
+            );
+            return Err(already_exists(ctx.service, QUEUE, &row, &what, &create_by.props).await);
+        }
+        let name = match js::trim(typed(data, "name")) {
+            "" => build_message_queue_display_name(&queue.destination),
+            name => name.to_string(),
+        };
+        let data = &mut create_by.data;
+        data.remove("brokerScope");
+        if !queue.broker_scope.is_empty() {
+            data.insert("brokerScope".to_string(), json!(queue.broker_scope));
+        }
+        for (column, value) in [
+            ("messagingSystem", queue.system),
+            ("destinationName", queue.destination),
+            ("queueIdentifier", queue.queue_identifier),
+            ("discoverySource", ADDED_BY_HAND.to_string()),
+            ("name", name),
+        ] {
+            data.insert(column.to_string(), Value::String(value));
+        }
+        Ok(OnCreate::new(create_by))
+    }
 }
 
 /// The id of the database `endpoint` belongs to in the project (`findOwnerByEndpoint`).

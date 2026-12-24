@@ -10,6 +10,7 @@
 
 use super::{extract_str, generate_random_hex_secret, is_missing_str};
 use crate::deps::HookCache;
+use crate::js;
 use async_trait::async_trait;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
@@ -167,8 +168,10 @@ impl ModelHooks for IncomingRequestSecretHooks {
                 Value::String(generate_random_hex_secret()),
             );
         } else {
-            let raw = extract_str(create_by.data.get("secretValue")).unwrap_or_default();
-            let validated = validate_incoming_request_secret_value(&raw)?;
+            let typed = create_by.data.get("secretValue");
+            // A secret of digits alone may be sent as a number.
+            let raw = extract_str(typed).or_else(|| typed.map(js::to_string));
+            let validated = validate_incoming_request_secret_value(&raw.unwrap_or_default())?;
             create_by
                 .data
                 .insert("secretValue".to_string(), Value::String(validated));
