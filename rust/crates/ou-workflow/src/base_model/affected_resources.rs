@@ -492,7 +492,7 @@ mod tests {
                 &mut log,
             )
             .await?;
-            assert_eq!(outcome.execute_port.as_deref(), Some("success"), "{log:?}");
+            assert_eq!(outcome.execute_port, "success", "{log:?}");
             let id = outcome.return_values["model"]["_id"].clone();
             let asked = Map::from_iter([("_id".to_string(), id)]);
             let created = self.held.find_many(table, &run, &asked, None, 1).await?;
