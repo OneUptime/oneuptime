@@ -278,6 +278,13 @@ fn build_body_route_patterns() -> HashMap<String, Vec<CompiledBodyRoutePattern>>
         RequestBodyLimit::large(),
         false,
     );
+    // Read before its key is checked, and a few lines long.
+    add(
+        PROBE_PREFIXES,
+        &["/register"],
+        RequestBodyLimit::ordinary(),
+        false,
+    );
     add(
         ROOT_ONLY,
         &["/incoming-email/*"],
@@ -1188,6 +1195,17 @@ mod tests {
         assert_eq!(writer.write(b"abc").ok(), Some(3));
         assert!(writer.flush().is_ok());
         assert_eq!(writer.buf, b"abc");
+    }
+
+    #[test]
+    fn a_probes_registration_is_as_short_as_an_ordinary_request() {
+        for path in ["/probe-ingest/register", "/ingestor/register/", "/register"] {
+            assert_eq!(
+                request_body_limit_for_path(path, RequestBodyLimit::large()),
+                RequestBodyLimit::ordinary(),
+                "{path}"
+            );
+        }
     }
 
     #[test]

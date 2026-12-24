@@ -10,6 +10,7 @@ use axum::routing::get as route_get;
 use axum::Router;
 use futures::channel::mpsc;
 use futures::SinkExt as _;
+use http_body_util::BodyExt as _;
 use ou_app::http::{
     hostname_of, hsts_max_age, is_api_path, is_never_pinned, not_found, not_ready, wrap,
     HttpSettings, DEFAULT_HSTS_MAX_AGE_SECONDS,
@@ -169,6 +170,51 @@ async fn answer_with_the_rest_unsent(
 /// A JSON array of `inner` empty arrays: `inner + 1` JSON values.
 fn arrays(inner: usize) -> String {
     format!("[{}]", vec!["[]"; inner].join(","))
+}
+
+/// A route that reads its body line by line holds it to limits of its own: the values of all its
+/// lines together are not counted before it.
+#[tokio::test]
+async fn a_body_of_many_lines_is_left_to_the_route_that_reads_it() -> TestResult {
+    let env = EnvSource::from_pairs([("HOST", "oneuptime.example.com")]);
+    let length = |body: Body| async move {
+        let read = body.collect().await;
+        read.map(|read| read.to_bytes().len().to_string())
+            .map_err(|_| StatusCode::BAD_REQUEST)
+    };
+    let router = wrap(
+        Router::new().fallback(length),
+        &HttpSettings::new(&config(&env)?, &env),
+    );
+    let lines = |count: usize| "{\"n\":1}\n".repeat(count);
+    let many = Bytes::from(lines(600_000));
+    for (uri, content_type) in [
+        ("/telemetry/fluentd/v1/logs", "application/x-ndjson"),
+        ("/telemetry/syslog/v1/logs", "text/plain"),
+        (
+            "/telemetry/security-events/v1/ingest",
+            "application/x-ndjson",
+        ),
+        ("/telemetry/vercel/v1/logs", "application/x-ndjson"),
+        ("/telemetry/loki/api/v1/push", "application/json"),
+        ("/telemetry/datadog/api/v2/logs", "application/json"),
+        ("/services/collector/event", "application/json"),
+        ("/otlp/v1/logs", "application/json"),
+        ("/telemetry-writer/insert", "application/x-ndjson"),
+    ] {
+        let post = Request::post(uri)
+            .header("content-type", content_type)
+            .body(Body::from(many.clone()))?;
+        let answer = send(&router, post).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{uri}: {}", answer.body);
+        assert_eq!(answer.body, many.len().to_string(), "{uri}");
+    }
+    // A body that is read as a whole is counted whole.
+    let post = Request::post("/api/monitor").body(Body::from(lines(60_000)))?;
+    let answer = send(&router, post).await?;
+    assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(answer.body.contains("JSON values"), "{}", answer.body);
+    Ok(())
 }
 
 /// A webhook route: the headers its requests are signed with, and the most bytes and JSON

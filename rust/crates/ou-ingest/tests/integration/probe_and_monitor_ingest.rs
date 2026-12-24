@@ -3480,6 +3480,48 @@ async fn a_packed_report_of_too_many_values_is_refused_before_it_is_read() -> Te
     Ok(())
 }
 
+/// A report that names its probe in its body has that key checked before the rest of it is read.
+#[tokio::test]
+async fn a_reports_key_is_checked_before_the_report_is_read() -> TestResult {
+    let (state, jobs, _buffer) = ProbeIngestState::in_memory();
+    edge_probe(&state);
+    let app = probe_ingest::router(state);
+    // Nests deeper than a report is read.
+    let unread = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    let not_json = "Probe body must be valid JSON.";
+    for (report, refusal) in [
+        (
+            format!(r#"{{"results":{unread},"probeId":"p-1","probeKey":"wrong"}}"#),
+            WRONG_PROBE_ID_OR_KEY_MESSAGE,
+        ),
+        (
+            format!(r#"{{"results":{unread},"probeId":"p-1","probeKey":"probe-key-1"}}"#),
+            not_json,
+        ),
+        (
+            format!(r#"{{"results":{unread},"probeId":1,"probeKey":"probe-key-1"}}"#),
+            probe_ingest::MISSING_PROBE_ID_OR_KEY_MESSAGE,
+        ),
+        (
+            "[1]".to_string(),
+            probe_ingest::MISSING_PROBE_ID_OR_KEY_MESSAGE,
+        ),
+        (
+            r#"{"probeId":"p-1","probeKey":"probe-key-1""#.to_string(),
+            not_json,
+        ),
+    ] {
+        let start: String = report.chars().rev().take(48).collect();
+        let request = Request::post("/probe/response/ingest").body(Body::from(report))?;
+        let (status, _, body) = send(&app, request).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{start}");
+        let answer = serde_json::from_slice::<Value>(&body)?;
+        assert_eq!(answer["message"], refusal, "{start}");
+    }
+    assert!(jobs.snapshot().is_empty());
+    Ok(())
+}
+
 #[test]
 fn parse_probe_report_opening_handles_multibyte_utf8_crossing_4096_boundary() {
     let prefix = r#"{"probeId":"probe-utf8","probeKey":"key-utf8","detail":""#;
