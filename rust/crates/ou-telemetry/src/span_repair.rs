@@ -1,16 +1,16 @@
-//! Span ingestion repairs matching Node's `OtelTracesIngestService.ts`:
-//! - W3C `tracestate` browser session correlation (`SessionTraceState.ts`)
-//! - OpenStack OSProfiler & `oslo.messaging` span normalization & secret-arg stripping
-//! - eBPF OBI / Beyla receiving-side messaging kind repair, ClickHouse HTTP & BullMQ
-//!   protocol semantics, `span.metrics.skip` stripping, and Node.js inspector filtering
+//! What is put right in spans that their sender writes in a way of its own, as they arrive
+//! (Node's `OtelTracesIngestService.ts`):
+//! - the browser session in a W3C `tracestate` (`SessionTraceState.ts`)
+//! - the traces of an OpenStack cloud (`openstack`)
+//! - what an eBPF tracer says of queues and databases (`obi`)
 
+mod obi;
 mod openstack;
 
 pub(crate) use openstack::{is_openstack_span, PART_ATTRIBUTES as OPENSTACK_PART_ATTRIBUTES};
 
 use crate::otlp_codec::{compute_is_entry_span, OtlpTracesRequest, SpanItemV3};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 
 /// Vendor key used by OneUptime BrowserRecorder in W3C `tracestate`.
 pub const SESSION_TRACE_STATE_KEY: &str = "oneuptime";
@@ -18,10 +18,6 @@ pub const SESSION_TRACE_STATE_KEY: &str = "oneuptime";
 pub const MAX_TRACE_STATE_LENGTH: usize = 512;
 /// Maximum accepted W3C `tracestate` member count (32).
 pub const MAX_TRACE_STATE_MEMBERS: usize = 32;
-
-const OBI_DISTRO_MARKERS: &[&str] = &["opentelemetry-ebpf-instrumentation", "beyla", "obi"];
-
-const EPHEMERAL_PORT_RANGE_START: u16 = 32_768;
 
 /// Parsed OneUptime browser session correlation fields from W3C `tracestate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,195 +137,12 @@ fn read_session_member_value(value: &str) -> Option<SessionTraceState> {
     })
 }
 
-/// Returns `true` when `attributes` indicates an OpenTelemetry eBPF Instrumentation (OBI / Beyla) span.
-pub fn is_obi_span(attributes: &BTreeMap<String, String>) -> bool {
-    let distro = attributes
-        .get("resource.telemetry.distro.name")
-        .or_else(|| attributes.get("telemetry.distro.name"))
-        .or_else(|| attributes.get("scope.name"))
-        .map(|s| s.trim().to_ascii_lowercase());
-    let Some(name) = distro else {
-        return false;
-    };
-    OBI_DISTRO_MARKERS.iter().any(|m| name.contains(m))
-}
-
-fn parse_port(attributes: &BTreeMap<String, String>, key: &str) -> Option<u16> {
-    attributes.get(key)?.trim().parse::<u16>().ok()
-}
-
-/// Repairs eBPF OBI v0.14 receiving-side messaging span kinds (`ObiReceivingSideMessagingSpan.ts`):
-/// brokers handling produce/fetch/deliver or MQTT/NATS broker-to-subscriber deliveries are
-/// normalized back to `SPAN_KIND_SERVER` instead of `PRODUCER`/`CONSUMER`.
-pub fn normalize_obi_receiving_side_messaging_span_kind(
-    kind: &str,
-    attributes: &BTreeMap<String, String>,
-) -> String {
-    if !is_obi_span(attributes) {
-        return kind.to_string();
-    }
-    let Some(system) = attributes
-        .get("messaging.system")
-        .map(|s| s.trim().to_ascii_lowercase())
-    else {
-        return kind.to_string();
-    };
-    if !matches!(system.as_str(), "kafka" | "mqtt" | "nats") {
-        return kind.to_string();
-    }
-    if !matches!(
-        kind,
-        "SPAN_KIND_PRODUCER" | "SPAN_KIND_CONSUMER" | "SPAN_KIND_CLIENT" | "SPAN_KIND_INTERNAL"
-    ) {
-        return kind.to_string();
-    }
-
-    let op = attributes
-        .get("messaging.operation.name")
-        .or_else(|| attributes.get("messaging.operation"))
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    let server_port = parse_port(attributes, "server.port");
-    let peer_port = parse_port(attributes, "network.peer.port");
-    let has_peer_service =
-        attributes.contains_key("service.peer.name") || attributes.contains_key("peer.service");
-
-    // NATS broker MSG sent client-side (server.port == peer_port or has peer service) on `process` -> SERVER
-    if system == "nats" && op == "process" {
-        if let (Some(sp), Some(pp)) = (server_port, peer_port) {
-            if sp == pp {
-                return "SPAN_KIND_SERVER".to_string();
-            }
-            // Client's split delivery: server_port is listening (< ephemeral) and peer_port is ephemeral -> keep CONSUMER
-            if sp < EPHEMERAL_PORT_RANGE_START && pp >= EPHEMERAL_PORT_RANGE_START {
-                return "SPAN_KIND_CONSUMER".to_string();
-            }
-            return "SPAN_KIND_SERVER".to_string();
-        }
-        if has_peer_service {
-            return "SPAN_KIND_SERVER".to_string();
-        }
-    }
-
-    // MQTT or NATS broker PUBLISH to subscriber at an ephemeral port -> SERVER
-    if matches!(system.as_str(), "mqtt" | "nats")
-        && kind == "SPAN_KIND_PRODUCER"
-        && server_port.is_some_and(|sp| sp >= EPHEMERAL_PORT_RANGE_START)
-        && (peer_port == server_port || (peer_port.is_none() && has_peer_service))
-    {
-        return "SPAN_KIND_SERVER".to_string();
-    }
-
-    // Equal ports => client-typed span; different ports => receiving-side server span
-    if let (Some(sp), Some(pp)) = (server_port, peer_port) {
-        if sp != pp {
-            return "SPAN_KIND_SERVER".to_string();
-        }
-    }
-
-    kind.to_string()
-}
-
-/// Returns `true` when an OBI span is OBI's own Node.js inspector probe (`/json/version` etc.)
-/// which should be dropped before evaluation.
-pub fn is_obi_node_inspector_span(row: &SpanItemV3) -> bool {
-    if !is_obi_span(&row.attributes) {
-        return false;
-    }
-    let port = parse_port(&row.attributes, "server.port")
-        .or_else(|| parse_port(&row.attributes, "url.port"));
-    if port != Some(9229) {
-        return false;
-    }
-    let path = row
-        .attributes
-        .get("url.path")
-        .or_else(|| row.attributes.get("http.target"))
-        .map(String::as_str)
-        .unwrap_or_default();
-    path.starts_with("/json")
-}
-
-/// Applies OBI/Beyla protocol semantics (`ObiSpanSemantics.ts`):
-/// - Removes OBI's `span.metrics.skip` attribute
-/// - Rewrites bare ClickHouse HTTP `POST /` spans with `db.system = clickhouse` & SQL operation name
-/// - Rewrites bare Redis/BullMQ `evalsha` spans with queue semantics
-pub fn apply_obi_span_semantics(row: &mut SpanItemV3) -> bool {
-    if !is_obi_span(&row.attributes) {
-        return false;
-    }
-    let mut dirty = row.attributes.remove("span.metrics.skip").is_some();
-
-    let name = row.name.clone().unwrap_or_default();
-    let kind = row.kind.clone().unwrap_or_default();
-
-    // ClickHouse over HTTP: OBI CLIENT `POST /` targeting port 8123/8443 or with query param
-    if kind == "SPAN_KIND_CLIENT" && (name == "POST /" || name == "GET /") {
-        let port = parse_port(&row.attributes, "server.port");
-        let query = row
-            .attributes
-            .get("url.query")
-            .or_else(|| row.attributes.get("http.target"))
-            .cloned()
-            .unwrap_or_default();
-        if matches!(port, Some(8123 | 8443)) || query.contains("query=") {
-            row.attributes
-                .insert("db.system".to_string(), "clickhouse".to_string());
-            let op = if name.starts_with("POST") {
-                "INSERT"
-            } else {
-                "SELECT"
-            };
-            row.attributes
-                .insert("db.operation.name".to_string(), op.to_string());
-            row.name = Some(format!("clickhouse {op}"));
-            dirty = true;
-        }
-    }
-
-    // BullMQ Redis Lua script (`evalsha` / `EVALSHA`) -> messaging operation
-    if kind == "SPAN_KIND_CLIENT" && name.eq_ignore_ascii_case("evalsha") {
-        let db_sys = row
-            .attributes
-            .get("db.system")
-            .or_else(|| row.attributes.get("db.system.name"))
-            .map(|s| s.to_ascii_lowercase());
-        if db_sys
-            .as_deref()
-            .is_some_and(|s| s == "redis" || s == "valkey")
-        {
-            if let Some(stmt) = row
-                .attributes
-                .get("db.statement")
-                .or_else(|| row.attributes.get("db.query.text"))
-                .cloned()
-            {
-                let lower = stmt.to_ascii_lowercase();
-                if lower.contains("bull:") {
-                    row.attributes
-                        .insert("messaging.system".to_string(), "bullmq".to_string());
-                    if lower.contains(":active")
-                        || lower.contains(":completed")
-                        || lower.contains(":failed")
-                    {
-                        row.kind = Some("SPAN_KIND_CONSUMER".to_string());
-                        row.name = Some("bullmq settle".to_string());
-                    } else {
-                        row.name = Some("bullmq enqueue".to_string());
-                    }
-                    dirty = true;
-                }
-            }
-        }
-    }
-
-    dirty
-}
-
 /// Puts right what the resources of a request's spans say, before anything reads them: the row of
-/// a service, the keys and every stored span take their names from there.
+/// a service, the keys and every stored span take their names from there. A tracer's own calls to
+/// what it traces are left out.
 pub fn repair_request(mut request: Cow<'_, OtlpTracesRequest>) -> Cow<'_, OtlpTracesRequest> {
     openstack::name_services(&mut request);
+    obi::leave_out_inspector_spans(&mut request);
     request
 }
 
@@ -339,25 +152,8 @@ pub fn apply_span_repairs(row: &mut SpanItemV3) -> bool {
     if let Some(sender) = openstack::sender_of(row) {
         return openstack::read_span(sender, row);
     }
-    let mut dirty = false;
-    if let Some(kind) = row.kind.as_deref() {
-        let normalized_kind =
-            normalize_obi_receiving_side_messaging_span_kind(kind, &row.attributes);
-        if normalized_kind != kind {
-            row.kind = Some(normalized_kind);
-            dirty = true;
-        }
-    }
-
-    if is_obi_node_inspector_span(row) {
-        return false;
-    }
-
-    if apply_obi_span_semantics(row) {
-        dirty = true;
-    }
-
-    if dirty {
+    if obi::is_obi_span(&row.attributes) {
+        obi::read_span(row);
         attributes_changed(row);
     }
     true
@@ -375,23 +171,6 @@ fn attributes_changed(row: &mut SpanItemV3) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::otlp_codec::{
-        span_to_row, AnyValue, KeyValue, OtlpResource, OtlpSpan, RowMaterializeContext,
-    };
-    use chrono::Utc;
-
-    fn sample_ctx() -> RowMaterializeContext {
-        RowMaterializeContext {
-            project_id: "proj-1".to_string(),
-            primary_entity_id: "svc-1".to_string(),
-            primary_entity_type: "OpenTelemetry".to_string(),
-            entity_keys: Vec::new(),
-            scalar_entity_keys: Default::default(),
-            resource_stamps: BTreeMap::new(),
-            retention_days: 15,
-            now: Utc::now(),
-        }
-    }
 
     #[test]
     fn session_tracestate_extracts_session_blanks_browser_parent_and_strips_member() {
@@ -413,203 +192,5 @@ mod tests {
         let malformed = parse_session_trace_state("oneuptime=sid:not-hex,vendor=ok");
         assert!(malformed.session_trace_state.is_none());
         assert_eq!(malformed.remaining_trace_state, "vendor=ok");
-    }
-
-    #[test]
-    fn obi_receiving_side_broker_and_clickhouse_spans_are_repaired() {
-        let res = OtlpResource {
-            attributes: vec![KeyValue {
-                key: "telemetry.distro.name".to_string(),
-                value: AnyValue::String("opentelemetry-ebpf-instrumentation".to_string()),
-            }],
-            dropped_attributes_count: 0,
-        };
-        let sp = OtlpSpan {
-            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
-            span_id: "2222222222222222".to_string(),
-            name: "POST /".to_string(),
-            kind: 3, // CLIENT
-            attributes: vec![
-                KeyValue {
-                    key: "server.port".to_string(),
-                    value: AnyValue::Int(8123),
-                },
-                KeyValue {
-                    key: "span.metrics.skip".to_string(),
-                    value: AnyValue::Bool(true),
-                },
-            ],
-            ..OtlpSpan::default()
-        };
-        let mut row = span_to_row(&sp, Some(&res), None, &sample_ctx());
-        assert!(apply_span_repairs(&mut row));
-        assert!(!row.attributes.contains_key("span.metrics.skip"));
-        assert_eq!(row.name.as_deref(), Some("clickhouse INSERT"));
-        assert_eq!(
-            row.attributes.get("db.system").map(String::as_str),
-            Some("clickhouse")
-        );
-
-        let mut broker_attrs = BTreeMap::new();
-        broker_attrs.insert(
-            "resource.telemetry.distro.name".to_string(),
-            "opentelemetry-ebpf-instrumentation".to_string(),
-        );
-        broker_attrs.insert("messaging.system".to_string(), "mqtt".to_string());
-        broker_attrs.insert("server.port".to_string(), "49152".to_string());
-        broker_attrs.insert("network.peer.port".to_string(), "49152".to_string());
-        assert_eq!(
-            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_PRODUCER", &broker_attrs),
-            "SPAN_KIND_SERVER"
-        );
-    }
-
-    #[test]
-    fn obi_nats_bullmq_and_inspector_span_repairs_cover_all_branches() {
-        let obi_res = OtlpResource {
-            attributes: vec![KeyValue {
-                key: "telemetry.distro.name".to_string(),
-                value: AnyValue::String("opentelemetry-ebpf-instrumentation".to_string()),
-            }],
-            dropped_attributes_count: 0,
-        };
-
-        // 1. NATS process spans: equal ports -> SERVER; well-known server + ephemeral peer -> CONSUMER;
-        //    ephemeral server + well-known peer -> SERVER; peer service fallback -> SERVER.
-        let base_nats = || {
-            let mut m = BTreeMap::new();
-            m.insert(
-                "resource.telemetry.distro.name".to_string(),
-                "opentelemetry-ebpf-instrumentation".to_string(),
-            );
-            m.insert("messaging.system".to_string(), "nats".to_string());
-            m.insert(
-                "messaging.operation.name".to_string(),
-                "process".to_string(),
-            );
-            m
-        };
-        let mut a = base_nats();
-        a.insert("server.port".to_string(), "4222".to_string());
-        a.insert("network.peer.port".to_string(), "4222".to_string());
-        assert_eq!(
-            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CONSUMER", &a),
-            "SPAN_KIND_SERVER"
-        );
-        let mut b = base_nats();
-        b.insert("server.port".to_string(), "4222".to_string());
-        b.insert("network.peer.port".to_string(), "50000".to_string());
-        assert_eq!(
-            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CONSUMER", &b),
-            "SPAN_KIND_CONSUMER"
-        );
-        let mut c = base_nats();
-        c.insert("server.port".to_string(), "50000".to_string());
-        c.insert("network.peer.port".to_string(), "4222".to_string());
-        assert_eq!(
-            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CONSUMER", &c),
-            "SPAN_KIND_SERVER"
-        );
-        let mut d = base_nats();
-        d.insert("service.peer.name".to_string(), "nats-broker".to_string());
-        assert_eq!(
-            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CONSUMER", &d),
-            "SPAN_KIND_SERVER"
-        );
-        // Non-NATS Kafka different ports -> SERVER; equal ports -> unchanged; unsupported system -> unchanged.
-        let mut k = BTreeMap::new();
-        k.insert(
-            "resource.telemetry.distro.name".to_string(),
-            "opentelemetry-ebpf-instrumentation".to_string(),
-        );
-        k.insert("messaging.system".to_string(), "kafka".to_string());
-        k.insert("server.port".to_string(), "9092".to_string());
-        k.insert("network.peer.port".to_string(), "51000".to_string());
-        assert_eq!(
-            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CLIENT", &k),
-            "SPAN_KIND_SERVER"
-        );
-        k.insert("network.peer.port".to_string(), "9092".to_string());
-        assert_eq!(
-            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CLIENT", &k),
-            "SPAN_KIND_CLIENT"
-        );
-        k.insert("messaging.system".to_string(), "rabbitmq".to_string());
-        assert_eq!(
-            normalize_obi_receiving_side_messaging_span_kind("SPAN_KIND_CLIENT", &k),
-            "SPAN_KIND_CLIENT"
-        );
-
-        // 2. OBI Node.js inspector probe span is dropped (`apply_span_repairs` returns false).
-        let inspector = OtlpSpan {
-            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
-            span_id: "3333333333333333".to_string(),
-            name: "GET /json/version".to_string(),
-            kind: 3,
-            attributes: vec![
-                KeyValue {
-                    key: "server.port".to_string(),
-                    value: AnyValue::Int(9229),
-                },
-                KeyValue {
-                    key: "url.path".to_string(),
-                    value: AnyValue::String("/json/version".to_string()),
-                },
-            ],
-            ..OtlpSpan::default()
-        };
-        let mut insp_row = span_to_row(&inspector, Some(&obi_res), None, &sample_ctx());
-        assert!(!apply_span_repairs(&mut insp_row));
-
-        // 3. OBI ClickHouse GET / with query= and BullMQ Redis evalsha (settle & enqueue).
-        let ch_get = OtlpSpan {
-            trace_id: "0123456789abcdef0123456789abcdef".to_string(),
-            span_id: "4444444444444444".to_string(),
-            name: "GET /".to_string(),
-            kind: 3,
-            attributes: vec![KeyValue {
-                key: "url.query".to_string(),
-                value: AnyValue::String("query=SELECT+1".to_string()),
-            }],
-            ..OtlpSpan::default()
-        };
-        let mut ch_row = span_to_row(&ch_get, Some(&obi_res), None, &sample_ctx());
-        assert!(apply_span_repairs(&mut ch_row));
-        assert_eq!(ch_row.name.as_deref(), Some("clickhouse SELECT"));
-
-        for (stmt, expected_name, expected_kind) in [
-            (
-                "EVALSHA bull:jobs:completed",
-                "bullmq settle",
-                "SPAN_KIND_CONSUMER",
-            ),
-            (
-                "EVALSHA bull:jobs:wait",
-                "bullmq enqueue",
-                "SPAN_KIND_CLIENT",
-            ),
-        ] {
-            let bull = OtlpSpan {
-                trace_id: "0123456789abcdef0123456789abcdef".to_string(),
-                span_id: "5555555555555555".to_string(),
-                name: "EVALSHA".to_string(),
-                kind: 3,
-                attributes: vec![
-                    KeyValue {
-                        key: "db.system".to_string(),
-                        value: AnyValue::String("redis".to_string()),
-                    },
-                    KeyValue {
-                        key: "db.statement".to_string(),
-                        value: AnyValue::String(stmt.to_string()),
-                    },
-                ],
-                ..OtlpSpan::default()
-            };
-            let mut bull_row = span_to_row(&bull, Some(&obi_res), None, &sample_ctx());
-            assert!(apply_span_repairs(&mut bull_row));
-            assert_eq!(bull_row.name.as_deref(), Some(expected_name));
-            assert_eq!(bull_row.kind.as_deref(), Some(expected_kind));
-        }
     }
 }
