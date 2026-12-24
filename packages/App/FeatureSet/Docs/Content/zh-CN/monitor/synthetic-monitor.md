@@ -276,6 +276,7 @@ return {
 | 限制 | 默认值 | 探测器设置 |
 | --- | --- | --- |
 | 脚本超时 | 60 秒。超时的 Worker 及其所有浏览器子进程都会被终止。 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| 一次完整的检查，包括所有运行和重试 | 15 分钟。耗时更长的检查即为失败。只有在仍有时间进行其余运行时，失败的运行才会重试。 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | 一次运行整个进程树的内存 | 1.5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | 可写的浏览器存储 | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | 一次检查在所有浏览器和屏幕尺寸上保留的截图 | 8 MiB，最多 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

@@ -276,6 +276,7 @@ O script roda em um worker de navegador, não no Node.js, e não pode abrir cone
 | Limite | Padrão | Configuração da sonda |
 | --- | --- | --- |
 | Tempo limite do script | 60 segundos. Workers que estouram o tempo e todos os descendentes do navegador são encerrados. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| Uma verificação inteira, com todas as suas execuções e novas tentativas | 15 minutos. Uma verificação que demora mais falhou. Uma execução que falhou só é repetida enquanto houver tempo para as que ainda faltam. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Memória de toda a árvore de processos de uma execução | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Armazenamento gravável do navegador | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Capturas de tela que uma verificação mantém, em todos os seus navegadores e tamanhos de tela | 8 MiB, no máximo 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

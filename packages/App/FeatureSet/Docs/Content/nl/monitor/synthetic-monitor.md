@@ -276,6 +276,7 @@ Het script draait in een browser-worker, niet in Node.js, en kan geen eigen netw
 | Limiet | Standaard | Sonde-instelling |
 | --- | --- | --- |
 | Time-out van het script | 60 seconden. Workers in een time-out en alle nakomelingen van de browser worden beëindigd. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| Een hele controle, met al haar uitvoeringen en nieuwe pogingen | 15 minuten. Een controle die langer duurt, is mislukt. Een mislukte uitvoering wordt alleen opnieuw geprobeerd zolang er tijd is voor de uitvoeringen die nog komen. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Geheugen voor de hele procesboom van een uitvoering | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Beschrijfbare browseropslag | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Schermafbeeldingen die een controle bewaart, over al haar browsers en schermformaten | 8 MiB, hoogstens 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

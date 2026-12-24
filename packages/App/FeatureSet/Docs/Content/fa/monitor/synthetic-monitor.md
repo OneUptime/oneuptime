@@ -276,6 +276,7 @@ return {
 | محدودیت | پیش‌فرض | تنظیم پراب |
 | --- | --- | --- |
 | مهلت اسکریپت | ۶۰ ثانیه. workerهایی که مهلتشان سر رسیده و همه فرایندهای فرزند مرورگر پایان داده می‌شوند. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| یک بررسی کامل با همه اجراها و تلاش‌های مجددش | ۱۵ دقیقه. بررسی‌ای که بیشتر طول بکشد ناموفق است. اجرای ناموفق فقط تا وقتی تکرار می‌شود که برای اجراهای باقی‌مانده وقت باشد. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | حافظه برای کل درخت فرایند یک اجرا | ۱٫۵ GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | ذخیره‌سازی نوشتنی مرورگر | ۲۵۶ MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | نماگرفت‌هایی که یک بررسی در همه مرورگرها و اندازه‌های صفحه‌اش نگه می‌دارد | ۸ MiB، حداکثر ۲۴ MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

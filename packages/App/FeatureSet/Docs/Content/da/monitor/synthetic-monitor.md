@@ -276,6 +276,7 @@ Scriptet kører i en browser-worker, ikke i Node.js, og kan ikke åbne sine egne
 | Grænse | Standard | Sondeindstilling |
 | --- | --- | --- |
 | Timeout for scriptet | 60 sekunder. Workers, der får timeout, og alle browserens underprocesser afsluttes. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| En hel kontrol med alle dens kørsler og genforsøg | 15 minutter. En kontrol, der varer længere, er mislykket. En mislykket kørsel gentages kun, så længe der er tid til de kørsler, der mangler. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Hukommelse til en kørsels samlede procestræ | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Skrivbart browserlager | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Skærmbilleder, en kontrol gemmer, på tværs af dens browsere og skærmstørrelser | 8 MiB, højst 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

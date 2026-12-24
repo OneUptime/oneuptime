@@ -276,6 +276,7 @@ El script se ejecuta en un worker de navegador, no en Node.js, y no puede abrir 
 | Límite | Predeterminado | Ajuste de la sonda |
 | --- | --- | --- |
 | Tiempo límite del script | 60 segundos. Los workers que agotan el tiempo y todos los descendientes del navegador se terminan. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| Una comprobación completa, con todas sus ejecuciones y reintentos | 15 minutos. Una comprobación que tarda más ha fallado. Una ejecución fallida solo se reintenta mientras quede tiempo para las que faltan. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Memoria de todo el árbol de procesos de una ejecución | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Almacenamiento grabable del navegador | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Capturas de pantalla que conserva una comprobación, entre todos sus navegadores y tamaños de pantalla | 8 MiB, como máximo 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
