@@ -171,6 +171,11 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the file's own patterns",
     ),
     (
+        "rust/crates/ou-domain-core/src/network_inventory/topology/roles.rs",
+        1,
+        "the file's own patterns",
+    ),
+    (
         "rust/crates/ou-frontend-host/src/docs/search_words.rs",
         3,
         "the word rules of the documentation's languages",
