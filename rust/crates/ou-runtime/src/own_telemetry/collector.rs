@@ -1,4 +1,5 @@
 use super::*;
+use crate::log_lines::without_credential;
 
 /// Field name in a global probe's `/alive` answer carrying self-monitoring config (`#12833`).
 pub const SELF_MONITORING_PROBE_ANSWER_FIELD: &str = "selfMonitoring";
@@ -983,7 +984,10 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
             let record_log = self.collector.accepts_log_level(level);
             let mark_span_error = level == Level::ERROR && current_ctx.is_some();
             if record_log || mark_span_error {
-                let mut visitor = FieldCollectorVisitor::default();
+                let mut visitor = FieldCollectorVisitor {
+                    of_a_line: true,
+                    ..Default::default()
+                };
                 event.record(&mut visitor);
                 let body = visitor.render_body(target);
                 if mark_span_error {
@@ -1124,6 +1128,8 @@ impl Subscriber for OwnTelemetryTeeSubscriber {
 pub(super) struct FieldCollectorVisitor {
     pub(super) message: Option<String>,
     pub(super) attributes: Vec<(String, String)>,
+    /// Whether they are a log line's, in which no credential stands.
+    of_a_line: bool,
 }
 
 impl FieldCollectorVisitor {
@@ -1143,45 +1149,48 @@ impl FieldCollectorVisitor {
         }
         target.to_string()
     }
+
+    fn add(&mut self, field: &Field, value: Value) {
+        let value = if self.of_a_line {
+            without_credential(field.name(), value)
+        } else {
+            value
+        };
+        let text = match value {
+            Value::String(text) => text,
+            other => other.to_string(),
+        };
+        if field.name() == "message" {
+            self.message = Some(text);
+        } else {
+            self.attributes.push((field.name().to_string(), text));
+        }
+    }
 }
 
 impl Visit for FieldCollectorVisitor {
     fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "message" {
-            self.message = Some(value.to_string());
-        } else {
-            self.attributes
-                .push((field.name().to_string(), value.to_string()));
-        }
+        self.add(field, value.into());
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
-        self.attributes
-            .push((field.name().to_string(), value.to_string()));
+        self.add(field, value.into());
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        self.attributes
-            .push((field.name().to_string(), value.to_string()));
+        self.add(field, value.into());
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
-        self.attributes
-            .push((field.name().to_string(), value.to_string()));
+        self.add(field, value.into());
     }
 
     fn record_f64(&mut self, field: &Field, value: f64) {
-        self.attributes
-            .push((field.name().to_string(), value.to_string()));
+        self.add(field, value.to_string().into());
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        let rendered = format!("{value:?}");
-        if field.name() == "message" {
-            self.message = Some(rendered);
-        } else {
-            self.attributes.push((field.name().to_string(), rendered));
-        }
+        self.add(field, format!("{value:?}").into());
     }
 }
 
@@ -1295,6 +1304,39 @@ mod tests {
             service_resource_attributes("svc", "1.0.0", None, "box-1", &empty_env, &no_sa);
         assert!(non_k8s.iter().any(|a| a.key == "host.name"));
         let _ = read_k8s_service_account_namespace();
+    }
+
+    #[test]
+    fn the_lines_it_sends_hold_no_credential() -> Result<(), Box<dyn std::error::Error>> {
+        let collector = OwnTelemetryCollector::new();
+        collector.configure_with_ingest_ratio(true, true, false, 1.0, 1.0);
+        let tee = collector.tee_subscriber(tracing_subscriber::Registry::default().into());
+        tracing::subscriber::with_default(tee, || {
+            // A span keeps what it was given.
+            let _span = tracing::info_span!("chat", cache_read_tokens = 7).entered();
+            tracing::error!(
+                api_key = "k-93bb",
+                code = 493_817,
+                tried = 3,
+                "https://hooks.example.com/in?token=s3cr3t did not answer"
+            );
+        });
+        let said = "https://hooks.example.com/in?token=[REDACTED] did not answer";
+        let line = collector.drain_logs(1).pop().ok_or("no line")?;
+        assert_eq!(line.body, said);
+        let named = |name: &str| {
+            let named = line.attributes.iter().find(|(key, _)| key == name);
+            named.map(|(_, value)| value.as_str())
+        };
+        assert_eq!(named("api_key"), Some("[REDACTED]"));
+        assert_eq!(named("code"), Some("[REDACTED]"));
+        assert_eq!(named("tried"), Some("3"));
+
+        let span = collector.drain_spans(1).pop().ok_or("no span")?;
+        assert_eq!(span.status, OtlpSpanStatus::Error(said.to_string()));
+        let counted = ("cache_read_tokens".to_string(), "7".to_string());
+        assert!(span.attributes.contains(&counted));
+        Ok(())
     }
 
     #[test]
