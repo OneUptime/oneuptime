@@ -226,7 +226,7 @@ Zeven waarschuwingen die de meeste installaties willen, met de drempels die de P
 
 Maak in een OneUptime-project een [Metrics-monitor](/docs/monitor/metrics-monitor) aan die de expressie bewaakt, zonder de selector, en met de vergelijking verplaatst naar **Wanneer waarschuwen**.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+Een OneUptime-project heeft geen label `pod`. Waar een expressie daarop groepeert, schrijft u in plaats daarvan `resource_k8s_pod_name`, of `resource_host_name` buiten Kubernetes, en elk proces krijgt een eigen waarschuwing.
 
 ### OneUptimeCriticalJobFailing
 

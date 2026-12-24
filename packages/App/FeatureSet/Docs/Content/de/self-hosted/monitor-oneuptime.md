@@ -226,7 +226,7 @@ Sieben Warnungen, die die meisten Installationen brauchen, mit den Schwellenwert
 
 Erstellen Sie in einem OneUptime-Projekt eine [Metriken-Überwachung](/docs/monitor/metrics-monitor), die den Ausdruck ohne den Selektor beobachtet, und verschieben Sie seinen Vergleich nach **Wann alarmieren**.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+Ein OneUptime-Projekt hat kein Label `pod`. Wo ein Ausdruck danach gruppiert, schreiben Sie stattdessen `resource_k8s_pod_name`, oder außerhalb von Kubernetes `resource_host_name`, und jeder Prozess bekommt seine eigene Warnung.
 
 ### OneUptimeCriticalJobFailing
 
