@@ -5,8 +5,9 @@ use crate::support::{hang_up_server, refused_url, Answer, FakeServer, TestResult
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_markdown::{utf16_len, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
-use ou_notifications::messaging_push::NeverReachedRetry;
-use ou_notifications::voice_sms::{AvailableNumberSearch, OwnedPhoneNumber, TwilioRetryPolicy};
+use ou_notifications::voice_sms::{
+    AvailableNumberSearch, OwnedPhoneNumber, Tries, TwilioRetryPolicy,
+};
 use ou_notifications::{TelephonyError, TwilioClient, TwimlStep};
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -18,6 +19,7 @@ const SID: &str = concat!("AC", "0123456789abcdef0123456789abcdef");
 fn twilio(base: &str) -> TwilioClient {
     let mut client = TwilioClient::new(SID, "auth-token", "+15550000000", Some(base.to_owned()));
     client.retry.max_retry_delay = Duration::from_millis(1);
+    client.retry.tries.first_wait = Duration::from_millis(1);
     client
 }
 
@@ -162,7 +164,8 @@ async fn a_message_twilio_took_is_not_sent_again_even_without_a_sid() -> TestRes
 
 #[tokio::test]
 async fn twilio_refusal_is_a_provider_error_and_not_sent_again() -> TestResult {
-    for status in [400, 500, 503] {
+    // Nobody answered in time what passed on the last: Twilio may have taken it.
+    for status in [400, 401, 404, 504] {
         let server =
             FakeServer::start(vec![Answer::json(status, &json!({ "message": "nope" }))]).await?;
         let error = twilio(&server.base)
@@ -207,6 +210,10 @@ async fn too_many_requests_gives_up_after_five_retries() -> TestResult {
         .err()
         .ok_or("gave up")?;
     assert_eq!(provider_status(&error), Some(429));
+    assert_eq!(
+        error.to_string(),
+        "Twilio returned HTTP 429 (tried 6 times)."
+    );
     assert_eq!(server.hits(), 6);
     Ok(())
 }
@@ -238,10 +245,7 @@ async fn too_many_requests_waits_are_jittered_below_the_cap() -> TestResult {
 async fn a_request_that_never_reached_twilio_is_sent_again() -> TestResult {
     let refused = refused_url().await?;
     let mut client = twilio(&refused);
-    client.retry.never_reached = NeverReachedRetry {
-        delays: [Duration::from_millis(400), Duration::from_millis(400)],
-        budget: Duration::from_secs(10),
-    };
+    client.retry.tries.first_wait = Duration::from_millis(400);
     let late_twilio = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
         refused.start_server(vec![created("SM6")])
@@ -255,10 +259,7 @@ async fn a_request_that_never_reached_twilio_is_sent_again() -> TestResult {
 async fn never_reached_twilio_gives_up_as_a_transport_error() -> TestResult {
     let refused = refused_url().await?;
     let mut client = twilio(&refused);
-    client.retry.never_reached = NeverReachedRetry {
-        delays: [Duration::from_millis(150), Duration::from_millis(150)],
-        budget: Duration::from_secs(10),
-    };
+    client.retry.tries.first_wait = Duration::from_millis(100);
     let started = Instant::now();
     let error = client
         .send_sms("+1555", "hi", None)
@@ -278,9 +279,10 @@ async fn no_retry_once_the_budget_of_the_first_try_is_spent() -> TestResult {
     let refused = refused_url().await?;
     let mut client = twilio(&refused);
     client.retry = TwilioRetryPolicy {
-        never_reached: NeverReachedRetry {
-            delays: [Duration::from_millis(500), Duration::from_millis(500)],
-            budget: Duration::from_millis(100),
+        tries: Tries {
+            first_wait: Duration::from_millis(500),
+            begins_within: Duration::from_millis(100),
+            repeats_unanswered: false,
         },
         ..TwilioRetryPolicy::default()
     };
@@ -293,9 +295,7 @@ async fn no_retry_once_the_budget_of_the_first_try_is_spent() -> TestResult {
 #[tokio::test]
 async fn a_request_twilio_may_have_taken_is_never_sent_again() -> TestResult {
     let (base, connections) = hang_up_server().await?;
-    let mut client = twilio(&base);
-    client.retry.never_reached.delays = [Duration::from_millis(1), Duration::from_millis(1)];
-    let error = client
+    let error = twilio(&base)
         .send_sms("+1555", "hi", None)
         .await
         .err()
@@ -584,8 +584,6 @@ fn twilio_is_api_twilio_com_unless_told_otherwise() {
     assert_eq!(client.retry, TwilioRetryPolicy::default());
     assert_eq!(client.retry.max_retries_on_too_many_requests, 5);
     assert_eq!(client.retry.max_retry_delay, Duration::from_secs(3));
-    assert_eq!(
-        client.retry.never_reached.delays,
-        [Duration::from_secs(1), Duration::from_secs(2)]
-    );
+    assert_eq!(client.retry.tries.first_wait, Duration::from_secs(1));
+    assert!(!client.retry.tries.repeats_unanswered);
 }
