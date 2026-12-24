@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::aws_firehose_metrics::StreamedSeriesMemory;
+use crate::compatible_decoders::PrometheusTypes;
 use crate::dsym::{DsymStore, DsymStoreBackend, DsymUploadWorker, PgDsymStore};
 use crate::kubernetes_cost::KubernetesCostTable;
 use crate::secondary_stores::{CacheDedupStore, PgSecondaryFeedStore, SecondaryFeedStore};
@@ -683,6 +684,8 @@ pub struct TelemetryState {
     /// The server's cache, which keeps the readings that AWS metric streams deliver until the
     /// connection is read (`CloudStreamReadings`).
     pub stream_readings: Arc<dyn CacheBackend>,
+    /// The types that Prometheus sends apart from the series they belong to.
+    pub prometheus_types: Arc<PrometheusTypes>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -744,6 +747,9 @@ impl TelemetryState {
             kubernetes_costs: None,
             aws_stream_series_memory: Arc::new(Mutex::new(StreamedSeriesMemory::new())),
             stream_readings: Arc::new(LocalCacheBackend::new(1_000)),
+            prometheus_types: Arc::new(PrometheusTypes::new(Arc::new(LocalCacheBackend::new(
+                1_000,
+            )))),
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
@@ -759,6 +765,7 @@ impl TelemetryState {
         shedding: Arc<SheddingController>,
     ) -> Self {
         let stream_readings: Arc<dyn CacheBackend> = cache.clone();
+        let prometheus_types = Arc::new(PrometheusTypes::new(stream_readings.clone()));
         let dsym_store: Arc<dyn DsymStoreBackend> = Arc::new(PgDsymStore::new(pool.clone()));
         let feed_store: Arc<dyn SecondaryFeedStore> =
             Arc::new(PgSecondaryFeedStore::new(pool.clone()));
@@ -787,6 +794,7 @@ impl TelemetryState {
             kubernetes_costs: None,
             aws_stream_series_memory: Arc::new(Mutex::new(StreamedSeriesMemory::new())),
             stream_readings,
+            prometheus_types,
         }
     }
 

@@ -11,11 +11,10 @@ use crate::auth::{
     ingestion_disabled_ok_response, refused_key, shed_refusal_with_message, stamp_key_use,
     IngestSignal, TelemetryIngestSurface, TelemetryKeyPolicy, TelemetryState,
 };
-use crate::compatible_decoders::{decode_prometheus_remote_write, is_prometheus_v2};
+use crate::compatible_decoders::{is_prometheus_v2, PrometheusRequest};
 use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ensure_service_resource, ingest_otlp_logs,
-    ingest_otlp_metrics, ingest_otlp_profiles, ingest_otlp_traces, kv_str,
-    materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json, pinned_by_header,
+    ingest_otlp_metrics, ingest_otlp_profiles, ingest_otlp_traces, kv_str, pinned_by_header,
     service_name_header, OverBudget, DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
 };
 use crate::otlp_fields::{normalize_hex_id, severity_from_word};
@@ -498,7 +497,7 @@ async fn prometheus_remote_write(
             .map_err(prometheus_refusal)?
     };
 
-    let write = decode_prometheus_remote_write(&proto_bytes, is_v2).map_err(|err| {
+    let refused = |err: WireCodecError| {
         let refusal = match err {
             WireCodecError::UnpackedTooLarge(err) => BodyRefusal::TooLarge(err),
             err => BodyRefusal::Unreadable(err.to_string()),
@@ -509,7 +508,12 @@ async fn prometheus_remote_write(
             refusal.to_string(),
         )
             .into_response()
-    })?;
+    };
+    let request = PrometheusRequest::read(&proto_bytes, is_v2).map_err(refused)?;
+    let write = request
+        .into_metrics(&state.prometheus_types, &policy.project_id)
+        .await
+        .map_err(refused)?;
 
     if !write.request.resource_metrics.is_empty() {
         if let Err(err_resp) = ingest_otlp_metrics(
@@ -576,54 +580,6 @@ async fn prometheus_remote_write(
         }
     }
     Ok(resp)
-}
-
-/// A remote write request as `MetricItemV3` rows, and what of it is refused.
-#[derive(Debug, Default)]
-pub struct PrometheusWrite {
-    /// The canonical `MetricItemV3` rows of the samples kept.
-    pub rows: Vec<Value>,
-    /// Samples accepted, staleness markers (NaN) among them, stored or not.
-    samples_written: usize,
-    /// Native histograms accepted.
-    histograms_written: usize,
-    /// Refusal message when partial write refused samples/histograms.
-    refusal: Option<String>,
-}
-
-impl PrometheusWrite {
-    /// The text of the partial write's 400, as Node's `describeRefusals`
-    /// writes it, or `None` when nothing was refused.
-    pub fn refusal_text(&self) -> Option<String> {
-        self.refusal.clone()
-    }
-
-    /// Count of accepted samples.
-    pub fn samples_written(&self) -> usize {
-        self.samples_written
-    }
-
-    /// Count of accepted native histograms.
-    pub fn histograms_written(&self) -> usize {
-        self.histograms_written
-    }
-}
-
-/// Decodes `prometheus.WriteRequest` (`timeseries = 1`, `metadata = 3`) into
-/// canonical `MetricItemV3` rows, refusing what Node refuses.
-pub fn decode_prometheus_write_request(
-    project_id: &str,
-    proto_bytes: &[u8],
-) -> Result<PrometheusWrite, String> {
-    let decoded = decode_prometheus_remote_write(proto_bytes, false).map_err(|e| e.to_string())?;
-    let rows =
-        materialize_otlp_metrics_to_json(project_id, &decoded.request, None, None, Utc::now());
-    Ok(PrometheusWrite {
-        rows,
-        samples_written: decoded.samples_written,
-        histograms_written: decoded.histograms_written,
-        refusal: decoded.refusal_text(),
-    })
 }
 
 // ============================================================================
@@ -972,16 +928,6 @@ fn loki_entry_time(value: &Value) -> Option<DateTime<Utc>> {
         _ => return None,
     };
     Some(DateTime::from_timestamp_nanos(nanos))
-}
-
-/// Decodes `logproto.PushRequest` (`streams = 1` -> `labels = 1`, `entries = 2` -> `timestamp = 1`, `line = 2`, `structured_metadata = 3`)
-/// into canonical `LogItemV3` rows.
-pub fn decode_loki_proto(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
-    let now = Utc::now();
-    let req = decode_loki_proto_to_otlp(bytes, now).map_err(|refusal| refusal.to_string())?;
-    Ok(materialize_otlp_logs_to_json(
-        project_id, &req, None, None, now,
-    ))
 }
 
 fn decode_loki_proto_to_otlp(
@@ -1362,30 +1308,8 @@ mod tests {
     }
 
     #[test]
-    fn decode_prometheus_write_request_and_loki_proto_and_json_cover_decoders() {
+    fn loki_pushes_are_read_as_protobuf_and_as_json() {
         use crate::wire::ProtoWriter;
-
-        // Prometheus WriteRequest via decode_prometheus_write_request
-        let mut pw = ProtoWriter::new();
-        let mut ts = ProtoWriter::new();
-        let mut l1 = ProtoWriter::new();
-        l1.write_string_field(1, "__name__");
-        l1.write_string_field(2, "jobs_total");
-        ts.write_bytes_field(1, &l1.into_bytes());
-        let mut s1 = ProtoWriter::new();
-        s1.write_f64_field(1, 5.0);
-        s1.write_varint_field(2, 1_700_000_000_000);
-        ts.write_bytes_field(2, &s1.into_bytes());
-        pw.write_bytes_field(1, &ts.into_bytes());
-
-        let parsed = decode_prometheus_write_request("proj-1", &pw.into_bytes());
-        assert!(parsed.is_ok());
-        if let Ok(res) = parsed {
-            assert_eq!(res.samples_written(), 1);
-            assert_eq!(res.histograms_written(), 0);
-            assert!(res.refusal_text().is_none());
-            assert_eq!(res.rows.len(), 1);
-        }
 
         // Loki protobuf logproto.PushRequest with timestamp + line + structured_metadata + skip fields
         let mut lp = ProtoWriter::new();
@@ -1409,17 +1333,19 @@ mod tests {
         lp.write_bytes_field(1, &stream.into_bytes());
         lp.write_varint_field(99, 0);
 
-        let loki_rows = decode_loki_proto("proj-1", &lp.into_bytes());
-        assert!(loki_rows.is_ok());
-        assert_eq!(loki_rows.map(|r| r.len()).ok(), Some(1));
-        assert!(decode_loki_proto(
-            "proj-1",
-            &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-        )
-        .is_err());
+        let now = Utc::now();
+        let read = decode_loki_proto_to_otlp(&lp.into_bytes(), now);
+        let lines = read.map(|request| {
+            let scopes = request
+                .resource_logs
+                .iter()
+                .flat_map(|logs| &logs.scope_logs);
+            scopes.map(|scope| scope.log_records.len()).sum::<usize>()
+        });
+        assert_eq!(lines.ok(), Some(1));
+        assert!(decode_loki_proto_to_otlp(&[0xff; 11], now).is_err());
 
         // Loki JSON edge cases: invalid JSON, missing streams, structured metadata array
-        let now = Utc::now();
         assert!(decode_loki_json_to_otlp(b"not-json", now).is_err());
         assert!(decode_loki_json_to_otlp(b"{}", now).is_err());
         let ok_json = br#"{"streams":[{"stream":{"app":"web"},"values":[["1700000000000000000","hi",{"req":"1"}]]}]}"#;

@@ -5,12 +5,18 @@
 use crate::shared_texts::{KEY, KEY_ID, PROJECT, PROTOBUF};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use axum::Router;
 use http_body_util::BodyExt;
-use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
+use ou_cache::testing::{each_server_cache, ValkeyAway};
+use ou_cache::CacheBackend;
+use ou_ingest::auth::{MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::compatible;
+use ou_ingest::compatible_decoders::PrometheusTypes;
 use ou_ingest::wire::ProtoWriter;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Labels = Vec<(&'static str, &'static str)>;
@@ -126,14 +132,22 @@ fn written(entries: &[Entry], is_v2: bool) -> Vec<u8> {
             request.write_bytes_field(series_field, series);
         }
         let families = entries.iter().filter_map(|entry| entry.family);
-        for (family, kind) in families.filter(|_| !is_v2) {
-            let metadata = message(|metadata| {
-                metadata.write_varint_field(1, type_number(kind));
-                metadata.write_string_field(2, family);
-            });
-            request.write_bytes_field(3, &metadata);
-        }
+        write_types(request, families.filter(|_| !is_v2));
     })
+}
+
+/// Writes the list of families and their types that version 1.0 has.
+fn write_types<'a>(
+    request: &mut ProtoWriter,
+    families: impl IntoIterator<Item = (&'a str, &'a str)>,
+) {
+    for (family, kind) in families {
+        let metadata = message(|metadata| {
+            metadata.write_varint_field(1, type_number(kind));
+            metadata.write_string_field(2, family);
+        });
+        request.write_bytes_field(3, &metadata);
+    }
 }
 
 /// What the server answers to a request, and the points it stores of it.
@@ -213,19 +227,20 @@ const SERIES: &str = "
     feature_enabled                        feature=beta  feature_enabled                 stateset        gauge  gauge
 ";
 
+/// The columns of each of the [`SERIES`].
+fn series() -> impl Iterator<Item = Vec<&'static str>> {
+    let lines = SERIES.lines().map(|line| line.split_whitespace().collect());
+    lines.filter(|columns: &Vec<&str>| !columns.is_empty())
+}
+
 /// The count of a histogram's or a summary's observations is a counter, which is what an SLO
 /// counts, with its type and without it; and a gauge stays one whatever it is called.
 #[tokio::test]
 async fn a_count_is_a_counter_and_a_gauge_a_gauge_with_their_type_and_without_it() -> TestResult {
-    let series: Vec<Vec<&'static str>> = SERIES
-        .lines()
-        .map(|line| line.split_whitespace().collect())
-        .filter(|columns: &Vec<&str>| !columns.is_empty())
-        .collect();
     for says in ["its type", "that it is unknown", "nothing"] {
         let mut entries = Vec::new();
         let mut expected = Vec::new();
-        for columns in &series {
+        for columns in series() {
             let [name, label, family, kind, with_type, without] = columns[..] else {
                 return Err(format!("not a series: {columns:?}").into());
             };
@@ -266,6 +281,99 @@ async fn a_count_is_a_counter_and_a_gauge_a_gauge_with_their_type_and_without_it
             assert_eq!(read, expected, "says {says}, version 2.0: {is_v2}");
         }
     }
+    Ok(())
+}
+
+/// The key of another project than [`PROJECT`].
+const NEIGHBOUR: &str = "00000000-0000-4000-8000-0000000000dd";
+
+/// A server that has `cache` with others, and what it stores. `KEY` is the project's.
+fn server_with(cache: &Arc<dyn CacheBackend>, project: &str) -> (Router, Arc<MemoryIngestBuffer>) {
+    let (mut state, keys, stored, _, _) = TelemetryState::in_memory();
+    let neighbour = format!("{project}-neighbour");
+    keys.upsert_key(TelemetryKeyPolicy::server(KEY_ID, project, KEY));
+    keys.upsert_key(TelemetryKeyPolicy::server("n", &neighbour, NEIGHBOUR));
+    state.prometheus_types = Arc::new(PrometheusTypes::new(Arc::clone(cache)));
+    (compatible::router(state), stored)
+}
+
+/// Sends `body` in version 1.0 with `key`; all of it is taken.
+async fn send(server: &Router, key: &str, body: Vec<u8>) -> TestResult {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .header("authorization", format!("Bearer {key}"))
+        .header("content-type", PROTOBUF)
+        .body(Body::from(body))?;
+    let answer = server.clone().oneshot(request).await?;
+    assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+/// A request with one point of the series `name`, which has the `label` too and says no type.
+fn alone(name: &'static str, label: &'static str) -> Vec<u8> {
+    let mut labels = vec![("__name__", name)];
+    labels.extend(label.split_once('='));
+    let entry = Entry {
+        labels,
+        sample: Some((7.0, NOW)),
+        ..Entry::default()
+    };
+    written(&[entry], false)
+}
+
+/// The points in the order they were stored in: the name of each, and what it is.
+fn points(stored: &MemoryIngestBuffer) -> Vec<(String, &'static str)> {
+    let points = stored.rows_for_table("MetricItemV3").into_iter();
+    let named = points.map(|point| {
+        let name = point["name"].as_str().unwrap_or_default();
+        (name.to_string(), kind_of(&point))
+    });
+    named.collect()
+}
+
+/// Version 1.0 sends the types about once a minute in requests of their own. They hold for the
+/// project's series from then on, in whatever requests and on whichever server these arrive.
+#[tokio::test]
+async fn a_type_that_was_sent_alone_holds_for_the_series_after_it_on_every_server() -> TestResult {
+    for cache in each_server_cache().await? {
+        let cache: Arc<dyn CacheBackend> = cache;
+        let project = Uuid::new_v4().to_string();
+        let (first, stored_by_first) = server_with(&cache, &project);
+        let (second, stored_by_second) = server_with(&cache, &project);
+
+        send(&first, KEY, alone("jobs_done", "code=200")).await?;
+        let types = message(|request| {
+            write_types(request, series().map(|columns| (columns[2], columns[3])));
+        });
+        send(&first, KEY, types).await?;
+        send(&first, KEY, alone("jobs_done", "code=200")).await?;
+        let expected = ["gauge", "count"].map(|kind| ("jobs_done".to_string(), kind));
+        assert_eq!(points(&stored_by_first), expected);
+
+        let mut expected = Vec::new();
+        for columns in series() {
+            send(&second, KEY, alone(columns[0], columns[1])).await?;
+            if columns[4] != "-" {
+                expected.push((columns[0].to_string(), columns[4]));
+            }
+        }
+        send(&second, NEIGHBOUR, alone("jobs_done", "code=200")).await?;
+        expected.push(("jobs_done".to_string(), "gauge"));
+        assert_eq!(points(&stored_by_second), expected);
+    }
+    Ok(())
+}
+
+/// While the cache does not answer, a server goes by the types that it took itself.
+#[tokio::test]
+async fn a_type_holds_on_the_server_that_took_it_while_the_cache_is_away() -> TestResult {
+    let cache: Arc<dyn CacheBackend> = Arc::new(ValkeyAway);
+    let (server, stored) = server_with(&cache, PROJECT);
+    let types = message(|request| write_types(request, [("jobs_done", "counter")]));
+    send(&server, KEY, types).await?;
+    send(&server, KEY, alone("jobs_done", "code=200")).await?;
+    assert_eq!(points(&stored), [("jobs_done".to_string(), "count")]);
     Ok(())
 }
 

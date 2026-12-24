@@ -86,7 +86,7 @@ remote write 1.0 和 2.0 都可以接受，并且与所有发送方的发送方�
 
 - **名称和标签保持不变。** `http_requests_total{job="checkout", code="500"}` 会成为带有属性 `job` 和 `code` 的指标 `http_requests_total`，因此从 Grafana 迁移过来的查询也能找到它。
 - **job 就是服务。** 按照 OpenTelemetry 对 Prometheus 的映射规则，每个 `job` 成为一个服务，每个 `instance` 成为该服务的实例。
-- **类型会保留。** 计数器以及直方图的桶和计数都是累积总和，因此它们的速率能正确绘制成图表。类型来自发送方附带的元数据；没有元数据时，名称以 `_total` 结尾的是计数器，带有 `le` 标签的 `_bucket` 是直方图的桶。
+- **类型会保留。** 计数器以及直方图的桶和计数都是累积总和，因此它们的速率能正确绘制成图表。类型来自发送方附带的元数据；没有元数据时，名称以 `_total` 结尾的是计数器，带有 `le` 标签的 `_bucket` 是直方图的桶。 Remote write 1.0 sends the metadata about once a minute, apart from the samples, and OneUptime remembers it: a counter whose name doesn't end in `_total` can be a gauge for its first minute.
 - **经典直方图可以绘制百分位数。** 经典直方图保留其 `_bucket`、`_count` 和 `_sum` 序列。在[指标浏览器](/docs/telemetry/metrics-explorer)中用 P50 到 P99 绘制其 `_bucket` 指标，或用[指标监控](/docs/monitor/metrics-monitor)监视它，桶从一次抓取到下一次抓取的增长量会作为一个直方图读取，无论每个桶是通过哪个请求到达的。在 [PromQL](/docs/telemetry/promql) 中，`histogram_quantile(0.95, sum by (le) (rate(<name>_bucket[5m])))` 的结果与 Prometheus 中相同。
 - **原生直方图** 会变成指数直方图，带自定义桶的原生直方图会变成直方图。
 - **exemplar 链接到追踪。** 带有 `trace_id`（或 `traceID`）标签的 exemplar 会把它的数据点链接到该追踪和 span：在指标的图表上点击它的点，即可查看该追踪或它的日志。它的值和其他标签不会保留，数据点通过另一个请求到达的 exemplar 也不会保留。

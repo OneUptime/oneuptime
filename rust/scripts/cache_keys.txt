@@ -253,6 +253,7 @@ probe-agreement
 probe-interface-addresses
 probe-recent-problems
 probe-replica-diagnostics
+prometheus-metric-types
 proxmox-native-node-live
 replay:drops
 replay:refusals
