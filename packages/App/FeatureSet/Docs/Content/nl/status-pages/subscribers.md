@@ -131,7 +131,7 @@ De gebeurtenistypen zijn `Incident`, `Announcement` en `Scheduled Event`.
 
 **Een monitorgroep staat voor elke monitor erin.** Een resource op de pagina is een monitor of een monitorgroep, en een abonnee die een monitorgroep kiest, krijgt bericht over incidenten, onderhoudsgebeurtenissen (inclusief hun notities) en aankondigingen voor elke monitor in de groep, precies alsof die monitor was gekozen, en zo toont de statuspagina ze ook. Wie alleen andere resources heeft gekozen, krijgt geen bericht, en wie een monitor en de groep die hem bevat heeft gekozen, krijgt één melding, niet twee.
 
-**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+**Wie elke resource van een groep koos, krijgt ook wat u aan de groep toevoegt.** Het aanmeldformulier toont de resources van de pagina per groep. Een abonnee die alle resources van een groep heeft, hoort ook over een resource die u er later aan toevoegt of naartoe verplaatst, en hoeft niets bij te werken. Een abonnee die er enkele wegliet, houdt precies wat hij koos, en een resource zonder groep wordt aan niemands keuze toegevoegd.
 
 De keuzes komen in het record van de abonnee terecht als **Is Subscribed to All Resources** (`isSubscribedToAllResources`, standaard true), **Is Subscribed to All Event Types** (`isSubscribedToAllEventTypes`, standaard true), **Subscribed to Resources** en **Subscribed to Event Types**.
 
