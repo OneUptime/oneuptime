@@ -21,6 +21,7 @@ use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTar
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_jobs::{EnqueueJob, NackOutcome};
+use ou_runtime::job_places::JobPlaces;
 use ou_telemetry::otlp_codec::{
     encode_logs_protobuf, encode_metrics_protobuf, encode_traces_protobuf, AnyValue, KeyValue,
     NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric, OtlpMetricData,
@@ -61,6 +62,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
+use tokio::task::JoinSet;
 use uuid::{NoContext, Timestamp, Uuid};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -632,6 +634,46 @@ async fn an_audit_log_entry_tried_again_is_stored_once() -> TestResult {
     store_unknown(entry(old)).await?;
     try_to_store(&clickhouse, &[entry(old)], 1).await?;
     assert!(is_stored_once(&[old, first, second, there, missing]).await?);
+    Ok(())
+}
+
+/// While ClickHouse does not answer, the jobs that store audit log entries keep no place from
+/// those that page people (#17261, #17097): neither the ones it was asked by, to store entries or
+/// to say which are there, nor the ones that wait for a connection to it.
+#[tokio::test]
+async fn entries_that_wait_for_clickhouse_take_no_place_of_other_jobs() -> TestResult {
+    // Takes what it is sent, and says nothing.
+    let silent = TcpListener::bind("127.0.0.1:0").await?;
+    let clickhouse = ClickHouseClient::new(ClickHouseConfig {
+        max_open_connections: 1,
+        ingest_max_open_connections: 1,
+        ..ClickHouseConfig::new(format!("http://{}", silent.local_addr()?))
+    })?;
+    let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let places = Arc::new(JobPlaces::new(4, &[]));
+    let queue = QueueName::AuditLogWrite;
+    let mut jobs = JoinSet::new();
+    // A later try first looks which of its entries are there.
+    for attempt in [1, 1, 2, 2] {
+        let entry = json!({ "_id": Uuid::now_v7(), "projectId": Uuid::new_v4() });
+        let job = audit_log_write_job(&[entry]);
+        let deadline = JobDeadline::none();
+        let context = WorkerJobContext::new(AUDIT_LOG_WRITE_JOB_NAME, queue, job.payload, deadline)
+            .with_attempt(attempt, job.max_attempts);
+        let (deps, _cache) = make_deps(&pool, EnvSource::default());
+        let consumer = AuditLogWriteConsumer::new(deps.with_clickhouse(clickhouse.clone()));
+        let place = places.take(queue.as_str()).await;
+        jobs.spawn(place.hold_while(async move { consumer.run(context).await }));
+    }
+    assert_eq!(places.snapshot().running, 4);
+
+    let mut waits = 0;
+    while places.snapshot().running > 0 {
+        waits += 1;
+        assert!(waits < 200, "{places:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(jobs.try_join_next().is_none(), "a job is done");
     Ok(())
 }
 
