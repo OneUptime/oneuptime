@@ -380,28 +380,16 @@ pub enum DispatchPageOutcome {
     /// A read or a write failed before anything went out. The page stays open, and the job
     /// that runs every minute starts it again: until then the level is paging this person.
     StartsLater,
-    /// Nothing goes out to this person, and trying again would not change that.
-    NotSent(WhyNotSent),
-}
-
-/// Why a page sends its person nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WhyNotSent {
-    /// They chose not to be paged for records of this kind and severity.
-    OptedOut,
-    /// None of their rules is for the page, and the project wants no other way to them.
-    NoRule,
-    /// None of their rules is for the page, and they have no verified method.
-    NoMethod,
-    /// It was not delivered.
-    NotDelivered,
+    /// Nothing goes out to this person, and trying again would not change that. The dispatcher
+    /// wrote why in the log when it knows.
+    NotSent,
 }
 
 impl DispatchPageOutcome {
     /// Whether the responder counts as reached at this escalation level
     /// (`OnCallEmptyLevel.isOnCallPageLineReached`).
     pub fn is_reached(self) -> bool {
-        !matches!(self, Self::NotSent(_))
+        self != Self::NotSent
     }
 }
 
@@ -435,7 +423,7 @@ pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
         Ok(if delivered {
             DispatchPageOutcome::Sent
         } else {
-            DispatchPageOutcome::NotSent(WhyNotSent::NotDelivered)
+            DispatchPageOutcome::NotSent
         })
     }
 
@@ -647,7 +635,7 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
                 .await?;
         }
         if !delivered {
-            return Ok(DispatchPageOutcome::NotSent(WhyNotSent::NotDelivered));
+            return Ok(DispatchPageOutcome::NotSent);
         }
         self.sent.write().push(DispatchedNotification {
             kind: "page".to_string(),
