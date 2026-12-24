@@ -1184,7 +1184,8 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         false,
     )
     .await?;
-    assert_eq!(v6_flows.len(), 1);
+    // Two switches have the address: each has the flow.
+    assert_eq!(v6_flows.len(), 2);
 
     // --- 6. TelemetryMonitorEvaluator: LLM minimal SpanItemV3 fallback + deferred ReceivingCoverage ---
     let llm_mon = Uuid::new_v4();
