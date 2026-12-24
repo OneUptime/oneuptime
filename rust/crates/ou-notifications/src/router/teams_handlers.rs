@@ -41,6 +41,7 @@ use crate::workspace_bot_posts::app_api_url;
 
 use super::workspace_common::*;
 
+mod card_project;
 mod commands;
 mod create;
 mod home;
@@ -49,6 +50,7 @@ mod page;
 mod place;
 mod questions;
 mod search;
+mod which_project;
 
 use messages::{take_teams_message, TeamsMessage};
 use place::TeamsPlace;
@@ -229,13 +231,17 @@ async fn answer_teams_note(
 /// Does what a press of a Microsoft Teams card's button asks, as the member who pressed it, and
 /// says which card answers it. None where the conversation itself was answered.
 async fn answer_teams_press(
-    state: &NotificationRouterState,
+    state: &Arc<NotificationRouterState>,
     pool: &PgPool,
     service: &PgService,
     message: &TeamsMessage,
     press: &Map<String, Value>,
 ) -> Option<Value> {
     let action_id = teams_action_of(press).unwrap_or("");
+    if action_id == which_project::CHOOSE_PROJECT {
+        which_project::chosen(state, message, press).await;
+        return None;
+    }
     if let Some(asked) = commands::Asked::pressed(action_id, press) {
         commands::answer(state, message, asked).await;
         return None;
@@ -1433,10 +1439,12 @@ async fn handle_teams_ai_feedback(state: &NotificationRouterState, activity: &Va
                 Some(pid) => Some(pid),
                 None => {
                     let workspace = ChatWorkspace::MicrosoftTeams(&feedback.tenant_id);
-                    connected_projects(pool, workspace)
-                        .await
-                        .ok()
-                        .and_then(|projects| projects.first().copied())
+                    let projects = connected_projects(pool, workspace).await;
+                    // Of several, nothing tells which.
+                    match projects.unwrap_or_default().as_slice() {
+                        [only] => Some(*only),
+                        _ => None,
+                    }
                 }
             };
             if let Some(pid) = resolved_pid {

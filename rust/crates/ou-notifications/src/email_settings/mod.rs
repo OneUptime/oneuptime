@@ -8,7 +8,7 @@
 //! Everything here is a pure reading of settings already loaded.
 
 mod email_server;
-mod environment;
+pub(crate) mod environment;
 #[cfg(test)]
 mod tests;
 

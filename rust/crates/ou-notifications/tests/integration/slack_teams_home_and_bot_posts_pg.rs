@@ -38,6 +38,9 @@ use ou_notifications::chat_ai::{
     ChatAiAnswer, ChatAiAnswerer, ChatAiCitation, ChatAiOutcome, ChatAiRequest,
 };
 use ou_notifications::chat_members::ChatWorkspace;
+use ou_notifications::chat_project::{
+    get_chosen_project, remember_chosen_project, resolve_home_member,
+};
 use ou_notifications::microsoft_teams_reaction_notes::MicrosoftTeamsReactionNotes;
 use ou_notifications::operator_slack::{
     OperatorSlackWebhooks, ProjectCreatedNotice, ProjectDeletedNotice, UserCreatedNotice,
@@ -54,10 +57,7 @@ use ou_notifications::remediation_approval::{
 };
 use ou_notifications::router::{NotificationRouterState, CHAT_AI_NOT_AVAILABLE};
 use ou_notifications::slack::{SlackClient, SlackError};
-use ou_notifications::slack_home::{
-    get_chosen_project, refresh_after_connect, remember_chosen_project, resolve_home_member,
-    SlackHomeRefreshContext,
-};
+use ou_notifications::slack_home::{refresh_after_connect, SlackHomeRefreshContext};
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsCardButton,
 };
@@ -960,7 +960,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
             "event": {
                 "type": "message",
                 "channel_type": "im",
-                "user": SLACK_RESPONDER,
+                "user": SLACK_VIEWER,
                 "channel": "D0DM001",
                 "ts": "1700000020.000100",
                 "text": "Are monitors healthy?"
@@ -1037,7 +1037,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
                 "event": {
                     "type": "message",
                     "channel_type": "im",
-                    "user": SLACK_RESPONDER,
+                    "user": SLACK_VIEWER,
                     "channel": "D0DM001",
                     "ts": format!("170000002{}.000100", idx + 2),
                     "text": "status check?"
@@ -1097,7 +1097,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         "team": { "id": SLACK_TEAM },
         "user": { "id": SLACK_RESPONDER },
         "response_url": format!("{slack_url}/response-hook"),
-        "actions": [{ "action_id": "ShowOnCall", "value": "" }]
+        "actions": [{ "action_id": "ShowOnCall", "value": project_a.to_string() }]
     }))
     .await?;
     assert_eq!(r.status, StatusCode::OK);
@@ -1424,6 +1424,8 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     .bind(format!("service-{project_a}"))
     .execute(&pool)
     .await?;
+    // The form they are asked for names its project.
+    let form = json!({ "oneuptime": 1, "value": "", "projectId": project_a }).to_string();
     for (action_id, query, expected_opt) in [
         ("affectedResources", "check", "checkout (Service)"),
         ("another_field", "", r#"{"options":[]}"#),
@@ -1432,6 +1434,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
             "type": "block_suggestion",
             "team": { "id": SLACK_TEAM },
             "user": { "id": SLACK_RESPONDER },
+            "view": { "type": "modal", "private_metadata": form },
             "action_id": action_id,
             "value": query
         });

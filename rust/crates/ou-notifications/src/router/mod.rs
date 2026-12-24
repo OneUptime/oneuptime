@@ -53,6 +53,7 @@ mod email_handlers;
 pub mod incoming_call;
 mod message_senders;
 mod messaging_handlers;
+mod project_choice;
 pub mod project_test_sends;
 mod provider_reports;
 mod push_relay;
