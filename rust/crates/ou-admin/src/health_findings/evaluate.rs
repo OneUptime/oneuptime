@@ -60,7 +60,7 @@ use super::*;
 struct DatastoreProbeSnapshot {
     postgres: PostgresHealthStatus,
     clickhouse: ClickHouseHealthStatus,
-    valkey: ValkeyHealthStatus,
+    cache: CacheProbe,
     disk_full_write: Option<DiskFullWrite>,
     is_pool_full: bool,
 }
@@ -188,7 +188,7 @@ impl PgInstallationHealthFindings {
         let pg_start = Instant::now();
         let mut clickhouse_checks = Checks::default();
         let mut valkey_checks = Checks::default();
-        let ((pg_ping, pg_latency_ms), clickhouse, valkey, read_replica) = tokio::join!(
+        let ((pg_ping, pg_latency_ms), clickhouse, cache, read_replica) = tokio::join!(
             async {
                 let ping = ping_postgres(&self.pool).await;
                 (
@@ -212,8 +212,8 @@ impl PgInstallationHealthFindings {
         // The last write PostgreSQL refused for its full disk, as a process
         // kept it in the cache (#12766): read while the cache answers.
         let disk_full_write = match self.cache.as_deref() {
-            Some(cache) if valkey.reachable => {
-                ou_db_pg::disk_full_writes::read(cache, &self.disk_full_write_key).await
+            Some(kept) if cache.answers => {
+                ou_db_pg::disk_full_writes::read(kept, &self.disk_full_write_key).await
             }
             _ => None,
         };
@@ -273,7 +273,7 @@ impl PgInstallationHealthFindings {
         DatastoreProbeSnapshot {
             postgres,
             clickhouse,
-            valkey,
+            cache,
             disk_full_write,
             is_pool_full,
         }
@@ -295,11 +295,11 @@ impl PgInstallationHealthFindings {
             insert_refusals,
         ) = tokio::join!(
             Box::pin(async {
-                let cache = self.cache.as_ref()?;
-                if !ds.valkey.reachable {
+                let valkey = self.cache.as_ref()?.as_valkey()?;
+                if !ds.cache.answers {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
-                let read = read_valkey_health(cache.as_valkey()?, &self.valkey_readings_key);
+                let read = read_valkey_health(valkey, &self.valkey_readings_key);
                 Some(within_deadline(read).await)
             }),
             Box::pin(async {
@@ -328,7 +328,7 @@ impl PgInstallationHealthFindings {
                 if !ds.clickhouse.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("clickhouse")));
                 }
-                let cache = self.cache.as_deref().filter(|_| ds.valkey.reachable);
+                let cache = self.cache.as_deref().filter(|_| ds.cache.answers);
                 let read = read_clickhouse_health(client, &self.clickhouse_cluster, cache);
                 Some(within_deadline(read).await)
             }),
@@ -339,7 +339,7 @@ impl PgInstallationHealthFindings {
                 within_deadline(read_receiving_history(&self.pool, 1)).await
             }),
             Box::pin(async {
-                let cache = self.cache.as_ref().filter(|_| ds.valkey.reachable);
+                let cache = self.cache.as_ref().filter(|_| ds.cache.answers);
                 Some(within_deadline(read_own_check_runs(cache?)).await)
             }),
             Box::pin(async {
@@ -350,7 +350,7 @@ impl PgInstallationHealthFindings {
             }),
             Box::pin(async {
                 let source = self.scheduled_jobs.as_ref()?;
-                if !ds.valkey.reachable {
+                if !ds.cache.answers {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 Some(within_deadline(source.read(Utc::now())).await)
@@ -360,7 +360,7 @@ impl PgInstallationHealthFindings {
                 self.clickhouse
                     .as_deref()
                     .filter(|_| ds.clickhouse.reachable),
-                self.cache.as_deref().filter(|_| ds.valkey.reachable),
+                self.cache.as_deref().filter(|_| ds.cache.answers),
             )),
             // What the last address check found, while it is fresh (#12976): a
             // fact read beside the checks, within the deadline, and none when it
@@ -398,7 +398,7 @@ impl PgInstallationHealthFindings {
             // does or not, and none when they cannot be read.
             Box::pin(async {
                 self.clickhouse.as_ref()?;
-                let cache = self.cache.as_deref().filter(|_| ds.valkey.reachable)?;
+                let cache = self.cache.as_deref().filter(|_| ds.cache.answers)?;
                 read_insert_refusals(cache, &self.insert_refusals_key, Utc::now())
                     .await
                     .ok()
@@ -441,7 +441,7 @@ impl PgInstallationHealthFindings {
         ) = tokio::join!(
             Box::pin(async {
                 let cache = self.cache.clone()?;
-                if !ds.valkey.reachable {
+                if !ds.cache.answers {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 let ledger = DeliveryLedger::new(cache).with_prefix(&self.delivery_ledger_prefix);
@@ -459,7 +459,7 @@ impl PgInstallationHealthFindings {
                 if !ds.postgres.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("postgres")));
                 }
-                if !ds.valkey.reachable {
+                if !ds.cache.answers {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 let read = read_probe_fleet(&self.pool, backend, Utc::now());
@@ -500,7 +500,7 @@ impl PgInstallationHealthFindings {
                 if !ds.postgres.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("postgres")));
                 }
-                if !ds.valkey.reachable {
+                if !ds.cache.answers {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 Some(within_deadline(read_twilio_callbacks(&self.pool, cache, Utc::now())).await)
@@ -513,7 +513,7 @@ impl PgInstallationHealthFindings {
             }),
             Box::pin(async {
                 let cache = self.cache.as_deref()?;
-                if !ds.valkey.reachable {
+                if !ds.cache.answers {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 let now = Utc::now();
@@ -530,7 +530,7 @@ impl PgInstallationHealthFindings {
             }),
             Box::pin(async {
                 let cache = self.cache.clone()?;
-                if !ds.valkey.reachable {
+                if !ds.cache.answers {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 let fleet = TelemetryIngestRefusalsFleet::new(cache)
@@ -548,7 +548,7 @@ impl PgInstallationHealthFindings {
             }),
             Box::pin(async {
                 let cache = self.cache.as_deref()?;
-                if !ds.valkey.reachable {
+                if !ds.cache.answers {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 let read = async {
@@ -632,7 +632,7 @@ impl PgInstallationHealthFindings {
             checks,
             fleet.telemetry_refusals,
             own_valkey_memory,
-            ds.valkey.reachable,
+            ds.cache.answers,
         );
         self.judge_realtime_connections(
             checks,
@@ -645,7 +645,7 @@ impl PgInstallationHealthFindings {
         }
         let unreachable: Vec<&str> = [
             (ds.clickhouse.reachable, "ClickHouse"),
-            (ds.valkey.reachable, "Valkey"),
+            (ds.cache.answers, "Valkey"),
         ]
         .into_iter()
         .filter_map(|(reachable, name)| (!reachable).then_some(name))
@@ -708,7 +708,7 @@ impl PgInstallationHealthFindings {
             }
             None => checks.not_made(OWN_CHECKS_CHECK, "Valkey is not set up on this server"),
         }
-        if ds.postgres.reachable || ds.clickhouse.reachable || ds.valkey.reachable {
+        if ds.postgres.reachable || ds.clickhouse.reachable || ds.cache.answers {
             self.judge_clocks(checks, &core.clocks);
         } else {
             checks.not_run(CLOCKS_CHECK, UncheckedReason::DatastoreDown("postgres"));
@@ -745,6 +745,7 @@ fn finish_health_report(checks: Checks, inputs: HealthReportInputs) -> Installat
     let Checks {
         mut findings,
         not_run,
+        left_out,
     } = checks;
     findings.extend(
         not_run
@@ -758,7 +759,7 @@ fn finish_health_report(checks: Checks, inputs: HealthReportInputs) -> Installat
     let mut unchecked_checks = Vec::new();
     for entry in &catalogue().checks {
         let check = entry.check.as_str();
-        if check == QUEUE_VALKEY_CHECK {
+        if check == QUEUE_VALKEY_CHECK || left_out.contains(check) {
             continue;
         }
         match not_run.get(check) {
@@ -802,7 +803,7 @@ fn finish_health_report(checks: Checks, inputs: HealthReportInputs) -> Installat
         unchecked: unchecked_checks,
         postgres: ds.postgres,
         clickhouse: ds.clickhouse,
-        valkey: ds.valkey,
+        valkey: ds.cache.valkey,
         migrations,
         queues,
         workers,

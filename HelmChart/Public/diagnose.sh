@@ -4808,9 +4808,10 @@ const serverFindings = (response, publicUrl, words) => {
     if (findings.length === 0) {
         const isQueueWorkersChecked = Array.isArray(answer.checked) &&
             answer.checked.indexOf("queue-workers") !== -1;
-        findings.push(finding("server-healthy", "ok", isQueueWorkersChecked
-            ? "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
-            : "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up."));
+        const datastores = answer.valkey && answer.valkey.configured === false
+            ? "PostgreSQL and ClickHouse"
+            : "PostgreSQL, ClickHouse and Valkey";
+        findings.push(finding("server-healthy", "ok", `${datastores} answer, migrations are complete${isQueueWorkersChecked ? ", the queues are moving" : ""} and the server is set up.`));
         if (!isQueueWorkersChecked) {
             findings.push(finding("queue-workers-unchecked", "note", "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check."));
         }
