@@ -11,12 +11,12 @@ use crate::code_task_outcome::CodeTaskOutcomeReport;
 use crate::git_host_guard::GitHostGuard;
 use crate::governance::{RunnerJobResult, SecretRedactor};
 use crate::server_api::RunnerCapabilitySet;
+use crate::step_dirs::workspace;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 use ou_runtime::app_metrics::automation::{record_runner_job, start_runner_job, RunnerJobKind};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -461,15 +461,6 @@ pub struct CodeFixPollOutcome {
     pub error_message: Option<String>,
 }
 
-/// RAII cleanup guard ensuring temporary code-fix workspaces are removed on drop.
-struct CodeFixWorkspaceCleanup(PathBuf);
-
-impl Drop for CodeFixWorkspaceCleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// RAII guard stopping the background code-fix task lease heartbeat on drop.
 struct CodeFixHeartbeatGuard {
     stop_tx: watch::Sender<bool>,
@@ -734,13 +725,10 @@ async fn run_code_fix_task(inputs: CodeFixTaskInputs<'_>) -> Result<CodeFixTaskF
         log,
         redactor,
     } = inputs;
-    let workspace_dir = config
-        .temp_dir
-        .join(format!("oneuptime-code-fix-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&workspace_dir)
-        .map_err(|err| format!("failed to prepare code-fix workspace: {err}"))?;
-    let _cleanup = CodeFixWorkspaceCleanup(workspace_dir.clone());
-    log.info(format!("Created workspace: {}", workspace_dir.display()));
+    // Removed when the run is over.
+    let workspace = workspace(&config.temp_dir)
+        .map_err(|err| format!("Could not make a workspace for this code fix: {err}"))?;
+    log.info(format!("Created workspace: {}", workspace.path().display()));
 
     let sandbox = config.sandbox_driver(standing.is_global_runner());
     let agent = InHouseCodeAgent::new(Arc::new(client.clone()), sandbox, redactor.clone())
@@ -755,8 +743,7 @@ async fn run_code_fix_task(inputs: CodeFixTaskInputs<'_>) -> Result<CodeFixTaskF
         task_type,
         log,
         redactor,
-        workspace_dir: &workspace_dir,
-        temp_dir: &config.temp_dir,
+        workspace_dir: workspace.path(),
         git_hosts: GitHostGuard::new(standing.is_global_runner())
             .with_local_repositories(config.allows_local_repositories),
         unrecorded_pull_requests: parking_lot::Mutex::new(Vec::new()),
