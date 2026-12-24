@@ -183,7 +183,7 @@ async fn run(harness: &mut StepHarness, args: Value) -> Result<(String, Value), 
     };
     let outcome =
         run_mattermost_send_message(&settings(args), &sender, &mut harness.context()).await?;
-    Ok((outcome.execute_port, outcome.return_values))
+    Ok((outcome.execute_port, outcome.return_values.into()))
 }
 
 /// What the Error output says of a message sent with `args`, which the log says too.

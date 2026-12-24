@@ -17,6 +17,7 @@
 //! title is not enough to run with, and is refused with what to do instead.
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_config::js_json::{self, JsValue};
 use ou_db_pg::record_privacy::private_record_columns;
 use ou_db_pg::{InteractionProps, ScopePredicate};
 use ou_schema_ir::PgTableDescriptor;
@@ -26,7 +27,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::api::record_trigger;
 use crate::engine::WorkflowStore;
-use crate::js::{is_js_whitespace, js_trim, json_stringify, number_to_string, utf16_prefix};
+use crate::js::{is_js_whitespace, js_trim, number_to_string, utf16_prefix};
 use crate::types::{WorkflowDefinition, WorkflowError};
 
 /// The run argument a record trigger is started with (`RUN_RECORD_ARGUMENT_ID`).
@@ -131,7 +132,7 @@ fn is_uuid_text(text: &str) -> bool {
 
 /// `isRunRecordId`: whether a value is a record's ID as it is sent to a run - a UUID - which is
 /// passed on as it always was.
-pub fn is_run_record_id(value: &Value) -> bool {
+pub fn is_run_record_id(value: &JsValue) -> bool {
     value
         .as_str()
         .is_some_and(|text| is_uuid_text(js_trim(text)))
@@ -416,10 +417,10 @@ fn records_named(table: &PgTableDescriptor) -> &'static str {
 
 /// A refused value, as the refusal quotes it: one line, cut short (`quote`). Only the start is
 /// ever quoted, however long the value is.
-fn quote(value: &Value) -> String {
+fn quote(value: &JsValue) -> String {
     let text = match value {
-        Value::String(text) => text.clone(),
-        other => json_stringify(other),
+        JsValue::String(text) => text.clone(),
+        other => js_json::stringify(other),
     };
     let start = collapse_whitespace(utf16_prefix(&text, QUOTED_VALUE_MAX_LENGTH * 4));
     let characters: Vec<char> = js_trim(&start).chars().collect();
@@ -434,15 +435,15 @@ fn quote(value: &Value) -> String {
 /// `getWhatHappenedForRun`: what a run of On Create or Update is for - `created` when it says
 /// nothing, as an empty choice is its first - or why it cannot be told
 /// (`CreateOrUpdateTriggerMessages.notWhatHappened`).
-pub fn what_happened_for_run(value: Option<&Value>) -> Result<&'static str, String> {
+pub fn what_happened_for_run(value: Option<&JsValue>) -> Result<&'static str, String> {
     match value {
-        None | Some(Value::Null) => return Ok("created"),
-        Some(Value::String(text)) if js_trim(text).is_empty() => return Ok("created"),
+        None | Some(JsValue::Null) => return Ok("created"),
+        Some(JsValue::String(text)) if js_trim(text).is_empty() => return Ok("created"),
         _ => {}
     }
     // `readWhatHappened`: "created" or "updated", in any case and with space around it.
     match value
-        .and_then(Value::as_str)
+        .and_then(JsValue::as_str)
         .map(|text| js_trim(text).to_lowercase())
         .as_deref()
     {
@@ -450,7 +451,7 @@ pub fn what_happened_for_run(value: Option<&Value>) -> Result<&'static str, Stri
         Some("updated") => Ok("updated"),
         _ => Err(format!(
             "What Happened must be \"created\" or \"updated\", not \"{}\".",
-            quote(value.unwrap_or(&Value::Null))
+            quote(value.unwrap_or(&JsValue::Null))
         )),
     }
 }
@@ -774,34 +775,34 @@ pub async fn resolve_run_record_values(
     workflow: &WorkflowDefinition,
     project_id: &str,
     props: &InteractionProps,
-    values: Value,
-) -> Result<Value, WorkflowError> {
-    let Value::Object(mut values) = values else {
+    values: JsValue,
+) -> Result<JsValue, WorkflowError> {
+    let JsValue::Object(mut values) = values else {
         return Ok(values);
     };
     // Nothing named, or an ID: nothing to look up.
     let to_look_up = values
         .get(RUN_RECORD_ARGUMENT_ID)
         .filter(|value| !is_run_record_id(value))
-        .and_then(Value::as_str)
+        .and_then(JsValue::as_str)
         .filter(|text| !js_trim(text).is_empty())
         .map(ToString::to_string);
     // What Happened, which only On Create or Update reads.
     let asks_what_happened = values.contains_key(WHAT_HAPPENED_ID);
     if to_look_up.is_none() && !asks_what_happened {
-        return Ok(Value::Object(values));
+        return Ok(values.into());
     }
     // Not a trigger that runs on a record: its values go on as they came.
     let Some((table, event)) = workflow.trigger_id.as_deref().and_then(record_trigger) else {
-        return Ok(Value::Object(values));
+        return Ok(values.into());
     };
     if asks_what_happened && event == "on-create-or-update" {
         let what_happened =
             what_happened_for_run(values.get(WHAT_HAPPENED_ID)).map_err(WorkflowError::BadData)?;
-        values.insert(WHAT_HAPPENED_ID.to_string(), json!(what_happened));
+        values.insert(WHAT_HAPPENED_ID.to_string(), what_happened.into());
     }
     let Some(search) = to_look_up else {
-        return Ok(Value::Object(values));
+        return Ok(values.into());
     };
     let reference = parse_run_record_reference(&search);
     let singular_name = if table.singular_name.is_empty() {
@@ -820,8 +821,8 @@ pub async fn resolve_run_record_values(
             _ => pick_from_list_message(singular_name),
         }));
     };
-    values.insert(RUN_RECORD_ARGUMENT_ID.to_string(), json!(record.id));
-    Ok(Value::Object(values))
+    values.insert(RUN_RECORD_ARGUMENT_ID.to_string(), record.id.into());
+    Ok(values.into())
 }
 
 #[cfg(test)]
@@ -879,14 +880,14 @@ mod tests {
 
     #[test]
     fn an_id_goes_on_as_it_came() {
-        assert!(is_run_record_id(&json!(
-            " 550e8400-e29b-41d4-a716-446655440000\u{feff}"
-        )));
-        assert!(!is_run_record_id(&json!("INC-8")));
-        assert!(!is_run_record_id(&json!(8)));
-        assert!(!is_run_record_id(&json!(
-            "550e8400-e29b-41d4-a716-44665544000g"
-        )));
+        assert!(is_run_record_id(
+            &" 550e8400-e29b-41d4-a716-446655440000\u{feff}".into()
+        ));
+        assert!(!is_run_record_id(&"INC-8".into()));
+        assert!(!is_run_record_id(&json!(8).into()));
+        assert!(!is_run_record_id(
+            &"550e8400-e29b-41d4-a716-44665544000g".into()
+        ));
     }
 
     #[test]
@@ -913,23 +914,21 @@ mod tests {
 
     #[test]
     fn what_happened_is_read_as_the_trigger_reads_it() -> TestResult {
+        let read = |value: Value| what_happened_for_run(Some(&value.into()));
         assert_eq!(what_happened_for_run(None), Ok("created"));
-        assert_eq!(what_happened_for_run(Some(&json!(null))), Ok("created"));
-        assert_eq!(what_happened_for_run(Some(&json!("  "))), Ok("created"));
+        assert_eq!(read(json!(null)), Ok("created"));
+        assert_eq!(read(json!("  ")), Ok("created"));
+        assert_eq!(read(json!(" Updated ")), Ok("updated"));
         assert_eq!(
-            what_happened_for_run(Some(&json!(" Updated "))),
-            Ok("updated")
-        );
-        assert_eq!(
-            what_happened_for_run(Some(&json!("deleted"))),
+            read(json!("deleted")),
             Err("What Happened must be \"created\" or \"updated\", not \"deleted\".".to_string())
         );
         assert_eq!(
-            what_happened_for_run(Some(&json!(5))),
+            read(json!(5)),
             Err("What Happened must be \"created\" or \"updated\", not \"5\".".to_string())
         );
         assert_eq!(
-            what_happened_for_run(Some(&json!({ "a": [1, 2] }))),
+            read(json!({ "a": [1, 2] })),
             Err(
                 "What Happened must be \"created\" or \"updated\", not \"{\"a\":[1,2]}\"."
                     .to_string()
@@ -937,9 +936,7 @@ mod tests {
         );
         // Quoted as one line, cut at forty characters.
         let long = format!("de\nleted {}", "x".repeat(60));
-        let refusal = what_happened_for_run(Some(&json!(long)))
-            .err()
-            .ok_or("a long value is refused")?;
+        let refusal = read(json!(long)).err().ok_or("a long value is refused")?;
         assert_eq!(
             refusal,
             format!(

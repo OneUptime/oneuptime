@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_config::js_json::JsValue;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError, SandboxRunner};
 use serde_json::{Map, Value};
@@ -43,7 +44,7 @@ impl ChildWorkflowInvoker for NoChildWorkflows {
     async fn invoke_child(
         &self,
         target_workflow_id: &str,
-        _payload: Value,
+        _payload: JsValue,
     ) -> Result<(), WorkflowError> {
         Err(WorkflowError::NotFound(format!(
             "No workflow {target_workflow_id} in this test."
@@ -122,13 +123,12 @@ impl StepHarness {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[tokio::test]
     async fn a_test_workflow_has_no_child_workflows() {
         let mut harness = StepHarness::new();
         let ctx = harness.context();
-        let answer = ctx.child_invoker.invoke_child("wf-2", json!({})).await;
+        let answer = ctx.child_invoker.invoke_child("wf-2", JsValue::Null).await;
         assert_eq!(
             answer.map_err(|err| err.to_string()),
             Err("No workflow wf-2 in this test.".to_string())

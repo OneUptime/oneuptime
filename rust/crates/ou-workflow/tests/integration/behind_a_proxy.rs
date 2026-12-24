@@ -58,7 +58,7 @@ async fn run(
     let models = Arc::new(InMemoryBaseModelStore::default());
     let (came_to, _) = exec_step(steps, step, args, &models, "proj-1", 60_000).await?;
     let error = came_to.return_values["error"].clone();
-    Ok((came_to.execute_port, error))
+    Ok((came_to.execute_port, error.into()))
 }
 
 /// A chat server that takes every message at `chat.test`: its address, and where it was asked.

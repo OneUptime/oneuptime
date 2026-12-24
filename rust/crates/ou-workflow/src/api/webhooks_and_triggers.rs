@@ -27,8 +27,8 @@ pub enum WebhookHandshakeAnswer {
 pub fn recognize_webhook_handshake(
     method: &Method,
     headers: &HeaderMap,
-    query: &Map<String, Value>,
-    body: &Value,
+    query: &JsObject,
+    body: &JsValue,
 ) -> Option<WebhookHandshakeAnswer> {
     match *method {
         Method::POST => event_grid_validation(headers, body)
@@ -57,14 +57,14 @@ pub fn recognize_webhook_handshake(
 /// validation code.
 pub(super) fn event_grid_validation(
     headers: &HeaderMap,
-    body: &Value,
+    body: &JsValue,
 ) -> Option<WebhookHandshakeAnswer> {
     let kind = node_header_text(headers, "aeg-event-type")?;
-    let [event] = body.as_array()?.as_slice() else {
+    let [event] = body.as_array()? else {
         return None;
     };
     let is_validation = kind == "SubscriptionValidation"
-        && event.get("eventType").and_then(Value::as_str)
+        && event.get("eventType").and_then(JsValue::as_str)
             == Some("Microsoft.EventGrid.SubscriptionValidationEvent");
     let code = event
         .get("data")?
@@ -76,19 +76,16 @@ pub(super) fn event_grid_validation(
 }
 
 /// The Slack Events API's url_verification (the second handshake).
-pub(super) fn slack_url_verification(body: &Value) -> Option<WebhookHandshakeAnswer> {
+pub(super) fn slack_url_verification(body: &JsValue) -> Option<WebhookHandshakeAnswer> {
     let challenge = body.get("challenge")?.as_str()?;
-    let is_verification = body.get("type").and_then(Value::as_str) == Some("url_verification");
+    let is_verification = body.get("type").and_then(JsValue::as_str) == Some("url_verification");
     (is_verification && is_opaque_verification_token(challenge))
         .then(|| WebhookHandshakeAnswer::Json(json!({ "challenge": challenge })))
 }
 
 /// Microsoft Graph's `?validationToken=...` (the third handshake), with a body the parsers
 /// left empty. One value: a repeated parameter is read as a list, and is no token.
-pub(super) fn graph_validation(
-    query: &Map<String, Value>,
-    body: &Value,
-) -> Option<WebhookHandshakeAnswer> {
+pub(super) fn graph_validation(query: &JsObject, body: &JsValue) -> Option<WebhookHandshakeAnswer> {
     let token = query.get("validationToken")?.as_str()?;
     (is_empty_parsed_body(body) && is_text_verification_token(token))
         .then(|| WebhookHandshakeAnswer::Text(token.to_string()))
@@ -156,25 +153,23 @@ pub(super) fn is_valid_hostname(s: &str) -> bool {
 
 /// Whether a parsed body has nothing in it, as Node's `WebhookVerification.isEmpty` asks:
 /// none, empty text, or an object without a field.
-pub(super) fn is_empty_parsed_body(body: &Value) -> bool {
+pub(super) fn is_empty_parsed_body(body: &JsValue) -> bool {
     match body {
-        Value::Null => true,
-        Value::String(text) => text.is_empty(),
-        Value::Object(fields) => fields.is_empty(),
+        JsValue::Null => true,
+        JsValue::String(text) => text.is_empty(),
+        JsValue::Object(fields) => fields.is_empty(),
         _ => false,
     }
 }
 
 /// A request's query as Express's `req.query` holds it, which qs parses (`filter[state]=open`).
-pub(super) fn express_query(raw: Option<&str>) -> Map<String, Value> {
-    parse_query(raw.unwrap_or_default()).into()
+pub(super) fn express_query(raw: Option<&str>) -> JsObject {
+    parse_query(raw.unwrap_or_default())
 }
 
 /// A request's body as a route reads it (`req.body`), or the answer to one that cannot be read.
-pub(super) fn parse_request_body(headers: &HeaderMap, raw: &[u8]) -> Result<Value, Response> {
-    read_body(headers, raw, RequestBodyLimit::large())
-        .map(Value::from)
-        .map_err(IntoResponse::into_response)
+pub(super) fn parse_request_body(headers: &HeaderMap, raw: &[u8]) -> Result<JsValue, Response> {
+    read_body(headers, raw, RequestBodyLimit::large()).map_err(IntoResponse::into_response)
 }
 
 pub(super) async fn handle_public_webhook_trigger(
@@ -209,7 +204,7 @@ pub(super) async fn handle_public_webhook_trigger(
 
     let read = read_webhook_body(&headers, &raw_body, RequestBodyLimit::large());
     let parsed_body = match read {
-        Ok(body) => Value::from(body),
+        Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
 
@@ -244,11 +239,11 @@ pub(super) async fn handle_public_webhook_trigger(
 
     // CRITICAL SECURITY INVARIANT: strip cluster-key headers before passing into workflow data!
     let safe_headers = strip_cluster_key_headers(&headers);
-    let return_values = json!({
-        "request-headers": safe_headers,
-        "request-params": query,
-        "request-body": parsed_body
-    });
+    let return_values = JsObject::from([
+        ("request-headers", safe_headers.into()),
+        ("request-params", query.into()),
+        ("request-body", parsed_body),
+    ]);
 
     if let Err(e) = crate::engine::enqueue_workflow_run(
         state.store.as_ref(),
@@ -256,7 +251,7 @@ pub(super) async fn handle_public_webhook_trigger(
         ExecuteWorkflowRequest {
             workflow_id: wf.id,
             workflow_log_id: None,
-            data: return_values,
+            data: return_values.into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: Vec::new(),
@@ -547,7 +542,7 @@ pub(super) async fn handle_huntress_webhook(
         ExecuteWorkflowRequest {
             workflow_id: wf.id.clone(),
             workflow_log_id: None,
-            data: report.delivery_values(&received_at),
+            data: report.delivery_values(&received_at).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: Vec::new(),
@@ -752,7 +747,7 @@ pub(super) async fn deliver_email(
     peer: Option<IpAddr>,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
-    let body = parse_request_body(headers, raw_body)?;
+    let body = Value::from(parse_request_body(headers, raw_body)?);
     verify_cluster_key(state, headers, peer, raw_query).await?;
     let secret_key = match body.get("secretKey") {
         Some(Value::String(key)) => crate::js::js_trim(key).to_lowercase(),
@@ -783,7 +778,7 @@ pub(super) async fn deliver_email(
     }
 
     let values = crate::incoming_email::delivered_email_values(email, &secret_key, Utc::now());
-    enqueue_run(state, run_request(wf.id, values)).await?;
+    enqueue_run(state, run_request(wf.id, values.into())).await?;
     Ok(delivery_status("Scheduled"))
 }
 
@@ -840,7 +835,7 @@ pub(super) async fn model_trigger(
     (headers, peer): (&HeaderMap, Option<IpAddr>),
     raw_body: &[u8],
 ) -> Result<Response, Response> {
-    let body = parse_request_body(headers, raw_body)?;
+    let body = Value::from(parse_request_body(headers, raw_body)?);
     let event = record_event.event.as_str();
     let table = match event {
         "on-create" | "on-update" | "on-delete" => find_model_table(&record_event.model_id, event),
@@ -952,7 +947,8 @@ pub(super) async fn start_record_runs(
             values.insert("what-happened".to_string(), Value::from(what_happened));
         }
         let workflow_id = wf.id.clone();
-        if let Err(refusal) = enqueue_run(state, run_request(wf.id, Value::Object(values))).await {
+        let run = run_request(wf.id, JsObject::from(values).into());
+        if let Err(refusal) = enqueue_run(state, run).await {
             tracing::error!(%workflow_id, status = %refusal.status(), "Could not start a workflow on a record event");
         }
     }
