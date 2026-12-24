@@ -1210,14 +1210,14 @@ async fn a_tool_call_is_refused_in_nodes_words_and_shapes() -> TestResult {
     .await?;
     assert_eq!(
         error_result(&reply),
-        json!({"success": false, "tool": "get_incident", "error": "id is required", "suggestion": check_schema})
+        json!({"success": false, "tool": "get_incident", "error": "ID is required for read operation", "suggestion": check_schema})
     );
     let reply = post_rpc_as(
         &open,
         ("x-api-key", "rw-key"),
         rpc(
             "tools/call",
-            json!({"name": "create_residency_rule", "arguments": {"data": {}}}),
+            json!({"name": "create_residency_rule", "arguments": {"data": {"name": "EU"}}}),
         ),
     )
     .await?;

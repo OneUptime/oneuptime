@@ -13,12 +13,12 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::api_calls::credential_headers;
 use crate::api_client::McpApiClient;
 use crate::catalog::{
     McpOperation, McpToolAccess, McpToolDescriptor, McpToolFailure, ToolAnnotations,
     ToolExecutionContext,
 };
-use crate::telemetry_tools::credential_headers;
 
 /// The route that runs them (`/api` + `DATA_SECURITY_ACTION_RUN_ROUTE`).
 pub const DATA_SECURITY_ACTION_RUN_PATH: &str = "/api/data-security-actions/run";
@@ -369,7 +369,6 @@ pub fn data_security_tool_descriptors() -> Vec<McpToolDescriptor> {
             table_name: None,
             crud_api_path: None,
             required_permissions: Vec::new(),
-            readable_columns: Vec::new(),
             is_analytics: false,
         })
         .collect()

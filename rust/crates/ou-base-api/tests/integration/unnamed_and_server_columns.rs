@@ -393,6 +393,52 @@ async fn a_field_no_record_has_is_left_out_of_a_create_and_refused_in_a_read() -
     Ok(())
 }
 
+/// A filter, an order or a choice of fields written as text or as a list is refused, where it
+/// was passed over and every record answered. Nothing in their place asks for nothing.
+#[tokio::test]
+async fn a_filter_an_order_or_a_select_that_names_no_field_is_refused() -> TestResult {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let label = json!({ "_id": RECORD, "projectId": PROJECT, "name": "Production" });
+    exec.seed_row("Label", label.as_object().cloned().ok_or("row")?);
+    let (app, token) = server(&exec, vec![UserPermission::allow("ProjectOwner")]).await?;
+    let signed_in = Some((token.as_str(), PROJECT));
+    let (list, count) = ("/api/label/get-list", "/api/label/count");
+    let item = format!("/api/label/{RECORD}/get-item");
+    let query = "Invalid column on Label - 0. Column does not exist.";
+    let sort = "Labels have no field \"0\" to sort by.";
+    let select =
+        "Invalid select clause. Cannot select on \"0\". This column does not exist on Label.";
+    for (path, part, words) in [
+        (list, "query", query),
+        (count, "query", query),
+        (list, "sort", sort),
+        (list, "select", select),
+        (&item, "select", select),
+    ] {
+        for unread in [json!("name = Production"), json!(["name"])] {
+            let asked = Some(json!({ part: unread }));
+            let (status, answer) = send(&app, Method::POST, path, signed_in, asked).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {part} {answer}");
+            let refusal: Value = serde_json::from_str(&answer)?;
+            let said = refusal["error"].as_str().unwrap_or_default();
+            assert!(said.starts_with(words), "{path} {part} {answer}");
+        }
+        for nothing in [
+            json!(""),
+            json!([]),
+            json!({}),
+            json!(5),
+            json!(true),
+            json!(null),
+        ] {
+            let asked = Some(json!({ part: nothing }));
+            let (status, answer) = send(&app, Method::POST, path, signed_in, asked).await?;
+            assert_eq!(status, StatusCode::OK, "{path} {part} {nothing} {answer}");
+        }
+    }
+    Ok(())
+}
+
 /// A person's own rows - the ways to reach them, their rules and settings -
 /// go into projects they belong to, and no other.
 #[tokio::test]
