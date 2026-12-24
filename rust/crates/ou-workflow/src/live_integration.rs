@@ -15,6 +15,7 @@ use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, is_encryption_secret_insecure};
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_http_kit::{
     outbound_user_agent, BoundedResponse, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy,
@@ -39,6 +40,11 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
+use ou_notifications::workspace_bot_posts::{
+    answer_or_refusal, post_in_channel_named, MattermostBot, ServerError,
+};
+use ou_notifications::workspace_channel_links::is_mattermost_id;
+use ou_notifications::workspace_refusal::channel_not_found_reason;
 use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
@@ -1527,71 +1533,73 @@ impl LiveIntegrationBackend {
         };
 
         let base = server_url.trim_end_matches('/');
-        let trimmed = channel_target.trim().trim_start_matches('#').trim();
-        if trimmed.is_empty() {
+        let typed = channel_target.trim();
+        let name = typed.trim_start_matches(['#', '~']).trim();
+        if name.is_empty() {
             return Err(WorkflowError::BadData(
                 "Mattermost channel cannot be empty.".to_owned(),
             ));
         }
 
-        let is_mattermost_id =
-            trimmed.len() == 26 && trimmed.bytes().all(|b| b.is_ascii_alphanumeric());
-        let channel_id = if is_mattermost_id {
-            trimmed.to_owned()
-        } else {
-            let Some(team_id) = team_id.filter(|t| !t.trim().is_empty()) else {
-                return Err(WorkflowError::BadData(format!(
-                    "Mattermost connection is missing a default team ID to look up channel \"{trimmed}\"."
-                )));
-            };
-            let lookup_url = format!("{base}/api/v4/teams/{team_id}/channels/name/{trimmed}");
-            let resp = self
-                .call_mattermost_server(Method::GET, &lookup_url, &access_token, None)
-                .await?;
-            if !resp.status.is_success() {
-                return Err(WorkflowError::BadData(format!(
-                    "Mattermost channel \"{trimmed}\" was not found (HTTP {}).",
-                    resp.status.as_u16()
-                )));
-            }
-            let parsed: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
-            parsed
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    WorkflowError::BadData(format!(
-                        "Mattermost channel \"{trimmed}\" was not found."
-                    ))
-                })?
+        let bot = ConnectedMattermost {
+            backend: self,
+            server_url: base,
+            access_token: &access_token,
         };
-
-        let post = json!({
-            "channel_id": channel_id,
+        let mut card = json!({
             "message": fit_text_to_length(text, MATTERMOST_MAX_MESSAGE_CHARS),
             "props": props,
         });
-        let resp = self
-            .call_mattermost_server(
-                Method::POST,
-                &format!("{base}/api/v4/posts"),
-                &access_token,
-                Some(&post),
-            )
-            .await?;
-        if !resp.status.is_success() {
-            return Err(WorkflowError::ServiceUnavailable(format!(
-                "Mattermost API returned HTTP {}",
-                resp.status.as_u16()
-            )));
-        }
+        let not_posted = |refusal: ServerError| WorkflowError::ServiceUnavailable(refusal.message);
+        let channel_id = if is_mattermost_id(name) {
+            card["channel_id"] = json!(name);
+            bot.call(Method::POST, "/api/v4/posts", Some(&card))
+                .await
+                .map_err(not_posted)?;
+            name.to_owned()
+        } else {
+            post_in_channel_named(&bot, name, team_id.as_deref(), &card)
+                .await
+                .map_err(not_posted)?
+                .ok_or_else(|| {
+                    WorkflowError::BadData(channel_not_found_reason(
+                        WorkspaceType::Mattermost,
+                        typed,
+                    ))
+                })?
+        };
         Ok(json!({
             "delivered": true,
             "channel": channel_id,
             "kind": "mattermost",
         }))
+    }
+}
+
+/// The bot of a project's Mattermost server, which posts an approval's card.
+struct ConnectedMattermost<'a> {
+    backend: &'a LiveIntegrationBackend,
+    server_url: &'a str,
+    access_token: &'a str,
+}
+
+#[async_trait]
+impl MattermostBot for ConnectedMattermost<'_> {
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ServerError> {
+        let url = format!("{}{path}", self.server_url);
+        let answer = self
+            .backend
+            .call_mattermost_server(method, &url, self.access_token, body)
+            .await
+            .map_err(|error| ServerError::unanswered(error.to_string()))?;
+        let said = serde_json::from_slice(&answer.body).unwrap_or_default();
+        let server = WorkspaceType::Mattermost;
+        answer_or_refusal(server, answer.status, said, self.access_token)
     }
 }
 
