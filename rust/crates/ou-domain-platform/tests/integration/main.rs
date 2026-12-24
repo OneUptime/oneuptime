@@ -17,6 +17,7 @@ mod data_security_fix_verification_live;
 mod data_security_store_changes_pg_ch;
 mod data_security_telemetry_pg_ch;
 mod data_source_access;
+mod deleted_resources_pg_ch;
 mod detection_rule_draft_retrohunt_pg_ch;
 mod detection_rule_exception_hooks;
 mod detection_rule_turns_pg;
