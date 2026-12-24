@@ -38,7 +38,7 @@ Die Nutzung eines Kontos ist das, was ihm in Rechnung gestellt wurde, Tag für T
 
 ### Die Zugangsdaten einfügen
 
-Füllen Sie unter **Anmeldedaten** aus, was der Anbieter verlangt. Geheimnisse werden verschlüsselt gespeichert und nie wieder angezeigt, weder im Dashboard noch über die API. **Name** und die Einstellungen, die die meisten unverändert lassen, liegen unter **Weitere Felder**.
+Füllen Sie unter **Anmeldedaten** aus, was der Anbieter verlangt. Geheimnisse werden verschlüsselt gespeichert und nie wieder angezeigt, weder im Dashboard noch über die API. **Name** und die Einstellungen, die die meisten unverändert lassen, liegen unter **Weitere Felder**. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer den Tenant oder seine Cloud ändert, gibt sie erneut ein.
 
 ### Testen
 

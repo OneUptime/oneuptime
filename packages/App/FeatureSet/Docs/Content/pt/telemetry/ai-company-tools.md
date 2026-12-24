@@ -42,7 +42,7 @@ Abra **Produtos → IA / LLM → Conectar**. Em **As ferramentas de IA da sua em
 
 ### Cole a credencial
 
-Em **Credenciais**, preencha o que a ferramenta pede. Os segredos são guardados criptografados e nunca mais são mostrados.
+Em **Credenciais**, preencha o que a ferramenta pede. Os segredos são guardados criptografados e nunca mais são mostrados. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o locatário ou a nuvem dele faz com que ela seja pedida novamente.
 
 ### Escolha quem pode ler
 

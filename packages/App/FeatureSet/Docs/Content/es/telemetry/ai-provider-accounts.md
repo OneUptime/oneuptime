@@ -38,7 +38,7 @@ Abre **Productos → IA / LLM → Conectar**. En **Tus cuentas de proveedores de
 
 ### Pega la credencial
 
-En **Credenciales**, rellena lo que pide el proveedor. Los secretos se guardan cifrados y no se vuelven a mostrar nunca, ni en el Dashboard ni por la API. **Nombre** y los ajustes que casi nadie cambia están en **Más campos**.
+En **Credenciales**, rellena lo que pide el proveedor. Los secretos se guardan cifrados y no se vuelven a mostrar nunca, ni en el Dashboard ni por la API. **Nombre** y los ajustes que casi nadie cambia están en **Más campos**. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar el inquilino o su nube, se vuelve a pedir.
 
 ### Pruébala
 

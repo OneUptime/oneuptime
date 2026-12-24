@@ -69,7 +69,7 @@ Use **Enviar SMS de teste** e **Fazer chamada de teste** na página para confirm
 
 ### Substituições por projeto
 
-Os projetos podem usar suas próprias credenciais de provedor de SMS ou de voz sem afetar outros projetos no mesmo servidor. Abra **Configurações do projeto > Notificações > Canais de notificação**, adicione uma configuração de provedor e defina **Usar para** como **Somente SMS**, **Somente chamadas** ou **Chamadas e SMS**.
+Os projetos podem usar suas próprias credenciais de provedor de SMS ou de voz sem afetar outros projetos no mesmo servidor. Abra **Configurações do projeto > Notificações > Canais de notificação**, adicione uma configuração de provedor e defina **Usar para** como **Somente SMS**, **Somente chamadas** ou **Chamadas e SMS**. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o endereço faz com que ela seja pedida novamente.
 
 ## Substituições por ambiente e Helm
 

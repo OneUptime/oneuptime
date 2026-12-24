@@ -248,7 +248,7 @@ Skapa i Google Cloud ett tjänstkonto i projektet som din SecOps-instans är kop
 
 ### Lägg till målet
 
-Öppna **Produkter → Säkerhetshändelser → Anslutningar**. Klicka på **Lägg till mål** under **Skicka till ditt SIEM**, välj Google SecOps under **SIEM** och klicka på **Nästa**. Välj **Region**, fyll i **Instansens resursnamn** som för anslutningen ovan och klistra in nyckeln i **Tjänstkontots JSON**.
+Öppna **Produkter → Säkerhetshändelser → Anslutningar**. Klicka på **Lägg till mål** under **Skicka till ditt SIEM**, välj Google SecOps under **SIEM** och klicka på **Nästa**. Välj **Region**, fyll i **Instansens resursnamn** som för anslutningen ovan och klistra in nyckeln i **Tjänstkontots JSON**. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras adressen måste den anges igen.
 
 ### Skicka en testhändelse
 

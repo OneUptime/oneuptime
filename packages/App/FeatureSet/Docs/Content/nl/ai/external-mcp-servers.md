@@ -48,7 +48,7 @@ De lijst met servers zegt hoe het met elke server gaat: **Verbonden**, **Kan gee
 | **Aangepaste headers** | De headers die je invoert, bij elk verzoek | Een naam en een waarde per header, zoals `X-API-Key`. Hooguit 10. |
 | **OAuth-clientreferenties** | Een token dat het bij je identiteitsprovider opvraagt, als bearer-token, en opnieuw opvraagt voordat het verloopt | **Token-URL**, **Client-ID** en **Client-secret**, op een eigen stap; **Bereik** en **Doelgroep (audience)** onder **Meer velden** |
 
-Het token, de waarden van de headers en het client-secret worden versleuteld opgeslagen en nooit meer getoond, ook niet aan wie ze opsloeg. Bij bewerken zijn ze leeg; laat er een leeg om te houden wat is opgeslagen. De pagina van de server toont de namen van de headers die hij verstuurt, nooit hun waarden. Het wijzigen van de **Authenticatie** verwijdert de geheimen die de oude manier van aanmelden gebruikte.
+Het token, de waarden van de headers en het client-secret worden versleuteld opgeslagen en nooit meer getoond, ook niet aan wie ze opsloeg. Bij bewerken zijn ze leeg; laat er een leeg om te houden wat is opgeslagen. De pagina van de server toont de namen van de headers die hij verstuurt, nooit hun waarden. Het wijzigen van de **Authenticatie** verwijdert de geheimen die de oude manier van aanmelden gebruikte. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van de URL of de token-URL wordt er opnieuw om gevraagd.
 
 Zet nooit een token of een wachtwoord in de **URL**: iedereen die de server kan lezen, leest zijn adres, en een gebruikersnaam of wachtwoord erin wordt geweigerd.
 

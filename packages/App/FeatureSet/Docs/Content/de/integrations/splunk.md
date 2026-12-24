@@ -159,7 +159,7 @@ OneUptime kann das, was es findet, auch an Splunk senden, über dessen HTTP Even
 
 ### Das Ziel hinzufügen
 
-Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Splunk unter **SIEM** und klicken Sie auf **Weiter**. Tragen Sie die **HEC-URL** ein und fügen Sie das Token in **HEC-Token** ein. **Index** und **Quelltyp** sind optional: Bleiben sie leer, gehen die Ereignisse in den Standardindex des Tokens, mit dem Sourcetype `oneuptime:security`.
+Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Splunk unter **SIEM** und klicken Sie auf **Weiter**. Tragen Sie die **HEC-URL** ein und fügen Sie das Token in **HEC-Token** ein. **Index** und **Quelltyp** sind optional: Bleiben sie leer, gehen die Ereignisse in den Standardindex des Tokens, mit dem Sourcetype `oneuptime:security`. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Ein Testereignis senden und das Senden starten
 

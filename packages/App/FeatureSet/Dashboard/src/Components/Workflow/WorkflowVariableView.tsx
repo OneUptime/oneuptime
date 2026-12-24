@@ -58,6 +58,7 @@ import {
   TokenRefreshOutcome,
   fetchTokenRefreshOutcome,
   getClientAuthenticationLabel,
+  getOAuthCredentialFieldsAtAnotherTokenUrl,
   getOAuthSettingsFormFields,
   getSecretFormField,
   getVariableTypeLabel,
@@ -559,7 +560,12 @@ const WorkflowVariableView: FunctionComponent<ComponentProps> = (
            * Changes is on every step, as on every stepped edit form.
            */
           formSteps={OAUTH_SETTINGS_FORM_STEPS}
-          formFields={getOAuthSettingsFormFields()}
+          formFields={[
+            ...getOAuthSettingsFormFields(),
+            ...getOAuthCredentialFieldsAtAnotherTokenUrl({
+              grantType: variable.oauthGrantType,
+            }),
+          ]}
           modelDetailProps={{
             modelType: WorkflowVariable,
             id: "workflow-variable-oauth-settings",

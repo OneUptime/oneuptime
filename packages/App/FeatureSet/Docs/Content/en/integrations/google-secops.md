@@ -248,7 +248,7 @@ In Google Cloud, create a service account on the project your SecOps instance is
 
 ### Add the destination
 
-Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Google SecOps under **SIEM** and click **Next**. Choose the **Region**, fill in the **Instance resource name** as for the connector above, and paste the key into **Service account JSON**.
+Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Google SecOps under **SIEM** and click **Next**. Choose the **Region**, fill in the **Instance resource name** as for the connector above, and paste the key into **Service account JSON**. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ### Send a test event
 

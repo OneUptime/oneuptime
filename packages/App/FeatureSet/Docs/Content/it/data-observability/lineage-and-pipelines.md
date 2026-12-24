@@ -105,7 +105,7 @@ Il vero impatto dei dati sbagliati è la dashboard che qualcuno apre. In **Dashb
 
 Hightouch e Census sono strumenti di reverse ETL: una sincronizzazione che copia una tabella in un CRM dipende da quella tabella come una dashboard, quindi viene letta allo stesso modo e nominata negli avvisi della tabella.
 
-Vengono letti solo nomi e link delle dashboard, le tabelle che interrogano e, per Power BI, chi le apre e come sono andati i loro aggiornamenti: mai i loro dati.
+Vengono letti solo nomi e link delle dashboard, le tabelle che interrogano e, per Power BI, chi le apre e come sono andati i loro aggiornamenti: mai i loro dati. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare l'indirizzo la richiede di nuovo.
 
 ### Visualizzazioni e aggiornamenti in Power BI
 

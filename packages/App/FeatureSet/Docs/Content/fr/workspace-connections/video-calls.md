@@ -158,7 +158,7 @@ Lire une transcription est un travail d'IA comme une investigation : il ne s'ex�
 
 Cette section traite de la connexion d'un fournisseur avec l'identité de service de votre propre application : une application Zoom de type Server-to-Server OAuth, un compte de service Google, un enregistrement d'application Microsoft Entra. Une identité de service ne dépend jamais d'une personne, elle continue donc de fonctionner quel que soit le départ. Pour vous connecter plutôt en vous identifiant, voir [Connecter en un clic](#connecter-en-un-clic).
 
-Les identifiants sont chiffrés au repos et ne sont jamais renvoyés par l'API. Quand vous modifiez une connexion, un identifiant laissé vide conserve celui qui est enregistré.
+Les identifiants sont chiffrés au repos et ne sont jamais renvoyés par l'API. Quand vous modifiez une connexion, un identifiant laissé vide conserve celui qui est enregistré. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier le locataire ou le compte le redemande.
 
 **Démarrer la réunion de test** dans le formulaire de connexion, et **Tester** sur la ligne d'une connexion, créent une vraie réunion avec les paramètres de la connexion et affichent son lien. C'est la seule vérification qui prouve que les identifiants, l'autorisation côté fournisseur et l'hôte fonctionnent ensemble. Rien n'est publié nulle part.
 

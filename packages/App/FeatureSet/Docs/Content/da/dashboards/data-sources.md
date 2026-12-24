@@ -69,7 +69,7 @@ Under **Godkendelse** indtaster du et **Brugernavn** og en **Adgangskode** eller
 Klik på **Opret Datakilde** og derefter på **Test** i dens række. OneUptime forbinder med de oplysninger, du har givet, og fortæller, om det virkede, eller hvad der gik galt.
 :::
 
-For at ændre en datakilde senere åbner du den fra listen. **Rediger** på **Data Source Details** ændrer alt undtagen dens hemmeligheder; **Opdater legitimationsoplysninger** erstatter adgangskoden, tokenet eller headerne og lader de felter, du lader stå tomme, være, som de var; **Test** tjekker den igen.
+For at ændre en datakilde senere åbner du den fra listen. **Rediger** på **Data Source Details** ændrer alt undtagen dens hemmeligheder; **Opdater legitimationsoplysninger** erstatter adgangskoden, tokenet eller headerne og lader de felter, du lader stå tomme, være, som de var; **Test** tjekker den igen. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres typen, URL'en eller databasens vært eller port, skal den indtastes igen.
 
 ## Brug den i en widget
 

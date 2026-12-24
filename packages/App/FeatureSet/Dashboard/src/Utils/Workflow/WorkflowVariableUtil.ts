@@ -29,6 +29,7 @@ import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { credentialAtAnotherAddress } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import { RadioButton } from "Common/UI/Components/RadioButtons/GroupRadioButtons";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
@@ -739,6 +740,44 @@ export function getOAuthSettingsFormFields(): Array<
     getOAuthAdditionalParametersFormField({ stepId: "advanced" }),
     getOAuthClientAuthenticationFormField({ stepId: "advanced" }),
   ];
+}
+
+/*
+ * The credentials the settings form asks for at another token URL, on its
+ * step: a saved one is only sent to the one it was entered for. At the saved
+ * one Update Credentials replaces them.
+ */
+export function getOAuthCredentialFieldsAtAnotherTokenUrl(data: {
+  // Fixed once saved, so no field of the form holds it.
+  grantType: OAuth2GrantType | undefined;
+}): Array<ModelField<WorkflowVariable>> {
+  const usesRefreshToken: boolean =
+    data.grantType === OAuth2GrantType.RefreshToken;
+
+  const clientSecret: ModelField<WorkflowVariable> =
+    getOAuthClientSecretFormField({ stepId: "provider" });
+
+  clientSecret.required = !usesRefreshToken;
+  // Its sentence is a new variable's, and says where to replace it later.
+  delete clientSecret.description;
+  clientSecret.hideColumnDescription = true;
+
+  const refreshToken: ModelField<WorkflowVariable> =
+    getOAuthRefreshTokenFormField({ stepId: "provider" });
+
+  // It reads the grant type, which this form does not hold.
+  delete refreshToken.showIf;
+
+  return (usesRefreshToken ? [clientSecret, refreshToken] : [clientSecret]).map(
+    (
+      credential: ModelField<WorkflowVariable>,
+    ): ModelField<WorkflowVariable> => {
+      return credentialAtAnotherAddress<WorkflowVariable>(
+        "WorkflowVariable",
+        credential,
+      );
+    },
+  );
 }
 
 /*

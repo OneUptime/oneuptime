@@ -38,7 +38,7 @@ Abra **Produtos → IA / LLM → Conectar**. Em **Suas contas de provedores de I
 
 ### Cole a credencial
 
-Em **Credenciais**, preencha o que o provedor pede. Os segredos são guardados criptografados e nunca mais são mostrados, nem no Dashboard nem pela API. **Nome** e as configurações que quase ninguém muda ficam em **Mais campos**.
+Em **Credenciais**, preencha o que o provedor pede. Os segredos são guardados criptografados e nunca mais são mostrados, nem no Dashboard nem pela API. **Nome** e as configurações que quase ninguém muda ficam em **Mais campos**. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o locatário ou a nuvem dele faz com que ela seja pedida novamente.
 
 ### Teste
 

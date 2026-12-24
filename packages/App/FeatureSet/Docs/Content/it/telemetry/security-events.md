@@ -253,7 +253,7 @@ Viene conservato come evento informativo, `oneuptime-probe-traffic`, che nomina 
 
 ### Collegare un prodotto di sicurezza
 
-**Connessioni** interroga per te un prodotto di sicurezza e ne importa i nuovi record come eventi di sicurezza. Una connessione contiene le impostazioni del prodotto e una credenziale cifrata; un worker la interroga all'intervallo che imposti e salta i record già importati.
+**Connessioni** interroga per te un prodotto di sicurezza e ne importa i nuovi record come eventi di sicurezza. Una connessione contiene le impostazioni del prodotto e una credenziale cifrata; un worker la interroga all'intervallo che imposti e salta i record già importati. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare il server, la regione o il tenant la richiede di nuovo.
 
 | Prodotto | Importa | Guida alla configurazione |
 | --- | --- | --- |

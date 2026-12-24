@@ -31,6 +31,9 @@ import {
   getFeedTimeAgoDistance,
 } from "Common/UI/Components/Feed/FeedTime";
 import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
+import SavedCredentials, {
+  removeStoredFieldName,
+} from "Common/Utils/SavedCredentials";
 
 /*
  * The audit log export form and table, without React: what the form's
@@ -67,7 +70,10 @@ export interface AuditLogExportFormSubmission {
   destinationType: AuditLogExportDestinationType;
   name: string;
   config: JSONObject;
-  // Only what was typed: a blank credential keeps the stored one.
+  /*
+   * Only what was typed: a blank credential keeps the stored one. Null for
+   * one that is removed.
+   */
   secrets: JSONObject;
   // Only when one was picked: empty on create means from now on.
   startsAt: Date | null;
@@ -319,9 +325,56 @@ function readSecrets(
   return secrets;
 }
 
+/*
+ * Whether the form exports to another address than the saved export does: its
+ * credentials are asked for again there.
+ */
+export function isAuditLogExportMoved(data: {
+  values: JSONObject;
+  auditLogExport?: AuditLogExport | undefined;
+}): boolean {
+  const definition: AuditLogExportDestinationDefinition | undefined =
+    getAuditLogExportDestinationDefinition(
+      data.auditLogExport?.destinationType,
+    );
+
+  if (!data.auditLogExport?.id || !definition) {
+    return false;
+  }
+
+  return SavedCredentials.isMoved({
+    tableName: "AuditLogExport",
+    saved: data.auditLogExport.config || {},
+    changed: readConfig(definition, data.values),
+  });
+}
+
+/*
+ * The stored credentials the switch beside a blank field removes, for an
+ * address that needs none. The form has it only at another address.
+ */
+function readRemovedSecrets(
+  definition: AuditLogExportDestinationDefinition,
+  values: JSONObject,
+): JSONObject {
+  const removed: JSONObject = {};
+
+  for (const field of definition.secretFields) {
+    const fieldName: string = exportSecretFieldName(definition.type, field.key);
+
+    if (values[removeStoredFieldName(fieldName)] === true) {
+      removed[field.key] = null;
+    }
+  }
+
+  return removed;
+}
+
 export function readAuditLogExportForm(
   values: JSONObject,
   lockedType?: AuditLogExportDestinationType | undefined,
+  // Set to edit; left out to add one.
+  auditLogExport?: AuditLogExport | undefined,
 ): AuditLogExportFormSubmission {
   const definition: AuditLogExportDestinationDefinition | undefined =
     getAuditLogExportDestinationDefinition(
@@ -338,7 +391,12 @@ export function readAuditLogExportForm(
     destinationType: definition.type,
     name: readText(values["name"]) || definition.title,
     config,
-    secrets: readSecrets(definition, values, config),
+    secrets: {
+      ...(isAuditLogExportMoved({ values, auditLogExport })
+        ? readRemovedSecrets(definition, values)
+        : {}),
+      ...readSecrets(definition, values, config),
+    },
     startsAt: readStartsAt(values["startsAt"] as JSONValue | undefined),
     schemaVersion: readSchemaVersion(
       values["schemaVersion"] as JSONValue | undefined,
@@ -358,6 +416,7 @@ export function auditLogExportTestBody(data: {
   const submission: AuditLogExportFormSubmission = readAuditLogExportForm(
     data.values,
     data.auditLogExport?.destinationType,
+    data.auditLogExport,
   );
 
   /*
@@ -438,7 +497,8 @@ export function auditLogExportUpdatePayload(data: {
 
 /*
  * Why the form's test cannot run yet: a new export has no stored credential
- * to fall back on, so a required one has to be pasted first.
+ * to fall back on, and neither has one that sends to another address, so a
+ * required one has to be pasted first.
  */
 export function auditLogExportTestDisabledReason(data: {
   values: JSONObject;
@@ -487,7 +547,7 @@ export function auditLogExportTestDisabledReason(data: {
     return AuditLogExportCopy.testFillSettingsFirst;
   }
 
-  if (data.auditLogExport?.id) {
+  if (data.auditLogExport?.id && !isAuditLogExportMoved(data)) {
     return undefined;
   }
 

@@ -42,7 +42,7 @@ Apri **Prodotti → IA / LLM → Collega**. In **Gli strumenti di IA della tua a
 
 ### Incolla la credenziale
 
-In **Credenziali**, compila ciò che lo strumento chiede. I segreti sono salvati cifrati e non vengono mai più mostrati.
+In **Credenziali**, compila ciò che lo strumento chiede. I segreti sono salvati cifrati e non vengono mai più mostrati. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare il tenant o il suo cloud la richiede di nuovo.
 
 ### Scegli chi può leggere
 

@@ -69,7 +69,7 @@ Brug **Send test-SMS** og **Foretag testopkald** på siden for at bekræfte end-
 
 ### Tilsidesættelser pr. projekt
 
-Projekter kan medbringe deres egne legitimationsoplysninger til SMS- eller taleudbydere uden at påvirke andre projekter på samme server. Åbn **Projektindstillinger > Notifikationer > Notifikationskanaler**, tilføj en udbyderkonfiguration, og sæt **Brug til** til **Kun SMS**, **Kun opkald** eller **Opkald og SMS**.
+Projekter kan medbringe deres egne legitimationsoplysninger til SMS- eller taleudbydere uden at påvirke andre projekter på samme server. Åbn **Projektindstillinger > Notifikationer > Notifikationskanaler**, tilføj en udbyderkonfiguration, og sæt **Brug til** til **Kun SMS**, **Kun opkald** eller **Opkald og SMS**. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres adressen, skal den indtastes igen.
 
 ## Miljø- og Helm-tilsidesættelser
 

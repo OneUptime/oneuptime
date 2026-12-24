@@ -42,7 +42,7 @@ Open **Products → AI / LLM → Connect**. Under **Your company's AI tools**, c
 
 ### Paste the credential
 
-On **Credentials**, fill in what the tool asks for. Secrets are stored encrypted and are never shown again.
+On **Credentials**, fill in what the tool asks for. Secrets are stored encrypted and are never shown again. A saved credential is only ever sent to the address it was entered for: changing the tenant or its cloud asks for it again.
 
 ### Choose who can read
 
