@@ -67,6 +67,7 @@ use crate::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
 use crate::probe_work_refusals::PROBE_WORK_REFUSED;
 use crate::process_health::{PROCESSES_CHECK, PROCESS_FINDINGS};
 use crate::process_registry::ProcessRegistryKeys;
+use crate::queue_health::QueueWorkers;
 use crate::read_replica::POSTGRES_READ_REPLICA;
 use crate::realtime_connections::{
     RealtimeConnectionsKeys, REALTIME_CONNECTIONS_CHECK, REALTIME_CONNECTIONS_FINDINGS,
@@ -119,14 +120,6 @@ pub const SELF_HEARTBEAT_CACHE_KEY: &str = "self-heartbeat-last-attempt";
 pub const PAGING_QUEUE: &str = "WorkerCritical";
 /// The queue notifications are sent from (`NOTIFICATIONS_QUEUE`).
 pub const NOTIFICATIONS_QUEUE: &str = "WorkerNotifications";
-/// The queues, the ones a stop hurts most first (`QUEUE_NAMING_ORDER`).
-const QUEUE_PRIORITY_ORDER: &[&str] = &[
-    PAGING_QUEUE,
-    NOTIFICATIONS_QUEUE,
-    "Worker",
-    "RecordCreatedFollowUp",
-    "MonitorIngest",
-];
 
 /// The audit log's queue (`AUDIT_LOG_WRITE_QUEUE_NAME`): its failed jobs hold
 /// entries ClickHouse never stored, kept nowhere else.
@@ -187,9 +180,22 @@ const READ_DEADLINE: Duration = Duration::from_secs(6);
 /// PostgreSQL now (#14694), so there is none to check, and none to say was not.
 const QUEUE_VALKEY_CHECK: &str = "queue-valkey";
 
-/// The queues whose workers OneUptime Health looks for: on-call paging, the
-/// notifications, and the rest of the background work (`MONITORED_QUEUES`).
-pub const MONITORED_QUEUES: [&str; 3] = [PAGING_QUEUE, NOTIFICATIONS_QUEUE, "Worker"];
+/// The queues OneUptime puts jobs in: each needs a server that takes them. Of
+/// another - `Telemetry`, where the batches wait that a Node.js server had
+/// taken before the update - it is said only while jobs wait in it.
+pub const MONITORED_QUEUES: [&str; 11] = [
+    PAGING_QUEUE,
+    NOTIFICATIONS_QUEUE,
+    "Worker",
+    "RecordCreatedFollowUp",
+    "MonitorIngest",
+    "TelemetryMonitorEvaluation",
+    "Workflow",
+    "Runbook",
+    "AIInvestigation",
+    "AuditLogWrite",
+    "MarketingEvent",
+];
 
 /// Each kind of finding this release's checks find, and the check that finds
 /// it. A check that ran and did not find a kind says it is gone; a kind no
@@ -380,7 +386,8 @@ pub fn is_self_heartbeat_taken(attempt: &SelfHeartbeatAttemptSummary) -> bool {
 /// own (`health_catalogue.json`'s `limits`), unless a test sets its own.
 #[derive(Debug, Clone)]
 pub struct HealthThresholds {
-    /// More jobs than this waiting in one queue is a backlog (`QUEUE_BACKLOG_LIMIT`).
+    /// More jobs than this waiting in one queue is a backlog, where how long
+    /// they have waited could not be read (`QUEUE_BACKLOG_LIMIT`).
     pub queue_backlog: u64,
     /// Jobs of one queue that failed in the last 15 minutes that make it failing
     /// (`QUEUE_JOB_FAILURES_FAILING_COUNT`).
@@ -688,6 +695,7 @@ pub struct PgInstallationHealthFindings {
     cache: Option<Arc<dyn CacheBackend>>,
     thresholds: HealthThresholds,
     monitored_queues: Vec<String>,
+    queue_workers: QueueWorkers,
     self_heartbeat_host: Option<String>,
     install_kind: InstallKind,
     known_migrations: Option<Arc<ShippedMigrations>>,
@@ -746,6 +754,7 @@ impl PgInstallationHealthFindings {
             cache: None,
             thresholds: HealthThresholds::default(),
             monitored_queues: Vec::new(),
+            queue_workers: QueueWorkers::default(),
             self_heartbeat_host: None,
             install_kind: InstallKind::Unknown,
             known_migrations: baseline_migrations(),
@@ -1012,6 +1021,22 @@ impl PgInstallationHealthFindings {
         S: Into<String>,
     {
         self.monitored_queues = queues.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Who works the queues on this install: whom their findings' fixes name.
+    pub(crate) fn with_queue_workers(mut self, workers: QueueWorkers) -> Self {
+        self.queue_workers = workers;
+        self
+    }
+
+    /// The queues this process takes jobs from.
+    pub fn with_queues_worked_here<I, S>(mut self, queues: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.queue_workers.worked_here = queues.into_iter().map(Into::into).collect();
         self
     }
 

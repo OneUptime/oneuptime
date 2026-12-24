@@ -770,10 +770,24 @@ const INSPECTOR_HTML: &str = r#"<!doctype html>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::queues::QueueName;
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
+    use ou_admin::queue_health::queue_of;
     use tower::ServiceExt;
+
+    /// OneUptime Health and Capacity judge a part's jobs as those of the queue
+    /// whose workers take them.
+    #[test]
+    fn every_part_is_judged_as_the_queue_whose_workers_take_it() {
+        for part in known_raw_queues() {
+            assert_eq!(queue_of(part), QueueName::MonitorIngest.as_str(), "{part}");
+        }
+        for queue in ALL_QUEUES {
+            assert_eq!(queue_of(queue.as_str()), queue.as_str());
+        }
+    }
 
     #[tokio::test]
     async fn queue_inspector_enforces_constant_time_secret_lists_retries_discards_and_promotes(

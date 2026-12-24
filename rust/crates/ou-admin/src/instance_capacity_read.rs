@@ -29,7 +29,7 @@ use chrono::{DateTime, Utc};
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
 use serde::Deserialize;
-use sqlx::{PgPool, Row as _};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::clickhouse_growth::{
@@ -42,6 +42,7 @@ use crate::instance_capacity::{
     CAPACITY_QUEUES, PROBE_MONITOR_LATE_AFTER_MS, TREND_DAYS, TREND_POINT_MS,
 };
 use crate::postgres_health;
+use crate::queue_health::read_waiting_jobs;
 use crate::valkey_health::ValkeyInfo;
 use crate::{AdminState, HealthSettings};
 
@@ -49,16 +50,6 @@ use crate::{AdminState, HealthSettings};
 pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
-
-/// The oldest job each queue's workers have yet to take, by queue: what the
-/// Workers' `InstanceHealth:EvaluateInstanceCapacity` reads too.
-pub const QUEUE_WAITS_SQL: &str = r#"SELECT "queue",
-       GREATEST(0.0, EXTRACT(EPOCH FROM ($1 - MIN("available_at")))::float8 * 1000.0) AS oldest_ms
-  FROM "ou_jobs"
- WHERE "status" = 'queued'
-   AND "available_at" <= $1
-   AND "queue" = ANY($2::text[])
- GROUP BY "queue""#;
 
 /// The connected global probes' monitors that are active, and how many of
 /// them are late (`MonitorProbeService.countMonitorProbesLate`): what the
@@ -131,37 +122,17 @@ pub async fn read_valkey_memory(valkey: &ValkeyCacheBackend) -> Vec<ValkeyReadin
 
 /// How long each queue's oldest waiting job has waited (`readQueueWaits`):
 /// 0 for a queue with none waiting; every queue unread when the jobs could
-/// not be read.
+/// not be read. The Workers' `InstanceHealth:EvaluateInstanceCapacity` reads
+/// it too.
 pub async fn read_queue_waits(pool: &PgPool, now: DateTime<Utc>) -> Vec<QueueReading> {
-    let queues: Vec<String> = CAPACITY_QUEUES
+    let waiting = within("the background jobs' queues", read_waiting_jobs(pool, now)).await;
+    CAPACITY_QUEUES
         .iter()
-        .map(|queue| (*queue).to_string())
-        .collect();
-    let rows = within(
-        "the background jobs' queues",
-        sqlx::query(QUEUE_WAITS_SQL)
-            .bind(now)
-            .bind(&queues)
-            .fetch_all(pool),
-    )
-    .await;
-    let waited: Option<HashMap<String, f64>> = rows.map(|rows| {
-        rows.into_iter()
-            .filter_map(|row| {
-                Some((
-                    row.try_get::<String, _>("queue").ok()?,
-                    row.try_get::<f64, _>("oldest_ms").ok()?.max(0.0),
-                ))
-            })
-            .collect()
-    });
-    queues
-        .into_iter()
         .map(|queue| QueueReading {
-            oldest_waiting_ms: waited
+            queue: (*queue).to_string(),
+            oldest_waiting_ms: waiting
                 .as_ref()
-                .map(|waited| waited.get(&queue).copied().unwrap_or(0.0)),
-            queue,
+                .map(|waiting| waiting.get(*queue).map_or(0.0, |jobs| jobs.oldest_ms)),
         })
         .collect()
 }

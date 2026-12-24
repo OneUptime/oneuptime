@@ -141,11 +141,22 @@ import {
   QUEUE_JOB_FAILURES_RECENT_MS,
 } from "../../../Types/InstallationHealth/QueueJobFailuresHealth";
 import {
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
   INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
+  INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX as INSTALLATION_HEALTH_QUEUE_WORKERS_BACKLOG_FIX,
   INSTALLATION_HEALTH_SCHEDULED_JOBS,
 } from "../../../Types/InstallationHealth/QueueWorkersHealth";
+import {
+  INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX,
+  INSTALLATION_HEALTH_QUEUE_WAITED_WORDS,
+  INSTALLATION_HEALTH_TELEMETRY_QUEUE_LOSING_WORDS,
+} from "../../../Types/InstallationHealth/QueueBacklog";
 import { INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX } from "../../../Types/InstanceCapacity/PgBouncerPools";
+import {
+  QUEUE_JOBS_SETTINGS,
+  QueueJobsSetting,
+} from "../../../Types/InstanceCapacity/QueueWait";
 import {
   INSTALLATION_HEALTH_POSTGRES_DEAD_ROWS,
   INSTALLATION_HEALTH_POSTGRES_LOCK_WAITS_WORDS,
@@ -581,6 +592,21 @@ const catalogue: () => Record<string, unknown> = (): Record<
     words: sortedObject(
       Object.entries({
         noQueueWorkers: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
+        // The queues no server works, and those the workers are behind on (queue_health.rs): each fix by who takes the jobs.
+        noQueueWorkersFix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
+        queueWaited: INSTALLATION_HEALTH_QUEUE_WAITED_WORDS,
+        telemetryQueueLosing: INSTALLATION_HEALTH_TELEMETRY_QUEUE_LOSING_WORDS,
+        queueBacklogFix: {
+          ...INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX,
+          worksHere: INSTALLATION_HEALTH_QUEUE_WORKERS_BACKLOG_FIX.worksHere,
+          workerTier: INSTALLATION_HEALTH_QUEUE_WORKERS_BACKLOG_FIX.workerTier,
+          criticalWorkers:
+            INSTALLATION_HEALTH_QUEUE_WORKERS_BACKLOG_FIX.criticalWorkers,
+          telemetryWriters:
+            INSTALLATION_HEALTH_QUEUE_WORKERS_BACKLOG_FIX.telemetryWriters,
+          telemetryWritersOnQuickstart:
+            INSTALLATION_HEALTH_QUEUE_WORKERS_BACKLOG_FIX.telemetryWritersOnQuickstart,
+        },
         backgroundJobsFailing:
           INSTALLATION_HEALTH_BACKGROUND_JOBS_FAILING_WORDS,
         globalProbeDisconnected:
@@ -997,6 +1023,17 @@ const catalogue: () => Record<string, unknown> = (): Record<
       ),
       ...datastoreErrorFixes(),
     ]),
+    // What gives the background jobs more room, by install kind and who runs them (getQueueJobsSetting).
+    queueJobsSettings: sortedObject(
+      Object.entries(QUEUE_JOBS_SETTINGS).map(
+        ([installKind, settings]: [
+          string,
+          Readonly<Record<string, QueueJobsSetting>>,
+        ]): [string, Record<string, QueueJobsSetting>] => {
+          return [installKind, sortedObject(Object.entries(settings))];
+        },
+      ),
+    ),
     // HOST's TLS fix by what its last order failed on (INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE).
     tlsFixByCause: sortedObject(
       Object.entries(INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE).flatMap(
