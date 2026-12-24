@@ -72,5 +72,6 @@ mod without_valkey;
 mod worker_telemetry;
 mod workers;
 mod workflow_incidents;
+mod workflow_signing_secret;
 mod workflow_triggers;
 mod workflow_versions;
