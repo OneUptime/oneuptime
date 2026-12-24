@@ -18,12 +18,18 @@
 //!
 //! An update that writes nothing the labels are read from is not asked. Root and master admin
 //! callers are left alone.
+//!
+//! A link between two records is held to its owners here too (`check_an_end_stays_owned`): what it
+//! belongs to once written is one end the update names and one it may leave as it is.
 
 use crate::create_scope::{describe_labels, write_scope, CreateScope};
 use crate::hooks::UpdateBy;
 use crate::labelled_references::labelled_references;
 use crate::metadata::{find_table, parent_list_rule};
-use crate::owned_scope::{owned_through, parents_plural_name};
+use crate::owned_scope::{
+    not_kept_under_an_owned_parent, owned_only_team_ids, owned_through, parents_plural_name,
+    OwnedThrough,
+};
 use crate::project_references::{resolve_reference_id, resolve_reference_ids};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::ScopedQueryBranch;
@@ -94,9 +100,11 @@ impl LabelColumns {
             select.insert((*column).to_string(), Value::Bool(true));
         }
         if let Some(model) = owned_through(table.table_name) {
-            let ids = json!({ "_id": true });
-            let named = if model.is_list { ids } else { json!(true) };
-            select.insert(model.key.to_string(), named);
+            for key in model.keys() {
+                let ids = json!({ "_id": true });
+                let named = if model.is_list { ids } else { json!(true) };
+                select.insert(key.to_string(), named);
+            }
         }
         for list in &self.lists {
             select.insert(list.clone(), json!({ "_id": true }));
@@ -143,6 +151,9 @@ impl PgService {
             return Ok(Map::new());
         }
         let columns = LabelColumns::of(table);
+        // Whether or not the records it links carry labels: network sites carry none.
+        self.check_an_end_stays_owned(table, update_by, branches, &columns)
+            .await?;
         let written = columns.written_by(update_by);
         if written.is_empty() || asked == Some(&written) {
             return Ok(written);
@@ -169,6 +180,44 @@ impl PgService {
                 .await?;
         }
         Ok(written)
+    }
+
+    /// An update that every grant of its caller scopes to Owned, of a model whose rows belong to
+    /// two records alike (`OwnedThrough::or_key`): each row it writes stays on one that the
+    /// caller or the teams of those grants own, be it one the update names or one it leaves.
+    async fn check_an_end_stays_owned(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &UpdateBy,
+        branches: &[ScopedQueryBranch],
+        columns: &LabelColumns,
+    ) -> Result<(), DbError> {
+        let props = &update_by.props;
+        let writes_an_end = |model: &&OwnedThrough| {
+            model.or_key.is_some() && model.keys().any(|key| update_by.data.contains_key(key))
+        };
+        let model = owned_through(table.table_name).filter(writes_an_end);
+        let team_ids = owned_only_team_ids(table, props, DatabaseRequestType::Update);
+        let (Some(model), Some(team_ids)) = (model, team_ids) else {
+            return Ok(());
+        };
+        let read = columns.select(table);
+        let rows = self
+            .rows_an_update_writes(table, update_by, branches, &read)
+            .await?;
+        let ends: HashSet<Vec<String>> = rows
+            .iter()
+            .map(|row| model.named_by(&columns.after(row, update_by, &read)))
+            .collect();
+        for named in &ends {
+            if !self
+                .is_under_an_owned_parent(model, named, props, &team_ids)
+                .await?
+            {
+                return Err(not_kept_under_an_owned_parent(table, model));
+            }
+        }
+        Ok(())
     }
 
     /// One row's labels once written, held to `scope` (Node's `checkLabelsAfter`): `labels` is

@@ -5,6 +5,7 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -76,6 +77,7 @@ const createOnlyColumnAccess: {
   update: PlanType.Free,
   delete: PlanType.Free,
 })
+@OwnedThrough("dataStoreId", DataStore)
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-store-access"))
 @TableMetadata({

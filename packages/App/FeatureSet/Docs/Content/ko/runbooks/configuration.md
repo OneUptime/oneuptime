@@ -75,7 +75,7 @@ Runbook 권한은 `Runbook` 권한 그룹에 있습니다.
 - `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — 자체 인프라에서 단계를 실행하는 Runner를 관리합니다. (Runner로 이름이 바뀌기 전에는 `*RunbookAgent`였습니다. 기존 부여는 이전되었으므로 다시 할당할 필요가 없습니다.)
 - `RunbookAdmin`, `RunbookMember`, `RunbookViewer`(역할) — `RunbookAdmin`은 Runbook, 그 규칙, 그것이 실행되는 Runner를 구성하고 Runbook을 실행합니다. `RunbookMember`는 Runbook과 그 실행을 열고 Runbook을 실행합니다(실행을 시작하고, 단계를 완료하거나 건너뛰고, 실행을 취소합니다). 하지만 Runbook이나 Runner를 만들거나 바꾸거나 삭제하지는 않습니다. `RunbookViewer`는 Runbook과 그 실행을 읽기만 하고 아무것도 실행하지 않습니다. `RunbookAdmin`은 위의 세분화된 권한을 모두 묶은 것입니다.
 
-역할은 그 범위가 닿는 Runbook을 실행합니다. 일부 레이블로 제한된 `RunbookMember`, `RunbookAdmin` 또는 `ProjectMember` 부여는 그 레이블이 붙은 Runbook의 실행을 시작하고 진행시키며, **Owned**로 제한된 부여는 그 팀이 소유한 Runbook의 실행을 시작하고 진행시킵니다. 팀이 레이블을 차단하면 그 Runbook은 그 팀의 대상에서 빠집니다. `CreateRunbookExecution`과 `EditRunbookExecution`은 레이블이 없는 실행에 관한 권한이므로 프로젝트의 모든 Runbook에 닿습니다. Runbook을 시작하는 해결 제안의 승인도 같은 방식으로 확인합니다.
+역할은 그 범위가 닿는 Runbook을 실행합니다. 일부 레이블로 제한된 `RunbookMember`, `RunbookAdmin` 또는 `ProjectMember` 부여는 그 레이블이 붙은 Runbook의 실행을 시작하고 진행시키며, **Owned**로 제한된 부여는 그 팀이 소유한 Runbook의 실행을 시작하고 진행시킵니다. 팀이 레이블을 차단하면 그 Runbook은 그 팀의 대상에서 빠집니다. `CreateRunbookExecution`과 `EditRunbookExecution`은 레이블이 없는 실행에 관한 권한이므로 프로젝트의 모든 Runbook에 닿으며, **Owned**로 제한되면 그 팀이 소유한 Runbook에 닿습니다. Runbook을 시작하는 해결 제안의 승인도 같은 방식으로 확인합니다.
 
 Runbook의 일정과 웹훅은 아무도 없을 때 실행을 시작하므로, 둘 중 하나를 설정하려면 Runbook을 편집하고 실행할 권한이 필요하며, 웹훅 URL을 볼 때도 마찬가지입니다. 끄는 데는 편집 권한만 있으면 됩니다. [Runbook 트리거](/docs/runbooks/triggers#트리거를-설정할-수-있는-사람)를 참고하세요.
 

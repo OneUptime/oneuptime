@@ -324,8 +324,10 @@ pub fn references(
     }
     if !OwnerTableRegistry::has_owner_tables(table.table_name) {
         if let Some(model) = owned_through(table.table_name).filter(|model| !model.is_list) {
-            for parent in model.parents {
-                add(model.key, find_table(parent));
+            for key in model.keys() {
+                for parent in model.parents {
+                    add(key, find_table(parent));
+                }
             }
         }
     }
