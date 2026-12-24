@@ -41,6 +41,7 @@ use ou_db_pg::{
 use ou_domain_core::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
+use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::malware_scan::{MalwareScanner, CLAMAV_DEFAULT_PORT};
@@ -613,6 +614,9 @@ pub struct PlatformDomainState {
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// What answers the on-call pages of whoever presses Acknowledge in Mattermost or Matrix;
+    /// empty where no server composed it.
+    pub on_call_answers: OnCallKeypadAnswersRelay,
     /// Auth resolver used for enriching chat member props (plan & edition) when
     /// drawing the Slack Home tab after OAuth connect.
     pub auth_resolver: Option<Arc<dyn AuthResolver>>,
@@ -785,6 +789,7 @@ impl PlatformDomainState {
             workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
+            on_call_answers: OnCallKeypadAnswersRelay::default(),
             auth_resolver: None,
             rule_runs: None,
             external_calendar_reader: None,
@@ -963,6 +968,12 @@ impl PlatformDomainState {
     /// every table's hooks.
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
         self.hooked_service = Some(service);
+        self
+    }
+
+    /// Answers on-call pages with `answers`, the server's own.
+    pub fn with_on_call_answers(mut self, answers: OnCallKeypadAnswersRelay) -> Self {
+        self.on_call_answers = answers;
         self
     }
 

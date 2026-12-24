@@ -553,12 +553,21 @@ async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
         .await?;
     w.twilio();
     let kinds = [
-        (TriggeredRecordKind::Incident, "incident"),
-        (TriggeredRecordKind::Alert, "alert"),
-        (TriggeredRecordKind::IncidentEpisode, "incident episode"),
-        (TriggeredRecordKind::AlertEpisode, "alert episode"),
+        (TriggeredRecordKind::Incident, "Incident", "incident"),
+        (TriggeredRecordKind::Alert, "Alert", "alert"),
+        (
+            TriggeredRecordKind::IncidentEpisode,
+            "IncidentEpisode",
+            "incident episode",
+        ),
+        (
+            TriggeredRecordKind::AlertEpisode,
+            "AlertEpisode",
+            "alert episode",
+        ),
     ];
-    for (kind, noun) in kinds {
+    for (kind, table, noun) in kinds {
+        let record = Uuid::new_v4();
         let (run, _) = w
             .state
             .escalation_engine
@@ -566,11 +575,19 @@ async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
                 project_id: PROJ.to_string(),
                 on_call_duty_policy_id: POLICY.to_string(),
                 record_kind: kind,
-                record_id: Uuid::new_v4().to_string(),
+                record_id: record.to_string(),
                 trigger_title: "Checkout is down".to_string(),
                 is_test_page: false,
             })
             .await?;
+        // The test's database makes a record that only a run names a deleted one.
+        if let ProjectMembers::Postgres(pool) = &w.people {
+            let is_there = format!(r#"UPDATE "{table}" SET "deletedAt" = NULL WHERE "_id" = $1"#);
+            sqlx::query(sqlx::AssertSqlSafe(is_there))
+                .bind(record)
+                .execute(pool)
+                .await?;
+        }
         let member = first_message(&w, &run.id, MEMBER).await?;
         let query = format!("token={}", w.call_token(&member.id, true, None)?);
         assert_eq!(
