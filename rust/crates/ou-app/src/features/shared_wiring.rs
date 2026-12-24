@@ -46,7 +46,7 @@ use super::ai_and_analytics::{
     analytics_state, build_ai_core, code_fix_readiness, code_host_commits, code_task_api_state,
     repository_readers, telemetry_reads, AiCore,
 };
-use super::{code_hosts_block_private_addresses, github_app, Composition, Context, WiredParts};
+use super::{code_hosts_block_private_addresses, Composition, Context, WiredParts};
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::edition::Edition;
@@ -358,13 +358,8 @@ impl SharedWiring {
                 .with_telemetry(telemetry)
                 .with_status_pages(status_pages),
         ));
-        crate::ai_startup_backends::install_ai_toolbox_backends(
-            &parts.files.app(),
-            parts.datastores.postgres.clone(),
-            parts.database.service(),
-            parts.blocks_private_addresses(),
-            github_app(parts.env).map(Arc::new),
-        );
+        crate::mcp_docs::install_for_ask_ai(&parts.files.app());
+        ou_ai::code_changes::install_code_changes(&self.code_tasks);
         vec![
             (
                 "reads_clouds_live",
@@ -392,7 +387,7 @@ impl SharedWiring {
             ),
             (
                 "writes_code",
-                ou_ai::toolbox::installed_code_write_backend().is_some(),
+                ou_ai::code_changes::is_code_changes_installed(),
             ),
             (
                 "presses_data_security_buttons",

@@ -16,7 +16,6 @@ use ou_ai::ask_ai::page_context::RequestedPageContext;
 use ou_ai::ask_ai::page_infrastructure::{
     INFRASTRUCTURE_OUT_OF_VIEW_SECTION, PAGE_INFRASTRUCTURE_SECTION_HEADING,
 };
-use ou_ai::ask_ai::records_seen::code_file_record_seen;
 use ou_ai::ask_ai::store::{AskAiStore, FinishedAnswer, RunCounts};
 use ou_ai::ask_ai::turn::{run_turn, ActionDeps, TurnDeps, TurnRequest, CHAT_TITLE_FEATURE};
 use ou_ai::auto_remediation::approval::Approver;
@@ -27,16 +26,13 @@ use ou_ai::remediation::approve_and_execute_suggestion_pg;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::setup_actions::plan_limits::PlanLimits;
 use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
-use ou_ai::toolbox::{
-    BranchCommitResult, CodeWriteBackend, CommitToBranchRequest, OpenPullRequestRequest,
-    OpenedPullRequestResult, PgClickHouseToolExecutor, ProjectScopedToolExecutor,
-    ToolCallerContext,
-};
+use ou_ai::toolbox::{PgClickHouseToolExecutor, ProjectScopedToolExecutor, ToolCallerContext};
 use ou_ai::{apply_rules_to_new_record, ProjectBillingState};
 use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims};
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
 };
+use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
@@ -49,6 +45,9 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use tower::ServiceExt as _;
 use uuid::Uuid;
+
+use crate::code_host::{connect, Hosts};
+use crate::record_defaults::told;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -810,39 +809,6 @@ impl CodeHostTransport for CountingCodeHostTransport {
     }
 }
 
-#[derive(Debug)]
-struct CountingCodeWriteBackend {
-    open_calls: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl CodeWriteBackend for CountingCodeWriteBackend {
-    async fn open_pull_request(
-        &self,
-        request: OpenPullRequestRequest,
-    ) -> Result<OpenedPullRequestResult, String> {
-        let n = self.open_calls.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(OpenedPullRequestResult {
-            pull_request_number: i64::try_from(n).unwrap_or(1) + 40,
-            pull_request_url: format!(
-                "https://github.com/{}/{}/pull/{}",
-                request.organization_name,
-                request.repository_name,
-                n + 40
-            ),
-            branch_name: format!("oneuptime-ai/fix-{n}"),
-            commit_sha: format!("deadbeef{n:04}"),
-        })
-    }
-
-    async fn commit_to_branch(
-        &self,
-        _request: CommitToBranchRequest,
-    ) -> Result<BranchCommitResult, String> {
-        Err("commit_to_branch not expected in this test".to_string())
-    }
-}
-
 #[tokio::test]
 async fn a4_t6_16_open_pr_cap_counts_by_code_repository_id_not_org_repo_name() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -1143,24 +1109,20 @@ async fn a4_t8_06_open_code_pull_request_enforces_cap_and_records_pr_row() -> Te
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (project_id, user_id) = seed_project_and_user(&pool).await?;
 
-    let repo_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "CodeRepository" (
-               "_id", "version", "projectId", "name", "slug",
-               "organizationName", "repositoryName", "repositoryHostedAt",
-               "mainBranchName", "maxOpenFixPullRequests"
-           )
-           VALUES ($1, 1, $2, 'Checkout', 'checkout', 'acme', 'checkout', 'GitHub', 'main', 0)"#,
-    )
-    .bind(repo_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-
     let pg_service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
+    let hosts = Hosts::install(&pool, &pg_service).await?;
+    let github = hosts.on(CodeRepositoryType::GitHub);
+    let repo_id = connect(&pool, project_id, CodeRepositoryType::GitHub).await?;
+    let hold_to = async |most_open: i32| {
+        sqlx::query(r#"UPDATE "CodeRepository" SET "maxOpenFixPullRequests" = $1 WHERE "_id" = $2"#)
+            .bind(most_open)
+            .bind(repo_id)
+            .execute(&pool)
+            .await
+    };
     let mut props = InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
     props.user_tenant_access_permission.insert(
         project_id.to_string(),
@@ -1169,8 +1131,6 @@ async fn a4_t8_06_open_code_pull_request_enforces_cap_and_records_pr_row() -> Te
             is_sso_sign_in_awaited: false,
         },
     );
-
-    let open_calls = Arc::new(AtomicUsize::new(0));
     let executor = PgClickHouseToolExecutor::new(
         pool.clone(),
         None,
@@ -1182,45 +1142,27 @@ async fn a4_t8_06_open_code_pull_request_enforces_cap_and_records_pr_row() -> Te
             shared_report_of: None,
         },
     )
-    .with_record_writer(Arc::clone(&pg_service), props)
-    .with_code_writer(Arc::new(CountingCodeWriteBackend {
-        open_calls: Arc::clone(&open_calls),
-    }));
+    .with_record_writer(Arc::clone(&pg_service), props);
+    let open_one = async || {
+        let args = json!({
+            "repositoryId": repo_id,
+            "title": "T".repeat(130),
+            "description": "D".repeat(600),
+            "changes": [{ "filePath": "src/fix.ts", "content": "export const ok = true;\n" }]
+        });
+        told(&executor, project_id, "open_code_pull_request", args).await
+    };
 
-    let long_title = "T".repeat(130);
-    let long_desc = "D".repeat(600);
-    let mut args = Map::new();
-    args.insert("repositoryId".to_string(), json!(repo_id.to_string()));
-    args.insert("title".to_string(), json!(long_title));
-    args.insert("description".to_string(), json!(long_desc));
-    args.insert(
-        "changes".to_string(),
-        json!([{ "filePath": "src/fix.ts", "content": "export const ok = true;\n" }]),
-    );
-
-    // 1. maxOpenFixPullRequests = 0 -> paused; backend NOT called.
-    let err_paused = executor
-        .execute_observability_tool(&project_id.to_string(), "open_code_pull_request", &args)
-        .await
-        .err()
-        .ok_or("expected paused cap error")?;
-    assert!(
-        err_paused.contains("Max Open Fix Pull Requests"),
-        "{err_paused}"
-    );
-    assert_eq!(open_calls.load(Ordering::SeqCst), 0);
+    // 1. maxOpenFixPullRequests = 0 -> paused; nothing is written to the code host.
+    hold_to(0).await?;
+    let paused = open_one().await.err().ok_or("expected paused cap error")?;
+    assert!(paused.contains("Max Open Fix Pull Requests"), "{paused}");
+    assert_eq!(github.branches(), ["main"]);
 
     // 2. Raise cap to 1 -> first PR succeeds and persists AIAgentTaskPullRequest row.
-    sqlx::query(r#"UPDATE "CodeRepository" SET "maxOpenFixPullRequests" = 1 WHERE "_id" = $1"#)
-        .bind(repo_id)
-        .execute(&pool)
-        .await?;
-    let outcome = executor
-        .execute_observability_tool(&project_id.to_string(), "open_code_pull_request", &args)
-        .await
-        .map_err(|e| format!("first PR failed: {e}"))?;
-    assert!(outcome.success);
-    assert_eq!(open_calls.load(Ordering::SeqCst), 1);
+    hold_to(1).await?;
+    open_one().await?;
+    assert_eq!(github.pull_requests().len(), 1);
 
     let row: (
         Uuid,
@@ -1245,21 +1187,22 @@ async fn a4_t8_06_open_code_pull_request_enforces_cap_and_records_pr_row() -> Te
         Some(500),
         "description truncated to 500 chars"
     );
-    assert_eq!(row.3, Some(41));
+    assert_eq!(row.3, Some(1));
     assert_eq!(row.4, "open");
     assert_eq!(row.5, Some(user_id));
 
-    // 3. Second PR immediately hits the open cap (1 open of a maximum 1); backend NOT called again!
-    let err_capped = executor
-        .execute_observability_tool(&project_id.to_string(), "open_code_pull_request", &args)
+    // 3. Second PR immediately hits the open cap (1 open of a maximum 1): nothing is written.
+    let branches = github.branches();
+    let capped = open_one()
         .await
         .err()
         .ok_or("expected cap reached error on second PR")?;
     assert!(
-        err_capped.contains("1 open of a maximum 1"),
-        "expected cap error, got: {err_capped}"
+        capped.contains("1 open of a maximum 1"),
+        "expected cap error, got: {capped}"
     );
-    assert_eq!(open_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(github.branches(), branches);
+    assert_eq!(github.pull_requests().len(), 1);
 
     Ok(())
 }
@@ -1901,23 +1844,14 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (project_id, user_id) = seed_project_and_user(&pool).await?;
 
-    let repo_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "CodeRepository" (
-               "_id", "version", "projectId", "name", "slug",
-               "organizationName", "repositoryName", "repositoryHostedAt", "mainBranchName"
-           )
-           VALUES ($1, 1, $2, 'App', 'app', 'acme', 'app', 'GitHub', 'main')"#,
-    )
-    .bind(repo_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-
+    let repo_id = connect(&pool, project_id, CodeRepositoryType::GitHub).await?;
     let pg_service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
+    let hosts = Hosts::install(&pool, &pg_service).await?;
+    let github = hosts.on(CodeRepositoryType::GitHub);
+    github.push("main", "src/app.ts", "export const x = 0;\n");
     let mut owner_props =
         InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
     owner_props.user_tenant_access_permission.insert(
@@ -1942,8 +1876,12 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
 
     // Seed an earlier completed answer carrying a `recordSeen` citation (of another file) so we can
     // verify `pausedState.recordsSeenBeforeTurn` is populated from kept history instead of `[]`.
-    let prior_seen = code_file_record_seen(repo_id, "main", "src/other.ts", "other", None)
-        .ok_or("the record of a file")?;
+    let prior_seen = json!({
+        "recordType": "CodeFile",
+        "recordId": format!("{repo_id}:main:src/other.ts"),
+        "revision": 0,
+        "parts": [{ "id": "version", "fingerprint": "1f8b3c6d5e7a9b0c2d4e6f8091a2b3c4" }],
+    });
     let prior_run_id = store.create_chat_run(project_id, user_id, conv_id).await?;
     let prior_msg_id = store
         .create_message(
@@ -1990,86 +1928,105 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
         )
         .await?;
 
-    // An unseen code file in AutoRun pauses instead of calling `open_code_pull_request`.
-    let run_id = store.create_chat_run(project_id, user_id, conv_id).await?;
-    let msg_id = store
-        .create_message(
-            project_id,
-            conv_id,
-            user_id,
-            "Assistant",
-            "InProgress",
-            None,
-            Some(run_id),
-        )
-        .await?;
-    let llm = Arc::new(RecordingScriptLlm::new(vec![ScriptTurnReply::Call {
-        id: "call-unseen-pr".to_string(),
-        tool: "open_code_pull_request".to_string(),
-        args: json!({
-            "repositoryId": repo_id.to_string(),
-            "title": "Blind fix",
-            "changes": [{ "filePath": "src/app.ts", "content": "export const x = 1;\n" }]
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default(),
-    }]));
-    let tools_exec = Arc::new(PgClickHouseToolExecutor::new(
-        pool.clone(),
-        None,
-        ToolCallerContext {
-            project_id,
-            user_id: Some(user_id),
-            ai_run_id: Some(run_id),
-            allow_mutations: false,
-            shared_report_of: None,
-        },
-    ));
-    run_turn(
-        TurnDeps {
-            store: store.clone(),
-            llm,
-            tools: tools_exec,
-            run_limits: None,
-            external_mcp: None,
-            actions: Some(ActionDeps {
-                service: pg_service,
-                pool: pool.clone(),
-                billing_enabled: false,
-                products: None,
-                public_origin: None,
-                plan_limits: PlanLimits::default(),
-                enterprise_features: None,
-            }),
-        },
-        TurnRequest {
-            project_id,
-            user_id,
-            conversation_id: conv_id,
-            assistant_message_id: msg_id,
-            ai_run_id: run_id,
-            llm_provider_id: None,
-            page_context: RequestedPageContext::Keep,
-            language: Some("en"),
-            timezone: None,
-            offered_tools: vec!["read_code_file".to_string()],
-            shared_thread: None,
-            may_use_mcp_servers: false,
-            permission_mode: PermissionMode::AutoRun,
-            props: owner_props,
-        },
-    )
-    .await;
-
-    let (status, paused): (String, Option<Value>) =
-        sqlx::query_as(r#"SELECT "status", "pausedState" FROM "AIRun" WHERE "_id" = $1"#)
-            .bind(run_id)
-            .fetch_one(&pool)
+    // A file it has not read is not written over: in Auto-run its pull request is not opened,
+    // and where somebody is asked, the answer waits for them.
+    let answer = async |permission_mode: PermissionMode| {
+        let run_id = store.create_chat_run(project_id, user_id, conv_id).await?;
+        let msg_id = store
+            .create_message(
+                project_id,
+                conv_id,
+                user_id,
+                "Assistant",
+                "InProgress",
+                None,
+                Some(run_id),
+            )
             .await?;
+        let llm = Arc::new(RecordingScriptLlm::new(vec![ScriptTurnReply::Call {
+            id: "call-unseen-pr".to_string(),
+            tool: "open_code_pull_request".to_string(),
+            args: json!({
+                "repositoryId": repo_id.to_string(),
+                "title": "Blind fix",
+                "description": "It failed.",
+                "changes": [{ "filePath": "src/app.ts", "content": "export const x = 1;\n" }]
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        }]));
+        let tools_exec = Arc::new(PgClickHouseToolExecutor::new(
+            pool.clone(),
+            None,
+            ToolCallerContext {
+                project_id,
+                user_id: Some(user_id),
+                ai_run_id: Some(run_id),
+                allow_mutations: false,
+                shared_report_of: None,
+            },
+        ));
+        run_turn(
+            TurnDeps {
+                store: store.clone(),
+                llm,
+                tools: tools_exec,
+                run_limits: None,
+                external_mcp: None,
+                actions: Some(ActionDeps {
+                    service: Arc::clone(&pg_service),
+                    pool: pool.clone(),
+                    billing_enabled: false,
+                    products: None,
+                    public_origin: None,
+                    plan_limits: PlanLimits::default(),
+                    enterprise_features: None,
+                }),
+            },
+            TurnRequest {
+                project_id,
+                user_id,
+                conversation_id: conv_id,
+                assistant_message_id: msg_id,
+                ai_run_id: run_id,
+                llm_provider_id: None,
+                page_context: RequestedPageContext::Keep,
+                language: Some("en"),
+                timezone: None,
+                offered_tools: vec!["read_code_file".to_string()],
+                shared_thread: None,
+                may_use_mcp_servers: false,
+                permission_mode,
+                props: owner_props.clone(),
+            },
+        )
+        .await;
+        let ended: (String, Option<Value>, Value) = sqlx::query_as(
+            r#"SELECT run."status", run."pausedState", message."toolActions"
+               FROM "AIRun" run JOIN "AIConversationMessage" message ON message."aiRunId" = run."_id"
+               WHERE run."_id" = $1"#,
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await?;
+        Ok::<_, Box<dyn std::error::Error>>(ended)
+    };
+
+    let (status, _, actions) = answer(PermissionMode::AutoRun).await?;
+    assert_eq!(status, "Completed", "{actions}");
+    assert_eq!(actions[0]["status"], "Skipped", "{actions}");
     assert_eq!(
-        status, "WaitingForApproval",
-        "AutoRun must pause for approval when opening a PR touching an unread code file"
+        actions[0]["resultSummary"],
+        "Not opened: Ask AI had not read a file the pull request replaces."
+    );
+    assert!(github.pull_requests().is_empty());
+
+    let (status, paused, actions) = answer(PermissionMode::AskForApproval).await?;
+    assert_eq!(status, "WaitingForApproval", "{actions}");
+    assert_eq!(
+        actions[0]["description"],
+        "Ask AI wrote this file without reading it, and it replaces the one on main: src/app.ts."
     );
     let paused = paused.ok_or("pausedState must be stored")?;
     let before_turn = paused["recordsSeenBeforeTurn"]

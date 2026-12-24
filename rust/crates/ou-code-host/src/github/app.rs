@@ -29,6 +29,8 @@ use base64::Engine as _;
 use ou_http_kit::MeasuredRequestExt;
 use serde_json::{json, Map, Value};
 
+use crate::hosts::writes::files_moved_message;
+
 pub mod check_runs;
 pub mod code;
 pub mod code_writer;
@@ -115,6 +117,14 @@ pub enum GitHubAppError {
     Key(String),
     /// The App is no longer installed on the account ([`INSTALLATION_NOT_FOUND_MESSAGE`]).
     InstallationNotFound,
+    /// A commit was not made: files it was held to changed since they were read
+    /// (`CodeHostFilesMovedError`). Nothing was written.
+    FilesMoved {
+        /// The files that changed, or every file it was to write when GitHub does not say which.
+        file_paths: Vec<String>,
+        /// What a person reads.
+        message: String,
+    },
     /// GitHub was not reached, refused, or answered something other than what was asked.
     Failed(String),
 }
@@ -127,7 +137,17 @@ impl fmt::Display for GitHubAppError {
                 "This server cannot sign requests to GitHub as the OneUptime GitHub App: {reason}"
             ),
             Self::InstallationNotFound => f.write_str(INSTALLATION_NOT_FOUND_MESSAGE),
-            Self::Failed(message) => f.write_str(message),
+            Self::FilesMoved { message, .. } | Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl GitHubAppError {
+    /// A commit refused for these files, and why.
+    fn files_moved(file_paths: Vec<String>, reason: &str) -> Self {
+        Self::FilesMoved {
+            message: files_moved_message(&file_paths, reason),
+            file_paths,
         }
     }
 }

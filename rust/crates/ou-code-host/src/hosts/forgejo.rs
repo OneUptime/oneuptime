@@ -479,7 +479,7 @@ impl ForgejoApi {
             {
                 let status = error.status;
                 let moved = CodeHostHttpError::new(
-                    CodeHostHttpErrorKind::Rejected,
+                    CodeHostHttpErrorKind::FilesMoved,
                     files_moved_message(
                         &held,
                         &format!("{provider} refused the commit: a file it writes changed on the branch after it was read."),
@@ -658,44 +658,6 @@ impl ForgejoApi {
             }
         }
         Ok(paths)
-    }
-
-    /// The text of the file at `file_path` on `reference` (`getFileContent`): none when there
-    /// is no such file, it is a folder, or it is binary.
-    pub async fn file_text(
-        &self,
-        owner: &str,
-        name: &str,
-        reference: &str,
-        file_path: &str,
-    ) -> Result<Option<String>, CodeHostHttpError> {
-        let answer = self
-            .client
-            .get_json(
-                &format!(
-                    "{}/contents/{}",
-                    repository_path(owner, name),
-                    encode_path(file_path)
-                ),
-                vec![("ref", Some(reference.into()))],
-            )
-            .await;
-        let file = match answer {
-            Ok(answer) => answer.json.unwrap_or(Value::Null),
-            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        // A folder is a list of its entries.
-        if file.get("type").and_then(Value::as_str) != Some("file") {
-            return Ok(None);
-        }
-        match file.get("content").and_then(Value::as_str) {
-            Some(encoded) => Ok(decode_base64_text(encoded)),
-            None => Err(CodeHostHttpError::new(
-                CodeHostHttpErrorKind::BadResponse,
-                format!("{file_path} is more than the server returns at once."),
-            )),
-        }
     }
 
     /// Asks `asked` to review pull request `number` (`requestPullRequestReviewers`).

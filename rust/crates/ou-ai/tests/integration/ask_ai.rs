@@ -4,6 +4,7 @@
 //! service (`ProjectLlm`) with the provider asked for, never the server's static provider.
 
 mod addresses_shown;
+mod code_changes;
 mod docs_questions;
 mod mcp_changes;
 mod pull_requests;
@@ -69,6 +70,8 @@ enum Reply {
     Call(&'static str, &'static str),
     /// Calls these tools, each with its arguments (JSON), in one answer: one plan.
     Calls(Vec<(&'static str, &'static str)>),
+    /// Calls a tool with the arguments it makes of the conversation so far.
+    Made(&'static str, fn(&AiLogRequest) -> Value),
 }
 
 /// The project's AI service, as the turn reaches it: records every call and answers from a
@@ -185,6 +188,14 @@ impl ProjectLlm for ScriptedProjectLlm {
                 "",
                 Some(vec![scripted_call(&request, tool, arguments)]),
             )),
+            Reply::Made(tool, arguments) => {
+                let arguments = arguments(&request).to_string();
+                Ok(logged(
+                    &request,
+                    "",
+                    Some(vec![scripted_call(&request, tool, &arguments)]),
+                ))
+            }
             Reply::Calls(calls) => Ok(logged(
                 &request,
                 "",
@@ -226,6 +237,8 @@ fn scripted_call(request: &AiLogRequest, tool: &str, arguments: &str) -> LLMTool
 #[derive(Debug, Default)]
 struct RecordingTools {
     seen: Mutex<Vec<(String, String)>>,
+    /// What a read finds, in place of [`TOOL_ROWS`].
+    rows: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -241,7 +254,11 @@ impl ObservabilityToolExecutor for RecordingTools {
             .push((project_id.to_string(), tool_name.to_string()));
         Ok(ToolExecutionOutcome {
             success: true,
-            text: TOOL_ROWS.to_string(),
+            text: self
+                .rows
+                .lock()
+                .clone()
+                .unwrap_or_else(|| TOOL_ROWS.to_string()),
             row_count: Some(1),
             error_message: None,
             details: None,

@@ -26,7 +26,6 @@
 mod accepted_batches;
 pub mod ai_billing;
 pub mod ai_events;
-pub mod ai_startup_backends;
 pub mod approval_inbox;
 pub mod assets;
 pub mod auth;

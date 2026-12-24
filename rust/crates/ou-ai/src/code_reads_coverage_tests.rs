@@ -110,6 +110,7 @@ fn pure_code_reads_helpers_cover_errors_frames_lists_and_range_caps() {
         },
         label: "lbl".to_string(),
         citation_page: Some("Exceptions"),
+        file: None,
     }
     .into_outcome();
     assert!(out.success);
@@ -128,8 +129,8 @@ fn pure_code_reads_helpers_cover_errors_frames_lists_and_range_caps() {
     );
 
     // >20 line runs triggers "N more runs of lines"
-    let runs: Vec<LineRun> = (1..=22)
-        .map(|i| LineRun {
+    let runs: Vec<LineRange> = (1..=22)
+        .map(|i| LineRange {
             first: i * 2,
             last: i * 2,
         })

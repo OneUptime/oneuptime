@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ou_ai::docs_tool_reads::{DocsPage, DocsSearchHit, DocsSection, DocsToolReader};
+use ou_ai::docs_tool_reads::{
+    install_docs_tool_reader, DocsPage, DocsSearchHit, DocsSection, DocsToolReader,
+};
 use ou_frontend_host::docs::ai_reader::{DocsAiReader, DocsAiSection, DocsAiSource};
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore};
 use ou_mcp::{McpDocsHit, McpDocsPage, McpDocsReader, McpDocsSection};
@@ -62,6 +64,20 @@ fn ai_section(section: DocsAiSection) -> DocsSection {
     DocsSection {
         title: section.title,
         anchor: section.anchor,
+    }
+}
+
+/// Installs the docs of `app`'s image as those that Ask AI's `search_docs` and `read_docs` read.
+/// Safe to call again: the first ones stay.
+pub fn install_for_ask_ai(app: &Path) {
+    match McpDocs::from_app_files(app) {
+        Some(docs) => {
+            install_docs_tool_reader(Arc::new(docs));
+        }
+        None => tracing::debug!(
+            app_dir = %app.display(),
+            "Ask AI docs reader not installed: image has no docs nav under FeatureSet/Docs"
+        ),
     }
 }
 

@@ -1,32 +1,22 @@
-//! Startup wiring verification for `ou-ai`'s docs and code backends (`#16084`)
+//! Startup wiring verification for the docs Ask AI reads (`#16084`)
 //! and Enterprise seat-limit enforcement through `ModelHookDeps` & `CoreDomainState` (`#16133`).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ou_ai::code_fix::pull_request_opener::GITHUB_APP_NOT_CONFIGURED_MESSAGE;
 use ou_ai::docs_tool_reads::{installed_docs_tool_reader, DocsToolReader};
-use ou_ai::toolbox::{
-    installed_code_write_backend, CodeFileWrite, CodeWriteBackend, CommitToBranchRequest,
-    OpenPullRequestRequest,
-};
-use ou_app::ai_startup_backends::{install_ai_toolbox_backends, AppCodeWriteBackend};
 use ou_app::core_domain;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
 use ou_app::edition;
 use ou_app::licensing::{EnterpriseLicenseSnapshot, EnterpriseLicensing, SeatUsage};
+use ou_app::mcp_docs;
 use ou_auth::AuthError;
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
-use ou_code_host::hosts::http::{
-    CodeHostHttpError, CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse,
-    CodeHostTransport,
-};
 use ou_config::AppConfig;
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{find_table, DbError, InteractionProps};
 use serde_json::{json, Map};
 use uuid::Uuid;
 
@@ -64,99 +54,10 @@ impl EnterpriseLicensing for SeatExhaustedLicensing {
     }
 }
 
-/// Deterministic mock Forgejo HTTP transport exercising `AppCodeWriteBackend` end-to-end
-/// (default-branch refusal, protected-branch refusal, branch creation + commit + PR open).
-#[derive(Debug, Default)]
-struct MockForgejoTransport;
-
-#[async_trait]
-impl CodeHostTransport for MockForgejoTransport {
-    async fn send(
-        &self,
-        request: CodeHostHttpRequest,
-    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
-        let path = request
-            .url
-            .split_once("/api/v1")
-            .map(|(_, rest)| rest)
-            .unwrap_or(&request.url);
-        let path_only = path.split('?').next().unwrap_or(path);
-        let (status, body) = match (request.method, path_only) {
-            (CodeHostHttpMethod::Get, "/repos/acme/checkout") => (
-                200,
-                json!({
-                    "id": 10,
-                    "name": "checkout",
-                    "full_name": "acme/checkout",
-                    "owner": { "login": "acme" },
-                    "default_branch": "main",
-                    "html_url": "https://forgejo.example/acme/checkout",
-                    "clone_url": "https://forgejo.example/acme/checkout.git",
-                    "private": true
-                }),
-            ),
-            (CodeHostHttpMethod::Get, "/repos/acme/checkout/branches/main") => (
-                200,
-                json!({
-                    "name": "main",
-                    "commit": { "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
-                    "protected": true
-                }),
-            ),
-            (CodeHostHttpMethod::Get, "/repos/acme/checkout/branches/release-protected") => (
-                200,
-                json!({
-                    "name": "release-protected",
-                    "commit": { "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
-                    "protected": true
-                }),
-            ),
-            (CodeHostHttpMethod::Post, "/repos/acme/checkout/branches") => {
-                (201, json!({ "name": "created" }))
-            }
-            (CodeHostHttpMethod::Get, p) if p.starts_with("/repos/acme/checkout/contents/") => {
-                (404, json!({ "message": "not found" }))
-            }
-            (CodeHostHttpMethod::Post, "/repos/acme/checkout/contents") => (
-                201,
-                json!({
-                    "commit": {
-                        "sha": "cccccccccccccccccccccccccccccccccccccccc",
-                        "html_url": "https://forgejo.example/acme/checkout/commit/cccccccc"
-                    }
-                }),
-            ),
-            (CodeHostHttpMethod::Post, "/repos/acme/checkout/pulls") => (
-                201,
-                json!({
-                    "id": 701,
-                    "number": 42,
-                    "html_url": "https://forgejo.example/acme/checkout/pulls/42"
-                }),
-            ),
-            _ => (
-                404,
-                json!({ "message": format!("unmocked {:?} {}", request.method, path) }),
-            ),
-        };
-        Ok(CodeHostHttpResponse::new(
-            status,
-            body.to_string(),
-            BTreeMap::new(),
-        ))
-    }
-}
-
 #[tokio::test]
-async fn install_ai_toolbox_backends_wires_docs_and_code_write_backends() -> TestResult {
-    let Some(db) = ou_db_pg::testing::fresh_database().await? else {
-        return Ok(());
-    };
-    let pool = db.connect().await?;
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
+async fn ask_ai_reads_the_docs_of_the_image_it_runs_from() -> TestResult {
+    // An image without docs installs none, and says so.
+    mcp_docs::install_for_ask_ai(tempfile::tempdir()?.path());
     let app_dir = tempfile::tempdir()?;
     write(
         app_dir.path(),
@@ -181,15 +82,7 @@ async fn install_ai_toolbox_backends_wires_docs_and_code_write_backends() -> Tes
         json!({ "navGroups": { "Notifications": "Notifications" }, "navLinks": { "Notification Methods": "Notification Methods" } }).to_string(),
     )?;
 
-    install_ai_toolbox_backends(
-        app_dir.path(),
-        pool.clone(),
-        Arc::clone(&service),
-        false,
-        None,
-    );
-
-    // 1. DocsToolReader installed & serves real search + read_page over image docs.
+    mcp_docs::install_for_ask_ai(app_dir.path());
     let docs_reader: Arc<dyn DocsToolReader> =
         installed_docs_tool_reader().ok_or("DocsToolReader should be installed")?;
     let hits = docs_reader
@@ -206,173 +99,6 @@ async fn install_ai_toolbox_backends_wires_docs_and_code_write_backends() -> Tes
         .await
         .ok_or("expected notifications/notification-methods page")?;
     assert!(page.markdown.contains("SMS notifications"));
-
-    // 2. CodeWriteBackend installed & refuses Git repos and unconfigured GitHub App cleanly.
-    let code_backend: Arc<dyn CodeWriteBackend> =
-        installed_code_write_backend().ok_or("CodeWriteBackend should be installed")?;
-    let git_err = code_backend
-        .open_pull_request(OpenPullRequestRequest {
-            project_id: Uuid::new_v4(),
-            repository_id: Uuid::new_v4(),
-            organization_name: "acme".to_string(),
-            repository_name: "plain-git".to_string(),
-            host_kind: "Git".to_string(),
-            main_branch_name: "main".to_string(),
-            title: "Fix crash".to_string(),
-            description: "desc".to_string(),
-            commit_message: "fix: crash".to_string(),
-            changes: vec![CodeFileWrite {
-                file_path: "src/app.ts".to_string(),
-                content: "export const ok = true;\n".to_string(),
-            }],
-        })
-        .await
-        .err()
-        .ok_or("Git repository should be refused")?;
-    assert!(git_err.contains("Git server"), "{git_err}");
-
-    let gh_err = code_backend
-        .open_pull_request(OpenPullRequestRequest {
-            project_id: Uuid::new_v4(),
-            repository_id: Uuid::new_v4(),
-            organization_name: "acme".to_string(),
-            repository_name: "app".to_string(),
-            host_kind: "GitHub".to_string(),
-            main_branch_name: "main".to_string(),
-            title: "Fix crash".to_string(),
-            description: "desc".to_string(),
-            commit_message: "fix: crash".to_string(),
-            changes: vec![CodeFileWrite {
-                file_path: "src/app.ts".to_string(),
-                content: "export const ok = true;\n".to_string(),
-            }],
-        })
-        .await
-        .err()
-        .ok_or("unconfigured GitHub App should be refused")?;
-    assert_eq!(gh_err, GITHUB_APP_NOT_CONFIGURED_MESSAGE);
-
-    // 2b. AppCodeWriteBackend end-to-end against a Forgejo connection stored in Postgres:
-    // verifies default-branch refusal, protected-branch refusal, and real branch+commit+PR open.
-    let project_id = Uuid::new_v4();
-    let conn_id = Uuid::new_v4();
-    let repo_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'CodeHost', $2)"#,
-    )
-    .bind(project_id)
-    .bind(format!("codehost-{project_id}"))
-    .execute(&pool)
-    .await?;
-
-    let mut conn_row = Map::new();
-    conn_row.insert("_id".to_string(), json!(conn_id.to_string()));
-    conn_row.insert("projectId".to_string(), json!(project_id.to_string()));
-    conn_row.insert("provider".to_string(), json!("Forgejo"));
-    conn_row.insert("hostUrl".to_string(), json!("https://forgejo.example"));
-    conn_row.insert(
-        "credentials".to_string(),
-        json!(json!({ "token": "test-forgejo-token-123456", "username": "bot" }).to_string()),
-    );
-    conn_row.insert("isReachableFromServer".to_string(), json!(true));
-    let conn_table = find_table("CodeRepositoryConnection").ok_or("CodeRepositoryConnection")?;
-    service
-        .create(conn_table, conn_row, &InteractionProps::root(), Vec::new())
-        .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "CodeRepository" ("_id", "createdAt", "updatedAt", "version", "projectId",
-               "name", "slug", "organizationName", "repositoryName", "repositoryHostedAt",
-               "mainBranchName", "codeRepositoryConnectionId")
-           VALUES ($1, NOW(), NOW(), 1, $2, 'checkout', $3, 'acme', 'checkout', 'Forgejo', 'main', $4)"#,
-    )
-    .bind(repo_id)
-    .bind(project_id)
-    .bind(format!("checkout-{repo_id}"))
-    .bind(conn_id)
-    .execute(&pool)
-    .await?;
-
-    let forgejo_backend = AppCodeWriteBackend::new(
-        pool.clone(),
-        Arc::clone(&service),
-        Arc::new(MockForgejoTransport),
-        None,
-    );
-    let default_refusal = forgejo_backend
-        .commit_to_branch(CommitToBranchRequest {
-            project_id,
-            repository_id: repo_id,
-            organization_name: "acme".to_string(),
-            repository_name: "checkout".to_string(),
-            host_kind: "Forgejo".to_string(),
-            branch_name: "main".to_string(),
-            commit_message: "bad".to_string(),
-            changes: vec![CodeFileWrite {
-                file_path: "src/app.ts".to_string(),
-                content: "export const bad = true;\n".to_string(),
-            }],
-        })
-        .await
-        .err()
-        .ok_or("default branch commit must be refused")?;
-    assert!(
-        default_refusal.contains("default branch"),
-        "{default_refusal}"
-    );
-
-    let protected_refusal = forgejo_backend
-        .commit_to_branch(CommitToBranchRequest {
-            project_id,
-            repository_id: repo_id,
-            organization_name: "acme".to_string(),
-            repository_name: "checkout".to_string(),
-            host_kind: "Forgejo".to_string(),
-            branch_name: "release-protected".to_string(),
-            commit_message: "bad".to_string(),
-            changes: vec![CodeFileWrite {
-                file_path: "src/app.ts".to_string(),
-                content: "export const bad = true;\n".to_string(),
-            }],
-        })
-        .await
-        .err()
-        .ok_or("protected branch commit must be refused")?;
-    assert!(
-        protected_refusal.contains("protected"),
-        "{protected_refusal}"
-    );
-
-    let opened = forgejo_backend
-        .open_pull_request(OpenPullRequestRequest {
-            project_id,
-            repository_id: repo_id,
-            organization_name: "acme".to_string(),
-            repository_name: "checkout".to_string(),
-            host_kind: "Forgejo".to_string(),
-            main_branch_name: "main".to_string(),
-            title: "Fix null checkout discount".to_string(),
-            description: "Guards null coupon".to_string(),
-            commit_message: "fix: guard null coupon".to_string(),
-            changes: vec![CodeFileWrite {
-                file_path: "src/discount.ts".to_string(),
-                content: "export const discount = 0;\n".to_string(),
-            }],
-        })
-        .await?;
-    assert_eq!(opened.pull_request_number, 42);
-    assert_eq!(
-        opened.pull_request_url,
-        "https://forgejo.example/acme/checkout/pulls/42"
-    );
-    assert!(opened
-        .branch_name
-        .starts_with("oneuptime-ai/fix-null-checkout-discount-"));
-    assert_eq!(
-        opened.commit_sha,
-        "cccccccccccccccccccccccccccccccccccccccc"
-    );
-
     Ok(())
 }
 

@@ -3,7 +3,7 @@
 //! - `toolbox/executor.rs` (every read/write/run-only dispatch arm, `ProjectScopedToolExecutor`,
 //!   timeout, read-only guard, `ChSelectQuery` scoping & company AI chat privacy)
 //! - `toolbox/action_tools.rs`, `data_obs_and_rules.rs`,
-//!   `rollback_and_code_writes.rs`, `clickhouse_tools.rs`, `clickhouse_analytics.rs`, `backends.rs`
+//!   `change_rollback.rs`, `clickhouse_tools.rs`, `clickhouse_analytics.rs`, `backends.rs`
 //! - `resource_telemetry.rs` (all 16 `RESOURCE_KINDS`, viewer-scoped lookups, grouped trend
 //!   truncation, `DatabaseServerEndpoint`, cloud environments, and every validation refusal)
 
@@ -17,11 +17,10 @@ use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::cloud_live_read::{CloudLiveReadOutcome, CloudLiveReadRequest, CloudLiveReader};
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
-    BranchCommitResult, ClickHouseQueryClient, CodeWriteBackend, CommitToBranchRequest,
-    HttpClickHouseQueryClient, OpenPullRequestRequest, OpenedPullRequestResult,
-    PgClickHouseToolExecutor, ProjectScopedToolExecutor, ToolCallerContext,
-    TOOL_CREATES_NOT_WIRED_MESSAGE,
+    ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor,
+    ProjectScopedToolExecutor, ToolCallerContext, TOOL_CREATES_NOT_WIRED_MESSAGE,
 };
+use ou_code_host::kind::CodeRepositoryType;
 use ou_db_ch::{compute_entity_key, key_for_host};
 use ou_db_pg::{
     InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
@@ -31,6 +30,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::code_host::{connect, Hosts};
 use crate::record_defaults::{self, told};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -117,38 +117,6 @@ impl ClickHouseQueryClient for SlowClickHouse {
     async fn query_json_rows(&self, _sql: &str) -> Result<Vec<Value>, String> {
         tokio::time::sleep(Duration::from_millis(200)).await;
         Ok(Vec::new())
-    }
-}
-
-#[derive(Debug)]
-struct StubCodeWriter;
-
-#[async_trait]
-impl CodeWriteBackend for StubCodeWriter {
-    async fn open_pull_request(
-        &self,
-        req: OpenPullRequestRequest,
-    ) -> Result<OpenedPullRequestResult, String> {
-        Ok(OpenedPullRequestResult {
-            pull_request_number: 77,
-            pull_request_url: format!(
-                "https://github.com/{}/{}/pull/77",
-                req.organization_name, req.repository_name
-            ),
-            branch_name: "ai/fix-77".to_string(),
-            commit_sha: "abc1234567890".to_string(),
-        })
-    }
-
-    async fn commit_to_branch(
-        &self,
-        req: CommitToBranchRequest,
-    ) -> Result<BranchCommitResult, String> {
-        Ok(BranchCommitResult {
-            branch_name: req.branch_name,
-            commit_sha: "abc1234567890".to_string(),
-            commit_url: None,
-        })
     }
 }
 
@@ -1209,8 +1177,7 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         Some(Arc::clone(&ch_client)),
         caller(project_id, Some(user_id), true),
     )
-    .with_record_writer(Arc::clone(&pg_service), owner.clone())
-    .with_code_writer(Arc::new(StubCodeWriter));
+    .with_record_writer(Arc::clone(&pg_service), owner.clone());
 
     let run = async |tool: &str, args: Value| told(&exec, project_id, tool, args).await;
 
@@ -1584,52 +1551,49 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
     );
 
     // 5. Code write repo resolution: 0 repos -> error; 1 repo -> auto-picked; 2 repos -> ambiguity error
-    let pr_args = args(json!({
-        "title": "Fix leak",
-        "description": "Masks token",
-        "changes": [{ "filePath": "src/a.rs", "content": "fn main() {}" }]
-    }));
-    assert!(exec
-        .execute_observability_tool(&pstr, "open_code_pull_request", &pr_args)
-        .await
-        .is_err());
-    let repo1: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug, "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName")
-           VALUES (1, $1, 'app-1', 'app-1', 'GitHub', 'acme', 'app-1', 'main') RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    let pr_ok = exec
-        .execute_observability_tool(&pstr, "open_code_pull_request", &pr_args)
-        .await?;
-    assert!(pr_ok.success);
+    // An open critical incident would freeze the project's code.
     sqlx::query(
-        r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug, "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName")
-           VALUES (1, $1, 'app-2', 'app-2', 'GitHub', 'acme', 'app-2', 'main')"#,
+        r#"UPDATE "IncidentSeverity" SET "name" = 'Minor', "slug" = "_id"::text, "order" = 2"#,
     )
-    .bind(project_id)
     .execute(&pool)
     .await?;
-    let ambig = exec
-        .execute_observability_tool(&pstr, "open_code_pull_request", &pr_args)
+    let hosts = Hosts::install(&pool, &pg_service).await?;
+    let github = hosts.on(CodeRepositoryType::GitHub);
+    let changes = json!([{ "filePath": "src/a.rs", "content": "fn main() {}" }]);
+    let pull_request = || {
+        let args = json!({
+            "title": "Fix leak",
+            "description": "Masks token",
+            "changes": changes.clone(),
+        });
+        run("open_code_pull_request", args)
+    };
+    let none = pull_request()
+        .await
+        .err()
+        .ok_or("no repository to write to")?;
+    assert!(none.contains("no connected code repository"), "{none}");
+    let repository = connect(&pool, project_id, CodeRepositoryType::GitHub).await?;
+    pull_request().await?;
+    assert_eq!(github.pull_requests().len(), 1);
+    connect(&pool, project_id, CodeRepositoryType::GitHub).await?;
+    let ambig = pull_request()
         .await
         .err()
         .ok_or("expected ambiguity error")?;
-    assert!(ambig.contains("Multiple code repositories"));
-    let commit_ok = exec
-        .execute_observability_tool(
-            &pstr,
-            "commit_code_to_branch",
-            &args(json!({
-                "repositoryId": repo1.to_string(),
-                "branchName": "fix/leak",
-                "commitMessage": "Apply fix",
-                "changes": [{ "filePath": "src/a.rs", "content": "fn main() {}" }]
-            })),
-        )
-        .await?;
-    assert!(commit_ok.success);
+    assert!(ambig.contains("several repositories"), "{ambig}");
+    github.branch("fix/leak");
+    let commit = json!({
+        "repositoryId": repository,
+        "branchName": "fix/leak",
+        "commitMessage": "Apply fix",
+        "changes": changes,
+    });
+    run("commit_code_to_branch", commit).await?;
+    assert_eq!(
+        github.text("fix/leak", "src/a.rs").as_deref(),
+        Some("fn main() {}")
+    );
 
     // 6. Analytics & feature-flag time range / comparison window validation branches
     assert!(exec
