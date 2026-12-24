@@ -2,6 +2,7 @@ use super::*;
 use crate::cloud_savings::cloud::FailureKind;
 use crate::device_management::api::{Api, Budget, Stop};
 use crate::device_management::device::Provider;
+use crate::device_management::saved_settings::changed_connection;
 use crate::device_management::transport::Transport;
 use crate::device_management::{esper, intune, settings, soti, workspace_one};
 use std::sync::Arc;
@@ -17,7 +18,7 @@ const TEST_BUDGET: Budget = Budget {
 
 struct DeviceManagementInputs {
     raw_provider: String,
-    cfg: Map<String, Value>,
+    cfg: Value,
     sec: Map<String, Value>,
 }
 
@@ -39,7 +40,7 @@ async fn resolve_device_management_inputs(
             .to_string();
         return Ok(Ok(DeviceManagementInputs {
             raw_provider,
-            cfg: incoming_cfg,
+            cfg: Value::Object(incoming_cfg),
             sec: incoming_sec,
         }));
     };
@@ -85,39 +86,32 @@ async fn resolve_device_management_inputs(
     };
     // Lock provider to the saved connection's provider whenever connectionId is given
     // (#16547): never let caller-supplied JSON override stored_provider.
-    let raw_provider = stored_provider.clone();
-    let stored_tenant_raw = str_field(&stored_cfg, "tenant");
-    let incoming_tenant_raw = str_field(&incoming_cfg, "tenant");
-    if !incoming_tenant_raw.is_empty() && !stored_tenant_raw.is_empty() {
-        let effective_provider =
-            normalize_device_management_provider(&stored_provider).unwrap_or("esper");
-        let stored_norm =
-            settings::tenant_of(effective_provider, Some(&Value::Object(stored_cfg.clone())));
-        let incoming_norm = settings::tenant_of(
-            effective_provider,
-            Some(&Value::Object(incoming_cfg.clone())),
-        );
-        let matches_stored = if !stored_norm.is_empty() && !incoming_norm.is_empty() {
-            stored_norm.eq_ignore_ascii_case(&incoming_norm)
-        } else {
-            stored_tenant_raw.eq_ignore_ascii_case(incoming_tenant_raw)
-        };
-        if !matches_stored {
-            return Ok(Err(json!({
-                "provider": effective_provider,
-                "status": "fail",
-                "failureKind": "settings",
-                "message": "A saved connection is tested with its own tenant. Create a new connection for another tenant.",
-                "tenant": if stored_norm.is_empty() { stored_tenant_raw } else { stored_norm.as_str() },
-                "durationMs": 0,
-            })));
-        }
-    }
-    Ok(Ok(DeviceManagementInputs {
-        raw_provider,
-        cfg: merge_settings_map(&stored_cfg, &incoming_cfg),
-        sec: merge_secrets_map(&stored_sec, &incoming_sec),
-    }))
+    let provider = normalize_device_management_provider(&stored_provider).unwrap_or("esper");
+    // The saved connection as it is, or what a save would store of the form.
+    let read = match incoming_cfg.is_empty() && incoming_sec.is_empty() {
+        true => Ok((Value::Object(stored_cfg.clone()), stored_sec)),
+        false => changed_connection(
+            Provider::read(provider),
+            (&stored_cfg, &stored_sec),
+            (&incoming_cfg, &incoming_sec),
+        ),
+    };
+    let stored_cfg = Value::Object(stored_cfg);
+    Ok(match read {
+        Ok((cfg, sec)) => Ok(DeviceManagementInputs {
+            raw_provider: stored_provider,
+            cfg,
+            sec,
+        }),
+        Err(message) => Err(json!({
+            "provider": provider,
+            "status": "fail",
+            "failureKind": "settings",
+            "message": message,
+            "tenant": settings::tenant_of(provider, Some(&stored_cfg)),
+            "durationMs": 0,
+        })),
+    })
 }
 
 fn failure_kind_str(kind: FailureKind) -> &'static str {
@@ -238,7 +232,7 @@ pub async fn test_device_management_connection(
         }));
     };
 
-    let cfg_value = Value::Object(inputs.cfg);
+    let cfg_value = inputs.cfg;
     let parsed_settings = match settings::read_settings(provider_str, Some(&cfg_value), &inputs.sec)
     {
         Ok(parsed) => parsed,

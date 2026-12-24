@@ -4,7 +4,7 @@ use crate::device_management::check_ins::ReadConnection;
 use crate::device_management::connected_already::assert_tenant_not_connected;
 use crate::device_management::device::Provider;
 use crate::device_management::gone;
-use crate::device_management::saved_settings::{self, signs_in_with_an_account};
+use crate::device_management::saved_settings;
 use crate::network_controller::inventory::forget_readings;
 use crate::network_controller::meraki::substring_utf16;
 use crate::network_controller::saved_settings::{
@@ -896,22 +896,20 @@ async fn check_mdm_settings_of_update(
 
     let stored = parse_json_object(current.get("config"), "stored config")?;
     let mut config = Value::Object(stored.clone());
-    let signed_in_with_an_account = signs_in_with_an_account(provider, &config);
     if update_by.data.contains_key("config") {
         let given = parse_json_object(update_by.data.get("config"), "Settings")?;
         config =
             saved_settings::changed_config(provider, &stored, &given).map_err(DbError::BadData)?;
         update_by.data.insert("config".to_string(), config.clone());
     }
-    let signs_in_as_before =
-        signs_in_with_an_account(provider, &config) == signed_in_with_an_account;
+    let signs_in_as_before = saved_settings::signs_in_as_before(provider, &stored, &config);
+    let given = parse_json_object(update_by.data.get("secrets"), "Credentials")?;
+    let kept = match signs_in_as_before {
+        true => parse_json_object(current.get("secrets"), "stored secrets")?,
+        false => Map::new(),
+    };
+    saved_settings::check_sign_in(&stored, &config, (&kept, &given)).map_err(DbError::BadData)?;
     if update_by.data.contains_key("secrets") || !signs_in_as_before {
-        let given = parse_json_object(update_by.data.get("secrets"), "Credentials")?;
-        let kept = if signs_in_as_before {
-            parse_json_object(current.get("secrets"), "stored secrets")?
-        } else {
-            Map::new()
-        };
         let secrets = saved_settings::credentials(provider, &config, &given, &kept)
             .map_err(DbError::BadData)?;
         update_by
@@ -1208,17 +1206,22 @@ impl ModelHooks for VideoCallConnectionHooks {
         let checked = if is_signed_in {
             video_calls::check_settings_after_sign_in(&provider, config)
         } else {
+            let stored_config = read(&current, "config", "Configuration")?;
             let stored = read(&current, "secrets", "Credentials")?;
             let sent = read(&update_by.data, "secrets", "Credentials")?;
-            let secrets = video_calls::merge_connection_secrets(&provider, &stored, &sent)
-                .map_err(DbError::BadData)?;
-            let checked = video_calls::check_connection_settings(&provider, config, &secrets);
-            if touches_sec {
-                update_by
-                    .data
-                    .insert("secrets".to_string(), row_to_json_string(&secrets));
-            }
-            checked
+            let changed = video_calls::changed_connection_settings(
+                &provider,
+                (&stored_config, &stored),
+                (config, &sent),
+            );
+            changed.map(|(config, secrets)| {
+                if touches_sec {
+                    update_by
+                        .data
+                        .insert("secrets".to_string(), row_to_json_string(&secrets));
+                }
+                config
+            })
         };
         let config = checked.map_err(DbError::BadData)?;
         if touches_cfg {
