@@ -47,7 +47,7 @@ use crate::toolbox::ClickHouseQueryClient;
 use super::agent_job::{self, AgentJob};
 use super::command_plan::{
     CommandPlan, CommandStepType, CommandTier, PlanCommand, PlanExecutionStatus, PolicyVerdict,
-    MAX_PLAN_COMMANDS,
+    MAX_COMMAND_TIMEOUT_MS, MAX_KUBECTL_TIMEOUT_MS, MAX_PLAN_COMMANDS, MIN_COMMAND_TIMEOUT_MS,
 };
 use super::command_policy::is_riskier_change_now;
 use super::git_ops_inspector;
@@ -1065,7 +1065,9 @@ fn command_item_schema(about_rollbacks: &str) -> Value {
             },
             "timeoutInMs": {
                 "type": "integer",
-                "description": "Optional command timeout in milliseconds (1000..300000)."
+                "description": format!(
+                    "Optional command timeout in milliseconds ({MIN_COMMAND_TIMEOUT_MS}..{MAX_COMMAND_TIMEOUT_MS}, for Kubectl at most {MAX_KUBECTL_TIMEOUT_MS})."
+                )
             }
         },
         "required": ["stepType", "command", "rationale", "expectedEffect"]
