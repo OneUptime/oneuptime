@@ -2009,19 +2009,18 @@ fn exhaustive_rbac_security_matrix() -> Result<(), Box<dyn std::error::Error>> {
         .http_status(),
         422
     );
-    // Unknown column on create & update -> 400
-    assert_eq!(
-        rbac.check_create_permission(
-            incident,
-            json!({"bogusColumn": 1}).as_object().ok_or("obj")?,
-            &owner,
-            vec![]
-        )
-        .err()
-        .ok_or("400")?
-        .http_status(),
-        400
-    );
+    // An unknown column is left out of a create, and refused in an update -> 400
+    let created = rbac.check_create_permission(
+        incident,
+        json!({"title": "t", "bogusColumn": 1})
+            .as_object()
+            .ok_or("obj")?,
+        &owner,
+        vec![],
+    )?;
+    assert_eq!(created.data.get("title"), Some(&json!("t")));
+    assert!(!created.data.contains_key("bogusColumn"));
+    assert!(created.fields_left_out.is_empty());
     assert_eq!(
         rbac.check_update_permission(
             incident,
@@ -3353,20 +3352,12 @@ fn engine_columns_write_covers_composite_filters_nested_selects_withholding_and_
         )
         .is_err());
 
-    // 5. Create & update permission refusals: multi-tenant create, unknown column, _id/tenant/server-owned on update,
+    // 5. Create & update permission refusals: multi-tenant create, _id/tenant/server-owned/unknown on update,
     //    blocked column on create & update, check_owner_only_write, is_disable_only_update, is_plan_gated_column_default.
     let mut multi = owner.clone();
     multi.is_multi_tenant_request = true;
     assert!(rbac
         .check_create_permission(monitor, &object(json!({ "name": "X" })), &multi, Vec::new())
-        .is_err());
-    assert!(rbac
-        .check_create_permission(
-            monitor,
-            &object(json!({ "totallyUnknownCol": 1 })),
-            &owner,
-            Vec::new()
-        )
         .is_err());
     assert!(rbac
         .check_update_system_columns(monitor, &object(json!({ "_id": P1 })), &owner)
