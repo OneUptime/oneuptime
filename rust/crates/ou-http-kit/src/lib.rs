@@ -2,6 +2,7 @@
 //! signing/verification and AWS Signature Version 4 kit (`ou-http-kit`).
 
 pub mod aws_sigv4;
+mod body_budget;
 pub mod client;
 pub mod cluster_key;
 pub mod content_negotiation;
@@ -22,6 +23,7 @@ pub mod webhook;
 mod webhook_allowlist;
 
 pub use aws_sigv4::{sign_aws_request, AwsSignInput};
+pub use body_budget::BodyBudget;
 pub use client::{
     backoff_delay, certificate_name_mismatch, certificate_problem, is_retryable_status,
     node_dial_order, parse_retry_after, send_pinned_request, send_pinned_request_direct,

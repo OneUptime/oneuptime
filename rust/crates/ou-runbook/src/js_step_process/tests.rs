@@ -5,16 +5,21 @@ use crate::js_step_sandbox::{
     StepUserReason,
 };
 use crate::runner_runtime::JsStepEvaluator as _;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use ou_http_kit::AllowlistEntry;
 use ou_sandbox::{
     AgentTlsOptions, BodyFailure, DnsLookup as _, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
     MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
 };
 use serde_json::json;
-use std::net::IpAddr;
+use std::io::Write as _;
+use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::AtomicUsize;
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt as _, BufReader, DuplexStream};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader, DuplexStream};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -698,6 +703,65 @@ async fn a_steps_responses_bring_back_no_more_than_a_runs_may() -> TestResult {
             )
         ]
     );
+    Ok(())
+}
+
+/// The answers of a step's calls are counted together while they are read: a hundred of ten
+/// megabytes, asked for at once, bring ten megabytes and not a thousand, whether they come as they
+/// are or packed (#17282).
+#[tokio::test]
+async fn a_steps_answers_are_counted_together_while_they_are_read() -> TestResult {
+    const MIB: usize = 1024 * 1024;
+    let zeros = vec![0; MAX_HTTP_RESPONSE_BYTES];
+    let mut packed = GzEncoder::new(Vec::new(), Compression::best());
+    packed.write_all(&zeros)?;
+    for (header, body) in [
+        ("", zeros),
+        ("content-encoding: gzip\r\n", packed.finish()?),
+    ] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let length = body.len();
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n{header}\r\n");
+        let answer = Arc::new([head.into_bytes(), body].concat());
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let answer = Arc::clone(&answer);
+                tokio::spawn(async move {
+                    let mut request = [0; 4096];
+                    let _ = socket.read(&mut request).await;
+                    let _ = socket.write_all(&answer).await;
+                });
+            }
+        });
+
+        let policy = SsrfPolicy {
+            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let bridge = Arc::new(PinnedHttpBridge::new(policy));
+        let mut calls = HttpCalls::new(bridge, Instant::now() + Duration::from_secs(60));
+        for id in 0..MAX_PENDING_HTTP_REQUESTS as u64 {
+            let request = HttpBridgeRequest {
+                url: url.clone(),
+                ..request_to("")
+            };
+            assert_eq!(calls.start(id, request), CallStart::Made);
+        }
+        let mut read = 0;
+        while let Some(end) = calls.next_end().await {
+            let CallEnd::ToAnswer(_, Ok(response)) = end else {
+                return Err(format!("not answered: {end:?}").into());
+            };
+            let failed_after = response.body_failure.as_ref().map(BodyFailure::received);
+            read += failed_after.unwrap_or(response.body.len());
+        }
+        server.abort();
+        assert!(
+            read.abs_diff(MAX_HTTP_RESPONSE_BYTES) < MIB,
+            "{header}: {read} bytes were read"
+        );
+    }
     Ok(())
 }
 
