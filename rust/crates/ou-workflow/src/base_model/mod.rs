@@ -52,6 +52,7 @@ use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::builder::passed_on_fields::SELECT_FIELDS_NAME;
 use crate::components::{
     pascal_case_to_dashes, workflow_private_record_refusal, BaseModelStore, ComponentCategory,
     ComponentDescriptor, ComponentRunOutcome, PRIVATE_RECORD_TABLES,
@@ -70,9 +71,6 @@ const LIMIT_PER_PROJECT: f64 = 10_000.0;
 
 /// How many records a step reads or writes when Limit is not a number.
 const DEFAULT_LIMIT: f64 = 10.0;
-
-/// The name of the Select argument (`SELECT_FIELDS_NAME`).
-const SELECT_FIELDS_NAME: &str = "Fields to pass on";
 
 /// What Node's `logComponentError` writes before the reason.
 const ERROR_RUNNING_COMPONENT: &str = "Error running component";
