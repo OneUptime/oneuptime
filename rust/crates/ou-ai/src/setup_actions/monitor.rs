@@ -595,6 +595,7 @@ impl SetupAction for SetUpMonitor {
             return Prepared {
                 arguments: args,
                 words: CardWords::default(),
+                not_run_without_approval: None,
             };
         };
         let mut arguments = args;
@@ -625,6 +626,7 @@ impl SetupAction for SetUpMonitor {
                 ],
                 ..CardWords::default()
             },
+            not_run_without_approval: None,
         }
     }
 
@@ -703,6 +705,7 @@ impl SetupAction for SetUpMonitor {
                 "params": { "monitorId": monitor_id.to_string() }
             })),
             card: Some(monitor_card(&plan, &monitor_name, monitor_id)),
+            record_seen: None,
         })
     }
 }

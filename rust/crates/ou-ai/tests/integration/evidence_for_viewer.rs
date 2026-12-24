@@ -326,6 +326,26 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     install_incidents_tool_reader(Arc::new(Incidents {
         monitors: vec![("Checkout API", monitors[0]), ("Billing API", monitors[1])],
     }));
+    // And two workflows, one of them labelled "checkout" too.
+    let mut workflows = Vec::new();
+    for name in ["Tell checkout", "Tell billing"] {
+        let workflow = one(
+            &pool,
+            &format!(
+                r#"INSERT INTO "Workflow" (version, "projectId", name, slug)
+                   VALUES (1, $1, '{name}', $2) RETURNING "_id""#
+            ),
+            project,
+            &format!("workflow-{}", Uuid::new_v4().simple()),
+        )
+        .await?;
+        workflows.push(workflow);
+    }
+    sqlx::query(r#"INSERT INTO "WorkflowLabel" ("workflowId", "labelId") VALUES ($1, $2)"#)
+        .bind(workflows[0])
+        .bind(checkout)
+        .execute(&pool)
+        .await?;
 
     // The incident investigated, and a private one only its owners and the admins read.
     let incident = seed_incident(&pool, project, "Checkout API 503 spike", false).await?;
@@ -341,7 +361,7 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         vec![UserPermission::allow("ProjectOwner")],
     )
     .await?;
-    // Reads every incident, and the monitors labelled "checkout".
+    // Reads every incident, and the monitors and workflows labelled "checkout".
     let pat = caller(
         &pool,
         &resolver,
@@ -349,6 +369,7 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         vec![
             UserPermission::allow("ReadProjectIncident"),
             labelled("ReadProjectMonitor"),
+            labelled("ReadWorkflow"),
         ],
     )
     .await?;
@@ -407,6 +428,7 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         ),
         ("C5", "who_is_told", json!({ "monitor": "Checkout API" })),
         ("C6", "who_is_told", json!({ "monitor": "Billing API" })),
+        ("C7", "query_workflows", json!({})),
     ];
     for (sequence, (citation, tool, arguments)) in (1_i32..).zip(calls) {
         sqlx::query(
@@ -466,12 +488,23 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     assert_eq!(rows["toolName"], json!("query_monitors"));
     assert_eq!(rows["isTruncated"], json!(false));
 
+    // The workflows, which are told in words, are read as the viewer too.
+    for (viewer, count, reads_billing) in [(&owner, 2, true), (&pat, 1, false)] {
+        let (status, rows) = post(&app, viewer, evidence("C7")).await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let text = rows["text"].as_str().ok_or("the evidence has no text")?;
+        assert!(text.contains("name=Tell checkout"), "{text}");
+        assert_eq!(text.contains("Tell billing"), reads_billing, "{text}");
+        assert_eq!(rows["rowCount"], json!(count));
+    }
+
     // Who may not read monitors, or is blocked from some, is refused the tool in Node's words.
     for (viewer, citation, tool) in [
         (&ines, "C1", "query_monitors"),
         (&bea, "C1", "query_monitors"),
         (&ines, "C3", "search_logs"),
         (&ines, "C2", "get_setup_health"),
+        (&ines, "C7", "query_workflows"),
     ] {
         let (status, answer) = post(&app, viewer, evidence(citation)).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
