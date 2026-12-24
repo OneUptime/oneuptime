@@ -966,10 +966,20 @@ fn section(heading: &str, details: &[MarkdownText]) -> Option<MarkdownText> {
     ))
 }
 
+/// The sections that say something, one below the other.
+fn joined<const N: usize>(sections: [Option<MarkdownText>; N]) -> Option<MarkdownText> {
+    let sections: Vec<MarkdownText> = sections.into_iter().flatten().collect();
+    if sections.is_empty() {
+        return None;
+    }
+    let args: Vec<MarkdownArg<'_>> = sections.iter().map(MarkdownArg::Markdown).collect();
+    Some(FeedMarkdown::join(&args, "\n"))
+}
+
 /// What the root cause says of the request and the response
-/// (`buildRootCauseContext`). Preserves byte-for-byte parity for HTTP/Ping/IP/Port/SSL
+/// (`buildRootCauseContext`). Preserves byte-for-byte parity for HTTP/Ping/IP/Port/SSL/NTP
 /// request monitors and adds rich per-type evidence (metric name, unit, series,
-/// probe, device, database, DNS, NTP, status page, server, probe status) for all
+/// probe, device, database, DNS, status page, server, probe status) for all
 /// other monitor types (`#14433` Finding 3).
 pub fn request_context(
     monitor: JudgedMonitor<'_>,
@@ -986,6 +996,7 @@ pub fn request_context(
             | "SSL Certificate"
             | "Synthetic Monitor"
             | "Custom JavaScript Code"
+            | monitor_type::NTP
     ) {
         if let Some(rich) = rich_non_request_context(monitor, step, response) {
             return Some(rich);
@@ -1024,6 +1035,10 @@ pub fn request_context(
         .get("totalAttempts")
         .filter(|value| !value.is_null());
     snapshot.extend(attempts.map(|value| detail("- Attempts: ", &js_string(value))));
+    let time_server = response
+        .get("ntpResponse")
+        .filter(|ntp| ntp.get("isOnline") == Some(&Value::Bool(true)));
+    snapshot.extend(time_server.into_iter().flat_map(time_server::facts));
 
     let mut failure = Vec::new();
     let failed = response
@@ -1041,23 +1056,65 @@ pub fn request_context(
         failure.extend(value.map(|value| detail(label, &js_string(value))));
     }
 
-    let sections: Vec<MarkdownText> = [
+    joined([
         section("**Request Details**\n", &request),
         section("\n\n**Response Snapshot**\n", &snapshot),
         section("\n\n**Request Failed Details**\n", &failure),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if sections.is_empty() {
-        return None;
+    ])
+}
+
+/// What the check of a network device measured: its walk's time, its ping
+/// (`getNetworkDevicePingResponseDetails`) and whether the walk timed out.
+fn network_device_snapshot(response: &Value) -> Vec<MarkdownText> {
+    let mut lines = Vec::new();
+    if let Some(time) = number_at(response, "/responseTimeInMs") {
+        let walked = response.get("snmpResponse").is_some_and(Value::is_object);
+        let label = if walked {
+            "- SNMP Response Time: "
+        } else {
+            "- Response Time: "
+        };
+        lines.push(detail(label, &format_milliseconds(time)));
     }
-    let args: Vec<MarkdownArg<'_>> = sections.iter().map(MarkdownArg::Markdown).collect();
-    Some(FeedMarkdown::join(&args, "\n"))
+    if let Some(ping) = response.get("pingResponse").filter(|ping| ping.is_object()) {
+        let loss = number_at(ping, "/packetLossPercent");
+        let reachable = ping
+            .get("isReachable")
+            .and_then(Value::as_bool)
+            .unwrap_or(loss.is_some_and(|loss| loss < 100.0));
+        let verdict = if reachable {
+            "Reachable"
+        } else {
+            "Unreachable"
+        };
+        lines.push(detail("- ICMP Reachability: ", verdict));
+        if let Some(time) = number_at(ping, "/avgRoundTripTimeInMs") {
+            lines.push(detail("- ICMP Response Time: ", &format_milliseconds(time)));
+        }
+        if let Some(loss) = loss {
+            let loss = js_number((loss * 100.0).round() / 100.0);
+            lines.push(detail("- Packet Loss: ", &format!("{loss}%")));
+        }
+        // The poll's own cause stands on a line of its own.
+        let ping_error = text_at(ping, "failureCause")
+            .filter(|cause| Some(*cause) != text_at(response, "failureCause"));
+        lines.extend(ping_error.map(|cause| detail("- Ping Error: ", cause)));
+    }
+    if let Some(timed_out) = response.get("isTimeout").and_then(Value::as_bool) {
+        let timed_out = if timed_out { "Yes" } else { "No" };
+        lines.push(detail("- Timed Out: ", timed_out));
+    }
+    lines
+}
+
+/// The text of `key`, trimmed, unless it says nothing.
+fn text_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    let text = value.get(key).and_then(Value::as_str)?.trim();
+    (!text.is_empty()).then_some(text)
 }
 
 /// Rich per-type root-cause context for Metrics/Infra, Network Device, Server,
-/// Database, SQL Query, DNS/DNSSEC/Domain/NTP, External Status Page, Probe Status,
+/// Database, SQL Query, DNS/DNSSEC/Domain, External Status Page, Probe Status,
 /// Incoming Request/Email, and Logs/Traces/Exceptions (`#14433` Finding 3).
 fn rich_non_request_context(
     monitor: JudgedMonitor<'_>,
@@ -1191,7 +1248,13 @@ fn rich_non_request_context(
             {
                 details.push(detail("- Trap Interface: ", trap_iface));
             }
-            section("**Network Device Context**\n", &details)
+            joined([
+                section("**Network Device Context**\n", &details),
+                section(
+                    "\n\n**Response Snapshot**\n",
+                    &network_device_snapshot(response),
+                ),
+            ])
         }
         monitor_type::SERVER => {
             if let Some(host) = response
@@ -1257,27 +1320,17 @@ fn rich_non_request_context(
             }
             section("**Database Context**\n", &details)
         }
-        monitor_type::DNS | monitor_type::DNSSEC | monitor_type::DOMAIN | monitor_type::NTP => {
+        monitor_type::DNS | monitor_type::DNSSEC | monitor_type::DOMAIN => {
             let sub = response
                 .get("dnsResponse")
                 .or_else(|| response.get("dnssecResponse"))
-                .or_else(|| response.get("domainResponse"))
-                .or_else(|| response.get("ntpResponse"));
+                .or_else(|| response.get("domainResponse"));
             if let Some(dom) = sub
-                .and_then(|o| o.get("domainName").or_else(|| o.get("serverAddress")))
+                .and_then(|o| o.get("domainName"))
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
                 details.push(detail("- Target: ", dom));
-            }
-            if let Some(offset) = sub
-                .and_then(|o| o.get("clockOffsetInMs"))
-                .and_then(Value::as_f64)
-            {
-                details.push(detail("- Clock Offset: ", &format!("{offset:.2} ms")));
-            }
-            if let Some(stratum) = sub.and_then(|o| o.get("stratum")).and_then(Value::as_u64) {
-                details.push(detail("- Stratum: ", &stratum.to_string()));
             }
             if let Some(days) = sub
                 .and_then(|o| o.get("daysUntilSignatureExpiry"))
@@ -1501,6 +1554,7 @@ pub async fn judge_incoming_request_filter_with_coverage(
 mod async_eval;
 mod over_time;
 mod per_series;
+mod time_server;
 
 pub(crate) use async_eval::judge_step_async_read_only;
 use async_eval::*;

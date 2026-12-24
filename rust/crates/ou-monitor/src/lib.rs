@@ -61,6 +61,7 @@ pub mod monitor_log;
 pub mod monitor_metrics;
 mod monitor_sweep;
 pub mod network_device_hydration;
+mod network_device_ping;
 pub mod network_device_stale;
 pub mod network_device_walk;
 mod platform_metric_units;

@@ -10,7 +10,7 @@
 
 use crate::criteria::{
     convert_to_number, filter_type, heartbeat_minutes, js_number, judged_on_the_check,
-    minutes_between, JudgedMonitor, NotJudged,
+    minutes_between, text_at, time_server, JudgedMonitor, NotJudged,
 };
 use crate::infra_scoping::aggregation_bucket_seconds;
 use crate::json::{items, truthy};
@@ -887,6 +887,14 @@ fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<
 // 3. NTP
 // ============================================================================
 
+/// What was found, and what the check says of it (`NtpMonitorCriteria.withDetail`).
+fn with_detail(found: Option<String>, said: Option<&str>) -> Option<String> {
+    found.map(|found| match said {
+        Some(said) => format!("{found} {said}"),
+        None => found,
+    })
+}
+
 fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
@@ -898,9 +906,14 @@ fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
         .or_else(|| response.get("isOnline").and_then(Value::as_bool));
 
     let is_answered = is_online.unwrap_or(false);
+    let cause = ntp.and_then(|ntp| text_at(ntp, "failureCause"));
 
     match check_on {
-        extra_check_on::NTP_IS_ONLINE | "Is Online" => cmp_bool(check_on, is_online, ft),
+        extra_check_on::NTP_IS_ONLINE | "Is Online" => {
+            let cause = cause.or_else(|| text_at(response, "failureCause"));
+            let cause = cause.filter(|_| !is_answered);
+            with_detail(cmp_bool(check_on, is_online, ft), cause)
+        }
         // Matches `NtpMonitorCriteria.ts`: synchronization, stratum, offset, dispersion, and
         // response time are judged only when the NTP server answered (`isAnswered`).
         extra_check_on::NTP_IS_SYNCHRONIZED => {
@@ -910,7 +923,8 @@ fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
             let sync = ntp
                 .and_then(|n| n.get("isSynchronized"))
                 .and_then(Value::as_bool);
-            cmp_bool(check_on, sync, ft)
+            let cause = cause.filter(|_| sync == Some(false));
+            with_detail(cmp_bool(check_on, sync, ft), cause)
         }
         extra_check_on::NTP_STRATUM => {
             if !is_answered {
@@ -919,7 +933,11 @@ fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
             let raw = ntp.and_then(|n| n.get("stratum")).and_then(Value::as_f64)?;
             // Effective stratum: kiss-o'-death 0 counts as 16 (matching NtpMonitorUtil.getEffectiveStratum).
             let effective = if raw == 0.0 { 16.0 } else { raw };
-            cmp_num(check_on, Some(effective), parse_float(threshold), ft)
+            let words = ntp
+                .and_then(time_server::stratum)
+                .map(|stratum| format!("Stratum {stratum}."));
+            let met = cmp_num(check_on, Some(effective), parse_float(threshold), ft);
+            with_detail(met, words.as_deref())
         }
         extra_check_on::NTP_CLOCK_OFFSET => {
             if !is_answered {
@@ -927,9 +945,10 @@ fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
             }
             let offset = ntp
                 .and_then(|n| n.get("clockOffsetInMs"))
-                .and_then(Value::as_f64)
-                .map(f64::abs);
-            cmp_num(check_on, offset, parse_float(threshold), ft)
+                .and_then(Value::as_f64)?;
+            let words = time_server::clock_offset(offset);
+            let met = cmp_num(check_on, Some(offset.abs()), parse_float(threshold), ft);
+            with_detail(met, Some(&format!("The server's clock is {words}.")))
         }
         extra_check_on::NTP_RESPONSE_TIME | "Response Time (in ms)" => {
             if !is_answered {
