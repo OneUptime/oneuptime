@@ -13,7 +13,7 @@ use ou_db_ch::MAX_WILDCARD_PATTERNS;
 use ou_telemetry::scrub_built_in_patterns::BuiltInFinder;
 use ou_telemetry::{canonicalize_ip, scrub_hash_token};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -119,54 +119,55 @@ pub fn holds_any_scrubbed_address(texts: &[String]) -> bool {
     texts.iter().any(|t| !scrubbed_addresses(t).is_empty())
 }
 
-/// Queries PostgreSQL (`LogScrubRule` and `TraceScrubRule`) to determine whether
-/// `project_id` has an active IP Address Hash scrub rule for `signal`
+/// Whether `project_id` has an IP Address scrub rule that hashes what `signal` holds: one that is
+/// switched off counts, for the records it hashed keep their tokens.
+pub async fn hashes_addresses(
+    pool: &PgPool,
+    project_id: Uuid,
+    signal: HashedAddressSignal,
+) -> Result<bool, sqlx::Error> {
+    let tables: &[&str] = match signal {
+        HashedAddressSignal::Logs => &["LogScrubRule"],
+        HashedAddressSignal::Traces => &["TraceScrubRule"],
+        HashedAddressSignal::Exceptions => &["LogScrubRule", "TraceScrubRule"],
+    };
+    for table in tables {
+        let statement = format!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "{table}"
+                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                     AND "patternType" = 'ipAddress' AND "scrubAction" = 'hash')"#
+        );
+        let has_rule: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
+            .bind(project_id)
+            .fetch_one(pool)
+            .await?;
+        if has_rule {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The same for a search, which finds what it found before when the rules cannot be read
 /// (`HashedAddressSearch.isHashingAddresses`).
 pub async fn project_is_hashing_addresses(
     pg_pool: Option<&PgPool>,
     project_id: &str,
     signal: HashedAddressSignal,
 ) -> bool {
-    let Some(pool) = pg_pool else {
+    let (Some(pool), Ok(id)) = (pg_pool, Uuid::parse_str(project_id.trim())) else {
         return false;
     };
-    let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
-        return false;
-    };
-
-    let check_table = |table: &'static str| async move {
-        let sql = format!(
-            r#"SELECT COUNT(*)::BIGINT AS cnt FROM "{table}"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "patternType" = 'ipAddress'
-                 AND "scrubAction" = 'hash'"#
+    let is_hashing = hashes_addresses(pool, id, signal).await;
+    is_hashing.unwrap_or_else(|error| {
+        tracing::debug!(
+            %error,
+            project_id,
+            "HashedAddressSearch: could not read scrub rules"
         );
-        match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(project_uuid)
-            .fetch_one(pool)
-            .await
-        {
-            Ok(row) => row.try_get::<i64, _>("cnt").unwrap_or(0) > 0,
-            Err(err) => {
-                tracing::debug!(
-                    error = %err,
-                    table,
-                    project_id,
-                    "HashedAddressSearch: could not read scrub rules"
-                );
-                false
-            }
-        }
-    };
-
-    match signal {
-        HashedAddressSignal::Logs => check_table("LogScrubRule").await,
-        HashedAddressSignal::Traces => check_table("TraceScrubRule").await,
-        HashedAddressSignal::Exceptions => {
-            check_table("LogScrubRule").await || check_table("TraceScrubRule").await
-        }
-    }
+        false
+    })
 }
 
 /// Extracts all candidate search texts from a query map on the signal's scrubbed fields
