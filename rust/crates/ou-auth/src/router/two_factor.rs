@@ -184,11 +184,20 @@ pub(super) async fn handle_verify_backup_code(
     // Spend any carried sign-in link BEFORE burning a one-time backup code (#14490).
     spend_link_carried(&state, &mut user, data).await?;
     let presented_hash = hash_backup_code(code, &user.id, &state.config.encryption_secret);
+    // Its owner is told that it signed somebody in, from where, and how many are left.
+    let used = |left: &usize| {
+        let event = AccountSecurityEvent::BackupCodeUsed {
+            remaining: *left,
+            used_for: BackupCodeUse::SignIn,
+        };
+        security_mail(&user.email, &user, event, &meta.origin)
+    };
+    let told = |left: &usize| state.mailer.job_of(&used(left));
     let spent = state
         .store
-        .consume_backup_code(&user.id, &presented_hash)
+        .spend_backup_code(&user.id, &presented_hash, &told)
         .await;
-    if !matches!(spent, Ok(true)) {
+    let Ok(Some(spent)) = spent else {
         tell_owner_of_wrong_codes(&state, &user, in_a_row, data, &meta.origin).await;
         spent?;
         let reason = SignInFailureReason::WrongBackupCode;
@@ -197,40 +206,17 @@ pub(super) async fn handle_verify_backup_code(
         return Err(AuthError::BadData(
             TWO_FACTOR_WRONG_BACKUP_CODE_MESSAGE.to_string(),
         ));
-    }
+    };
     // The code is gone for good: nothing from here on may fail the sign-in
     // it bought but the session itself.
-    tell_owner_of_backup_code_used(&state, &user, &meta.origin);
+    if let Some(left) = spent.left {
+        send_unless_queued(&state, used(&left));
+    }
     finish_second_step(&state, &mut user).await;
     let device = extract_device_info(&headers, Some(&body));
     let sign_in =
         SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::BackupCode);
     sign_in_answer(&state, &user, &headers, &meta, device, sign_in, None).await
-}
-
-/// Emails `user` that one of their backup codes signed somebody in from
-/// `origin`, and how many are left, after the answer.
-pub(super) fn tell_owner_of_backup_code_used(
-    state: &Arc<IdentityAppState>,
-    user: &UserRecord,
-    origin: &RequestOrigin,
-) {
-    let (state, user, origin) = (Arc::clone(state), user.clone(), origin.clone());
-    let after_answer = state.after_answer.clone();
-    after_answer.run(async move {
-        match state.store.count_unused_backup_codes(&user.id).await {
-            Ok(remaining) => {
-                let event = AccountSecurityEvent::BackupCodeUsed {
-                    remaining,
-                    used_for: BackupCodeUse::SignIn,
-                };
-                tell_owner(&state, &user, event, &origin);
-            }
-            Err(error) => {
-                tracing::error!(%error, "Backup codes could not be counted, so their owner was not told that one was used.");
-            }
-        }
-    });
 }
 
 pub(super) async fn handle_security_key_sign_in_options(
