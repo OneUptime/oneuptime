@@ -19,7 +19,7 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
@@ -105,6 +105,9 @@ impl CheckTarget {
             "External Status Page" => text("/externalStatusPageMonitor/statusPageUrl")
                 .into_iter()
                 .collect(),
+            "Synthetic Monitor" | "Custom JavaScript Code" => {
+                text("/customCode").map_or_else(Vec::new, |script| addresses_in(&script))
+            }
             _ => Vec::new(),
         };
         let mut hosts: Vec<String> = Vec::new();
@@ -122,6 +125,39 @@ impl CheckTarget {
             is_always_public: monitor_type == "Domain",
         }
     }
+}
+
+/// The addresses written in `script`: the web addresses, and every IPv4 address. None when the
+/// script puts a web address together as it runs (`https://${host}/`): nobody can tell from its
+/// text where that leads.
+fn addresses_in(script: &str) -> Vec<String> {
+    let mut addresses: Vec<String> = script
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .filter(|word| word.parse::<Ipv4Addr>().is_ok())
+        .map(str::to_string)
+        .collect();
+    let mut parts = script.split("://");
+    let mut before = parts.next().unwrap_or_default();
+    for after in parts {
+        let scheme = before
+            .rsplit(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or_default();
+        before = after;
+        if !["http", "https", "ws", "wss"].contains(&scheme.to_ascii_lowercase().as_str()) {
+            continue;
+        }
+        let host = after
+            .split(|c: char| c.is_whitespace() || "/?#\"'`\\<>(),;".contains(c))
+            .next()
+            .unwrap_or_default();
+        let address = format!("https://{host}");
+        if host.contains(['$', '{']) || host_of(&address).is_none() {
+            return Vec::new();
+        }
+        addresses.push(address);
+    }
+    addresses
 }
 
 /// The host `destination` names, lower-cased, without brackets or a final dot (`getHost`).
@@ -482,6 +518,37 @@ mod tests {
             json!({ "monitorDestination": "https://a.example/" }),
         );
         assert!(!manual.is_always_public && manual.hosts.is_empty());
+    }
+
+    #[test]
+    fn a_script_checks_the_addresses_written_in_it() {
+        for (script, hosts) in [
+            (
+                "await page.goto('https://www.example.com/login');\n\
+                 await axios.get(\"HTTP://api.example.com:8443?a=1\");\n\
+                 new WebSocket(`wss://live.example.com`); // https://www.example.com",
+                vec!["www.example.com", "api.example.com", "live.example.com"],
+            ),
+            (
+                "http.request({ host: '10.0.0.5' }); // As https://www.example.com.",
+                vec!["10.0.0.5", "www.example.com"],
+            ),
+            ("await axios.get('http://intranet/')", vec!["intranet"]),
+            // Put together as the script runs.
+            (
+                "axios.get('https://www.example.com'); axios.get(`https://${host}/`)",
+                vec![],
+            ),
+            ("axios.get('https://' + host)", vec![]),
+            ("return { data: 1.5, page: 'mailto://nobody' };", vec![]),
+        ] {
+            for monitor_type in ["Synthetic Monitor", "Custom JavaScript Code"] {
+                let step = json!({ "customCode": script });
+                let target = CheckTarget::of("m", monitor_type, &step);
+                assert_eq!(target.hosts, hosts, "{script}");
+                assert!(!target.is_always_public);
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
