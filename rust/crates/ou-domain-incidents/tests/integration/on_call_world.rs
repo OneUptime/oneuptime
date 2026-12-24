@@ -225,7 +225,15 @@ pub(crate) struct Mailbox {
     pub(crate) mail_service: Arc<RwLock<()>>,
     /// How many messages the mail service was handed and has not answered yet.
     in_hand: Arc<AtomicUsize>,
+    /// Held for writing, the mail service takes each message and does not say so.
+    pub(crate) receipts: Arc<RwLock<()>>,
+    /// While it is set, the mail service takes no message and answers this.
+    refusal: Arc<Mutex<Option<Refusal>>>,
+    refused: Arc<AtomicUsize>,
 }
+
+/// What a mail service says when it does not take a message.
+pub(crate) type Refusal = fn() -> EmailError;
 
 impl Mailbox {
     /// Whom each email went to, by the part of the address before the "@", and its subject.
@@ -243,6 +251,25 @@ impl Mailbox {
     /// How many messages the mail service was handed and has not answered yet.
     pub(crate) fn in_hand(&self) -> usize {
         self.in_hand.load(Ordering::SeqCst)
+    }
+
+    /// Has the mail service refuse every message with `refusal`, or take them again.
+    pub(crate) fn refuse(&self, refusal: Option<Refusal>) {
+        *self.refusal.lock() = refusal;
+    }
+
+    /// How many messages it refused.
+    pub(crate) fn refused(&self) -> usize {
+        self.refused.load(Ordering::SeqCst)
+    }
+
+    /// What the emails to `person` say.
+    pub(crate) fn read_by(&self, person: &str) -> Vec<String> {
+        let sent = self.sent.lock();
+        let theirs = sent
+            .iter()
+            .filter(|mail| mail.to.split('@').next() == Some(person));
+        theirs.map(|mail| mail.html.clone()).collect()
     }
 
     /// Whom each email went to.
@@ -264,7 +291,13 @@ impl MailTransport for Post {
         self.0.in_hand.fetch_add(1, Ordering::SeqCst);
         let _answers = self.0.mail_service.read().await;
         self.0.in_hand.fetch_sub(1, Ordering::SeqCst);
+        let refusal = *self.0.refusal.lock();
+        if let Some(refusal) = refusal {
+            self.0.refused.fetch_add(1, Ordering::SeqCst);
+            return Err(refusal());
+        }
         self.0.sent.lock().push(message.clone());
+        let _receipt = self.0.receipts.read().await;
         Ok(Some("mock-msg-id".to_string()))
     }
 }

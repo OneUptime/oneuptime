@@ -885,7 +885,7 @@ async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -
     let run = w.start().await?;
     let (_, line) = w.notification_of(&run, ADA).await?;
     let now = Utc::now();
-    // An SMS still Sending twenty minutes after it was written: its result never came back.
+    // An SMS still Sending when the day in which it is sent again is over.
     let stuck = insert_notification(
         &w.pool,
         &run,
@@ -893,7 +893,7 @@ async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -
         ADA,
         SMS,
         "Sending",
-        now - Duration::minutes(20),
+        now - Duration::minutes(25 * 60 + 30),
     )
     .await?;
     // One still Sending from two days ago, which a check that did not run left behind.
@@ -907,7 +907,7 @@ async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -
         now - Duration::hours(48),
     )
     .await?;
-    // One written a minute ago, still on its way.
+    // One written two hours ago, which is sent again.
     let fresh = insert_notification(
         &w.pool,
         &run,
@@ -915,7 +915,7 @@ async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -
         ADA,
         SMS,
         "Sending",
-        now - Duration::minutes(1),
+        now - Duration::hours(2),
     )
     .await?;
     let before = w.feed().await?.len();

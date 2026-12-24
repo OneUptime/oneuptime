@@ -5,8 +5,8 @@
 //! The alerts linked to an incident follow it here too, once somebody moved it.
 //!
 //! A server that stops waits for them ([`finish`]). A notification it cannot wait for stays
-//! "Sending", and `UserOnCallLogTimeline:SettleStuckNotifications` says that it may not have been
-//! sent.
+//! "Sending", and the job that runs every minute sends it again, here or on another server
+//! (`policy_runs::user_on_call_pending`).
 
 use crate::live_notifications::DispatchChannel;
 use ou_runtime::job_places::JobPlaces;

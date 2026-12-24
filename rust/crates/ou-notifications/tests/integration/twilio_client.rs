@@ -265,7 +265,7 @@ async fn never_reached_twilio_gives_up_as_a_transport_error() -> TestResult {
         .await
         .err()
         .ok_or("refused")?;
-    assert!(matches!(error, TelephonyError::Transport(_)));
+    assert!(matches!(error, TelephonyError::NotReached(_)));
     assert!(
         started.elapsed() >= Duration::from_millis(300),
         "tried three times"

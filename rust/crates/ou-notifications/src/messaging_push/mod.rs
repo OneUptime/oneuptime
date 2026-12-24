@@ -106,7 +106,10 @@ pub enum MessagingError {
     /// Cryptographic encryption/decryption/signing failure.
     #[error("crypto error: {0}")]
     Crypto(String),
-    /// Network or HTTP transport error.
+    /// Whoever was to take it was not reached: nothing went out.
+    #[error("messaging transport error: {0}")]
+    NotReached(String),
+    /// A request went out and got no answer, or not a whole one: it may have been taken.
     #[error("messaging transport error: {0}")]
     Transport(String),
 }
@@ -141,9 +144,18 @@ pub fn telegram_failure_reason(error: &MessagingError) -> Option<String> {
     }
 }
 
-/// A request's transport failure, as [`MessagingError::Transport`].
+/// A request's transport failure.
 fn transport_error(error: reqwest::Error) -> MessagingError {
-    MessagingError::Transport(error.to_string())
+    unanswered(&error, error.to_string())
+}
+
+/// What a request that failed with `error` is told as, in these `words`.
+fn unanswered(error: &reqwest::Error, words: String) -> MessagingError {
+    if error.is_connect() {
+        MessagingError::NotReached(words)
+    } else {
+        MessagingError::Transport(words)
+    }
 }
 
 /// A failure of the ECDH, HKDF, AES-128-GCM or RNG primitives behind RFC 8291.
@@ -338,9 +350,7 @@ impl TelegramClient {
             .never_reached_retry
             .send(&|| self.client.post(&url).json(&payload))
             .await
-            .map_err(|e| {
-                MessagingError::Transport(scrub_telegram_bot_token(&e.to_string(), bot_token))
-            })?;
+            .map_err(|e| unanswered(&e, scrub_telegram_bot_token(&e.to_string(), bot_token)))?;
         let status = resp.status();
         let body_text = resp.text().await.unwrap_or_default();
         let parsed: Value = serde_json::from_str(&scrub_telegram_bot_token(&body_text, bot_token))

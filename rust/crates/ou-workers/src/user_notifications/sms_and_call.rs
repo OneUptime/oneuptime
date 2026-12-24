@@ -80,24 +80,16 @@ pub(super) struct CallLogEntry<'a> {
 /// project's own is used for instead, when it has one.
 type OwnSender = Result<Sender, Option<PassedOver>>;
 
-/// Why nothing is sent when the project's settings could not be read.
-fn could_not_verify(is_call: bool, error: &sqlx::Error) -> String {
-    let what = if is_call { "call" } else { "SMS" };
-    clip_text(
-        &format!("Could not verify project {what} settings: {error}"),
-        MAX_STATUS_MSG_LEN,
-    )
-}
-
-/// A message that was handed to no provider.
-fn unsent(log_status: &str, why: String) -> ChannelDeliveryOutcome {
-    ChannelDeliveryOutcome {
-        sent: false,
-        log_status: log_status.to_owned(),
-        status_message: why,
-        provider_id: None,
-        cost_cents: 0,
-    }
+/// Why nothing is sent on `channel` while the project's settings cannot be read.
+fn could_not_verify(channel: PaidMessagingChannel, error: &sqlx::Error) -> NotSent {
+    let what = match channel {
+        PaidMessagingChannel::Sms => "SMS",
+        PaidMessagingChannel::Call => "call",
+        PaidMessagingChannel::WhatsApp => "WhatsApp",
+        PaidMessagingChannel::Telegram => "Telegram",
+    };
+    let why = format!("Could not verify project {what} settings: {error}");
+    NotSent::for_now(clip_text(&why, MAX_STATUS_MSG_LEN))
 }
 
 /// The log reports about a message name it by, with the token that lets them in.
@@ -123,6 +115,10 @@ impl ChannelDispatcher {
             .send_sms_measured(to_number, sms_text, about, &mut delivery)
             .await;
         delivery.end_as_sent(outcome.sent);
+        // How its page stands is written of one that was taken already.
+        if !outcome.sent {
+            self.tell_page(about, &outcome).await;
+        }
         outcome
     }
 
@@ -136,9 +132,9 @@ impl ChannelDispatcher {
         let logged_text = redact_subscription_credentials(sms_text);
         let own = match self.own_sender(to_number, false, about).await {
             Ok(own) => own,
-            Err(why) => {
+            Err(not_sent) => {
                 return self
-                    .sms_without_sender(to_number, &logged_text, why, about)
+                    .unsent_sms(to_number, &logged_text, "Error", not_sent, about)
                     .await
             }
         };
@@ -147,25 +143,21 @@ impl ChannelDispatcher {
         let cost_cents = self.costs.sms_cost_cents(to_number, sms_text);
         let should_charge = self.billing_enabled && own.is_err();
 
-        if let Some(blocked) = self
-            .check_sms_project_gate(
-                to_number,
-                &logged_text,
-                cost_cents,
-                should_charge,
-                about,
-                delivery,
-            )
+        let channel = PaidMessagingChannel::Sms;
+        if let Some((log_status, not_sent)) = self
+            .held_for_project(channel, cost_cents, should_charge, about, delivery)
             .await
         {
-            return blocked;
+            return self
+                .unsent_sms(to_number, &logged_text, log_status, not_sent, about)
+                .await;
         }
 
         let sender = match self.own_or_servers(own, to_number, false).await {
             Ok(sender) => sender,
-            Err(why) => {
+            Err(not_sent) => {
                 return self
-                    .sms_without_sender(to_number, &logged_text, why, about)
+                    .unsent_sms(to_number, &logged_text, "Error", not_sent, about)
                     .await
             }
         };
@@ -226,7 +218,7 @@ impl ChannelDispatcher {
         to: &str,
         is_call: bool,
         about: &NotificationAbout,
-    ) -> Result<OwnSender, String> {
+    ) -> Result<OwnSender, NotSent> {
         // A status page's subscriber is texted through the page's own config or the server's:
         // the project's default is not looked for.
         let named = about.project_call_sms_config_id;
@@ -237,7 +229,14 @@ impl ChannelDispatcher {
         let own = self
             .load_project_call_sms_config(project_id, named, is_call)
             .await
-            .map_err(|error| could_not_verify(is_call, &error))?;
+            .map_err(|error| {
+                let channel = if is_call {
+                    PaidMessagingChannel::Call
+                } else {
+                    PaidMessagingChannel::Sms
+                };
+                could_not_verify(channel, &error)
+            })?;
         let Some(own) = own else {
             return Ok(Err(None));
         };
@@ -247,7 +246,7 @@ impl ChannelDispatcher {
         };
         match own.sender(to, is_call) {
             Ok(Some(sender)) => Ok(Ok(sender)),
-            Err(why) if named.is_some() => Err(why),
+            Err(why) if named.is_some() => Err(NotSent::for_good(why)),
             Ok(None) | Err(_) => Ok(Err(Some(passed_over))),
         }
     }
@@ -258,7 +257,7 @@ impl ChannelDispatcher {
         own: OwnSender,
         to: &str,
         is_call: bool,
-    ) -> Result<Sender, String> {
+    ) -> Result<Sender, NotSent> {
         let passed_over = match own {
             Ok(sender) => return Ok(sender),
             Err(passed_over) => passed_over,
@@ -266,28 +265,12 @@ impl ChannelDispatcher {
         ServerTelephonyConfig::read(&self.pool, &self.env)
             .await
             .map_err(|error| {
-                format!("Could not read this server's SMS and call settings: {error}")
+                NotSent::for_now(format!(
+                    "Could not read this server's SMS and call settings: {error}"
+                ))
             })?
             .sender(to, is_call, passed_over)
-    }
-
-    /// An SMS nothing sends, and why, which its page says too.
-    async fn sms_without_sender(
-        &self,
-        to_number: &str,
-        logged_text: &str,
-        why: String,
-        about: &NotificationAbout,
-    ) -> ChannelDeliveryOutcome {
-        self.page_failed(&why, about).await;
-        self.unsent_sms(to_number, logged_text, "Error", why, about)
-            .await
-    }
-
-    async fn page_failed(&self, why: &str, about: &NotificationAbout) {
-        if let Some(timeline_id) = about.user_on_call_log_timeline_id {
-            let _ = self.record_send_result(timeline_id, "Error", why).await;
-        }
+            .map_err(NotSent::for_good)
     }
 
     /// Logs an SMS that was handed to no provider.
@@ -296,7 +279,7 @@ impl ChannelDispatcher {
         to_number: &str,
         logged_text: &str,
         log_status: &str,
-        why: String,
+        not_sent: NotSent,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         let entry = SmsLogEntry {
@@ -304,7 +287,7 @@ impl ChannelDispatcher {
             from_number: None,
             sms_text: logged_text,
             status: log_status,
-            status_message: &why,
+            status_message: &not_sent.why,
             cost_cents: 0,
             callback_token: None,
             provider_type: None,
@@ -312,9 +295,9 @@ impl ChannelDispatcher {
             attempts: 0,
         };
         if let Err(error) = self.insert_sms_log(&entry, about).await {
-            tracing::warn!(%error, "Could not log an SMS that was not sent: {why}");
+            tracing::warn!(%error, "Could not log an SMS that was not sent: {}", not_sent.why);
         }
-        unsent(log_status, why)
+        ChannelDeliveryOutcome::unsent(log_status, not_sent)
     }
 
     /// The same for a call.
@@ -323,7 +306,7 @@ impl ChannelDispatcher {
         to_number: &str,
         call_data: &Value,
         log_status: &str,
-        why: String,
+        not_sent: NotSent,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         let entry = CallLogEntry {
@@ -331,7 +314,7 @@ impl ChannelDispatcher {
             from_number: None,
             call_data,
             status: log_status,
-            status_message: &why,
+            status_message: &not_sent.why,
             cost_cents: 0,
             callback_token: None,
             provider_type: None,
@@ -339,70 +322,42 @@ impl ChannelDispatcher {
             attempts: 0,
         };
         if let Err(error) = self.insert_call_log(&entry, about).await {
-            tracing::warn!(%error, "Could not log a call that was not placed: {why}");
+            tracing::warn!(%error, "Could not log a call that was not placed: {}", not_sent.why);
         }
-        unsent(log_status, why)
+        ChannelDeliveryOutcome::unsent(log_status, not_sent)
     }
 
-    /// Why the project's messages of `channel` are not sent now, if they are not, and the status
-    /// their log says; an error when that could not be read.
-    async fn held_for_project(
+    /// Why the project's message on `channel` is not sent, if it is not, and the status its log
+    /// says: the project is blocked, it turned the channel off or its balance is too low, or
+    /// nobody can tell now.
+    pub(super) async fn held_for_project(
         &self,
-        project_id: Uuid,
         channel: PaidMessagingChannel,
         cost_cents: i32,
         should_charge: bool,
-    ) -> Result<Option<(&'static str, String)>, sqlx::Error> {
+        about: &NotificationAbout,
+        delivery: &mut DeliveryDispatch,
+    ) -> Option<(&'static str, NotSent)> {
         let gate = check_project_channel_gate_with_notice(
             &self.pool,
-            project_id,
+            about.project_id?,
             channel,
             cost_cents,
             should_charge,
             self.mail_service.as_ref(),
             &self.public_base_url,
         );
-        Ok(match gate.await? {
-            ChannelGateOutcome::Allowed => None,
-            ChannelGateOutcome::ProjectBlocked => {
-                Some(("Error", "Project is blocked.".to_string()))
+        let (log_status, why) = match gate.await {
+            Ok(ChannelGateOutcome::Allowed) => return None,
+            Ok(ChannelGateOutcome::ProjectBlocked) => ("Error", "Project is blocked.".to_string()),
+            Ok(ChannelGateOutcome::ChannelDisabled(why)) => ("Error", why),
+            Ok(ChannelGateOutcome::LowBalance { .. }) => {
+                ("Low Balance", channel.low_balance_message().to_string())
             }
-            ChannelGateOutcome::ChannelDisabled(why) => Some(("Error", why)),
-            ChannelGateOutcome::LowBalance { .. } => {
-                Some(("Low Balance", channel.low_balance_message().to_string()))
-            }
-        })
-    }
-
-    async fn check_sms_project_gate(
-        &self,
-        to_number: &str,
-        logged_text: &str,
-        cost_cents: i32,
-        should_charge: bool,
-        about: &NotificationAbout,
-        delivery: &mut DeliveryDispatch,
-    ) -> Option<ChannelDeliveryOutcome> {
-        let held = self
-            .held_for_project(
-                about.project_id?,
-                PaidMessagingChannel::Sms,
-                cost_cents,
-                should_charge,
-            )
-            .await;
-        let (log_status, why) = match held {
-            Ok(held) => held?,
-            Err(error) => {
-                let why = could_not_verify(false, &error);
-                let unsent = self.sms_without_sender(to_number, logged_text, why, about);
-                return Some(unsent.await);
-            }
+            Err(error) => return Some(("Error", could_not_verify(channel, &error))),
         };
-        self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &why)
-            .await;
-        let unsent = self.unsent_sms(to_number, logged_text, log_status, why, about);
-        Some(unsent.await)
+        delivery.mark_not_sent();
+        Some((log_status, NotSent::for_good(why)))
     }
 
     /// Sends `text` through a provider other than Twilio, or calls `to` and says it, and answers
@@ -415,7 +370,7 @@ impl ChannelDispatcher {
         message: OutgoingMessage<'_>,
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         delivery.set_provider(other.kind.delivery_provider());
         let is_call = message.is_call;
         let about = self.told_about(other.kind, about).await;
@@ -463,7 +418,7 @@ impl ChannelDispatcher {
         sender: Sender,
         input: &SmsDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         let SmsDispatchInput {
             log_id,
             callback_token,
@@ -542,7 +497,7 @@ impl ChannelDispatcher {
 
     async fn finalize_sms_dispatch_outcome(
         &self,
-        dispatch_res: Result<String, String>,
+        dispatch_res: Result<String, NotSent>,
         log_id: Option<Uuid>,
         charged: i32,
         owner: &ProviderOwner,
@@ -561,33 +516,19 @@ impl ChannelDispatcher {
                     }
                 }
                 self.note_sending(owner, false, None).await;
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Sent", &msg).await;
-                }
+                self.page_stands(about, "Sent", &msg).await;
                 ChannelDeliveryOutcome {
-                    sent: true,
-                    log_status: "Sent".to_string(),
-                    status_message: msg,
-                    provider_id: Some(msg_id),
                     cost_cents: charged,
+                    ..ChannelDeliveryOutcome::taken("Sent", msg, Some(msg_id))
                 }
             }
-            Err(err) => {
-                let msg = clip_text(&err, MAX_STATUS_MSG_LEN);
+            Err(NotSent { why, another_try }) => {
+                let why = clip_text(&why, MAX_STATUS_MSG_LEN);
                 if let Some(lid) = log_id {
-                    self.finalize_sms_log(lid, "Error", &msg, None, 0, 1).await;
+                    self.finalize_sms_log(lid, "Error", &why, None, 0, 1).await;
                 }
-                self.note_sending(owner, false, Some(&msg)).await;
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Error", &msg).await;
-                }
-                ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                }
+                self.note_sending(owner, false, Some(&why)).await;
+                ChannelDeliveryOutcome::unsent("Error", NotSent { why, another_try })
             }
         }
     }
@@ -748,6 +689,10 @@ impl ChannelDispatcher {
             )
             .await;
         delivery.end_as_sent(outcome.sent);
+        // How its page stands is written of one that was taken already.
+        if !outcome.sent {
+            self.tell_page(about, &outcome).await;
+        }
         outcome
     }
 
@@ -765,9 +710,9 @@ impl ChannelDispatcher {
         });
         let own = match self.own_sender(to_number, true, about).await {
             Ok(own) => own,
-            Err(why) => {
+            Err(not_sent) => {
                 return self
-                    .call_without_sender(to_number, &call_data, why, about)
+                    .unplaced_call(to_number, &call_data, "Error", not_sent, about)
                     .await
             }
         };
@@ -776,25 +721,21 @@ impl ChannelDispatcher {
         let cost_cents = self.costs.call_cost_cents(to_number);
         let should_charge = self.billing_enabled && own.is_err();
 
-        if let Some(blocked) = self
-            .check_call_project_gate(
-                to_number,
-                &call_data,
-                cost_cents,
-                should_charge,
-                about,
-                delivery,
-            )
+        let channel = PaidMessagingChannel::Call;
+        if let Some((log_status, not_sent)) = self
+            .held_for_project(channel, cost_cents, should_charge, about, delivery)
             .await
         {
-            return blocked;
+            return self
+                .unplaced_call(to_number, &call_data, log_status, not_sent, about)
+                .await;
         }
 
         let sender = match self.own_or_servers(own, to_number, true).await {
             Ok(sender) => sender,
-            Err(why) => {
+            Err(not_sent) => {
                 return self
-                    .call_without_sender(to_number, &call_data, why, about)
+                    .unplaced_call(to_number, &call_data, "Error", not_sent, about)
                     .await
             }
         };
@@ -850,19 +791,6 @@ impl ChannelDispatcher {
             .await
     }
 
-    /// A call nothing places, and why, which its page says too.
-    async fn call_without_sender(
-        &self,
-        to_number: &str,
-        call_data: &Value,
-        why: String,
-        about: &NotificationAbout,
-    ) -> ChannelDeliveryOutcome {
-        self.page_failed(&why, about).await;
-        self.unplaced_call(to_number, call_data, "Error", why, about)
-            .await
-    }
-
     /// The log does not hold what a secret call says, so it is kept for a provider that asks for
     /// it once the call is answered.
     async fn keep_words_of_secret_call(
@@ -879,43 +807,12 @@ impl ChannelDispatcher {
         }
     }
 
-    async fn check_call_project_gate(
-        &self,
-        to_number: &str,
-        call_data: &Value,
-        cost_cents: i32,
-        should_charge: bool,
-        about: &NotificationAbout,
-        delivery: &mut DeliveryDispatch,
-    ) -> Option<ChannelDeliveryOutcome> {
-        let held = self
-            .held_for_project(
-                about.project_id?,
-                PaidMessagingChannel::Call,
-                cost_cents,
-                should_charge,
-            )
-            .await;
-        let (log_status, why) = match held {
-            Ok(held) => held?,
-            Err(error) => {
-                let why = could_not_verify(true, &error);
-                let unplaced = self.call_without_sender(to_number, call_data, why, about);
-                return Some(unplaced.await);
-            }
-        };
-        self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &why)
-            .await;
-        let unplaced = self.unplaced_call(to_number, call_data, log_status, why, about);
-        Some(unplaced.await)
-    }
-
     async fn dispatch_call_provider(
         &self,
         sender: Sender,
         input: &CallDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotSent> {
         let CallDispatchInput {
             call_log_id,
             callback_token,
@@ -968,7 +865,7 @@ impl ChannelDispatcher {
 
     async fn finalize_call_dispatch_outcome(
         &self,
-        dispatch_res: Result<String, String>,
+        dispatch_res: Result<String, NotSent>,
         call_log_id: Option<Uuid>,
         charged: i32,
         owner: &ProviderOwner,
@@ -987,33 +884,19 @@ impl ChannelDispatcher {
                     }
                 }
                 self.note_sending(owner, true, None).await;
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Sent", &msg).await;
-                }
+                self.page_stands(about, "Sent", &msg).await;
                 ChannelDeliveryOutcome {
-                    sent: true,
-                    log_status: "Success".to_string(),
-                    status_message: msg,
-                    provider_id: Some(call_id),
                     cost_cents: charged,
+                    ..ChannelDeliveryOutcome::taken("Success", msg, Some(call_id))
                 }
             }
-            Err(err) => {
-                let msg = clip_text(&err, MAX_STATUS_MSG_LEN);
+            Err(NotSent { why, another_try }) => {
+                let why = clip_text(&why, MAX_STATUS_MSG_LEN);
                 if let Some(lid) = call_log_id {
-                    self.finalize_call_log(lid, "Error", &msg, None, 0, 1).await;
+                    self.finalize_call_log(lid, "Error", &why, None, 0, 1).await;
                 }
-                self.note_sending(owner, true, Some(&msg)).await;
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Error", &msg).await;
-                }
-                ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                }
+                self.note_sending(owner, true, Some(&why)).await;
+                ChannelDeliveryOutcome::unsent("Error", NotSent { why, another_try })
             }
         }
     }
