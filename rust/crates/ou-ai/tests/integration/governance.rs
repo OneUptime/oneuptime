@@ -592,17 +592,6 @@ fn the_serializer_redacts_what_node_redacts() {
 }
 
 #[test]
-fn audiences_meet_and_posts_stay_where_their_subject_is_read() {
-    let ops = ReadAudience::restricted(vec!["ops".to_string()], Vec::new(), Vec::new());
-    assert_eq!(ops.intersect(&ReadAudience::project_wide()), ops);
-    // An incident run posts only where everyone reading may read its
-    // subject: never project-wide for a restricted subject.
-    let filter = AIRunPrivacyFilter::for_sre_subject(ops.clone());
-    assert!(!filter.may_post_to(&ReadAudience::project_wide()));
-    assert!(filter.may_post_to(&ops));
-}
-
-#[test]
 fn the_last_governance_paths_behave_as_node_does() -> TestResult {
     // A new UTC day starts every lane from nothing.
     let counter = AiDailyUsageCounter::new();

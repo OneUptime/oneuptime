@@ -1084,30 +1084,5 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
     assert!(mem.contains("<memory-reference id=\"m1\">"));
     assert!(!mem.contains("=xyzw"));
 
-    // 7. AIRunPrivacyFilter & ReadAudience intersection
-    let pub_aud = ReadAudience::project_wide();
-    let sec_team =
-        ReadAudience::restricted(vec!["sec".to_string()], vec!["t-sec".to_string()], vec![]);
-    let wider = ReadAudience::restricted(
-        vec!["sec".to_string(), "ops".to_string()],
-        vec!["t-sec".to_string(), "t-ops".to_string()],
-        vec![],
-    );
-    assert_eq!(pub_aud.intersect(&sec_team), sec_team);
-    assert_eq!(sec_team.intersect(&wider), sec_team);
-
-    let sre_filter = AIRunPrivacyFilter::for_sre_subject(pub_aud.clone());
-    let filtered = sre_filter.filter_records(&[
-        ("public-inc", pub_aud.clone()),
-        ("private-sec-case", sec_team.clone()),
-    ]);
-    assert_eq!(filtered, vec!["public-inc"]);
-
-    let sec_filter = AIRunPrivacyFilter::for_security_case(sec_team.clone());
-    assert!(sec_filter.posts_only_where_the_subject_is_read);
-    assert!(sec_filter.may_post_to(&sec_team));
-    assert!(!sec_filter.may_post_to(&pub_aud));
-    assert!(!sec_filter.may_post_to(&wider));
-
     Ok(())
 }

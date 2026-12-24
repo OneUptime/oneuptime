@@ -39,6 +39,7 @@ use crate::investigation_context::{changes_before_fix, RunSubject};
 use crate::investigation_engine::RunTool;
 use crate::redaction::ToolResultSerializer;
 use crate::remediation::MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR;
+use crate::run_readers::RunReaders;
 
 use super::breakers::{
     find_round_holding_cluster, find_round_holding_resource, get_cluster_breaker_state,
@@ -61,6 +62,7 @@ use super::plan_runner::{
     complete_quietly, end_as_error, executed, mcp_servers, retry, rule_ai_context, signal_brief,
     PlanningFix,
 };
+use super::read_audience::fix_readers;
 use super::resource_type::AiResourceType;
 use super::round_name::cluster_in_round_name;
 use super::round_run::{ExplainNoFixTool, EXPLAIN_NO_FIX_RULE};
@@ -70,7 +72,8 @@ use super::suggestion::{
 };
 use super::target_access::{
     get_cluster_statuses_for_subject, get_project_gates, get_status_for_cluster,
-    get_status_for_resource, load_linked_cloud_resources_for_account, TargetRemediationMode,
+    get_status_for_resource, load_linked_cloud_resources_for_account, ClusterAiAccessStatus,
+    TargetRemediationMode,
 };
 use super::{iso_time, RemediationServices};
 
@@ -196,7 +199,7 @@ pub(super) async fn execute_command_plan(
     };
 
     let prepared = match prepared {
-        Ok(PreparedRound::Ready(round)) => round,
+        Ok(PreparedRound::Ready(round)) => *round,
         Ok(PreparedRound::NoneApplicable(why)) => {
             if let Err(error) = settle_none_applicable(pool, fix.id, &why).await {
                 return Err(retry(pool, run_id, attempt, &preparing(error.to_string())).await);
@@ -227,6 +230,7 @@ pub(super) async fn execute_command_plan(
         run_id,
         project_id,
         subject,
+        readers: prepared.readers,
         feature: AI_REMEDIATION_EXECUTION_FEATURE,
         persona: prepared.persona,
         question: prepared.question,
@@ -272,11 +276,13 @@ pub(super) async fn execute_command_plan(
 }
 
 enum PreparedRound {
-    Ready(ReadyRound),
+    Ready(Box<ReadyRound>),
     NoneApplicable(String),
 }
 
 struct ReadyRound {
+    /// Everyone who may see the signal, with what the round acts on named.
+    readers: RunReaders,
     mode: ToolkitMode,
     toolkit: RemediationCommandToolkit,
     persona: String,
@@ -333,6 +339,9 @@ async fn prepare_cluster_round(
             status.remediation_gaps_summary()
         )));
     }
+    // The round's cluster is what it acts on: named, as what the signal names itself is.
+    let acts_on = [("KubernetesCluster", cluster_id)];
+    let readers = fix_readers(services, fix.project_id, subject, acts_on).await?;
 
     // Resolve effective mode (FullAuto vs Suggest) against live settings, breaker, and holds.
     let runs_on_its_own = status
@@ -451,19 +460,20 @@ async fn prepare_cluster_round(
         .await
         .map_err(|e| e.to_string())?;
     append_previous_rounds_context(pool, fix, subject, &mut lines).await;
-    append_recent_changes(ctx, &[cluster_id], &mut lines).await;
+    append_recent_changes(ctx, &readers, &[cluster_id], &mut lines).await;
 
     let brief = ToolResultSerializer::redact(&lines.join("\n")).text;
     let target_label = format!("cluster \"{}\"", status.cluster_name);
 
-    Ok(PreparedRound::Ready(ReadyRound {
+    Ok(PreparedRound::Ready(Box::new(ReadyRound {
+        readers,
         mode,
         toolkit,
         persona: cluster_persona(mode, services.clickhouse.is_some()),
         question: command_question(mode, &target_label),
         brief,
         target_label,
-    }))
+    })))
 }
 
 /// Why a round that was made to run on its own asks: the mode `target` was set to since.
@@ -521,6 +531,9 @@ async fn prepare_resource_round(
             status.remediation_gaps_summary()
         )));
     }
+    // The round's resource is what it acts on: named, as what the signal names itself is.
+    let acts_on = [(kind.table(), resource_id)];
+    let readers = fix_readers(services, fix.project_id, subject, acts_on).await?;
 
     let runs_on_its_own = status
         .ai_remediation_mode
@@ -686,14 +699,15 @@ async fn prepare_resource_round(
     let brief = ToolResultSerializer::redact(&lines.join("\n")).text;
     let target_label = format!("{} \"{}\"", kind.noun(), status.resource_name);
 
-    Ok(PreparedRound::Ready(ReadyRound {
+    Ok(PreparedRound::Ready(Box::new(ReadyRound {
+        readers,
         mode,
         toolkit,
         persona: resource_persona(mode, kind),
         question: command_question(mode, &target_label),
         brief,
         target_label,
-    }))
+    })))
 }
 
 async fn prepare_rule_round(
@@ -799,6 +813,25 @@ async fn prepare_rule_round(
         )));
     }
 
+    // An older rule's round also reaches the clusters its signal is linked to.
+    let clusters = if is_legacy_commands_on_runners {
+        get_cluster_statuses_for_subject(pool, fix.project_id, subject, Some(gates))
+            .await
+            .map_err(|error| format!("could not read linked Kubernetes cluster statuses: {error}"))?
+            .into_iter()
+            .filter(|status| status.is_remediation_ready)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // What the rule's round acts on is named: the Runners its commands run on, and those clusters.
+    let runners = allowed_runner_ids.iter().map(|id| ("Runner", *id));
+    let named_clusters = clusters
+        .iter()
+        .map(|status| ("KubernetesCluster", status.cluster_id));
+    let acts_on = runners.chain(named_clusters);
+    let readers = fix_readers(services, fix.project_id, subject, acts_on).await?;
+
     // Resolve rule mode (FullAuto requires snapshot FullAuto, !ask_first, non-empty allowlist, and breaker headroom).
     let mut mode = if snapshot_full_auto && !ask_first {
         ToolkitMode::FullAuto
@@ -845,79 +878,8 @@ async fn prepare_rule_round(
         .await;
     }
 
-    // For legacy CommandsOnRunners rules, also offer any ready clusters linked to the subject
-    // that are neither held nor breaker-tripped.
-    let mut ready_clusters = Vec::new();
-    let mut held_clusters = Vec::new();
-    let mut breaker_tripped_clusters = Vec::new();
-    if is_legacy_commands_on_runners {
-        let statuses = get_cluster_statuses_for_subject(pool, fix.project_id, subject, Some(gates))
-            .await
-            .map_err(|error| {
-                format!("could not read linked Kubernetes cluster statuses: {error}")
-            })?;
-        for st in statuses {
-            if !st.is_remediation_ready {
-                continue;
-            }
-            let Some(runner) = &st.runner else {
-                continue;
-            };
-            if !runner.is_online {
-                continue;
-            }
-            if let Some(hold) = find_round_holding_cluster(
-                pool,
-                fix.project_id,
-                st.cluster_id,
-                Some(round_ref),
-                Some(subject),
-                false,
-            )
-            .await
-            .map_err(|error| {
-                format!(
-                    "could not verify whether cluster \"{}\" has an active remediation hold: {error}",
-                    st.cluster_name
-                )
-            })? {
-                held_clusters.push((st.cluster_name.clone(), hold.describe()));
-                continue;
-            }
-            if mode == ToolkitMode::FullAuto {
-                let br = get_cluster_breaker_state(
-                    pool,
-                    Some(fix.project_id),
-                    st.cluster_id,
-                    Some(round_ref),
-                )
-                .await
-                .map_err(|error| {
-                    format!(
-                        "could not verify circuit breaker headroom for cluster \"{}\": {error}",
-                        st.cluster_name
-                    )
-                })?;
-                if !br.has_headroom {
-                    breaker_tripped_clusters.push(st.cluster_name.clone());
-                    continue;
-                }
-            }
-            ready_clusters.push(ClusterTarget {
-                cluster_id: st.cluster_id,
-                cluster_name: st.cluster_name,
-                cluster_identifier: st.cluster_identifier,
-                runner_id: runner.id,
-                runner_name: runner.name.clone(),
-                is_legacy_runner: runner.is_legacy_runner,
-                mode: st.remediation_mode,
-                allowlist: st.kubectl_allowlist,
-                posture: runner.posture.clone(),
-            });
-        }
-    }
-
-    let cluster_ids: Vec<Uuid> = ready_clusters.iter().map(|c| c.cluster_id).collect();
+    let clusters = rule_clusters(ctx, clusters, mode).await?;
+    let cluster_ids: Vec<Uuid> = clusters.ready.iter().map(|c| c.cluster_id).collect();
     let toolkit = RemediationCommandToolkit::new(CommandToolkitConfig {
         pool: pool.clone(),
         clickhouse: services.clickhouse.clone(),
@@ -928,9 +890,9 @@ async fn prepare_rule_round(
         allow_bash: true,
         allowed_runner_ids,
         bash_allowlist: bash_allowlist.clone(),
-        clusters: ready_clusters,
-        held_clusters,
-        breaker_tripped_clusters,
+        clusters: clusters.ready,
+        held_clusters: clusters.held,
+        breaker_tripped_clusters: clusters.breaker_tripped,
         resources: Vec::new(),
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
@@ -952,19 +914,97 @@ async fn prepare_rule_round(
         .await
         .map_err(|e| e.to_string())?;
     append_previous_rounds_context(pool, fix, subject, &mut lines).await;
-    append_recent_changes(ctx, &cluster_ids, &mut lines).await;
+    append_recent_changes(ctx, &readers, &cluster_ids, &mut lines).await;
 
     let brief = ToolResultSerializer::redact(&lines.join("\n")).text;
     let target_label = format!("AI rule \"{rule_name}\"");
 
-    Ok(PreparedRound::Ready(ReadyRound {
+    Ok(PreparedRound::Ready(Box::new(ReadyRound {
+        readers,
         mode,
         toolkit,
         persona: rule_persona(mode),
         question: command_question(mode, &target_label),
         brief,
         target_label,
-    }))
+    })))
+}
+
+/// The clusters an older rule's round reaches beside its Runners.
+#[derive(Default)]
+struct RuleClusters {
+    ready: Vec<ClusterTarget>,
+    /// Those another round works on, by name, with how that round is described.
+    held: Vec<(String, String)>,
+    /// Those that had the most fixes nobody approved that a cluster may have in an hour.
+    breaker_tripped: Vec<String>,
+}
+
+/// Which of the ready `clusters` a rule's round may change now (`partitionRuleClusterTargetsByHold`,
+/// `partitionRuleClusterTargetsByBreaker`).
+async fn rule_clusters(
+    ctx: &RoundPrepContext<'_>,
+    clusters: Vec<ClusterAiAccessStatus>,
+    mode: ToolkitMode,
+) -> Result<RuleClusters, String> {
+    let pool = &ctx.services.pool;
+    let project_id = ctx.fix.project_id;
+    let mut found = RuleClusters::default();
+    for cluster in clusters {
+        let Some(runner) = cluster.runner.filter(|runner| runner.is_online) else {
+            continue;
+        };
+        let hold = find_round_holding_cluster(
+            pool,
+            project_id,
+            cluster.cluster_id,
+            Some(ctx.round_ref),
+            Some(ctx.subject),
+            false,
+        )
+        .await
+        .map_err(|error| {
+            format!(
+                "could not verify whether cluster \"{}\" has an active remediation hold: {error}",
+                cluster.cluster_name
+            )
+        })?;
+        if let Some(hold) = hold {
+            found.held.push((cluster.cluster_name, hold.describe()));
+            continue;
+        }
+        if mode == ToolkitMode::FullAuto {
+            let breaker = get_cluster_breaker_state(
+                pool,
+                Some(project_id),
+                cluster.cluster_id,
+                Some(ctx.round_ref),
+            )
+            .await
+            .map_err(|error| {
+                format!(
+                    "could not verify circuit breaker headroom for cluster \"{}\": {error}",
+                    cluster.cluster_name
+                )
+            })?;
+            if !breaker.has_headroom {
+                found.breaker_tripped.push(cluster.cluster_name);
+                continue;
+            }
+        }
+        found.ready.push(ClusterTarget {
+            cluster_id: cluster.cluster_id,
+            cluster_name: cluster.cluster_name,
+            cluster_identifier: cluster.cluster_identifier,
+            runner_id: runner.id,
+            runner_name: runner.name,
+            is_legacy_runner: runner.is_legacy_runner,
+            mode: cluster.remediation_mode,
+            allowlist: cluster.kubectl_allowlist,
+            posture: runner.posture,
+        });
+    }
+    Ok(found)
 }
 
 /// Settles the `Planning` suggestion once the LLM finishes (`settleAfterRun`).
@@ -1478,6 +1518,7 @@ async fn append_previous_rounds_context(
 /// on the clusters it may change (`describeRecentChanges`); nothing for a round on none.
 async fn append_recent_changes(
     ctx: &RoundPrepContext<'_>,
+    readers: &RunReaders,
     clusters: &[Uuid],
     lines: &mut Vec<String>,
 ) {
@@ -1494,9 +1535,7 @@ async fn append_recent_changes(
         kind,
         id,
     };
-    let services = ctx.services;
-    let clickhouse = services.clickhouse.as_ref();
-    lines.extend(changes_before_fix(&services.pool, clickhouse, about, clusters).await);
+    lines.extend(changes_before_fix(readers, about, clusters).await);
 }
 
 fn shared_command_rules() -> String {
