@@ -114,7 +114,7 @@ oneuptime incident get 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 
 En tabell viser én rad for hvert felt i posten, med hver verdi kuttet ved 60 tegn; `-o json` viser verdiene hele. En ID som ikke nevner noen post nøkkelen din kan lese, får svaret `Not found`, og kommandoen avslutter med koden `3`.
 
-Secret fields are left out, as in a list. To read one, name it: `oneuptime llm-provider get <id> --fields name,apiKey`.
+Hemmelige felt utelates, som i en liste. For å lese et av dem nevner du det: `oneuptime llm-provider get <id> --fields name,apiKey`.
 
 ## Opprett en post
 
