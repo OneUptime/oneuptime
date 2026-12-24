@@ -1141,8 +1141,9 @@ impl StepRun<'_> {
                     stop_reason = Some(AIRunStopReason::TimeLimit);
                     break;
                 }
-                if max_llm_calls == Some(1) && self.tally.llm_call_count == 0 {
-                    // A step bounded to one call answers in it, told of no limit.
+                if clamped_steps == Some(1) && self.tally.llm_call_count == 0 {
+                    // A step bounded to one call answers in it, told of no limit. One that the
+                    // project allows no more than one call says so, as with every other limit.
                     single_step_allowance = true;
                 } else if let Some(decision) =
                     limits.stop_decision(&self.tally.usage(), started, now)

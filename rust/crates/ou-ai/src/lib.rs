@@ -136,6 +136,7 @@ pub mod run_limits;
 pub mod run_queue;
 pub mod run_readers;
 pub mod run_transcript;
+pub mod security_case_runs;
 pub mod service;
 pub mod service_knowledge;
 pub mod setup_actions;
