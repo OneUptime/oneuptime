@@ -128,11 +128,9 @@ use monitor_and_video::{
     MonitorRawIngestConsumers, NetworkDeviceStalePollsExecutor,
 };
 
-/// Lease key for `ServerAlerts:Standby` (`InstanceHealthLock`).
-const SERVER_ALERTS_LEASE_KEY: &str = "mutex:instance-health-server-alerts";
-
-/// Lease TTL for `ServerAlerts:Standby` (15 minutes, matching Node's `INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS`).
-const SERVER_ALERTS_LEASE_TTL: Duration = Duration::from_secs(15 * 60);
+/// How long one look of `ServerAlerts:Standby` may take (15 minutes, Node's
+/// `INSTANCE_HEALTH_JOB_TIMEOUT_IN_MINUTES`).
+const SERVER_ALERTS_STANDBY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Name of the queue-driven master-admin alert job that standby backs up.
 const SERVER_ALERTS_TELL_MASTER_ADMINS: &str = "ServerAlerts:TellMasterAdmins";
@@ -888,12 +886,10 @@ pub(crate) async fn start_with(
 
     let standby_store = Arc::new(CacheServerAlertsCheckStore::new(Arc::clone(&cache)));
     let dictionary_for_standby = Arc::clone(runtime.dictionary());
-    let lock_for_standby = Arc::clone(&lock);
     runtime
         .start_server_alerts_standby(standby_store, Utc::now(), move || {
             let dictionary = Arc::clone(&dictionary_for_standby);
-            let lock = Arc::clone(&lock_for_standby);
-            async move { run_standby_server_alerts(&dictionary, lock.as_ref()).await }
+            async move { run_standby_server_alerts(&dictionary).await }
         })
         .map_err(not_started)?;
 
@@ -1098,39 +1094,26 @@ impl BrandingSource for EnterpriseBranding {
     }
 }
 
-/// Runs `ServerAlerts:TellMasterAdmins` in-process under the lease when the
-/// queue tier has stalled; returns an error if the job handler is missing so
-/// the dead-man's-switch timestamp is not falsely stamped.
-async fn run_standby_server_alerts(
-    dictionary: &JobDictionary,
-    lock: &dyn DistributedLock,
-) -> Result<(), String> {
+/// Runs `ServerAlerts:TellMasterAdmins` in-process when the queue tier has
+/// stalled, under the lease that job takes itself; returns an error if the
+/// job handler is missing so the dead-man's-switch timestamp is not falsely
+/// stamped.
+async fn run_standby_server_alerts(dictionary: &JobDictionary) -> Result<(), String> {
     let Some(handler) = dictionary.get_handler(SERVER_ALERTS_TELL_MASTER_ADMINS) else {
         return Err(format!(
             "{SERVER_ALERTS_TELL_MASTER_ADMINS} is not ported to Rust yet"
         ));
     };
-    let lease = lock
-        .acquire(SERVER_ALERTS_LEASE_KEY, SERVER_ALERTS_LEASE_TTL)
-        .await
-        .map_err(|err| format!("could not acquire standby lease: {err}"))?;
-    let Some(lease) = lease else {
-        return Ok(());
-    };
     let ctx = WorkerJobContext::new(
         SERVER_ALERTS_TELL_MASTER_ADMINS,
         QueueName::Worker,
         json!({}),
-        JobDeadline::with_timeout(SERVER_ALERTS_LEASE_TTL),
+        JobDeadline::with_timeout(SERVER_ALERTS_STANDBY_TIMEOUT),
     );
-    let outcome = match caught(handler.run(ctx)).await {
+    match caught(handler.run(ctx)).await {
         Ok(ran) => ran.map_err(|err| err.to_string()),
         Err(panicked) => Err(panicked.to_string()),
-    };
-    if let Err(err) = lock.release(&lease).await {
-        tracing::warn!(%err, "Could not release ServerAlerts:Standby lease");
     }
-    outcome
 }
 
 /// Why the background jobs did not start, for the boot step, which is
@@ -1267,7 +1250,6 @@ mod job_time_limits;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_cache::LocalCacheBackend;
     use ou_workers::cron::WorkerJobHandler;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1283,34 +1265,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standby_server_alerts_and_not_started_cover_missing_busy_and_live_paths(
+    async fn standby_server_alerts_and_not_started_cover_missing_and_live_paths(
     ) -> Result<(), Box<dyn std::error::Error>> {
         crate::test_logged();
         let err_msg = not_started(WorkerError::Queue("down".into()));
         assert!(err_msg.contains("the background jobs cannot start"));
 
         let dict = JobDictionary::new();
-        let lock = LocalCacheBackend::new(16);
         // Missing handler returns Err
-        let missing = run_standby_server_alerts(&dict, &lock).await;
+        let missing = run_standby_server_alerts(&dict).await;
         assert!(missing.is_err());
 
-        // Registered handler skips when lease is already held, then runs once lease is released
         let ran = Arc::new(AtomicUsize::new(0));
         dict.register_handler(
             SERVER_ALERTS_TELL_MASTER_ADMINS,
             Some(5_000),
             Arc::new(CountingHandler(Arc::clone(&ran))),
         );
-        let held = lock
-            .acquire(SERVER_ALERTS_LEASE_KEY, SERVER_ALERTS_LEASE_TTL)
-            .await?
-            .ok_or("expected lease")?;
-        run_standby_server_alerts(&dict, &lock).await?;
-        assert_eq!(ran.load(Ordering::SeqCst), 0);
-        lock.release(&held).await?;
-
-        run_standby_server_alerts(&dict, &lock).await?;
+        run_standby_server_alerts(&dict).await?;
         assert_eq!(ran.load(Ordering::SeqCst), 1);
         Ok(())
     }
