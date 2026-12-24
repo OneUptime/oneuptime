@@ -81,6 +81,7 @@ pub(super) async fn add_note(
             link: Some(view(case_id)),
             test_page: None,
         }),
+        record_seen: None,
     })
 }
 
@@ -222,6 +223,7 @@ pub(super) async fn run_playbook(
             link: Some(view(case_id)),
             test_page: None,
         }),
+        record_seen: None,
     })
 }
 

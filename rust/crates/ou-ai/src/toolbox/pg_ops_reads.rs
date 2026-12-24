@@ -22,6 +22,7 @@ use super::pg_viewer_reads::{
 };
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
+use crate::workflow_reads::{query_workflows, WorkflowReader, QUERY_WORKFLOWS};
 
 const TEST_PAGE_EVENT_TYPE: &str = "Test Page";
 const NO_ONE_ON_CALL: &str = "No one is on call";
@@ -1525,144 +1526,27 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "rows": rows, "count": n }), n))
     }
 
-    /// `query_workflows`: filters by `workflowId`, `limit`, `skip`, `runsLimit`, `includeSteps`,
-    /// enriching with recent `WorkflowLog` runs and optional graph step summaries (`#16581`).
+    /// `query_workflows` ([`crate::workflow_reads`]).
     pub(super) async fn tool_query_workflows(
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
         let (service, props) = self.pg_reader();
-        let table = pg_table("Workflow")?;
-        let limit = u32::try_from(arg_limit(args, 15, 50)).unwrap_or(15);
-        let skip = arg_skip(args);
-        let runs_limit = u32::try_from(
-            args.get("runsLimit")
-                .and_then(Value::as_i64)
-                .unwrap_or(5)
-                .clamp(0, 20),
-        )
-        .unwrap_or(5);
-        let include_steps = args
-            .get("includeSteps")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let single_id = arg_uuid(args, "workflowId");
-
-        let mut q = Map::new();
-        q.insert(
-            "projectId".to_string(),
-            json!(self.caller.project_id.to_string()),
-        );
-        if let Some(id) = single_id {
-            q.insert("_id".to_string(), json!(id.to_string()));
-        } else {
-            q.insert(
-                "isArchived".to_string(),
-                json!({ "_type": "EqualToOrNull", "value": false }),
-            );
-        }
-        let sel = pg_select_cols(&[
-            "_id",
-            "name",
-            "description",
-            "isEnabled",
-            "isArchived",
-            "graph",
-            "createdAt",
-        ]);
-        let sort = pg_sort("createdAt", "DESC");
-        let found = service
-            .find_by(
-                table,
-                q,
-                Some(&sel),
-                Some(&sort),
-                skip,
-                limit,
-                &props,
-                false,
-            )
+        let reader = WorkflowReader {
+            project_id: self.caller.project_id,
+            service: &service,
+            props: &props,
+        };
+        let args = args.as_object().cloned().unwrap_or_default();
+        let read = query_workflows(&reader, &args)
             .await
-            .map_err(|e| format_db_error("query_workflows", e))?;
-
-        let mut rows = Vec::with_capacity(found.rows.len());
-        for r in &found.rows {
-            let id = pg_str(r, "_id").unwrap_or_default();
-            let mut obj = Map::from_iter([
-                ("id".to_string(), json!(id)),
-                ("name".to_string(), json!(pg_str(r, "name"))),
-                ("description".to_string(), json!(pg_str(r, "description"))),
-                (
-                    "isEnabled".to_string(),
-                    json!(pg_bool(r, "isEnabled").unwrap_or(false)),
-                ),
-                ("createdAt".to_string(), json!(pg_timestamp(r, "createdAt"))),
-            ]);
-            if include_steps || single_id.is_some() {
-                let nodes: Vec<Value> = pg_plain(r, "graph")
-                    .and_then(|g| g.get("nodes"))
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|node| {
-                                json!({
-                                    "id": node.get("id"),
-                                    "componentId": node.pointer("/data/metadataId").or_else(|| node.get("type")),
-                                    "title": node.pointer("/data/title"),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                obj.insert("stepCount".to_string(), json!(nodes.len()));
-                obj.insert("steps".to_string(), Value::Array(nodes));
-            }
-            if runs_limit > 0 && single_id.is_some() {
-                let mut lq = Map::new();
-                lq.insert(
-                    "projectId".to_string(),
-                    json!(self.caller.project_id.to_string()),
-                );
-                lq.insert("workflowId".to_string(), json!(id));
-                let lsel = pg_select_cols(&[
-                    "_id",
-                    "workflowStatus",
-                    "startedAt",
-                    "completedAt",
-                    "createdAt",
-                ]);
-                let runs: Vec<Value> = service
-                    .find_by(
-                        pg_table("WorkflowLog")?,
-                        lq,
-                        Some(&lsel),
-                        Some(&pg_sort("createdAt", "DESC")),
-                        0,
-                        runs_limit,
-                        &props,
-                        false,
-                    )
-                    .await
-                    .map(|f| {
-                        f.rows
-                            .iter()
-                            .map(|lg| {
-                                json!({
-                                    "id": pg_str(lg, "_id").unwrap_or_default(),
-                                    "status": pg_str(lg, "workflowStatus"),
-                                    "startedAt": pg_timestamp(lg, "startedAt"),
-                                    "completedAt": pg_timestamp(lg, "completedAt"),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                obj.insert("recentRuns".to_string(), Value::Array(runs));
-            }
-            rows.push(Value::Object(obj));
-        }
-        let n = rows.len();
-        Ok(json_outcome(json!({ "rows": rows, "count": n }), n))
+            .map_err(|e| format_db_error(QUERY_WORKFLOWS, e))?;
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: read.text,
+            row_count: Some(read.row_count),
+            error_message: None,
+        })
     }
 
     /// `query_teams`: filters by `teamId`, `limit`, `skip`, enriching every team with its
