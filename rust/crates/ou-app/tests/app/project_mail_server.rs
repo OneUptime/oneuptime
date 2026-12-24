@@ -78,7 +78,7 @@ fn sent_to(setting: &str) -> (&'static [&'static str], &'static str) {
 }
 
 /// What the server answers the caller that `headers` name when they send `data`.
-async fn ask(
+pub async fn ask(
     server: &Router,
     headers: [(&str, &str); 2],
     method: Method,
@@ -116,7 +116,7 @@ async fn signed_in_admin(pool: &PgPool, env: &EnvSource, project: Uuid) -> TestR
 }
 
 /// An API key that may do what `owner` may, made the way they make one.
-async fn api_key(server: &Router, owner: [(&str, &str); 2]) -> TestResult<String> {
+pub async fn api_key(server: &Router, owner: [(&str, &str); 2]) -> TestResult<String> {
     let project = owner[1].1;
     let key = json!({
         "projectId": project, "name": "Terraform", "expiresAt": "2100-01-01T00:00:00.000Z",

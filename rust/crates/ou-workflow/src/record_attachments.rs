@@ -27,9 +27,7 @@ use ou_db_pg::{
     PgService, PostgresErrorTranslator, CUSTOM_FIELDS_COLUMN,
 };
 use ou_schema_ir::PgTableDescriptor;
-use ou_security::file_content::{
-    is_file_content_of_type, CUSTOM_FIELD_FILE_MIME_TYPES, HEAD_LENGTH,
-};
+use ou_wire::file_content::{is_file_content_of_type, CUSTOM_FIELD_FILE_MIME_TYPES, HEAD_LENGTH};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool};

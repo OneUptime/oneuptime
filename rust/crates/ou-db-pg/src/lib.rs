@@ -16,6 +16,7 @@ pub mod copied_values;
 pub mod create_scope;
 pub mod creator_owner;
 mod criteria_switch;
+pub mod custom_field_files;
 pub mod data_check_health;
 pub mod data_store_kinds;
 pub mod deleted_resource_limits;
