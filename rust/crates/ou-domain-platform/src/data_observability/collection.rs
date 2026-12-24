@@ -298,8 +298,8 @@ impl DatabaseHostGuard for EgressDatabaseHostGuard {
         // A name of the cluster's own or a forbidden one (`localhost`, a metadata service) is
         // refused before DNS, as every other outbound caller refuses it (`validate_hostname`).
         let names = SsrfPolicy {
-            allow_private_networks: !block,
-            ..SsrfPolicy::default()
+            opaque_errors: false,
+            ..SsrfPolicy::egress(block)
         };
         if let Err(error) = names.validate_hostname(bare) {
             tracing::debug!("EgressGuard: {bare} refused before DNS - {error}");

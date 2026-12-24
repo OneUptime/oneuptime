@@ -135,9 +135,7 @@ impl ToolImportTransport for AddressTransport {
             } else {
                 vec!["https".to_string()]
             },
-            allow_private_networks: !self.block_private,
-            allowlist: Vec::new(),
-            opaque_errors: self.block_private,
+            ..SsrfPolicy::egress(self.block_private)
         };
         let response = send_pinned_request(
             &policy,

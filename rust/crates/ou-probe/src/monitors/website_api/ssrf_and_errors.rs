@@ -194,14 +194,15 @@ pub(super) fn is_private_only_ssrf_block(
     bare_host: &str,
     resolved_ips: &[IpAddr],
 ) -> bool {
-    if policy.allow_private_networks || is_forbidden_hostname(bare_host) {
+    let tier = policy.tier_of_name(bare_host);
+    if policy.allow_private_networks || tier == AddressTier::Forbidden {
         return false;
     }
     if policy.allowlist.iter().any(|e| e.matches_host(bare_host)) {
         return false;
     }
     if resolved_ips.is_empty() {
-        return is_private_hostname(bare_host);
+        return tier == AddressTier::Private;
     }
     let mut saw_private = false;
     for &ip in resolved_ips {
@@ -338,7 +339,8 @@ pub(crate) async fn validate_target_host(
     }
 
     if let Err(SsrfError::Blocked(mut msg)) = policy.validate_hostname(bare_host) {
-        if !policy.allow_private_networks && is_private_hostname(bare_host) {
+        if !policy.allow_private_networks && policy.tier_of_name(bare_host) == AddressTier::Private
+        {
             if let Some(hint) = private_network_hint.filter(|h| !h.is_empty()) {
                 msg.push_str(hint);
             }
@@ -498,7 +500,8 @@ fn map_ssrf_validation_error(
     // or post-DNS private-IP blocks when opaque_errors is off. Under `opaque_errors: true`,
     // keep post-DNS private-IP failures identical to NXDOMAIN so tenants cannot distinguish
     // existing internal DNS names from non-existent ones.
-    let allow_hostname_hint = is_private_hostname(bare_host) || !policy.opaque_errors;
+    let allow_hostname_hint =
+        policy.tier_of_name(bare_host) == AddressTier::Private || !policy.opaque_errors;
     if refusal == Refusal::Unreachable
         && bare_host.parse::<IpAddr>().is_err()
         && allow_hostname_hint
