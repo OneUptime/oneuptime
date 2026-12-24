@@ -23,13 +23,35 @@ use chrono::{DateTime, Utc};
 use ou_crypto::encrypt;
 use ou_db_pg::{AuditEvent, WorkflowTriggerEvent};
 use ou_domain_core::MessageLimitError;
-use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::owed_emails::OwedEmail;
 use ou_security::RateLimitDecision;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+/// An email about a form's request, for the project's Email Log.
+pub(super) fn form_follow_up_email(
+    project_id: &str,
+    to_email: &str,
+    subject: String,
+    template_type: &'static str,
+    vars: Map<String, Value>,
+) -> OwedEmail {
+    let envelope = EmailEnvelope {
+        subject,
+        is_subject_literal: true,
+        template_type: Some(template_type.to_string()),
+        vars,
+        ..EmailEnvelope::default()
+    };
+    OwedEmail {
+        project_id: Some(project_id.to_string()),
+        ..OwedEmail::new(to_email, envelope)
+    }
+}
+
+/// Sends such an email, later when it cannot be sent for a moment.
 pub(super) async fn send_form_follow_up_email(
     state: &PlatformDomainState,
     project_id: &str,
@@ -38,35 +60,9 @@ pub(super) async fn send_form_follow_up_email(
     template_type: &'static str,
     vars: Map<String, Value>,
 ) {
-    let Some(ref mail) = state.mail_service else {
-        return;
-    };
-    let email = OutgoingEmail {
-        to_email: to_email.to_string(),
-        envelope: EmailEnvelope {
-            subject,
-            is_subject_literal: true,
-            template_type: Some(template_type.to_string()),
-            vars,
-            body: None,
-            language: None,
-        },
-        project_log_subject: None,
-        cc_emails: Vec::new(),
-        reply_to_email: None,
-        attachments: Vec::new(),
-    };
-    let options = EmailSendOptions {
-        project_id: Some(project_id.to_string()),
-        ..EmailSendOptions::default()
-    };
-    if let Err(err) = mail.send(&email, &options).await {
-        tracing::warn!(
-            error = %err,
-            template = template_type,
-            to = to_email,
-            "Form follow-up email could not be delivered"
-        );
+    if let Some(mail) = &state.mail_service {
+        let email = form_follow_up_email(project_id, to_email, subject, template_type, vars);
+        mail.send_or_owe(&email).await;
     }
 }
 
@@ -667,11 +663,44 @@ pub(super) async fn find_follow_up_reader(
     })
 }
 
+/// What a request's page shows of its record.
+#[derive(Debug, Default)]
+pub(super) struct RecordOnPage {
+    facts: Option<FormFollowUpRecordFacts>,
+    state_changes: Vec<PublicFormRequestStateChange>,
+}
+
+impl RecordOnPage {
+    async fn read(
+        state: &PlatformDomainState,
+        reader: &VerifiedFollowUpReader,
+    ) -> Result<Self, PlatformError> {
+        let (pool, record) = (state.store.pg_pool(), &reader.detail.record);
+        let (kind, id) = (&record.record_type, &record.record_id);
+        Ok(Self {
+            facts: read_record_facts(pool, kind, id).await?,
+            state_changes: read_record_state_changes(pool, kind, id).await?,
+        })
+    }
+
+    /// The same for the answer to a visitor whose message, or whose person, is stored by now. What
+    /// cannot be read is left out: after an error they would send it again.
+    pub(super) async fn read_after_write(
+        state: &PlatformDomainState,
+        reader: &VerifiedFollowUpReader,
+    ) -> Self {
+        Self::read(state, reader).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "The state of a form's request could not be read, so its page is shown without.");
+            Self::default()
+        })
+    }
+}
+
 /// Builds Node's `PublicFormRequest` wire response (`FormFollowUp.buildRequest`).
-pub(super) async fn build_public_follow_up_view(
-    state: &PlatformDomainState,
+pub(super) fn build_public_follow_up_view(
     form: &FormRecord,
     reader: &VerifiedFollowUpReader,
+    record: RecordOnPage,
 ) -> Value {
     let reader_id = reader
         .follower
@@ -717,21 +746,14 @@ pub(super) async fn build_public_follow_up_view(
         }),
     };
 
-    let facts = read_record_facts(
-        state.store.pg_pool(),
-        &reader.detail.record.record_type,
-        &reader.detail.record.record_id,
-    )
-    .await;
-    let state_changes: Vec<Value> = read_record_state_changes(
-        state.store.pg_pool(),
-        &reader.detail.record.record_type,
-        &reader.detail.record.record_id,
-    )
-    .await
-    .iter()
-    .map(PublicFormRequestStateChange::to_json)
-    .collect();
+    let RecordOnPage {
+        facts,
+        state_changes,
+    } = record;
+    let state_changes: Vec<Value> = state_changes
+        .iter()
+        .map(PublicFormRequestStateChange::to_json)
+        .collect();
 
     let messages: Vec<Value> = reader
         .detail
@@ -868,9 +890,8 @@ pub(super) async fn handle_public_follow_up_get(
     page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
     let reader = find_follow_up_reader(state, form, headers, payload, page).await?;
-    Ok(Json(
-        build_public_follow_up_view(state, form, &reader).await,
-    ))
+    let record = RecordOnPage::read(state, &reader).await?;
+    Ok(Json(build_public_follow_up_view(form, &reader, record)))
 }
 
 pub(super) const FORM_FOLLOW_UP_OFF_MESSAGE: &str =
@@ -999,9 +1020,8 @@ pub(super) async fn handle_public_follow_up_add_person(
         Ok(Some(detail)) => reader.detail = detail,
         _ => reader.detail.followers.push(added),
     }
-    Ok(Json(
-        build_public_follow_up_view(state, form, &reader).await,
-    ))
+    let record = RecordOnPage::read_after_write(state, &reader).await;
+    Ok(Json(build_public_follow_up_view(form, &reader, record)))
 }
 
 pub(super) async fn handle_public_follow_up_stop(
@@ -1078,7 +1098,7 @@ pub(super) async fn requests_of_visitor(
     let mut items = Vec::with_capacity(listed.len());
     for sent in listed {
         let facts =
-            read_record_facts(state.store.pg_pool(), &sent.record_type, &sent.record_id).await;
+            read_record_facts(state.store.pg_pool(), &sent.record_type, &sent.record_id).await?;
         let title = get_request_title(form, sent.title.as_deref(), &sent.answers);
         let state_json = facts
             .as_ref()
