@@ -31,6 +31,7 @@ pub use sweeper::{
     WAITING_TIMEOUT_SECS,
 };
 
+use crate::approval::redraw_messages;
 use crate::components::{
     default_dns_lookup, ApprovalDecision, ApprovalRecord, ApprovalStatus, ApprovalStore,
     BaseModelStore, ComponentRegistry, IntegrationBackend,
@@ -346,7 +347,8 @@ impl WorkflowEngine {
     /// decided, queues its run to resume at once, as the resumer Node's
     /// workflow service registers does. As there, a resume that cannot be
     /// queued is logged, not returned: the decision stands, and the run
-    /// resumes when its wait ends.
+    /// resumes when its wait ends. The messages that asked for the decision
+    /// say how the request stands from then on.
     pub fn decide_approval<'a>(
         &'a self,
         decision: ApprovalDecision<'a>,
@@ -367,6 +369,27 @@ impl WorkflowEngine {
             if let Err(err) = self.queue_approval_resume(&record, now).await {
                 let log_id = &record.workflow_log_id;
                 tracing::error!("Could not queue the resume of workflow log {log_id}: {err}");
+            }
+        }
+        redraw_messages(&self.approval_store, &self.integration_backend, &record);
+        Ok(record)
+    }
+
+    /// The request `approval_id` of `project_id` for whoever comes to it from a message that asks
+    /// for a decision: none when it is no longer kept. One whose time ran out is marked so, and
+    /// where nothing is left to decide the messages that still ask say what happened.
+    pub async fn approval_asked_about(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+    ) -> Result<Option<ApprovalRecord>, WorkflowError> {
+        let record = self
+            .approval_store
+            .mark_expired_if_pending(project_id, approval_id, Utc::now())
+            .await?;
+        if let Some(record) = &record {
+            if !record.status.is_actionable() {
+                redraw_messages(&self.approval_store, &self.integration_backend, record);
             }
         }
         Ok(record)

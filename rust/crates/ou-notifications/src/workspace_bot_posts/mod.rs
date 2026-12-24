@@ -37,7 +37,7 @@ pub use mattermost_action_context::{
     MattermostPressedAction, MattermostSignedActions, MAX_MATTERMOST_ACTIONS_PER_CONTEXT,
 };
 use mattermost_channels::{find_channel, post_in_channel, teams_of_bot};
-pub use mattermost_channels::{post_in_channel_named, MattermostBot};
+pub use mattermost_channels::{MattermostBot, MattermostChannel};
 pub(crate) use mattermost_matrix::*;
 pub use mattermost_matrix::{answer_or_refusal, CheckedMattermostServer};
 

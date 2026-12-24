@@ -180,7 +180,7 @@ async fn requests_are_kept_in_valkey_under_nodes_keys_for_nodes_ttls() -> TestRe
         "email:ops@example.com".to_string(),
     ];
     let noted = store
-        .update_notified_channels(&project, &first_id, &channels, at(0))
+        .update_notified_channels(&project, &first_id, &channels, &[], at(0))
         .await?;
     assert_eq!(noted, Some(node_record("notified", &project)?));
     let (json, ttl) = kept(&client, &project, "approval-1").await?;
@@ -396,7 +396,7 @@ async fn a_request_that_keeps_changing_is_given_up_on_as_node_gives_up() -> Test
     storage.lost_writes.store(5, Ordering::SeqCst);
     let channels = ["slack:#ops".to_string()];
     let noted = store
-        .update_notified_channels(&project, &first_id, &channels, at(0))
+        .update_notified_channels(&project, &first_id, &channels, &[], at(0))
         .await?;
     assert_eq!(noted, Some(created.clone()));
     storage.lost_writes.store(5, Ordering::SeqCst);
@@ -422,7 +422,7 @@ async fn a_request_no_longer_kept_is_not_changed() -> TestResult {
     let channels = ["slack:#ops".to_string()];
     assert_eq!(
         store
-            .update_notified_channels(&project, &id, &channels, at(0))
+            .update_notified_channels(&project, &id, &channels, &[], at(0))
             .await?,
         None
     );
@@ -495,7 +495,7 @@ async fn a_request_naming_another_project_is_not_that_projects() -> TestResult {
         ))
     );
     let channels = ["slack:#ops".to_string()];
-    let noted = store.update_notified_channels(&mine, &id, &channels, at(0));
+    let noted = store.update_notified_channels(&mine, &id, &channels, &[], at(0));
     assert_eq!(noted.await?, None);
     let expired = store.mark_expired_if_pending(&mine, &id, at(91 * MINUTE));
     assert_eq!(expired.await?, None);

@@ -654,6 +654,10 @@ pub struct PlatformDomainState {
     /// decides with. `None` where no server composed it, which answers to try again.
     pub public_note_approvals:
         Option<Arc<dyn ou_notifications::public_note_approval::PublicNoteApprovalPresses>>,
+    /// What decides a press of Approve or Dismiss on a workflow's request in Mattermost: what the
+    /// Dashboard decides with. `None` where no server composed it, which answers to try again.
+    pub workflow_approvals:
+        Option<Arc<dyn ou_notifications::workflow_approval::WorkflowApprovalPresses>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
@@ -818,6 +822,7 @@ impl PlatformDomainState {
             bi_transport: None,
             workspace_messaging: None,
             public_note_approvals: None,
+            workflow_approvals: None,
             receiving_coverage,
             import_query_converter: None,
             form_automations: Default::default(),
@@ -1093,6 +1098,17 @@ impl PlatformDomainState {
         presses: Arc<dyn ou_notifications::public_note_approval::PublicNoteApprovalPresses>,
     ) -> Self {
         self.public_note_approvals = Some(presses);
+        self
+    }
+
+    /// Sets what decides workflows' requests for whoever presses Approve or Dismiss in
+    /// Mattermost.
+    #[must_use]
+    pub fn with_workflow_approvals(
+        mut self,
+        presses: Arc<dyn ou_notifications::workflow_approval::WorkflowApprovalPresses>,
+    ) -> Self {
+        self.workflow_approvals = Some(presses);
         self
     }
 

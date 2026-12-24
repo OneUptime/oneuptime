@@ -123,6 +123,7 @@ pub mod whatsapp_store;
 pub mod whatsapp_templates;
 pub(crate) mod white_label_gate;
 pub mod whose_failure;
+pub mod workflow_approval;
 pub mod workspace_app_health;
 pub mod workspace_app_outcomes;
 pub mod workspace_app_recorder;
