@@ -19,6 +19,7 @@ use ou_db_pg::InteractionProps;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError, SandboxRunner};
 use ou_workflow::principal::RunPrincipal;
+use ou_workflow::run_memory::RunMemory;
 use ou_workflow::StepLog;
 use ou_workflow::{
     AiGenerateTextRequest, AiGenerateTextResult, AiTextBackend, ApprovalStore, BaseModelStore,
@@ -124,6 +125,7 @@ pub(crate) async fn exec_step(
         integration_backend: integration,
         child_invoker: child,
         logs: &mut logs,
+        memory: &RunMemory::default(),
     };
     let outcome = backend
         .execute_step(component_id, &map_of(args), &mut ctx)

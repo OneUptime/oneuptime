@@ -53,6 +53,7 @@ use crate::components::{
     ComponentRunContext, ComponentRunOutcome, API_COMPONENT_MAX_RESPONSE_BYTES,
 };
 use crate::js;
+use crate::run_memory::RunMemory;
 use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 use crate::webhook_target::WebhookTarget;
@@ -109,7 +110,7 @@ pub(crate) async fn run_api_step(
         .await
         .map_err(WorkflowError::BadData)?;
     let retry = read_retry_settings(args);
-    Ok(send_with_retries(&request, &retry, ctx, started).await)
+    send_with_retries(&request, &retry, ctx, started).await
 }
 
 fn method_of(component_id: &str) -> Method {
@@ -676,7 +677,7 @@ async fn send_with_retries(
     retry: &RetrySettings,
     ctx: &mut ComponentRunContext<'_>,
     started: Instant,
-) -> ComponentRunOutcome {
+) -> Result<ComponentRunOutcome, WorkflowError> {
     let operation = format!("HTTP {} request", request.method);
     let mut attempt = 0;
     loop {
@@ -686,7 +687,7 @@ async fn send_with_retries(
             Err(failed) => failed.may_go_through_later,
         };
         if !worth_retrying || attempt >= retry.max_retries {
-            return outcome(sent.map_err(|failed| failed.why));
+            return outcome(sent.map_err(|failed| failed.why), ctx.memory).await;
         }
         attempt += 1;
         let delay_ms = retry
@@ -706,7 +707,7 @@ async fn send_with_retries(
                 "{failed}, skipping retry {attempt}/{} because remaining workflow execution time ({remaining}ms) is too short.",
                 retry.max_retries
             ));
-            return outcome(sent.map_err(|failed| failed.why));
+            return outcome(sent.map_err(|failed| failed.why), ctx.memory).await;
         }
         ctx.logs.push(format!(
             "{failed}{reason}. Retrying ({attempt}/{}) in {delay_ms}ms.",
@@ -800,19 +801,23 @@ fn request_failed(url: &Url, why: &str) -> String {
 
 /// The step's return values and port: `getReturnValues` of an answer, or the
 /// reason the request failed.
-fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
+async fn outcome(
+    sent: Result<BoundedResponse, String>,
+    memory: &RunMemory,
+) -> Result<ComponentRunOutcome, WorkflowError> {
+    let failed =
+        |error: String| ComponentRunOutcome::ok("error", JsObject::from([("error", error.into())]));
     let answer = match sent {
         Ok(answer) => answer,
-        Err(error) => {
-            return ComponentRunOutcome::ok("error", JsObject::from([("error", error.into())]))
-        }
+        Err(error) => return Ok(failed(error)),
     };
     let status = answer.status.as_u16();
-    let Ok(body) = read_answer(&answer.body) else {
+    let read = memory.make(ANSWER_VALUES_MB, |room| read_answer(&answer.body, room));
+    let Ok(body) = read.await? else {
         let error = format!(
             "The values of the answer take more than {ANSWER_VALUES_MB}\u{a0}MB of memory, so it was not read."
         );
-        return ComponentRunOutcome::ok("error", JsObject::from([("error", error.into())]));
+        return Ok(failed(error));
     };
     let returned = |body: JsValue, error: JsValue| {
         let headers = header_texts(&answer.headers).map(|(name, value)| (name, value.into()));
@@ -824,7 +829,8 @@ fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
         ])
     };
     if answer.status.is_success() {
-        return ComponentRunOutcome::ok("success", returned(body, JsValue::Null));
+        let returned = returned(body, JsValue::Null);
+        return Ok(ComponentRunOutcome::ok("success", returned));
     }
     let said = refusal_message(&body);
     let error = if said.is_empty() {
@@ -832,7 +838,10 @@ fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
     } else {
         said
     };
-    ComponentRunOutcome::ok("error", returned(body, error.into()))
+    Ok(ComponentRunOutcome::ok(
+        "error",
+        returned(body, error.into()),
+    ))
 }
 
 /// The answer's body as `HTTPResponse` reads it. axios reads the text, a
@@ -841,14 +850,13 @@ fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
 /// object itself, and anything else `{}`.
 ///
 /// # Errors
-/// When its values take more memory than a step may give them.
-pub(crate) fn read_answer(bytes: &[u8]) -> Result<JsValue, TextTooLong> {
-    let room = TextRoom::of_megabytes(ANSWER_VALUES_MB);
+/// When its values take more memory than there is `room`.
+pub(crate) fn read_answer(bytes: &[u8], room: &TextRoom) -> Result<JsValue, TextTooLong> {
     let text = String::from_utf8_lossy(bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     room.take_value_of(text)?;
     let list = |items: &[JsValue]| {
-        let items = items.iter().map(|item| deserialize_item(item, &room));
+        let items = items.iter().map(|item| deserialize_item(item, room));
         items.collect::<Result<_, _>>().map(JsValue::Array)
     };
     match js_json::parse(text).unwrap_or_else(|| text.into()) {
@@ -2140,7 +2148,12 @@ mod tests {
         let page = format!(r#"{{"data":{text},"count":1,"skip":0,"limit":1}}"#);
         let records = format!("[{}]", vec![r#"{"a":1}"#; 500_000].join(","));
         for answer in [text, page, records] {
-            assert!(read_answer(answer.as_bytes()).is_err(), "{}", &answer[..20]);
+            let room = TextRoom::of_megabytes(ANSWER_VALUES_MB);
+            assert!(
+                read_answer(answer.as_bytes(), &room).is_err(),
+                "{}",
+                &answer[..20]
+            );
         }
     }
 
