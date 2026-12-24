@@ -152,7 +152,7 @@ async fn read_policies(
 
 /// A project's severities of one kind, in order (`readIncidentSeverities`,
 /// `readAlertSeverities`).
-async fn read_severities(
+pub(crate) async fn read_severities(
     pool: &PgPool,
     table: &str,
     project: Uuid,

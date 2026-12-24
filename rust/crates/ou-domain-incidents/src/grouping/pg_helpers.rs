@@ -339,7 +339,7 @@ pub(super) async fn load_pg_record_grouping_extra(
 }
 
 /// These ids as a key names them: sorted, each once.
-fn sorted_ids<'a>(ids: impl IntoIterator<Item = &'a Uuid>) -> String {
+pub(crate) fn sorted_ids<'a>(ids: impl IntoIterator<Item = &'a Uuid>) -> String {
     let ids: BTreeSet<&Uuid> = ids.into_iter().collect();
     let ids: Vec<String> = ids.into_iter().map(Uuid::to_string).collect();
     ids.join(",")
@@ -391,12 +391,11 @@ pub(super) fn build_node_raw_grouping_key(
         });
     }
     if rule.group_by_affected_resource {
-        parts.push(if places.resources.is_empty() {
-            monitor_or("resources:none")
-        } else {
-            let resources: Vec<&str> = places.resources.iter().map(String::as_str).collect();
-            format!("resources:{}", resources.join(","))
-        });
+        parts.push(resources_key_part(
+            &places.resources,
+            monitor.map(|monitor| monitor.id),
+            rule.group_by_monitor,
+        ));
     }
     if rule.group_by_series_fingerprint {
         parts.push(match extra.series_fingerprint.as_deref() {
