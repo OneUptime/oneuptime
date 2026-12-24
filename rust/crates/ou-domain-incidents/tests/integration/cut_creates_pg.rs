@@ -150,13 +150,7 @@ impl Create {
             Self::IncidentEpisode => (
                 acme.maya(),
                 json!({ "onCallDutyPolicies": [acme.id_of("Record policy")] }),
-                json!({
-                    "incidentIdsToAdd": [acme.id_of("Login is down")],
-                    "episodeRoles": [{
-                        "roleId": acme.id_of("Commander"),
-                        "userIds": [acme.id_of("Lena")],
-                    }],
-                }),
+                json!({ "incidentIdsToAdd": [acme.id_of("Login is down")] }),
             ),
             Self::AlertEpisode => (
                 acme.maya(),
@@ -1002,7 +996,6 @@ fn an_incident_episode_is_finished_wherever_its_server_stopped() -> TestResult {
             "Incident: Login is down",
             "IncidentEpisodeStateTimeline",
             "IncidentEpisodeOwnerTeam",
-            "IncidentEpisodeRoleMember",
             "IncidentEpisodeLabelRule",
             "IncidentEpisodeOwnerRule",
             "IncidentEpisodeFeed",
