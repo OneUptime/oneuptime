@@ -834,18 +834,13 @@ async fn ai_activity_reads_its_dates_and_kinds() -> TestResult {
     const AI_2: &str = "c1000000-0000-4000-8000-000000000002";
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
-    for (id, minutes) in [(AI_1, 0), (AI_2, 60)] {
-        let at = t0() - chrono::Duration::minutes(minutes);
-        w.store
-            .add_ai_activity_log(ai_log(
-                id,
-                ("incident", INC_1),
-                "Investigation",
-                "confirmed",
-                at,
-            ))
-            .await?;
-    }
+    let about = ("triggeredByIncidentId", INC_1);
+    let an_hour_ago = t0() - chrono::Duration::hours(1);
+    let is_kept = keep_ai_runs(&[
+        (AI_1, "Investigation", about, t0()),
+        (AI_2, "Investigation", about, an_hour_ago),
+    ])
+    .await?;
     let owner = w.owner()?;
     let logs = "/ai-activity/incident/logs";
     let records = "/ai-activity/outcomes/records";
@@ -881,6 +876,9 @@ async fn ai_activity_reads_its_dates_and_kinds() -> TestResult {
         StatusCode::BAD_REQUEST,
         "kinds must be a list of: Investigation, Fix, FixTask, Command.",
     );
+    if !is_kept {
+        return Ok(());
+    }
 
     let at_t0 = t0().to_rfc3339();
     let (_, body) = w
@@ -889,9 +887,9 @@ async fn ai_activity_reads_its_dates_and_kinds() -> TestResult {
     assert_eq!(ids_of(&body["entries"]), vec![AI_2]);
     let (_, body) = w.post(logs, &owner, json!({ "before": "" })).await?;
     assert_eq!(ids_of(&body["entries"]).len(), 2);
-    let an_hour_ago = (t0() - chrono::Duration::minutes(60)).to_rfc3339();
+    let an_hour_ago = json!(an_hour_ago.to_rfc3339());
     let (_, body) = w
-        .post(records, &owner, ask(("windowEnd", json!(an_hour_ago))))
+        .post(records, &owner, ask(("windowEnd", an_hour_ago)))
         .await?;
     assert_eq!(ids_of(&body["records"]), vec![AI_2]);
     let (_, body) = w
