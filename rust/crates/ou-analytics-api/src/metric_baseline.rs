@@ -10,6 +10,7 @@ use chrono::{DateTime, Datelike, Days, NaiveDate, Timelike, Utc};
 use ou_db_ch::{
     ChParamType, ClickHouseClient, ClickHouseError, ParamOptions, QuerySettings, Statement,
 };
+use ou_model_hooks::metric_name::stored_metric_name;
 use serde_json::{Map, Value};
 
 use crate::telemetry_api::json_to_f64;
@@ -103,7 +104,7 @@ fn push_source(stmt: &mut Statement, database: &str, of: MetricOf<'_>) {
     stmt.push_sql(".MetricBaselineHourly WHERE projectId = ");
     stmt.push_param(ChParamType::String, of.project_id.to_owned());
     stmt.push_sql(" AND name = ");
-    stmt.push_text_param(of.metric, ParamOptions::plain());
+    stmt.push_text_param(&stored_metric_name(of.metric), ParamOptions::plain());
     if let Some(entity) = of.entity_id {
         stmt.push_sql(" AND primaryEntityId = ");
         stmt.push_text_param(entity, ParamOptions::plain());

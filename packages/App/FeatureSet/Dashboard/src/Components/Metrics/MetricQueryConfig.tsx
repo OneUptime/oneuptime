@@ -18,6 +18,7 @@ import MetricQueryConfigData, {
 import MetricAliasData from "Common/Types/Metrics/MetricAliasData";
 import MetricQueryData from "Common/Types/Metrics/MetricQueryData";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -127,9 +128,7 @@ function getDrawnUnit(
 
   return (
     queryConfig?.metricAliasData?.legendUnit ||
-    metricTypes.find((metricType: MetricType): boolean => {
-      return metricType.name === metricName;
-    })?.unit ||
+    findMetricType(metricTypes, metricName)?.unit ||
     ""
   );
 }
@@ -283,13 +282,9 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
    * can show a dropdown of compatible units (e.g. ms/sec/min when the
    * metric is in seconds) rather than a free-text input.
    */
-  const selectedMetricType: MetricType | undefined = props.metricTypes.find(
-    (m: MetricType) => {
-      return (
-        m.name ===
-        props.data?.metricQueryData?.filterData?.metricName?.toString()
-      );
-    },
+  const selectedMetricType: MetricType | undefined = findMetricType(
+    props.metricTypes,
+    props.data?.metricQueryData?.filterData?.metricName?.toString(),
   );
   const selectedMetricNativeUnit: string | undefined =
     selectedMetricType?.unit || undefined;

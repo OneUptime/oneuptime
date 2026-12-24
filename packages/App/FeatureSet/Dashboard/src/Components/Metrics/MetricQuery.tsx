@@ -20,6 +20,7 @@ import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType"
 import MetricsQuery from "Common/Types/Metrics/MetricsQuery";
 import MetricQueryData from "Common/Types/Metrics/MetricQueryData";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import { AggregationTemporality } from "Common/Models/AnalyticsModels/Metric";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ObjectID from "Common/Types/ObjectID";
@@ -132,10 +133,9 @@ const MetricFilter: FunctionComponent<ComponentProps> = (
     ...(heldMetricType ? [heldMetricType] : []),
   ];
 
-  const selectedMetricType: MetricType | undefined = knownMetricTypes.find(
-    (metricType: MetricType) => {
-      return metricType.name === selectedMetricName;
-    },
+  const selectedMetricType: MetricType | undefined = findMetricType(
+    knownMetricTypes,
+    selectedMetricName,
   );
 
   /*

@@ -4,6 +4,7 @@
 use super::*;
 use ou_analytics_api::scope::SnappedWindowCache;
 use ou_db_ch::build_bucket_timestamp_select_statement;
+use ou_model_hooks::metric_name::stored_metric_name;
 
 pub(in super::super) fn telemetry_type_table_and_ts_col(
     raw: Option<&str>,
@@ -145,6 +146,10 @@ pub(in super::super) async fn dashboard_metric_types(
         return Ok(Json(json!({ "metricTypes": [] })));
     }
 
+    let stored_names: Vec<String> = allowed_names
+        .iter()
+        .map(|name| stored_metric_name(name))
+        .collect();
     let mut metric_types: Vec<Value> = Vec::new();
     if let (Some(pool), Ok(project_uuid)) =
         (state.store.pg_pool(), Uuid::parse_str(&dash.project_id))
@@ -159,7 +164,7 @@ pub(in super::super) async fn dashboard_metric_types(
                LIMIT 10000"#,
         )
         .bind(project_uuid)
-        .bind(&allowed_names)
+        .bind(&stored_names)
         .fetch_all(pool)
         .await
         .map_err(|err| {
