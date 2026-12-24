@@ -87,7 +87,7 @@ Cada consulta pede os objetos adicionados desde a anterior, pelo cursor TAXII `a
 
 As consultas se identificam com o user agent `OneUptime/<version> (+https://oneuptime.com)`. Se o firewall do fornecedor responder `403`, peça a ele que o permita: muitos firewalls bloqueiam requisições que parecem um script sem nome.
 
-Um feed desativado não é consultado nem comparado. Os indicadores que ele já tem continuam marcando eventos novos até expirarem.
+Um feed desativado não é consultado nem comparado. Os indicadores que ele já tem continuam marcando eventos novos até expirarem. Quando você exclui um feed, os indicadores dele também deixam de corresponder.
 
 ### Como uma lista é lida
 
@@ -154,6 +154,7 @@ Um indicador pode nomear um intervalo de endereços IPv4 ou IPv6: o `198.51.100.
 
 - Um indicador corresponde do seu `valid_from` até o seu `valid_until`. Sem `valid_until`, ele fica ativo por 365 dias a partir de `valid_from`, e consultá-lo de novo não estende isso.
 - Um indicador revogado, ou atualizado com um `valid_until` no passado, deixa de corresponder assim que a atualização é consultada. O mesmo vale para um valor que o fornecedor tira de um padrão atualizado.
+- Quando você muda a **Confiança mínima** ou a **Confiança** de um feed, ele lê a fonte de novo desde o início, e o novo valor vale para todos os indicadores dele. Os que ficam abaixo do novo mínimo deixam de corresponder.
 - Os valores são guardados em minúsculas e comparados sem diferenciar maiúsculas.
 
 A tabela **Indicadores** lista os indicadores como estão guardados, com um **Status** de **Ativo**, **Expirado** ou **Revogado**. Um indicador consultado de novo pode aparecer duas vezes por um tempo, e uma linha expirada ou revogada continua listada até a limpeza do armazenamento removê-la, até cerca de um mês depois de expirar. A comparação sempre verifica validade e revogação, então uma linha assim nunca corresponde.

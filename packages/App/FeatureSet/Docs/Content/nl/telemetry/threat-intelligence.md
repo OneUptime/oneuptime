@@ -87,7 +87,7 @@ Elke ophaalronde vraagt om de objecten die sinds de vorige zijn toegevoegd, via 
 
 Ophaalrondes noemen zichzelf met de user agent `OneUptime/<version> (+https://oneuptime.com)`. Antwoordt de firewall van de aanbieder `403`, vraag dan om hem toe te staan: veel firewalls blokkeren verzoeken die op een naamloos script lijken.
 
-Een uitgeschakelde feed wordt niet opgehaald en niet vergeleken. De indicatoren die hij al heeft, blijven nieuwe gebeurtenissen markeren tot ze verlopen.
+Een uitgeschakelde feed wordt niet opgehaald en niet vergeleken. De indicatoren die hij al heeft, blijven nieuwe gebeurtenissen markeren tot ze verlopen. Als je een feed verwijdert, matchen zijn indicatoren ook niet meer.
 
 ### Hoe een lijst wordt gelezen
 
@@ -154,6 +154,7 @@ Een indicator kan een bereik van IPv4- of IPv6-adressen noemen: de `198.51.100.0
 
 - Een indicator matcht vanaf zijn `valid_from` tot zijn `valid_until`. Zonder `valid_until` blijft hij 365 dagen actief vanaf `valid_from`, en opnieuw ophalen verlengt dat niet.
 - Een ingetrokken indicator, of een indicator die is bijgewerkt met een `valid_until` in het verleden, stopt met matchen zodra de update is opgehaald. Hetzelfde geldt voor een waarde die de aanbieder uit een bijgewerkt patroon laat vallen.
+- Als je **Minimale betrouwbaarheid** of **Betrouwbaarheid** van een feed wijzigt, leest hij zijn bron opnieuw vanaf het begin, en geldt de nieuwe waarde voor al zijn indicatoren. Die onder het nieuwe minimum matchen niet meer.
 - Waarden worden in kleine letters opgeslagen en gematcht ongeacht hun hoofdletters.
 
 De tabel **Indicatoren** toont indicatoren zoals ze zijn opgeslagen, met een **Status** van **Actief**, **Verlopen** of **Ingetrokken**. Een opnieuw opgehaalde indicator kan een tijdje dubbel verschijnen, en een verlopen of ingetrokken rij blijft in de lijst staan tot de opslagopschoning hem verwijdert, tot ongeveer een maand nadat hij verloopt. Matchen controleert altijd geldigheid en intrekking, dus zo'n rij matcht nooit.
