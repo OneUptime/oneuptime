@@ -617,6 +617,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DataObservability:DiscoverTableUsage",
     "DataObservability:DiscoverTableUsageForProjects",
     "DataObservability:SyncBiDashboards",
+    "DataObservability:WriteOwedMetrics",
     "DataSecurity:AiEvaluateIssue",
     "DataSecurity:AssessExposure",
     "DataSecurity:DecideDataTypes",

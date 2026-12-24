@@ -759,6 +759,11 @@ pub fn register_executors_with_ai(
         registry.register_job(job_name, Arc::clone(&table_usage));
     }
 
+    registry.register_job(
+        data_observability::owed_metrics::WRITE_OWED_METRICS_JOB,
+        Arc::new(data_observability::owed_metrics::WriteOwedMetricsExecutor::new(deps.clone())),
+    );
+
     let data_security: Arc<dyn DomainJobExecutor> = Arc::new(
         data_security::executor::DataSecurityExecutor::new(deps.clone()),
     );
