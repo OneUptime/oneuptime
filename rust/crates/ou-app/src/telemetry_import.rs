@@ -94,7 +94,6 @@ impl TelemetryImporter for ServerTelemetryImporter {
             source_id,
             None,
             request,
-            false,
             bytes,
         )
         .await
