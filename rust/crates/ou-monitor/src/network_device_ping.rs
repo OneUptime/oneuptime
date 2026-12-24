@@ -33,7 +33,8 @@ pub(crate) fn ping_for_monitors(ping: &Value) -> Value {
 }
 
 /// Why a poll failed, or nothing. The walk says it best; the ping's cause counts only for a
-/// device that is not reachable, as nothing is wrong with one that drops pings and is walked.
+/// device that is not reachable, as nothing is wrong with one that drops pings and is walked. Of
+/// a ping that nobody sent the report itself holds the cause.
 pub(crate) fn failure_cause_of_poll(report: &Value, is_online: bool) -> &str {
     let said = |pointer: &str| {
         report
@@ -41,8 +42,9 @@ pub(crate) fn failure_cause_of_poll(report: &Value, is_online: bool) -> &str {
             .and_then(Value::as_str)
             .filter(|cause| !cause.is_empty())
     };
+    let of_ping = || said("/pingResponse/failureCause").or_else(|| said("/failureCause"));
     said("/snmpResponse/failureCause")
-        .or_else(|| said("/pingResponse/failureCause").filter(|_| !is_online))
+        .or_else(|| of_ping().filter(|_| !is_online))
         .unwrap_or_default()
 }
 
@@ -92,5 +94,8 @@ mod tests {
                 "{walk} / {ping} / {is_online}"
             );
         }
+        let unsent = json!({ "failureCause": "It cannot ping." });
+        assert_eq!(failure_cause_of_poll(&unsent, false), "It cannot ping.");
+        assert_eq!(failure_cause_of_poll(&unsent, true), "");
     }
 }

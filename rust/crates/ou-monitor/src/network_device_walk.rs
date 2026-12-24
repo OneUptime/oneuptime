@@ -16,7 +16,7 @@
 
 use crate::criteria::stored_id;
 use crate::evaluation_summary::OnCallPageTiming;
-use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
+use crate::evaluator::{says_nothing, EvaluationError, PgMonitorEvaluator};
 use crate::monitor_metrics::{names, serialize_metric_points_ndjson, MonitorMetricPoint};
 use crate::network_device_addresses::{name_looked_up, PolledAddresses};
 use crate::network_device_ping::{failure_cause_of_poll, ping_for_monitors};
@@ -37,6 +37,7 @@ use ou_domain_core::network_endpoints::{read_walk, write_walk, Walk};
 use ou_domain_core::network_mac_learning::{learn_from_bindings, Reader};
 use ou_domain_core::network_manufacturer::refresh_manufacturer;
 use ou_domain_core::network_parity::request_network_site_rollup;
+use ou_domain_core::network_site_rollup::is_monitor_backed;
 use ou_network_events::device_vendor::snmp_vendor_name;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -159,6 +160,13 @@ pub(crate) fn iface_index(iface: &Value) -> Option<i32> {
         .and_then(|n| i32::try_from(n).ok())
 }
 
+/// The device that a report is about.
+fn device_of(report: &Value) -> Option<Uuid> {
+    let named = report.get("networkDeviceId");
+    let named = stored_id(named.or_else(|| report.get("deviceId")))?;
+    Uuid::parse_str(&named).ok()
+}
+
 /// Processes a probe's report of a poll of a network device, which came in at `received_at`.
 ///
 /// It can wait for a worker behind many others, and be taken after a report that came in later.
@@ -174,12 +182,7 @@ pub async fn process_network_device_poll(
 ) -> Result<NetworkDevicePollResult, EvaluationError> {
     let now = Utc::now();
     let mut result = NetworkDevicePollResult::default();
-    let Some(device_id) = stored_id(
-        report
-            .get("networkDeviceId")
-            .or_else(|| report.get("deviceId")),
-    )
-    .and_then(|s| Uuid::parse_str(&s).ok()) else {
+    let Some(device_id) = device_of(&report) else {
         return Ok(result);
     };
     result.device_id = Some(device_id);
@@ -224,9 +227,7 @@ pub async fn process_network_device_poll(
     let prev_lldp: Option<Value> = dev_row.try_get("lldpNeighbors")?;
     let prev_cdp: Option<Value> = dev_row.try_get("cdpNeighbors")?;
 
-    let is_monitor_only = monitoring_method
-        .as_deref()
-        .is_some_and(|m| m.eq_ignore_ascii_case("Monitor"));
+    let is_monitor_only = is_monitor_backed(monitoring_method.as_deref());
     let is_out_of_order = last_poll_received.is_some_and(|prev| prev > received_at);
 
     let poll_mode = report
@@ -236,6 +237,16 @@ pub async fn process_network_device_poll(
         .to_ascii_lowercase();
 
     let looked_up = name_looked_up(&report);
+    let device = (device_id, hostname.as_deref().unwrap_or_default());
+    evaluator
+        .read_poll_without_ping(probe_id, device, &mut report)
+        .await;
+    if says_nothing(&report) {
+        result.skipped_monitor_only = is_monitor_only;
+        result.skipped_out_of_order = is_out_of_order && !is_monitor_only;
+        let ids = (project_id, device_id, probe_id);
+        return note_poll_without_answer(pool, evaluator, ids, &report, received_at, result).await;
+    }
     if let Some(ping) = report.get_mut("pingResponse").filter(|v| v.is_object()) {
         *ping = ping_for_monitors(ping);
     }
@@ -425,7 +436,7 @@ pub async fn process_network_device_poll(
             project_id,
             device_id,
             probe_id,
-            is_online,
+            is_online: Some(is_online),
             snmp_response_time_ms,
             snmp_is_timeout,
             report: &report,
@@ -436,6 +447,47 @@ pub async fn process_network_device_poll(
     )
     .await?;
 
+    Ok(result)
+}
+
+/// Notes a poll that says nothing of its device: the probe cannot ping it, and heard nothing of it
+/// otherwise (#17751). The device and its monitors keep what the last one that did said of them.
+/// That the poll came is noted, as a device whose polls stop is taken for one that is offline.
+async fn note_poll_without_answer(
+    pool: &PgPool,
+    evaluator: &PgMonitorEvaluator,
+    (project_id, device_id, probe_id): (Uuid, Uuid, Uuid),
+    report: &Value,
+    received_at: DateTime<Utc>,
+    mut result: NetworkDevicePollResult,
+) -> Result<NetworkDevicePollResult, EvaluationError> {
+    if result.skipped_out_of_order {
+        return Ok(result);
+    }
+    if !result.skipped_monitor_only {
+        sqlx::query(
+            r#"UPDATE "NetworkDevice" SET "lastPollReceivedAt" = $3
+               WHERE "_id" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL
+                 AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" <= $3)"#,
+        )
+        .bind(device_id)
+        .bind(probe_id)
+        .bind(received_at)
+        .execute(pool)
+        .await?;
+    }
+    let poll = NetworkDeviceFanOutInput {
+        project_id,
+        device_id,
+        probe_id,
+        is_online: None,
+        snmp_response_time_ms: None,
+        snmp_is_timeout: None,
+        report,
+        received_at,
+        now: Utc::now(),
+    };
+    fan_out_network_device_monitors(pool, evaluator, &poll, &mut result).await?;
     Ok(result)
 }
 
@@ -755,7 +807,8 @@ struct NetworkDeviceFanOutInput<'a> {
     project_id: Uuid,
     device_id: Uuid,
     probe_id: Uuid,
-    is_online: bool,
+    /// None when the poll says nothing of the device.
+    is_online: Option<bool>,
     snmp_response_time_ms: Option<f64>,
     snmp_is_timeout: Option<bool>,
     report: &'a Value,
@@ -788,13 +841,15 @@ async fn fan_out_network_device_monitors(
             "projectId": project_id.to_string(),
             "probeId": probe_id.to_string(),
             "networkDeviceId": device_id.to_string(),
-            "isOnline": is_online,
             "monitoredAt": came_in_at,
         });
         OnCallPageTiming::stamp_monitor_data_received_at(&mut eval_payload, Some(&came_in_at), now);
         if let Some(obj) = eval_payload.as_object_mut() {
             if let Some(step_id) = step_id {
                 obj.insert("monitorStepId".to_string(), json!(step_id));
+            }
+            if let Some(is_online) = is_online {
+                obj.insert("isOnline".to_string(), json!(is_online));
             }
             if let Some(rt) = snmp_response_time_ms {
                 obj.insert("responseTimeInMs".to_string(), json!(rt));
@@ -808,7 +863,10 @@ async fn fan_out_network_device_monitors(
             if let Some(s) = report.get("snmpResponse") {
                 obj.insert("snmpResponse".to_string(), s.clone());
             }
-            let cause = failure_cause_of_poll(report, is_online);
+            if let Some(fallback) = report.get("pingFallback") {
+                obj.insert("pingFallback".to_string(), fallback.clone());
+            }
+            let cause = failure_cause_of_poll(report, is_online == Some(true));
             obj.insert("failureCause".to_string(), json!(cause));
         }
         match evaluator.evaluate_network_device(&eval_payload, now).await {

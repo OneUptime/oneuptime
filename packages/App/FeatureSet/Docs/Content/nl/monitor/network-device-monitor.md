@@ -166,6 +166,8 @@ Elke poll van een door een sonde gepold apparaat is een ping. Als het apparaat b
 
 De sonde pingt de IPv4-apparaten waarvan de polls tegelijk beginnen vanuit één `fping`-proces, met de twee echo's met een seconde ertussen die `ping` elk zou sturen. Een apparaat dat op geen van beide antwoordt, wordt nog een keer gepingd met de `ping` van het besturingssysteem, die meldt waarom. Apparaten die met een hostnaam of een IPv6-adres zijn opgegeven, en alle apparaten op een sonde zonder `fping`, worden gepingd met `ping`, wat de sonde meer CPU kost.
 
+A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 | Resultaat | Apparaat met alleen ping | Apparaat met SNMP-inloggegevens |
 | --- | --- | --- |
 | Status (Up of Down) | Uit de ping | Uit de ping of de walk: één van beide die antwoordt is genoeg |
@@ -1240,6 +1242,8 @@ Een apparaat toont **In behandeling** zolang er nog niets over is gerapporteerd.
 - **Geen sonde**: wijs een sonde toe, of zet **Polling Enabled** weer aan. Tot je dat doet, pollt niets het apparaat.
 - **Geen monitor**: het apparaat staat op de [override met gekoppelde monitor](#de-override-met-gekoppelde-monitor) zonder dat er iets is gekoppeld. Koppel een monitor, of gebruik **Switch to Probe Polling** om zijn sonde het te laten pingen.
 - Helemaal geen toevoeging: het apparaat heeft een sonde en wacht op zijn eerste poll. Bij een grote vloot deelt een sonde per cyclus een beperkt aantal apparaten uit, dus de eerste poll kan langer duren dan het interval van het apparaat.
+
+A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
 
 Als een apparaat met alleen ping urenlang In behandeling blijft terwijl apparaten met inloggegevens op dezelfde sonde in orde zijn, controleer dan de versie van die sonde. Een sonde van vóór het pollen met ping eerst kan een apparaat niet pingen, en haar een apparaat zonder inloggegevens geven, zou haar laten walken met een standaardcommunity en een gezond apparaat als Down laten melden. Daarom houdt de server apparaten met alleen ping achter voor een oude sonde en logt hij één waarschuwing per batch met de naam van de sonde en hoeveel apparaten hij achterhield. Die apparaten blijven In behandeling, zichtbaar wachtend en nooit ten onrechte Down, tot de sonde is bijgewerkt; dan rapporteren ze bij de volgende cyclus zonder dat er verder iets hoeft te gebeuren.
 :::
