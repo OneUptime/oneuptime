@@ -33,6 +33,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
+use ou_notifications::owed_emails::OwedEmail;
 use ou_notifications::smtp_egress::EgressPolicy;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -57,6 +58,23 @@ pub trait BillingMailer: Send + Sync + fmt::Debug {
         vars: Map<String, Value>,
         project_id: Option<Uuid>,
     ) -> Result<(), String>;
+
+    /// Has `template` sent to each of `recipients`, later when the mail server is away now. An
+    /// error says that it does not come to that.
+    async fn owe_template(
+        &self,
+        recipients: &[String],
+        subject: &str,
+        template: &str,
+        vars: Map<String, Value>,
+        project_id: Option<Uuid>,
+    ) -> Result<(), String> {
+        for recipient in recipients {
+            self.send_template(recipient, subject, template, vars.clone(), project_id)
+                .await?;
+        }
+        Ok(())
+    }
 
     /// Emails `message` - HTML for the `SimpleMessage` info block - to `owner_id`, one of a
     /// project's owners, under `subject` (`ProjectService.sendOwnerEmail`).
@@ -86,6 +104,18 @@ fn simple_message_vars(subject: &str, message: &str) -> Map<String, Value> {
     vars.insert("subject".to_string(), Value::String(subject.to_string()));
     vars.insert("message".to_string(), Value::String(message.to_string()));
     vars
+}
+
+/// What `template` says with `vars`, under `subject` as it is written: a project's name in it is
+/// never read as a template.
+fn envelope_of(subject: &str, template: &str, vars: Map<String, Value>) -> EmailEnvelope {
+    EmailEnvelope {
+        subject: subject.to_string(),
+        is_subject_literal: true,
+        template_type: Some(template.to_string()),
+        vars,
+        ..EmailEnvelope::default()
+    }
 }
 
 /// Production [`BillingMailer`] backed by `ou_notifications::email_service::MailService`.
@@ -166,7 +196,6 @@ impl NotificationBillingMailer {
 
 #[async_trait]
 impl BillingMailer for NotificationBillingMailer {
-    /// The subject goes as it is written: a project's name in it is never read as a template.
     async fn send_template(
         &self,
         recipient: &str,
@@ -175,16 +204,9 @@ impl BillingMailer for NotificationBillingMailer {
         vars: Map<String, Value>,
         project_id: Option<Uuid>,
     ) -> Result<(), String> {
-        let to_email = to_email(recipient)?;
         let email = OutgoingEmail {
-            to_email,
-            envelope: EmailEnvelope {
-                subject: subject.to_string(),
-                is_subject_literal: true,
-                template_type: Some(template.to_string()),
-                vars,
-                ..EmailEnvelope::default()
-            },
+            to_email: to_email(recipient)?,
+            envelope: envelope_of(subject, template, vars),
             ..OutgoingEmail::default()
         };
         let options = EmailSendOptions {
@@ -197,7 +219,34 @@ impl BillingMailer for NotificationBillingMailer {
             .map_err(|e| e.to_string())
     }
 
-    /// Its subject goes as it is written too.
+    /// All of them are jobs of the queue then, or, on an error, none is. An address that is none
+    /// is left out, as nobody can be written to there.
+    async fn owe_template(
+        &self,
+        recipients: &[String],
+        subject: &str,
+        template: &str,
+        vars: Map<String, Value>,
+        project_id: Option<Uuid>,
+    ) -> Result<(), String> {
+        let envelope = envelope_of(subject, template, vars);
+        let owed = |recipient: &String| match to_email(recipient) {
+            Ok(to) => Some(OwedEmail {
+                project_id: project_id.map(|id| id.to_string()),
+                ..OwedEmail::new(to, envelope.clone())
+            }),
+            Err(error) => {
+                tracing::error!("{template} is not emailed to one of its recipients: {error}");
+                None
+            }
+        };
+        let emails: Vec<OwedEmail> = recipients.iter().filter_map(owed).collect();
+        self.service
+            .owe_all(&emails)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     async fn send_owner_email(
         &self,
         recipient: &str,
@@ -208,13 +257,11 @@ impl BillingMailer for NotificationBillingMailer {
     ) -> Result<(), String> {
         let email = OutgoingEmail {
             to_email: to_email(recipient)?,
-            envelope: EmailEnvelope {
-                subject: subject.to_string(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars: simple_message_vars(subject, message),
-                ..EmailEnvelope::default()
-            },
+            envelope: envelope_of(
+                subject,
+                "SimpleMessage.hbs",
+                simple_message_vars(subject, message),
+            ),
             ..OutgoingEmail::default()
         };
         let mut options = EmailSendOptions {
@@ -229,8 +276,8 @@ impl BillingMailer for NotificationBillingMailer {
     }
 }
 
-/// Formats and emails `Invoice.hbs` to `recipients` (or falls back to `details.customer_email`).
-/// Returns how many emails were delivered; delivery errors are logged and never fail the caller.
+/// Formats and emails `Invoice.hbs` to `recipients` (or falls back to `details.customer_email`),
+/// again when the mail server is away ([`BillingMailer::owe_template`]).
 pub async fn send_invoice_email(
     mailer: &dyn BillingMailer,
     details: &StripeInvoiceEmailDetails,
@@ -238,7 +285,7 @@ pub async fn send_invoice_email(
     project_id: Option<Uuid>,
     dashboard_url: &str,
     now: DateTime<Utc>,
-) -> usize {
+) -> Result<(), String> {
     let recipients: Vec<String> = if !explicit_recipients.is_empty() {
         explicit_recipients.to_vec()
     } else if let Some(customer_email) = details.customer_email.as_deref() {
@@ -247,7 +294,7 @@ pub async fn send_invoice_email(
         Vec::new()
     };
     if recipients.is_empty() {
-        return 0;
+        return Ok(());
     }
 
     let invoice_number = details.number.as_deref().unwrap_or(&details.id);
@@ -292,20 +339,9 @@ pub async fn send_invoice_email(
     }
 
     let subject = format!("Invoice #{invoice_number} from OneUptime");
-    let mut sent = 0;
-    for recipient in &recipients {
-        match mailer
-            .send_template(recipient, &subject, "Invoice.hbs", vars.clone(), project_id)
-            .await
-        {
-            Ok(()) => sent += 1,
-            Err(err) => {
-                let id = &details.id;
-                tracing::error!("Failed to send invoice email for {id} to {recipient}: {err}");
-            }
-        }
-    }
-    sent
+    mailer
+        .owe_template(&recipients, &subject, "Invoice.hbs", vars, project_id)
+        .await
 }
 
 /// Structured marketing event emitted by Stripe webhooks (`BillingMarketingEvents.ts`).
@@ -681,15 +717,17 @@ impl EnterpriseBillingProvider {
                     .iter()
                     .map(|s| (*s).to_string())
                     .collect();
-                let _ = send_invoice_email(
+                let owed = send_invoice_email(
                     mailer,
                     &details,
                     &recipients,
                     pid,
                     &self.dashboard_url,
                     Utc::now(),
-                )
-                .await;
+                );
+                if let Err(err) = owed.await {
+                    tracing::error!("Paid prepaid invoice {invoice_id} is not emailed: {err}");
+                }
             }
             Err(err) => tracing::error!(
                 "Paid prepaid invoice {invoice_id} could not be fetched for emailing: {err}"
