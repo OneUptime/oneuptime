@@ -131,15 +131,7 @@ pub fn call_delivery_status(status: &str) -> Option<DeliveryStatus> {
 
 /// Counts an SMS's final status, once: when its log moved from a status that
 /// was not final into one that is (`recordDelivery`), timed from its log's writing.
-pub fn count_sms_report(
-    previous: Option<&str>,
-    next: &str,
-    message: ReportedMessage<'_>,
-    failure_reason: Option<String>,
-) {
-    if sms_delivery_status(previous).is_some() {
-        return;
-    }
+pub fn count_sms_report(next: &str, message: ReportedMessage<'_>, failure_reason: Option<String>) {
     let Some(status) = sms_delivery_status(Some(next)) else {
         return;
     };

@@ -351,17 +351,6 @@ impl PgNotificationDataStore {
                 },
                 crate::delivery_reports::bounce_reason(code, detail),
             );
-            if kind == EmailDeliveryEventKind::Bounced {
-                if let Some(tid) = row.get::<Option<Uuid>, _>("userOnCallLogTimelineId") {
-                    let _ = self
-                        .record_on_call_timeline_provider_report(
-                            &tid.to_string(),
-                            "Error",
-                            &page_bounce_line(detail, code),
-                        )
-                        .await;
-                }
-            }
             let is_server_email = row.get::<Option<Uuid>, _>("projectSmtpConfigId").is_none();
             if is_server_email {
                 let outcome = match kind {
@@ -378,6 +367,30 @@ impl PgNotificationDataStore {
                     }
                 };
                 let _ = record_server_sending_outcome(&self.pool, &outcome).await;
+            }
+        }
+        if kind == EmailDeliveryEventKind::Bounced {
+            // Every one that says so, also from before: the event may come again because this
+            // could not be written.
+            let pages: Vec<Uuid> = sqlx::query_scalar(
+                r#"
+                SELECT DISTINCT "userOnCallLogTimelineId" FROM "EmailLog"
+                WHERE "deletedAt" IS NULL
+                  AND "providerMessageId" = ANY($1)
+                  AND ($2::text IS NULL OR LOWER("toEmail") = LOWER($2))
+                  AND "status" = 'Bounced'
+                  AND "userOnCallLogTimelineId" IS NOT NULL
+                "#,
+            )
+            .bind(&normalized_ids)
+            .bind(recip)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+            let line = page_bounce_line(detail, code);
+            for page in pages {
+                self.record_on_call_timeline_provider_report(&page.to_string(), "Error", &line)
+                    .await?;
             }
         }
         Ok(count)

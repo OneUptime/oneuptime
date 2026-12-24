@@ -836,7 +836,7 @@ async fn smpp_snpp_and_alternative_providers_end_to_end() -> TestResult {
             },
             DeliveryConfig::Server,
         )
-        .await
+        .await?
     );
     store_receipts
         .receipt(
