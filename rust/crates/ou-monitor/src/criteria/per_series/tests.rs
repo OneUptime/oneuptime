@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 type TestResult = Result<(), Box<dyn Error>>;
 
 /// The step of a monitor with these criteria, each its id, its status and its filters.
-fn step_with(criteria: &[(&str, &str, Value)]) -> Value {
+pub(super) fn step_with(criteria: &[(&str, &str, Value)]) -> Value {
     let instances: Vec<Value> = criteria
         .iter()
         .map(|(id, status, filters)| {
@@ -30,7 +30,7 @@ fn step_with(criteria: &[(&str, &str, Value)]) -> Value {
 }
 
 /// Judges the step of a monitor whose default status is `online` on `response`.
-async fn judge(
+pub(super) async fn judge(
     monitor_type: &str,
     step: &Value,
     response: &Value,
@@ -196,7 +196,7 @@ async fn every_group_of_a_log_search_is_judged_and_every_resolved_one_is_kept() 
 }
 
 /// A filter of a Network Device criteria, with what it is about.
-fn device_filter(check_on: &str, options: Value) -> Value {
+pub(super) fn device_filter(check_on: &str, options: Value) -> Value {
     json!({ "checkOn": check_on, "filterType": "True", "snmpMonitorOptions": options })
 }
 
@@ -239,7 +239,10 @@ fn large_switch() -> Value {
 }
 
 /// The parts of the matches of one criteria, each by the labels its records carry.
-fn parts_met<'a>(verdict: &'a StepVerdict, criteria_id: &str) -> Vec<&'a Map<String, Value>> {
+pub(super) fn parts_met<'a>(
+    verdict: &'a StepVerdict,
+    criteria_id: &str,
+) -> Vec<&'a Map<String, Value>> {
     let matches = verdict.series_matches.iter();
     matches
         .filter(|one| one.criteria_id == criteria_id)
@@ -266,8 +269,8 @@ async fn each_criteria_of_a_device_is_judged_on_the_parts_it_names() -> TestResu
     ]);
     let (verdict, summary) = judge("Network Device", &step, &large_switch()).await?;
 
-    // Of the ports the first hundred are judged, and one of those is up.
-    assert_eq!(parts_met(&verdict, "port-down").len(), 99);
+    // One of the 120 ports is up.
+    assert_eq!(parts_met(&verdict, "port-down").len(), 119);
     assert_eq!(
         parts_met(&verdict, "optic-gone"),
         [json!({ "interfaceName": "Gi1/110" })
@@ -281,15 +284,15 @@ async fn each_criteria_of_a_device_is_judged_on_the_parts_it_names() -> TestResu
     });
     let power_supply = power_supply.as_object().ok_or("labels")?;
     assert_eq!(parts_met(&verdict, "power"), [power_supply]);
-    // A criteria on both kinds is judged on both, each counted on its own. A part is judged on
-    // the filters of its own kind alone, and on the others as the device meets them: a port that
-    // is up meets "a port is down or a power supply failed" by the power supply.
+    // A criteria on both kinds is judged on both. A part is judged on the filters of its own kind
+    // alone, and on the others as the device meets them: a port that is up meets "a port is down
+    // or a power supply failed" by the power supply.
     let of_both = parts_met(&verdict, "port-or-power");
-    assert_eq!(of_both.len(), 100 + 2);
+    assert_eq!(of_both.len(), 120 + 2);
     assert_eq!(of_both.last(), Some(&power_supply));
 
-    // A port and the optic in it are one series: 100 ports, 12 optics in others, 2 rows.
-    assert_eq!(summary.series_judged, Some(100 + 12 + 2));
+    // A port and the optic in it are one series: 120 ports, 2 rows.
+    assert_eq!(summary.series_judged, Some(120 + 2));
     Ok(())
 }
 
@@ -378,7 +381,7 @@ async fn a_criteria_without_a_wildcard_is_judged_once_for_the_device() -> TestRe
     assert_eq!(of_one.len(), 1);
     assert_eq!(of_one[0].fingerprint, WHOLE_MONITOR_FINGERPRINT);
     assert!(of_one[0].labels.is_empty());
-    assert_eq!(parts_met(&verdict, "every-port").len(), 99);
+    assert_eq!(parts_met(&verdict, "every-port").len(), 119);
     Ok(())
 }
 

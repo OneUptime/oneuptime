@@ -33,7 +33,8 @@ use self::types::{
     device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
     interface_matches_scope, interfaces_with_utilization, is_anomaly_filter_type,
     is_metric_backed_monitor_type, is_only_missed, judge_interface_anomaly, monitor_type,
-    normalize_snmp_oid, to_agent_disk_path, unread, walked_table, why_not_read, EVERY_SERIES_TIMES,
+    names_of_interface, names_of_table_row, normalize_disk_path, normalize_snmp_oid,
+    to_agent_disk_path, unread, walked_table, why_not_read, NameOfRow, EVERY_SERIES_TIMES,
 };
 use crate::active_hours::is_criteria_active;
 use crate::anomaly::hour_baseline::BaselineWindow;
@@ -51,7 +52,7 @@ use crate::history::{
     match_history_filter_key, metric_name_for_filter, to_recovery_criteria, without_window,
     CheckJudgement, CheckMatch, CriteriaInEffect, FilterWindow, InMemoryMonitorSeriesReader,
     InterfaceHistoryQuery, JudgedCheck, MonitorSeriesReader, MonitorStepSeriesScope, NoDataPolicy,
-    OverTimeOutcome, OverTimeType, PreviousCheckComparison, DISK_PATH_ATTRIBUTE,
+    OverTimeOutcome, OverTimeType, PreviousCheckComparison, ReadTogether, DISK_PATH_ATTRIBUTE,
 };
 use crate::js_expression::evaluate_javascript_expression;
 use crate::monitor_metrics::dns_answer_fingerprint;
@@ -387,7 +388,7 @@ fn compare_text(
 
 /// Whether Node judges the filter with what it stored of earlier checks. Never a metric's: the
 /// check read its window already, and the options only say how the values of it are compared.
-fn is_judged_over_time(filter: &Map<String, Value>) -> bool {
+pub(crate) fn is_judged_over_time(filter: &Map<String, Value>) -> bool {
     text_of(filter, "checkOn") != extra_check_on::METRIC_VALUE
         && truthy(filter.get("evaluateOverTime"))
         && truthy(filter.get("evaluateOverTimeOptions"))
@@ -1129,7 +1130,7 @@ fn network_device_snapshot(response: &Value) -> Vec<MarkdownText> {
 }
 
 /// The text of `key`, trimmed, unless it says nothing.
-fn text_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn text_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     let text = value.get(key).and_then(Value::as_str)?.trim();
     (!text.is_empty()).then_some(text)
 }

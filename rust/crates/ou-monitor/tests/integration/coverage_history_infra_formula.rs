@@ -543,6 +543,7 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         &rich_probe_resp,
         now,
         7,
+        &[],
     );
     assert!(
         pts_probe.len() >= 25,
@@ -579,6 +580,7 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         &srv_resp,
         now,
         7,
+        &[],
     );
     assert!(pts_srv.len() >= 15, "got {}", pts_srv.len());
     // Each point of a network interface says which one it is of.
@@ -625,6 +627,7 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         }),
         now,
         7,
+        &[],
     );
     assert!(!pts_ps.is_empty());
 

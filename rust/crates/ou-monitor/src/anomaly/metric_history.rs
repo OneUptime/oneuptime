@@ -37,7 +37,7 @@ const KEPT_FOR: Duration = Duration::from_secs(3_600);
 const LONGEST_DATA_POINT: f64 = 60.0;
 
 /// The most series a baseline is read of one by one: a read grows with them.
-const MAX_SERIES: usize = 5_000;
+pub(crate) const MAX_SERIES: usize = 5_000;
 
 /// The baselines of the earlier days of an hour, by the statement that read them.
 pub(crate) type KeptBaselines = KeptReads<OwnBaselines>;

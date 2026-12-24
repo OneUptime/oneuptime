@@ -8,13 +8,14 @@
 //! - [`previous_check`]: a check beside the one before it.
 //! - [`match_history`]: windows of a filter that has no series, but keeps whether it matched.
 //! - [`this_check`]: the series with what the check being judged measured in them.
+//! - [`read_together`]: the series of all ports or disks, read at once.
 //!
 //! Matches Node's `Types/Monitor/MonitorStepSeries.ts`, `Types/Monitor/MonitorMetricType.ts`,
 //! `Server/Utils/Monitor/CriteriaInEffect.ts`, `Server/Utils/Monitor/CriteriaRecovery.ts` and
 //! the window readers in `Server/Utils/Monitor/Criteria`.
 
 use crate::anomaly::hour_baseline::{BaselineWindow, JudgedHour};
-use crate::anomaly::metric_history::{HistoryQuery, KeptBaselines, MetricHistory};
+use crate::anomaly::metric_history::{HistoryQuery, KeptBaselines, MetricHistory, MAX_SERIES};
 use crate::anomaly::payload::Normal;
 use crate::criteria::{check_on, js_number, stored_id};
 use crate::criteria_types::{extra_check_on, percentile_of};
@@ -44,6 +45,7 @@ mod counted_checks;
 mod match_history;
 mod over_time;
 mod previous_check;
+mod read_together;
 mod this_check;
 mod window_options;
 
@@ -54,6 +56,8 @@ pub(crate) use counted_checks::judge_counted_checks;
 pub(crate) use match_history::judge_match_history;
 pub(crate) use over_time::{judge_window, OverTimeOutcome};
 pub(crate) use previous_check::PreviousCheckComparison;
+pub use read_together::WindowOfPart;
+pub(crate) use read_together::{OfEachPart, ReadTogether};
 pub(crate) use this_check::WithThisCheck;
 pub(crate) use window_options::{
     describe_minutes, is_judged_check_by_check, without_window, FilterWindow, NoDataPolicy,
@@ -328,6 +332,39 @@ pub trait MonitorSeriesReader: Send + Sync + fmt::Debug {
         Ok(PreviousCheck::newest_before(checks, query.to))
     }
 
+    /// [`Self::read_window_aggregate`] for every value that the checks have for the attribute
+    /// `apart_by`, read together. `None` from a store that reads one at a time.
+    async fn read_window_of_each(
+        &self,
+        query: &CheckQuery<'_>,
+        apart_by: &str,
+        percentile: Option<f64>,
+    ) -> OfEachPart<WindowOfPart> {
+        let _ = (query, apart_by, percentile);
+        Ok(None)
+    }
+
+    /// [`Self::summarize_checks`] for every value of the attribute `apart_by`.
+    async fn summarize_checks_of_each(
+        &self,
+        query: &CheckQuery<'_>,
+        apart_by: &str,
+        condition: &CheckCondition,
+    ) -> OfEachPart<CheckSummary> {
+        let _ = (query, apart_by, condition);
+        Ok(None)
+    }
+
+    /// [`Self::read_previous_check`] for every value of the attribute `apart_by`.
+    async fn read_previous_check_of_each(
+        &self,
+        query: &CheckQuery<'_>,
+        apart_by: &str,
+    ) -> OfEachPart<PreviousCheck> {
+        let _ = (query, apart_by);
+        Ok(None)
+    }
+
     /// What share of its speed each interface normally carries in the hour it is judged in, by
     /// its name. One that is missing has no history to compare with.
     async fn read_interface_baselines(
@@ -377,6 +414,36 @@ impl ClickHouseMonitorSeriesReader {
             kept_baselines: Arc::default(),
         }
     }
+
+    /// What `columns` come to for every value of the attribute `apart_by`, each as `read` makes
+    /// of its row, which has only those of them that are `shown`. `end` is how the time of a
+    /// check compares with the end of `query`.
+    async fn read_each<T>(
+        &self,
+        query: &CheckQuery<'_>,
+        end: &str,
+        apart_by: &str,
+        (shown, columns): (&str, &str),
+        read: impl Fn(&Value) -> Option<T>,
+    ) -> OfEachPart<T> {
+        let sql = format!(
+            "SELECT part, {shown} \
+             FROM (SELECT attributes[{}] AS part, {columns} FROM {MONITOR_METRIC_TABLE} \
+                   WHERE {} GROUP BY part)",
+            ch_quote(apart_by),
+            series_where(query, end),
+        );
+        let rows = self
+            .client
+            .query_json_rows::<Value>(&sql)
+            .await
+            .map_err(|e| e.to_string())?;
+        let of_each = rows.iter().filter_map(|row| {
+            let part = row.get("part").and_then(Value::as_str)?;
+            Some((part.to_string(), read(row)?))
+        });
+        Ok(Some(of_each.collect()))
+    }
 }
 
 #[async_trait]
@@ -404,40 +471,45 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
             },
             "<=",
         );
-        let percentile_sql = percentile.map_or_else(
-            || "NULL".to_string(),
-            |percentile| format!("quantileExactInclusive({:?})(value)", percentile / 100.0),
-        );
-        let sql = format!(
-            "SELECT count() AS cnt, \
-                    avg(value) AS avgVal, \
-                    sum(value) AS sumVal, \
-                    min(value) AS minVal, \
-                    max(value) AS maxVal, \
-                    {percentile_sql} AS pctVal \
-             FROM {MONITOR_METRIC_TABLE} \
-             WHERE {where_clause}"
-        );
+        let columns = window_columns(percentile);
+        let sql = format!("SELECT {columns} FROM {MONITOR_METRIC_TABLE} WHERE {where_clause}");
         let rows = self
             .client
             .query_json_rows::<Value>(&sql)
             .await
             .map_err(|e| e.to_string())?;
-        let Some(row) = rows.first() else {
-            return Ok(WindowAggregate::default());
-        };
-        let cnt = json_u64(row.get("cnt")).unwrap_or(0);
-        if cnt == 0 {
-            return Ok(WindowAggregate::default());
-        }
-        Ok(WindowAggregate {
-            sample_count: cnt,
-            avg: json_f64(row.get("avgVal")),
-            sum: json_f64(row.get("sumVal")),
-            min: json_f64(row.get("minVal")),
-            max: json_f64(row.get("maxVal")),
-            percentile_value: json_f64(row.get("pctVal")),
+        Ok(rows.first().and_then(window_of).unwrap_or_default())
+    }
+
+    async fn read_window_of_each(
+        &self,
+        query: &CheckQuery<'_>,
+        apart_by: &str,
+        percentile: Option<f64>,
+    ) -> OfEachPart<WindowOfPart> {
+        let near = percentile.map_or_else(
+            || "[]".to_string(),
+            |percentile| {
+                format!(
+                    "arraySlice(arraySort(groupArray(assumeNotNull(value))), \
+                                greatest(toInt64(floor({:?} * count())), 1), \
+                                if(floor({:?} * count()) = 0, 2, 3))",
+                    percentile / 100.0,
+                    percentile / 100.0,
+                )
+            },
+        );
+        let shown = format!("{WINDOW_COLUMNS}, atPercentile");
+        let columns = format!("{}, {near} AS atPercentile", window_columns(percentile));
+        self.read_each(query, "<=", apart_by, (&shown, &columns), |row| {
+            let near = row.get("atPercentile").and_then(Value::as_array);
+            let near = near.into_iter().flatten();
+            Some(WindowOfPart {
+                values: window_of(row)?,
+                at_percentile: near.filter_map(|value| json_f64(Some(value))).collect(),
+            })
         })
+        .await
     }
 
     async fn read_window_samples(
@@ -507,50 +579,30 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
         condition: &CheckCondition,
     ) -> Result<CheckSummary, String> {
         let where_clause = series_where(query, "<=");
-        let is_met = condition.sql();
-        let sql = format!(
-            "SELECT count() AS checkCount, \
-                    countIf({is_met}) AS matchCount, \
-                    toUnixTimestamp64Milli(min(time)) AS firstMs, \
-                    toUnixTimestamp64Milli(max(time)) AS lastMs, \
-                    arraySort(groupArray((toUnixTimestamp64Nano(time), toUInt8({is_met})))) AS checks, \
-                    arrayMap(check -> check.2, checks) AS states, \
-                    arraySum(arrayMap((a, b) -> a != b, arrayPopBack(states), arrayPopFront(states))) \
-                        AS changeCount, \
-                    if(checkCount = 0, 0, states[-1]) AS lastState, \
-                    if(checkCount < 2, 0, \
-                       arrayMax(arrayDifference(arrayMap(check -> intDiv(check.1, 1000000), checks)))) \
-                        AS widestGapMs \
-             FROM {MONITOR_METRIC_TABLE} \
-             WHERE {where_clause}"
-        );
+        let columns = summary_columns(condition);
         // The checks themselves stay in the database.
         let sql = format!(
-            "SELECT checkCount, matchCount, changeCount, firstMs, lastMs, lastState, widestGapMs \
-             FROM ({sql})"
+            "SELECT {SUMMARY_COLUMNS} \
+             FROM (SELECT {columns} FROM {MONITOR_METRIC_TABLE} WHERE {where_clause})"
         );
         let rows = self
             .client
             .query_json_rows::<Value>(&sql)
             .await
             .map_err(|e| e.to_string())?;
-        let Some(row) = rows.first() else {
-            return Ok(CheckSummary::default());
-        };
-        let count = |name: &str| json_u64(row.get(name)).unwrap_or_default();
-        let time = |name: &str| json_i64(row.get(name)).and_then(DateTime::from_timestamp_millis);
-        if count("checkCount") == 0 {
-            return Ok(CheckSummary::default());
-        }
-        Ok(CheckSummary {
-            check_count: count("checkCount"),
-            match_count: count("matchCount"),
-            change_count: count("changeCount"),
-            first_at: time("firstMs"),
-            last_at: time("lastMs"),
-            last_matched: count("lastState") == 1,
-            widest_gap_ms: json_i64(row.get("widestGapMs")).unwrap_or_default(),
-        })
+        Ok(rows.first().and_then(summary_of).unwrap_or_default())
+    }
+
+    async fn summarize_checks_of_each(
+        &self,
+        query: &CheckQuery<'_>,
+        apart_by: &str,
+        condition: &CheckCondition,
+    ) -> OfEachPart<CheckSummary> {
+        let columns = summary_columns(condition);
+        let columns = (SUMMARY_COLUMNS, columns.as_str());
+        self.read_each(query, "<=", apart_by, columns, summary_of)
+            .await
     }
 
     async fn read_previous_check(
@@ -558,33 +610,25 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
         query: &CheckQuery<'_>,
     ) -> Result<Option<PreviousCheck>, String> {
         let where_clause = series_where(query, "<");
-        let sql = format!(
-            "SELECT count() AS checkCount, \
-                    argMax(assumeNotNull(value), time) AS previousValue, \
-                    argMax(attributes['{DNS_ANSWER_TEXT_ATTRIBUTE}'], time) AS previousText, \
-                    toUnixTimestamp64Milli(max(time)) AS previousMs \
-             FROM {MONITOR_METRIC_TABLE} \
-             WHERE {where_clause}"
-        );
+        let columns = previous_columns();
+        let sql = format!("SELECT {columns} FROM {MONITOR_METRIC_TABLE} WHERE {where_clause}");
         let rows = self
             .client
             .query_json_rows::<Value>(&sql)
             .await
             .map_err(|e| e.to_string())?;
-        let row = rows
-            .first()
-            .filter(|row| json_u64(row.get("checkCount")).is_some_and(|count| count > 0));
-        Ok(row.and_then(|row| {
-            Some(PreviousCheck {
-                at: DateTime::from_timestamp_millis(json_i64(row.get("previousMs"))?)?,
-                value: json_f64(row.get("previousValue"))?,
-                text: row
-                    .get("previousText")
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.is_empty())
-                    .map(ToString::to_string),
-            })
-        }))
+        Ok(rows.first().and_then(previous_of))
+    }
+
+    async fn read_previous_check_of_each(
+        &self,
+        query: &CheckQuery<'_>,
+        apart_by: &str,
+    ) -> OfEachPart<PreviousCheck> {
+        let columns = previous_columns();
+        let columns = (PREVIOUS_COLUMNS, columns.as_str());
+        self.read_each(query, "<", apart_by, columns, previous_of)
+            .await
     }
 
     /// Each interface by its own rows on the step that measured it
@@ -594,23 +638,7 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
         query: &InterfaceHistoryQuery<'_>,
     ) -> Result<BTreeMap<String, HourBaseline>, String> {
         let entity_clauses = [of_monitor(query.monitor_id)];
-        let scope_clauses = [of_steps(query.step_scope)];
         let series_label = [INTERFACE_NAME_ATTRIBUTE.to_string()];
-        let history = HistoryQuery {
-            project_id: query.project_id,
-            metric_name: metric_names::SNMP_INTERFACE_UTILIZATION,
-            entity_clauses: &entity_clauses,
-            scope_clauses: &scope_clauses,
-            finished_pods: None,
-            aggregation: Some("Max"),
-            group_by: &series_label,
-            labels: &series_label,
-            data_point_secs: INTERFACE_DATA_POINT_SECS,
-            series: query.interfaces.len(),
-            // The rows of all interfaces together are this step's own on a monitor with one step.
-            reads_only_own_rows: !query.step_scope.reads_rows_without_step,
-            window: Duration::ZERO,
-        };
         let window = BaselineWindow {
             days: query.window_days,
             min_samples: query.min_samples,
@@ -619,21 +647,48 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
             clickhouse: &self.client,
             kept: &self.kept_baselines,
         };
-        let baselines = reader
-            .read(&history, JudgedHour::of(query.measured_at), window)
-            .await
-            .map_err(|error| error.to_string())?;
+        let all: Vec<&str> = query.interfaces.iter().copied().collect();
         let mut named = BTreeMap::new();
-        for name in query.interfaces {
-            let labels = Map::from_iter([(INTERFACE_NAME_ATTRIBUTE.to_string(), json!(name))]);
-            match baselines.of_series(&compute_series_fingerprint(&labels)) {
-                Some(Normal::Known(normal)) => {
-                    named.insert((*name).to_string(), normal);
+        // A device can have more interfaces than one read takes.
+        for names in all.chunks(MAX_SERIES) {
+            let mut scope_clauses = vec![of_steps(query.step_scope)];
+            if names.len() < all.len() {
+                let ends = [names.first(), names.last()];
+                let [first, last] = ends.map(|name| ch_quote(name.copied().unwrap_or_default()));
+                let name = ch_quote(INTERFACE_NAME_ATTRIBUTE);
+                scope_clauses.push(format!("attributes[{name}] BETWEEN {first} AND {last}"));
+            }
+            let history = HistoryQuery {
+                project_id: query.project_id,
+                metric_name: metric_names::SNMP_INTERFACE_UTILIZATION,
+                entity_clauses: &entity_clauses,
+                scope_clauses: &scope_clauses,
+                finished_pods: None,
+                aggregation: Some("Max"),
+                group_by: &series_label,
+                labels: &series_label,
+                data_point_secs: INTERFACE_DATA_POINT_SECS,
+                series: names.len(),
+                // The rows of all interfaces together are this step's own on a monitor with one
+                // step.
+                reads_only_own_rows: !query.step_scope.reads_rows_without_step,
+                window: Duration::ZERO,
+            };
+            let baselines = reader
+                .read(&history, JudgedHour::of(query.measured_at), window)
+                .await
+                .map_err(|error| error.to_string())?;
+            for name in names {
+                let labels = Map::from_iter([(INTERFACE_NAME_ATTRIBUTE.to_string(), json!(name))]);
+                match baselines.of_series(&compute_series_fingerprint(&labels)) {
+                    Some(Normal::Known(normal)) => {
+                        named.insert((*name).to_string(), normal);
+                    }
+                    Some(Normal::Unread) => {
+                        return Err("the rows of its checks could not be read".to_string());
+                    }
+                    Some(Normal::StillLearned) | None => {}
                 }
-                Some(Normal::Unread) => {
-                    return Err("the rows of its checks could not be read".to_string());
-                }
-                Some(Normal::StillLearned) | None => {}
             }
         }
         Ok(named)
@@ -719,6 +774,97 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
             .await
             .map_err(|e| e.to_string())
     }
+}
+
+/// Those of [`window_columns`].
+const WINDOW_COLUMNS: &str = "cnt, avgVal, sumVal, minVal, maxVal, pctVal";
+
+/// The columns that say what a window's values come to.
+fn window_columns(percentile: Option<f64>) -> String {
+    let percentile = percentile.map_or_else(
+        || "NULL".to_string(),
+        |percentile| format!("quantileExactInclusive({:?})(value)", percentile / 100.0),
+    );
+    format!(
+        "count() AS cnt, avg(value) AS avgVal, sum(value) AS sumVal, min(value) AS minVal, \
+         max(value) AS maxVal, {percentile} AS pctVal"
+    )
+}
+
+/// What a row of [`window_columns`] says; `None` of a window without a check.
+fn window_of(row: &Value) -> Option<WindowAggregate> {
+    let sample_count = json_u64(row.get("cnt")).filter(|count| *count > 0)?;
+    Some(WindowAggregate {
+        sample_count,
+        avg: json_f64(row.get("avgVal")),
+        sum: json_f64(row.get("sumVal")),
+        min: json_f64(row.get("minVal")),
+        max: json_f64(row.get("maxVal")),
+        percentile_value: json_f64(row.get("pctVal")),
+    })
+}
+
+/// Those of [`summary_columns`] that are read.
+const SUMMARY_COLUMNS: &str =
+    "checkCount, matchCount, changeCount, firstMs, lastMs, lastState, widestGapMs";
+
+/// The columns that say how many checks met a condition, and when they were made.
+fn summary_columns(condition: &CheckCondition) -> String {
+    let is_met = condition.sql();
+    format!(
+        "count() AS checkCount, \
+         countIf({is_met}) AS matchCount, \
+         toUnixTimestamp64Milli(min(time)) AS firstMs, \
+         toUnixTimestamp64Milli(max(time)) AS lastMs, \
+         arraySort(groupArray((toUnixTimestamp64Nano(time), toUInt8({is_met})))) AS checks, \
+         arrayMap(check -> check.2, checks) AS states, \
+         arraySum(arrayMap((a, b) -> a != b, arrayPopBack(states), arrayPopFront(states))) \
+             AS changeCount, \
+         if(checkCount = 0, 0, states[-1]) AS lastState, \
+         if(checkCount < 2, 0, \
+            arrayMax(arrayDifference(arrayMap(check -> intDiv(check.1, 1000000), checks)))) \
+             AS widestGapMs"
+    )
+}
+
+/// What a row of [`SUMMARY_COLUMNS`] says; `None` of a window without a check.
+fn summary_of(row: &Value) -> Option<CheckSummary> {
+    let count = |name: &str| json_u64(row.get(name)).unwrap_or_default();
+    let time = |name: &str| json_i64(row.get(name)).and_then(DateTime::from_timestamp_millis);
+    let check_count = Some(count("checkCount")).filter(|count| *count > 0)?;
+    Some(CheckSummary {
+        check_count,
+        match_count: count("matchCount"),
+        change_count: count("changeCount"),
+        first_at: time("firstMs"),
+        last_at: time("lastMs"),
+        last_matched: count("lastState") == 1,
+        widest_gap_ms: json_i64(row.get("widestGapMs")).unwrap_or_default(),
+    })
+}
+
+/// Those of [`previous_columns`].
+const PREVIOUS_COLUMNS: &str = "checkCount, previousValue, previousText, previousMs";
+
+/// The columns that say what the newest check was.
+fn previous_columns() -> String {
+    format!(
+        "count() AS checkCount, \
+         argMax(assumeNotNull(value), time) AS previousValue, \
+         argMax(attributes['{DNS_ANSWER_TEXT_ATTRIBUTE}'], time) AS previousText, \
+         toUnixTimestamp64Milli(max(time)) AS previousMs"
+    )
+}
+
+/// What a row of [`previous_columns`] says; `None` where there is no check.
+fn previous_of(row: &Value) -> Option<PreviousCheck> {
+    json_u64(row.get("checkCount")).filter(|count| *count > 0)?;
+    let text = row.get("previousText").and_then(Value::as_str);
+    Some(PreviousCheck {
+        at: DateTime::from_timestamp_millis(json_i64(row.get("previousMs"))?)?,
+        value: json_f64(row.get("previousValue"))?,
+        text: text.filter(|text| !text.is_empty()).map(str::to_string),
+    })
 }
 
 /// The rows a monitor's checks wrote.

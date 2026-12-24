@@ -2,9 +2,10 @@
 //! table row of a network device, every series of a metric query and every group of a log or
 //! trace search. Each part that meets a criteria opens a record of its own.
 //!
-//! - this file: what all of them share, and the disks of a server;
+//! - this file: what all of them share;
 //! - `behind_status`: which of them a monitor keeps its status for;
-//! - `device_parts`: the parts of a network device;
+//! - `parts`: the disks of a server and the parts of a network device, one at a time;
+//! - `device_parts`: which parts a network device has;
 //! - `grouped`: the series and groups of a telemetry query;
 //! - `left_out`: what a check does not carry of what its query found;
 //! - `series_gone`: a metric query that found no series at all;
@@ -21,24 +22,19 @@ mod behind_status;
 mod device_parts;
 mod grouped;
 mod left_out;
+mod parts;
 mod series_gone;
 mod standing;
 
 use behind_status::{wait_for_series_behind_status, JudgedOn};
-use device_parts::parts_of_device;
 use grouped::judge_step_grouped_check;
 pub(crate) use left_out::LeftOut;
+use parts::{judge_step_part_by_part, names_every_part};
 use series_gone::NO_SERIES_MET_IT;
 pub(crate) use series_gone::{
     counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES,
 };
 pub(crate) use standing::{standing_of_each_series, SeriesStanding};
-
-/// How many disks one criteria is judged on at most, and how many ports, how many optics and how
-/// many rows of each table: every kind is counted on its own, so a switch with more ports than
-/// this keeps its optics and power supplies watched
-/// (`PerEntityCriteriaFanOut.MaxEntitiesPerCriteria`).
-const MAX_PARTS_PER_CRITERIA: usize = 100;
 
 /// How many series a check's evaluation keeps for its monitor's Series card, beside the number
 /// of all of them (`MonitorSeriesTable.MAX_SERIES_TABLE_ROWS`).
@@ -46,54 +42,6 @@ const MAX_SERIES_TABLE_ROWS: usize = 50;
 
 /// What the Series card shows of the series of a metric query (`MonitorEvaluationSeriesValueKind`).
 const METRIC_VALUE_KIND: &str = "Metric";
-
-fn criteria_has_wildcard_disk(criteria: &Map<String, Value>) -> bool {
-    let check_arr = |key: &str| {
-        criteria
-            .get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_object)
-            .any(|f| {
-                text_of(f, "checkOn") == extra_check_on::DISK_USAGE_PERCENT
-                    && f.get("serverMonitorOptions")
-                        .and_then(|v| v.get("diskPath"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        == Some("*")
-            })
-    };
-    check_arr("filters") || check_arr("recoveryFilters")
-}
-
-fn narrow_wildcard_disk_criteria(
-    criteria: &Map<String, Value>,
-    disk_path: &str,
-) -> Map<String, Value> {
-    let mut copy = criteria.clone();
-    for arr_key in ["filters", "recoveryFilters"] {
-        if let Some(Value::Array(arr)) = copy.get_mut(arr_key) {
-            for item in arr.iter_mut() {
-                if let Some(fobj) = item.as_object_mut() {
-                    if text_of(fobj, "checkOn") == extra_check_on::DISK_USAGE_PERCENT {
-                        if let Some(Value::Object(opts)) = fobj.get_mut("serverMonitorOptions") {
-                            if opts.get("diskPath").and_then(Value::as_str).map(str::trim)
-                                == Some("*")
-                            {
-                                opts.insert(
-                                    "diskPath".to_string(),
-                                    Value::String(disk_path.to_string()),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    copy
-}
 
 pub(super) fn format_series_label_summary(labels: &Map<String, Value>) -> String {
     let mut keys: Vec<&String> = labels.keys().collect();
@@ -125,125 +73,6 @@ fn labels_to_btree(labels: &Map<String, Value>) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// One part of what a monitor watches - a disk, a port, a row of an SNMP table - that a criteria
-/// written for every one of them ("*") is judged on.
-struct CheckedPart {
-    /// What kind of part it is, before its name in the finding.
-    heading: &'static str,
-    /// Empty for the monitor as a whole.
-    name: String,
-    fingerprint: String,
-    labels: Map<String, Value>,
-    /// The criteria as it reads for this part alone.
-    criteria: Map<String, Value>,
-    /// The part's row of the Series card.
-    row: Option<MonitorEvaluationSeriesRow>,
-}
-
-/// How the Series card shows a kind of part.
-struct PartWords {
-    heading: &'static str,
-    value_kind: &'static str,
-    unit: Option<&'static str>,
-}
-
-impl CheckedPart {
-    /// A part known by its labels, with the criteria narrowed to it. `measure` is what the
-    /// Series card says was read of it.
-    fn new(
-        words: &PartWords,
-        name: String,
-        measure: String,
-        labels: Map<String, Value>,
-        criteria: Map<String, Value>,
-    ) -> Self {
-        let fingerprint = compute_series_fingerprint(&labels);
-        Self {
-            heading: words.heading,
-            name,
-            row: Some(MonitorEvaluationSeriesRow {
-                fingerprint: fingerprint.clone(),
-                labels: labels_to_btree(&labels),
-                value_kind: words.value_kind.to_string(),
-                value: None,
-                unit: words.unit.map(str::to_string),
-                metric_name: Some(measure),
-                met_criteria_ids: Vec::new(),
-                is_keeping_status: None,
-            }),
-            fingerprint,
-            labels,
-            criteria,
-        }
-    }
-
-    /// The monitor as a whole, for a criteria that names no "*".
-    fn whole_monitor(criteria: &Map<String, Value>) -> Self {
-        Self {
-            heading: "",
-            name: String::new(),
-            fingerprint: WHOLE_MONITOR_FINGERPRINT.to_string(),
-            labels: Map::new(),
-            criteria: criteria.clone(),
-            row: None,
-        }
-    }
-}
-
-/// The disks a criteria on every disk is judged on, each as the agent named it; `None` for a
-/// criteria that names no "every disk", which judges the server as a whole.
-fn disks_of_server(criteria: &Map<String, Value>, response: &Value) -> Option<Vec<CheckedPart>> {
-    if !criteria_has_wildcard_disk(criteria) {
-        return None;
-    }
-    let mut seen = HashSet::new();
-    let paths: Vec<&str> = response
-        .pointer("/basicInfrastructureMetrics/diskMetrics")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|disk| disk.get("diskPath").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|path| !path.is_empty() && seen.insert(*path))
-        .collect();
-    let words = PartWords {
-        heading: "Disk",
-        value_kind: "disk",
-        unit: Some("%"),
-    };
-    let disk = |path: &&str| {
-        let path = path.to_string();
-        let labels = Map::from_iter([("diskPath".to_string(), Value::String(path.clone()))]);
-        let criteria = narrow_wildcard_disk_criteria(criteria, &path);
-        CheckedPart::new(
-            &words,
-            path,
-            "Disk Usage (in %)".to_string(),
-            labels,
-            criteria,
-        )
-    };
-    let judged = first_parts(criteria, "disks", &paths);
-    Some(judged.iter().map(disk).collect())
-}
-
-/// The parts of one kind a criteria is judged on: the first [`MAX_PARTS_PER_CRITERIA`]. That
-/// the others are not is logged, so a monitor that watches a part of its device does not read as
-/// one that watches all of it.
-fn first_parts<'p, T>(criteria: &Map<String, Value>, kind: &str, parts: &'p [T]) -> &'p [T] {
-    let judged = &parts[..parts.len().min(MAX_PARTS_PER_CRITERIA)];
-    if judged.len() < parts.len() {
-        tracing::warn!(
-            criteria = text_of(criteria, "name"),
-            kind,
-            reported = parts.len(),
-            judged = judged.len(),
-            "a criteria on every part of a monitor's target is judged on the first of them only"
-        );
-    }
-    judged
-}
-
 /// One series as a criteria is judged on it.
 struct JudgedSeries<'a> {
     /// The check as the series sees it.
@@ -266,11 +95,6 @@ async fn judge_criteria_with_recovery(
     let criteria_already_in_effect = in_effect.is_some_and(|in_effect| {
         in_effect.is_in_effect_for_series(series.stored_criteria, Some(series.fingerprint))
     });
-    let holds_series = || {
-        in_effect.is_some_and(|in_effect| {
-            in_effect.holds_series(series.stored_criteria, series.fingerprint)
-        })
-    };
     let mut judged = judge_criteria_async(
         ctx,
         &AsyncCriteriaEvalInput {
@@ -284,10 +108,7 @@ async fn judge_criteria_with_recovery(
     )
     .await?;
 
-    if judged.finding.is_none()
-        && crate::retry_hints::has_recovery_condition(series.stored_criteria)
-        && holds_series()
-    {
+    if judged.finding.is_none() && is_held(input, series.stored_criteria, series.fingerprint) {
         let recovery_criteria = to_recovery_criteria(series.criteria);
         let recovery = judge_criteria_async(
             ctx,
@@ -306,6 +127,18 @@ async fn judge_criteria_with_recovery(
     }
 
     Ok(judged)
+}
+
+/// Whether a criteria that was met by a series still is until the series meets its recovery
+/// condition.
+fn is_held(
+    input: &PerSeriesStepInput<'_>,
+    criteria: &Map<String, Value>,
+    fingerprint: &str,
+) -> bool {
+    let in_effect = input.ctx.criteria_in_effect;
+    crate::retry_hints::has_recovery_condition(criteria)
+        && in_effect.is_some_and(|in_effect| in_effect.holds_series(criteria, fingerprint))
 }
 
 /// A series that met a criteria, and why.
@@ -545,10 +378,6 @@ pub(super) struct PerSeriesStepOut<'a> {
     pub(super) summary: &'a mut MonitorEvaluationSummary,
 }
 
-/// The parts a criteria names with "*" in what a check found; `None` for a criteria that names
-/// none, whatever the check found.
-type PartsOf = fn(&Map<String, Value>, &Value) -> Option<Vec<CheckedPart>>;
-
 /// `false` when the monitor is not judged part by part: nothing is judged then.
 pub(super) async fn judge_step_per_series(
     input: &PerSeriesStepInput<'_>,
@@ -556,107 +385,24 @@ pub(super) async fn judge_step_per_series(
 ) -> Result<bool, NotJudged> {
     let PerSeriesStepInput { ctx, response, .. } = *input;
     let is_set = |key: &str| response.get(key) == Some(&Value::Bool(true));
-    let (parts_of, has_parts): (PartsOf, bool) = match ctx.monitor.monitor_type {
-        monitor_type::SERVER => (disks_of_server, !is_set("onlyCheckRequestReceivedAt")),
+    let monitor_type = ctx.monitor.monitor_type;
+    let has_parts = match monitor_type {
+        monitor_type::SERVER => !is_set("onlyCheckRequestReceivedAt"),
         monitor_type::NETWORK_DEVICE => {
             let is_trap = response
                 .get("snmpTrapResponse")
                 .is_some_and(|trap| !trap.is_null());
-            (parts_of_device, !is_trap && !is_set("isStalePoll"))
+            !is_trap && !is_set("isStalePoll")
         }
         _ => return judge_step_grouped_check(input, out).await,
     };
-    let nothing = Value::Null;
-    let names_every_part = |criteria: &&Map<String, Value>| parts_of(criteria, &nothing).is_some();
-    if !input.instances.iter().any(names_every_part) {
+    let mut criteria = input.instances.iter();
+    if !criteria.any(|criteria| names_every_part(monitor_type, criteria)) {
         return Ok(false);
     }
-    let found = if has_parts { response } else { &nothing };
-    judge_step_part_by_part(input, out, |criteria| parts_of(criteria, found)).await?;
+    let found = if has_parts { response } else { &Value::Null };
+    judge_step_part_by_part(input, out, found).await?;
     Ok(true)
-}
-
-/// Judges each criteria on every part it names with "*", and on the monitor as a whole when it
-/// names none or the check found none: of a device that is offline no port is listed, and "a port
-/// is down, or the device is offline" is met all the same.
-async fn judge_step_part_by_part(
-    input: &PerSeriesStepInput<'_>,
-    out: &mut PerSeriesStepOut<'_>,
-    parts_of: impl Fn(&Map<String, Value>) -> Option<Vec<CheckedPart>>,
-) -> Result<(), NotJudged> {
-    let mut criteria = criteria_of_step(input);
-    let parts: Vec<Option<Vec<CheckedPart>>> = criteria
-        .iter()
-        .map(|judged| parts_of(judged.criteria).filter(|_| judged.is_active))
-        .collect();
-
-    let rows = Some(rows_of_parts(&parts)).filter(|rows| !rows.is_empty());
-    let context = request_context(input.ctx.monitor, input.step, input.response);
-    let failure_cause = input.response.get("failureCause").and_then(Value::as_str);
-    for (judged, parts) in criteria.iter_mut().zip(parts) {
-        if !judged.is_active {
-            continue;
-        }
-        let has_no_part = parts.as_ref().is_some_and(Vec::is_empty);
-        let parts = parts.filter(|parts| !parts.is_empty());
-        for part in parts.unwrap_or_else(|| vec![CheckedPart::whole_monitor(judged.criteria)]) {
-            let series = JudgedSeries {
-                response: input.response,
-                criteria: &part.criteria,
-                stored_criteria: judged.criteria,
-                fingerprint: &part.fingerprint,
-            };
-            let on_series = judge_criteria_with_recovery(input, &series).await?;
-            if on_series.has_recovered {
-                judged.recovered.push(part.fingerprint.clone());
-            }
-            let root_cause = on_series.finding.as_ref().map(|finding| {
-                let finding = named_finding(part.heading, &part.name, finding);
-                render_root_cause(judged.criteria, &finding, context.as_ref(), failure_cause)
-            });
-            let hit = root_cause.map(|root_cause| SeriesHit {
-                fingerprint: part.fingerprint,
-                labels: part.labels,
-                attributes: None,
-                context: None,
-                root_cause,
-            });
-            judged.add(on_series, hit);
-        }
-        // Met by something else that it asks for, it says nothing of the parts whose records are
-        // open.
-        judged.is_undecided |=
-            has_no_part && !judged.hits.is_empty() && could_not_read_parts(input, judged.criteria);
-    }
-    let judged_on = |criteria: &Map<String, Value>| {
-        let parts = parts_of(criteria)?.into_iter();
-        let series = parts.map(|part| SeriesOfCheck {
-            fingerprint: part.fingerprint,
-            labels: part.labels,
-            context: None,
-        });
-        Some(series.collect())
-    };
-    write_down_series(input, out, criteria, rows, &judged_on, LeftOut::default());
-    Ok(())
-}
-
-/// Whether a poll of a network device could not read something that the criteria asks for.
-fn could_not_read_parts(input: &PerSeriesStepInput<'_>, criteria: &Map<String, Value>) -> bool {
-    let filters = criteria.get("filters").and_then(Value::as_array);
-    let mut filters = filters.into_iter().flatten().filter_map(Value::as_object);
-    input.ctx.monitor.monitor_type == monitor_type::NETWORK_DEVICE
-        && filters.any(|filter| why_not_read(input.response, filter).is_some())
-}
-
-/// The parts' rows of the Series card, each part once: a port and the optic in it are one series.
-fn rows_of_parts(parts: &[Option<Vec<CheckedPart>>]) -> Vec<MonitorEvaluationSeriesRow> {
-    let mut listed: HashSet<&str> = HashSet::new();
-    let parts = parts.iter().flatten().flatten();
-    parts
-        .filter(|part| listed.insert(&part.fingerprint))
-        .filter_map(|part| part.row.clone())
-        .collect()
 }
 
 /// A finding with the part or series it is about on a line of its own above it.
