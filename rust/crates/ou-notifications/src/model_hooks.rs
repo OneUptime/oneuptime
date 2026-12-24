@@ -23,6 +23,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::installation_brand::installation_brand;
 use crate::policy_phone_numbers::PolicyNumbers;
 use crate::video_calls::{VideoCallCreateHooks, ALERT_VIDEO_CALL_TABLE, INCIDENT_VIDEO_CALL_TABLE};
 use crate::voice_sms::{CALL_LANGUAGE_VOICES, CALL_VOICES};
@@ -495,7 +496,7 @@ impl WorkspaceUserGroupHooks {
         }
         if !names_a_schedule(data.get("onCallDutyPolicySchedules")) {
             return Err(DbError::BadData(workspace_user_group_no_schedule_message(
-                crate::workspace_user_groups::ONEUPTIME_PRODUCT_NAME,
+                installation_brand().name(),
             )));
         }
         Ok(())
@@ -559,7 +560,7 @@ impl ModelHooks for WorkspaceUserGroupHooks {
         let schedules = update_by.data.get("onCallDutyPolicySchedules");
         if schedules.is_some() && !names_a_schedule(schedules) {
             return Err(DbError::BadData(workspace_user_group_no_schedule_message(
-                crate::workspace_user_groups::ONEUPTIME_PRODUCT_NAME,
+                installation_brand().name(),
             )));
         }
         Ok(())
