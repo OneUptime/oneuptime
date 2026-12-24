@@ -1465,7 +1465,8 @@ async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResul
     configure(&fx, |cfg| {
         // Nothing set up for email: no set-up of its own, so it cannot send either.
         cfg.email_configured = false;
-        cfg.email_set_up_problem = Some("Nothing is set up for email.".to_string());
+        cfg.email_set_up_problem =
+            Some("SendGrid: the API Key is not set under Settings > Emails.".to_string());
         cfg.twilio_configured = false;
         cfg.email_logs = vec![
             json!({
@@ -1496,7 +1497,19 @@ async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResul
     sending.assert_ok();
     assert_eq!(sending.json["emailConfigured"], json!(false));
     assert_eq!(sending.json["twilioConfigured"], json!(false));
-    assert_eq!(sending.json["channels"][0]["state"], json!("not-set-up"));
+    let email = &sending.json["channels"][0];
+    assert_eq!(email["state"], json!("not-set-up"));
+    assert_eq!(
+        email["setUpProblem"],
+        "SendGrid: the API Key is not set under Settings > Emails."
+    );
+    assert_eq!(
+        email["setUpProblemWords"],
+        json!({
+            "template": "{{provider}}: the {{field}} is not set under Settings > Emails.",
+            "values": { "provider": "SendGrid", "field": "API Key" },
+        })
+    );
 
     let logs = fx
         .get("/api/global-config/email-log")
@@ -4543,12 +4556,15 @@ async fn the_setup_checklist_says_where_email_sms_and_calls_stand() -> TestResul
 
     // Nothing set up: not set up, with why, and nothing to test. (In memory,
     // as PostgreSQL says it: a set-up problem, and nothing that can send.)
+    let no_email = "Nothing is set up under Settings > Emails yet.";
+    let no_sms = "No Twilio account or SMS gateway is set up under Settings > Call and SMS.";
+    let no_calls = "No Twilio account or call gateway is set up under Settings > Call and SMS.";
     configure(&fx, |cfg| {
         cfg.email_configured = false;
-        cfg.email_set_up_problem = Some("Nothing is set up for email.".to_string());
+        cfg.email_set_up_problem = Some(no_email.to_string());
         cfg.twilio_configured = false;
-        cfg.sms_set_up_problem = Some("Nothing is set up for SMS.".to_string());
-        cfg.call_set_up_problem = Some("Nothing is set up for phone calls.".to_string());
+        cfg.sms_set_up_problem = Some(no_sms.to_string());
+        cfg.call_set_up_problem = Some(no_calls.to_string());
         cfg.email_sent_through = None;
         cfg.server_sending_health = None;
     })
@@ -4556,16 +4572,32 @@ async fn the_setup_checklist_says_where_email_sms_and_calls_stand() -> TestResul
     let checklist = read().await?;
     let email = setup_check(&checklist, "email")?;
     assert_eq!(email["status"], "not-set-up", "{email}");
-    assert_eq!(email["reason"], "Nothing is set up for email.");
+    assert_eq!(email["reason"], no_email);
+    let in_words = |sentence: &str| json!({ "template": sentence, "values": {} });
+    assert_eq!(email["reasonWords"], in_words(no_email));
     assert_eq!(email["sentThrough"], Value::Null);
     assert_eq!(email["tests"], json!([]));
     let sms = setup_check(&checklist, "sms-and-calls")?;
     assert_eq!(sms["status"], "not-set-up", "{sms}");
     assert_eq!(sms["tests"], json!([]));
     assert_eq!(sms["canChoose"], "skipped");
-    assert_eq!(
-        sms["channels"][0]["setUpProblem"],
-        "Nothing is set up for SMS."
+    assert_eq!(sms["channels"][0]["setUpProblem"], no_sms);
+    assert_eq!(sms["channels"][0]["setUpProblemWords"], in_words(no_sms));
+    assert_eq!(sms["channels"][1]["setUpProblemWords"], in_words(no_calls));
+
+    // What is wrong with the environment's variables is said by their names, as it is.
+    let variables = "The email settings set by environment variables cannot send: \
+                     GLOBAL_EMAIL_FROM_EMAIL is not set: every email needs the address it comes from.";
+    configure(&fx, |cfg| {
+        cfg.email_set_up_problem = Some(variables.to_string());
+    })
+    .await?;
+    let email = setup_check(&read().await?, "email")?;
+    assert_eq!(email["reason"], variables);
+    assert!(email.get("reasonWords").is_none(), "{email}");
+    assert!(
+        email["channels"][0].get("setUpProblemWords").is_none(),
+        "{email}"
     );
     Ok(())
 }

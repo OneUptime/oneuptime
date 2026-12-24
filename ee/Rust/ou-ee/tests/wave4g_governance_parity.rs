@@ -1029,7 +1029,8 @@ async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestR
                "smtpFromName" = 'Graph',
                "smtpClientId" = 'cid',
                "smtpClientSecret" = 'csec',
-               "smtpTokenUrl" = 'https://login.microsoftonline.com/t/oauth2/v2.0/token'
+               "smtpTokenUrl" = 'https://login.microsoftonline.com/t/oauth2/v2.0/token',
+               "smtpScope" = 'https://graph.microsoft.com/.default'
            WHERE _id = $1"#,
     )
     .bind(Uuid::nil())

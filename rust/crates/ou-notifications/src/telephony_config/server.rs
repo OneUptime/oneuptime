@@ -4,6 +4,7 @@
 //! chosen and is not set up right sends nothing, and says what is wrong: a message never goes out
 //! through what nobody chose for it.
 
+use ou_auth::set_up_problems::{CALL_NOT_SET_UP, SMS_NOT_SET_UP};
 use ou_config::EnvSource;
 use ou_crypto::read_stored_value;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
@@ -287,13 +288,14 @@ impl ServerTelephonyConfig {
     }
 }
 
-/// What is missing when nobody set anything up (`SERVER_SET_UP_PROBLEMS`).
+/// What is missing when nobody set anything up.
 fn nothing_set_up(is_call: bool) -> String {
-    if is_call {
-        "Nothing is set up for phone calls.".to_owned()
+    let missing = if is_call {
+        CALL_NOT_SET_UP
     } else {
-        "Nothing is set up for SMS.".to_owned()
-    }
+        SMS_NOT_SET_UP
+    };
+    missing.to_owned()
 }
 
 /// What is saved for the server's SMS, or for its calls.

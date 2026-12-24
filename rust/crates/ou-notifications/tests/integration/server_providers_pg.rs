@@ -434,8 +434,8 @@ async fn each_channel_goes_through_what_was_chosen_for_it() -> TestResult {
             name: "a gateway without its address",
             saved: with(json!({ "smsProvider": "Gateway", "callProvider": "Gateway" })),
             environment: &[],
-            sms: "Nothing is set up for SMS.",
-            calls: "Nothing is set up for phone calls.",
+            sms: "No Twilio account or SMS gateway is set up under Settings > Call and SMS.",
+            calls: "No Twilio account or call gateway is set up under Settings > Call and SMS.",
         },
         Installation {
             name: "a provider whose key is missing",

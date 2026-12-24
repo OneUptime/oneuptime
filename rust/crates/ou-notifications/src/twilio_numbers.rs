@@ -3,6 +3,11 @@
 //! through (`TwilioAccount`), and why Twilio refused one, in words the person who set it up can
 //! act on (`TwilioSendError`).
 
+use ou_auth::set_up_problems::{
+    TWILIO_HAS_NO_CALL_NUMBER, TWILIO_HAS_NO_SMS_NUMBER, TWILIO_IS_FOR_CALLS_ONLY,
+    TWILIO_IS_FOR_SMS_ONLY,
+};
+
 use crate::project_messaging::{CannotSend, PaidMessagingChannel};
 use crate::voice_sms::{twilio_error_code, twilio_sentence, TelephonyError};
 
@@ -143,18 +148,13 @@ impl TwilioNumbers {
         if !self.senders(calls).is_empty() {
             return None;
         }
-        Some(match (self.used_for.is_for(calls), calls) {
-            (false, false) => format!(
-                "This Twilio config is used for {}, so it sends no SMS.",
-                self.used_for.in_a_sentence()
-            ),
-            (false, true) => format!(
-                "This Twilio config is used for {}, so it makes no calls.",
-                self.used_for.in_a_sentence()
-            ),
-            (true, false) => "This Twilio config has no number to send SMS from.".to_owned(),
-            (true, true) => "This Twilio config has no number to make calls from.".to_owned(),
-        })
+        let why = match (self.used_for.is_for(calls), calls) {
+            (false, false) => TWILIO_IS_FOR_CALLS_ONLY,
+            (false, true) => TWILIO_IS_FOR_SMS_ONLY,
+            (true, false) => TWILIO_HAS_NO_SMS_NUMBER,
+            (true, true) => TWILIO_HAS_NO_CALL_NUMBER,
+        };
+        Some(why.to_owned())
     }
 }
 

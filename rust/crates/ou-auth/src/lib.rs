@@ -39,6 +39,7 @@ pub mod second_step;
 pub mod server_sending;
 pub mod session_audit;
 pub mod session_length;
+pub mod set_up_problems;
 pub mod sign_up_attempt;
 pub mod sso_hooks;
 pub mod sso_provider_writes;
