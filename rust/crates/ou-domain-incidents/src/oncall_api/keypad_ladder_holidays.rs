@@ -153,6 +153,8 @@ pub(super) async fn custom_channel_page_action(
 pub(super) const MAX_PAGING_LADDER_DEFAULT_MEMBERS: usize = 100;
 pub(super) const MAX_PAGING_LADDER_WAIT_MINUTES: u32 = 24 * 60;
 pub(super) const PAGING_LADDER_DEFAULT_SKIPPED_MESSAGE: &str = "Skipped: they have verified none of the ways the default ladder uses, so their own rules stay as they are.";
+/// What an administrator reads of somebody whose ladder failed for a reason that is the server's.
+pub(super) const PAGING_LADDER_DEFAULT_FAILED_MESSAGE: &str = "The default ladder could not be applied to this member. Try again, or open their How to Reach Me.";
 pub(super) const VALID_REPEAT_MINUTES: &[u32] = &[0, 1, 2, 3, 5, 10, 15, 30];
 
 #[derive(Debug, Deserialize, Default)]
@@ -288,13 +290,210 @@ async fn tell_ladder_change(
     }
 }
 
-/// `POST /paging-ladder/apply-default`: applies the project's configured default paging ladder
-/// to the named `userIds` (`PagingLadderService.applyDefaultLadderToMembers`, `#14416` Finding 1).
-///
-/// Requires `PAGING_LADDER_ADMIN_PERMS`, requires `userIds`, requires a configured project default
-/// ladder (never invents one and NEVER overwrites the caller's own rules), skips members with no
-/// verified methods matching the default, preserves custom/own fallback channels when some default
-/// channels are left out, tells of each member's changed rules, and returns `{ results }`.
+/// What applying the default ladder did for one person (`PagingLadderDefaultMemberResult`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DefaultLadderResult {
+    user_id: String,
+    outcome: &'static str,
+    applied_steps: Vec<Value>,
+    left_out_channels: Vec<String>,
+    kept_channels: Vec<String>,
+    changed_rule_count: usize,
+    message: String,
+}
+
+impl DefaultLadderResult {
+    /// Nothing of `user_id`'s was changed.
+    fn unchanged(user_id: &str, outcome: &'static str, message: String) -> Self {
+        Self {
+            user_id: user_id.to_string(),
+            outcome,
+            applied_steps: Vec::new(),
+            left_out_channels: Vec::new(),
+            kept_channels: Vec::new(),
+            changed_rule_count: 0,
+            message,
+        }
+    }
+}
+
+/// The project's default ladder, and who applies it.
+struct DefaultLadder<'a> {
+    state: &'a IncidentsDomainState,
+    props: &'a InteractionProps,
+    project_id: &'a str,
+    caller_id: &'a str,
+    steps: Vec<PagingLadderSaveStep>,
+    member_ids: HashSet<String>,
+}
+
+impl DefaultLadder<'_> {
+    /// Gives `user_id` the steps of the default that they have a verified method for. Custom
+    /// channels always stay, and the person's own other channels while one of the default's is
+    /// left out (`PagingLadderService.applyDefaultLadder`).
+    async fn apply_to(&self, user_id: &str) -> Result<DefaultLadderResult, DomainError> {
+        if !self.member_ids.contains(user_id) {
+            return Err(DomainError::BadData(
+                "This person is not a member of this project.".to_string(),
+            ));
+        }
+        let store = &self.state.oncall_store;
+        let readiness = store.get_user_readiness(self.project_id, user_id).await?;
+        let mut usable_by_channel: HashMap<String, Vec<String>> = HashMap::new();
+        let mut verified_method_keys: HashSet<(String, String)> = HashSet::new();
+        if let Some(profile) = readiness {
+            for m in profile.methods {
+                if !(m.is_verified || m.is_usable_unverified) {
+                    continue;
+                }
+                let Some(ch) = canonical_page_channel(&m.method_type) else {
+                    continue;
+                };
+                if ch == "Custom Channel" {
+                    continue;
+                }
+                let mid = m.method_id.to_lowercase();
+                if verified_method_keys.insert((ch.to_string(), mid.clone())) {
+                    usable_by_channel
+                        .entry(ch.to_string())
+                        .or_default()
+                        .push(mid);
+                }
+            }
+        }
+
+        let mut mapped_steps: Vec<PagingLadderSaveStep> = Vec::new();
+        let mut applied_steps: Vec<Value> = Vec::new();
+        let mut left_out_channels: Vec<String> = Vec::new();
+        for step in &self.steps {
+            let Some(ch) = canonical_page_channel(&step.method_type) else {
+                continue;
+            };
+            let methods = usable_by_channel.get(ch).cloned().unwrap_or_default();
+            if methods.is_empty() {
+                if !left_out_channels.iter().any(|c| c == ch) {
+                    left_out_channels.push(ch.to_string());
+                }
+                continue;
+            }
+            let mut applied = json!({
+                "channel": ch,
+                "notifyAfterMinutes": step.start_after_minutes,
+            });
+            if let Some(level) = &step.push_notification_level {
+                applied["pushNotificationLevel"] = json!(level);
+            }
+            if let Some(minutes) = step.repeat_every_minutes {
+                applied["repeatEveryMinutes"] = json!(minutes);
+            }
+            applied_steps.push(applied);
+            for mid in methods {
+                mapped_steps.push(PagingLadderSaveStep {
+                    method_type: ch.to_string(),
+                    method_id: Some(mid),
+                    ..step.clone()
+                });
+            }
+        }
+        if applied_steps.is_empty() {
+            let skipped = PAGING_LADDER_DEFAULT_SKIPPED_MESSAGE.to_string();
+            return Ok(DefaultLadderResult {
+                left_out_channels,
+                ..DefaultLadderResult::unchanged(user_id, "Skipped", skipped)
+            });
+        }
+
+        let is_of_default = |channel: &str| {
+            let mut channels = self.steps.iter();
+            channels.any(|step| canonical_page_channel(&step.method_type) == Some(channel))
+        };
+        let mut kept_channels: Vec<String> = Vec::new();
+        for current in store
+            .get_user_paging_ladder_steps(self.project_id, user_id)
+            .await?
+        {
+            let Some(ch) = canonical_page_channel(&current.method_type) else {
+                continue;
+            };
+            let keep = if ch == "Custom Channel" {
+                true
+            } else if !left_out_channels.is_empty() && !is_of_default(ch) {
+                current.method_id.as_deref().is_none_or(|mid| {
+                    verified_method_keys.contains(&(ch.to_string(), mid.to_lowercase()))
+                })
+            } else {
+                false
+            };
+            if keep {
+                if !kept_channels.iter().any(|c| c == ch) {
+                    kept_channels.push(ch.to_string());
+                }
+                mapped_steps.push(PagingLadderSaveStep {
+                    method_type: ch.to_string(),
+                    ..current
+                });
+            }
+        }
+
+        let saved = store
+            .apply_user_paging_ladder(self.project_id, user_id, &mapped_steps, &[])
+            .await?;
+        tell_ladder_change(
+            self.state,
+            self.props,
+            self.project_id,
+            self.caller_id,
+            user_id,
+            &saved,
+        )
+        .await;
+        Ok(DefaultLadderResult {
+            user_id: user_id.to_string(),
+            outcome: "Applied",
+            changed_rule_count: saved.changed_rule_count(),
+            message: describe_applied_default(&left_out_channels, &kept_channels),
+            applied_steps,
+            left_out_channels,
+            kept_channels,
+        })
+    }
+}
+
+/// What an administrator reads of somebody who got the default ladder
+/// (`describePagingLadderDefaultResult`).
+fn describe_applied_default(left_out_channels: &[String], kept_channels: &[String]) -> String {
+    let mut sentences =
+        vec!["Applied the default ladder to their rules for every severity.".to_string()];
+    if !left_out_channels.is_empty() {
+        let pronoun = if left_out_channels.len() == 1 {
+            "it"
+        } else {
+            "them"
+        };
+        sentences.push(format!(
+            "Left out {}: they have not verified {pronoun} yet.",
+            describe_channels_sentence(left_out_channels)
+        ));
+    }
+    let kept_own: Vec<String> = kept_channels
+        .iter()
+        .filter(|c| c.as_str() != "Custom Channel")
+        .cloned()
+        .collect();
+    if !kept_own.is_empty() {
+        sentences.push(format!(
+            "Kept their own {} steps meanwhile.",
+            describe_channels_sentence(&kept_own)
+        ));
+    }
+    sentences.join(" ")
+}
+
+/// `POST /paging-ladder/apply-default`: applies the project's default paging ladder to the people
+/// named in `userIds`, for its administrators. One after another and each on their own: somebody
+/// it is refused or fails for never stops the rest, and is answered for in words of their own
+/// (`PagingLadderService.applyDefaultLadderToMembers`).
 pub(super) async fn paging_ladder_apply_default(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -350,174 +549,30 @@ pub(super) async fn paging_ladder_apply_default(
         .oncall_store
         .find_project_member_ids(&project_id, &target_user_ids)
         .await?;
-    let default_channels: HashSet<String> = default_steps
-        .iter()
-        .filter_map(|s| canonical_page_channel(&s.method_type))
-        .map(str::to_string)
-        .collect();
-
-    let mut results: Vec<Value> = Vec::with_capacity(target_user_ids.len());
-    for uid in target_user_ids {
-        if !member_ids.is_empty() && !member_ids.contains(&uid) {
-            results.push(json!({
-                "userId": uid,
-                "outcome": "Failed",
-                "appliedSteps": [],
-                "leftOutChannels": [],
-                "keptChannels": [],
-                "changedRuleCount": 0,
-                "message": "This person is not a member of this project.",
-            }));
-            continue;
-        }
-
-        let readiness = state
-            .oncall_store
-            .get_user_readiness(&project_id, &uid)
-            .await?;
-        let mut usable_by_channel: HashMap<String, Vec<String>> = HashMap::new();
-        let mut verified_method_keys: HashSet<(String, String)> = HashSet::new();
-        if let Some(profile) = readiness {
-            for m in profile.methods {
-                if !(m.is_verified || m.is_usable_unverified) {
-                    continue;
+    let ladder = DefaultLadder {
+        state: &state,
+        props: &props,
+        project_id: &project_id,
+        caller_id: &caller_id,
+        steps: default_steps,
+        member_ids,
+    };
+    let mut results = Vec::with_capacity(target_user_ids.len());
+    for user_id in target_user_ids {
+        results.push(ladder.apply_to(&user_id).await.unwrap_or_else(|err| {
+            let message = match err {
+                DomainError::BadData(refusal) | DomainError::NotAuthorized(refusal) => refusal,
+                err => {
+                    tracing::error!(
+                        error = %err,
+                        project_id,
+                        user_id,
+                        "the default paging ladder could not be applied to a member"
+                    );
+                    PAGING_LADDER_DEFAULT_FAILED_MESSAGE.to_string()
                 }
-                let Some(ch) = canonical_page_channel(&m.method_type) else {
-                    continue;
-                };
-                if ch == "Custom Channel" {
-                    continue;
-                }
-                let mid = m.method_id.to_lowercase();
-                if verified_method_keys.insert((ch.to_string(), mid.clone())) {
-                    usable_by_channel
-                        .entry(ch.to_string())
-                        .or_default()
-                        .push(mid);
-                }
-            }
-        }
-
-        let mut mapped_steps: Vec<PagingLadderSaveStep> = Vec::new();
-        let mut applied_steps_json: Vec<Value> = Vec::new();
-        let mut left_out_channels: Vec<String> = Vec::new();
-
-        for dstep in &default_steps {
-            let Some(ch) = canonical_page_channel(&dstep.method_type) else {
-                continue;
             };
-            let methods = usable_by_channel.get(ch).cloned().unwrap_or_default();
-            if methods.is_empty() {
-                if !left_out_channels.iter().any(|c| c == ch) {
-                    left_out_channels.push(ch.to_string());
-                }
-                continue;
-            }
-            let mut applied = json!({
-                "channel": ch,
-                "notifyAfterMinutes": dstep.start_after_minutes,
-            });
-            if let Some(level) = &dstep.push_notification_level {
-                applied["pushNotificationLevel"] = json!(level);
-            }
-            if let Some(minutes) = dstep.repeat_every_minutes {
-                applied["repeatEveryMinutes"] = json!(minutes);
-            }
-            applied_steps_json.push(applied);
-            for mid in methods {
-                mapped_steps.push(PagingLadderSaveStep {
-                    method_type: ch.to_string(),
-                    method_id: Some(mid),
-                    ..dstep.clone()
-                });
-            }
-        }
-
-        if applied_steps_json.is_empty() {
-            results.push(json!({
-                "userId": uid,
-                "outcome": "Skipped",
-                "appliedSteps": [],
-                "leftOutChannels": left_out_channels,
-                "keptChannels": [],
-                "changedRuleCount": 0,
-                "message": PAGING_LADDER_DEFAULT_SKIPPED_MESSAGE,
-            }));
-            continue;
-        }
-
-        // Preserve custom channels always, and preserve the member's own non-default channels
-        // while any default channel is left out (`getPagingLadderFromDefault`).
-        let current_steps = state
-            .oncall_store
-            .get_user_paging_ladder_steps(&project_id, &uid)
-            .await?;
-        let mut kept_steps: Vec<PagingLadderSaveStep> = Vec::new();
-        let mut kept_channels: Vec<String> = Vec::new();
-        for cur in current_steps {
-            let Some(ch) = canonical_page_channel(&cur.method_type) else {
-                continue;
-            };
-            let keep = if ch == "Custom Channel" {
-                true
-            } else if !left_out_channels.is_empty() && !default_channels.contains(ch) {
-                cur.method_id.as_deref().is_none_or(|mid| {
-                    verified_method_keys.contains(&(ch.to_string(), mid.to_lowercase()))
-                })
-            } else {
-                false
-            };
-            if keep {
-                if !kept_channels.iter().any(|c| c == ch) {
-                    kept_channels.push(ch.to_string());
-                }
-                kept_steps.push(PagingLadderSaveStep {
-                    method_type: ch.to_string(),
-                    ..cur
-                });
-            }
-        }
-
-        mapped_steps.extend(kept_steps);
-        let save_res = state
-            .oncall_store
-            .apply_user_paging_ladder(&project_id, &uid, &mapped_steps, &[])
-            .await?;
-        tell_ladder_change(&state, &props, &project_id, &caller_id, &uid, &save_res).await;
-
-        let mut sentences =
-            vec!["Applied the default ladder to their rules for every severity.".to_string()];
-        if !left_out_channels.is_empty() {
-            let pronoun = if left_out_channels.len() == 1 {
-                "it"
-            } else {
-                "them"
-            };
-            sentences.push(format!(
-                "Left out {}: they have not verified {pronoun} yet.",
-                describe_channels_sentence(&left_out_channels)
-            ));
-        }
-        let kept_own: Vec<String> = kept_channels
-            .iter()
-            .filter(|c| c.as_str() != "Custom Channel")
-            .cloned()
-            .collect();
-        if !kept_own.is_empty() {
-            sentences.push(format!(
-                "Kept their own {} steps meanwhile.",
-                describe_channels_sentence(&kept_own)
-            ));
-        }
-
-        results.push(json!({
-            "userId": uid,
-            "outcome": "Applied",
-            "appliedSteps": applied_steps_json,
-            "leftOutChannels": left_out_channels,
-            "keptChannels": kept_channels,
-            "changedRuleCount": save_res.changed_rule_count(),
-            "message": sentences.join(" "),
+            DefaultLadderResult::unchanged(&user_id, "Failed", message)
         }));
     }
 
