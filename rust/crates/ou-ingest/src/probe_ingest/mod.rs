@@ -36,6 +36,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
+use collection_reports::CollectionReport;
 use http_body_util::BodyExt as _;
 use ou_cache::CacheBackend;
 use ou_config::{js_json, ConfigWarning, EnvSource};
@@ -90,6 +91,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+mod collection_reports;
 
 /// Maximum opening bytes inspected for Mode 3 streaming probe credentials.
 pub const MAX_REPORT_OPENING_BYTES: usize = 4096;
@@ -943,7 +946,7 @@ impl ProbeIngestState {
         headers: &HeaderMap,
         peer: Option<IpAddr>,
         mut body: Body,
-    ) -> Result<(ProbeRecord, Value), Response> {
+    ) -> Result<(ProbeRecord, Map<String, Value>), Response> {
         let (probe, read_so_far) = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
             let probe = self
                 .verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref())
@@ -969,7 +972,7 @@ impl ProbeIngestState {
         self.record_request_of(&probe, headers, peer, None);
 
         let sent = read_rest_of_collection(headers, body, read_so_far).await?;
-        let decoded = unpack_in_share(async { unpack_collection(headers, &sent) })
+        let report = unpack_in_share(async { CollectionReport::unpack(headers, sent) })
             .await
             .map_err(|no_room| {
                 json_error_with_retry_after(
@@ -978,13 +981,7 @@ impl ProbeIngestState {
                     NO_ROOM_RETRY_AFTER_SECONDS,
                 )
             })??;
-        let parsed: Value = js_json::from_slice(&decoded).map_err(|_| {
-            json_error(
-                StatusCode::BAD_REQUEST,
-                "Collection body must be valid JSON.",
-            )
-        })?;
-        Ok((probe, parsed))
+        Ok((probe, report.into_fields()?))
     }
 }
 
@@ -1129,20 +1126,6 @@ async fn read_report_opening(
         sent,
         inflated: inflate.opening(),
     })
-}
-
-/// A collection's body, unpacked, and about how much memory it takes once it is read. Its values
-/// are counted before it is parsed, up to a collection's (`REPORT_REQUEST_BODY_LIMIT`).
-fn unpack_collection(headers: &HeaderMap, sent: &[u8]) -> Result<(Vec<u8>, usize), Response> {
-    let unpacked = decode_http_body(headers, sent, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)
-        .map_err(|error| match error {
-            WireCodecError::TooLarge { max_bytes } => collection_too_large(max_bytes),
-            error => json_error(StatusCode::BAD_REQUEST, error.to_string()),
-        })?;
-    let values = count_json_values(&unpacked, RequestBodyLimit::report())
-        .map_err(IntoResponse::into_response)?;
-    let memory = values.memory(unpacked.len());
-    Ok((unpacked, memory))
 }
 
 /// Reads the rest of a collection whose probe is known, after `read_so_far`, held to a
