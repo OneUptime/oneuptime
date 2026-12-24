@@ -9,9 +9,24 @@ pub async fn run_oneuptime_cli_with_runtime(args: &[String], runtime: &CliRuntim
     run_cli(args, runtime).await
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     ou_runtime::start_program();
+    match tokio::runtime::Runtime::new() {
+        Ok(runtime) => {
+            let code = runtime.block_on(run_command());
+            // What still runs is given up: a name lookup nobody answers would hold the end back.
+            runtime.shutdown_background();
+            code
+        }
+        Err(err) => {
+            eprintln!("cannot start the CLI's runtime: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the command line's command, and prints what is left to print of it.
+async fn run_command() -> ExitCode {
     let env = ou_cli::config::process_env();
     let args: Vec<String> = std::env::args().collect();
     let stdout_is_tty = std::io::stdout().is_terminal();
