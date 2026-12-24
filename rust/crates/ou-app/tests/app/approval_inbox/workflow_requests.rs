@@ -19,23 +19,23 @@ use super::{inbox, item, workflow_request, Inbox};
 use crate::support::TestResult;
 
 /// What a request that does not exist, or is of a workflow the caller may not open, answers.
-const NOT_FOUND: &str = "Approval item not found (or you do not have access to it).";
+pub(super) const NOT_FOUND: &str = "Approval item not found (or you do not have access to it).";
 const RUNS_NO_WORKFLOW: &str =
     "You do not have permission to approve or reject workflow approval steps in this project.";
-const RUNS_ANOTHER: &str =
+pub(super) const RUNS_ANOTHER: &str =
     "You do not have permission to run this workflow, so you cannot approve or reject its requests.";
 const RUNS_AS_OWNER: &str =
     "This workflow runs as Project Owner, so only Project Owners can approve or reject its requests.";
 
 /// Somebody of the project, signed in.
-struct Person {
+pub(super) struct Person {
     id: Uuid,
-    token: String,
+    pub(super) token: String,
 }
 
 impl Inbox {
     /// Somebody of the project who holds `rows`.
-    async fn person(&self, rows: Vec<UserPermission>) -> TestResult<Person> {
+    pub(super) async fn person(&self, rows: Vec<UserPermission>) -> TestResult<Person> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ($1, 1, $2, $2)"#,
@@ -69,7 +69,7 @@ impl Inbox {
         Ok(Person { id, token })
     }
 
-    async fn label(&self, name: &str) -> TestResult<String> {
+    pub(super) async fn label(&self, name: &str) -> TestResult<String> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
@@ -117,7 +117,7 @@ impl Inbox {
     }
 
     /// What the step `step` of a run of `workflow` asks, which waits: its id.
-    async fn request(&self, workflow: Uuid, step: &str) -> TestResult<String> {
+    pub(super) async fn request(&self, workflow: Uuid, step: &str) -> TestResult<String> {
         let request = workflow_request(self.project, workflow, step)?;
         self.workflow_engine.approval_store.create(&request).await?;
         Ok(request.approval_id)
@@ -172,7 +172,11 @@ impl Inbox {
     }
 
     /// Whether the inbox lets `person` decide `request`, and why not.
-    async fn why_not(&self, person: &Person, request: &str) -> TestResult<Option<String>> {
+    pub(super) async fn why_not(
+        &self,
+        person: &Person,
+        request: &str,
+    ) -> TestResult<Option<String>> {
         let listing = self.list(person, 50).await?;
         let shown = item(&listing, request).ok_or("the request is listed")?;
         let why = shown["cannotApproveReason"].as_str().map(str::to_string);
