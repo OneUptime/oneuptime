@@ -573,7 +573,7 @@ async fn a_bucket_is_watched_by_the_paths_named_of_it() -> TestResult {
         json!({ "stores": [{
             "dataStoreId": bucket.to_string(), "name": "exports", "kind": "AWS S3 Bucket",
             "watchedPaths": "daily/\nraw", "status": null, "message": null, "collectedAt": null
-        }] })
+        }], "count": 1 })
     );
     // With no paths left its tables are called dropped, not left to go late.
     let saved = platform
@@ -602,6 +602,82 @@ async fn a_bucket_is_watched_by_the_paths_named_of_it() -> TestResult {
     assert_eq!(
         (status, answer),
         (StatusCode::BAD_REQUEST, refused("Bucket not found."))
+    );
+    Ok(())
+}
+
+/// Of 621 buckets, more than one answer holds, each is on a page and found by its name.
+#[tokio::test]
+async fn every_bucket_is_on_a_page_and_found_by_its_name() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("ProjectAdmin").await?;
+    platform
+        .run(&[
+            r#"INSERT INTO "DataStore" ("version", "projectId", "name", "storeKey", "kind", "isArchived")
+               SELECT 1, '{project}', named."name", named."name", named."kind", named."isArchived"
+               FROM (
+                   SELECT 'bucket-' || lpad(n::text, 4, '0') AS "name", 'AWS S3 Bucket' AS "kind",
+                          false AS "isArchived"
+                   FROM generate_series(1, 620) n
+                   UNION ALL VALUES
+                       ('web_Exports%2026', 'Google Cloud Storage Bucket', false),
+                       ('web-exports-of-before', 'AWS S3 Bucket', true),
+                       ('web-exports', 'PostgreSQL', false)
+               ) named"#,
+        ])
+        .await?;
+    // The first and the last bucket of each page, how many it holds, and how many there are.
+    for (body, expected) in [
+        (json!({}), json!(["bucket-0001", "bucket-0500", 500, 621])),
+        (
+            json!({ "skip": 25, "limit": 25 }),
+            json!(["bucket-0026", "bucket-0050", 25, 621]),
+        ),
+        (
+            json!({ "skip": 600, "limit": 9_000 }),
+            json!(["bucket-0601", "web_Exports%2026", 21, 621]),
+        ),
+        (json!({ "skip": 700 }), json!([null, null, 0, 621])),
+        (
+            json!({ "search": " EXPORTS " }),
+            json!(["web_Exports%2026", "web_Exports%2026", 1, 1]),
+        ),
+        (
+            json!({ "search": "s%2" }),
+            json!(["web_Exports%2026", "web_Exports%2026", 1, 1]),
+        ),
+        (
+            json!({ "search": "bucket-06", "limit": 5 }),
+            json!(["bucket-0600", "bucket-0604", 5, 21]),
+        ),
+        (json!({ "search": "bucket_" }), json!([null, null, 0, 0])),
+        (
+            json!({ "search": " " }),
+            json!(["bucket-0001", "bucket-0500", 500, 621]),
+        ),
+    ] {
+        let page = platform.ask(&ada, "/storage-paths", body.clone()).await?;
+        let stores = page["stores"].as_array().ok_or("no stores")?;
+        let name = |store: Option<&Value>| store.map(|store| store["name"].clone());
+        let told = json!([
+            name(stores.first()),
+            name(stores.last()),
+            stores.len(),
+            page["count"]
+        ]);
+        assert_eq!(told, expected, "{body}");
+    }
+    let (status, answer) = platform
+        .post(&ada, "/storage-paths", json!({ "search": 7 }))
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::BAD_REQUEST,
+            refused("Give the search as a text.")
+        )
     );
     Ok(())
 }
