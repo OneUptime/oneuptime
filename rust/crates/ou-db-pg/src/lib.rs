@@ -37,6 +37,7 @@ pub mod labelled_references;
 pub mod last_checks;
 pub mod left_undone;
 pub mod list_order;
+mod longest_texts;
 pub mod metadata;
 pub mod metrics;
 pub mod migration_lock;
@@ -118,6 +119,7 @@ pub use hooks::{
 };
 pub use id_values::invalid_id_in_query;
 pub use labelled_references::LabelJoin;
+pub use longest_texts::check_text_length;
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use milestones::{
     deterministic_uuid_v8, is_notification_delivered_status, ActivationMilestone,
