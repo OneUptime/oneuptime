@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use thiserror::Error;
 
+use crate::proxy::through_the_outbound_proxy;
+
 /// Whether a pinned request checks the certificate an HTTPS server presents.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CertificateCheck {
@@ -187,8 +189,16 @@ impl TrustRoots {
 /// `builder`, trusting this process's roots (see [`TrustRoots::of_process`]),
 /// as every HTTPS client of Node's that names no `ca` trusts them: reqwest's
 /// own, the web PKI's, and the certificates of the file `NODE_EXTRA_CA_CERTS`
-/// names.
+/// names. Its requests take the outbound proxy the settings name for them
+/// ([`through_the_outbound_proxy`]).
 pub fn trusting_process_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    through_the_outbound_proxy(with_process_roots(builder))
+}
+
+/// `builder`, trusting this process's roots, its proxy left as it is: for the
+/// host agent and the command line, which read their proxies by rules of their
+/// own, and for a client whose proxy is chosen apart.
+pub fn with_process_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     process_trust()
         .extra
         .iter()
@@ -204,7 +214,9 @@ pub fn trusting_process_roots(builder: reqwest::ClientBuilder) -> reqwest::Clien
 /// the first that cannot be, as a client of Node's given `bundle` as its `ca`
 /// trusts them: in place of this process's roots, the web PKI's and
 /// `NODE_EXTRA_CA_CERTS`'s alike. A bundle that holds none trusts nothing.
+/// Its requests take the outbound proxy, as [`trusting_process_roots`]'s do.
 pub fn trusting_only(builder: reqwest::ClientBuilder, bundle: &[u8]) -> reqwest::ClientBuilder {
+    let builder = through_the_outbound_proxy(builder);
     pem_certificates(bundle)
         .0
         .iter()
