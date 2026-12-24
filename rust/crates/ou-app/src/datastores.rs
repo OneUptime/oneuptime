@@ -597,9 +597,8 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
 }
 
 /// Says why PostgreSQL's certificate was refused, in the words
-/// `HelmChart/Public/oneuptime/docs/databases.md` and `oneuptime-health.md` tell
-/// operators to look for (`grep "TLS verification of PostgreSQL"`), or `None` if
-/// `error` is about something else.
+/// `HelmChart/Public/oneuptime/docs/databases.md` tells operators to look for
+/// ("TLS verification of PostgreSQL"), or `None` if `error` is about something else.
 pub fn describe_postgres_tls_error_with_info(
     error: &sqlx::Error,
     info: &PostgresTlsInfo,

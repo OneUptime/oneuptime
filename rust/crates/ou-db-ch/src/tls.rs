@@ -44,8 +44,10 @@ pub(crate) fn with_tls(
 /// What `cause`, one of the causes of a request that failed, says: a refusal of TLS in full.
 #[cfg(feature = "openssl")]
 pub(crate) fn words(cause: &(dyn Error + 'static)) -> String {
-    let inner = cause.downcast_ref().and_then(io::Error::get_ref);
-    match inner.and_then(|inner| inner.downcast_ref::<native_tls::Error>()) {
+    let refusal = cause.downcast_ref::<native_tls::Error>();
+    // An I/O error may hold it, and does not name it as its source.
+    let held = || cause.downcast_ref::<io::Error>()?.get_ref()?.downcast_ref();
+    match refusal.or_else(held) {
         Some(refusal) => format!("{refusal:?}"),
         None => cause.to_string(),
     }
