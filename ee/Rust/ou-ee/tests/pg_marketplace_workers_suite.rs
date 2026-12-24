@@ -802,6 +802,10 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     .bind(now)
     .execute(&pool)
     .await?;
+    sqlx::query(r#"UPDATE "Project" SET "billingMarketplace" = 'AWS' WHERE _id = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
     let (st, _, usage) = send(
         &api_app,
         "GET",
@@ -812,9 +816,12 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(usage["items"].as_array().map(Vec::len), Some(1));
-    assert_eq!(usage["items"][0]["quantity"], json!(42));
-    assert_eq!(usage["items"][0]["externalReportId"], json!("record-1"));
+    assert_eq!(usage["marketplace"], json!("AWS"));
+    let months = usage["months"].as_array().ok_or("no months")?;
+    assert_eq!(months.len(), 3);
+    let started = (now - ChronoDuration::hours(1)).format("%Y-%m").to_string();
+    let billed = months.iter().find(|month| month["month"] == started);
+    assert_eq!(billed.map(|month| &month["billedUnits"]), Some(&json!(42)));
 
     // Billing-disabled returns 404 everywhere.
     let off_state = Arc::new(PgCloudMarketplaceState::from_env(
