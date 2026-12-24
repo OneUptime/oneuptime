@@ -201,6 +201,22 @@ async fn a_set_is_kept_for_the_next_server() -> TestResult {
     Ok(())
 }
 
+/// The id of a recorded session is as the browser made it up, and has to be erased all the same.
+#[tokio::test]
+async fn a_set_takes_an_id_with_a_zero_character() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let kept = PgKeptValues::new(pool);
+    let (plain, odd) = ("1".to_string(), "made\0up".to_string());
+    kept.add_members("erased", &[plain.clone(), odd.clone()], HOUR)
+        .await?;
+    assert!(kept.has_member("erased", &odd).await?);
+    kept.remove_members("erased", std::slice::from_ref(&odd))
+        .await?;
+    assert!(!kept.has_member("erased", &odd).await?);
+    assert_eq!(kept.members("erased").await?, [plain]);
+    Ok(())
+}
+
 /// A server that is given a Valkey goes on with what the one without it kept.
 #[tokio::test]
 async fn a_valkey_takes_over_what_was_kept_without_it() -> TestResult {
