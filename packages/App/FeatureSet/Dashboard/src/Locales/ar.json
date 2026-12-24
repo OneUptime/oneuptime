@@ -54452,6 +54452,7 @@
   "This scan's probe is not connected to OneUptime, so the scan cannot run now. Start the probe, or pick another probe in Edit.": "مسبار هذا الفحص غير مرتبط بـ OneUptime، لذا لا يمكن تشغيل الفحص الآن. شغّل المسبار، أو اختر مسبارًا آخر في «تعديل».",
   "This scan's probe no longer exists, so the scan cannot run. Pick another probe in Edit.": "لم يعد مسبار هذا الفحص موجودًا، لذا لا يمكن تشغيل الفحص. اختر مسبارًا آخر في «تعديل».",
   "This scan's probe, {{probe}}, is not connected to OneUptime, so the scan cannot run now. Start the probe, or pick another probe in Edit.": "مسبار هذا الفحص، {{probe}}، غير مرتبط بـ OneUptime، لذا لا يمكن تشغيل الفحص الآن. شغّل المسبار، أو اختر مسبارًا آخر في «تعديل».",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "لا تُجري مسابير OneUptime الموجودة على الإنترنت عمليات فحص اكتشاف. اختر أحد مسابيرك على الشبكة التي تريد فحصها.",
   "This schedule has no run in the coming years.": "لا يتضمن هذا الجدول أي تشغيل في السنوات القادمة.",
   "This schedule has no timezone, so shift times in the calendar description are shown in UTC. Set a timezone on the schedule to fix this.": "ليس لهذا الجدول منطقة زمنية، لذا تظهر أوقات النوبات في وصف التقويم بتوقيت UTC. عيّن منطقة زمنية للجدول لإصلاح ذلك.",
   "This schedule never runs: no date matches it, such as the 31st of February.": "لا يعمل هذا الجدول أبدًا: لا يطابقه أي تاريخ، مثل 31 فبراير.",

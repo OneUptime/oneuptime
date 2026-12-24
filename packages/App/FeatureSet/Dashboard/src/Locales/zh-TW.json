@@ -54452,6 +54452,7 @@
   "This scan's probe is not connected to OneUptime, so the scan cannot run now. Start the probe, or pick another probe in Edit.": "此掃描的探測器未連線到 OneUptime，因此現在無法執行掃描。請啟動該探測器，或在「編輯」中選擇其他探測器。",
   "This scan's probe no longer exists, so the scan cannot run. Pick another probe in Edit.": "此掃描的探測器已不存在，因此無法執行掃描。請在「編輯」中選擇其他探測器。",
   "This scan's probe, {{probe}}, is not connected to OneUptime, so the scan cannot run now. Start the probe, or pick another probe in Edit.": "此掃描的探測器 {{probe}} 未連線到 OneUptime，因此現在無法執行掃描。請啟動該探測器，或在「編輯」中選擇其他探測器。",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "位於網際網路的 OneUptime 探測器不執行探索掃描。請選擇你自己的探測器，它應位於你要掃描的網路中。",
   "This schedule has no run in the coming years.": "此排程在未來幾年內沒有執行。",
   "This schedule has no timezone, so shift times in the calendar description are shown in UTC. Set a timezone on the schedule to fix this.": "此排班沒有時區，因此行事曆描述中的班次時間以 UTC 顯示。請為排班設定時區以修正此問題。",
   "This schedule never runs: no date matches it, such as the 31st of February.": "此排程永遠不會執行：沒有日期與之相符，例如 2 月 31 日。",

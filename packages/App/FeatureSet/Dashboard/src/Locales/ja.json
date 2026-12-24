@@ -54452,6 +54452,7 @@
   "This scan's probe is not connected to OneUptime, so the scan cannot run now. Start the probe, or pick another probe in Edit.": "このスキャンのプローブが OneUptime に接続されていないため、今はスキャンを実行できません。プローブを起動するか、「編集」で別のプローブを選択してください。",
   "This scan's probe no longer exists, so the scan cannot run. Pick another probe in Edit.": "このスキャンのプローブはもう存在しないため、スキャンを実行できません。「編集」で別のプローブを選択してください。",
   "This scan's probe, {{probe}}, is not connected to OneUptime, so the scan cannot run now. Start the probe, or pick another probe in Edit.": "このスキャンのプローブ {{probe}} が OneUptime に接続されていないため、今はスキャンを実行できません。プローブを起動するか、「編集」で別のプローブを選択してください。",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "インターネット上の OneUptime のプローブは検出スキャンを実行しません。スキャンするネットワーク上にある自分のプローブを選択してください。",
   "This schedule has no run in the coming years.": "このスケジュールには今後数年間、実行予定がありません。",
   "This schedule has no timezone, so shift times in the calendar description are shown in UTC. Set a timezone on the schedule to fix this.": "このスケジュールにはタイムゾーンが設定されていないため、カレンダーの説明内のシフト時刻は UTC で表示されます。スケジュールにタイムゾーンを設定して修正してください。",
   "This schedule never runs: no date matches it, such as the 31st of February.": "このスケジュールは実行されません。2 月 31 日のように、一致する日付がありません。",
