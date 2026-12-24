@@ -660,7 +660,7 @@ impl SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:SendNotification" => {
-                let run = crate::security_case_notifications::run_job(&self.deps, job_data(ctx))
+                let run = crate::security_case_notifications::run_job(&self.deps, &ctx.payload)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {

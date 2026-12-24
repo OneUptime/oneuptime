@@ -22,6 +22,7 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
+use ou_db_pg::testing::Outage;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
     WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany, WorkspaceMessaging,
@@ -957,6 +958,82 @@ async fn a_step_that_needs_approval_holds_the_run_until_it_is_approved() -> Test
             "🏁 Playbook **Contain** finished: 3 steps ran.",
         ]
     );
+    Ok(())
+}
+
+/// While the queue cannot take the notice that asks for it, a run is not left waiting for an
+/// approval nobody hears of: it is queued again, takes no step twice, and waits once whoever may
+/// approve is asked.
+#[tokio::test]
+async fn a_run_waits_for_approval_once_somebody_is_asked_for_it() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let mut contain = step(
+        "contain",
+        "Add Case Tasks",
+        json!({ "tasks": ["Isolate db-1"] }),
+    );
+    contain["requiresApproval"] = json!(true);
+    let playbook = w
+        .playbook(
+            "Contain",
+            json!([
+                step("before", "Add Case Note", json!({ "note": "Before" })),
+                contain,
+            ]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    let jobs = w.queued(RUN_PLAYBOOK_JOB).await?;
+    assert_eq!(jobs.len(), 1);
+
+    let outage = Outage::of_writes(&pool, &["ou_jobs"]).await?;
+    w.run(RUN_PLAYBOOK_JOB, jobs[0].clone()).await?;
+    outage.end(&pool).await?;
+    let (status, index, _, _) = w.run_row(run).await?;
+    assert_eq!((status.as_str(), index), ("Queued", 1));
+    assert!(w.lines("ApprovalRequested").await?.is_empty());
+    assert!(w.queued("").await?.is_empty());
+
+    // Its job could not be queued either: the recovery pass finds the run.
+    let recover = json!({ "jobName": RECOVER_RUNS_JOB, "isScheduledRun": true });
+    sqlx::query(
+        r#"UPDATE "SecurityPlaybookRun" SET "updatedAt" = NOW() - INTERVAL '3 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(run)
+    .execute(&pool)
+    .await?;
+    w.run(RECOVER_RUNS_JOB, recover.clone()).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    let (status, index, _, _) = w.run_row(run).await?;
+    assert_eq!((status.as_str(), index), ("Waiting for Approval", 1));
+    assert_eq!(w.notes().await?, ["Before"]);
+    assert!(w.tasks().await?.is_empty());
+    assert_eq!(
+        w.lines("ApprovalRequested").await?,
+        ["⏸️ Playbook **Contain** is waiting for approval to run step 2 (Add tasks)."]
+    );
+    let notices = w.queued(SECURITY_CASE_NOTIFICATION_JOB).await?;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["data"]["kind"], json!("ApprovalRequested"));
+
+    // A run whose server stopped as it came to that step has not failed: nothing was done of the
+    // step, and the run comes to it again.
+    sqlx::query(
+        r#"UPDATE "SecurityPlaybookRun" SET "status" = 'Running',
+               "updatedAt" = NOW() - INTERVAL '31 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(run)
+    .execute(&pool)
+    .await?;
+    w.run(RECOVER_RUNS_JOB, recover).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    let (status, index, _, error) = w.run_row(run).await?;
+    assert_eq!((status.as_str(), index), ("Waiting for Approval", 1));
+    assert_eq!(error, None);
+    assert_eq!(w.notes().await?, ["Before"]);
     Ok(())
 }
 

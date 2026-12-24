@@ -13,6 +13,7 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
+use ou_db_pg::testing::Outage;
 use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
@@ -33,6 +34,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::owed_emails::SEND_OWED_EMAIL_JOB;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
@@ -536,14 +538,18 @@ impl World {
         Ok(())
     }
 
-    /// The mail sent since the last look: to whom, and its subject and HTML.
-    fn mail(&self) -> Vec<(String, String, String)> {
-        self.mailbox
-            .0
-            .lock()
-            .drain(..)
+    /// The mail sent since the last look, once the queue sent what waits in it: to whom, and its
+    /// subject and HTML.
+    async fn mail(&self) -> TestResult<Vec<(String, String, String)>> {
+        let mail = self.deps.effective_mail_service();
+        for email in self.queued(SEND_OWED_EMAIL_JOB).await? {
+            mail.send_owed_email_of(&email).await?;
+        }
+        let sent = std::mem::take(&mut *self.mailbox.0.lock());
+        let sent = sent.into_iter();
+        Ok(sent
             .map(|message| (message.to, message.subject, message.html))
-            .collect()
+            .collect())
     }
 
     /// A record of `policy` about `value`, made `minutes_ago`, as a decision wrote it.
@@ -1326,7 +1332,7 @@ async fn a_block_is_lifted_once_a_signed_in_user_is_seen_from_its_address() -> T
         lines.iter().any(|line| line.starts_with("↩️ The Password Guessing policy lifted its block of `35.205.11.131`: a signed-in user was seen from it since (jane@example.com). Your security owners were told.")),
         "{lines:?}"
     );
-    let mail = w.mail();
+    let mail = w.mail().await?;
     assert_eq!(mail.len(), 1, "{mail:?}");
     assert!(mail[0].0.starts_with("ana-"));
     assert_eq!(
@@ -1376,7 +1382,7 @@ async fn a_finished_trial_run_is_written_down_and_its_owners_told() -> TestResul
     .fetch_one(&w.pool)
     .await?;
     assert!(finished.is_some());
-    let mail = w.mail();
+    let mail = w.mail().await?;
     assert_eq!(mail.len(), 1, "{mail:?}");
     assert_eq!(
         mail[0].1,
@@ -1393,6 +1399,52 @@ async fn a_finished_trial_run_is_written_down_and_its_owners_told() -> TestResul
         mail[0].2.contains("security-events/automatic-response"),
         "{}",
         mail[0].2
+    );
+    Ok(())
+}
+
+/// While the queue takes no email a trial run whose week is up is not written down as finished:
+/// the next pass does both, once.
+#[tokio::test]
+async fn a_trial_run_is_finished_once_its_email_is_on_its_way() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    let policy = w.policy("PasswordGuessing", "TrialRun").await?;
+    sqlx::query(
+        r#"UPDATE "SecurityAutomaticResponsePolicy"
+           SET "trialStartedAt" = NOW() - INTERVAL '7 days', "trialEndsAt" = NOW() - INTERVAL '1 minute'
+           WHERE "_id" = $1"#,
+    )
+    .bind(policy)
+    .execute(&w.pool)
+    .await?;
+    let is_finished = || async {
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT "trialFinishedAt" IS NOT NULL FROM "SecurityAutomaticResponsePolicy" WHERE "_id" = $1"#,
+        )
+        .bind(policy)
+        .fetch_one(&w.pool)
+        .await
+    };
+
+    let outage = Outage::of_writes(&w.pool, &["ou_jobs"]).await?;
+    w.run("SecurityAutomaticResponse:FinishTrials", json!({}))
+        .await?;
+    outage.end(&w.pool).await?;
+    assert!(!is_finished().await?);
+    assert!(w.mail().await?.is_empty());
+
+    for _ in 0..2 {
+        w.run("SecurityAutomaticResponse:FinishTrials", json!({}))
+            .await?;
+    }
+    assert!(is_finished().await?);
+    let mail = w.mail().await?;
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(
+        mail[0].1,
+        "Your Password Guessing policy finished its trial run"
     );
     Ok(())
 }

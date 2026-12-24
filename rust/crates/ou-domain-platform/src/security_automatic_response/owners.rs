@@ -4,10 +4,11 @@
 //!
 //! At the hourly limit an attack too large for a policy needs a person now, so they are paged
 //! ([`page`]): an alert of the project, and a direct page of each of them about it through their
-//! own notification rules. A block lifted because a signed-in user was seen from its address, and
-//! a trial run that finished, are an email each ([`tell`]). Never fails: what a policy did stands
-//! whether or not anyone could be told, and the log says why not.
+//! own notification rules. What a policy did stands whether or not anyone could be paged, and the
+//! log says why not. A block lifted because a signed-in user was seen from its address, and a trial
+//! run that finished, are an email each, which is queued with that ([`letters`]).
 
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::project_people::{users_holding, ProjectPerson, PROJECT_OWNER};
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_domain_incidents::escalation::{
@@ -15,9 +16,8 @@ use ou_domain_incidents::escalation::{
 };
 use ou_domain_incidents::policy_runs::jobs::paging_engine;
 use ou_markdown::email::render_email_markdown;
-use ou_notifications::email_log::EmailAbout;
-use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::owed_emails::OwedEmail;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -152,64 +152,76 @@ async fn raise_alert(
         .ok_or_else(|| "The alert was raised without an id.".to_string())
 }
 
-/// Emails the project's security owners `message_in_markdown` under `subject`, in the
-/// `SimpleMessage` email (`SecurityAutomaticResponseOwners.tell`). How many were sent; one
-/// owner's failure is logged and nobody else's.
-pub async fn tell(
+/// The emails that tell the project's security owners `message_in_markdown` under `subject`
+/// (`SecurityAutomaticResponseOwners.tell`), one for each who has an address.
+///
+/// # Errors
+///
+/// The project's teams cannot be read.
+async fn emails(
+    service: &PgService,
+    project_id: Uuid,
+    subject: &str,
+    message_in_markdown: &str,
+) -> Result<Vec<OwedEmail>, String> {
+    let envelope = EmailEnvelope {
+        subject: subject.to_string(),
+        is_subject_literal: true,
+        template_type: Some("SimpleMessage.hbs".to_string()),
+        vars: Map::from_iter([
+            ("subject".to_string(), json!(subject)),
+            (
+                "message".to_string(),
+                json!(render_email_markdown(message_in_markdown)),
+            ),
+        ]),
+        ..EmailEnvelope::default()
+    };
+    let owners = find(service, project_id).await?;
+    let emails = owners.into_iter().filter_map(|owner| {
+        let address = owner.email.as_deref().map(str::trim)?;
+        (!address.is_empty()).then(|| OwedEmail {
+            project_id: Some(project_id.to_string()),
+            user_id: Some(owner.id.to_string()),
+            ..OwedEmail::new(address, envelope.clone())
+        })
+    });
+    Ok(emails.collect())
+}
+
+/// Emails the project's security owners `message_in_markdown` under `subject`; what cannot be sent
+/// for a moment is sent later. When the project's teams cannot be read nobody is told, and the log
+/// says so.
+pub async fn tell(deps: &ExecutorDeps, project_id: Uuid, subject: &str, message_in_markdown: &str) {
+    match emails(&deps.service, project_id, subject, message_in_markdown).await {
+        Ok(emails) => {
+            let mail = deps.effective_mail_service();
+            for email in &emails {
+                mail.send_or_owe(email).await;
+            }
+        }
+        Err(error) => {
+            tracing::error!(%project_id, subject, %error, "SecurityAutomaticResponseOwners: could not tell the project's security owners");
+        }
+    }
+}
+
+/// The jobs that email the project's security owners `message_in_markdown` under `subject`, to be
+/// queued in the transaction that writes what it tells of.
+///
+/// # Errors
+///
+/// The project's teams cannot be read.
+pub(super) async fn letters(
     deps: &ExecutorDeps,
     project_id: Uuid,
     subject: &str,
     message_in_markdown: &str,
-) -> usize {
-    let owners = match find(&deps.service, project_id).await {
-        Ok(owners) => owners,
-        Err(error) => {
-            tracing::error!(%project_id, subject, %error, "SecurityAutomaticResponseOwners: could not tell the project's security owners");
-            return 0;
-        }
-    };
-    let html = render_email_markdown(message_in_markdown);
+) -> Result<Vec<JobWithRecord>, String> {
+    let emails = emails(&deps.service, project_id, subject, message_in_markdown).await?;
     let mail = deps.effective_mail_service();
-    let mut sent = 0;
-    for owner in owners {
-        let Some(address) = owner
-            .email
-            .as_deref()
-            .map(str::trim)
-            .filter(|email| !email.is_empty())
-        else {
-            continue;
-        };
-        let mut vars = Map::new();
-        vars.insert("subject".into(), json!(subject));
-        vars.insert("message".into(), json!(html));
-        let email = OutgoingEmail {
-            to_email: address.to_string(),
-            envelope: EmailEnvelope {
-                subject: subject.to_string(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                body: None,
-                language: None,
-            },
-            ..OutgoingEmail::default()
-        };
-        let options = EmailSendOptions {
-            project_id: Some(project_id.to_string()),
-            timeout: Some(std::time::Duration::from_secs(20)),
-            about: EmailAbout {
-                user_id: Some(owner.id.to_string()),
-                ..EmailAbout::default()
-            },
-            ..EmailSendOptions::default()
-        };
-        match mail.send(&email, &options).await {
-            Ok(_) => sent += 1,
-            Err(error) => {
-                tracing::warn!(%project_id, user = %owner.id, subject, %error, "SecurityAutomaticResponseOwners: could not email a security owner");
-            }
-        }
-    }
-    sent
+    Ok(emails
+        .iter()
+        .filter_map(|email| mail.job_of_owed(email))
+        .collect())
 }
