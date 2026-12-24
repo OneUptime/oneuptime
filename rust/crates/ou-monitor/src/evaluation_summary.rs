@@ -90,6 +90,33 @@ pub struct MonitorEvaluationWindow {
     pub includes_end: Option<bool>,
 }
 
+impl MonitorEvaluationWindow {
+    /// The window as a root cause names it, for readers in every zone
+    /// (`TelemetryJudgedWindow.describe`): "2026-11-27 10:00:07 up to, but not including, 10:01:07
+    /// UTC". Nothing for one that ends before it starts.
+    pub(crate) fn in_words(&self) -> Option<String> {
+        let (start, end) = (self.starts_at, self.ends_at);
+        if end < start {
+            return None;
+        }
+        let to = if self.includes_end == Some(false) {
+            "up to, but not including,"
+        } else {
+            "to"
+        };
+        // The date of one day once.
+        let end = if start.date_naive() == end.date_naive() {
+            end.format("%H:%M:%S")
+        } else {
+            end.format("%Y-%m-%d %H:%M:%S")
+        };
+        Some(format!(
+            "{} {to} {end} UTC",
+            start.format("%Y-%m-%d %H:%M:%S")
+        ))
+    }
+}
+
 /// One series row in a grouped check summary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -523,6 +550,46 @@ mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
     use ou_cache::LocalCacheBackend;
+
+    /// In the words of Node's `TelemetryJudgedWindow`.
+    #[test]
+    fn a_window_is_named_in_utc_with_the_date_of_one_day_once() -> Result<(), chrono::ParseError> {
+        for (starts_at, ends_at, includes_end, words) in [
+            (
+                "2026-11-27T10:00:07.250Z",
+                "2026-11-27T10:01:07.250Z",
+                Some(false),
+                Some("2026-11-27 10:00:07 up to, but not including, 10:01:07 UTC"),
+            ),
+            (
+                "2026-11-26T10:00:07Z",
+                "2026-11-27T10:00:07Z",
+                Some(false),
+                Some("2026-11-26 10:00:07 up to, but not including, 2026-11-27 10:00:07 UTC"),
+            ),
+            (
+                "2026-11-27T10:00:07Z",
+                "2026-11-27T10:01:07Z",
+                None,
+                Some("2026-11-27 10:00:07 to 10:01:07 UTC"),
+            ),
+            (
+                "2026-11-27T10:01:07Z",
+                "2026-11-27T10:01:07Z",
+                None,
+                Some("2026-11-27 10:01:07 to 10:01:07 UTC"),
+            ),
+            ("2026-11-27T10:01:07Z", "2026-11-27T10:00:07Z", None, None),
+        ] {
+            let window = MonitorEvaluationWindow {
+                starts_at: starts_at.parse()?,
+                ends_at: ends_at.parse()?,
+                includes_end,
+            };
+            assert_eq!(window.in_words().as_deref(), words, "{starts_at}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn summary_serializes_with_node_camel_case_keys() {

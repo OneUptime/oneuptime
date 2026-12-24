@@ -15,6 +15,7 @@
 //! which metrics of a cloud resource add up ([`cloud_totals`]).
 
 pub mod cloud_totals;
+pub mod evaluation_sentence;
 pub mod evidence_redaction;
 pub mod infrastructure;
 pub mod json;
