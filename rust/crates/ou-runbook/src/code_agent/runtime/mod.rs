@@ -803,7 +803,9 @@ impl InHouseCodeAgent {
         self.log_info(&format!(
             "Verifying the fix ({described}) at the repository root..."
         ));
-        let mut failure = self.run_verification(&commands, copy.path()).await;
+        let mut failure = self
+            .run_verification(&ctx.task_id, &commands, copy.path())
+            .await;
         let mut attempts = 0usize;
         let mut repair_summaries = Vec::new();
         let mut repair_paths: Vec<String> = Vec::new();
@@ -842,7 +844,9 @@ impl InHouseCodeAgent {
                     break;
                 }
             }
-            failure = self.run_verification(&commands, copy.path()).await;
+            failure = self
+                .run_verification(&ctx.task_id, &commands, copy.path())
+                .await;
         }
         let attempt_word = |count: usize| if count == 1 { "attempt" } else { "attempts" };
         match failure {
@@ -897,30 +901,30 @@ impl InHouseCodeAgent {
             .unwrap_or_default()
     }
 
-    /// Runs `commands` in order; the first that does not pass, or none.
+    /// Runs `commands` in order; the first that does not pass, or none. A repository's tests can
+    /// be silent for longer than the server waits for a word of the run, so it is kept alive.
     pub(super) async fn run_verification(
         &self,
+        task_id: &str,
         commands: &[(&'static str, String)],
         workspace_dir: &Path,
     ) -> Option<VerificationFailure> {
+        let environment = runner_environment();
         for (label, command) in commands {
             let failed = |tail: String| VerificationFailure {
                 stage: (*label).to_string(),
                 command: command.clone(),
                 output_tail: tail,
             };
-            match self
-                .sandbox
-                .execute_stage(
-                    label,
-                    workspace_dir,
-                    command,
-                    &runner_environment(),
-                    VERIFICATION_COMMAND_TIMEOUT,
-                    &self.redactor,
-                )
-                .await
-            {
+            let run = self.sandbox.execute_stage(
+                label,
+                workspace_dir,
+                command,
+                &environment,
+                VERIFICATION_COMMAND_TIMEOUT,
+                &self.redactor,
+            );
+            match self.keeping_run_alive(task_id, run).await {
                 Err(err) => {
                     return Some(failed(format!(
                         "The {label} command was not run: {}",
