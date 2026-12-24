@@ -112,13 +112,21 @@ pub fn judged_criteria(step: &Map<String, Value>) -> Vec<&Map<String, Value>> {
         .collect()
 }
 
-/// The conditions of those criteria, the ones that say when a criteria has recovered included.
+/// The conditions of a criteria, the ones that say when it has recovered included.
+pub(crate) fn conditions_of(
+    criteria: &Map<String, Value>,
+) -> impl Iterator<Item = &Map<String, Value>> {
+    [criteria.get("filters"), criteria.get("recoveryFilters")]
+        .into_iter()
+        .flat_map(items)
+        .filter_map(Value::as_object)
+}
+
+/// The conditions of every criteria that is judged.
 pub(crate) fn judged_conditions(step: &Map<String, Value>) -> Vec<&Map<String, Value>> {
     judged_criteria(step)
         .into_iter()
-        .flat_map(|criteria| [criteria.get("filters"), criteria.get("recoveryFilters")])
-        .flat_map(items)
-        .filter_map(Value::as_object)
+        .flat_map(conditions_of)
         .collect()
 }
 

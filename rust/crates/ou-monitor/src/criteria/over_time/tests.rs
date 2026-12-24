@@ -1618,6 +1618,65 @@ async fn whether_a_filter_matched_is_kept_on_every_check_that_is_made() -> TestR
     Ok(())
 }
 
+/// Issue #17813: a poll that did not read a port says neither that it is up nor that it is down.
+/// It is no check of the filter's window, and what the filter opened stays open.
+#[tokio::test]
+async fn a_poll_that_did_not_read_a_port_is_no_check_of_it() -> TestResult {
+    let now = Utc::now().trunc_subsecs(0);
+    let is_down = |window: Option<Value>| {
+        let filter = json!({
+            "checkOn": extra_check_on::SNMP_INTERFACE_IS_DOWN, "filterType": "True",
+            "snmpMonitorOptions": { "interfaceName": "Gi1/0/1" },
+        });
+        match window {
+            Some(window) => judged_over(window, filter),
+            None => filter,
+        }
+    };
+    let port = |is_up: bool| {
+        json!([{ "interfaceIndex": 1, "name": "Gi1/0/1", "isAdministrativelyUp": true,
+                 "isOperationallyUp": is_up }])
+    };
+    let failed = json!({ "isOnline": true, "interfaceWalkFailure": "Request timed out" });
+    for filter in [is_down(None), is_down(Some(count(AT_LEAST, 2)))] {
+        for (walk, is_undecided, kept) in [
+            (failed.clone(), true, vec![]),
+            (json!({ "isOnline": false }), true, vec![]),
+            (
+                json!({ "isOnline": true, "interfaces": port(true) }),
+                false,
+                vec![false],
+            ),
+            (
+                json!({ "isOnline": true, "interfaces": port(false) }),
+                false,
+                vec![true],
+            ),
+        ] {
+            let reader = InMemoryMonitorSeriesReader::new();
+            let monitor_id = Uuid::new_v4();
+            let step = step_with(json!([criteria_with("port", json!([filter]))]));
+            let steps = json!({ "value": { "monitorStepsInstanceArray": [{ "value": step }] } });
+            let mut ctx = context_of(&reader, monitor_id, &steps, now);
+            ctx.monitor.monitor_type = monitor_type::NETWORK_DEVICE;
+            let check = json!({ "snmpResponse": walk, "monitoredAt": now.to_rfc3339() });
+            let step = step.as_object().ok_or("a step")?;
+            let (verdict, _) = judge_step_async(&ctx, step, &check).await?;
+            let undecided = verdict.undecided_criteria_ids;
+            assert_eq!(
+                undecided.len(),
+                usize::from(is_undecided),
+                "{filter} {check}"
+            );
+            let matches = kept_matches(&reader, monitor_id, &filter, now).await?;
+            let has_window = filter["evaluateOverTime"] == true;
+            let kept = if has_window { kept } else { vec![] };
+            assert_eq!(matches, kept, "{filter} {check}");
+        }
+    }
+    Ok(())
+}
+
 /// A store that does not answer.
 #[derive(Debug)]
 struct SilentStore;
