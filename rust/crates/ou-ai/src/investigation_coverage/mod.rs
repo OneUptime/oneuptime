@@ -34,9 +34,9 @@ pub(crate) use self::covered_alerts::CoveredAlerts;
 use self::covered_series::alert_number;
 pub(crate) use self::covered_series::Opening;
 use crate::ai_rules::{investigation_rules, InvestigationRule, RuleEntity, RuleSubject};
-use crate::auto_remediation::read_audience::FixAudience;
 use crate::investigation_start::{add_run, enqueue_investigation, InvestigationToQueue};
 use crate::run_queue::QueueingSkip;
+use crate::run_readers::everyone_reads_alike;
 
 /// The most alerts one run covers: what its end posts to and hands off.
 const MAX_ALERTS_COVERED_PER_RUN: i32 = 200;
@@ -212,8 +212,11 @@ impl<'p> Newcomer<'p> {
     /// Joins the first run that may cover it.
     async fn look(&mut self) -> Result<Look, sqlx::Error> {
         let runs = self.covering_runs(self.pool).await?;
-        if !runs.is_empty() && !is_every_alert_read_alike(self.pool, self.run.project_id).await? {
-            return Ok(Look::Never);
+        if !runs.is_empty() {
+            let is_alike = everyone_reads_alike(self.pool, self.run.project_id).await;
+            if !is_alike.map_err(|error| sqlx::Error::Protocol(error.to_string()))? {
+                return Ok(Look::Never);
+            }
         }
         for by in runs {
             if self.passed_over.contains(&by.run_id) {
@@ -392,13 +395,6 @@ impl<'p> Newcomer<'p> {
                 .collect()
         }))
     }
-}
-
-/// Whether everyone who may read one of the project's alerts may read every other that is not
-/// private.
-async fn is_every_alert_read_alike(pool: &PgPool, project_id: Uuid) -> Result<bool, sqlx::Error> {
-    let audience = FixAudience::read(pool, project_id, &[]).await?;
-    Ok(audience.narrows_nobody())
 }
 
 /// The alerts on a run's list (`"AIRun"."coveredAlertIds"`), each once, in the order they joined.

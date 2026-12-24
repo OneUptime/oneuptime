@@ -573,7 +573,6 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
             project_id,
             subject_kind: "incident",
             subject_id: incident_id,
-            user_id: None,
             llm_provider_id: None,
             llm_provider_event: None,
         },

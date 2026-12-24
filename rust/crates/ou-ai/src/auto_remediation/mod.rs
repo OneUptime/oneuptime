@@ -143,7 +143,7 @@ pub mod mcp_rollback;
 pub mod openstack_workflow_fix;
 pub mod plan_runner;
 pub mod pull_request_notes;
-pub mod read_audience;
+mod read_audience;
 pub mod resource_type;
 pub mod revert_watch;
 mod rollout_undo;

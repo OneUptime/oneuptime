@@ -16,10 +16,10 @@ use crate::analysis_metrics::incident_analysed;
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
 use crate::ask_ai::tools::all_tools;
-use crate::auto_remediation::read_audience::FixAudience;
 use crate::auto_remediation::{mcp_fix_runner, plan_runner, RemediationServices};
 use crate::code_fix::fix_from_incident::{auto_enqueue_from_recommended_investigation, FixSubject};
 use crate::code_fix::instrumentation_fix::enqueue_for_inconclusive_investigation;
+use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::{
     ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
@@ -30,12 +30,11 @@ use crate::governance::{
 use crate::incident_follow_up::{check_again_if_due, why_again, WhyAgain};
 use crate::insight_triage::{code_repositories_of_triage, insight_summary, keep_triage};
 use crate::investigation_card::SubjectKind;
-use crate::investigation_context::{self, log_stall, RunSubject};
+use crate::investigation_context::{self, log_stall, RunSubject, StartingContext};
 use crate::investigation_coverage::{CoveredAlerts, Opening};
 use crate::investigation_engine::{
-    has_command_targets, offered_tools, record_summary, ActivityEvent, Confidence, EngineLlm,
-    EngineTools, ReportReader, RunActivity, COMMAND_ACCESS_ADDENDUM, INVESTIGATION_PERSONA,
-    INVESTIGATION_QUESTION,
+    offered_tools, record_summary, ActivityEvent, Confidence, EngineLlm, EngineTools, ReportReader,
+    RunActivity, INVESTIGATION_PERSONA, INVESTIGATION_QUESTION,
 };
 use crate::investigation_impact::{take_impact_numbers, ImpactNumbers};
 use crate::investigation_recording::{
@@ -46,22 +45,21 @@ use crate::investigation_recording::{
 use crate::investigation_report::{build_branded_report, with_lead, ReportCitation};
 use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
-use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
+use crate::prompt_text::{field, PromptOmissions, MAX_PROMPT_FIELD_LENGTH};
 use crate::report_text::{extract_ruled_out_causes, report_summary, with_ai_context};
 use crate::root_cause_post::{post_root_cause, RootCauseNews};
 use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_queue::hand_off_settled_investigation;
+use crate::run_readers::RunReaders;
 use crate::service::ProjectLlm;
-use crate::toolbox::{
-    build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
-    ToolCallerContext,
-};
+use crate::toolbox::{build_full_toolbox_definitions, ClickHouseQueryClient};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
+use ou_db_pg::read_audience_reader::ReadAudienceSubject;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{announce_insert, PgService};
 use parking_lot::Mutex;
@@ -312,8 +310,6 @@ pub struct InvestigationToRun {
     pub subject_kind: &'static str,
     /// The incident, alert or security case.
     pub subject_id: Uuid,
-    /// Who started it, when a person did.
-    pub user_id: Option<Uuid>,
     /// The LLM provider every call of the run is handed: the one its rule picked, when it is
     /// used (`RuleLlmProviderChoice.llmProviderId`).
     pub llm_provider_id: Option<Uuid>,
@@ -459,6 +455,33 @@ impl CancellationProbe for RunTaken {
     }
 }
 
+impl InvestigationToRun {
+    /// Everyone who may see what it investigates: they read what the run writes.
+    async fn readers(&self, services: &InvestigationServices) -> Result<RunReaders, String> {
+        let subject_if = |kind: &str| (self.subject_kind == kind).then_some(self.subject_id);
+        let subject = ReadAudienceSubject {
+            project_id: self.project_id,
+            incident_id: subject_if("incident"),
+            alert_id: subject_if("alert"),
+            security_case_id: subject_if("security_case"),
+            ai_insight_id: subject_if("insight"),
+            ..ReadAudienceSubject::default()
+        };
+        let (service, clickhouse) = (&services.model_service, &services.clickhouse);
+        RunReaders::of_subject(
+            &services.pool,
+            service.as_ref(),
+            clickhouse.as_ref(),
+            &subject,
+        )
+        .await
+        .map_err(|error| {
+            let subject = self.subject_kind.replace('_', " ");
+            format!("Failed to build {subject} context: {error}")
+        })
+    }
+}
+
 /// What a run is told before it starts: its system prompt's own part and its question.
 struct Briefing {
     system: String,
@@ -467,6 +490,7 @@ struct Briefing {
     additional_instructions: Option<String>,
     offered_tools: Vec<String>,
     extra_tools: Vec<InvestigationRecordedToolDefinition>,
+    reach: CommandReach,
     /// Why its incident is checked again, of a second investigation.
     again: Option<WhyAgain>,
 }
@@ -492,17 +516,73 @@ impl Briefing {
 async fn brief(
     services: &InvestigationServices,
     run: &InvestigationToRun,
+    readers: &RunReaders,
     activity: &RunActivity,
     mcp: Option<&McpRunToolkit>,
     prompt_time: DateTime<Utc>,
 ) -> Result<Option<Briefing>, String> {
-    let is_triage = run.subject_kind == "insight";
-    let mut offered_tools = offered_tools(
-        services.clickhouse.is_some(),
-        // Nobody asked for an insight's triage: it runs no command on a cluster or a host.
-        !is_triage && has_command_targets(&services.pool, run.project_id).await,
-    );
-    let can_run_commands = offered_tools.iter().any(|tool| tool == "run_kubectl");
+    let (pool, project_id) = (&services.pool, run.project_id);
+    let again = why_again(pool, run, activity).await;
+    let whole = |summary: Option<String>| summary.map(|text| (text, PromptOmissions::default()));
+    let summary = match run.subject_kind {
+        "insight" => insight_summary(pool, project_id, run.subject_id)
+            .await
+            .map(whole),
+        "security_case" => load_security_case(pool, project_id, run.subject_id)
+            .await
+            .map(whole),
+        kind => record_summary(pool, project_id, kind, run.subject_id).await,
+    };
+    let failed = |error| {
+        let subject = run.subject_kind.replace('_', " ");
+        format!("Failed to build {subject} context: {error}")
+    };
+    let Some((mut context, omissions)) = summary.map_err(|error| failed(error.to_string()))? else {
+        return Ok(None);
+    };
+    if omissions.has_omissions() {
+        activity
+            .emit(ActivityEvent {
+                event_type: "ProgressLog",
+                result_summary: Some(json!({
+                    "message": omissions.describe(),
+                    "severity": "Info",
+                    "promptOmissions": omissions,
+                })),
+                ..ActivityEvent::default()
+            })
+            .await;
+    }
+    // Beside an insight or a security case nothing is read for its run, and it runs no command:
+    // nobody asked.
+    let about = RunSubject::of(run.run_id, project_id, run.subject_kind, run.subject_id);
+    let starting = match about {
+        Some(about) => investigation_context::read(readers, about)
+            .await
+            .map_err(|error| failed(error.to_string()))?,
+        None => StartingContext::default(),
+    };
+    let StartingContext {
+        text,
+        activity: notes,
+        instructions,
+        reach,
+    } = starting;
+    context.push_str(&text);
+    for note in notes {
+        activity
+            .emit(ActivityEvent {
+                event_type: "ProgressLog",
+                result_summary: Some(note),
+                ..ActivityEvent::default()
+            })
+            .await;
+    }
+    if let Some(again) = &again {
+        context = format!("{}\n{context}", again.context());
+    }
+    let mut offered_tools = offered_tools(services.clickhouse.is_some());
+    offered_tools.extend(reach.tools().into_iter().map(str::to_string));
     if mcp.is_some() {
         offered_tools.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
     }
@@ -521,85 +601,16 @@ async fn brief(
                 input_schema: def.input_schema,
             })
             .collect();
-    // What of its infrastructure an incident's or alert's run can look at directly.
-    let mut linked_access: Vec<String> = Vec::new();
-    let again = why_again(&services.pool, run, activity).await;
-    let (persona, context) = if run.subject_kind == "security_case" {
-        let context = load_security_case(&services.pool, run.project_id, run.subject_id)
-            .await
-            .map_err(|error| format!("Failed to build security case context: {error}"))?;
-        let Some(context) = context else {
-            return Ok(None);
-        };
-        (SECURITY_CASE_PERSONA, context)
-    } else if is_triage {
-        let context = insight_summary(&services.pool, run.project_id, run.subject_id)
-            .await
-            .map_err(|error| format!("Failed to build insight context: {error}"))?;
-        let Some(context) = context else {
-            return Ok(None);
-        };
-        (INVESTIGATION_PERSONA, context)
+    let persona = if run.subject_kind == "security_case" {
+        SECURITY_CASE_PERSONA
     } else {
-        let summary = record_summary(
-            &services.pool,
-            run.project_id,
-            run.subject_kind,
-            run.subject_id,
-        )
-        .await
-        .map_err(|error| format!("Failed to build {} context: {error}", run.subject_kind))?;
-        let Some((mut context, omissions)) = summary else {
-            return Ok(None);
-        };
-        if omissions.has_omissions() {
-            activity
-                .emit(ActivityEvent {
-                    event_type: "ProgressLog",
-                    result_summary: Some(json!({
-                        "message": omissions.describe(),
-                        "severity": "Info",
-                        "promptOmissions": omissions,
-                    })),
-                    ..ActivityEvent::default()
-                })
-                .await;
-        }
-        if let Some(about) =
-            RunSubject::of(run.run_id, run.project_id, run.subject_kind, run.subject_id)
-        {
-            let clickhouse = services.clickhouse.as_ref();
-            let starting = investigation_context::read(&services.pool, clickhouse, about)
-                .await
-                .map_err(|error| {
-                    format!("Failed to build {} context: {error}", run.subject_kind)
-                })?;
-            context.push_str(&starting.text);
-            for note in starting.activity {
-                activity
-                    .emit(ActivityEvent {
-                        event_type: "ProgressLog",
-                        result_summary: Some(note),
-                        ..ActivityEvent::default()
-                    })
-                    .await;
-            }
-            linked_access = starting.instructions;
-        }
-        if let Some(again) = &again {
-            context = format!("{}\n{context}", again.context());
-        }
-        (INVESTIGATION_PERSONA, context)
+        INVESTIGATION_PERSONA
     };
     let mut system = format!(
         "{}\n\n{persona}",
         build_run_system_prompt(prompt_time, &offered_tools)
     );
-    let mut addenda: Vec<String> = Vec::new();
-    if can_run_commands {
-        addenda.push(COMMAND_ACCESS_ADDENDUM.to_string());
-    }
-    addenda.extend(linked_access);
+    let mut addenda = instructions;
     // The external MCP servers last: what the run may do with them.
     if let Some(mcp) = mcp {
         addenda.push(mcp.addendum());
@@ -616,6 +627,7 @@ async fn brief(
         additional_instructions,
         offered_tools,
         extra_tools,
+        reach,
         again,
     }))
 }
@@ -623,14 +635,14 @@ async fn brief(
 /// The alerts that joined an alert's run. Its briefing names those that did already; its model is
 /// told of the others before its next step.
 async fn covered_alerts(
-    pool: &PgPool,
+    readers: &RunReaders,
     run: &InvestigationToRun,
     briefing: &mut Briefing,
 ) -> Option<Arc<CoveredAlerts>> {
     if run.subject_kind != "alert" {
         return None;
     }
-    let covered = CoveredAlerts::new(pool.clone(), run.project_id, run.run_id, run.subject_id);
+    let covered = CoveredAlerts::new(readers.clone(), run.run_id, run.subject_id);
     if let Some(opening) = covered.opening().await {
         briefing.covers(&opening);
     }
@@ -659,6 +671,29 @@ async fn mcp_servers(
             tracing::error!(run_id = %run.run_id, "AI: could not offer the project's external MCP servers; investigating without them: {error}");
             None
         })
+}
+
+/// What the project's team wrote for OneUptime AI, and the notes of the AI rules that investigate
+/// this incident or alert and match it: first in the prompt, and recorded in the run's activity
+/// word for word.
+async fn ai_context(
+    pool: &PgPool,
+    run: &InvestigationToRun,
+    activity: &RunActivity,
+) -> Option<AiContextActivity> {
+    let rules = match RuleEntity::of_kind(run.subject_kind) {
+        Some(entity) => ai_context_rules(pool, run.project_id, entity, run.subject_id).await,
+        None => Vec::new(),
+    };
+    let ai_context = AiContextActivity::read(pool, run.project_id, &rules).await?;
+    activity
+        .emit(ActivityEvent {
+            event_type: "ProgressLog",
+            result_summary: Some(ai_context.event_summary()),
+            ..ActivityEvent::default()
+        })
+        .await;
+    Some(ai_context)
 }
 
 /// The code repositories the run may read: those that the AI rules that investigate its incident
@@ -715,6 +750,15 @@ pub async fn run_agentic_investigation(
             ..ActivityEvent::default()
         })
         .await;
+    // Everyone who may see the incident, alert or insight reads what the run writes. Without
+    // them nothing is read.
+    let readers = match run.readers(services).await {
+        Ok(readers) => readers.with_code_repositories(code_repositories(pool, &run).await),
+        Err(error) => {
+            attempt.fail(pool, &activity, &error, false).await;
+            return Err(error);
+        }
+    };
     // When a rule picked the run's LLM provider: which it uses, or why another, first.
     if let Some(llm_provider_event) = run.llm_provider_event.clone() {
         activity
@@ -726,26 +770,18 @@ pub async fn run_agentic_investigation(
             .await;
     }
 
-    // What the project's team wrote for OneUptime AI, and the notes of the AI rules that
-    // investigate this incident or alert and match it: first in the prompt, and recorded in the
-    // run's activity word for word.
-    let rules = match RuleEntity::of_kind(subject_kind) {
-        Some(entity) => ai_context_rules(pool, project_id, entity, subject_id).await,
-        None => Vec::new(),
-    };
-    let ai_context = AiContextActivity::read(pool, project_id, &rules).await;
-    if let Some(ai_context) = &ai_context {
-        activity
-            .emit(ActivityEvent {
-                event_type: "ProgressLog",
-                result_summary: Some(ai_context.event_summary()),
-                ..ActivityEvent::default()
-            })
-            .await;
-    }
+    let ai_context = ai_context(pool, &run, &activity).await;
     let mcp = mcp_servers(services, &run).await;
     let prompt_time = Utc::now();
-    let mut briefing = match brief(services, &run, &activity, mcp.as_ref(), prompt_time).await {
+    let briefing = brief(
+        services,
+        &run,
+        &readers,
+        &activity,
+        mcp.as_ref(),
+        prompt_time,
+    );
+    let mut briefing = match briefing.await {
         Ok(Some(briefing)) => briefing,
         Ok(None) => {
             let gone = format!("The {} no longer exists.", subject_kind.replace('_', " "));
@@ -757,7 +793,7 @@ pub async fn run_agentic_investigation(
             return Err(error);
         }
     };
-    let covered = covered_alerts(pool, &run, &mut briefing).await;
+    let covered = covered_alerts(&readers, &run, &mut briefing).await;
 
     // Incident and alert investigations sampled by `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`
     // keep what they saw so a replay can run on the exact same data later (#14717).
@@ -766,30 +802,21 @@ pub async fn run_agentic_investigation(
         && is_run_recorded(run_id, services.recording_sample_percent))
     .then(|| Arc::new(Mutex::new(InvestigationRecorder::new())));
 
-    // The report is read by everyone who may see the incident or alert, so the project's other
-    // private records are left out of what the run reads.
-    let executor = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        services.clickhouse.clone(),
-        ToolCallerContext {
-            project_id,
-            user_id: run.user_id,
-            ai_run_id: Some(run_id),
-            allow_mutations: false,
-            shared_report_of: Some(subject_id),
-        },
-    )
-    .with_code_repositories(code_repositories(pool, &run).await);
-    let tools = Arc::new(
-        EngineTools::new(Arc::clone(&activity), Arc::new(executor), mcp)
-            .with_recorder(recorder.clone()),
-    );
-    let system = with_ai_context(ai_context.as_ref(), briefing.system);
     let run_lane = AIRunLane::of_subject(subject_kind);
     let run_limits = services
         .run_limits
         .read(&project_id.to_string(), run_lane)
         .await;
+    let ends_at = run_limits.deadline_at_ms(Utc::now().timestamp_millis());
+    let reach = briefing
+        .reach
+        .until(DateTime::from_timestamp_millis(ends_at));
+    let tools = Arc::new(
+        EngineTools::new(Arc::clone(&activity), &readers, mcp)
+            .with_commands(&readers, Arc::new(reach))
+            .with_recorder(recorder.clone()),
+    );
+    let system = with_ai_context(ai_context.as_ref(), briefing.system);
     let mut step = AgenticStepRunRequest::new(
         project_id.to_string(),
         investigation_feature(subject_kind),
@@ -933,6 +960,11 @@ pub async fn run_agentic_investigation(
         .await;
     }
 
+    // What the last line of the report counts.
+    let counted = AgenticStepRunResult {
+        tool_call_count: tools.calls_to_count(result.tool_call_count),
+        ..result.clone()
+    };
     let (summary, ruled_out_causes) = finalize_and_post_investigation_report(
         services,
         &activity,
@@ -948,7 +980,7 @@ pub async fn run_agentic_investigation(
         &report,
         impact.as_ref(),
         &citations,
-        &result,
+        &counted,
     )
     .await;
 
@@ -986,14 +1018,6 @@ async fn save_completed_investigation_recording(
     raw_model_name: &str,
 ) {
     let pool = &services.pool;
-    // Mark `readForItsReaders: true` only when no team, custom role, or API key narrows
-    // reads by owner or label — in that case, leaving out other private incidents/alerts
-    // (`shared_report_of`) and company AI tool chats guarantees every tool result holds
-    // only what every reader of the subject may read. Fail closed otherwise.
-    let read_for_its_readers = FixAudience::read(pool, project_id, &[])
-        .await
-        .is_ok_and(|audience| audience.narrows_nobody())
-        .then_some(true);
     let provider_name = services
         .llm
         .last_provider_name()
@@ -1019,7 +1043,9 @@ async fn save_completed_investigation_recording(
         extra_tools,
         provider_name,
         model_name,
-        read_for_its_readers,
+        // Its tools read for its readers: what they answered is theirs to read, so a replay shown
+        // to them may use it (#9811).
+        read_for_its_readers: Some(true),
     };
     let recording = recorder.lock().get_recording(inputs);
     if let Err(error) = save_investigation_recording(pool, project_id, run_id, &recording).await {
@@ -1464,7 +1490,6 @@ pub async fn execute_queued_ai_run(
             project_id,
             subject_kind,
             subject_id,
-            user_id: None,
             llm_provider_id: llm_provider.llm_provider_id,
             llm_provider_event: llm_provider.event_summary(),
         },

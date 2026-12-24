@@ -1,17 +1,23 @@
 //! What an AI step of a runbook sends, and to which LLM provider: to the one it pins or to nobody
-//! (#16986), and only what its switches say (#16987).
+//! (#16986), and only what its switches say (#16987). What its tools tell it, everyone who may
+//! open the runbook's runs may read (#17974).
 
 use super::tests::ai_step;
 use super::*;
+use chrono::Utc;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::daily_usage::AiDailyUsageCounter;
-use ou_ai::llm::{LLMCompletionRequest, LLMCompletionResponse, LlmError, StopReason};
+use ou_ai::llm::{LLMCompletionRequest, LLMCompletionResponse, LLMToolCall, LlmError, StopReason};
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::usage::AiUsage;
-use ou_ai::{AiService, LlmCompletionBackend};
+use ou_ai::{
+    AiService, ClickHouseQueryClient, HttpClickHouseQueryClient, LlmCompletionBackend, MessageRole,
+};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
 use ou_runbook::RunbookStepExecutionStatus;
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -119,32 +125,7 @@ impl Run {
             note: None,
         }];
         let providers = Arc::new(Providers::default());
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
-        ));
-        let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
-        let ai = AiService::new(
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            AiUsage::new(
-                store.clone(),
-                store.clone(),
-                store.clone(),
-                AiDailyUsageCounter::without_valkey(),
-                false,
-            ),
-            AiBilling::new(store, RechargeGuard::without_valkey(), false, None),
-            Arc::clone(&providers) as Arc<dyn LlmCompletionBackend>,
-        );
-        let executor =
-            AiBackedRunbookStepExecutor::new(Arc::new(ai)).with_runtime(RunbookAiRuntime {
-                pool: pool.clone(),
-                service,
-                clickhouse: None,
-                external_mcp: None,
-            });
+        let executor = executor(&pool, Arc::clone(&providers) as _, None);
         Ok(Self {
             pool,
             project,
@@ -172,6 +153,40 @@ impl Run {
             .execute_ai_step_with_context(&run, &ai_step(config), &Map::new())
             .await
     }
+}
+
+/// What works off a step as the server does, asking `model` and reading the project's telemetry
+/// from `clickhouse`.
+fn executor(
+    pool: &PgPool,
+    model: Arc<dyn LlmCompletionBackend>,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+) -> AiBackedRunbookStepExecutor {
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let ai = AiService::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        AiUsage::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            AiDailyUsageCounter::without_valkey(),
+            false,
+        ),
+        AiBilling::new(store, RechargeGuard::without_valkey(), false, None),
+        model,
+    );
+    AiBackedRunbookStepExecutor::new(Arc::new(ai)).with_runtime(RunbookAiRuntime {
+        pool: pool.clone(),
+        service,
+        clickhouse,
+        external_mcp: None,
+    })
 }
 
 async fn a_project(pool: &PgPool) -> TestResult<Uuid> {
@@ -313,5 +328,251 @@ async fn a_step_sends_only_what_its_switches_say() -> TestResult {
     let with_steps = sent(None, Some(json!(true))).await?;
     assert!(with_steps.contains(of_steps[0]), "{with_steps}");
     assert!(!of_trigger.iter().any(|part| with_steps.contains(part)));
+    Ok(())
+}
+
+/// A model that calls every tool it is offered in its first answer, then says what to do.
+#[derive(Debug, Default)]
+struct Curious {
+    /// The tools' answers, by their name.
+    told: Mutex<Vec<(String, String)>>,
+    times_asked: AtomicUsize,
+}
+
+impl Curious {
+    /// The tools whose answers have `word` in them, whatever its case, since this was last asked.
+    fn tools_that_said(&self, words: &[&str]) -> TestResult<Vec<Vec<String>>> {
+        let told = std::mem::take(&mut *self.told.lock().map_err(|_| "a request panicked")?);
+        Ok(words
+            .iter()
+            .map(|word| {
+                told.iter()
+                    .filter(|(_, answer)| answer.to_lowercase().contains(word))
+                    .map(|(tool, _)| tool.clone())
+                    .collect()
+            })
+            .collect())
+    }
+}
+
+#[async_trait::async_trait]
+impl LlmCompletionBackend for Curious {
+    async fn complete(
+        &self,
+        request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        self.times_asked.fetch_add(1, Ordering::SeqCst);
+        let answers: Vec<(String, String)> = request
+            .messages
+            .iter()
+            .filter(|message| message.role == MessageRole::Tool)
+            .map(|message| {
+                let tool = message.tool_call_id.clone().unwrap_or_default();
+                (tool, message.content.clone())
+            })
+            .collect();
+        let calls: Vec<LLMToolCall> = request
+            .tools
+            .iter()
+            .flatten()
+            .filter(|_| answers.is_empty())
+            .map(|tool| {
+                let arguments = match tool.name.as_str() {
+                    "lookup_context" => json!({ "type": "services" }),
+                    "query_metrics" => json!({ "metricName": "queue.depth" }),
+                    "search_incidents" | "search_alerts" => json!({ "searchText": "export" }),
+                    _ => json!({}),
+                };
+                LLMToolCall {
+                    id: tool.name.clone(),
+                    name: tool.name.clone(),
+                    arguments: arguments.as_object().cloned().unwrap_or_default(),
+                    arguments_parse_error: None,
+                }
+            })
+            .collect();
+        if let Ok(mut told) = self.told.lock() {
+            told.extend(answers);
+        }
+        Ok(LLMCompletionResponse {
+            content: "Restart it.".to_string(),
+            stop_reason: Some(if calls.is_empty() {
+                StopReason::Stop
+            } else {
+                StopReason::ToolUse
+            }),
+            tool_calls: (!calls.is_empty()).then_some(calls),
+            usage: None,
+            model_name: None,
+            reasoning: None,
+        })
+    }
+}
+
+/// The service `name` with its monitor and exception, and a log line, a span and a metric of its
+/// own; the team `owner` owns it and its monitor, where there is one.
+async fn a_service(
+    (pool, clickhouse): (&PgPool, &ClickHouseClient),
+    project: Uuid,
+    name: &str,
+    owner: Option<Uuid>,
+) -> TestResult {
+    let [service, monitor] = std::array::from_fn(|_| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Service" ("_id", version, "projectId", name, slug)
+           VALUES ('{service}', 1, '{project}', '{name}', '{service}');
+           INSERT INTO "Monitor" ("_id", version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           SELECT '{monitor}', 1, '{project}', '{name}-api', '{monitor}', 'Manual', "_id"
+           FROM "MonitorStatus" WHERE "projectId" = '{project}';
+           INSERT INTO "TelemetryException" (version, "projectId", "primaryEntityId", "primaryEntityType", fingerprint, message, "exceptionType", "lastSeenAt", "firstSeenAt")
+           VALUES (1, '{project}', '{service}', 'OpenTelemetry', '{service}', '{name} export failed', 'Error', now(), now());"#
+    )))
+    .execute(pool)
+    .await?;
+    if let Some(team) = owner {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "ServiceOwnerTeam" (version, "projectId", "serviceId", "teamId")
+               VALUES (1, '{project}', '{service}', '{team}');
+               INSERT INTO "MonitorOwnerTeam" (version, "projectId", "monitorId", "teamId")
+               VALUES (1, '{project}', '{monitor}', '{team}');"#
+        )))
+        .execute(pool)
+        .await?;
+    }
+    let at = Utc::now() - chrono::Duration::minutes(10);
+    let time = at.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    let nanos = at.timestamp_nanos_opt().unwrap_or_default();
+    let trace = service.simple().to_string();
+    for (table, own) in [
+        (
+            "LogItemV3",
+            json!({ "time": time, "timeUnixNano": nanos, "severityText": "Error",
+                "severityNumber": 17, "body": format!("{name} export failed"), "traceId": trace,
+                "attributes": {}, "entityKeys": [] }),
+        ),
+        (
+            "SpanItemV3",
+            json!({ "startTime": time, "endTime": time, "startTimeUnixNano": nanos,
+                "endTimeUnixNano": nanos, "durationUnixNano": 40_000_000, "traceId": trace,
+                "spanId": &trace[..16], "statusCode": 2, "statusMessage": "",
+                "name": format!("GET /{name}"), "kind": "SPAN_KIND_SERVER", "hasException": true,
+                "isRootSpan": true, "events": "[]", "links": "[]", "attributes": {},
+                "entityKeys": [] }),
+        ),
+        (
+            "MetricItemV3",
+            // What is read of both services together is neither's own reading.
+            json!({ "name": "queue.depth", "time": time, "timeUnixNano": nanos,
+                "value": if owner.is_some() { 1_000_000.0 } else { 12.5 } }),
+        ),
+    ] {
+        let mut row = json!({ "_id": Uuid::new_v4(), "projectId": project,
+            "primaryEntityId": service, "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string() });
+        if let (Some(row), Value::Object(own)) = (row.as_object_mut(), own) {
+            row.extend(own);
+        }
+        clickhouse
+            .insert_json_each_row_bytes(table, format!("{row}\n").as_bytes())
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_tells_nothing_an_owner_keeps_from_a_reader_of_the_runbooks_runs() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = ["LogItemV3", "SpanItemV3", "MetricItemV3", "ChangeEventV1"];
+    let (database, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&tables).await?);
+    let server = database.server();
+    let reads: Arc<dyn ClickHouseQueryClient> = Arc::new(HttpClickHouseQueryClient::new(
+        server.base_url.clone(),
+        server.username.clone(),
+        server.password.clone(),
+        database.database(),
+    )?);
+    let model = Arc::new(Curious::default());
+    let mut run = Run::new(pool).await?;
+    run.executor = executor(&run.pool, Arc::clone(&model) as _, Some(reads));
+    let (pool, project) = (&run.pool, run.project);
+    a_provider(pool, "the project's", Some(project), true).await?;
+    let [payments, developers] = std::array::from_fn(|_| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority)
+           VALUES (1, '{project}', 'Operational', 'operational', '#22c55e', 1);
+           INSERT INTO "Team" ("_id", version, "projectId", name, slug)
+           VALUES ('{payments}', 1, '{project}', 'Payments', 'payments'),
+                  ('{developers}', 1, '{project}', 'Developers', 'developers');
+           INSERT INTO "Incident" (version, "projectId", title, slug, "incidentSeverityId", "currentIncidentStateId", "isPrivate")
+           SELECT 1, "projectId", 'Merger export exposed', 'merger', "incidentSeverityId", "currentIncidentStateId", TRUE
+           FROM "Incident" WHERE "_id" = '{}';"#,
+        run.incident
+    )))
+    .execute(pool)
+    .await?;
+    a_service((pool, &clickhouse), project, "checkout", None).await?;
+    a_service((pool, &clickhouse), project, "payroll", Some(payments)).await?;
+    let step = json!({ "prompt": "What now?", "enableObservabilityToolbox": true });
+    let telling = [
+        "lookup_context",
+        "query_monitors",
+        "top_exceptions",
+        "search_logs",
+        "query_traces",
+    ];
+
+    // Nobody is kept from anything but private incidents.
+    let result = run.step(step.clone()).await;
+    assert!(result.success, "{result:?}");
+    let said = model.tools_that_said(&["checkout", "payroll", "merger"])?;
+    for tool in telling {
+        assert!(
+            said[..2]
+                .iter()
+                .all(|tools| tools.iter().any(|said| said == tool)),
+            "{tool}: {said:?}"
+        );
+    }
+    assert!(
+        said[0].iter().any(|tool| tool == "query_incidents"),
+        "{said:?}"
+    );
+    assert_eq!(said[2], [""; 0]);
+
+    // The developers read only what they own: what the payments team owns, some reader of the
+    // runbook's runs may not see.
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" (version, "projectId", "teamId", permission, scope, "isBlockPermission")
+           VALUES (1, $1, $2, 'ProjectMember', 'Owned', FALSE)"#,
+    )
+    .bind(project)
+    .bind(developers)
+    .execute(pool)
+    .await?;
+    let result = run.step(step.clone()).await;
+    assert!(result.success, "{result:?}");
+    let said = model.tools_that_said(&["checkout", "payroll", "merger", "12.5"])?;
+    for tool in telling {
+        assert!(said[0].iter().any(|said| said == tool), "{tool}: {said:?}");
+    }
+    assert_eq!(said[1..3], [[""; 0], [""; 0]]);
+    assert!(
+        said[3].iter().any(|tool| tool == "query_metrics"),
+        "{said:?}"
+    );
+
+    // While nobody can tell who reads the runs, nothing is read and no model is asked.
+    let asked = model.times_asked.load(Ordering::SeqCst);
+    sqlx::query(r#"ALTER TABLE "TeamPermissionLabel" RENAME TO "Away""#)
+        .execute(pool)
+        .await?;
+    let result = run.step(step).await;
+    assert!(!result.success);
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some(READERS_NOT_KNOWN_MESSAGE)
+    );
+    assert_eq!(model.times_asked.load(Ordering::SeqCst), asked);
     Ok(())
 }
