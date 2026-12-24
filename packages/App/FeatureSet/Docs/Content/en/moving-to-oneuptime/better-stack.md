@@ -21,7 +21,7 @@ flowchart TB
 - **The key is used once.** It is kept encrypted while OneUptime reads your account and deleted as soon as the read ends, whether it worked or not. It is never shown again or written to a log.
 - **OneUptime only reads.** It calls Better Stack's own API and nothing else: `incidents.betterstack.com`. When Better Stack asks it to slow down, it waits and tries again.
 - **Nothing is created until you start the import.** The preview shows, for every item, whether it is new, already in OneUptime (and used as it is), brought over by an earlier import, or why it cannot come over.
-- **Running it again never creates anything twice.** OneUptime remembers what each import brought over, by its Better Stack ID. Run it again after you add monitors or heartbeats in Better Stack, and only the new ones are created.
+- **Running it again never creates anything twice.** OneUptime remembers what each import brought over, by its Better Stack ID. Run it again after you add monitors or heartbeats in Better Stack, and only the new ones are created. What you have added to a status page since it came over is added to that page in OneUptime too.
 
 ## Before you begin
 

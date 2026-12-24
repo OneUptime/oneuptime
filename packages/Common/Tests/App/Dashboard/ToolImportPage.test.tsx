@@ -35,6 +35,10 @@ import {
   ToolImportCategory,
 } from "../../../Types/ToolImport/ToolImportCatalog";
 import {
+  makeToolImportNote,
+  ToolImportNoteCode,
+} from "../../../Types/ToolImport/ToolImportNote";
+import {
   ToolImportAction,
   ToolImportOutcome,
   ToolImportPlan,
@@ -792,7 +796,13 @@ describe("a run from read to report", () => {
             ALICE,
             BOB,
             PLATFORM,
-            { ...PRIMARY, existingRecordId: SCHEDULE_RECORD_ID },
+            {
+              ...PRIMARY,
+              existingRecordId: SCHEDULE_RECORD_ID,
+              notes: [
+                makeToolImportNote(ToolImportNoteCode.UnfinishedIsCompleted),
+              ],
+            },
           ],
         } as unknown as JSONObject,
       }),
@@ -808,9 +818,9 @@ describe("a run from read to report", () => {
     expect(within(schedule).getByText("Unfinished")).toBeVisible();
     expect(ticked(PRIMARY)).toBe(true);
     expect(
-      within(
-        screen.getByTestId(`tool-import-item-${PLATFORM.key}`),
-      ).getByText("New"),
+      within(screen.getByTestId(`tool-import-item-${PLATFORM.key}`)).getByText(
+        "New",
+      ),
     ).toBeVisible();
 
     answerRun(
@@ -834,6 +844,51 @@ describe("a run from read to report", () => {
       within(failed).getByRole("link", { name: "Primary rota" }),
     ).toHaveAttribute("href", expect.stringContaining(SCHEDULE_RECORD_ID));
   }, 40000);
+
+  test("a status page that gets what was added to it since is marked, and says what it gets", async () => {
+    const page: ToolImportPlanItem = planItem(
+      ToolImportResourceKind.StatusPage,
+      "acme",
+      "Acme Status",
+      {
+        existingRecordId: "7d1c1b1e-6f0a-4a53-9d5e-0c8f6f1f2a11",
+        notes: [
+          makeToolImportNote(ToolImportNoteCode.StatusPagePartAdded, {
+            name: "Checkout",
+          }),
+          makeToolImportNote(ToolImportNoteCode.StatusPagePartByHand, {
+            name: "Search",
+          }),
+        ],
+      },
+    );
+    const ready: ToolImportRunView = runView({
+      status: ToolImportRunStatus.ReadyToReview,
+    });
+    server.runs = [ready];
+    answerRun(
+      RUN_ID,
+      details(ready, {
+        plan: { ...PLAN, items: [page] } as unknown as JSONObject,
+      }),
+    );
+
+    await renderPage();
+
+    const shown: HTMLElement = await screen.findByTestId(
+      `tool-import-item-${page.key}`,
+      {},
+      WAIT,
+    );
+    expect(within(shown).getByText("New parts")).toBeVisible();
+    expect(ticked(page)).toBe(true);
+    expect(shown).toHaveTextContent(
+      "Checkout is not on this page yet, so this import adds it.",
+    );
+    expect(shown).toHaveTextContent(
+      "Search is not on this page. Add it in OneUptime if the page should show it.",
+    );
+  });
 
   test("a ticked item that uses something left unticked says so, and Tick them too ticks it", async () => {
     server.runs = [runView({ status: ToolImportRunStatus.ReadyToReview })];

@@ -14,8 +14,8 @@ use ou_domain_platform::tool_import::http::{CatalogTransport, RealPacer};
 use ou_domain_platform::tool_import::runs::{self, ExecuteDeps, ExecuteOutcome, RunSettings};
 use ou_domain_platform::tool_import::types::{
     item_key, ImportedPerson, ImportedPolicy, ImportedPolicyLevel, ImportedRotation,
-    ImportedSchedule, ToolImportPlan, ToolImportReport, ToolImportResourceKind as Kind,
-    ToolImportSnapshot, ToolImportSource,
+    ImportedSchedule, NoteCode, ToolImportNote, ToolImportPlan, ToolImportReport,
+    ToolImportReportItem, ToolImportResourceKind as Kind, ToolImportSnapshot, ToolImportSource,
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
@@ -211,6 +211,38 @@ impl ImportWorld {
         Ok((plan, self.work(&run_id).await?))
     }
 
+    /// The keys of what the preview of `snapshot` has to bring over.
+    pub(crate) async fn offered_items(
+        &self,
+        snapshot: &ToolImportSnapshot,
+    ) -> TestResult<Vec<String>> {
+        let (_, plan) = self.read(snapshot).await?;
+        let offered = plan.items.into_iter().filter(|item| item.is_selectable);
+        Ok(offered.map(|item| item.key).collect())
+    }
+
+    /// Gives the project the statuses and severities that its monitors need.
+    pub(crate) async fn can_have_monitors(&self) -> TestResult {
+        for statement in [
+            r##"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug",
+                    "color", "isOperationalState", "isOfflineState", "priority")
+                VALUES (gen_random_uuid(), 1, $1, 'Operational', 'operational', '#00ff00', TRUE, FALSE, 1),
+                       (gen_random_uuid(), 1, $1, 'Offline', 'offline', '#ff0000', FALSE, TRUE, 2)"##,
+            r##"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug",
+                    "color", "order")
+                VALUES (gen_random_uuid(), 1, $1, 'Critical', 'critical', '#ff0000', 1)"##,
+            r##"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug",
+                    "color", "order")
+                VALUES (gen_random_uuid(), 1, $1, 'High', 'high', '#ff0000', 1)"##,
+        ] {
+            sqlx::query(statement)
+                .bind(self.project_id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// The on-call schedules by name, each with its layers in their order, such as `Day: Ann, Bob`.
     pub(crate) async fn schedules(&self) -> TestResult<Vec<(String, Vec<String>)>> {
         let schedules = sqlx::query_as(
@@ -387,6 +419,22 @@ pub(crate) fn level(minutes: f64, people: &[&str], schedules: &[&str]) -> Import
         schedule_source_ids: strings(schedules),
         rotation_keys_by_schedule: BTreeMap::new(),
     }
+}
+
+/// What the report says of one item.
+pub(crate) fn reported_item<'r>(
+    report: &'r ToolImportReport,
+    kind: Kind,
+    source_id: &str,
+) -> Result<&'r ToolImportReportItem, String> {
+    let wanted = key(kind, source_id);
+    (report.items.iter())
+        .find(|item| item.key == wanted)
+        .ok_or(format!("the report says nothing of {wanted}"))
+}
+
+pub(crate) fn has_note_code(notes: &[ToolImportNote], code: NoteCode) -> bool {
+    notes.iter().any(|note| note.code == code)
 }
 
 /// The key of an item in a preview and a report.

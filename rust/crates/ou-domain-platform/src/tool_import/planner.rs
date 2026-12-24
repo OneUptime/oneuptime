@@ -86,6 +86,18 @@ pub struct ProjectState {
     pub layer_names_by_schedule_id: HashMap<String, Vec<String>>,
     /// The ids of the on-call schedules each on-call policy pages, by the policy's id.
     pub schedule_ids_by_policy_id: HashMap<String, HashSet<String>>,
+    /// What the project's status pages show, by the page's id.
+    pub parts_by_status_page_id: HashMap<String, PageParts>,
+}
+
+/// What a status page of the project shows.
+#[derive(Debug, Clone, Default)]
+pub struct PageParts {
+    /// The ids of the monitors on it.
+    pub monitor_ids: HashSet<String>,
+    /// The tool's ids of the monitors that came over after the page had: no
+    /// import has put them on it.
+    pub newer_source_ids: HashSet<String>,
 }
 
 /// How many more of a kind the project's plan has room for, and its limit
@@ -177,11 +189,12 @@ pub fn normalize_import_name(name: &str) -> String {
 }
 
 /// Kinds with parts that an import goes on with where an earlier one stopped.
-const FINISHED_KINDS: [Kind; 4] = [
+const FINISHED_KINDS: [Kind; 5] = [
     Kind::Team,
     Kind::Service,
     Kind::OnCallSchedule,
     Kind::OnCallPolicy,
+    Kind::StatusPage,
 ];
 
 /// Kinds where the project may hold only one record of a name.
@@ -210,6 +223,7 @@ pub fn build_plan(
         plan_room_used_by_kind: HashMap::new(),
         referenced_people: HashSet::new(),
         status_page_items: HashMap::new(),
+        shown_part_keys: HashMap::new(),
         planned_subscriber_emails: HashMap::new(),
     };
     builder.collect_referenced_people();
@@ -235,6 +249,22 @@ struct PlannedStatusPage {
     existing_record_id: Option<String>,
 }
 
+/// Where a part of the tool's page stands on the page in OneUptime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// The page shows it.
+    OnPage,
+    /// This import puts it there, when its monitor comes over (`is_ticked`: as
+    /// it does unless the person unticks it).
+    PutThere { is_ticked: bool },
+    /// Its monitor is in the project, or will be, and only the person can put
+    /// it on the page.
+    ByHand,
+    /// The page does not show it: its monitor does not come over, or somebody
+    /// took it off.
+    Absent,
+}
+
 struct PlanBuilder<'a> {
     snapshot: &'a ToolImportSnapshot,
     state: &'a ProjectState,
@@ -248,6 +278,9 @@ struct PlanBuilder<'a> {
     referenced_people: HashSet<String>,
     /// The plan item of each status page read, by its source id.
     status_page_items: HashMap<String, PlannedStatusPage>,
+    /// The keys of the parts each page shows once it has come over, by the
+    /// page's tool id.
+    shown_part_keys: HashMap<String, HashSet<String>>,
     /// The addresses this import subscribes to each page, by the page's source id.
     planned_subscriber_emails: HashMap<String, HashSet<String>>,
 }
@@ -264,6 +297,38 @@ struct Named<'b> {
     name_variants: Option<Vec<String>>,
     /// Why this one item cannot be created, besides the kind's own refusal.
     create_refusal: Option<ToolImportNote>,
+}
+
+/// Offers a page that is there when an import can put parts on it that it has
+/// never shown, and names them. Those that only the person can put there are
+/// named too.
+fn offer_new_parts(
+    item: &mut ToolImportPlanItem,
+    page: &ImportedStatusPage,
+    standings: &[Standing],
+) {
+    if item.action != ToolImportAction::AlreadyImported {
+        return;
+    }
+    // The tool may show a monitor twice on a page, OneUptime shows it once.
+    let mut named: HashSet<&str> = HashSet::new();
+    for (part, standing) in page.resources.iter().zip(standings) {
+        let code = match standing {
+            Standing::PutThere { is_ticked } => {
+                item.action = ToolImportAction::Create;
+                item.is_selectable = true;
+                item.is_selected_by_default |= *is_ticked;
+                item.reason = None;
+                NoteCode::StatusPagePartAdded
+            }
+            Standing::ByHand => NoteCode::StatusPagePartByHand,
+            Standing::OnPage | Standing::Absent => continue,
+        };
+        if named.insert(&part.monitor_source_id) {
+            let name = NoteValue::from(&part.display_name);
+            item.notes.push(note_with(code, [("name", name)]));
+        }
+    }
 }
 
 fn unique_keys(keys: Vec<String>) -> Vec<String> {
@@ -569,7 +634,9 @@ impl PlanBuilder<'_> {
                 self.access.private_status_page_refusal.clone()
             },
         });
-        if let Some(item) = self.items.get(index) {
+        let standings = self.standings_on_page(index, status_page);
+        if let Some(item) = self.items.get_mut(index) {
+            offer_new_parts(item, status_page, &standings);
             let planned = PlannedStatusPage {
                 name: item.name.clone(),
                 action: item.action,
@@ -578,6 +645,76 @@ impl PlanBuilder<'_> {
             self.status_page_items
                 .insert(status_page.source_id.clone(), planned);
         }
+        let shown = status_page.resources.iter().zip(standings);
+        let shown = shown
+            .filter(|(_, standing)| {
+                matches!(standing, Standing::OnPage | Standing::PutThere { .. })
+            })
+            .map(|(part, _)| part.key.clone())
+            .collect();
+        self.shown_part_keys
+            .insert(status_page.source_id.clone(), shown);
+    }
+
+    /// Where each part of a tool's page stands, in the page's order.
+    fn standings_on_page(&self, index: usize, page: &ImportedStatusPage) -> Vec<Standing> {
+        let Some(item) = self.items.get(index) else {
+            return Vec::new();
+        };
+        let monitors: HashMap<&str, &ToolImportPlanItem> = self
+            .items
+            .iter()
+            .filter(|item| item.kind == Kind::Monitor)
+            .map(|monitor| (monitor.source_id.as_str(), monitor))
+            .collect();
+        page.resources
+            .iter()
+            .map(|part| {
+                monitors
+                    .get(part.monitor_source_id.as_str())
+                    .map_or(Standing::Absent, |monitor| {
+                        self.standing_on_page(item, monitor)
+                    })
+            })
+            .collect()
+    }
+
+    /// Where the part of a page that shows `monitor` stands. On a page that an
+    /// earlier import finished, only what came over after it is new: whatever
+    /// else it does not show, somebody took off.
+    fn standing_on_page(
+        &self,
+        page: &ToolImportPlanItem,
+        monitor: &ToolImportPlanItem,
+    ) -> Standing {
+        let put_there = Standing::PutThere {
+            is_ticked: monitor.action != ToolImportAction::Create || monitor.is_selected_by_default,
+        };
+        if monitor.action == ToolImportAction::Skip {
+            return Standing::Absent;
+        }
+        let Some(page_id) = &page.existing_record_id else {
+            return put_there;
+        };
+        let parts = self.state.parts_by_status_page_id.get(page_id);
+        let monitor_id = monitor.existing_record_id.as_ref();
+        if monitor_id.is_some_and(|id| parts.is_some_and(|parts| parts.monitor_ids.contains(id))) {
+            return Standing::OnPage;
+        }
+        let is_unfinished = self.is_unfinished(page);
+        let is_new = is_unfinished
+            || monitor.action != ToolImportAction::AlreadyImported
+            || parts.is_some_and(|parts| parts.newer_source_ids.contains(&monitor.source_id));
+        // The project's own page of that name is used as it is.
+        if page.action == ToolImportAction::Match || !is_new {
+            return Standing::Absent;
+        }
+        // Whether a monitor that the project had was ever on the page is not known.
+        let is_not_known = !is_unfinished && monitor.action == ToolImportAction::Match;
+        if is_not_known || self.access.create_refusals.contains_key(&Kind::StatusPage) {
+            return Standing::ByHand;
+        }
+        put_there
     }
 
     /// Someone who gets a status page's updates by email. They follow the page
@@ -660,6 +797,11 @@ impl PlanBuilder<'_> {
             .entry(subscriber.status_page_source_id.clone())
             .or_default()
             .insert(email);
+        let shown = self.shown_part_keys.get(&subscriber.status_page_source_id);
+        let is_shown = |key: &String| shown.is_some_and(|shown| shown.contains(key));
+        if !subscriber.resource_keys.iter().all(is_shown) {
+            item.notes.push(note(NoteCode::SubscriberFollowsWholePage));
+        }
         item.action = ToolImportAction::Create;
         item.is_selectable = true;
         item.is_selected_by_default = false;
@@ -2221,6 +2363,174 @@ mod tests {
         assert_eq!(
             found(&plan, Kind::StatusPageSubscriber, "bob").action,
             ToolImportAction::Create
+        );
+    }
+
+    // ---- A page that came over before.
+
+    /// The plan of the page "p1", which shows m1 to m5, in a project where an earlier import made
+    /// it with m1 to m3 on it, and somebody took m3 off since. m4 has come over since then, and m5
+    /// was never read before.
+    fn page_again(
+        is_complete: bool,
+        change: impl FnOnce(&mut ToolImportSnapshot, &mut ProjectState),
+        access: &Access,
+    ) -> ToolImportPlan {
+        let mut snapshot = uptime_snapshot();
+        let monitors = ["m1", "m2", "m3", "m4", "m5"];
+        snapshot.monitors = monitors.map(monitor).to_vec();
+        snapshot.status_pages = vec![status_page("p1", &monitors)];
+        let mut state = ProjectState::default();
+        let made = monitors[..4].iter().map(|id| (Kind::Monitor, *id, true));
+        for (kind, id, is_complete) in made.chain([(Kind::StatusPage, "p1", is_complete)]) {
+            state.previous_records.push(PreviousRecord {
+                kind,
+                source_id: id.into(),
+                record_id: format!("record of {id}"),
+                is_complete,
+                still_exists: true,
+            });
+        }
+        let parts = PageParts {
+            monitor_ids: HashSet::from(["record of m1".to_string(), "record of m2".to_string()]),
+            newer_source_ids: HashSet::from(["m4".to_string()]),
+        };
+        state
+            .parts_by_status_page_id
+            .insert("record of p1".into(), parts);
+        change(&mut snapshot, &mut state);
+        build_plan(&snapshot, &state, access)
+    }
+
+    fn about_parts(code: NoteCode, names: &[&str]) -> Vec<ToolImportNote> {
+        names
+            .iter()
+            .map(|name| note_with(code, [("name", NoteValue::from(*name))]))
+            .collect()
+    }
+
+    #[test]
+    fn a_page_is_offered_what_was_added_to_it_since_it_came_over() {
+        let plan = page_again(true, |_, _| {}, &Access::default());
+        let page = found(&plan, Kind::StatusPage, "p1");
+        assert_eq!(page.action, ToolImportAction::Create);
+        assert!(page.is_selectable && page.is_selected_by_default);
+        assert_eq!(page.existing_record_id.as_deref(), Some("record of p1"));
+        assert_eq!(page.reason, None);
+        // Not m3, which somebody took off.
+        let added = about_parts(NoteCode::StatusPagePartAdded, &["Site m4", "Site m5"]);
+        assert_eq!(page.notes, added);
+
+        // Nothing is new: it is there.
+        let plan = page_again(
+            true,
+            |snapshot, state| {
+                snapshot.monitors.truncate(3);
+                snapshot.status_pages[0].resources.truncate(3);
+                state.previous_records.retain(|made| made.source_id != "m4");
+            },
+            &Access::default(),
+        );
+        let page = found(&plan, Kind::StatusPage, "p1");
+        assert_eq!(page.action, ToolImportAction::AlreadyImported);
+        assert_eq!(page.reason, Some(note(NoteCode::AlreadyImported)));
+        assert!(!page.is_selectable && page.notes.is_empty());
+
+        // A paused monitor starts unticked, and so does the page that only lacks that one.
+        let plan = page_again(
+            true,
+            |snapshot, state| {
+                snapshot.monitors[4].is_paused = true;
+                if let Some(parts) = state.parts_by_status_page_id.get_mut("record of p1") {
+                    parts.monitor_ids.insert("record of m4".into());
+                }
+            },
+            &Access::default(),
+        );
+        let page = found(&plan, Kind::StatusPage, "p1");
+        assert!(page.is_selectable && !page.is_selected_by_default);
+        let added = about_parts(NoteCode::StatusPagePartAdded, &["Site m5"]);
+        assert_eq!(page.notes, added);
+    }
+
+    #[test]
+    fn a_page_that_was_not_finished_gets_all_it_lacks() {
+        let plan = page_again(false, |_, _| {}, &Access::default());
+        let page = found(&plan, Kind::StatusPage, "p1");
+        assert_eq!(page.action, ToolImportAction::Create);
+        assert!(page.is_selectable && page.is_selected_by_default);
+        assert_eq!(page.notes, vec![note(NoteCode::UnfinishedIsCompleted)]);
+    }
+
+    #[test]
+    fn what_an_import_cannot_put_on_a_page_is_named_to_be_added_by_hand() {
+        // m5 is a monitor that the project has: whether it was ever on the page is not known.
+        let plan = page_again(
+            true,
+            |snapshot, state| {
+                snapshot.monitors.remove(3);
+                state.existing_monitors.push(ExistingMonitor {
+                    id: "own".into(),
+                    name: "Site m5".into(),
+                    monitor_type: "Website".into(),
+                    address_key: monitor_match_key(
+                        Some("Website"),
+                        Some("https://site-m5.example.com"),
+                        None,
+                        None,
+                    ),
+                });
+            },
+            &Access::default(),
+        );
+        assert_eq!(
+            found(&plan, Kind::Monitor, "m5").action,
+            ToolImportAction::Match
+        );
+        let page = found(&plan, Kind::StatusPage, "p1");
+        assert_eq!(page.action, ToolImportAction::AlreadyImported);
+        let by_hand = about_parts(NoteCode::StatusPagePartByHand, &["Site m5"]);
+        assert_eq!(page.notes, by_hand);
+
+        // Whoever may not make a page puts nothing on one.
+        let mut access = Access::default();
+        access
+            .create_refusals
+            .insert(Kind::StatusPage, note(NoteCode::NoPermission));
+        let plan = page_again(true, |_, _| {}, &access);
+        let page = found(&plan, Kind::StatusPage, "p1");
+        assert!(!page.is_selectable);
+        let by_hand = about_parts(NoteCode::StatusPagePartByHand, &["Site m4", "Site m5"]);
+        assert_eq!(page.notes, by_hand);
+    }
+
+    #[test]
+    fn a_subscriber_whose_parts_the_page_does_not_all_show_follows_the_whole_page() {
+        let plan = page_again(
+            true,
+            |snapshot, _| {
+                let following = |id: &str, keys: &[&str]| ImportedStatusPageSubscriber {
+                    resource_keys: keys.iter().map(|key| (*key).to_string()).collect(),
+                    ..subscriber(id, "p1")
+                };
+                snapshot.status_page_subscribers = vec![
+                    following("all", &[]),
+                    following("there", &["m1", "m2"]),
+                    following("coming", &["m1", "m4", "m5"]),
+                    following("gone", &["m1", "m3"]),
+                    following("never", &["m9"]),
+                ];
+            },
+            &Access::default(),
+        );
+        let follows_the_page = |id| {
+            let subscriber = found(&plan, Kind::StatusPageSubscriber, id);
+            assert_eq!(subscriber.action, ToolImportAction::Create);
+            subscriber.notes == vec![note(NoteCode::SubscriberFollowsWholePage)]
+        };
+        assert_eq!(
+            ["all", "there", "coming", "gone", "never"].map(follows_the_page),
+            [false, false, false, true, true]
         );
     }
 

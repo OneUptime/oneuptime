@@ -163,14 +163,29 @@ export const TOOL_IMPORT_ACTION_LABELS: Record<ToolImportAction, string> = {
   [ToolImportAction.Skip]: translationKey("Not brought over"),
 };
 
-// The same on what an earlier import began and could not finish.
+/*
+ * The same on what is in OneUptime already: on what an earlier import began
+ * and could not finish, and on a status page that something was added to in
+ * the tool since it came over.
+ */
 export const TOOL_IMPORT_UNFINISHED_LABEL: string =
   translationKey("Unfinished");
+export const TOOL_IMPORT_NEW_PARTS_LABEL: string = translationKey("New parts");
 
 export function getToolImportActionLabel(item: ToolImportPlanItem): string {
-  return item.action === ToolImportAction.Create && item.existingRecordId
+  if (item.action !== ToolImportAction.Create || !item.existingRecordId) {
+    return TOOL_IMPORT_ACTION_LABELS[item.action];
+  }
+
+  const isUnfinished: boolean = item.notes.some(
+    (note: ToolImportNote): boolean => {
+      return note.code === ToolImportNoteCode.UnfinishedIsCompleted;
+    },
+  );
+
+  return isUnfinished
     ? TOOL_IMPORT_UNFINISHED_LABEL
-    : TOOL_IMPORT_ACTION_LABELS[item.action];
+    : TOOL_IMPORT_NEW_PARTS_LABEL;
 }
 
 /*
@@ -539,6 +554,12 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   [ToolImportNoteCode.StatusPageMonitorLeftOut]: translationKey(
     "The monitor {{name}} is not being brought over, so the page does not show it.",
   ),
+  [ToolImportNoteCode.StatusPagePartAdded]: translationKey(
+    "{{name}} is not on this page yet, so this import adds it.",
+  ),
+  [ToolImportNoteCode.StatusPagePartByHand]: translationKey(
+    "{{name}} is not on this page. Add it in OneUptime if the page should show it.",
+  ),
   [ToolImportNoteCode.StatusPageSubscriberChoiceNeedsPlan]: translationKey(
     "Its visitors choose the parts they follow. That needs the {{plan}} plan, so it comes over without the choice: new subscribers follow the whole page.",
   ),
@@ -552,7 +573,7 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
     "{{count}} of its subscribers get updates by text message, webhook, Slack or Microsoft Teams. Only email subscribers come over.",
   ),
   [ToolImportNoteCode.SubscriberFollowsWholePage]: translationKey(
-    "Not every part of the page they follow is being brought over, so they get updates about the whole page.",
+    "The page does not show everything they follow in {{tool}}, so they get updates about the whole page.",
   ),
   [ToolImportNoteCode.MaintenanceWindowsNotRead]: translationKey(
     "{{tool}} has {{count}} maintenance windows. They do not come over: plan them as scheduled maintenance in OneUptime.",

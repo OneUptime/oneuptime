@@ -5,8 +5,8 @@
 use super::catalog::definition;
 use super::monitors::{address_key_of, TOOL_IMPORT_MONITOR_TYPES};
 use super::planner::{
-    normalize_import_name, Access, ExistingMonitor, ExistingRecord, PlanRoom, PreviousRecord,
-    ProjectState,
+    normalize_import_name, Access, ExistingMonitor, ExistingRecord, PageParts, PlanRoom,
+    PreviousRecord, ProjectState,
 };
 use super::runs::RunSettings;
 use super::types::{
@@ -311,6 +311,61 @@ async fn read_paged_schedules(
     Ok(paged)
 }
 
+/// What the project's status pages show, by the page's id.
+async fn read_page_parts(
+    pool: &PgPool,
+    project: Uuid,
+    source: ToolImportSource,
+) -> Result<HashMap<String, PageParts>, DbError> {
+    let shown: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "statusPageId"::text, "monitorId"::text FROM "StatusPageResource"
+            WHERE "projectId" = $1 AND "deletedAt" IS NULL
+              AND "statusPageId" IS NOT NULL AND "monitorId" IS NOT NULL"#,
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| database_error(&error))?;
+    let mut parts: HashMap<String, PageParts> = HashMap::new();
+    for (page_id, monitor_id) in shown {
+        let page = parts.entry(page_id).or_default();
+        page.monitor_ids.insert(monitor_id);
+    }
+    for (page_id, source_id) in read_monitors_after_pages(pool, project, source, None).await? {
+        let page = parts.entry(page_id).or_default();
+        page.newer_source_ids.insert(source_id);
+    }
+    Ok(parts)
+}
+
+/// The monitors that imports of `source` brought over after a status page was
+/// finished: the page's id and the tool's id of the monitor, for all pages or
+/// for the one with the id `only`.
+pub(super) async fn read_monitors_after_pages(
+    pool: &PgPool,
+    project: Uuid,
+    source: ToolImportSource,
+    only: Option<Uuid>,
+) -> Result<Vec<(String, String)>, DbError> {
+    sqlx::query_as(
+        r#"SELECT p."recordId"::text, m."sourceId"
+             FROM "ToolImportRecord" p
+             JOIN "ToolImportRecord" m
+               ON m."projectId" = p."projectId" AND m."source" = p."source"
+              AND m."kind" = 'Monitor' AND m."deletedAt" IS NULL
+              AND m."sourceId" IS NOT NULL AND m."createdAt" > p."updatedAt"
+            WHERE p."projectId" = $1 AND p."source" = $2 AND p."kind" = 'StatusPage'
+              AND p."deletedAt" IS NULL AND p."recordId" IS NOT NULL
+              AND ($3::uuid IS NULL OR p."recordId" = $3)"#,
+    )
+    .bind(project)
+    .bind(source.as_str())
+    .bind(only)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| database_error(&error))
+}
+
 /// The incident states OneUptime starts and ends incidents in, and the role
 /// that leads every incident: the first state from the top that carries
 /// each flag (`ResolvedStateUtil.getResolvedState`), and the primary role.
@@ -388,6 +443,9 @@ pub async fn read_state(
     }
     if kinds.contains(&Kind::Monitor) {
         state.existing_monitors = read_existing_monitors(pool, project).await?;
+    }
+    if kinds.contains(&Kind::StatusPage) {
+        state.parts_by_status_page_id = read_page_parts(pool, project, source).await?;
     }
     if kinds.contains(&Kind::StatusPageSubscriber) {
         let (records, emails_by_page) = read_existing_subscribers(pool, project).await?;
