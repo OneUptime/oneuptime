@@ -66,9 +66,10 @@ use ou_network_events::mark_network_event;
 use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_runtime::requests::end_with_client;
+use ou_security::http_guards::count_json_values;
 use ou_security::{
-    ClientIpResolver, ComponentKeyKind, GzipBodyError, JsonElementLimit, JsonElementTally,
-    RequestBodyLimit, WrongComponentKeyLimit, WrongKeyRefusal,
+    ClientIpResolver, ComponentKeyKind, GzipBodyError, RequestBodyLimit, WrongComponentKeyLimit,
+    WrongKeyRefusal,
 };
 use ou_telemetry::auth::{IngestionBudgetGate, TelemetryIngestionSwitch};
 use ou_telemetry::named_logs::{named_log_retention_date, NamedLogProcessing, NamedService};
@@ -881,6 +882,9 @@ impl ProbeIngestState {
                 Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
             };
 
+        // Counted before it is parsed.
+        count_json_values(&decoded, RequestBodyLimit::large())
+            .map_err(IntoResponse::into_response)?;
         let json_body: Value = js_json::from_slice(&decoded)
             .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Probe body must be valid JSON."))?;
 
@@ -942,22 +946,8 @@ impl ProbeIngestState {
                 Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
             };
         // Counted before it is parsed, up to a collection's values (`REPORT_REQUEST_BODY_LIMIT`).
-        let limit = RequestBodyLimit::report();
-        let mut tally = JsonElementTally::new(limit);
-        if !tally.add(&decoded) {
-            let (passed, most) = match tally.count().passed {
-                Some(JsonElementLimit::ObjectsArraysAndStrings) => (
-                    JsonElementLimit::ObjectsArraysAndStrings,
-                    limit.objects_arrays_and_strings,
-                ),
-                _ => (JsonElementLimit::Values, limit.values),
-            };
-            return Err(GzipBodyError::TooManyJsonValues {
-                passed,
-                limit: most,
-            }
-            .into_response());
-        }
+        count_json_values(&decoded, RequestBodyLimit::report())
+            .map_err(IntoResponse::into_response)?;
         let parsed: Value = js_json::from_slice(&decoded).map_err(|_| {
             json_error(
                 StatusCode::BAD_REQUEST,
