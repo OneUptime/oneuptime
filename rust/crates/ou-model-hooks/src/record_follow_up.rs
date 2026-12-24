@@ -19,7 +19,6 @@ use ou_db_pg::props::InteractionProps;
 use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
 };
-use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_runtime::own_telemetry::with_queueing_trace;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -74,7 +73,11 @@ pub struct CreateToGoOnWith {
 fn payload(record: &WorkspaceRecord) -> Value {
     json!({
         "jobName": RECORD_CREATED_FOLLOW_UP_JOB,
-        "data": { "recordType": record.event_type.table(), "recordId": record.id },
+        "data": {
+            "recordType": record.event_type.table(),
+            "recordId": record.id,
+            "projectId": record.project_id,
+        },
     })
 }
 
@@ -262,31 +265,27 @@ pub async fn are_privacy_rules_unread(
 /// Queues a new record's follow-up job, to run once [`let_go`] says its create is done: until its
 /// Created message is out, every other message about the record waits for it.
 pub async fn hold(pool: Option<&PgPool>, record: &WorkspaceRecord) {
-    let (Some(pool), Some(key)) = (pool, record_created_follow_up_key(record)) else {
+    let (Some(pool), Some(idempotency_key)) = (pool, record_created_follow_up_key(record)) else {
         return;
     };
-    let queued = sqlx::query(
-        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
-           VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4))
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(RECORD_FOLLOW_UP_QUEUE)
-    .bind(&*with_queueing_trace(Cow::Owned(payload(record))))
-    .bind(&key)
-    .bind(f64::from(HELD_FOR_AT_MOST_SECONDS))
-    .execute(pool)
-    .await;
-    count_enqueue(
-        RECORD_FOLLOW_UP_QUEUE,
-        Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
-    );
-    if let Err(error) = queued {
+    let job = JobWithRecord {
+        queue: RECORD_FOLLOW_UP_QUEUE,
+        idempotency_key,
+        payload: payload(record),
+        held_for: Duration::from_secs(u64::from(HELD_FOR_AT_MOST_SECONDS)),
+    };
+    if let Err(error) = queue(pool, &job).await {
         tracing::warn!(
             record_id = %record.id,
             error = %error,
             "a new record's follow-up job could not be queued yet"
         );
     }
+}
+
+async fn queue(pool: &PgPool, job: &JobWithRecord) -> Result<(), sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    job.queue_on(&mut conn).await
 }
 
 /// Lets a new record's follow-up job run now that its create is done, queueing it if it is not.
@@ -315,7 +314,6 @@ async fn try_let_go(
 ) -> Result<(), sqlx::Error> {
     let mut payload = payload(record);
     payload["data"]["isQuiet"] = json!(is_quiet);
-    let payload = with_queueing_trace(Cow::Owned(payload));
     let held = sqlx::query(
         r#"UPDATE "ou_jobs"
            SET "available_at" = LEAST("available_at", NOW()), "updated_at" = NOW(),
@@ -324,29 +322,29 @@ async fn try_let_go(
     )
     .bind(RECORD_FOLLOW_UP_QUEUE)
     .bind(key)
-    .bind(&*payload)
+    .bind(&*with_queueing_trace(Cow::Borrowed(&payload)))
     .execute(pool)
     .await?;
     if held.rows_affected() == 0 {
         // Not held: queued now, unless it has run already, for a create that took too long.
-        let queued = sqlx::query(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
-               SELECT $1, $2, 'queued', $3, NOW()
-               WHERE NOT EXISTS (
-                   SELECT 1 FROM "ou_jobs" WHERE "queue" = $1 AND "idempotency_key" = $3
-               )
-               ON CONFLICT DO NOTHING"#,
+        let has_run: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "ou_jobs" WHERE "queue" = $1 AND "idempotency_key" = $2
+               )"#,
         )
         .bind(RECORD_FOLLOW_UP_QUEUE)
-        .bind(&*payload)
         .bind(key)
-        .execute(pool)
-        .await;
-        count_enqueue(
-            RECORD_FOLLOW_UP_QUEUE,
-            Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
-        );
-        queued?;
+        .fetch_one(pool)
+        .await?;
+        if !has_run {
+            let job = JobWithRecord {
+                queue: RECORD_FOLLOW_UP_QUEUE,
+                idempotency_key: key.to_string(),
+                payload,
+                held_for: Duration::ZERO,
+            };
+            queue(pool, &job).await?;
+        }
     }
     sqlx::query("SELECT pg_notify($1, $2)")
         .bind(JOBS_AVAILABLE)
@@ -368,7 +366,7 @@ mod tests {
         assert_eq!(key, "record-created-follow-up:AlertEpisode:ab-1");
         assert_eq!(
             payload(&record)["data"],
-            json!({ "recordType": "AlertEpisode", "recordId": "AB-1" })
+            json!({ "recordType": "AlertEpisode", "recordId": "AB-1", "projectId": "p" })
         );
     }
 
