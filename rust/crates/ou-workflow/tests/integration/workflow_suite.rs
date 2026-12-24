@@ -715,7 +715,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
     };
     // Node's assertResumeDataWithinLimit: the JSON's size in bytes, and
     // what to do about it.
-    let empty = r#"{"componentReturnValues":{"big":""},"executedComponents":[],"pendingStack":[],"reenterNodeId":null,"unhandledStepFailures":[]}"#;
+    let empty = r#"{"componentReturnValues":{"big":{"returnValues":""}},"executedComponents":[],"pendingStack":[],"unhandledStepFailures":[]}"#;
     let size = WORKFLOW_MAX_RESUME_DATA_BYTES + 100 + empty.len();
     let too_large = format!(
         "Workflow resume state is too large to suspend ({size} bytes exceeds limit of {WORKFLOW_MAX_RESUME_DATA_BYTES} bytes). Reduce large outputs stored before the Sleep step."
@@ -728,7 +728,6 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
     );
     let small = ResumeState {
         pending_stack: VecDeque::from(["next".to_string()]),
-        reenter_node_id: Some("appr".to_string()),
         ..ResumeState::default()
     };
     let expected = json!({
@@ -736,7 +735,6 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
         "executedComponents": [],
         "componentReturnValues": {},
         "unhandledStepFailures": [],
-        "reenterNodeId": "appr",
     });
     let fits = expected.to_string().len();
     assert_eq!(

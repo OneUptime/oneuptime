@@ -1462,12 +1462,13 @@ async fn a_run_resumes_from_what_its_state_holds() -> TestResult {
         let ran: Vec<String> = steps(&log).into_iter().map(str::to_string).collect();
         resumed.push((log.workflow_status, ran));
     }
-    // Neither starts the run again from its trigger.
+    // Neither starts the run again from its trigger, and one whose steps cannot be told is no
+    // success.
     assert_eq!(
         resumed,
         [
             (WorkflowStatus::Success, vec!["l".to_string()]),
-            (WorkflowStatus::Success, Vec::new()),
+            (WorkflowStatus::Error, Vec::new()),
         ]
     );
     Ok(())

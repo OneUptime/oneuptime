@@ -75,6 +75,8 @@ pub const NO_STEPS_TO_RUN_MESSAGE: &str = "This workflow has no components to ex
 /// Written into the log of a waiting run whose resume state is gone (Node's
 /// refusal to resume it).
 pub const RESUME_STATE_NOT_FOUND_MESSAGE: &str = "Cannot resume workflow run: execution state not found. The run may have already completed or been cleaned up.";
+/// Written into the log of a waiting run whose resume state cannot be read.
+pub const RESUME_STATE_NOT_READ_MESSAGE: &str = "Cannot resume workflow run: what its steps found before the wait could not be read, so the steps after the wait did not run.";
 /// Written into the log of a run that was waiting when its workflow was turned off.
 pub const WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE: &str =
     "Workflow was disabled while it was waiting. Cancelling the run.";
