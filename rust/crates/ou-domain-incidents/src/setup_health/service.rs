@@ -221,7 +221,7 @@ pub(crate) async fn project_findings(
         },
     );
     let worker = Arc::clone(state);
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         let worked = compute(&worker, project).await.map(Arc::new);
         let hub = &worker.setup_health;
         if let Ok(found) = &worked {

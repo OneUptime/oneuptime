@@ -21,7 +21,7 @@ impl AfterAnswer {
     pub fn run(&self, work: impl Future<Output = ()> + Send + 'static) {
         let mut running = self.running.lock();
         running.retain(|handle| !handle.is_finished());
-        running.push(tokio::spawn(work));
+        running.push(ou_runtime::requests::spawn(work));
     }
 
     /// Waits until all the work started so far, and any it started, is done

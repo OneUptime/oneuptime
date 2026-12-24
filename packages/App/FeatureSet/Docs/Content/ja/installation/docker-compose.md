@@ -1928,10 +1928,10 @@ Admin Dashboard で **OneUptime のヘルス > 診断ログ** を開き、一つ
 :::
 
 :::details エラーメッセージに参照が示される
-`1a2b3c4d` のような参照は、失敗したリクエストの ID の先頭で、そのリクエストに対する OneUptime の応答は、`X-Request-Id` ヘッダーで ID 全体を示します。ingress とアプリはどちらも、そのリクエストの行に ID を書き込みます: ingress はアクセスログの行の末尾に `req=` と ID として、アプリは応答中に書き込む各行の時刻とレベルの後に `[ref 1a2b3c4d]` として書き込みます。アプリはエラーをそのスタックとともに、参照を示す専用の行に書き込むため、両方のログで参照を検索すると、何がどこで失敗したかがわかります:
+`1a2b3c4d` のような参照は、失敗したリクエストの ID の先頭で、そのリクエストに対する OneUptime の応答は、`X-Request-Id` ヘッダーで ID 全体を示します。ingress とアプリはどちらも、そのリクエストの行に ID を書き込みます: ingress はアクセスログの行の末尾に `req=` と ID として、アプリは応答中に書き込む各行の時刻とレベルの後に `[ref 1a2b3c4d]` として書き込みます。失敗したリクエストについては、アプリはさらに、どのリクエストで何が問題だったかを示す行を書き込むため、両方のログで参照を検索すると、何がなぜ失敗したかがわかります:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 `LOG_FORMAT=json` では、アプリの各行は参照を `reference` フィールドに、ID 全体を `requestId` に持ちます。

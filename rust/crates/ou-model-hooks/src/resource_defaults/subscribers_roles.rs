@@ -630,7 +630,7 @@ impl ModelHooks for StatusPageSubscriberHooks {
             created.get("_id").and_then(ou_db_pg::relation_id::read),
         ) {
             let messages = Arc::clone(messages);
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 messages.subscriber_created(&subscriber_id).await;
             });
         }

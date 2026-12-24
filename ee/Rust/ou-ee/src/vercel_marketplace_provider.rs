@@ -1448,7 +1448,9 @@ async fn uninstall(provider: &Arc<VercelProvider>, installation: &str) -> Result
     if !is_done {
         let provider = Arc::clone(provider);
         // Vercel is answered now.
-        tokio::spawn(async move { provider.billing().finish_deletion_now(&found).await });
+        ou_runtime::requests::spawn(
+            async move { provider.billing().finish_deletion_now(&found).await },
+        );
     }
     Ok(is_done)
 }
