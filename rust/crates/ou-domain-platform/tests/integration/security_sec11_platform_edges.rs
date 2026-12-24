@@ -648,7 +648,7 @@ async fn live_pg_ch_setup_campaigns_and_threat_intel_matcher_edges() -> TestResu
         "eventUid": Uuid::new_v4().to_string(),
         "time": format_clickhouse_datetime64(now - Duration::minutes(3)),
         "timeUnixNano": (now - Duration::minutes(3)).timestamp_nanos_opt().unwrap_or(0),
-        "createdAt": format_clickhouse_datetime(now),
+        "createdAt": format_clickhouse_datetime(now - Duration::minutes(3)),
         "classUid": 4002,
         "categoryUid": 4,
         "activityId": 1,

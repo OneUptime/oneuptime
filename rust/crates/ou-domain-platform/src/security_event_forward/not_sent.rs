@@ -135,6 +135,9 @@ pub(super) struct NotSent {
     left_out: Option<NeverTaken>,
     /// What arrived more than a day before it could be sent.
     skipped: Option<NeverTaken>,
+    /// What was stored after the destination had to go on without it: nobody counts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stored_too_late: Option<NeverTaken>,
 }
 
 impl NotSent {
@@ -290,11 +293,24 @@ impl NotSent {
         }
     }
 
+    /// Events that arrived between two times were not stored when the destination went on.
+    pub(super) fn stored_too_late(
+        &mut self,
+        arrived: (DateTime<Utc>, DateTime<Utc>),
+        now: DateTime<Utc>,
+    ) {
+        NeverTaken::add(&mut self.stored_too_late, 0, arrived, now);
+    }
+
     /// A run is over: no more wait than are kept, and what was given up a week ago has been said
     /// for long enough.
     pub(super) fn tidy(&mut self, now: DateTime<Utc>) {
         self.leave_out_the_rest(now);
-        for never in [&mut self.left_out, &mut self.skipped] {
+        for never in [
+            &mut self.left_out,
+            &mut self.skipped,
+            &mut self.stored_too_late,
+        ] {
             if never.as_ref().is_some_and(|all| now - all.last_at > A_WEEK) {
                 *never = None;
             }
@@ -334,6 +350,10 @@ impl NotSent {
             let events = if all.count == 1 { "event" } else { "events" };
             let count = all.count;
             said.push(format!("Not sent: {count} {events} that arrived from {from} to {to}. OneUptime sends what arrived within the last day."));
+        }
+        if let Some(all) = &self.stored_too_late {
+            let (from, to) = (moment(all.arrived_from), moment(all.arrived_to));
+            said.push(format!("Not sent: events that arrived from {from} to {to} and were stored too late. OneUptime waits for a server that is behind with storing for up to an hour while another one stores, and for up to a day while none does."));
         }
         said.join("\n\n")
     }
@@ -439,6 +459,27 @@ mod tests {
             ]
         );
         assert_eq!(NotSent::read(&Map::new()), NotSent::default());
+    }
+
+    /// #18855: a destination that had to go on says for a week that events were stored too late.
+    #[test]
+    fn what_was_stored_too_late_is_said_and_not_counted() {
+        let mut kept = NotSent::default();
+        kept.stored_too_late((at(-90), at(-31)), at(0));
+        kept.stored_too_late((at(-90), at(-30)), at(1));
+        let mut result = Map::new();
+        kept.write(&mut result);
+        assert_eq!(result["notSent"], json!(0));
+        let mut read = NotSent::read(&result);
+        assert_eq!(read, kept);
+        read.tidy(at(7 * 24 * 60));
+        let words = read.words("Splunk");
+        assert!(
+            words.starts_with("Not sent: events that arrived from 2024-10-03 22:30 UTC to 2024-10-03 23:30 UTC and were stored too late."),
+            "{words}"
+        );
+        read.tidy(at(7 * 24 * 60 + 2));
+        assert_eq!(read.words("Splunk"), "");
     }
 
     /// The first of a row wait, the rest keep their place, and all are sent at once when the SIEM

@@ -50008,7 +50008,7 @@
   "The check was not added.": "Le contrôle n'a pas été ajouté.",
   "The check was not written.": "Le contrôle n'a pas été écrit.",
   "The checkout stack's production account": "Le compte de production de la pile de paiement",
-  "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.": "Les vérifications avaient plus d'un jour de retard et ont sauté les journaux arrivés entre {{from}} et {{to}}.",
+  "The checks did not read everything that arrived between {{from}} and {{to}}: OneUptime had fallen too far behind.": "Les vérifications n'ont pas lu tout ce qui est arrivé entre {{from}} et {{to}} : OneUptime avait pris trop de retard.",
   "The checks found nothing wrong with this workflow.": "Les vérifications n'ont trouvé aucun problème dans ce flux de travail.",
   "The checks it makes on what the answer says are not brought over. Add them as criteria in OneUptime.": "Les vérifications qu'il fait sur le contenu de la réponse ne sont pas importées. Ajoutez-les comme critères dans OneUptime.",
   "The circuit breaker stopped this pipeline {{time}}: a table it reads failed a check or is late.": "Le disjoncteur a arrêté ce pipeline {{time}} : une table qu'il lit a échoué à un contrôle ou est en retard.",

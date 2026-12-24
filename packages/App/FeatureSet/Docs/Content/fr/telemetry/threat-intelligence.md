@@ -193,12 +193,13 @@ Le marquage ne connaît que les indicateurs qui existent à l'arrivée d'un év�
 
 ### Confrontés chaque minute
 
-Chaque minute, les indicateurs actifs de chaque flux activé sont confrontés aux événements dont l'heure d'événement tombe depuis la vérification précédente du flux. Cela rattrape le renseignement arrivé après le marquage d'un événement.
+Chaque minute, les indicateurs actifs de chaque flux activé sont confrontés aux événements arrivés depuis la vérification précédente du flux, jusqu'à il y a une demi-minute, même s'ils se sont produits jusqu'à un jour plus tôt. Cela rattrape le renseignement arrivé après le marquage d'un événement.
 
-- La première vérification couvre les 15 dernières minutes. Après une panne, la vérification suivante rattrape au plus les 24 dernières heures.
-- Chaque fenêtre est vérifiée une fois. Le renseignement qui arrive après la vérification de sa fenêtre ne s'applique qu'aux événements ultérieurs.
+- La première vérification couvre les 15 dernières minutes. Après une panne, les vérifications rattrapent au plus les 24 dernières heures.
+- Chaque événement est vérifié une fois. Le renseignement qui arrive ensuite ne s'applique qu'aux événements ultérieurs.
 - Une vérification qui échoue, parce que ses événements ne peuvent pas être lus ou qu'un dossier, une alerte ou un incident ne peut pas être écrit, est refaite chaque minute et n'ouvre rien deux fois. Ce qui est refusé trois fois, ou échoue encore au bout d'une heure, est abandonné, et l'**Erreur de la dernière correspondance** du flux indique pendant un jour ce qui manque.
-- Un événement arrivé en retard, avec une heure antérieure à la vérification précédente, est encore marqué à l'arrivée, mais n'est pas confronté.
+- Un événement qui arrive plus d'un jour après s'être produit est marqué à l'arrivée, mais n'est pas confronté.
+- Tant que des événements arrivés attendent d'être stockés, les vérifications attendent avec eux, comme les exécutions des règles de détection : voir [Événements de sécurité](/docs/telemetry/security-events).
 - Chaque vérification enregistre chaque valeur d'indicateur correspondante comme un Detection Finding, jusqu'à 10 000 par flux. Des alertes, des incidents et des dossiers s'ouvrent pour les 100 valeurs vues dans le plus d'événements ; les autres partagent un dossier sur le flux, et l'**Erreur de la dernière correspondance** du flux indique combien ont correspondu.
 
 ### Ce que fait une correspondance

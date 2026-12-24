@@ -193,12 +193,13 @@ La marcatura conosce solo gli indicatori che esistono quando arriva un evento: g
 
 ### Confrontati ogni minuto
 
-Ogni minuto, gli indicatori attivi di ogni feed abilitato vengono confrontati con gli eventi il cui orario dell'evento cade dopo il controllo precedente del feed. Così si cattura la threat intelligence arrivata dopo che un evento è stato marcato.
+Ogni minuto, gli indicatori attivi di ogni feed abilitato vengono confrontati con gli eventi arrivati dopo il controllo precedente del feed, fino a mezzo minuto fa, anche se sono avvenuti fino a un giorno prima. Così si cattura la threat intelligence arrivata dopo che un evento è stato marcato.
 
-- Il primo controllo copre gli ultimi 15 minuti. Dopo un'interruzione, il controllo successivo recupera al massimo le ultime 24 ore.
-- Ogni finestra viene controllata una volta. La threat intelligence che arriva dopo il controllo della sua finestra vale solo per gli eventi successivi.
+- Il primo controllo copre gli ultimi 15 minuti. Dopo un'interruzione, i controlli recuperano al massimo le ultime 24 ore.
+- Ogni evento viene controllato una volta. La threat intelligence che arriva dopo vale solo per gli eventi successivi.
 - Un controllo che non riesce, perché i suoi eventi non si possono leggere o un caso, un avviso o un incidente non si può scrivere, viene rifatto ogni minuto e non apre nulla due volte. Ciò che viene rifiutato tre volte, o non riesce ancora dopo un'ora, viene abbandonato, e l'**Ultimo errore di corrispondenza** del feed dice per un giorno che cosa manca.
-- Un evento che arriva in ritardo, con un orario precedente al controllo precedente, viene comunque marcato all'arrivo, ma non confrontato.
+- Un evento che arriva più di un giorno dopo essere avvenuto viene marcato all'arrivo, ma non confrontato.
+- Finché gli eventi arrivati attendono di essere salvati, i controlli attendono con loro, come fanno le esecuzioni delle regole di rilevamento: vedi [Eventi di sicurezza](/docs/telemetry/security-events).
 - Ogni controllo registra ogni valore di indicatore corrispondente come Detection Finding, fino a 10.000 per feed. Avvisi, incidenti e casi si aprono per i 100 valori visti nel maggior numero di eventi; gli altri condividono un caso sul feed, e il **Ultimo errore di corrispondenza** del feed dice quanti hanno corrisposto.
 
 ### Cosa fa una corrispondenza

@@ -32,11 +32,11 @@ const SEARCHED_MAJORS: std::ops::RangeInclusive<u32> = 12..=22;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What OneUptime's own queue holds is not restored with a backup, nor the incoming requests that
-/// wait for a job of it, nor when each workflow with a schedule runs next, nor since when telemetry
-/// waits to be stored, nor what the server keeps of its work under way, such as the pages: it has
+/// wait for a job of it, nor when each workflow with a schedule runs next, nor how far
+/// telemetry is stored, nor what the server keeps of its work under way, such as the pages: it has
 /// run since the backup was made, and would run again. (Node kept it in Valkey, which a backup
 /// never held.)
-const DUMP_WITHOUT_DATA_OF: [&str; 11] = [
+const DUMP_WITHOUT_DATA_OF: [&str; 12] = [
     "--exclude-table-data=public.ou_jobs",
     "--exclude-table-data=public.ou_job_dead_letters",
     "--exclude-table-data=public.ou_job_list_items",
@@ -47,6 +47,7 @@ const DUMP_WITHOUT_DATA_OF: [&str; 11] = [
     "--exclude-table-data=public.ou_kept_members",
     "--exclude-table-data=public.ou_copied_values",
     "--exclude-table-data=public.ou_waiting_telemetry",
+    "--exclude-table-data=public.ou_stored_telemetry",
     "--exclude-table-data=public.ou_workflow_schedules",
 ];
 

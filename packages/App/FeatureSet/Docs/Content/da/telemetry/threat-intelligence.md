@@ -193,12 +193,13 @@ Mærkningen kender kun de indikatorer, der findes, når en begivenhed ankommer: 
 
 ### Matchet hvert minut
 
-Hvert minut matches hvert aktiveret feeds aktive indikatorer mod de begivenheder, hvis begivenhedstidspunkt ligger efter feedets forrige tjek. Det fanger intelligens, der ankom, efter at en begivenhed blev mærket.
+Hvert minut matches hvert aktiveret feeds aktive indikatorer mod de begivenheder, der er ankommet siden feedets forrige tjek, frem til for et halvt minut siden, også når de skete op til et døgn før. Det fanger intelligens, der ankom, efter at en begivenhed blev mærket.
 
-- Det første tjek dækker de seneste 15 minutter. Efter et nedbrud indhenter det næste tjek højst de seneste 24 timer.
-- Hvert vindue tjekkes én gang. Intelligens, der ankommer, efter at dens vindue er tjekket, gælder kun for senere begivenheder.
+- Det første tjek dækker de seneste 15 minutter. Efter et nedbrud indhenter tjekkene højst de seneste 24 timer.
+- Hver begivenhed tjekkes én gang. Intelligens, der ankommer derefter, gælder kun for senere begivenheder.
 - Et tjek, der mislykkes, fordi dets begivenheder ikke kan læses, eller fordi en sag, en advarsel eller en hændelse ikke kan skrives, gøres igen hvert minut og åbner intet to gange. Det, der afvises tre gange eller stadig mislykkes efter en time, opgives, og feedets **Seneste matchfejl** siger i et døgn, hvad der mangler.
-- En begivenhed, der ankommer sent, med et tidspunkt fra før det forrige tjek, mærkes stadig ved ankomst, men matches ikke.
+- En begivenhed, der ankommer mere end et døgn efter, at den skete, mærkes ved ankomst, men matches ikke.
+- Mens begivenheder, der er ankommet, venter på at blive gemt, venter tjekkene med dem, ligesom detektionsreglernes kørsler gør: se [Sikkerhedsbegivenheder](/docs/telemetry/security-events).
 - Hvert tjek registrerer hver matchet indikatorværdi som et Detection Finding, op til 10.000 pr. feed. Advarsler, hændelser og sager åbnes for de 100 værdier, der ses i flest begivenheder; resten deler én sag om feedet, og feedets **Seneste matchfejl** fortæller, hvor mange der matchede.
 
 ### Hvad et match gør

@@ -26,6 +26,8 @@ import { buildOwnProbeTrafficRoute } from "./SecurityTelemetrySourcesLinks";
 import AppLink from "../AppLink/AppLink";
 import RefusedTelemetryLines from "./RefusedTelemetry/RefusedTelemetryLines";
 import { readSourceRefusedTelemetry } from "./RefusedTelemetry/RefusedTelemetryModel";
+import { readScanProgress } from "./SecurityLogsSourceCard";
+import SkippedArrivalsLine from "./SkippedArrivalsLine";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
@@ -758,6 +760,18 @@ const SecurityTelemetrySourcesCard: FunctionComponent = (): ReactElement => {
                           error={status.error}
                         />
                       </p>
+                    ) : (
+                      <></>
+                    )}
+
+                    {isOn ? (
+                      <SkippedArrivalsLine
+                        skipped={
+                          readScanProgress(source?.lastScanResult).skipped
+                        }
+                        className="px-3 py-2 text-xs"
+                        dataTestId={`security-telemetry-source-skipped-${row.kind}`}
+                      />
                     ) : (
                       <></>
                     )}

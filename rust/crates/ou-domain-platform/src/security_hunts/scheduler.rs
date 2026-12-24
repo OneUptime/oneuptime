@@ -8,8 +8,9 @@
 //! One run of a hunt:
 //!
 //! 1. takes the events that ARRIVED since the run before stopped (`searchedUpToAt`), up to two
-//!    minutes ago, whenever they happened within a day before (#10488): an event that lands
-//!    late is counted by the first run after it arrived, once;
+//!    minutes ago and no further than all of it is stored, whenever they happened within a day
+//!    before (#10488): an event that lands late is counted by the first run after it arrived,
+//!    once;
 //! 2. counts the events its search finds among them, through the read the Events page counts
 //!    with ([`count_rows_as`]: the query compiled by [`build_security_hunt_query`], the
 //!    arrivals under their own key), as the person who set its schedule - their permissions,
@@ -30,12 +31,13 @@
 
 use super::hunt::{
     is_scheduled, next_run_at, read_filters, retry_at, run_arrival, run_errors, run_window,
-    SecurityHuntRunWindow,
+    SecurityHuntRunWindow, SECURITY_HUNT_RUN_DELAY_IN_SECONDS,
 };
 use super::notifications::queue_hunt_found;
 use super::search::{build_security_hunt_query, HuntRead};
+use crate::security_arrivals::{iso, read_storing};
 use crate::security_data_hooks::common::{date_text, holds_any_of, table};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use futures::stream::{self, StreamExt};
 use ou_analytics_api::reads::{count_rows_as, CountAsError};
 use ou_analytics_api::AnalyticsApiError;
@@ -347,7 +349,16 @@ pub async fn run_hunt(
         outcome.is_recorded = record(&deps.pool, hunt, RunRecord::OffSchedule).await;
         return outcome;
     }
-    let window = run_window(schedule, hunt.searched_up_to_at, now);
+    let storing = match read_storing(&deps.pool).await {
+        Ok(storing) => storing,
+        // It is still due next minute.
+        Err(error) => {
+            tracing::error!(hunt_id = %hunt.id, error, "SecurityHuntScheduler: a hunt waits");
+            return outcome;
+        }
+    };
+    let settle = TimeDelta::seconds(SECURITY_HUNT_RUN_DELAY_IN_SECONDS);
+    let window = run_window(schedule, hunt.searched_up_to_at, storing.clock(now, settle));
     let next = next_run_at(schedule, hunt.next_run_at, now);
     // Nothing new to read yet: it is due again next interval.
     let Some(window) = window else {
@@ -355,6 +366,9 @@ pub async fn run_hunt(
         return outcome;
     };
     outcome.window = Some(window);
+    if let Some((from, until)) = storing.passed(window.end_time) {
+        tracing::warn!(hunt_id = %hunt.id, "SecurityHuntScheduler: some of what arrived between {} and {} was stored too late and is not counted", iso(from), iso(until));
+    }
 
     let counted = match run_props(&deps.pool, hunt).await {
         Ok(props) => count_events(deps, clickhouse, hunt, &window, &props).await,

@@ -15,10 +15,10 @@ use crate::settings::Environment;
 /// Where a dump is, in the container.
 pub const CONTAINER_FOLDER: &str = "/var/lib/postgresql/data";
 
-/// What waits or runs in OneUptime's own queue, when each workflow with a schedule runs next, since
-/// when telemetry waits to be stored, and what the server keeps of its work under way. backup.sh
-/// and the Enterprise Edition's backups leave out the same tables.
-const QUEUE_TABLES: [&str; 11] = [
+/// What waits or runs in OneUptime's own queue, when each workflow with a schedule runs next, how
+/// far telemetry is stored, and what the server keeps of its work under way. backup.sh and the
+/// Enterprise Edition's backups leave out the same tables.
+const QUEUE_TABLES: [&str; 12] = [
     "ou_jobs",
     "ou_job_dead_letters",
     "ou_job_list_items",
@@ -29,6 +29,7 @@ const QUEUE_TABLES: [&str; 11] = [
     "ou_kept_members",
     "ou_copied_values",
     "ou_waiting_telemetry",
+    "ou_stored_telemetry",
     "ou_workflow_schedules",
 ];
 
