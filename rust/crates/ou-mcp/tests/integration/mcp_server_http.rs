@@ -83,13 +83,7 @@ const PROJECT: &str = "b0000000-0000-4000-8000-000000000001";
 /// The project the member connects a client to on the consent screen: a real one, by its UUID.
 const CONSENT_PROJECT: &str = "2b000000-0000-4000-8000-000000000001";
 
-fn build_test_mcp_state(
-    policy: WritePolicy,
-) -> (
-    Arc<McpState>,
-    Arc<InMemoryMcpBackend>,
-    Arc<InMemoryApiKeyVerifier>,
-) {
+fn build_test_mcp_state(policy: WritePolicy) -> Arc<McpState> {
     let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let rl = Arc::new(McpRateLimiter::new(cache));
@@ -121,7 +115,6 @@ fn build_test_mcp_state(
         live,
         rl,
     ));
-    let backend = Arc::new(InMemoryMcpBackend::new());
     let api_keys = Arc::new(InMemoryApiKeyVerifier::new());
     api_keys.insert(
         "ro-api-key-1",
@@ -150,24 +143,23 @@ fn build_test_mcp_state(
         vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
     ));
     let broadcaster = Arc::new(McpEventBroadcaster::new().with_dns_resolver(dns));
-    let state = Arc::new(
+    Arc::new(
         McpState::with_components(
             Arc::new(McpCatalog::build_from_schema_ir()),
             oauth,
             policy,
-            backend.clone(),
-            api_keys.clone(),
+            Arc::new(InMemoryMcpBackend::new()),
+            api_keys,
         )
         .with_event_broadcaster(broadcaster)
         .with_consent_auth(Arc::new(sessions)),
-    );
-    (state, backend, api_keys)
+    )
 }
 
 #[tokio::test]
 async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (state, _, _) = build_test_mcp_state(WritePolicy::default());
+    let state = build_test_mcp_state(WritePolicy::default());
     let app = build_router(Arc::clone(&state));
 
     // 1. GET /mcp discovery vs 405 when SSE requested
@@ -343,8 +335,7 @@ async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
 #[tokio::test]
 async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (state, backend, _) = build_test_mcp_state(WritePolicy::default());
-    backend.restrict_column("Incident", "customFields");
+    let state = build_test_mcp_state(WritePolicy::default());
     let app = build_router(Arc::clone(&state));
 
     let ro_tok = mint_oauth_token(&state, MEMBER, PROJECT, "mcp:read").await?;
@@ -476,7 +467,7 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|h| h.contains("insufficient_scope")));
 
-    // 4. Read-write OAuth token: full CRUD on Schema-IR Incident + restricted column retry + resources + prompts
+    // 4. Read-write OAuth token: an incident is created, read, changed, counted and deleted
     let created = app
         .clone()
         .oneshot(
@@ -497,9 +488,11 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
             .as_str()
             .ok_or("txt")?,
     )?;
-    let inc_id = created_inner["_id"].as_str().ok_or("_id")?.to_string();
+    let inc_id = created_inner["data"]["_id"]
+        .as_str()
+        .ok_or("_id")?
+        .to_string();
 
-    // get_incident triggers restricted column strip retry for `customFields`!
     let got = app
         .clone()
         .oneshot(
@@ -514,10 +507,8 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
         .await?;
     assert_eq!(got.status(), StatusCode::OK);
     let got_json: Value = serde_json::from_slice(&got.into_body().collect().await?.to_bytes())?;
-    let got_text = got_json["result"]["content"][0]["text"]
-        .as_str()
-        .ok_or("got_text")?;
-    assert!(got_text.contains("\"strippedColumns\":[\"customFields\"]"));
+    let got = &got_json["result"]["structuredContent"];
+    assert_eq!(got["data"]["title"], "API Down", "{got}");
 
     // Batch JSON-RPC: update_incident, count_incidents, delete_incident, and methods Node's
     // server does not offer (it offers tools alone)

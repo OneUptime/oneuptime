@@ -23,8 +23,8 @@ use ou_domain_incidents::state::{
     AiActivityLogEntry, IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
     ReferenceAiDraftProvider, ReferenceTranscriptProvider, UndeliveredNotificationDispatcher,
 };
+use ou_mcp::api_calls::suggestion_for_status;
 use ou_mcp::closed_loop_tools::GET_AI_OUTCOMES_TOOL_NAME;
-use ou_mcp::telemetry_tools::suggestion_for_status;
 use ou_mcp::*;
 use serde_json::{json, Value};
 use sqlx::PgPool;

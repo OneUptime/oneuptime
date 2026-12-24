@@ -20,10 +20,10 @@ pub use error::{
 };
 pub use object_type::ObjectType;
 pub use pagination::{
-    format_fields_left_out, is_valid_request_id, sanitize_write_warning, ListData, PaginationError,
-    PaginationQuery, DEFAULT_LIMIT, HEADER_API_KEY, HEADER_FIELDS_LEFT_OUT, HEADER_MULTI_TENANT,
-    HEADER_REQUEST_ID, HEADER_TENANT_ID, HEADER_WRITE_WARNING, LIMIT_INFINITY, LIMIT_MAX,
-    LIMIT_PER_PROJECT,
+    fields_left_out_note, format_fields_left_out, is_valid_request_id, sanitize_write_warning,
+    ListData, PaginationError, PaginationQuery, DEFAULT_LIMIT, HEADER_API_KEY,
+    HEADER_FIELDS_LEFT_OUT, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
+    HEADER_WRITE_WARNING, LIMIT_INFINITY, LIMIT_MAX, LIMIT_PER_PROJECT,
 };
 pub use sanitize::{
     copy_safe_json_value, flatten_object, is_unsafe_path_segment, nest_json,
@@ -361,6 +361,15 @@ mod tests {
         // Only blank names: no header at all. (Same array type as above, so one
         // instantiation of the generic function covers both outcomes.)
         assert_eq!(format_fields_left_out(["  ", "", "\t", " "]), None);
+        assert_eq!(fields_left_out_note(" , "), None);
+        assert_eq!(
+            fields_left_out_note("slug").as_deref(),
+            Some("OneUptime left out slug: only OneUptime writes it, so the new record has OneUptime's value.")
+        );
+        assert_eq!(
+            fields_left_out_note("slug, lastRollupAt,slug, order").as_deref(),
+            Some("OneUptime left out slug, lastRollupAt and order: only OneUptime writes them, so the new record has OneUptime's values.")
+        );
 
         assert_eq!(
             sanitize_write_warning("  warn\t\ninvalid\x07chars  "),

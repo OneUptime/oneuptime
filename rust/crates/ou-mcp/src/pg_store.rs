@@ -1,9 +1,7 @@
 //! PostgreSQL-backed stores and backends for `ou-mcp`:
 //!
-//! - [`PgMcpBackend`]: implements [`McpToolBackend`] by delegating dynamic CRUD/list/count/get/
-//!   create/update/delete calls to [`PgService`] with the caller's [`InteractionProps`] across all
-//!   MCP-enabled PostgreSQL models in `ou-schema-ir` (with RBAC, tenant isolation, AlwaysAskWrites,
-//!   and 10-attempt restricted-column strip retry).
+//! - [`PgMcpBackend`]: implements [`McpToolBackend`]: the tools that read and write records call
+//!   the API's own routes as the caller, and the others run as the caller on [`PgService`].
 //! - [`PgApiKeyVerifier`]: implements [`ApiKeyVerifier`] backed by [`ou_base_api::AuthResolver`]
 //!   (e.g. `PgAuthResolver`) over PostgreSQL `ApiKey` and `Project` tables.
 //! - [`PgLiveAccessChecker`]: implements [`LiveAccessChecker`] querying live uncached `"User"`,
@@ -29,9 +27,10 @@ use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::{AuthResolver, ResolvedApiKey, SsoEvidence, MASTER_API_KEY_AUDIT_NAME};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    find_table, CreateBy, DbError, InteractionProps, PgService, UserGlobalAccessPermission,
+    find_table, DbError, InteractionProps, PgService, UserGlobalAccessPermission,
     UserTenantAccessPermission, UserType,
 };
+use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
@@ -41,12 +40,12 @@ use crate::always_ask::{
     asks_in_every_mode_refusal, compared_columns, do_critical_issues_page, find_always_ask_changes,
     AlwaysAskCondition, AlwaysAskWriteFound,
 };
+use crate::api_calls::credential_headers;
 use crate::api_client::McpApiClient;
+use crate::caller::READ_ONLY_CONNECTION_REFUSAL;
 use crate::catalog::{
-    execute_read_with_column_retry_reporting_status, extract_create_data, extract_owners_on_create,
-    extract_update_data, extract_written, not_run_message, BackendReadError, McpCatalog,
-    McpOperation, McpToolAccess, McpToolBackend, McpToolDescriptor, McpToolFailure,
-    ToolExecutionContext, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
+    extract_written, not_run_message, McpCatalog, McpOperation, McpToolAccess, McpToolBackend,
+    McpToolDescriptor, McpToolFailure, ToolExecutionContext,
 };
 use crate::closed_loop_tools::ClosedLoopTools;
 use crate::consent::ProjectDirectory;
@@ -55,12 +54,13 @@ use crate::data_table_tools::run_data_table_tool;
 use crate::docs_tools::{run_docs_tool, McpDocsReader};
 use crate::oauth::{LiveAccessChecker, LiveUserAccess};
 use crate::public_status_page_tools::run_public_status_page_tool;
+use crate::record_tools::RecordRequest;
 use crate::server::{
     ApiKeyIdentity, ApiKeyVerificationError, ApiKeyVerifier, ProjectEventAccessGuard,
 };
 use crate::setup_health_tool::run_setup_health_tool;
 use crate::setup_tools::run_setup_tool;
-use crate::telemetry_tools::{refused_column, run_telemetry_tool};
+use crate::telemetry_tools::run_telemetry_tool;
 use crate::toolbox::Toolbox;
 use crate::toolsets::AVAILABLE_TOOLSETS;
 use crate::workflow_runs::McpWorkflowRuns;
@@ -76,25 +76,6 @@ const API_KEY_GLOBAL_PERMISSIONS: [&str; 4] =
 
 /// Maximum column length of `"McpOAuthClient"."clientName"` and `"McpOAuthGrant"."name"`.
 const MAX_OAUTH_NAME_LEN: usize = 100;
-
-/// What a read of `columns` that was refused comes to: the column to leave out before it is read
-/// again, where the refusal names one of them, and otherwise the refusal itself.
-fn refused_read(error: &DbError, columns: &[String]) -> BackendReadError {
-    refused_column(&error.to_string())
-        .filter(|refused| columns.iter().any(|column| column == refused))
-        .map_or_else(
-            || BackendReadError::Refused(McpToolFailure::of_refusal(error)),
-            |refused| BackendReadError::RestrictedColumn(refused.to_owned()),
-        )
-}
-
-/// The select of `columns`. Naming none reads a record's `_id` alone, never all of the record.
-fn select_map(columns: &[String]) -> Map<String, Value> {
-    columns
-        .iter()
-        .map(|column| (column.clone(), Value::Bool(true)))
-        .collect()
-}
 
 fn truncate_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
@@ -444,52 +425,6 @@ impl PgMcpBackend {
         }
         Ok(props)
     }
-
-    fn default_select_columns(
-        table: &ou_schema_ir::PgTableDescriptor,
-        tool: &McpToolDescriptor,
-        arguments: &Map<String, Value>,
-    ) -> Vec<String> {
-        if let Some(explicit) = arguments.get("select").and_then(Value::as_object) {
-            let cols: Vec<String> = explicit
-                .iter()
-                .filter(|(_, v)| v.as_bool() == Some(true))
-                .map(|(k, _)| k.clone())
-                .collect();
-            if !cols.is_empty() {
-                return cols;
-            }
-        }
-        if !tool.readable_columns.is_empty() {
-            return tool.readable_columns.clone();
-        }
-        table
-            .columns()
-            .iter()
-            .filter(|c| !c.read_permissions().is_empty())
-            .map(|c| c.name.to_owned())
-            .collect()
-    }
-
-    /// The columns a tool's read selects, without those its caller may not read. Every tool
-    /// selects all that anybody may read of its table, and a read that names one the caller may not
-    /// is refused as a whole: a key that only views the project had no list of its monitors
-    /// (`readableColumnsOnly`, which every read of Node's tools asked for, #12183).
-    fn readable_select_columns(
-        &self,
-        table: &ou_schema_ir::PgTableDescriptor,
-        tool: &McpToolDescriptor,
-        arguments: &Map<String, Value>,
-        props: &InteractionProps,
-    ) -> Vec<String> {
-        let mut columns = Self::default_select_columns(table, tool, arguments);
-        let readable =
-            self.service
-                .rbac()
-                .without_unreadable_columns(table, &select_map(&columns), props);
-        columns.retain(|column| readable.contains_key(column));
-        columns
-    }
 }
 
 /// What OneUptime asks a person before in every mode, held before a tool writes a record
@@ -500,12 +435,10 @@ impl PgMcpBackend {
     async fn refuse_write_that_asks_a_person(
         &self,
         tool: &McpToolDescriptor,
+        table_name: &str,
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<(), McpToolFailure> {
-        let Some(table_name) = tool.table_name.as_deref() else {
-            return Ok(());
-        };
         let operation = tool.operation;
         let written = extract_written(table_name, operation, arguments);
         let mut changes = find_always_ask_changes(table_name, operation, &written, None);
@@ -573,10 +506,13 @@ impl PgMcpBackend {
         let Some(table) = find_table("DataSecuritySetting") else {
             return true;
         };
-        let select = select_map(&[
-            "raiseAlertsForCriticalIssues".to_owned(),
-            "declareIncidentsForCriticalIssues".to_owned(),
-        ]);
+        let select = Map::from_iter(
+            [
+                "raiseAlertsForCriticalIssues",
+                "declareIncidentsForCriticalIssues",
+            ]
+            .map(|column| (column.to_owned(), Value::Bool(true))),
+        );
         let found = self
             .service
             .find_by(table, Map::new(), Some(&select), None, 0, 1, props, false)
@@ -780,9 +716,6 @@ impl PgMcpBackend {
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, McpToolFailure> {
-        self.refuse_write_that_asks_a_person(tool, arguments, ctx)
-            .await?;
-
         // Built-in discovery & helper tools
         match tool.name.as_str() {
             "oneuptime_help" => {
@@ -852,57 +785,34 @@ impl PgMcpBackend {
         }
 
         // A tool with neither a table nor a handler above did nothing, and says so (#14465).
-        let Some(ref table_name) = tool.table_name else {
-            return Err(McpToolFailure::from(not_run_message(&tool.name)));
-        };
-
-        let table = find_table(table_name).ok_or_else(|| {
-            format!("Table '{table_name}' is not a PostgreSQL model supported by PgMcpBackend")
-        })?;
-        let props = self.build_interaction_props(tool, ctx).await?;
-
-        match tool.operation {
-            McpOperation::Create => {
-                self.assert_record_table_is_on_for_write(table.table_name, &props)
-                    .await?;
-                self.run_create_operation(table, table_name, arguments, ctx, props)
-                    .await
-            }
-            McpOperation::Read => {
-                self.run_read_operation(table, table_name, tool, arguments, &props)
-                    .await
-            }
-            McpOperation::List => {
-                self.run_list_operation(table, tool, arguments, &props)
-                    .await
-            }
-            McpOperation::Count => {
-                let query = arguments
-                    .get("query")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                let counted = self
-                    .service
-                    .count_by(table, query, None, &props, false)
-                    .await
-                    .map_err(|error| McpToolFailure::of_refusal(&error))?;
-                Ok(json!({ "count": counted.count }))
-            }
-            McpOperation::Update => {
-                self.assert_record_table_is_on_for_write(table.table_name, &props)
-                    .await?;
-                self.run_update_operation(table, table_name, tool, arguments, &props)
-                    .await
-            }
-            McpOperation::Delete => {
-                self.assert_record_table_is_on_for_write(table.table_name, &props)
-                    .await?;
-                self.run_delete_operation(table, table_name, arguments, &props)
-                    .await
-            }
-            McpOperation::Custom => Err(McpToolFailure::from(not_run_message(&tool.name))),
+        match tool.table_name.as_deref().and_then(find_table) {
+            Some(table) => self.run_record_tool(tool, table, arguments, ctx).await,
+            None => Err(not_run_message(&tool.name).into()),
         }
+    }
+
+    /// Runs a tool of the records of `table` over the API's own routes to them, as the caller.
+    async fn run_record_tool(
+        &self,
+        tool: &McpToolDescriptor,
+        table: &'static PgTableDescriptor,
+        arguments: &Map<String, Value>,
+        ctx: &ToolExecutionContext,
+    ) -> Result<Value, McpToolFailure> {
+        if ctx.is_oauth && !ctx.can_write && tool.is_mutating() {
+            return Err(READ_ONLY_CONNECTION_REFUSAL.to_owned().into());
+        }
+        let headers = credential_headers(ctx)?;
+        let request = RecordRequest::of(tool, table, arguments)?;
+        self.refuse_write_that_asks_a_person(tool, table.table_name, arguments, ctx)
+            .await?;
+        let api = self.api_client.as_deref().ok_or_else(|| {
+            format!(
+                "The '{}' tool cannot run on this server: it has no API to reach records through. Nothing was done.",
+                tool.name
+            )
+        })?;
+        request.send(api, &headers).await
     }
 
     async fn run_whoami(
@@ -990,221 +900,6 @@ impl PgMcpBackend {
             }
         }
         Ok(res)
-    }
-
-    async fn run_create_operation(
-        &self,
-        table: &'static ou_schema_ir::PgTableDescriptor,
-        table_name: &str,
-        arguments: &Map<String, Value>,
-        ctx: &ToolExecutionContext,
-        props: InteractionProps,
-    ) -> Result<Value, McpToolFailure> {
-        let mut data = extract_create_data(table_name, arguments)
-            .ok_or_else(|| "data object is required".to_owned())?;
-        // An incident's or an alert's owners, beside its fields: the create asks whether
-        // the caller may add them before anything is saved (#8198).
-        let owners = extract_owners_on_create(table_name, arguments)?;
-        if let (Some(tenant_col), Some(project_id)) = (table.tenant_column, &ctx.project_id) {
-            data.entry(tenant_col.to_owned())
-                .or_insert_with(|| Value::String(project_id.clone()));
-        }
-        let mut create_by = CreateBy::new(data, props);
-        create_by.misc_data_props = owners;
-        let created = self
-            .service
-            .create_with(table, create_by)
-            .await
-            .map_err(|error| McpToolFailure::of_refusal(&error))?;
-        Ok(Value::Object(created.record))
-    }
-
-    async fn run_read_operation(
-        &self,
-        table: &'static ou_schema_ir::PgTableDescriptor,
-        table_name: &str,
-        tool: &McpToolDescriptor,
-        arguments: &Map<String, Value>,
-        props: &InteractionProps,
-    ) -> Result<Value, McpToolFailure> {
-        let id_str = arguments
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "id is required".to_owned())?;
-        let id = Uuid::parse_str(id_str)
-            .map_err(|_| format!("Invalid UUID '{id_str}' for {table_name}"))?;
-        let initial_select = self.readable_select_columns(table, tool, arguments, props);
-        let service = Arc::clone(&self.service);
-        let props_cloned = props.clone();
-        let table_name_owned = table_name.to_owned();
-        let (row, stripped) =
-            execute_read_with_column_retry_reporting_status(initial_select, |cols| {
-                let service = Arc::clone(&service);
-                let props = props_cloned.clone();
-                let tbl_name = table_name_owned.clone();
-                async move {
-                    match service
-                        .find_one_by_id(table, id, Some(&select_map(&cols)), &props)
-                        .await
-                    {
-                        Ok(Some(row)) => Ok(Value::Object(row)),
-                        Ok(None) => Err(BackendReadError::Refused(McpToolFailure::of_refusal(
-                            &DbError::NotFound(format!("{tbl_name} '{id}' not found")),
-                        ))),
-                        Err(err) => Err(refused_read(&err, &cols)),
-                    }
-                }
-            })
-            .await?;
-        Ok(json!({ "data": row, "strippedColumns": stripped }))
-    }
-
-    async fn run_list_operation(
-        &self,
-        table: &'static ou_schema_ir::PgTableDescriptor,
-        tool: &McpToolDescriptor,
-        arguments: &Map<String, Value>,
-        props: &InteractionProps,
-    ) -> Result<Value, McpToolFailure> {
-        let limit = arguments
-            .get("limit")
-            .and_then(Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(LIST_DEFAULT_LIMIT)
-            .clamp(1, LIST_MAX_LIMIT);
-        let skip = arguments
-            .get("skip")
-            .and_then(Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0);
-        let query = arguments
-            .get("query")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let sort = arguments.get("sort").and_then(Value::as_object).cloned();
-        let initial_select = self.readable_select_columns(table, tool, arguments, props);
-        let service = Arc::clone(&self.service);
-        let props_cloned = props.clone();
-        let (result_val, stripped) =
-            execute_read_with_column_retry_reporting_status(initial_select, |cols| {
-                let service = Arc::clone(&service);
-                let props = props_cloned.clone();
-                let query = query.clone();
-                let sort = sort.clone();
-                async move {
-                    match service
-                        .find_by(
-                            table,
-                            query.clone(),
-                            Some(&select_map(&cols)),
-                            sort.as_ref(),
-                            skip as u64,
-                            limit as u32,
-                            &props,
-                            false,
-                        )
-                        .await
-                    {
-                        Ok(found) => {
-                            let items: Vec<Value> =
-                                found.rows.into_iter().map(Value::Object).collect();
-                            let count = items.len();
-                            let total_count = service
-                                .count_by(table, query.clone(), None, &props, false)
-                                .await
-                                .map(|c| c.count as usize)
-                                .unwrap_or(count);
-                            let has_more = skip.saturating_add(count) < total_count;
-                            Ok(json!({
-                                "success": true,
-                                "operation": "list",
-                                "resourceType": table.table_name,
-                                "data": items,
-                                "count": count,
-                                "returnedCount": count,
-                                "totalCount": total_count,
-                                "hasMore": has_more,
-                                "limit": limit,
-                                "skip": skip
-                            }))
-                        }
-                        Err(err) => Err(refused_read(&err, &cols)),
-                    }
-                }
-            })
-            .await?;
-        if stripped.is_empty() {
-            Ok(result_val)
-        } else {
-            let mut obj = result_val.as_object().cloned().unwrap_or_default();
-            obj.insert("strippedColumns".to_owned(), json!(stripped));
-            Ok(Value::Object(obj))
-        }
-    }
-
-    async fn run_update_operation(
-        &self,
-        table: &'static ou_schema_ir::PgTableDescriptor,
-        table_name: &str,
-        tool: &McpToolDescriptor,
-        arguments: &Map<String, Value>,
-        props: &InteractionProps,
-    ) -> Result<Value, McpToolFailure> {
-        let id_str = arguments
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "id is required".to_owned())?;
-        let id = Uuid::parse_str(id_str)
-            .map_err(|_| format!("Invalid UUID '{id_str}' for {table_name}"))?;
-        let patch =
-            extract_update_data(arguments).ok_or_else(|| "data object is required".to_owned())?;
-        let updated = self
-            .service
-            .update_one_by_id(table, id, patch, None, props)
-            .await
-            .map_err(|error| McpToolFailure::of_refusal(&error))?;
-        if updated == 0 {
-            return Err(McpToolFailure::of_refusal(&DbError::NotFound(format!(
-                "{table_name} '{id}' not found"
-            ))));
-        }
-        let sel = select_map(&self.readable_select_columns(table, tool, arguments, props));
-        if let Ok(Some(row)) = self
-            .service
-            .find_one_by_id(table, id, Some(&sel), props)
-            .await
-        {
-            Ok(Value::Object(row))
-        } else {
-            Ok(json!({ "_id": id.to_string(), "updated": true }))
-        }
-    }
-
-    async fn run_delete_operation(
-        &self,
-        table: &'static ou_schema_ir::PgTableDescriptor,
-        table_name: &str,
-        arguments: &Map<String, Value>,
-        props: &InteractionProps,
-    ) -> Result<Value, McpToolFailure> {
-        let id_str = arguments
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "id is required".to_owned())?;
-        let id = Uuid::parse_str(id_str)
-            .map_err(|_| format!("Invalid UUID '{id_str}' for {table_name}"))?;
-        let deleted = self
-            .service
-            .delete_one_by_id(table, id, false, props)
-            .await
-            .map_err(|error| McpToolFailure::of_refusal(&error))?;
-        if deleted == 0 {
-            return Err(McpToolFailure::of_refusal(&DbError::NotFound(format!(
-                "{table_name} '{id}' not found"
-            ))));
-        }
-        Ok(json!({ "deleted": true, "id": id.to_string() }))
     }
 }
 
@@ -1530,8 +1225,15 @@ impl ProjectDirectory for PgProjectDirectory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_base_api::{ProjectAuthState, ProjectPlan, SsoCheckStatus, UserSessionClaims};
-    use ou_db_pg::{UserGlobalAccessPermission, UserTenantAccessPermission};
+    use crate::api_client::RouterApiClient;
+    use ou_base_api::{
+        BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, ProjectPlan,
+        SsoCheckStatus, UserSessionClaims,
+    };
+    use ou_db_pg::{
+        InMemoryPgExecutor, PgServiceConfig, RbacEngine, UserGlobalAccessPermission,
+        UserTenantAccessPermission,
+    };
 
     struct StubResolver {
         project: Result<Option<ProjectAuthState>, String>,
@@ -1608,32 +1310,6 @@ mod tests {
 
     #[tokio::test]
     async fn pg_store_helpers_api_key_verifier_and_event_guard_cover_edge_cases() {
-        // A refused read is read again without the column its refusal names, when it selected that
-        // one, and is the refusal it is otherwise.
-        let selected = ["name".to_string(), "sampleRecords".to_string()];
-        let of_a_column = |column: &str| {
-            DbError::NotAuthorized(format!(
-                "You do not have permissions to select on - {column}. You need one of these permissions: Project Owner."
-            ))
-        };
-        assert_eq!(
-            refused_read(&of_a_column("sampleRecords"), &selected),
-            BackendReadError::RestrictedColumn("sampleRecords".to_string())
-        );
-        for refusal in [
-            of_a_column("maskedSamples"),
-            DbError::NotAuthorized(
-                "You do not have permissions to query on - name. You need one of these permissions: Project Owner."
-                    .to_string(),
-            ),
-            DbError::BadData("Column 'name' on Monitor cannot be used.".to_string()),
-            DbError::NotFound("gone".to_string()),
-        ] {
-            assert_eq!(
-                refused_read(&refusal, &selected),
-                BackendReadError::Refused(McpToolFailure::of_refusal(&refusal))
-            );
-        }
         assert_eq!(truncate_chars("abcdef", 3), "abc");
 
         // PgProjectEventAccessGuard Debug, active, blocked, missing, DB error, plan cutoff
@@ -1717,22 +1393,51 @@ mod tests {
             .is_none());
     }
 
-    /// `A4-T8-01`: `PgMcpBackend` enforces `ServerProducts` `ProductWriteRefusal` on CRUD
-    /// create/update/delete and workflow mutation tools while permitting read operations.
+    /// `A4-T8-01`: the tools change no record of a product this server switched off
+    /// (`ProductWriteRefusal`), whether they write it over the API or themselves, and still read.
     #[tokio::test]
     async fn pg_mcp_backend_enforces_product_write_refusal_on_crud_and_workflow_tools(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let exec = Arc::new(ou_db_pg::InMemoryPgExecutor::new());
-        let seed_service = Arc::new(PgService::new(
-            exec.clone(),
-            ou_db_pg::PgServiceConfig::default(),
-        ));
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let seed_service = Arc::new(PgService::new(exec.clone(), PgServiceConfig::default()));
         let server_products = ServerProducts::new(Arc::clone(&seed_service), "monitors", false);
-        let service = Arc::new(
-            PgService::new(exec, ou_db_pg::PgServiceConfig::default())
-                .with_server_products(server_products.clone()),
+        let config = PgServiceConfig {
+            rbac: RbacEngine::new().with_server_products(server_products.clone()),
+            ..PgServiceConfig::default()
+        };
+        let (project, key) = (Uuid::new_v4().to_string(), Uuid::new_v4());
+        let owner = vec![ou_db_pg::UserPermission::allow("ProjectOwner")];
+        let auth = Arc::new(InMemoryAuthResolver::new("products"));
+        auth.add_project(ProjectAuthState {
+            project_id: project.clone(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        auth.add_project_api_key(
+            key,
+            &project,
+            Uuid::new_v4().to_string(),
+            "Deploys",
+            UserTenantAccessPermission {
+                permissions: owner.clone(),
+                is_sso_sign_in_awaited: false,
+            },
+            false,
         );
-        let backend = PgMcpBackend::new(service).with_server_products(server_products);
+        let api = BaseApiRouter::build(BaseApiConfig {
+            executor: exec.clone(),
+            auth_resolver: auth,
+            service_config: config.clone(),
+            hooks: HashMap::new(),
+            markdown_files_resolver: None,
+            mount_prefix: "/api".to_owned(),
+        });
+        let service = Arc::new(PgService::new(exec, config));
+        let backend = PgMcpBackend::new(service)
+            .with_server_products(server_products)
+            .with_api_client(Arc::new(RouterApiClient::over(api)));
         let catalog = McpCatalog::build_from_schema_ir();
 
         // Verify workflow tool table mapping.
@@ -1771,11 +1476,12 @@ mod tests {
         );
 
         let ctx = ToolExecutionContext {
-            project_id: Some(Uuid::new_v4().to_string()),
+            project_id: Some(project),
             user_id: Some(Uuid::new_v4().to_string()),
             is_master_admin: true,
             can_write: true,
-            permissions: vec![ou_db_pg::UserPermission::allow("ProjectOwner")],
+            api_key: Some(key.to_string()),
+            permissions: owner,
             ..ToolExecutionContext::default()
         };
 
