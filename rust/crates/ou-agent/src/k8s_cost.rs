@@ -14,9 +14,7 @@ use crate::framework::{
     build_http_client_with_proxy, build_in_cluster_http_client, parse_retry_after, AgentError,
     AgentResult, Collector, CollectorContext, MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
 };
-use crate::health::{
-    CostCorrectionsHealth, CostEngineHealth, CostPrometheusHealth, ScrapeTargetGroup,
-};
+use crate::health::{CostEngineHealth, CostPrometheusHealth, ScrapeTargetGroup};
 use crate::otlp::{compute_retry_delay, gzip_bytes, is_retryable_status};
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
@@ -32,6 +30,7 @@ use tracing::{debug, warn};
 use url::Url;
 
 mod collector;
+mod corrections;
 mod engines;
 mod pricing;
 mod readings;
@@ -58,18 +57,6 @@ pub const MAX_SHIP_BATCH_SIZE: usize = 5000;
 const SENTINEL_NAMES: &[&str] = &["__idle__", "__unallocated__"];
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
-
-/// Ages after window close at which Kubecost billing-reconciled hours are re-read.
-pub const CORRECTION_READ_AGES_MS: &[i64] = &[36 * HOUR_MS, 47 * HOUR_MS, 96 * HOUR_MS];
-
-/// Default Kubecost hourly retention horizon (49h) for prioritizing urgent re-reads.
-pub const KUBECOST_HOURLY_RETENTION_MS: i64 = 49 * HOUR_MS;
-
-/// Grace window past the last read age (6h).
-pub const CORRECTION_GRACE_MS: i64 = 6 * HOUR_MS;
-
-/// Maximum correction re-reads per poller tick.
-pub const CORRECTION_READS_PER_TICK: usize = 12;
 
 /// Default engine HTTP timeout (120 seconds, matching Node `HttpClient.ts:9`).
 pub const COST_ENGINE_HTTP_TIMEOUT: Duration = Duration::from_secs(120);

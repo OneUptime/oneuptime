@@ -79,7 +79,7 @@ pub(super) struct Engine {
     /// Whether the OpenCost that the chart brought prices nothing because of it.
     leaves_bundled_unused: bool,
     /// What it calls this cluster, once its rows have said so.
-    cluster: String,
+    pub(super) cluster: String,
     /// Where its prices come from.
     prices: Prices,
     /// When it said so.
@@ -166,6 +166,11 @@ impl Engine {
             info!(hour_end = %end, ?collected, "the cost engine has not collected all of this hour yet; it is read again at the next look");
         }
         is_whole
+    }
+
+    /// Whether it corrects its prices later with what the cloud's bill says.
+    pub(super) fn reconciles(&self) -> bool {
+        self.prices.source == PriceSource::BillingIntegration
     }
 
     /// `namespace/name` of the Service it was found by, or nothing.
