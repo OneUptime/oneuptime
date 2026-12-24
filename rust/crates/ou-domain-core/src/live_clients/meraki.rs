@@ -1,11 +1,33 @@
 use super::*;
+use crate::cloud_savings::cloud::FailureKind;
+use crate::network_controller::meraki::{
+    encode, query, read_organizations, ListError, ListedOrganization, MerakiBudget, MerakiClient,
+    MerakiEndpoint, MerakiFailure, MerakiList, LIST_PAGE_SIZE,
+};
 
-/// Live `ControllerProber` backed by `reqwest` (Meraki API v1) and `ou_jobs::PgJobQueue`.
+/// Pages of a list that a test reads at most (`TEST_MAX_PAGES`): past them it says "or more".
+const TEST_PAGES: usize = 3;
+/// What a test may ask of Meraki (`TEST_MAX_REQUESTS`), and for how long: a person waits for it,
+/// and what stands before OneUptime may wait a minute at most.
+const TEST_BUDGET: MerakiBudget = MerakiBudget {
+    max_requests: 1 + TEST_PAGES * 2 + 3,
+    max_duration: Duration::from_secs(40),
+};
+
+/// What to do about a failure (`REMEDIATION_KEY` and its neighbours).
+const COPY_THE_KEY_AGAIN: &str = "Copy the key again from the Meraki dashboard (Organization > API & Webhooks > API keys and access), and check the region is the dashboard you sign in to.";
+const TURN_ON_API_ACCESS: &str = "Turn on API access for the organization in the Meraki dashboard (Organization > API & Webhooks), or use the key of an administrator of this organization.";
+const OPEN_THE_WAY_TO_MERAKI: &str = "Check that this OneUptime can reach the Meraki dashboard API over HTTPS (port 443) - a firewall or proxy may be in the way - and try again.";
+const TRY_AGAIN_IN_A_MINUTE: &str =
+    "Other applications are using the organization's API budget right now. Try again in a minute.";
+const USE_AN_ADMINISTRATOR_S_KEY: &str = "A key reads the organizations of the administrator who made it: use the key of an administrator of the organization you want to read.";
+
+/// Live `ControllerProber` backed by the reads' own Meraki client and `ou_jobs::PgJobQueue`.
 #[derive(Debug)]
 pub struct LiveControllerProber {
     pub(super) pool: PgPool,
-    pub(super) http: Result<reqwest::Client, String>,
-    pub(super) meraki_base_url: Option<String>,
+    /// A test's own Meraki, in place of the region's.
+    pub(super) meraki: Option<MerakiEndpoint>,
     pub(super) encryption_secret: Option<String>,
     pub(super) previous_encryption_secret: Option<String>,
 }
@@ -15,19 +37,18 @@ impl LiveControllerProber {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
-            http: build_http_client(),
-            meraki_base_url: None,
+            meraki: None,
             encryption_secret: None,
             previous_encryption_secret: None,
         }
     }
 
-    /// Creates a `LiveControllerProber` pointing at a custom Meraki API base URL (for testing).
-    pub fn with_meraki_base_url(pool: PgPool, meraki_base_url: impl Into<String>) -> Self {
+    /// Creates a `LiveControllerProber` that asks `origin` (`http://127.0.0.1:PORT`), under
+    /// `/api/v1`, in place of Meraki (for testing).
+    pub fn with_meraki_at(pool: PgPool, origin: &str) -> Self {
         Self {
             pool,
-            http: build_http_client(),
-            meraki_base_url: Some(meraki_base_url.into().trim_end_matches('/').to_string()),
+            meraki: Some(MerakiEndpoint::fixed(origin)),
             encryption_secret: None,
             previous_encryption_secret: None,
         }
@@ -179,165 +200,203 @@ impl LiveControllerProber {
     }
 }
 
-struct MerakiOrg {
-    id: String,
-    name: String,
-    api_enabled: bool,
-}
-
-fn parse_meraki_organizations(body: &Value) -> Vec<MerakiOrg> {
-    let raw_orgs = body.as_array().cloned().unwrap_or_default();
-    let mut orgs: Vec<MerakiOrg> = Vec::new();
-    for item in raw_orgs {
-        let id = item
-            .get("id")
-            .and_then(|v| {
-                v.as_str()
-                    .map(str::to_string)
-                    .or_else(|| v.as_i64().map(|n| n.to_string()))
-            })
-            .unwrap_or_default();
-        let id = id.trim().to_string();
-        if id.is_empty() {
-            continue;
-        }
-        let name = item
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&id)
-            .to_string();
-        let api_enabled = item
-            .get("api")
-            .and_then(|a| a.get("enabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        orgs.push(MerakiOrg {
-            id,
-            name,
-            api_enabled,
-        });
+/// `remediationFor`.
+fn remediation_of(kind: FailureKind) -> &'static str {
+    match kind {
+        FailureKind::Authentication => COPY_THE_KEY_AGAIN,
+        FailureKind::Permission | FailureKind::Settings => TURN_ON_API_ACCESS,
+        FailureKind::RateLimited => TRY_AGAIN_IN_A_MINUTE,
+        FailureKind::Unavailable | FailureKind::Other => OPEN_THE_WAY_TO_MERAKI,
     }
-    orgs
 }
 
-struct MerakiOrgProbe<'a> {
-    http: &'a reqwest::Client,
-    base_url: &'a str,
-    api_key: &'a str,
-    allowed_domain: &'a str,
-    override_host: Option<&'a str>,
+/// "1 network", "2 networks", "3000 or more networks".
+fn counted(list: &MerakiList, one: &str) -> String {
+    let count = list.items.len();
+    let more = if list.is_truncated { " or more" } else { "" };
+    let many = if count == 1 { "" } else { "s" };
+    format!("{count}{more} {one}{many}")
+}
+
+/// One test of a connection (`MerakiConnector.testConnection`): what its answer has found so
+/// far.
+struct MerakiTest {
     started: Instant,
+    /// The organizations that the key reads.
+    organizations: Vec<Value>,
+    /// The one whose networks and appliances are read.
+    organization_id: Option<String>,
 }
 
-async fn probe_meraki_organization(
-    probe: &MerakiOrgProbe<'_>,
-    org: &MerakiOrg,
-    listed_orgs: Vec<Value>,
-) -> Value {
-    let encoded_org = percent_encoding::utf8_percent_encode(&org.id, RFC3986_UNRESERVED_PATH_SEG);
-    let networks_url = format!(
-        "{}/organizations/{encoded_org}/networks?perPage=1000",
-        probe.base_url
-    );
-    let network_count = match meraki_count_paginated(
-        probe.http,
-        &networks_url,
-        probe.api_key,
-        probe.allowed_domain,
-        probe.override_host,
-    )
-    .await
-    {
-        Ok(n) => n,
-        Err((err_code, msg)) => {
-            let kind = match err_code {
-                401 | 403 => "permission",
-                429 => "rate-limited",
-                _ => "unavailable",
-            };
-            return json!({
-                "provider": "meraki",
-                "status": "fail",
-                "failureKind": kind,
-                "message": format!("Could not read networks for \"{}\": {msg}", org.name),
-                "organizationId": org.id,
-                "organizations": listed_orgs,
-                "durationMs": elapsed_ms(probe.started),
-            });
+impl MerakiTest {
+    /// Asks for the organizations that the key reads, and for the networks and the appliances of
+    /// the one picked, or of the only one.
+    async fn run(mut self, client: &mut MerakiClient, dashboard_host: &str, picked: &str) -> Value {
+        let list = match client
+            .get_all("/organizations", "list of organizations", 1)
+            .await
+        {
+            Ok(list) => list,
+            Err(ListError::Provider(failure)) if failure.kind == FailureKind::Authentication => {
+                let message =
+                    format!("The Meraki dashboard ({dashboard_host}) did not accept this API key.");
+                return self.failed(failure.kind, &message, COPY_THE_KEY_AGAIN);
+            }
+            Err(stop) => return self.stopped(stop, client.was_rate_limited()),
+        };
+        let organizations = read_organizations(&list.items);
+        self.organizations = organizations
+            .iter()
+            .take(MAX_MERAKI_ORGS_LISTED)
+            .map(|organization| json!({ "id": organization.id, "name": organization.name }))
+            .collect();
+
+        let named = organizations
+            .iter()
+            .find(|organization| organization.id == picked);
+        let organization = match (named, organizations.as_slice()) {
+            (Some(organization), _) => organization,
+            (None, []) => {
+                return self.failed(
+                    FailureKind::Permission,
+                    "This API key can read no Meraki organization.",
+                    USE_AN_ADMINISTRATOR_S_KEY,
+                );
+            }
+            (None, _) if !picked.is_empty() => {
+                return self.failed(
+                    FailureKind::Permission,
+                    &format!("This API key cannot read the organization {picked}."),
+                    TURN_ON_API_ACCESS,
+                );
+            }
+            (None, [only]) => only,
+            (None, several) => {
+                let message = format!(
+                    "The key reads {} organizations. Pick the one to read.",
+                    several.len()
+                );
+                return self.answer("pass", &message, []);
+            }
+        };
+        self.organization_id = Some(organization.id.clone());
+        if !organization.is_api_on {
+            return self.failed(
+                FailureKind::Permission,
+                &format!("API access is turned off for {}.", organization.name),
+                TURN_ON_API_ACCESS,
+            );
         }
-    };
-
-    let appliances_url = format!(
-        "{}/organizations/{encoded_org}/devices?perPage=1000&productTypes[]=appliance",
-        probe.base_url
-    );
-    let appliance_count = match meraki_count_paginated(
-        probe.http,
-        &appliances_url,
-        probe.api_key,
-        probe.allowed_domain,
-        probe.override_host,
-    )
-    .await
-    {
-        Ok(n) => n,
-        Err((err_code, msg)) => {
-            let kind = match err_code {
-                401 | 403 => "permission",
-                429 => "rate-limited",
-                _ => "unavailable",
-            };
-            return json!({
-                "provider": "meraki",
-                "status": "fail",
-                "failureKind": kind,
-                "message": format!("Could not read appliances for \"{}\": {msg}", org.name),
-                "organizationId": org.id,
-                "organizations": listed_orgs,
-                "networkCount": network_count,
-                "durationMs": elapsed_ms(probe.started),
-            });
+        match Self::lists_of(client, organization).await {
+            Ok((networks, appliances)) => self.read(&organization.name, &networks, &appliances),
+            Err(stop) => self.stopped(stop, client.was_rate_limited()),
         }
-    };
+    }
 
-    let (status, message) = if network_count == 0 {
-        (
-            "warn",
-            format!(
-                "Connected to \"{}\" ({} networks, {} appliances). No networks were found yet.",
-                org.name, network_count, appliance_count
-            ),
-        )
-    } else if appliance_count == 0 {
-        (
-            "warn",
-            format!(
-                "Connected to \"{}\" ({} networks, no MX/Z appliances found for traffic usage).",
-                org.name, network_count
-            ),
-        )
-    } else {
-        (
-            "pass",
-            format!(
-                "Connected to \"{}\" ({} networks, {} appliances).",
-                org.name, network_count, appliance_count
-            ),
-        )
-    };
+    /// The organization's networks and its appliances, a few pages of each at most.
+    async fn lists_of(
+        client: &mut MerakiClient,
+        organization: &ListedOrganization,
+    ) -> Result<(MerakiList, MerakiList), ListError> {
+        let path = format!("/organizations/{}", encode(&organization.id));
+        let page_size = LIST_PAGE_SIZE.to_string();
+        let networks = query(&[("perPage", &page_size)]);
+        let networks = client
+            .get_all(
+                &format!("{path}/networks{networks}"),
+                "list of networks",
+                TEST_PAGES,
+            )
+            .await?;
+        let appliances = query(&[("perPage", &page_size), ("productTypes[]", "appliance")]);
+        let appliances = client
+            .get_all(
+                &format!("{path}/devices{appliances}"),
+                "list of appliances",
+                TEST_PAGES,
+            )
+            .await?;
+        Ok((networks, appliances))
+    }
 
-    json!({
-        "provider": "meraki",
-        "status": status,
-        "message": message,
-        "organizations": listed_orgs,
-        "organizationId": org.id,
-        "networkCount": network_count,
-        "applianceCount": appliance_count,
-        "durationMs": elapsed_ms(probe.started),
-    })
+    /// What the key reads in the organization.
+    fn read(self, name: &str, networks: &MerakiList, appliances: &MerakiList) -> Value {
+        let (status, message) = match (networks.items.len(), appliances.items.len()) {
+            (0, _) => (
+                "warn",
+                format!("{name} has no networks yet: there is no traffic to read."),
+            ),
+            (_, 0) => (
+                "warn",
+                format!(
+                    "Reads {} in {name}. It has no MX or Z appliance, so there is no uplink usage: only applications and clients are shown.",
+                    counted(networks, "network")
+                ),
+            ),
+            _ => (
+                "pass",
+                format!(
+                    "Reads {} and {} in {name}.",
+                    counted(networks, "network"),
+                    counted(appliances, "appliance")
+                ),
+            ),
+        };
+        let counts = [
+            ("networkCount", json!(networks.items.len())),
+            ("applianceCount", json!(appliances.items.len())),
+        ];
+        self.answer(status, &message, counts)
+    }
+
+    /// Why Meraki did not answer. A test that ran out of requests or time met a busy Meraki, or a
+    /// slow one.
+    fn stopped(self, stop: ListError, was_rate_limited: bool) -> Value {
+        let failure = match stop {
+            ListError::Provider(failure) => failure,
+            ListError::BudgetSpent if was_rate_limited => MerakiFailure::new(
+                FailureKind::RateLimited,
+                "Meraki asked OneUptime to slow down: the organization's API budget is in use by other applications too.",
+            ),
+            ListError::BudgetSpent => MerakiFailure::new(
+                FailureKind::Unavailable,
+                "Meraki took too long to answer.",
+            ),
+        };
+        self.failed(failure.kind, &failure.message, remediation_of(failure.kind))
+    }
+
+    fn failed(self, kind: FailureKind, message: &str, remediation: &str) -> Value {
+        let why = [
+            ("failureKind", json!(kind.as_str())),
+            ("remediation", json!(remediation)),
+        ];
+        self.answer("fail", message, why)
+    }
+
+    /// The answer (`NetworkControllerTestResult`), with `rest` beside what each one has.
+    fn answer<const N: usize>(
+        self,
+        status: &str,
+        message: &str,
+        rest: [(&str, Value); N],
+    ) -> Value {
+        let mut answer = Map::new();
+        for (name, value) in [
+            ("provider", json!("meraki")),
+            ("status", json!(status)),
+            ("message", json!(message)),
+            ("organizations", Value::Array(self.organizations)),
+            ("durationMs", json!(elapsed_ms(self.started))),
+        ]
+        .into_iter()
+        .chain(self.organization_id.map(|id| ("organizationId", json!(id))))
+        .chain(rest)
+        {
+            answer.insert(name.to_string(), value);
+        }
+        Value::Object(answer)
+    }
 }
 
 #[async_trait]
@@ -405,158 +464,26 @@ impl ControllerProber for LiveControllerProber {
             }));
         }
 
-        let base_url = self
-            .meraki_base_url
-            .as_deref()
-            .unwrap_or(region_spec.api_base_url);
-        let override_host = self
-            .meraki_base_url
-            .as_deref()
-            .and_then(|u| Url::parse(u).ok())
-            .and_then(|u| u.host_str().map(str::to_string));
-
-        let http = match self.http.as_ref() {
-            Ok(client) => client,
-            Err(err) => {
-                return Ok(json!({
-                    "provider": "meraki",
-                    "status": "fail",
-                    "failureKind": "unavailable",
-                    "message": format!("Could not initialize Meraki HTTP client: {err}"),
-                    "organizations": [],
-                    "durationMs": elapsed_ms(started),
-                }));
-            }
-        };
-
-        let orgs_url = format!("{base_url}/organizations");
-        let resp = match meraki_get_following_safe_redirects(
-            http,
-            &orgs_url,
-            &api_key,
-            region_spec.allowed_domain,
-            override_host.as_deref(),
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(msg) => {
-                return Ok(json!({
-                    "provider": "meraki",
-                    "status": "fail",
-                    "failureKind": "unavailable",
-                    "message": format!("Could not reach Meraki API: {msg}"),
-                    "organizations": [],
-                    "durationMs": elapsed_ms(started),
-                }));
-            }
-        };
-
-        let code = resp.status().as_u16();
-        if code == 401 || code == 403 {
-            return Ok(json!({
-                "provider": "meraki",
-                "status": "fail",
-                "failureKind": "authentication",
-                "message": "Meraki rejected the API key. Check that the key is active, has read access, and matches the chosen dashboard region.",
-                "remediation": "Generate or verify the API key in Meraki Dashboard under Organization > API & webhooks, and confirm the dashboard region.",
-                "organizations": [],
-                "durationMs": elapsed_ms(started),
-            }));
-        }
-        if code == 429 {
-            return Ok(json!({
-                "provider": "meraki",
-                "status": "fail",
-                "failureKind": "rate-limited",
-                "message": "Meraki rate-limited the test request. Wait a moment and try again.",
-                "organizations": [],
-                "durationMs": elapsed_ms(started),
-            }));
-        }
-        if !resp.status().is_success() {
-            return Ok(json!({
-                "provider": "meraki",
-                "status": "fail",
-                "failureKind": "unavailable",
-                "message": format!("Meraki API returned HTTP {code}."),
-                "organizations": [],
-                "durationMs": elapsed_ms(started),
-            }));
-        }
-
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        let orgs = parse_meraki_organizations(&body);
-        let listed_orgs: Vec<Value> = orgs
-            .iter()
-            .take(MAX_MERAKI_ORGS_LISTED)
-            .map(|o| json!({ "id": o.id, "name": o.name }))
-            .collect();
-
-        if orgs.is_empty() {
-            return Ok(json!({
-                "provider": "meraki",
-                "status": "fail",
-                "failureKind": "permission",
-                "message": "This API key can read no Meraki organization.",
-                "organizations": [],
-                "durationMs": elapsed_ms(started),
-            }));
-        }
-
-        let requested_org_id = str_field(&merged_config, "organizationId");
-        let picked = if !requested_org_id.is_empty() {
-            match orgs.iter().find(|o| o.id == requested_org_id) {
-                Some(found) => Some(found),
-                None => {
-                    return Ok(json!({
-                        "provider": "meraki",
-                        "status": "fail",
-                        "failureKind": "permission",
-                        "message": format!("This API key cannot read Meraki organization {requested_org_id}."),
-                        "organizations": listed_orgs,
-                        "durationMs": elapsed_ms(started),
-                    }));
-                }
-            }
-        } else if orgs.len() == 1 {
-            Some(&orgs[0])
-        } else {
-            None
-        };
-
-        let Some(org) = picked else {
-            return Ok(json!({
-                "provider": "meraki",
-                "status": "pass",
-                "message": format!("The key reads {} organizations. Pick the one to read.", orgs.len()),
-                "organizations": listed_orgs,
-                "durationMs": elapsed_ms(started),
-            }));
-        };
-
-        if !org.api_enabled {
-            return Ok(json!({
-                "provider": "meraki",
-                "status": "fail",
-                "failureKind": "permission",
-                "message": format!("Dashboard API access is turned off for organization \"{}\".", org.name),
-                "remediation": "Enable Dashboard API access under Organization > Settings in Meraki Dashboard.",
-                "organizationId": org.id,
-                "organizations": listed_orgs,
-                "durationMs": elapsed_ms(started),
-            }));
-        }
-
-        let probe = MerakiOrgProbe {
-            http,
-            base_url,
-            api_key: &api_key,
-            allowed_domain: region_spec.allowed_domain,
-            override_host: override_host.as_deref(),
+        let test = MerakiTest {
             started,
+            organizations: Vec::new(),
+            organization_id: None,
         };
-        Ok(probe_meraki_organization(&probe, org, listed_orgs).await)
+        let endpoint = self
+            .meraki
+            .clone()
+            .unwrap_or_else(|| MerakiEndpoint::of_region(region_spec.key));
+        let mut client = match MerakiClient::new(endpoint, &api_key, TEST_BUDGET) {
+            Ok(client) => client.with_request_timeout(PROBE_TIMEOUT),
+            Err(stop) => return Ok(test.stopped(stop, false)),
+        };
+        Ok(test
+            .run(
+                &mut client,
+                region_spec.dashboard_host,
+                str_field(&merged_config, "organizationId"),
+            )
+            .await)
     }
 
     async fn read_now(&self, project_id: &str, connection_id: &str) -> Result<Value, DomainError> {
@@ -614,100 +541,315 @@ impl ControllerProber for LiveControllerProber {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::extract::Path as AxumPath;
-    use axum::http::StatusCode;
-    use axum::routing::get;
+    use axum::http::{StatusCode, Uri};
+    use axum::response::{IntoResponse, Response};
     use axum::Router;
+    use parking_lot::Mutex;
     use tokio::net::TcpListener;
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    const ORGANIZATIONS: &str = "/api/v1/organizations";
+
+    /// A Meraki of a test's own, and what it was asked.
+    struct FakeMeraki {
+        origin: String,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FakeMeraki {
+        /// `answers` is given what is asked, and how often it was asked before.
+        async fn answering(
+            answers: impl Fn(&str, usize) -> Response + Clone + Send + Sync + 'static,
+        ) -> TestResult<Self> {
+            let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+            let heard = Arc::clone(&asked);
+            let app = Router::new().fallback(move |uri: Uri| {
+                let path = uri.to_string();
+                let mut heard = heard.lock();
+                let before = heard.iter().filter(|other| **other == path).count();
+                let answer = answers(&path, before);
+                heard.push(path);
+                async move { answer }
+            });
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let origin = format!("http://{}", listener.local_addr()?);
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            Ok(Self { origin, asked })
+        }
+
+        /// Tests a new connection to this organization, or to none.
+        async fn tested(&self, organization: &str) -> TestResult<Value> {
+            test_at(&self.origin, organization).await
+        }
+    }
+
+    /// No connection is saved, so nothing is read from the database.
+    async fn test_at(origin: &str, organization: &str) -> TestResult<Value> {
+        let no_database = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/none")?;
+        let new_connection = json!({
+            "config": { "region": "canada", "organizationId": organization },
+            "secrets": { "apiKey": "0123456789abcdef0123456789abcdef01234567" },
+        });
+        Ok(LiveControllerProber::with_meraki_at(no_database, origin)
+            .test_connection(&ConnectionTestContext::default(), &new_connection)
+            .await?)
+    }
+
+    fn list(items: Value) -> Response {
+        items.to_string().into_response()
+    }
+
+    fn refused(status: u16, reason: &str) -> Response {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::IM_A_TEAPOT);
+        (status, json!({ "errors": [reason] }).to_string()).into_response()
+    }
+
+    fn busy(retry_after: &'static str) -> Response {
+        ([("retry-after", retry_after)], refused(429, "Too busy.")).into_response()
+    }
+
+    /// The organization 101, Acme, with two networks and one appliance.
+    fn acme(path: &str) -> Response {
+        list(match path {
+            ORGANIZATIONS => json!([{ "id": "101", "name": "Acme", "api": { "enabled": true } }]),
+            path if path.contains("/101/networks?") => json!([{ "id": "N_1" }, { "id": "N_2" }]),
+            path if path.contains("/101/devices?") => json!([{ "serial": "Q2XX-1" }]),
+            _ => json!([]),
+        })
+    }
 
     #[tokio::test]
-    async fn parse_orgs_and_probe_meraki_organization_cover_all_outcomes() -> TestResult {
-        let parsed = parse_meraki_organizations(&json!([
-            {"id": "101", "name": "Acme Corp", "api": {"enabled": true}},
-            {"id": 202, "name": "", "api": {"enabled": false}},
-            {"id": "   ", "name": "Ignored"}
-        ]));
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].id, "101");
-        assert!(parsed[0].api_enabled);
-        assert_eq!(parsed[1].id, "202");
-        assert_eq!(parsed[1].name, "202");
-        assert!(!parsed[1].api_enabled);
-
-        let app = Router::new()
-            .route(
-                "/organizations/{org}/networks",
-                get(|AxumPath(org): AxumPath<String>| async move {
-                    match org.as_str() {
-                        "org-pass" => (
-                            StatusCode::OK,
-                            json!([{"id": "N1"}, {"id": "N2"}]).to_string(),
-                        ),
-                        "org-nonets" => (StatusCode::OK, json!([]).to_string()),
-                        "org-noapp" => (StatusCode::OK, json!([{"id": "N1"}]).to_string()),
-                        "org-net403" => (StatusCode::FORBIDDEN, "denied".to_string()),
-                        "org-net429" => (StatusCode::TOO_MANY_REQUESTS, "slow down".to_string()),
-                        "org-net500" => (StatusCode::INTERNAL_SERVER_ERROR, "boom".to_string()),
-                        _ => (StatusCode::OK, json!([{"id": "N1"}]).to_string()),
-                    }
-                }),
-            )
-            .route(
-                "/organizations/{org}/devices",
-                get(|AxumPath(org): AxumPath<String>| async move {
-                    match org.as_str() {
-                        "org-pass" => (StatusCode::OK, json!([{"serial": "Q2XX"}]).to_string()),
-                        "org-noapp" | "org-nonets" => (StatusCode::OK, json!([]).to_string()),
-                        "org-app403" => (StatusCode::FORBIDDEN, "no dev".to_string()),
-                        "org-app429" => (StatusCode::TOO_MANY_REQUESTS, "throttled".to_string()),
-                        "org-app500" => (StatusCode::INTERNAL_SERVER_ERROR, "err".to_string()),
-                        _ => (StatusCode::OK, json!([]).to_string()),
-                    }
-                }),
+    async fn a_test_waits_for_a_busy_meraki_and_tries_a_server_error_again() -> TestResult {
+        let busy_once = FakeMeraki::answering(|path, before| match before {
+            0 => busy("0"),
+            _ => acme(path),
+        })
+        .await?;
+        let broken_once = FakeMeraki::answering(|path, before| match (path, before) {
+            (ORGANIZATIONS, 0) => refused(502, "Bad gateway."),
+            _ => acme(path),
+        })
+        .await?;
+        for (meraki, requests) in [(busy_once, 6), (broken_once, 4)] {
+            let answer = meraki.tested("").await?;
+            assert_eq!(answer["status"], "pass", "{answer}");
+            assert_eq!(
+                answer["message"],
+                "Reads 2 networks and 1 appliance in Acme."
             );
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+            assert_eq!(answer["organizationId"], "101");
+            assert_eq!(answer["networkCount"], 2);
+            assert_eq!(answer["applianceCount"], 1);
+            assert_eq!(meraki.asked.lock().len(), requests);
+        }
+        Ok(())
+    }
 
-        let http = build_http_client()?;
-        let base_url = format!("http://{addr}");
-        let host = addr.ip().to_string();
-        let probe = MerakiOrgProbe {
-            http: &http,
-            base_url: &base_url,
-            api_key: "meraki-key",
-            allowed_domain: "meraki.com",
-            override_host: Some(&host),
-            started: Instant::now(),
-        };
+    /// The key is right when Meraki knows it and does not let it in: a new copy does not help.
+    #[tokio::test]
+    async fn a_key_without_access_is_not_called_a_wrong_key() -> TestResult {
+        let closed =
+            FakeMeraki::answering(|_, _| refused(403, "This address is not allowed.")).await?;
+        let answer = closed.tested("101").await?;
+        assert_eq!(answer["status"], "fail");
+        assert_eq!(answer["failureKind"], "permission", "{answer}");
+        assert_eq!(
+            answer["message"],
+            "Meraki answered the list of organizations with HTTP 403: This address is not allowed."
+        );
+        assert_eq!(answer["remediation"], TURN_ON_API_ACCESS);
 
+        let unknown = FakeMeraki::answering(|_, _| refused(401, "Invalid API key")).await?;
+        let answer = unknown.tested("101").await?;
+        assert_eq!(answer["status"], "fail");
+        assert_eq!(answer["failureKind"], "authentication", "{answer}");
+        assert_eq!(
+            answer["message"],
+            "The Meraki dashboard (dashboard.meraki.ca) did not accept this API key."
+        );
+        assert_eq!(answer["remediation"], COPY_THE_KEY_AGAIN);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_failure_says_what_meraki_said_and_what_to_do() -> TestResult {
         let cases = [
-            ("org-pass", "pass", None),
-            ("org-nonets", "warn", None),
-            ("org-noapp", "warn", None),
-            ("org-net403", "fail", Some("permission")),
-            ("org-net429", "fail", Some("rate-limited")),
-            ("org-net500", "fail", Some("unavailable")),
-            ("org-app403", "fail", Some("permission")),
-            ("org-app429", "fail", Some("rate-limited")),
-            ("org-app500", "fail", Some("unavailable")),
+            (
+                ORGANIZATIONS,
+                404,
+                "settings",
+                "list of organizations",
+                TURN_ON_API_ACCESS,
+            ),
+            (
+                "networks",
+                403,
+                "permission",
+                "list of networks",
+                TURN_ON_API_ACCESS,
+            ),
+            (
+                "networks",
+                401,
+                "authentication",
+                "list of networks",
+                COPY_THE_KEY_AGAIN,
+            ),
+            (
+                "devices",
+                400,
+                "other",
+                "list of appliances",
+                OPEN_THE_WAY_TO_MERAKI,
+            ),
+            (
+                "devices",
+                500,
+                "unavailable",
+                "list of appliances",
+                OPEN_THE_WAY_TO_MERAKI,
+            ),
         ];
-        for (id, expected_status, expected_kind) in cases {
-            let org = MerakiOrg {
-                id: id.into(),
-                name: format!("Org {id}"),
-                api_enabled: true,
-            };
-            let out = probe_meraki_organization(&probe, &org, vec![json!({"id": id})]).await;
-            assert_eq!(out["status"], expected_status, "{id}: {out}");
-            if let Some(kind) = expected_kind {
-                assert_eq!(out["failureKind"], kind, "{id}: {out}");
+        for (asked, status, kind, step, remediation) in cases {
+            let meraki = FakeMeraki::answering(move |path, _| {
+                if path.contains(asked) {
+                    refused(status, "Meraki's own reason.")
+                } else {
+                    acme(path)
+                }
+            })
+            .await?;
+            let answer = meraki.tested("101").await?;
+            assert_eq!(answer["status"], "fail");
+            assert_eq!(answer["failureKind"], kind, "{answer}");
+            assert_eq!(
+                answer["message"],
+                format!("Meraki answered the {step} with HTTP {status}: Meraki's own reason.")
+            );
+            assert_eq!(answer["remediation"], remediation);
+            if asked != ORGANIZATIONS {
+                assert_eq!(answer["organizationId"], "101");
+                assert_eq!(
+                    answer["organizations"],
+                    json!([{ "id": "101", "name": "Acme" }])
+                );
             }
         }
+
+        // The wait that Meraki asks for is longer than any, or than a test may take.
+        for wait in ["3600", "55"] {
+            let meraki = FakeMeraki::answering(move |_, _| busy(wait)).await?;
+            let answer = meraki.tested("").await?;
+            assert_eq!(answer["failureKind"], "rate-limited", "{answer}");
+            assert_eq!(answer["remediation"], TRY_AGAIN_IN_A_MINUTE);
+            let message = answer["message"].as_str().unwrap_or("");
+            assert!(
+                message.starts_with("Meraki asked OneUptime to slow down"),
+                "{message}"
+            );
+        }
+
+        // Nobody listens.
+        let nobody = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+        let answer = test_at(&format!("http://{nobody}"), "").await?;
+        assert_eq!(answer["failureKind"], "unavailable", "{answer}");
+        assert_eq!(answer["remediation"], OPEN_THE_WAY_TO_MERAKI);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_test_says_what_the_key_reads() -> TestResult {
+        let meraki = FakeMeraki::answering(|path, _| match path {
+            ORGANIZATIONS => list(json!([
+                { "id": "101", "name": "Acme" },
+                { "id": "102", "name": "No appliance", "api": { "enabled": true } },
+                { "id": "103", "name": "Empty" },
+                { "id": "104", "name": "Closed", "api": { "enabled": false } },
+            ])),
+            path if path.contains("/102/networks?") => list(json!([{ "id": "N_1" }])),
+            path => acme(path),
+        })
+        .await?;
+        let cases = [
+            ("101", "pass", "Reads 2 networks and 1 appliance in Acme."),
+            (
+                "102",
+                "warn",
+                "Reads 1 network in No appliance. It has no MX or Z appliance, so there is no uplink usage: only applications and clients are shown.",
+            ),
+            (
+                "103",
+                "warn",
+                "Empty has no networks yet: there is no traffic to read.",
+            ),
+            ("104", "fail", "API access is turned off for Closed."),
+            ("999", "fail", "This API key cannot read the organization 999."),
+            (
+                "",
+                "pass",
+                "The key reads 4 organizations. Pick the one to read.",
+            ),
+        ];
+        for (organization, status, message) in cases {
+            let answer = meraki.tested(organization).await?;
+            assert_eq!(answer["status"], status, "{answer}");
+            assert_eq!(answer["message"], message);
+            assert_eq!(answer["organizations"].as_array().map(Vec::len), Some(4));
+            if status == "fail" {
+                assert_eq!(answer["failureKind"], "permission");
+                assert_eq!(answer["remediation"], TURN_ON_API_ACCESS);
+            } else {
+                assert_eq!(answer.get("failureKind"), None);
+            }
+        }
+
+        let nothing = FakeMeraki::answering(|_, _| list(json!([]))).await?;
+        let answer = nothing.tested("").await?;
+        assert_eq!(answer["status"], "fail");
+        assert_eq!(answer["failureKind"], "permission");
+        assert_eq!(
+            answer["message"],
+            "This API key can read no Meraki organization."
+        );
+        assert_eq!(answer["remediation"], USE_AN_ADMINISTRATOR_S_KEY);
+        Ok(())
+    }
+
+    /// The networks are behind a redirect, and have a next page after each one.
+    #[tokio::test]
+    async fn a_test_counts_three_pages_of_a_list_and_says_that_there_are_more() -> TestResult {
+        let meraki = FakeMeraki::answering(|path, _| {
+            if path.contains("/101/networks?") {
+                let shard = [("location", "/api/v1/shard?page=1")];
+                return (StatusCode::TEMPORARY_REDIRECT, shard).into_response();
+            }
+            let Some(page) = path
+                .strip_prefix("/api/v1/shard?page=")
+                .and_then(|page| page.parse::<usize>().ok())
+            else {
+                return acme(path);
+            };
+            let next = format!("</api/v1/shard?page={}>; rel=next", page + 1);
+            let networks = json!([{ "id": format!("N_{page}") }, { "id": format!("L_{page}") }]);
+            ([("link", next)], list(networks)).into_response()
+        })
+        .await?;
+        let answer = meraki.tested("101").await?;
+        assert_eq!(answer["status"], "pass", "{answer}");
+        assert_eq!(answer["networkCount"], 6);
+        assert_eq!(
+            answer["message"],
+            "Reads 6 or more networks and 1 appliance in Acme."
+        );
+        assert!(!meraki
+            .asked
+            .lock()
+            .iter()
+            .any(|path| path.ends_with("page=4")));
         Ok(())
     }
 

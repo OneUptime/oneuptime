@@ -563,3 +563,110 @@ async fn device_management_test_succeeds_for_all_four_providers_with_exact_urls(
 
     Ok(())
 }
+
+/// What a test of the connection answers when the service signs OneUptime in and then does not
+/// let it read the devices: `refusal` is the service's own answer to that.
+async fn a_test_without_access(
+    settings: Value,
+    refusal: Value,
+) -> Result<(Value, Vec<String>), DomainError> {
+    let transport = Arc::new(MockDeviceTransport::new(move |request| {
+        if request.url.contains("token") {
+            let token = json!({ "access_token": "token-123", "expires_in": 3600 });
+            return Ok(Answer::new(200, token.to_string()));
+        }
+        Ok(Answer::new(403, refusal.to_string()))
+    }));
+    let answer = test_device_management_connection(
+        None,
+        "11111111-1111-4111-8111-111111111111",
+        &settings,
+        None,
+        None,
+        Arc::clone(&transport) as Arc<dyn Transport>,
+    )
+    .await?;
+    Ok((answer, transport.urls()))
+}
+
+/// Who may not read the devices is told so by the service's name, with its own reason and the
+/// permission that is missing.
+#[tokio::test]
+async fn a_service_that_does_not_give_the_devices_says_which_permission_is_missing(
+) -> Result<(), DomainError> {
+    let cases = [
+        (
+            json!({
+                "provider": "esper",
+                "config": { "tenant": "acme" },
+                "secrets": { "apiKey": "esper-api-key-123456" },
+            }),
+            json!({ "message": "The role may not list devices." }),
+            "The API key's user may not read devices in the Esper tenant acme. Esper answered the user info request with HTTP 403: The role may not list devices.",
+            "Use a key of a user whose Esper role can read devices, groups and apps.",
+        ),
+        (
+            json!({
+                "provider": "intune",
+                "config": {
+                    "tenant": "contoso.onmicrosoft.com",
+                    "cloud": "usgov",
+                    "clientId": "11111111-2222-3333-4444-555555555555",
+                },
+                "secrets": { "clientSecret": "intune-client-secret-999" },
+            }),
+            json!({ "error": { "code": "Forbidden", "message": "Application is not authorized." } }),
+            "The app registration may not read Intune's devices in the tenant contoso.onmicrosoft.com (Microsoft 365 GCC High).",
+            "Give it the application permission DeviceManagementManagedDevices.Read.All on Microsoft Graph, under API permissions, and grant admin consent.",
+        ),
+        (
+            json!({
+                "provider": "workspaceone",
+                "config": {
+                    "tenant": "as1234.awmdm.com",
+                    "authMethod": "oauth",
+                    "region": "emea",
+                    "clientId": "ws1-client",
+                },
+                "secrets": { "clientSecret": "ws1-secret-value-1234" },
+            }),
+            json!({ "message": "The role has no access." }),
+            "Workspace ONE does not let OneUptime read the devices at as1234.awmdm.com.",
+            "Give OneUptime's admin role the permissions API > REST: Devices and Apps, Read, and make the OAuth client at the organization group whose devices it reads.",
+        ),
+        (
+            json!({
+                "provider": "soti",
+                "config": {
+                    "tenant": "acme.mobicontrolcloud.com",
+                    "clientId": "soti-client",
+                    "username": "soti-admin",
+                },
+                "secrets": {
+                    "clientSecret": "soti-client-secret-1234",
+                    "password": "soti-password-1234",
+                },
+            }),
+            json!({ "Message": "The user has no access." }),
+            "The MobiControl user may not read the devices at acme.mobicontrolcloud.com.",
+            "Give it the permissions Web Console Access and View Installed Applications, and View Groups on the device groups to read.",
+        ),
+    ];
+    for (settings, refusal, words, remediation) in cases {
+        let own_reason = refusal
+            .pointer("/error/message")
+            .or_else(|| refusal.get("message"))
+            .or_else(|| refusal.get("Message"))
+            .and_then(Value::as_str)
+            .unwrap_or("no reason")
+            .to_string();
+        let (answer, urls) = a_test_without_access(settings, refusal).await?;
+        assert_eq!(answer["status"], "fail", "{answer}");
+        assert_eq!(answer["failureKind"], "permission", "{answer} {urls:?}");
+        assert_eq!(answer["remediation"], remediation);
+        let message = answer["message"].as_str().unwrap_or("");
+        assert!(message.starts_with(words), "{message}");
+        assert!(message.contains(&own_reason), "{message}");
+    }
+    Ok(())
+}
