@@ -8,7 +8,6 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -729,6 +728,7 @@ async fn submit_reject_public_note_modal(
         PublicNoteApprovalPress {
             workspace,
             chat_user_id: slack_user_id,
+            channel_id: None,
             action_id: SUBMIT_REJECT_PUBLIC_NOTE,
             signed_value,
             reject_reason: reason,
@@ -861,22 +861,19 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
             (raw_action_id, value)
         };
 
-    if let Some(answer) = press_record_move(
-        ctx.state,
-        ctx.pool,
-        ctx.service,
-        ctx.workspace,
-        ctx.slack_user_id,
+    let channel_id = ctx.payload.pointer("/channel/id").and_then(Value::as_str);
+    let on_a_record = RecordPress {
+        workspace: ctx.workspace,
+        chat_user_id: ctx.slack_user_id,
+        channel_id,
         action_id,
-        action_val,
-    )
-    .await
-    {
+        value: action_val,
+    };
+    if let Some(answer) = press_record_move(ctx.state, ctx.pool, ctx.service, on_a_record).await {
         return Some(answer);
     }
 
     if is_remediation_action(action_id) {
-        let channel_id = ctx.payload.pointer("/channel/id").and_then(Value::as_str);
         let thread_ts = ctx
             .payload
             .pointer("/message/thread_ts")
@@ -886,38 +883,13 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
             ctx.pool,
             ctx.workspace,
             ctx.slack_user_id,
+            channel_id,
             action_id,
             action_val,
         )
         .await;
         return match pressed {
-            RemediationPressed::Answer {
-                markdown,
-                project_id,
-                user_id,
-                log_button_action,
-                incident_id,
-                alert_id,
-            } => {
-                if let (Some(pid), Some(uid), Some(action)) =
-                    (project_id, user_id, log_button_action)
-                {
-                    log_remediation_button_press(
-                        ctx.pool,
-                        RemediationButtonPressLog {
-                            project_id: pid,
-                            user_id: uid,
-                            workspace_type: WorkspaceType::Slack,
-                            channel_id,
-                            button_action: action,
-                            incident_id,
-                            alert_id,
-                        },
-                    )
-                    .await;
-                }
-                Some(markdown)
-            }
+            RemediationPressed::Answer { markdown, .. } => Some(markdown),
             RemediationPressed::Dialog { project_id, dialog } => {
                 if let (Some(trigger), Some(bot_token)) = (
                     ctx.trigger_id,
@@ -938,6 +910,7 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
             PlaybookApprovalPress {
                 workspace: ctx.workspace,
                 chat_user_id: ctx.slack_user_id,
+                channel_id,
                 action_id,
                 value: action_val,
                 ticked: &[],
@@ -970,6 +943,7 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
             PublicNoteApprovalPress {
                 workspace: ctx.workspace,
                 chat_user_id: ctx.slack_user_id,
+                channel_id,
                 action_id,
                 signed_value: action_val,
                 reject_reason: None,

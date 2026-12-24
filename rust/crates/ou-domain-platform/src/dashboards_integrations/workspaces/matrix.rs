@@ -546,6 +546,7 @@ async fn execute_matrix_appservice_command(
                     &member,
                     action_id,
                     record_id,
+                    None,
                 )
                 .await
                 {
@@ -565,6 +566,7 @@ async fn execute_matrix_appservice_command(
                     &member,
                     action_id,
                     record_id,
+                    None,
                 )
                 .await
                 {

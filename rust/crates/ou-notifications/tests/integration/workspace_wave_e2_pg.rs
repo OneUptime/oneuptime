@@ -1420,6 +1420,70 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     .await?;
     assert!(published);
     assert_eq!(app_status, "Approved");
+    // Pressed again it decides nothing, and Notification Logs name the press that did (#17478).
+    let r = signed_slack(
+        &app,
+        "/api/slack/actions",
+        "application/json",
+        &approve_payload,
+        113,
+    )
+    .await?;
+    assert!(r.text().contains("already approved"), "got {}", r.text());
+    // Sent for approval once more, it is rejected with the form.
+    sqlx::query(
+        r#"UPDATE "IncidentPublicNote"
+           SET "isPublished" = FALSE, "approvalStatus" = 'WaitingForApproval', approval = $2
+           WHERE _id = $1"#,
+    )
+    .bind(note_id)
+    .bind(json!({
+        "submittedAt": submitted_at,
+        "submittedByUserId": author_id.to_string(),
+        "isEdit": false,
+        "approvals": []
+    }))
+    .execute(&pool)
+    .await?;
+    let reject_payload = json!({
+        "type": "view_submission",
+        "team": { "id": "T_A4_17" },
+        "user": { "id": "U_A4_APPROVER" },
+        "view": {
+            "callback_id": "SubmitRejectPublicNote",
+            "private_metadata": signed_pna,
+            "state": { "values": { "reason": { "reason": { "value": "Name the region." } } } }
+        }
+    })
+    .to_string();
+    let r = signed_slack(
+        &app,
+        "/api/slack/actions",
+        "application/json",
+        &reject_payload,
+        114,
+    )
+    .await?;
+    assert!(r.text().contains("You rejected"), "got {}", r.text());
+    let pressed: Vec<(String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "message", "userId", COALESCE("incidentId", "scheduledMaintenanceId")
+           FROM "WorkspaceNotificationLog" WHERE "actionType" = 'ButtonPressed'
+           ORDER BY "createdAt""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let by_approver = |button: &str, record: Uuid| {
+        let message = format!("User pressed button: {button}");
+        (message, Some(approver_id), Some(record))
+    };
+    assert_eq!(
+        pressed,
+        [
+            by_approver("mark_scheduled_maintenance_as_ongoing", sm_id),
+            by_approver("approve_public_note", inc_id),
+            by_approver("reject_public_note", inc_id),
+        ]
+    );
 
     // 4. `/oneuptime declare Checkout down` with trigger_id opens Declare Incident modal!
     let r = signed_slack(
