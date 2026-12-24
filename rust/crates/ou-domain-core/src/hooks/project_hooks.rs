@@ -672,14 +672,21 @@ impl ModelHooks for ProjectHooks {
         Ok(OnUpdate::new(update_by))
     }
 
-    /// Recharges a low balance as Auto Recharge is turned on or saved again: only now, when the
-    /// caller may write every column of the update (`ProjectService.onUpdatePermitted`), so
-    /// nobody is charged for a save that is refused.
+    /// Keeps who lets OneUptime AI contain on its own, then recharges a low balance as Auto
+    /// Recharge is turned on or saved again: only now, when the caller may write every column of
+    /// the update (`ProjectService.onUpdatePermitted`), and the charge last, so nobody is charged
+    /// for a save that is refused.
     async fn on_update_permitted(
         &self,
         ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
+        crate::project_defaults::keep_who_lets_security_case_ai_contain(
+            ctx.service,
+            ctx.table,
+            update_by,
+        )
+        .await?;
         self.charge_auto_recharge_turned_on(ctx, update_by).await
     }
 
