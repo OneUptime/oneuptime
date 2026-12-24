@@ -106,6 +106,20 @@ fn compiled_options(
 // 1. SQL Sampler (`sql_sampler.rs`): PG, MySQL, SQL Server, limits, TABLESAMPLE
 // ============================================================================
 
+/// The driver keeps each type a server describes inside the one made of it, and lets go of them a
+/// step of the stack for each. This many would end the probe.
+#[tokio::test]
+async fn a_database_that_describes_types_without_end_is_an_error_of_its_scan() -> TestResult {
+    let port = ou_postgres_relay::testing::serve(100_000, None).await?;
+    let server = format!("postgres://reader:secret@127.0.0.1:{port}/shop?sslmode=disable");
+    let options = compiled_options(10, 10, 100_000, Vec::new(), 60);
+    let scanned = sample_database("postgresql", &server, &options).await?;
+    assert!(!scanned.is_complete);
+    let warned = scanned.warnings.join(" ");
+    assert!(warned.contains("more than 100 levels deep"), "{warned}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps() -> TestResult {
     // Identifier quoting & validation

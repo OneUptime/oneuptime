@@ -96,7 +96,8 @@ impl SqlSamplerSession {
                     .map_err(|e| e.to_string())?
                     .application_name(APPLICATION_NAME)
                     .statement_cache_capacity(0);
-                let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, options.connect())
+                let connecting = ou_postgres_relay::connect(&options);
+                let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
                     .await
                     .map_err(|_| "Connecting to PostgreSQL timed out.".to_string())?
                     .map_err(|e| e.to_string())?;

@@ -110,7 +110,7 @@ pub(super) async fn collect_redshift(
         options = options.hostaddr(ip);
     }
 
-    let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, options.connect())
+    let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, ou_postgres_relay::connect(&options))
         .await
         .map_err(|_| "Connecting to Redshift timed out.".to_string())?
         .map_err(|e| SessionError::from(e).to_string())?;

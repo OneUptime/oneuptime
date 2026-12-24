@@ -173,7 +173,8 @@ impl RedshiftCatalog {
         let mut last_error: Option<String> = None;
         for &address in addresses {
             let pinned = options.clone().hostaddr(address);
-            match tokio::time::timeout(CONNECT_TIMEOUT, PgConnection::connect_with(&pinned)).await {
+            let connecting = ou_postgres_relay::connect(&pinned);
+            match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
                 Ok(Ok(mut conn)) => {
                     let set_sql =
                         format!("SET statement_timeout TO {}", STATEMENT_TIMEOUT.as_millis());
@@ -539,6 +540,26 @@ mod tests {
                 "{payload}"
             );
         }
+    }
+
+    /// The driver keeps each type a server describes inside the one made of it, and lets go of
+    /// them a step of the stack for each. This many would end the server.
+    #[test]
+    fn a_redshift_server_that_describes_types_without_end_is_an_error() -> std::io::Result<()> {
+        let refused = ou_testkit::block_on_a_server_thread(|| async {
+            let port = ou_postgres_relay::testing::serve(100_000, None).await?;
+            let mut approved = ApprovedHosts::default();
+            approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
+            let server = format!("redshift://reader:secret@127.0.0.1:{port}/dev?sslmode=disable");
+            let opened = RedshiftCatalog::open(&server, &approved).await;
+            let mut catalog =
+                opened.map_err(|error| std::io::Error::other(error.into_message()))?;
+            let refused = catalog.rows("SELECT price FROM orders", &[]).await.err();
+            Ok::<_, std::io::Error>(refused.map(EngineError::into_message))
+        })??;
+        let refused = refused.unwrap_or_default();
+        assert!(refused.contains("more than 100 levels deep"), "{refused}");
+        Ok(())
     }
 
     #[tokio::test]

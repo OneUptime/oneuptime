@@ -40,6 +40,7 @@ mod merged_exceptions;
 mod metric_catalog;
 mod metric_rows;
 mod metrickit_call_stack;
+mod nested_filters;
 mod node_surfaces;
 mod otlp_codec;
 #[cfg(target_os = "linux")]

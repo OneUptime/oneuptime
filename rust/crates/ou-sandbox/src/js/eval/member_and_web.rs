@@ -602,8 +602,19 @@ pub(super) fn not_a_function(callee: &str) -> SandboxError {
     SandboxError::RuntimeError(format!("TypeError: {callee} is not a function"))
 }
 
+/// How far into an expression an error names it. Each link of a chain
+/// (`a.b.b`, `1 + 1 + 1`) is a level, and a script may be one long chain.
+const MAX_NAMED_LEVELS: usize = 256;
+
 pub(super) fn source_text(expr: &Expr) -> String {
-    if let Some(number) = folded_number(expr) {
+    text_within(expr, MAX_NAMED_LEVELS)
+}
+
+fn text_within(expr: &Expr, levels: usize) -> String {
+    let Some(below) = levels.checked_sub(1) else {
+        return "(intermediate value)".to_string();
+    };
+    if let Some(number) = folded_within(expr, levels) {
         return JsValue::Number(number).to_js_string();
     }
     match expr {
@@ -612,25 +623,29 @@ pub(super) fn source_text(expr: &Expr) -> String {
         Expr::Super => "super".to_string(),
         Expr::Member {
             object, property, ..
-        } => format!("{}.{property}", source_text(object)),
+        } => format!("{}.{property}", text_within(object, below)),
         Expr::Index { object, index, .. } => match index.as_ref() {
-            Expr::String(key) => format!("{}.{key}", source_text(object)),
-            index => format!("{}[{}]", source_text(object), source_text(index)),
+            Expr::String(key) => format!("{}.{key}", text_within(object, below)),
+            index => format!(
+                "{}[{}]",
+                text_within(object, below),
+                text_within(index, below)
+            ),
         },
         Expr::String(text) => format!("\"{text}\""),
         Expr::Bool(value) => value.to_string(),
         Expr::Null => "null".to_string(),
         Expr::Undefined => "undefined".to_string(),
         Expr::RegExp { pattern, flags } => format!("/{pattern}/{flags}"),
-        Expr::Call { callee, .. } => format!("{}(...)", source_text(callee)),
+        Expr::Call { callee, .. } => format!("{}(...)", text_within(callee, below)),
         Expr::Object(entries) if entries.is_empty() => "{}".to_string(),
         Expr::Object(_) => "{(intermediate value)}".to_string(),
         Expr::Binary { op, left, right } => {
             let printed = format!(
                 "({} {} {})",
-                source_text(left),
+                text_within(left, below),
                 op.text(),
-                source_text(right)
+                text_within(right, below)
             );
             if op.negates() {
                 format!("(!{printed})")
@@ -638,12 +653,12 @@ pub(super) fn source_text(expr: &Expr) -> String {
                 printed
             }
         }
-        Expr::Unary { op, expr } => format!("({}{})", op.text(), source_text(expr)),
+        Expr::Unary { op, expr } => format!("({}{})", op.text(), text_within(expr, below)),
         Expr::Sequence(exprs) => format!(
             "({})",
             exprs
                 .iter()
-                .map(source_text)
+                .map(|expr| text_within(expr, below))
                 .collect::<Vec<_>>()
                 .join(" , ")
         ),
@@ -654,8 +669,8 @@ pub(super) fn source_text(expr: &Expr) -> String {
                 .iter()
                 .map(|item| match item {
                     ArrayItem::Hole => String::new(),
-                    ArrayItem::Item(expr) => source_text(expr),
-                    ArrayItem::Spread(expr) => format!("(...{})", source_text(expr)),
+                    ArrayItem::Item(expr) => text_within(expr, below),
+                    ArrayItem::Spread(expr) => format!("(...{})", text_within(expr, below)),
                 })
                 .collect::<Vec<_>>()
                 .join(",")
@@ -667,14 +682,19 @@ pub(super) fn source_text(expr: &Expr) -> String {
 }
 
 pub(super) fn folded_number(expr: &Expr) -> Option<f64> {
+    folded_within(expr, MAX_NAMED_LEVELS)
+}
+
+fn folded_within(expr: &Expr, levels: usize) -> Option<f64> {
+    let below = levels.checked_sub(1)?;
     match expr {
         Expr::Number(number) => Some(*number),
         Expr::Unary {
             op: UnaryOp::Neg,
             expr,
-        } => folded_number(expr).map(|number| -number),
+        } => folded_within(expr, below).map(|number| -number),
         Expr::Binary { op, left, right } => {
-            let (left, right) = (folded_number(left)?, folded_number(right)?);
+            let (left, right) = (folded_within(left, below)?, folded_within(right, below)?);
             match op {
                 BinOp::Add => Some(left + right),
                 BinOp::Sub => Some(left - right),

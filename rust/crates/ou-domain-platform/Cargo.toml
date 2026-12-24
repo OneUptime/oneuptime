@@ -28,7 +28,6 @@ http.workspace = true
 http-body-util.workspace = true
 md-5.workspace = true
 mongodb.workspace = true
-oracledb.workspace = true
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
 ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-base-api.workspace = true
@@ -52,8 +51,11 @@ ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
 ou-message-queues.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-mongodb-relay.workspace = true
 ou-monitor.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
+ou-oracle-reader.workspace = true
+ou-postgres-relay.workspace = true
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
@@ -97,6 +99,8 @@ ou-cache.workspace = true
 ou-domain-platform = { path = ".", features = ["testing"] }
 # A certificate authority of a test's own, trusted by a child process of the test.
 ou-http-kit = { workspace = true, features = ["testing"] }
+ou-mongodb-relay = { workspace = true, features = ["testing"] }
+ou-postgres-relay = { workspace = true, features = ["testing"] }
 ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
