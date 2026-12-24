@@ -13,7 +13,7 @@ use ou_runtime::faults::{essential, keep_running_as, stop_on_panic};
 const CHECK_NOT_READ: &str = "The probe could not read the answer to this check.";
 
 /// What OneUptime was told: what each report is about, and its body.
-type Told = Arc<Mutex<Vec<(&'static str, Value)>>>;
+pub(super) type Told = Arc<Mutex<Vec<(&'static str, Value)>>>;
 
 fn told_of(told: &Told, what: &str) -> Vec<Value> {
     let told = told.lock();
@@ -34,12 +34,12 @@ fn checks_told(told: &Told) -> Vec<Said> {
 }
 
 /// A route that answers with `work`, whenever it is asked.
-fn hands_out(work: Value) -> MethodRouter<Told> {
+pub(super) fn hands_out(work: Value) -> MethodRouter<Told> {
     post(move || async move { Json(work) })
 }
 
 /// A route that keeps what it is told about `what`.
-fn is_told(what: &'static str) -> MethodRouter<Told> {
+pub(super) fn is_told(what: &'static str) -> MethodRouter<Told> {
     post(
         move |State(told): State<Told>, Json(body): Json<Value>| async move {
             told.lock().push((what, body));
