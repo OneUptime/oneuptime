@@ -27,6 +27,7 @@ pub use environment::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use ou_auth::server_sending::{email_config_problem, ServerEmailConfig};
 use ou_delivery_ledger::DeliveryProvider;
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -420,6 +421,58 @@ impl ServerEmailSettingsRead {
         Self {
             settings: saved,
             problem: None,
+        }
+    }
+
+    /// What the server's email goes out through, by the name an administrator knows it by: the
+    /// mail server's host, or the provider's name.
+    pub fn sent_through(&self) -> Option<String> {
+        ServerEmailConfig::from(self.settings.as_ref()?).sent_through()
+    }
+
+    /// What is missing before the server can send email, in the words the Admin Dashboard's
+    /// setup page has for it; `None` when nothing is.
+    pub fn set_up_problem(&self) -> Option<String> {
+        if self.problem.is_some() {
+            return self.problem.clone();
+        }
+        let settings = self.settings.as_ref().map(ServerEmailConfig::from);
+        email_config_problem(&settings.unwrap_or_default())
+    }
+}
+
+impl From<&ServerEmailSettings> for ServerEmailConfig {
+    fn from(settings: &ServerEmailSettings) -> Self {
+        let settings = settings.clone();
+        Self {
+            email_server_type: settings.email_server_type,
+            smtp_transport_type: settings.smtp_transport_type,
+            smtp_auth_type: settings.smtp_auth_type,
+            smtp_host: settings.smtp_host,
+            smtp_port: settings.smtp_port.map(i32::from),
+            smtp_username: settings.smtp_username,
+            smtp_password: settings.smtp_password,
+            smtp_from_email: settings.smtp_from_email,
+            smtp_from_name: settings.smtp_from_name,
+            smtp_client_id: settings.smtp_client_id,
+            smtp_client_secret: settings.smtp_client_secret,
+            smtp_token_url: settings.smtp_token_url,
+            sendgrid_api_key: settings.sendgrid_api_key,
+            sendgrid_from_email: settings.sendgrid_from_email,
+            sendgrid_from_name: settings.sendgrid_from_name,
+            amazon_ses_authentication_type: settings.amazon_ses_authentication_type,
+            amazon_ses_access_key_id: settings.amazon_ses_access_key_id,
+            amazon_ses_secret_access_key: settings.amazon_ses_secret_access_key,
+            amazon_ses_region: settings.amazon_ses_region,
+            amazon_ses_from_email: settings.amazon_ses_from_email,
+            mailgun_api_key: settings.mailgun_api_key,
+            mailgun_domain: settings.mailgun_domain,
+            mailgun_from_email: settings.mailgun_from_email,
+            postmark_server_token: settings.postmark_server_token,
+            postmark_from_email: settings.postmark_from_email,
+            resend_api_key: settings.resend_api_key,
+            resend_from_email: settings.resend_from_email,
+            server_sending_health: None,
         }
     }
 }
