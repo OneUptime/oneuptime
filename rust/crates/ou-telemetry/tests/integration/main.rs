@@ -8,6 +8,7 @@ mod apple_crash_pairs;
 mod apple_crash_report;
 mod apple_symbolication;
 mod auth;
+mod budget_ceiling;
 mod change_detection;
 mod container_stats_percent_unit;
 mod correlation;
