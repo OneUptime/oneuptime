@@ -1608,6 +1608,18 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     .fetch_one(&pool)
     .await?;
     assert_eq!(linked_task, Some(task_uuid));
+    let in_feed: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "incidentFeedEventType", "feedInfoInMarkdown" FROM "IncidentFeed"
+           WHERE "incidentId" = $1"#,
+    )
+    .bind(Uuid::parse_str(INC_1)?)
+    .fetch_all(&pool)
+    .await?;
+    let asked = "🤖 Asked OneUptime AI to open a pull request for the action item **Add connection pool timeout**, in **Backend**.";
+    assert!(
+        in_feed.contains(&("PostmortemNote".to_string(), asked.to_string())),
+        "{in_feed:?}"
+    );
 
     // Starting a second task while the first is still Queued -> Conflict.
     let dup = provider

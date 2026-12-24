@@ -21,8 +21,8 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
-    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserPermission,
-    UserTenantAccessPermission,
+    PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor, UpdateBy, UserPermission,
+    UserTenantAccessPermission, WorkflowRunAsAudit,
 };
 use ou_domain_incidents::hooks::{
     register_model_hooks, IncidentsHookDeps, STATE_CHANGED_BY_EPISODE,
@@ -2099,6 +2099,186 @@ async fn a_state_change_does_not_put_off_a_reminder() -> TestResult {
         let reopened = reopened.ok_or("a record that is open again is reminded of again")?;
         let after = reopened - Utc::now() - Duration::minutes(60);
         assert_eq!(after.num_minutes(), 0, "{record}");
+    }
+    Ok(())
+}
+
+/// A new, changed or deleted reminder rule reaches every open record, however many are open:
+/// the older ones are those somebody should be reminded of.
+#[test]
+fn a_reminder_rule_reaches_every_open_record_pg() -> TestResult {
+    on_a_deep_stack(a_reminder_rule_reaches_every_open_record)
+}
+
+async fn a_reminder_rule_reaches_every_open_record() -> TestResult {
+    const OPEN: i64 = 1_005;
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let p = seed_project(&pool).await?;
+    let service = build_service(&pool)?;
+    let root = InteractionProps::root();
+    for (record, state, severity, insert) in [
+        (
+            "Incident",
+            p.inc_created,
+            Some(p.sev_high),
+            r#"INSERT INTO "Incident" ("version", "projectId", "title", "slug",
+                   "currentIncidentStateId", "incidentSeverityId", "createdAt")
+               SELECT 1, $1, 'Number ' || n, 'number-' || n, $2, $3, NOW() - MAKE_INTERVAL(mins => n)
+               FROM generate_series(1, $4::int) n"#,
+        ),
+        (
+            "Alert",
+            p.alert_created,
+            Some(p.alert_sev_high),
+            r#"INSERT INTO "Alert" ("version", "projectId", "title",
+                   "currentAlertStateId", "alertSeverityId", "createdAt")
+               SELECT 1, $1, 'Number ' || n, $2, $3, NOW() - MAKE_INTERVAL(mins => n)
+               FROM generate_series(1, $4::int) n"#,
+        ),
+        (
+            "ScheduledMaintenance",
+            p.maint_ongoing,
+            None,
+            r#"INSERT INTO "ScheduledMaintenance" ("version", "projectId", "title", "slug",
+                   "currentScheduledMaintenanceStateId", "createdByUserId", "startsAt", "endsAt")
+               SELECT 1, $1, 'Number ' || n, 'number-' || n, $2, $3,
+                      NOW() - INTERVAL '1 hour', NOW() + INTERVAL '1 day'
+               FROM generate_series(1, $4::int) n"#,
+        ),
+    ] {
+        sqlx::query(insert)
+            .bind(p.project_id)
+            .bind(state)
+            .bind(severity)
+            .bind(OPEN)
+            .execute(&pool)
+            .await?;
+        let next = r#""nextReminderNotificationAt""#;
+        let how_many = async |condition: &str| -> TestResult<i64> {
+            Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT COUNT(*) FROM "{record}" WHERE {next} {condition}"#
+            )))
+            .fetch_one(&pool)
+            .await?)
+        };
+
+        let rules = table(&format!("{record}ReminderRule"))?;
+        let rule = service
+            .create(
+                rules,
+                obj(json!({
+                    "projectId": p.project_id,
+                    "name": "Hourly",
+                    "reminderIntervalInMinutes": 60,
+                    "isEnabled": true,
+                })),
+                &root,
+                Vec::new(),
+            )
+            .await?;
+        let rule = id_of(&rule.record)?;
+        let hourly = how_many("< NOW() + INTERVAL '1 hour'").await?;
+        assert_eq!(hourly, OPEN, "{record}");
+
+        let twice_a_day = obj(json!({ "reminderIntervalInMinutes": 720 }));
+        service
+            .update_by(rules, UpdateBy::by_id(rule, twice_a_day, root.clone()))
+            .await?;
+        let twice_a_day = how_many("> NOW() + INTERVAL '10 hours'").await?;
+        assert_eq!(twice_a_day, OPEN, "{record}");
+
+        service
+            .delete_by(rules, DeleteBy::by_id(rule, root.clone()))
+            .await?;
+        let never = how_many("IS NULL").await?;
+        assert_eq!(never, OPEN, "{record}");
+    }
+    Ok(())
+}
+
+/// The audit entry of an incident or alert that a workflow moved says what the workflow ran as,
+/// and who gave it that, as the entry of the new line in its timeline does.
+#[test]
+fn a_record_a_workflow_moves_is_audited_with_what_it_ran_as_pg() -> TestResult {
+    on_a_deep_stack(a_record_a_workflow_moves_is_audited_with_what_it_ran_as)
+}
+
+async fn a_record_a_workflow_moves_is_audited_with_what_it_ran_as() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let p = seed_project(&pool).await?;
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: all_hooks(&pool)?,
+            audit_emitter: Some(audit.clone()),
+            encryption_secret: "wave4-test-secret".to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let ran_as = WorkflowRunAsAudit {
+        run_as: "CustomRole".to_string(),
+        custom_role_name: Some("Project Admin".to_string()),
+        given_by_user_id: Some(p.user_a.to_string()),
+        given_by_api_key_id: None,
+        given_by_name: Some("Alice".to_string()),
+    };
+    let workflow = InteractionProps {
+        workflow_id: Some(Uuid::new_v4().to_string()),
+        workflow_name: Some("Close what is old".to_string()),
+        workflow_run_as_audit: Some(ran_as.clone()),
+        ..InteractionProps::root()
+    };
+    let create = async |name: &str, data: Value, props: &InteractionProps| -> TestResult<Uuid> {
+        let mut data = obj(data);
+        data.insert("projectId".to_string(), json!(p.project_id));
+        let created = service
+            .create(table(name)?, data, props, Vec::new())
+            .await?;
+        id_of(&created.record)
+    };
+    for (record, severity, record_key, state_key, state) in [
+        (
+            "Incident",
+            json!({ "incidentSeverityId": p.sev_high }),
+            "incidentId",
+            "incidentStateId",
+            p.inc_ack,
+        ),
+        (
+            "Alert",
+            json!({ "alertSeverityId": p.alert_sev_high }),
+            "alertId",
+            "alertStateId",
+            p.alert_ack,
+        ),
+    ] {
+        let mut data = obj(severity);
+        data.insert("title".to_string(), json!("Disk is full"));
+        let id = create(record, Value::Object(data), &InteractionProps::root()).await?;
+        let earlier = audit.updates().len();
+        let moved = json!({ record_key: id, state_key: state });
+        create(&format!("{record}StateTimeline"), moved, &workflow).await?;
+        let state_column = format!("current{record}StateId");
+        let entries: Vec<_> = audit
+            .updates()
+            .into_iter()
+            .skip(earlier)
+            .filter(|update| {
+                update.event.table_name == record && update.after.contains_key(&state_column)
+            })
+            .map(|update| {
+                (
+                    update.event.workflow_name,
+                    update.event.workflow_run_as_audit,
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [(Some("Close what is old".to_string()), Some(ran_as.clone()))],
+            "{record}"
+        );
     }
     Ok(())
 }

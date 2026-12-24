@@ -962,12 +962,9 @@ pub async fn refresh_open_records_for_reminder_rule(
     project_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<usize, DomainError> {
-    let record_ids: Vec<Uuid> = match kind {
+    let (table_name, state_col, open_state_ids) = match kind {
         ReminderRecordKind::Incident | ReminderRecordKind::Alert => {
             let (table_name, state_col, state_table) = match kind {
-                ReminderRecordKind::Incident => {
-                    ("Incident", "currentIncidentStateId", "IncidentState")
-                }
                 ReminderRecordKind::Alert => ("Alert", "currentAlertStateId", "AlertState"),
                 _ => ("Incident", "currentIncidentStateId", "IncidentState"),
             };
@@ -977,29 +974,12 @@ pub async fn refresh_open_records_for_reminder_rule(
                 .filter(|s| !is_resolved_among(&states, &s.id))
                 .filter_map(|s| Uuid::parse_str(&s.id).ok())
                 .collect();
-            if open_state_ids.is_empty() {
-                Vec::new()
-            } else {
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    r#"SELECT "_id"
-                       FROM "{table_name}"
-                       WHERE "projectId" = $1
-                         AND "deletedAt" IS NULL
-                         AND "{state_col}" = ANY($2)
-                       ORDER BY "createdAt" DESC
-                       LIMIT 1000"#
-                )))
-                .bind(project_id)
-                .bind(&open_state_ids)
-                .fetch_all(pool)
-                .await
-                .map_err(|e| pg_failed("refresh_open_records", e))?
-            }
+            (table_name, state_col, open_state_ids)
         }
         ReminderRecordKind::ScheduledMaintenance => {
             let states = load_maintenance_states(pool, project_id).await?;
             let resolved_ord = states.iter().find(|s| s.is_resolved).map(|s| s.order);
-            let open_state_ids: Vec<Uuid> = states
+            let open_state_ids = states
                 .iter()
                 .filter(|s| match resolved_ord {
                     Some(ord) => s.order < ord,
@@ -1007,26 +987,24 @@ pub async fn refresh_open_records_for_reminder_rule(
                 })
                 .map(|s| s.id)
                 .collect();
-            if open_state_ids.is_empty() {
-                Vec::new()
-            } else {
-                sqlx::query_scalar(
-                    r#"SELECT "_id"
-                       FROM "ScheduledMaintenance"
-                       WHERE "projectId" = $1
-                         AND "deletedAt" IS NULL
-                         AND "currentScheduledMaintenanceStateId" = ANY($2)
-                       ORDER BY "createdAt" DESC
-                       LIMIT 1000"#,
-                )
-                .bind(project_id)
-                .bind(&open_state_ids)
-                .fetch_all(pool)
-                .await
-                .map_err(|e| pg_failed("refresh_open_maint_records", e))?
-            }
+            (
+                "ScheduledMaintenance",
+                "currentScheduledMaintenanceStateId",
+                open_state_ids,
+            )
         }
     };
+    let record_ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id" FROM "{table_name}"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "{state_col}" = ANY($2)
+           ORDER BY "createdAt" DESC
+           LIMIT {LIMIT_MAX}"#
+    )))
+    .bind(project_id)
+    .bind(&open_state_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed("refresh_open_records", e))?;
 
     let mut refreshed = 0usize;
     for rec_id in record_ids {
