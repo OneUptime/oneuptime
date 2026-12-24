@@ -682,24 +682,35 @@ impl BaseModelStore for PgBaseModelStore {
         table_name: &str,
         principal: &RunPrincipal,
         query: &Map<String, Value>,
+        skip: usize,
         limit: usize,
     ) -> Result<usize, WorkflowError> {
         let table = table_of(table_name)?;
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Delete, &grant)?;
-        let ids = self.reachable_ids(table, &props, query, limit).await?;
-        if ids.is_empty() {
-            return Ok(0);
-        }
-        let count = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-        let mut delete = DeleteBy::new(by_ids(ids), props);
-        delete.limit = count;
+        let mut delete = DeleteBy::new(query.clone(), props);
+        delete.skip = u64::try_from(skip).unwrap_or(u64::MAX);
+        delete.limit = u32::try_from(limit).unwrap_or(u32::MAX);
         let deleted = self
             .service
             .delete_by(table, delete)
             .await
             .map_err(stored)?;
         Ok(usize::try_from(deleted).unwrap_or(usize::MAX))
+    }
+
+    async fn count_kept_on_delete(
+        &self,
+        table_name: &str,
+        principal: &RunPrincipal,
+        query: &Map<String, Value>,
+    ) -> Result<u64, WorkflowError> {
+        let table = table_of(table_name)?;
+        let (_, props) = Self::caller(principal)?;
+        self.service
+            .count_rows_kept_on_delete(table, query.clone(), &props)
+            .await
+            .map_err(stored)
     }
 
     async fn list_project_incident_severities(
