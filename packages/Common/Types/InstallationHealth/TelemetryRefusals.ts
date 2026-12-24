@@ -1,8 +1,6 @@
 import { translationKey } from "../Translator";
 import {
-  TelemetryIngestRefusalSignal,
   TelemetryIngestRefusals,
-  TelemetryIngestRefusedProject,
   TelemetryIngestRefusingAll,
   TelemetryIngestRefusingAllForWal,
   TelemetryIngestWalRefusedProject,
@@ -11,28 +9,22 @@ import {
 /*
  * WHAT ONEUPTIME HEALTH SAYS OF THE TELEMETRY ONEUPTIME REFUSES (#12764).
  *
- * The processes that take telemetry refuse it for the telemetry queue's
- * sake (TelemetryIngestShedding): one project's signal once too many of its
- * batches wait, and every project's while the Valkey that holds the queue
- * is past TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory. The
- * senders retry, so the data arrives late, or never once their own retries
- * run out - and a project owner whose logs stopped found Health saying all
- * was well. Now each refusal is a finding (InstallationHealth's
- * telemetryRefusedFindings), from what the processes say they refuse
- * (TelemetryIngestRefusals) and from Health's own reading of that Valkey's
- * memory:
+ * The processes that take telemetry refuse every project's while Valkey is
+ * past TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory
+ * (TelemetryIngestShedding). The senders retry, so the data arrives late, or
+ * never once their own retries run out - and a project owner whose logs
+ * stopped found Health saying all was well. Now each refusal is a finding
+ * (InstallationHealth's telemetryRefusedFindings), from what the processes
+ * say they refuse (TelemetryIngestRefusals) and from Health's own reading of
+ * Valkey's memory:
  *
  *   - telemetry-refused-all, something to fix: every project's telemetry
- *     is refused;
- *   - telemetry-refused-project-<project>-<signal>, worth a look: one
- *     project's signal is refused while every other project is taken. One
- *     a refused signal, however many processes refuse it, for the
- *     TELEMETRY_REFUSED_LISTED_PROJECTS projects with the most waiting; one
- *     more finding counts the rest.
+ *     is refused.
  *
- * This release refuses for a reason of its own too (#15526), its telemetry
- * buffer on disk, with findings of their own, as Node's words speak of
- * Valkey and the queue:
+ * Telemetry waits in no queue any more, so no project is refused for what it
+ * has waiting in one, and no finding says so (#17625). This release refuses
+ * for a reason of its own (#15526), its telemetry buffer on disk, with
+ * findings of their own:
  *
  *   - telemetry-refused-buffer, something to fix: every project's telemetry
  *     is refused on the hosts whose processes' telemetry buffer on disk is
@@ -63,59 +55,6 @@ export const getTelemetryRefusedProjectPath: (projectId: string) => string = (
   projectId: string,
 ): string => {
   return `${TELEMETRY_REFUSED_PROJECTS_PATH}/${projectId}/ingestion-budgets`;
-};
-
-/*
- * How many of a project's batches of a signal wait, the signal named in the
- * reader's language: "12000 batches of logs".
- */
-export const TELEMETRY_REFUSED_BATCHES: Readonly<
-  Record<TelemetryIngestRefusalSignal, Readonly<{ one: string; other: string }>>
-> = {
-  [TelemetryIngestRefusalSignal.Logs]: {
-    one: translationKey("{{count}} batch of logs"),
-    other: translationKey("{{count}} batches of logs"),
-  },
-  [TelemetryIngestRefusalSignal.Traces]: {
-    one: translationKey("{{count}} batch of traces"),
-    other: translationKey("{{count}} batches of traces"),
-  },
-  [TelemetryIngestRefusalSignal.Metrics]: {
-    one: translationKey("{{count}} batch of metrics"),
-    other: translationKey("{{count}} batches of metrics"),
-  },
-  [TelemetryIngestRefusalSignal.Profiles]: {
-    one: translationKey("{{count}} batch of profiles"),
-    other: translationKey("{{count}} batches of profiles"),
-  },
-  [TelemetryIngestRefusalSignal.SecurityEvents]: {
-    one: translationKey("{{count}} batch of security events"),
-    other: translationKey("{{count}} batches of security events"),
-  },
-  [TelemetryIngestRefusalSignal.SessionReplay]: {
-    one: translationKey("{{count}} batch of session replays"),
-    other: translationKey("{{count}} batches of session replays"),
-  },
-  [TelemetryIngestRefusalSignal.ProductAnalyticsEvents]: {
-    one: translationKey("{{count}} batch of product analytics events"),
-    other: translationKey("{{count}} batches of product analytics events"),
-  },
-  [TelemetryIngestRefusalSignal.KubernetesCost]: {
-    one: translationKey("{{count}} batch of Kubernetes cost reports"),
-    other: translationKey("{{count}} batches of Kubernetes cost reports"),
-  },
-};
-
-/*
- * How many batches of one kind a project may have waiting
- * (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT), in the reader's digits.
- */
-export const TELEMETRY_REFUSED_LIMIT: Readonly<{
-  one: string;
-  other: string;
-}> = {
-  one: translationKey("{{count}} batch"),
-  other: translationKey("{{count}} batches"),
 };
 
 // How many more projects are refused than are named.
@@ -309,39 +248,6 @@ export default class TelemetryRefusalsUtil {
     }
 
     return null;
-  }
-
-  /*
-   * The refused projects' signals to name one finding each: every refused
-   * signal of the TELEMETRY_REFUSED_LISTED_PROJECTS projects with the most
-   * waiting, the most first, and how many more projects are refused.
-   */
-  public static getListedProjects(refusals: TelemetryIngestRefusals): {
-    listed: Array<TelemetryIngestRefusedProject>;
-    moreProjects: number;
-  } {
-    const projectIds: Array<string> = [];
-
-    // `projects` is the most waiting first, so each project's first is its most.
-    for (const project of refusals.projects) {
-      if (!projectIds.includes(project.projectId)) {
-        projectIds.push(project.projectId);
-      }
-    }
-
-    const listedIds: Array<string> = projectIds.slice(
-      0,
-      TELEMETRY_REFUSED_LISTED_PROJECTS,
-    );
-
-    return {
-      listed: refusals.projects.filter(
-        (project: TelemetryIngestRefusedProject): boolean => {
-          return listedIds.includes(project.projectId);
-        },
-      ),
-      moreProjects: projectIds.length - listedIds.length,
-    };
   }
 
   /*

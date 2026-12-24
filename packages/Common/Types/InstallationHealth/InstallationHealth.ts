@@ -66,8 +66,6 @@ import {
   describeLostQueueJobs,
 } from "../Telemetry/TelemetryIngestLossReason";
 import TelemetryRefusalsUtil, {
-  TELEMETRY_REFUSED_BATCHES,
-  TELEMETRY_REFUSED_LIMIT,
   TELEMETRY_REFUSED_MORE_PROJECTS,
   TELEMETRY_REFUSED_PROJECTS_PATH,
   TelemetryRefusedAllVerdict,
@@ -77,7 +75,6 @@ import TelemetryRefusalsUtil, {
 } from "./TelemetryRefusals";
 import {
   TelemetryIngestRefusals,
-  TelemetryIngestRefusedProject,
   TelemetryIngestWalRefusedProject,
 } from "../Telemetry/TelemetryIngestRefusals";
 import ClockSkewUtil, {
@@ -605,15 +602,10 @@ export enum InstallationHealthFindingId {
   // The record of both could not be read, so neither was checked.
   ReceivingUnchecked = "receiving-unchecked",
   /*
-   * Telemetry OneUptime refuses now for the telemetry queue's sake (#12764,
-   * TelemetryRefusals): every project's while the Valkey that holds the
-   * queue is too full; one project's signal while too much of it waits -
-   * "telemetry-refused-project-<project id>-<signal>", one finding a
-   * refused signal - and how many more projects are refused than are named.
+   * Telemetry OneUptime refuses now (#12764, TelemetryRefusals): every
+   * project's while Valkey is too full.
    */
   TelemetryRefusedAll = "telemetry-refused-all",
-  TelemetryRefusedProject = "telemetry-refused-project",
-  TelemetryRefusedMoreProjects = "telemetry-refused-more-projects",
   // What the processes that take telemetry refuse could not be read.
   TelemetryRefusedUnchecked = "telemetry-refused-unchecked",
   /*
@@ -2304,32 +2296,6 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
         "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or raise the maxmemory of an external Valkey. OneUptime keeps no telemetry and no background jobs there, so find what fills it, such as another program that uses the same Valkey.",
       ),
     },
-  },
-  // One a refused project's signal, naming the project and the signal.
-  [InstallationHealthFindingId.TelemetryRefusedProject]: {
-    title: translationKey("A project's telemetry refused"),
-    guide: ONEUPTIME_HEALTH_GUIDES.telemetryRefused,
-    words: translationKey(
-      "OneUptime is refusing telemetry from {{project}}: about {{batches}} wait in the telemetry queue, more than the {{limit}} a project may have waiting of one kind (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT). Only that kind is refused: its senders are told to retry later, and every other project is taken as before.",
-    ),
-    fix: translationKey(
-      "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the workers are behind: give them more CPU and memory, or more replicas. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in config.env, or telemetry.projectQueueLimit on Kubernetes.",
-    ),
-    fixOn: {
-      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
-        "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the app, which works the queues, is behind: give its server more CPU and memory. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
-      ),
-    },
-  },
-  [InstallationHealthFindingId.TelemetryRefusedMoreProjects]: {
-    title: translationKey("A project's telemetry refused"),
-    guide: ONEUPTIME_HEALTH_GUIDES.telemetryRefused,
-    words: translationKey(
-      "OneUptime is also refusing telemetry from {{projects}}, each because too much of one kind of its telemetry waits in the telemetry queue.",
-    ),
-    fix: translationKey(
-      "Find each in Projects: its Ingestion Budgets page shows what was refused in the past day.",
-    ),
   },
   [InstallationHealthFindingId.TelemetryRefusedUnchecked]: {
     title: translationKey("Telemetry refusals"),
@@ -9634,20 +9600,16 @@ export default class InstallationHealthUtil {
   }
 
   /*
-   * The telemetry OneUptime refuses now for the telemetry queue's sake
-   * (#12764). Every project's, while the Valkey that holds the queue is at
-   * TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory or above:
-   * something to fix, from what the processes that take telemetry say or
-   * from Health's own reading of that Valkey. Then each refused project's
-   * signal, worth a look, naming the project, the signal, about how many of
-   * its batches wait and the limit - one finding however many processes
-   * refuse it, for the TELEMETRY_REFUSED_LISTED_PROJECTS projects with the
-   * most waiting, and one more counting the rest. This release's own
+   * The telemetry OneUptime refuses now (#12764). Every project's, while
+   * Valkey is at TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its memory
+   * or above: something to fix, from what the processes that take telemetry
+   * say or from Health's own reading of that Valkey. This release's own
    * (#15526): every project's on the hosts whose processes' buffer on disk
    * is nearly full, something to fix; each project holding most of a
-   * half-full buffer, worth a look, the largest share first, and one more
-   * counting those past the named. What the processes say that could not be
-   * read is said, never "nothing refused".
+   * half-full buffer, worth a look, the largest share first, for the
+   * TELEMETRY_REFUSED_LISTED_PROJECTS with the most, and one more counting
+   * the rest. What the processes say that could not be read is said, never
+   * "nothing refused".
    */
   public static telemetryRefusedFindings(
     facts: InstallationHealthFacts,
@@ -9721,58 +9683,6 @@ export default class InstallationHealthUtil {
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.clickhouse,
           // The standalone quickstart's own fix (#13059).
           installKind: facts.installKind,
-        }),
-      );
-    }
-
-    const projects: {
-      listed: Array<TelemetryIngestRefusedProject>;
-      moreProjects: number;
-    } = TelemetryRefusalsUtil.getListedProjects(refusals);
-    const projectWords: { title: string; words: string; fix: string } =
-      INSTALLATION_HEALTH_WORDS[
-        InstallationHealthFindingId.TelemetryRefusedProject
-      ];
-
-    for (const project of projects.listed) {
-      findings.push(
-        InstallationHealthUtil.finding({
-          id: `${InstallationHealthFindingId.TelemetryRefusedProject}-${project.projectId}-${project.signal}`,
-          level: InstallationHealthLevel.Warn,
-          title: projectWords.title,
-          words: projectWords.words,
-          fix: InstallationHealthUtil.getFix(
-            InstallationHealthFindingId.TelemetryRefusedProject,
-            facts.installKind,
-          ),
-          values: { project: project.projectName || project.projectId },
-          plurals: {
-            batches: {
-              count: project.estimatedQueuedBatches,
-              ...TELEMETRY_REFUSED_BATCHES[project.signal],
-            },
-            limit: {
-              count: project.projectQueueLimit,
-              ...TELEMETRY_REFUSED_LIMIT,
-            },
-          },
-          adminPath: getTelemetryRefusedProjectPath(project.projectId),
-        }),
-      );
-    }
-
-    if (projects.moreProjects > 0) {
-      findings.push(
-        InstallationHealthUtil.ofCatalogue({
-          id: InstallationHealthFindingId.TelemetryRefusedMoreProjects,
-          level: InstallationHealthLevel.Warn,
-          plurals: {
-            projects: {
-              count: projects.moreProjects,
-              ...TELEMETRY_REFUSED_MORE_PROJECTS,
-            },
-          },
-          adminPath: TELEMETRY_REFUSED_PROJECTS_PATH,
         }),
       );
     }

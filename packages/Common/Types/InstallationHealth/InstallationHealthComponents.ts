@@ -196,11 +196,6 @@ export const INSTALLATION_HEALTH_FINDING_COMPONENTS: Readonly<
   // Every project refused: the queue's Valkey is out of memory.
   [InstallationHealthFindingId.TelemetryRefusedAll]:
     InstallationHealthComponent.Valkey,
-  // A project with too much waiting in the telemetry queue.
-  [InstallationHealthFindingId.TelemetryRefusedProject]:
-    InstallationHealthComponent.BackgroundQueues,
-  [InstallationHealthFindingId.TelemetryRefusedMoreProjects]:
-    InstallationHealthComponent.BackgroundQueues,
   [InstallationHealthFindingId.TelemetryRefusedUnchecked]:
     InstallationHealthComponent.BackgroundQueues,
   // The processes' own telemetry buffer on disk, and the projects filling it.

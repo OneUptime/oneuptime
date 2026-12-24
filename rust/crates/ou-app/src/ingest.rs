@@ -102,8 +102,7 @@ use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
     PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedder,
     QueueShedderSettings, ScrubRuleStore, SystemClock, TelemetryIngestionSwitch,
-    ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig, DEFAULT_PROJECT_QUEUE_LIMIT,
-    DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
+    ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
 };
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -287,14 +286,6 @@ pub(crate) fn telemetry_ingestion_disabled(env: &EnvSource) -> bool {
 
 fn queue_shedder_settings(env: &EnvSource) -> QueueShedderSettings {
     let mut warnings = Vec::new();
-    let project_queue_limit = u64::try_from(env.parse_int(
-        "TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT",
-        i64::try_from(DEFAULT_PROJECT_QUEUE_LIMIT).unwrap_or(i64::MAX),
-        Some(0),
-        None,
-        &mut warnings,
-    ))
-    .unwrap_or(DEFAULT_PROJECT_QUEUE_LIMIT);
     let valkey_memory_limit_percent = u64::try_from(env.parse_int(
         "TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT",
         i64::try_from(DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT).unwrap_or(85),
@@ -307,7 +298,6 @@ fn queue_shedder_settings(env: &EnvSource) -> QueueShedderSettings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     QueueShedderSettings {
-        project_queue_limit,
         valkey_memory_limit_percent,
         ..QueueShedderSettings::default()
     }
@@ -1152,7 +1142,6 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     let queue_shedder: Arc<dyn QueueShedder> = match context.otlp {
         Some(runtime) => Arc::clone(&runtime.shedder) as Arc<dyn QueueShedder>,
         None => Arc::new(ValkeyQueueShedder::new(
-            Some(context.datastores.postgres.clone()),
             context
                 .datastores
                 .cache

@@ -681,6 +681,19 @@ fn settings_names_values_agreement_and_dns_findings_cover_all_branches() -> Test
         2
     );
 
+    // A project's limit in the telemetry queue (#17625): said with a number of one's own, not with the shipped one.
+    let of_limit = |limit: &str| {
+        let settings = format!("TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT={limit}\n");
+        setting_name_findings(&Settings::parse(&settings), Some(&known))
+    };
+    let own = of_limit("25000");
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].id.as_deref(), Some("setting-no-longer-read"));
+    assert!(own[0]
+        .message
+        .starts_with("TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in config.env does nothing: Telemetry waits in a buffer on the disk"));
+    assert!(of_limit("10000").is_empty());
+
     // setting_value_findings: invalid boolean, invalid number, respelled enum (debug -> DEBUG)
     let val_settings = Settings::parse(
         "DISABLE_TELEMETRY_INGESTION=notabool\n\

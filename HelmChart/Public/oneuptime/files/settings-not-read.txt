@@ -63,6 +63,7 @@ TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS	OneUptime has no separate held phase: TE
 TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.
 TELEMETRY_FANIN_MAX_PENDING_ROWS	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.
 TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts.
+TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT	Telemetry waits in a buffer on the disk of the server that took it, not in a queue: once that buffer is half full, OneUptime refuses a project that holds half of it, so there is no number of batches to set.
 TELEMETRY_LOG_FLUSH_BATCH_SIZE	OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.
 TELEMETRY_METRIC_FLUSH_BATCH_SIZE	OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.
 TELEMETRY_PROFILE_FLUSH_BATCH_SIZE	OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.
@@ -115,6 +116,7 @@ nginx.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no
 probes.*.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 sessionReplay.inlineStagingMaxBytes	OneUptime stores each session replay chunk while it answers the request, so no replay body is staged.	65536
 sessionReplay.workerConcurrency	OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size.	20
+telemetry.projectQueueLimit	Telemetry waits in a buffer on the disk of the server that took it, not in a queue: once that buffer is half full, OneUptime refuses a project that holds half of it, so there is no number of batches to set.	10000
 telemetryWriter.nodeMaxHeapMb	OneUptime's services run no Node.js any more, so there is no heap to size.
 telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 telemetryWriter.telemetryFanInMaxPendingRows	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000

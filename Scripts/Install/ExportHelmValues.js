@@ -864,10 +864,6 @@ const SETTINGS = {
     path: "telemetry.disableIngestion",
     as: asBoolean,
   },
-  TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT: {
-    path: "telemetry.projectQueueLimit",
-    as: asInteger,
-  },
   TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT: {
     path: "telemetry.valkeyMemoryLimitPercent",
     as: asInteger,

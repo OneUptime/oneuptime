@@ -248,6 +248,13 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["6"],
     },
     {
+      name: "TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT",
+      why: "Telemetry waits in a buffer on the disk of the server that took it, not in a queue: once that buffer is half full, OneUptime refuses a project that holds half of it, so there is no number of batches to set.",
+      lastShippedIn: "18.7.0",
+      helm: ["telemetry.projectQueueLimit"],
+      shipped: ["10000"],
+    },
+    {
       name: "TELEMETRY_LOG_FLUSH_BATCH_SIZE",
       why: "OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.",
       lastShippedIn: "18.7.0",

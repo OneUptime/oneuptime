@@ -833,21 +833,6 @@
       "fix": "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. The buffer fills while ClickHouse stores telemetry more slowly than it arrives: check the disk under ClickHouse capacity, and the merges running under Mutations and merges, on the ClickHouse page of OneUptime Health.",
       "guide": "/docs/self-hosted/oneuptime-health#telemetry-buffer-nearly-full"
     },
-    "telemetry-refused-more-projects": {
-      "title": "A project's telemetry refused",
-      "words": "OneUptime is also refusing telemetry from {{projects}}, each because too much of one kind of its telemetry waits in the telemetry queue.",
-      "fix": "Find each in Projects: its Ingestion Budgets page shows what was refused in the past day.",
-      "guide": "/docs/self-hosted/oneuptime-health#telemetry-refused"
-    },
-    "telemetry-refused-project": {
-      "title": "A project's telemetry refused",
-      "words": "OneUptime is refusing telemetry from {{project}}: about {{batches}} wait in the telemetry queue, more than the {{limit}} a project may have waiting of one kind (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT). Only that kind is refused: its senders are told to retry later, and every other project is taken as before.",
-      "fix": "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the workers are behind: give them more CPU and memory, or more replicas. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in config.env, or telemetry.projectQueueLimit on Kubernetes.",
-      "guide": "/docs/self-hosted/oneuptime-health#telemetry-refused",
-      "fixOn": {
-        "docker-compose-quickstart": "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the app, which works the queues, is behind: give its server more CPU and memory. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d."
-      }
-    },
     "telemetry-refused-unchecked": {
       "title": "Telemetry refusals",
       "words": "OneUptime could not read whether it is refusing any project's telemetry, so that was not checked.",
@@ -2186,42 +2171,6 @@
     "severalScheduledJobs": {
       "one": "{{count}} scheduled job",
       "other": "{{count}} scheduled jobs"
-    },
-    "telemetryRefusedBatches.kubernetes-cost": {
-      "one": "{{count}} batch of Kubernetes cost reports",
-      "other": "{{count}} batches of Kubernetes cost reports"
-    },
-    "telemetryRefusedBatches.logs": {
-      "one": "{{count}} batch of logs",
-      "other": "{{count}} batches of logs"
-    },
-    "telemetryRefusedBatches.metrics": {
-      "one": "{{count}} batch of metrics",
-      "other": "{{count}} batches of metrics"
-    },
-    "telemetryRefusedBatches.product-analytics-events": {
-      "one": "{{count}} batch of product analytics events",
-      "other": "{{count}} batches of product analytics events"
-    },
-    "telemetryRefusedBatches.profiles": {
-      "one": "{{count}} batch of profiles",
-      "other": "{{count}} batches of profiles"
-    },
-    "telemetryRefusedBatches.security-events": {
-      "one": "{{count}} batch of security events",
-      "other": "{{count}} batches of security events"
-    },
-    "telemetryRefusedBatches.session-replay": {
-      "one": "{{count}} batch of session replays",
-      "other": "{{count}} batches of session replays"
-    },
-    "telemetryRefusedBatches.traces": {
-      "one": "{{count}} batch of traces",
-      "other": "{{count}} batches of traces"
-    },
-    "telemetryRefusedLimit": {
-      "one": "{{count}} batch",
-      "other": "{{count}} batches"
     },
     "telemetryRefusedMoreProjects": {
       "one": "{{count}} more project",

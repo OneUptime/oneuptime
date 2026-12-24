@@ -1,8 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
-import { JSONObject } from "../../../Types/JSON";
 import TelemetryIngestRefusalsUtil, {
-  TELEMETRY_INGEST_REFUSALS_MAX_PROJECTS,
-  TelemetryIngestRefusalSignal,
   TelemetryIngestRefusals,
   TelemetryIngestRefusalsSnapshot,
 } from "../../../Types/Telemetry/TelemetryIngestRefusals";
@@ -24,13 +21,11 @@ function snapshot(
   return {
     process: "app-1:7",
     readAt: Date.parse("2026-12-04T10:00:00Z"),
-    projectQueueLimit: 10_000,
     valkeyMemoryLimitPercent: 85,
     isRefusingAll: false,
     usedMemoryInBytes: GB,
     maxMemoryInBytes: 2 * GB,
     isQueueValkeySeparate: false,
-    projects: [],
     // This release's own (#15526): a buffer on disk a tenth full.
     walHighWaterPercent: 85,
     walReleasePercent: 68,
@@ -43,8 +38,9 @@ function snapshot(
   };
 }
 
-const LIMITS: { valkeyMemoryLimitPercent: number; projectQueueLimit: number } =
-  { valkeyMemoryLimitPercent: 85, projectQueueLimit: 10_000 };
+const LIMITS: { valkeyMemoryLimitPercent: number } = {
+  valkeyMemoryLimitPercent: 85,
+};
 
 // Nothing this release refuses for its buffer.
 const NONE_OF_ITS_OWN: Partial<TelemetryIngestRefusals> = {
@@ -55,13 +51,7 @@ const NONE_OF_ITS_OWN: Partial<TelemetryIngestRefusals> = {
 describe("reading what a process wrote", () => {
   test("a snapshot round-trips through JSON", () => {
     const written: TelemetryIngestRefusalsSnapshot = snapshot({
-      projects: [
-        {
-          projectId: FLOODING,
-          signal: TelemetryIngestRefusalSignal.Metrics,
-          estimatedQueuedBatches: 650_000,
-        },
-      ],
+      walProjects: [{ projectId: FLOODING, sharePercent: 74 }],
     });
 
     expect(
@@ -89,147 +79,25 @@ describe("reading what a process wrote", () => {
     expect(
       TelemetryIngestRefusalsUtil.parseSnapshot({
         ...snapshot(),
-        projectQueueLimit: -1,
-      }),
-    ).toBeNull();
-    expect(
-      TelemetryIngestRefusalsUtil.parseSnapshot({
-        ...snapshot(),
-        projects: "none",
+        valkeyMemoryLimitPercent: -1,
       }),
     ).toBeNull();
   });
 
-  test("a refusal it cannot read is left out, and the rest kept", () => {
-    const read: TelemetryIngestRefusalsSnapshot | null =
-      TelemetryIngestRefusalsUtil.parseSnapshot({
-        ...snapshot(),
-        projects: [
-          {
-            projectId: "not-a-project",
-            signal: "logs",
-            estimatedQueuedBatches: 1,
-          },
-          { projectId: FLOODING, signal: "emails", estimatedQueuedBatches: 1 },
-          { projectId: FLOODING, signal: "logs", estimatedQueuedBatches: -5 },
-          {
-            projectId: FLOODING.toUpperCase(),
-            signal: "logs",
-            estimatedQueuedBatches: 12_000.4,
-          },
-        ],
-      });
-
-    expect(read?.projects).toEqual([
-      {
-        projectId: FLOODING,
-        signal: TelemetryIngestRefusalSignal.Logs,
-        estimatedQueuedBatches: 12_000,
-      },
-    ]);
-  });
-
-  test("memory it did not read is null, and a snapshot of too many refusals is cut short", () => {
+  test("memory it did not read is null", () => {
     const read: TelemetryIngestRefusalsSnapshot | null =
       TelemetryIngestRefusalsUtil.parseSnapshot({
         ...snapshot(),
         usedMemoryInBytes: "a lot",
         maxMemoryInBytes: undefined,
-        projects: Array.from(
-          { length: TELEMETRY_INGEST_REFUSALS_MAX_PROJECTS + 20 },
-          (): JSONObject => {
-            return {
-              projectId: FLOODING,
-              signal: "logs",
-              estimatedQueuedBatches: 1,
-            };
-          },
-        ),
       });
 
     expect(read?.usedMemoryInBytes).toBeNull();
     expect(read?.maxMemoryInBytes).toBeNull();
-    expect(read?.projects).toHaveLength(TELEMETRY_INGEST_REFUSALS_MAX_PROJECTS);
   });
 });
 
 describe("adding up every process's", () => {
-  test("a project every pod refuses is one refusal, with the most any pod estimates", () => {
-    const refusals: TelemetryIngestRefusals = TelemetryIngestRefusalsUtil.merge(
-      {
-        snapshots: [1, 2, 3].map(
-          (pod: number): TelemetryIngestRefusalsSnapshot => {
-            return snapshot({
-              process: `ingest-${pod}:1`,
-              projects: [
-                {
-                  projectId: FLOODING,
-                  signal: TelemetryIngestRefusalSignal.Metrics,
-                  estimatedQueuedBatches: 12_000 + pod * 100,
-                },
-              ],
-            });
-          },
-        ),
-        ...LIMITS,
-      },
-    );
-
-    expect(refusals.isRead).toBe(true);
-    expect(refusals.refusingAll).toBeNull();
-    expect(refusals.projects).toEqual([
-      {
-        projectId: FLOODING,
-        projectName: null,
-        signal: TelemetryIngestRefusalSignal.Metrics,
-        estimatedQueuedBatches: 12_300,
-        projectQueueLimit: 10_000,
-      },
-    ]);
-  });
-
-  test("each project's signal is its own refusal, the most waiting first", () => {
-    const refusals: TelemetryIngestRefusals = TelemetryIngestRefusalsUtil.merge(
-      {
-        snapshots: [
-          snapshot({
-            projects: [
-              {
-                projectId: OTHER,
-                signal: TelemetryIngestRefusalSignal.Logs,
-                estimatedQueuedBatches: 11_000,
-              },
-              {
-                projectId: FLOODING,
-                signal: TelemetryIngestRefusalSignal.Metrics,
-                estimatedQueuedBatches: 650_000,
-              },
-            ],
-          }),
-          snapshot({
-            process: "app-2:7",
-            projects: [
-              {
-                projectId: FLOODING,
-                signal: TelemetryIngestRefusalSignal.Traces,
-                estimatedQueuedBatches: 20_000,
-              },
-            ],
-          }),
-        ],
-        ...LIMITS,
-      },
-    );
-
-    expect(
-      refusals.projects.map(
-        (project: { projectId: string; signal: string }): string => {
-          return `${project.projectId}:${project.signal}`;
-        },
-      ),
-    ).toEqual([`${FLOODING}:metrics`, `${FLOODING}:traces`, `${OTHER}:logs`]);
-  });
-
   test("every project is refused while any process says so, with the fullest reading of its Valkey", () => {
     const refusals: TelemetryIngestRefusals = TelemetryIngestRefusalsUtil.merge(
       {
@@ -269,14 +137,12 @@ describe("adding up every process's", () => {
       ...LIMITS,
       isRead: true,
       refusingAll: null,
-      projects: [],
       ...NONE_OF_ITS_OWN,
     });
     expect(TelemetryIngestRefusalsUtil.unread(LIMITS)).toEqual({
       ...LIMITS,
       isRead: false,
       refusingAll: null,
-      projects: [],
       ...NONE_OF_ITS_OWN,
     });
   });
@@ -304,16 +170,27 @@ describe("the buffer on disk", () => {
     const node: Record<string, unknown> = {
       process: "node-app:9",
       readAt: Date.parse("2026-12-04T10:00:00Z"),
-      projectQueueLimit: 10_000,
       valkeyMemoryLimitPercent: 85,
       isRefusingAll: true,
       usedMemoryInBytes: 1.8 * GB,
       maxMemoryInBytes: 2 * GB,
       isQueueValkeySeparate: false,
-      projects: [],
     };
+    // What it refuses for the telemetry queue ends with it: it is not read (#17625).
     const read: TelemetryIngestRefusalsSnapshot | null =
-      TelemetryIngestRefusalsUtil.parseSnapshot(JSON.stringify(node));
+      TelemetryIngestRefusalsUtil.parseSnapshot(
+        JSON.stringify({
+          ...node,
+          projectQueueLimit: 10_000,
+          projects: [
+            {
+              projectId: FLOODING,
+              signal: "metrics",
+              estimatedQueuedBatches: 650_000,
+            },
+          ],
+        }),
+      );
 
     expect(read).toEqual({
       ...node,
@@ -474,6 +351,5 @@ describe("the buffer on disk", () => {
     ]);
     // Node's refusals are none of these.
     expect(refusals.refusingAll).toBeNull();
-    expect(refusals.projects).toEqual([]);
   });
 });

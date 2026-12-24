@@ -4,6 +4,7 @@ use axum::extract::State;
 use axum::routing::post;
 use axum::Router;
 use flate2::read::GzDecoder;
+use fred::interfaces::KeysInterface;
 use ou_admin::health_catalogue::HealthFinding;
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_admin::telemetry_refusals::{
@@ -584,7 +585,6 @@ async fn env_source_configures_wal_limits_and_shedder_enforces_fair_per_project_
         ("TELEMETRY_FANIN_MAX_WAIT_MS", "2500"),
         ("TELEMETRY_FANIN_RETRY_BASE_DELAY_MS", "150"),
         ("TELEMETRY_FANIN_RETRY_MAX_DELAY_MS", "4500"),
-        ("TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT", "5000"),
         ("TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT", "80"),
     ]);
 
@@ -600,7 +600,6 @@ async fn env_source_configures_wal_limits_and_shedder_enforces_fair_per_project_
     assert!(cfg.durable_commit_on_accept);
 
     let shed_settings = QueueShedderSettings::from_env(&env);
-    assert_eq!(shed_settings.project_queue_limit, 5_000);
     assert_eq!(shed_settings.valkey_memory_limit_percent, 80);
 
     // Fair per-project WAL shedding: noisy project fills > 50% of WAL -> noisy project is
@@ -608,7 +607,7 @@ async fn env_source_configures_wal_limits_and_shedder_enforces_fair_per_project_
     let mut small_wal = WalConfig::new(dir.path().join("wal-shed"));
     small_wal.max_total_bytes = 1_000;
     let writer = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(small_wal))?);
-    let shedder = ValkeyQueueShedder::new(None, None, QueueShedderSettings::default())
+    let shedder = ValkeyQueueShedder::new(None, QueueShedderSettings::default())
         .with_wal_writer(Arc::clone(&writer));
 
     // Below 50% WAL usage -> neither project shed.
@@ -715,11 +714,9 @@ async fn a_wal_filled_past_its_high_water_mark_is_said_by_oneuptime_health() -> 
     small_wal.max_total_bytes = 1_000;
     let writer = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(small_wal))?);
     let shedder = ValkeyQueueShedder::new(
-        None,
         Some(valkey.client().clone()),
         QueueShedderSettings {
             // Only the WAL refuses here.
-            project_queue_limit: 0,
             valkey_memory_limit_percent: 0,
             ..QueueShedderSettings::default()
         },
@@ -757,9 +754,18 @@ async fn a_wal_filled_past_its_high_water_mark_is_said_by_oneuptime_health() -> 
     shedder.refresh().await;
     let raw = valkey.get(&key).await?.ok_or("the snapshot is written")?;
     let written: serde_json::Value = serde_json::from_str(&raw)?;
-    // Nothing a Node release's reader would take for Valkey's memory or the queue.
+    assert_eq!(written["process"], "app-0:1");
+    assert!(written["readAt"].as_i64().is_some_and(|at| at > 0));
+    // Nothing a Node release's reader would take for Valkey's memory or the queue,
+    // and what it takes no snapshot without.
+    assert_eq!(written["valkeyMemoryLimitPercent"], 0);
     assert_eq!(written["isRefusingAll"], false);
+    assert_eq!(written["isQueueValkeySeparate"], false);
+    assert_eq!(written["projectQueueLimit"], 0);
     assert_eq!(written["projects"], serde_json::json!([]));
+    // It lasts a minute unless it is written again.
+    let ttl: i64 = valkey.client().pttl(&key).await?;
+    assert!(ttl > 0 && ttl <= 60_000, "{ttl}");
     assert_eq!(written["isRefusingAllForWal"], true);
     assert_eq!(written["walHighWaterPercent"], 85);
     assert_eq!(written["walReleasePercent"], 68);

@@ -4,7 +4,7 @@
 //! stack ready for `ou-app` / `bins/oneuptime`:
 //! - [`PgBillingProjectAdmission`] + [`ProjectAdmission`] + [`PgIngestionKeys`]
 //! - [`ValkeyRpmLimiter`] (or [`InMemoryRpmLimiter`] in single-node deployments without Valkey)
-//! - [`ValkeyQueueShedder`] reading `ou_jobs` + Valkey memory & backpressure state
+//! - [`ValkeyQueueShedder`] reading Valkey's memory and the telemetry buffer on disk
 //! - [`PgValkeyBudgetGate`] reading `GlobalConfig`/`Project`/`TelemetryIngestionKey`
 //!   and accounting atomically in Valkey
 //! - [`PgScrubRuleStore`] + [`PgPipelineConfigProvider`] + [`TelemetryServiceResolver`]
@@ -205,7 +205,7 @@ pub struct ProductionOtlpRuntime {
     pub billing_admission: Arc<PgBillingProjectAdmission>,
     /// PostgreSQL + Valkey 3-tier ingestion budget gate.
     pub budget_gate: Arc<PgValkeyBudgetGate>,
-    /// Queue/memory shedder reading `ou_jobs` and Valkey.
+    /// The shedder, which reads Valkey's memory and the telemetry buffer on disk.
     pub shedder: Arc<ValkeyQueueShedder>,
     /// ClickHouse insert-backpressure Valkey marker (when Valkey is configured).
     pub backpressure: Option<Arc<TelemetryInsertBackpressure>>,
@@ -288,11 +288,7 @@ pub fn build_production_otlp_router(
         None => Arc::new(InMemoryRpmLimiter::new()),
     };
 
-    let mut shedder = ValkeyQueueShedder::new(
-        Some(config.pool.clone()),
-        valkey_client.clone(),
-        config.shedder_settings,
-    );
+    let mut shedder = ValkeyQueueShedder::new(valkey_client.clone(), config.shedder_settings);
     // What it refuses, where OneUptime Health reads it (#12764).
     if let Some(valkey) = &valkey {
         shedder = shedder.with_refusals_fleet(Arc::new(TelemetryIngestRefusalsFleet::new(

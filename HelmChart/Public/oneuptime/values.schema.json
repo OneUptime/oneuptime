@@ -4862,9 +4862,12 @@
                     "type": "boolean"
                 },
                 "projectQueueLimit": {
-                    "type": "integer",
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
                     "minimum": 0,
-                    "description": "Refuses nothing any more: before 18.8.0, the batches of one signal a project could have waiting in the telemetry queue in Valkey."
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#17625)."
                 },
                 "valkeyMemoryLimitPercent": {
                     "type": "integer",

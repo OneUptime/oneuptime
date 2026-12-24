@@ -83,10 +83,8 @@ const HAS_A_NUMBER: RegExp = /\b\d/;
 
 const REFUSALS: TelemetryIngestRefusals = {
   valkeyMemoryLimitPercent: 85,
-  projectQueueLimit: 10_000,
   isRead: true,
   refusingAll: null,
-  projects: [],
 };
 
 function facts(
