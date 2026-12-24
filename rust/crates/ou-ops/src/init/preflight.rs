@@ -204,7 +204,7 @@ fn disk_finding(root: &str, total: u64, free: u64) -> Found {
     let make_room = format!(
         "free up space or give them a larger disk ({DATA_DISK_URL}), or OneUptime may stop when the disk fills."
     );
-    let share = (total > 0).then(|| free as f64 / total as f64);
+    let share = (total > 0).then_some(free as f64 / total as f64);
     if free < MINIMUM_FREE_DISK_BYTES {
         warn_line(&format!(
             "Only {} free at {root}, where Docker keeps its images and data. OneUptime's images take about 15 GB and its databases grow with your data: {make_room}",

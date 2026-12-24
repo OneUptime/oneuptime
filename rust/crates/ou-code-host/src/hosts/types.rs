@@ -294,35 +294,6 @@ pub fn read_moment(raw: Option<&Value>) -> Option<DateTime<Utc>> {
         .map(|moment| moment.with_timezone(&Utc))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn what_a_server_sends_is_read_as_node_reads_it() {
-        assert_eq!(read_string(Some(&json!("x"))), "x");
-        assert_eq!(read_string(Some(&json!(1))), "");
-        assert_eq!(read_id(Some(&json!(42))), "42");
-        assert_eq!(read_id(Some(&json!("abc"))), "abc");
-        assert_eq!(read_id(Some(&json!(1.5))), "");
-        assert_eq!(read_id(Some(&json!(9_007_199_254_740_993u64))), "");
-        assert_eq!(read_id(None), "");
-        assert_eq!(positive_integer(Some(&json!("12"))), Some(12));
-        assert_eq!(positive_integer(Some(&json!(0))), None);
-        assert_eq!(positive_integer(Some(&json!(null))), None);
-        assert_eq!(positive_integer(Some(&json!("x"))), None);
-        assert!(is_commit_sha("abc1234"));
-        assert!(!is_commit_sha("abc123"));
-        assert!(!is_commit_sha("ghijklm"));
-        assert_eq!(
-            read_moment(Some(&json!("2026-01-02T03:04:05.000Z"))).map(|at| at.to_rfc3339()),
-            Some("2026-01-02T03:04:05+00:00".to_string())
-        );
-        assert_eq!(read_moment(Some(&json!("yesterday"))), None);
-    }
-}
-
 /// The most commits a deploy's range keeps, as GitHub's does (`CODE_HOST_MAX_COMMITS`).
 pub const CODE_HOST_MAX_COMMITS: usize = 30;
 
@@ -420,4 +391,33 @@ pub fn read_parenthesized_numbers(message: &str) -> Vec<u64> {
         }
     }
     numbers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn what_a_server_sends_is_read_as_node_reads_it() {
+        assert_eq!(read_string(Some(&json!("x"))), "x");
+        assert_eq!(read_string(Some(&json!(1))), "");
+        assert_eq!(read_id(Some(&json!(42))), "42");
+        assert_eq!(read_id(Some(&json!("abc"))), "abc");
+        assert_eq!(read_id(Some(&json!(1.5))), "");
+        assert_eq!(read_id(Some(&json!(9_007_199_254_740_993u64))), "");
+        assert_eq!(read_id(None), "");
+        assert_eq!(positive_integer(Some(&json!("12"))), Some(12));
+        assert_eq!(positive_integer(Some(&json!(0))), None);
+        assert_eq!(positive_integer(Some(&json!(null))), None);
+        assert_eq!(positive_integer(Some(&json!("x"))), None);
+        assert!(is_commit_sha("abc1234"));
+        assert!(!is_commit_sha("abc123"));
+        assert!(!is_commit_sha("ghijklm"));
+        assert_eq!(
+            read_moment(Some(&json!("2026-01-02T03:04:05.000Z"))).map(|at| at.to_rfc3339()),
+            Some("2026-01-02T03:04:05+00:00".to_string())
+        );
+        assert_eq!(read_moment(Some(&json!("yesterday"))), None);
+    }
 }

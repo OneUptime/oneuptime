@@ -820,7 +820,7 @@ pub fn capacity_rollup(
             percent: crate::health_rules::percent_of(Some(totals.used), Some(totals.capacity)),
             used_on_other_hosts: totals.used_on_other_hosts,
             physical: totals.physical,
-            allocation_ratio: (totals.physical > 0.0).then(|| totals.capacity / totals.physical),
+            allocation_ratio: (totals.physical > 0.0).then_some(totals.capacity / totals.physical),
             lowest_ratio: totals.lowest_ratio,
             highest_ratio: totals.highest_ratio,
         })
@@ -1075,10 +1075,10 @@ pub fn overcommit(
             }
 
             let real_percent = real_sum / hosts_with_reading as f64;
-            let allocated_ratio = (physical > 0.0).then(|| used / physical);
+            let allocated_ratio = (physical > 0.0).then_some(used / physical);
             readings.push(OvercommitReading {
                 resource_class: resource_class.to_string(),
-                allocation_ratio: (physical > 0.0).then(|| capacity / physical),
+                allocation_ratio: (physical > 0.0).then_some(capacity / physical),
                 allocated_ratio,
                 real_percent,
                 busiest_percent: busiest,

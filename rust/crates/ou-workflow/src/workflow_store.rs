@@ -1500,7 +1500,7 @@ pub fn workflow_graph(graph: &Value) -> WorkflowGraph {
             .iter()
             .filter(|edge| edge.get("source") == node.get("id"))
         {
-            let target = edge.get("target").and_then(&step_of);
+            let target = edge.get("target").and_then(step_of);
             let port = edge.get("sourceHandle").and_then(Value::as_str);
             if let (Some(target), Some(port)) = (target, port) {
                 workflow.edges.push(WorkflowEdge {

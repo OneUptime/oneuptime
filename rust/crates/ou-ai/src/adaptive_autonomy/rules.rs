@@ -113,7 +113,7 @@ fn streak(judged: &[bool], helped: bool) -> usize {
 
 /// `part` of `whole`, or none of nothing.
 fn share(part: usize, whole: usize) -> Option<f64> {
-    (whole > 0).then(|| part as f64 / whole as f64)
+    (whole > 0).then_some(part as f64 / whole as f64)
 }
 
 /// The fixes of `runs` from after `changed_at`, where that is inside the days looked back on,
