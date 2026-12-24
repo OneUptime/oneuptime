@@ -3,7 +3,7 @@
 use super::*;
 use crate::code_agent::{
     CodeAgentRunOutcome, CodeFixBackendClient, CodeFixTaskType, InHouseCodeAgent,
-    RecordPullRequestRequest, RunnerSandboxDriver, TaskHandlerRegistry, TaskHandlerSpec,
+    RecordPullRequestRequest, TaskHandlerRegistry, TaskHandlerSpec,
 };
 use crate::code_fix_log::{CodeFixTaskLog, CodeFixTaskLogger};
 use crate::code_fix_task::{execute_code_fix_task, CodeFixTaskFinish, CodeFixTaskRun};
@@ -762,9 +762,7 @@ async fn run_code_fix_task(inputs: CodeFixTaskInputs<'_>) -> Result<CodeFixTaskF
     let _cleanup = CodeFixWorkspaceCleanup(workspace_dir.clone());
     log.info(format!("Created workspace: {}", workspace_dir.display()));
 
-    let mut sandbox_cfg = config.sandbox_config();
-    sandbox_cfg.require_isolated_sandbox = standing.is_global_runner();
-    let sandbox = RunnerSandboxDriver::new(sandbox_cfg);
+    let sandbox = config.sandbox_driver(standing.is_global_runner());
     let agent = InHouseCodeAgent::new(Arc::new(client.clone()), sandbox, redactor.clone())
         .with_task_log(log.clone());
 

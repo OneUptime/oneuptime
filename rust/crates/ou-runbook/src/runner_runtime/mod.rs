@@ -4,7 +4,9 @@
 //! step executors (`Bash`, `JavaScript`, `Kubectl`/`Kubernetes`, `SSH`, `McpProxy`),
 //! `/metrics` KEDA endpoint, and concurrent work loops (`ou-runbook::runner_runtime`).
 
-use crate::code_agent::{RunnerSandboxConfig, SandboxRuntimeMode};
+use crate::code_agent::{
+    RunnerSandboxConfig, RunnerSandboxDriver, SandboxRuntimeMode, SandboxVerification,
+};
 use crate::governance::KubectlPosture;
 use crate::kubectl_policy::js_trim;
 use crate::server_api::RunnerCapabilitySet;
@@ -246,6 +248,8 @@ pub struct RunnerConfig {
     /// Full sandbox configuration parsed from all `ONEUPTIME_RUNNER_SANDBOX_*` environment variables.
     #[serde(default)]
     pub sandbox: RunnerSandboxConfig,
+    /// What asking for that sandbox showed as the Runner started.
+    pub sandbox_verification: Option<SandboxVerification>,
     /// Kubectl security posture (`ONEUPTIME_KUBECTL_ALLOW_WRITES`,
     /// `ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS`,
     /// `ONEUPTIME_KUBECTL_WRITE_NAMESPACES`, `ONEUPTIME_RUNNER_POD_NAMESPACE`).
@@ -471,6 +475,7 @@ impl fmt::Debug for RunnerConfig {
             .field("mcp_stdio_allowlist", &self.mcp_stdio_allowlist)
             .field("sandbox_mode", &self.sandbox_mode)
             .field("sandbox", &self.sandbox)
+            .field("sandbox_verification", &self.sandbox_verification)
             .field("kubectl_posture", &self.kubectl_posture)
             .field("is_global_runner", &self.is_global_runner)
             .field("is_kubernetes_agent_mode", &self.is_kubernetes_agent_mode)
@@ -613,6 +618,7 @@ impl RunnerConfig {
             mcp_stdio_allowlist,
             sandbox_mode,
             sandbox,
+            sandbox_verification: None,
             kubectl_posture,
             is_global_runner,
             is_kubernetes_agent_mode,
@@ -753,6 +759,14 @@ impl RunnerConfig {
         cfg.mode = self.sandbox_mode;
         cfg.require_isolated_sandbox = self.is_global_runner;
         cfg
+    }
+
+    /// Where the commands of code fixes run, with what asking for it showed. The server says
+    /// whether this is a global Runner, whose commands have to be kept apart.
+    pub fn sandbox_driver(&self, is_global_runner: bool) -> RunnerSandboxDriver {
+        let mut config = self.sandbox_config();
+        config.require_isolated_sandbox = is_global_runner;
+        RunnerSandboxDriver::new(config).with_verification(self.sandbox_verification.clone())
     }
 
     /// Whether this Runner says, on every heartbeat, that it takes AI code
