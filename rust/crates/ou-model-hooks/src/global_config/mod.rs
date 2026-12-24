@@ -3,9 +3,12 @@
 
 mod channel_providers;
 mod hooks;
+mod project_call_sms;
 #[cfg(test)]
 mod tests;
 mod validation;
+
+pub(crate) use validation::settle_ingestion_budgets;
 
 use crate::account_writes::end_sessions_of_master_admins_without_two_factor;
 use crate::deps::HookCache;
@@ -18,6 +21,9 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use tracing::warn;
 
+pub use project_call_sms::{
+    check_new_project_twilio, check_project_twilio_update, settle_project_twilio,
+};
 pub use validation::{project_provider_type_error, used_for_error};
 
 /// Valkey generation namespace bumped when notification-related `GlobalConfig` columns change.

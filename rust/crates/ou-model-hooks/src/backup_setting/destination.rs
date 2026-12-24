@@ -4,6 +4,10 @@
 //! what a backup can run with, not one that fails at night.
 
 use crate::js;
+use crate::storage_names::{
+    check_folder, has_control_or_space, is_amazon_s3_bucket, is_azure_access_key, is_azure_account,
+    is_azure_container, is_cloud_storage_bucket, is_region, is_s3_compatible_bucket, is_sas_token,
+};
 use ou_db_pg::{DbError, PgRow};
 use ou_http_kit::egress::{check_address, ip_literal};
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -13,8 +17,6 @@ use url::Url;
 
 /// The longest secret kept for a destination: far above any real key.
 const MAX_SECRET_LENGTH: usize = 4096;
-
-const MAX_FOLDER_LENGTH: usize = 512;
 
 /// How long looking up the host of an endpoint may take.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -519,96 +521,6 @@ fn check_fields(
         }
     }
     Ok(())
-}
-
-/// A folder inside a bucket (`describeFolderProblem`): some storage would read a `.` or `..`
-/// part as a path of its own.
-fn check_folder(folder: &str) -> Result<(), DbError> {
-    if js::length(folder) > MAX_FOLDER_LENGTH {
-        return Err(refused(format!(
-            "Folder can be at most {MAX_FOLDER_LENGTH} characters long."
-        )));
-    }
-    if folder.bytes().any(|b| b < 32 || b == 127 || b == b'\\') {
-        return Err(refused(
-            "Folder cannot hold a backslash or a control character.",
-        ));
-    }
-    if folder.split('/').any(|part| matches!(part, "." | "..")) {
-        return Err(refused("Folder cannot hold a \".\" or \"..\" part."));
-    }
-    Ok(())
-}
-
-fn has_control_or_space(value: &str) -> bool {
-    value.bytes().any(|b| b <= 32 || b == 127)
-}
-
-fn is_lowercase_or_digit(byte: u8) -> bool {
-    byte.is_ascii_lowercase() || byte.is_ascii_digit()
-}
-
-/// A name of 3 to `longest` lowercase letters, digits and `others`, from and to a letter or
-/// digit.
-fn is_name(value: &str, longest: usize, others: &[u8]) -> bool {
-    let is_edge = |edge: Option<&u8>| edge.is_some_and(|byte| is_lowercase_or_digit(*byte));
-    let bytes = value.as_bytes();
-    (3..=longest).contains(&bytes.len())
-        && is_edge(bytes.first())
-        && is_edge(bytes.last())
-        && bytes
-            .iter()
-            .all(|byte| is_lowercase_or_digit(*byte) || others.contains(byte))
-}
-
-fn is_amazon_s3_bucket(value: &str) -> bool {
-    is_name(value, 63, b".-") && !value.contains("..")
-}
-
-fn is_cloud_storage_bucket(value: &str) -> bool {
-    let longest = if value.contains('.') { 222 } else { 63 };
-    is_name(value, longest, b"-_.")
-}
-
-/// A bucket of another S3-compatible storage: rules differ - MinIO and Ceph take upper case and
-/// underscores in older buckets - so only what can never be one is refused.
-fn is_s3_compatible_bucket(value: &str) -> bool {
-    (1..=255).contains(&js::length(value))
-        && !value.contains(['/', '\\'])
-        && !has_control_or_space(value)
-}
-
-fn is_region(value: &str) -> bool {
-    (1..=50).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-fn is_azure_account(value: &str) -> bool {
-    is_name(value, 24, b"")
-}
-
-fn is_azure_container(value: &str) -> bool {
-    is_name(value, 63, b"-") && !value.contains("--")
-}
-
-/// A shared access signature: the query of an address, signed.
-fn is_sas_token(value: &str) -> bool {
-    let token = value.strip_prefix('?').unwrap_or(value);
-    let is_signature = |part: &str| part.len() > 4 && part.starts_with("sig=");
-    !has_control_or_space(token) && token.split('&').any(is_signature)
-}
-
-/// An access key as Azure's portal shows it: base64.
-fn is_azure_access_key(value: &str) -> bool {
-    let length = value.len();
-    let is_of_base64 = |(at, byte): (usize, u8)| {
-        byte.is_ascii_alphanumeric()
-            || matches!(byte, b'+' | b'/')
-            || (byte == b'=' && at + 2 >= length)
-    };
-    length >= 16 && length.is_multiple_of(4) && value.bytes().enumerate().all(is_of_base64)
 }
 
 #[cfg(test)]

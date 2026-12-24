@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn every_condition_a_rule_can_have_is_read() -> Result<(), serde_json::Error> {
         let fields_by_rule: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!(
-            "../../../ou-db-pg/tests/fixtures/rule_criteria_fields_by_model.json"
+            "../../../ou-model-hooks/src/rule_criteria_fields_by_model.json"
         ))?;
         let ids = HashSet::from([PRODUCTION]);
         let monitors = [MonitorRuleInfo {

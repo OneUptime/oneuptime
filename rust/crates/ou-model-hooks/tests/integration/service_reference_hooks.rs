@@ -153,6 +153,15 @@ async fn update_check(
     Ok(hooks.on_before_update(ctx, update_by).await.map(|_| ()))
 }
 
+/// A burn rate rule that says when it raises an alert, with `more`.
+fn burn_rate_rule(more: Value) -> Value {
+    let mut rule = row(more);
+    rule.extend(row(json!({
+        "burnRateThreshold": 14.4, "longWindowInMinutes": 60, "shortWindowInMinutes": 5
+    })));
+    Value::Object(rule)
+}
+
 async fn seed(pool: &PgPool, statements: &[String]) -> TestResult {
     for sql in statements {
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -365,7 +374,7 @@ async fn each_service_refuses_what_it_takes_over_in_its_own_words() -> TestResul
             &owner,
             refused(&format!("This SLO error budget policy tier names owner users who are not members of this project: \"{STRANGER}\". Please pick users from this project and try again.")),
         ),
-        ("ServiceLevelObjectiveBurnRateRule", json!({ "alertOwnerUsers": [OWNER] }), &owner, Ok(())),
+        ("ServiceLevelObjectiveBurnRateRule", burn_rate_rule(json!({ "alertOwnerUsers": [OWNER] })), &owner, Ok(())),
         ("ServiceLevelObjectiveMonitorRule", json!({ "serviceLevelObjective": { "_id": MISSING } }), &owner, slos("SLO monitor rule")),
         (
             "StatusPageMonitorGroupRule",
@@ -727,18 +736,23 @@ async fn each_service_lets_a_create_through_when_its_references_hold() -> TestRe
         // An SLO rule's routing: an owner user named in both lists is asked about once.
         (
             "ServiceLevelObjectiveBurnRateRule",
-            json!({
+            burn_rate_rule(json!({
                 "serviceLevelObjectiveId": SLO,
                 "alertSeverityId": ALERT_SEVERITY,
                 "alertLabels": [LABEL],
                 "alertOwnerUsers": [OWNER],
                 "incidentOwnerUsers": [OWNER.to_uppercase()],
-            }),
+            })),
             &owner,
             Ok(()),
         ),
-        ("ServiceLevelObjectiveErrorBudgetPolicyTier", json!({ "incidentLabels": [{ "_id": LABEL }] }), &owner, Ok(())),
-        ("ServiceLevelObjectiveBurnRateRule", json!({ "serviceLevelObjectiveId": MISSING, "alertLabels": [MISSING] }), &root, Ok(())),
+        (
+            "ServiceLevelObjectiveErrorBudgetPolicyTier",
+            json!({ "name": "Freeze", "thresholdPercentage": 25, "whatWeDo": "Release fixes only.", "incidentLabels": [{ "_id": LABEL }] }),
+            &owner,
+            Ok(()),
+        ),
+        ("ServiceLevelObjectiveBurnRateRule", burn_rate_rule(json!({ "serviceLevelObjectiveId": MISSING, "alertLabels": [MISSING] })), &root, Ok(())),
         // A status page rule's page alone; a group no project holds, where there is no project.
         ("StatusPageMonitorRule", json!({ "statusPageId": PAGE, "monitorNamePattern": ".*" }), &owner, Ok(())),
         ("StatusPageMonitorGroupRule", json!({ "statusPageId": PAGE, "statusPageGroupId": MISSING, "monitorGroupNamePattern": ".*" }), &root, Ok(())),

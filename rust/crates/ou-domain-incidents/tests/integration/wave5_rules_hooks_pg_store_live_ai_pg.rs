@@ -918,7 +918,7 @@ async fn wave5_lifecycle_postmortem_episode_roles_and_maintenance_hooks_pg() -> 
     );
     sm_data.insert(
         "sendSubscriberNotificationsOnBeforeTheEvent".into(),
-        json!([{"intervalType": "Hour", "intervalCount": 1}]),
+        json!([{"_type": "Recurring", "value": {"intervalType": "Hour", "intervalCount": {"_type": "PositiveNumber", "value": 1}}}]),
     );
     let sm_row = service.create(sm_table, sm_data, &root, Vec::new()).await?;
     let sm_id = sm_row

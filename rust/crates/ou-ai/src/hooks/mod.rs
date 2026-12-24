@@ -13,6 +13,8 @@
 //! - `AIRun` and `AIAgentTaskPullRequest` (`AIRunService`, `AIAgentTaskPullRequestService`):
 //!   who reads OneUptime AI's runs and the pull requests they opened, and what a run created
 //!   through the API carries; see [`ai_run`].
+//! - `LlmObservabilityConnection` (`LlmObservabilityConnectionService`): see
+//!   [`llm_connections`].
 //!
 //! [`register_model_hooks`] registers them into the registry the server hands every
 //! `PgService`.
@@ -36,6 +38,7 @@ use crate::daily_limits::apply_ai_daily_limit_rules;
 pub mod ai_run;
 pub mod external_mcp_server;
 pub mod external_mcp_tool_read_only_mark;
+pub mod llm_connections;
 
 pub use ai_run::{
     AiAgentTaskPullRequestHooks, AiRunHooks, AI_RUNS_ARE_PERSONAL_MESSAGE,
@@ -337,6 +340,10 @@ pub fn register_model_hooks(
     registry.register(
         "AIAgentTaskPullRequest",
         Arc::new(AiAgentTaskPullRequestHooks),
+    )?;
+    registry.register_additional(
+        "LlmObservabilityConnection",
+        Arc::new(llm_connections::LlmConnectionHooks),
     )?;
     Ok(())
 }
