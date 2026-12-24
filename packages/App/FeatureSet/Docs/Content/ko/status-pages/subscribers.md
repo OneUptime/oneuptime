@@ -514,7 +514,7 @@ Markdown이 이메일에 닿을 때(설명, 노트, 공지) 그 안의 링크와
 
 - 일반 **웹훅 URL**은 저장할 때, 변경할 때, 그리고 매번 보내기 전에 다시 검사됩니다. 루프백, 링크 로컬, 클라우드 메타데이터 주소는 항상 거부됩니다. `10.0.0.0/8`이나 `192.168.0.0/16` 같은 사설 주소는 상태 페이지에서 가입하는 구독자라면 인스턴스가 무엇을 허용하든 거부됩니다. 팀이 대시보드에서, API 키로 또는 워크플로로 추가한 웹훅 구독자는 자체 호스팅 인스턴스가 허용하면 사설 주소를 사용할 수 있습니다([프라이빗 네트워크 접근](/docs/self-hosted/private-network-access) 참고). 그 전까지는 마찬가지로 거부됩니다.
 - **Slack 수신 웹훅 URL**은 `https://hooks.slack.com/services/`로 시작해야 합니다.
-- **Microsoft Teams 수신 웹훅 URL**은 `office.com`, `office365.com`, `logic.azure.com`, `environment.api.powerplatform.com` 중 하나 또는 그 하위 도메인의 `https` 주소여야 합니다.
+- **Microsoft Teams 수신 웹훅 URL**은 `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us`, `environment.api.powerplatform.com` 중 하나 또는 그 하위 도메인의 `https` 주소여야 합니다.
 
 가입할 때 웹훅 구독이 거부되면, 먼저 내부 URL이나 형식이 잘못된 URL인지 확인하세요.
 

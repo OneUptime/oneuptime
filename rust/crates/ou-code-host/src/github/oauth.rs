@@ -364,12 +364,8 @@ impl GitHubOAuthClient {
             }
         };
         if !status.is_success() {
-            let detail = oauth_error_detail(parsed.as_ref()).unwrap_or_else(|| redact(&text));
-            let suffix = if detail.is_empty() {
-                String::new()
-            } else {
-                format!(": {detail}")
-            };
+            let suffix = oauth_error_detail(parsed.as_ref())
+                .map_or_else(String::new, |detail| format!(": {detail}"));
             return Err(GitHubOAuthError::BadData(format!(
                 "GitHub OAuth exchange failed with HTTP {}{suffix}",
                 status.as_u16()
@@ -882,6 +878,11 @@ mod tests {
                                 "error_description": "The code passed is incorrect or expired."
                             }))
                             .into_response(),
+                            "page-502" => (
+                                StatusCode::BAD_GATEWAY,
+                                "<html>page-502 of csec-top-secret</html>",
+                            )
+                                .into_response(),
                             "huge-body" => {
                                 let huge = "x".repeat(GITHUB_MAX_RESPONSE_BYTES + 128);
                                 (StatusCode::OK, huge).into_response()
@@ -948,6 +949,17 @@ mod tests {
             }
             other => return Err(format!("expected BadData, got {other:?}").into()),
         }
+
+        // What answers with a page instead of GitHub's error is not repeated.
+        let err_502 = client
+            .list_installations_for_oauth_code("page-502")
+            .await
+            .err()
+            .ok_or("expected HTTP 502 to fail")?;
+        assert_eq!(
+            err_502.to_string(),
+            "GitHub OAuth exchange failed with HTTP 502"
+        );
 
         // 3. HTTP 200 OAuth error payload surfaces GitHub's error_description.
         let err_200 = client

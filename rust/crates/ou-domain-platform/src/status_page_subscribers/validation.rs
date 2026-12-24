@@ -155,23 +155,6 @@ pub(super) fn is_valid_slack_webhook(raw: &str) -> bool {
         && url.path().len() > "/services/".len()
 }
 
-pub(super) fn is_valid_teams_webhook(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    let Ok(url) = Url::parse(trimmed) else {
-        return false;
-    };
-    if url.scheme() != "https" {
-        return false;
-    }
-    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
-        return false;
-    };
-    host.ends_with(".webhook.office.com")
-        || host.ends_with(".logic.azure.com")
-        || host.ends_with(".environment.api.powerplatform.com")
-        || host.ends_with(".office365.com")
-}
-
 /// Refuses the webhook of a visitor signing up that is not on the public internet, whatever the
 /// installation allows its own projects (SSRF guard, #6589).
 pub(super) async fn validate_public_subscriber_webhook(raw: &str) -> Result<(), PlatformError> {

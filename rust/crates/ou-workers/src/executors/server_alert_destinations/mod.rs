@@ -87,14 +87,6 @@ pub(super) const TARGET_LABEL: &str = "Alert destination URL";
 /// The User-Agent every post goes out with.
 pub(super) const USER_AGENT: &str = "OneUptime-Webhook/1.0";
 
-/// The hosts a Microsoft Teams incoming webhook is on (`MICROSOFT_TEAMS_WEBHOOK_DOMAINS`).
-pub(super) const TEAMS_WEBHOOK_DOMAINS: [&str; 4] = [
-    "office.com",
-    "office365.com",
-    "logic.azure.com",
-    "environment.api.powerplatform.com",
-];
-
 pub(super) const PAGERDUTY_SUMMARY_MAX_LENGTH: usize = 1024;
 pub(super) const OPSGENIE_MESSAGE_MAX_LENGTH: usize = 130;
 pub(super) const OPSGENIE_ALIAS_MAX_LENGTH: usize = 512;

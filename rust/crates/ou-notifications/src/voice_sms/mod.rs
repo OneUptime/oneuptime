@@ -209,6 +209,7 @@ pub use provider_config::{
 };
 pub use provider_settings::ProviderSettings;
 pub(crate) use provider_settings::{parse_secrets_object, read_json_str};
+pub use provider_words::provider_error_text;
 pub(crate) use provider_words::{scrubbed_provider_text, unanswered};
 pub(crate) use providers::azure::{hang_up as hang_up_azure_call, PlacedCall as PlacedAzureCall};
 pub(crate) use providers::plivo::answer_of_log as plivo_answer_of_log;

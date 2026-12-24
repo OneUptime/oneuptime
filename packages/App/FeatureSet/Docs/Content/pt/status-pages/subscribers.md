@@ -514,7 +514,7 @@ Como se inscrever é uma operação pública em uma página pública, a OneUptim
 
 - Uma **URL do webhook** genérica é verificada quando é salva, quando é alterada e de novo antes de cada envio. Endereços de loopback, link-local e de metadados de nuvem são sempre recusados. Endereços privados, como `10.0.0.0/8` ou `192.168.0.0/16`, são recusados para um assinante que se inscreve na página de status, independentemente do que a sua instância permita. Um assinante de webhook que sua equipe adiciona, pelo painel, com uma chave de API ou por um workflow, pode usar um endereço privado quando uma instância auto-hospedada permitir isso (veja [Acesso à rede privada](/docs/self-hosted/private-network-access)); até lá, ele também é recusado.
 - Uma **URL do webhook de entrada do Slack** precisa começar com `https://hooks.slack.com/services/`.
-- Uma **URL do webhook de entrada do Microsoft Teams** precisa ser um endereço `https` em `office.com`, `office365.com`, `logic.azure.com` ou `environment.api.powerplatform.com`, ou em um subdomínio de um deles.
+- Uma **URL do webhook de entrada do Microsoft Teams** precisa ser um endereço `https` em `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` ou `environment.api.powerplatform.com`, ou em um subdomínio de um deles.
 
 Se uma inscrição de webhook for recusada no cadastro, uma URL interna ou malformada é a primeira coisa a verificar.
 
