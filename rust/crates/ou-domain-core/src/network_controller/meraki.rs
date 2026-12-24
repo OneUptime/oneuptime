@@ -206,6 +206,41 @@ pub fn read_meraki_devices(values: &[Value], networks: &[MerakiNetwork]) -> Vec<
     devices
 }
 
+/// One of the organizations that a key reads (`readOrganizations`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedOrganization {
+    /// Its id.
+    pub id: String,
+    /// Its name, or its id when it has none.
+    pub name: String,
+    /// Whether its API answers.
+    pub is_api_on: bool,
+}
+
+/// `readOrganizations`: the organizations of `/organizations`, each once.
+pub fn read_organizations(values: &[Value]) -> Vec<ListedOrganization> {
+    let mut seen = HashSet::new();
+    let mut organizations = Vec::new();
+    for organization in values.iter().filter_map(Value::as_object) {
+        let id = meraki_text(organization.get("id"), limits::NETWORK_ID);
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let name = meraki_text(organization.get("name"), limits::NETWORK_NAME);
+        let is_api_on = organization
+            .get("api")
+            .and_then(|api| api.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        organizations.push(ListedOrganization {
+            name: if name.is_empty() { id.clone() } else { name },
+            id,
+            is_api_on,
+        });
+    }
+    organizations
+}
+
 /// One of the organization's networks (`MerakiNetwork`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MerakiNetwork {
@@ -276,6 +311,7 @@ impl MerakiEndpoint {
             .or_else(|| meraki_region_spec("global"))
             .unwrap_or(MerakiRegionSpec {
                 key: "global",
+                dashboard_host: "dashboard.meraki.com",
                 api_base_url: "https://api.meraki.com/api/v1",
                 allowed_domain: "meraki.com",
             });
@@ -533,6 +569,7 @@ pub struct MerakiClient {
     api_key: String,
     max_requests: usize,
     deadline: Instant,
+    request_timeout: StdDuration,
     requests_per_second: f64,
     slowest: f64,
     last_request_started_at: Option<Instant>,
@@ -550,7 +587,6 @@ impl MerakiClient {
         // The certificates the server trusts, as every client of the app does (#14233): behind a
         // proxy that inspects TLS, Meraki is reached through them.
         let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-            .timeout(MERAKI_REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|err| {
@@ -570,12 +606,20 @@ impl MerakiClient {
             api_key: api_key.to_string(),
             max_requests: budget.max_requests,
             deadline: Instant::now() + budget.max_duration,
+            request_timeout: MERAKI_REQUEST_TIMEOUT,
             requests_per_second: fastest,
             slowest,
             last_request_started_at: None,
             used: 0,
             was_rate_limited: false,
         })
+    }
+
+    /// The same client, waiting this long for each answer (`requestTimeoutInMs`).
+    #[must_use]
+    pub fn with_request_timeout(mut self, limit: StdDuration) -> Self {
+        self.request_timeout = limit;
+        self
     }
 
     /// Requests made (`getRequestCount`).
@@ -627,6 +671,7 @@ impl MerakiClient {
             let sent = self
                 .http
                 .get(url)
+                .timeout(self.request_timeout)
                 .header("Authorization", format!("Bearer {}", self.api_key))
                 .header("Accept", "application/json")
                 .send()
@@ -733,10 +778,13 @@ impl MerakiClient {
                     }));
                 }
                 rate_limit_retries += 1;
-                let wait = retry_after.unwrap_or(2u64.pow(rate_limit_retries));
-                tokio::time::sleep(StdDuration::from_secs(wait))
-                    .outside()
-                    .await;
+                let wait =
+                    StdDuration::from_secs(retry_after.unwrap_or(2u64.pow(rate_limit_retries)));
+                // The run's time is over before Meraki answers again.
+                if Instant::now() + wait >= self.deadline {
+                    return Err(ListError::BudgetSpent);
+                }
+                tokio::time::sleep(wait).outside().await;
                 continue;
             }
             if status >= 500 && server_error_retries < MAX_SERVER_ERROR_RETRIES {
@@ -1081,6 +1129,31 @@ mod tests {
     }
 
     #[test]
+    fn an_organization_is_listed_once_with_its_name_and_whether_its_api_is_on() {
+        let listed = read_organizations(&[
+            json!({"id": "101", "name": " Acme  Corp ", "api": {"enabled": true}}),
+            json!({"id": 202, "name": "", "api": {"enabled": false}}),
+            json!({"id": "303", "name": "Branch"}),
+            json!({"id": "101", "name": "Acme again"}),
+            json!({"id": "   ", "name": "No id"}),
+            json!("not an organization"),
+        ]);
+        let of = |id: &str, name: &str, is_api_on: bool| ListedOrganization {
+            id: id.to_string(),
+            name: name.to_string(),
+            is_api_on,
+        };
+        assert_eq!(
+            listed,
+            vec![
+                of("101", "Acme Corp", true),
+                of("202", "202", false),
+                of("303", "Branch", true),
+            ]
+        );
+    }
+
+    #[test]
     fn a_network_says_what_it_can_be_asked() {
         let networks = read_networks(&[
             json!({ "id": "N_1", "name": "Office", "productTypes": ["switch", "camera"] }),
@@ -1302,6 +1375,35 @@ mod tests {
         .map_err(|e| e.to_string())?;
         assert_eq!(parsed.api_key, meraki_key);
         assert_eq!(parsed.organization_id, "99");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_ends_after_the_run_s_time_is_not_begun(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .fallback(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "60")], "{}") });
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = MerakiEndpoint::fixed(&format!("http://{}", listener.local_addr()?));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mut client = MerakiClient::new(
+            endpoint,
+            "secret-api-key",
+            MerakiBudget {
+                max_requests: 20,
+                max_duration: StdDuration::from_secs(10),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?;
+
+        let asked_at = Instant::now();
+        let answer = client.get("/organizations", "list of organizations").await;
+        assert!(matches!(answer, Err(ListError::BudgetSpent)), "{answer:?}");
+        assert!(asked_at.elapsed() < StdDuration::from_secs(9));
+        assert!(client.was_rate_limited());
+        assert_eq!(client.request_count(), 1);
         Ok(())
     }
 
