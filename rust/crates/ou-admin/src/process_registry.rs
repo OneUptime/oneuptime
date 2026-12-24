@@ -634,7 +634,7 @@ async fn push_boot_to_the_copy(
     let kept = copies.read_one(&keys.boots).await;
     own.take_back(kept.map_err(|err| err.to_string())?.into_iter().collect());
     push_boot(&own, keys, record).await?;
-    let written = copies.write(&own.changed()).await;
+    let written = copies.write(&own.changed(|_| true)).await;
     written.map_err(|err| err.to_string())
 }
 
