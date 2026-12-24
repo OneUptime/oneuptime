@@ -61,6 +61,19 @@ impl PgTelemetryServiceStore {
         }
     }
 
+    /// The project's service named `service_name`, created when there is none: for whoever
+    /// files by a name and has no [`TelemetryServiceResolver`], which remembers what it found.
+    pub async fn find_or_create_service(
+        &self,
+        project_id: &str,
+        service_name: &str,
+    ) -> Result<ServiceResolution, ServiceResolutionError> {
+        match self.find_service(project_id, service_name).await? {
+            Some(found) => Ok(found),
+            None => self.create_service(project_id, service_name).await,
+        }
+    }
+
     /// Links a new resource's feed line to the dashboard at `dashboard_url`.
     pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
         self.dashboard_url = Some(dashboard_url);
@@ -681,6 +694,31 @@ pub(super) fn store_error(err: sqlx::Error) -> ServiceResolutionError {
     ServiceResolutionError::Store(err.to_string())
 }
 
+/// Why the service `service_name` was not read or written. PostgreSQL refuses a value it cannot
+/// hold (SQLSTATE class 22) and a row that breaks a rule of its table (23) the next time too.
+fn service_error(service_name: &str, err: sqlx::Error) -> ServiceResolutionError {
+    let is_refused = err
+        .as_database_error()
+        .and_then(|err| err.code())
+        .is_some_and(|code| code.starts_with("22") || code.starts_with("23"));
+    if is_refused {
+        ServiceResolutionError::NotFound(format!("{service_name}: {err}"))
+    } else {
+        store_error(err)
+    }
+}
+
+/// The names a new service is tried under, until one is free: its `service.name`, then that with
+/// a number behind it.
+fn names_of_a_new_service(service_name: &str) -> impl Iterator<Item = String> + '_ {
+    let numbered = (2..=MAX_SERVICES_CALLED_ALIKE).map(move |number| {
+        let number = format!(" ({number})");
+        let name = truncate_utf16(service_name, SERVICE_NAME_MAX_LENGTH - number.len());
+        format!("{name}{number}")
+    });
+    std::iter::once(service_name.to_string()).chain(numbered)
+}
+
 #[async_trait]
 impl TelemetryServiceStore for PgTelemetryServiceStore {
     async fn record_serverless_instance(
@@ -749,16 +787,16 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         project_id: &str,
         service_name: &str,
     ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
-        // `QueryHelper.findWithSameText`: the column, lower-cased, against the name lower-cased
-        // and trimmed.
-        let same_text = same_text(service_name);
+        // `QueryHelper.findWithSameText`: case and the white space round it aside.
+        let service_name = service_name_as_kept(service_name);
         for sql in [FIND_BY_TELEMETRY_NAME_SQL, FIND_BY_NAME_SQL] {
             let row: Option<ServiceRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(project_id)
-                .bind(&same_text)
+                .bind(&service_name)
+                .bind(same_text(&service_name))
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(store_error)?;
+                .map_err(|err| service_error(&service_name, err))?;
             if let Some(row) = row {
                 return Ok(Some(resolution_of(row)));
             }
@@ -771,32 +809,35 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         project_id: &str,
         service_name: &str,
     ) -> Result<ServiceResolution, ServiceResolutionError> {
-        // `checkMaxLengthOfFields`: Node refuses a name its column cannot hold, counted in
-        // UTF-16 units.
-        if service_name.encode_utf16().count() > SERVICE_NAME_MAX_LENGTH {
-            return Err(ServiceResolutionError::Store(format!(
-                "name length cannot be more than {SERVICE_NAME_MAX_LENGTH} characters"
-            )));
+        let service_name = service_name_as_kept(service_name);
+        if service_name.is_empty() {
+            let reason = "a service needs a name".to_string();
+            return Err(ServiceResolutionError::NotFound(reason));
         }
-        // `generateSlug`: a name of white space alone is slugged from a random name.
-        let slug_source = if js_trim(service_name).is_empty() {
-            random_name()
-        } else {
-            service_name.to_string()
-        };
-        let slug = Slug::get_slug(&slug_source, Some(SERVICE_SLUG_MAX_LENGTH));
         let color = SERVICE_COLORS[rand::thread_rng().gen_range(0..SERVICE_COLORS.len())];
-        let row: ServiceRow = sqlx::query_as(CREATE_SQL)
-            .bind(project_id)
-            .bind(service_name)
-            .bind(slug)
-            .bind(color)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(store_error)?;
-        self.after_creating(project_id, "Service", &row.0).await;
-        announce_insert("Service", Uuid::parse_str(&row.0).ok().as_slice()).await;
-        Ok(resolution_of(row))
+        for name in names_of_a_new_service(&service_name) {
+            let created: Option<ServiceRow> = sqlx::query_as(CREATE_SQL)
+                .bind(project_id)
+                .bind(&name)
+                .bind(Slug::get_slug(&name, Some(SERVICE_SLUG_MAX_LENGTH)))
+                .bind(&service_name)
+                .bind(color)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|err| service_error(&service_name, err))?;
+            if let Some(row) = created {
+                self.after_creating(project_id, "Service", &row.0).await;
+                announce_insert("Service", Uuid::parse_str(&row.0).ok().as_slice()).await;
+                return Ok(resolution_of(row));
+            }
+            // Another process created the service a moment before, or another service is called so.
+            if let Some(found) = self.find_service(project_id, &service_name).await? {
+                return Ok(found);
+            }
+        }
+        Err(ServiceResolutionError::NotFound(format!(
+            "{service_name}: {MAX_SERVICES_CALLED_ALIKE} services of the project are called so"
+        )))
     }
 
     async fn find_or_create_resource(
