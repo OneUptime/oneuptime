@@ -363,7 +363,9 @@ async fn a_fix_on_an_openstack_cloud_is_a_change_of_its_part_and_a_line_on_its_f
             "startedAt": "2026-11-05T10:00:00Z",
             "exitCode": 0,
             "output": format!(
-                "oneuptime-openstack-reach instance {EVACUATED} - compute-01.example.internal ACTIVE - web-1"
+                "oneuptime-openstack-reach route server evacuate\n\
+                 oneuptime-openstack-reach kind changes\n\
+                 oneuptime-openstack-reach instance {EVACUATED} - compute-01.example.internal ACTIVE - web-1"
             ),
             "payload": { "command": command, "tier": "RiskyWrite" },
         })

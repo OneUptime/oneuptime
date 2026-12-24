@@ -30,6 +30,7 @@
 //! whatever they are handed, and read a word in time in line with its length.
 
 mod changes;
+mod reach;
 mod targets_and_policy;
 
 use self::OpenStackApiService as Service;
@@ -44,6 +45,13 @@ use changes::*;
 pub use changes::{
     get_openstack_dry_run_command, read_openstack_change, OpenStackChangeRoute,
     OPENSTACK_CHANGES_SUMMARY, OPENSTACK_CHANGE_ROUTES,
+};
+pub use reach::{
+    build_openstack_change_reach, describe_openstack_change_reach_counts,
+    read_openstack_change_reach, render_openstack_change_reach, OpenStackChangeReach,
+    OpenStackChangeReachInput, OpenStackReachAgent, OpenStackReachHost, OpenStackReachInstance,
+    OpenStackReachKind, OpenStackReachProject, OPENSTACK_REACH_LINE_PREFIX,
+    OPENSTACK_REACH_MAX_LISTED_INSTANCES, OPENSTACK_REACH_MAX_LISTED_PROJECTS,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
