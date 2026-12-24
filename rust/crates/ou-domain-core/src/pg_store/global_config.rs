@@ -74,38 +74,18 @@ fn non_empty_str(val: Option<&str>) -> Option<&str> {
     val.map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// What takes the server's email (`getEmailSentThrough`): the mail server's
-/// host, or the provider's name, with its region for Amazon SES; none while
-/// nothing is set up. Never a key, a username or a password. The settings
-/// are the ones the `GLOBAL_EMAIL_` variables set, once they are: none while
-/// something is wrong with them.
+/// What takes the server's email ([`ServerEmailConfig::sent_through`]): none while nothing is
+/// set up. The settings are the ones the `GLOBAL_EMAIL_` variables set, once they are: none
+/// while something is wrong with them.
 pub(crate) fn email_sent_through(
     row: Option<&ServerEmailConfig>,
     env: &EnvSource,
 ) -> Option<String> {
-    let config = match email_config_from_env(env) {
-        Some(Ok(config)) => config,
-        Some(Err(_)) => return None,
-        None => row?.clone(),
-    };
-    let server_type = non_empty_str(config.email_server_type.as_deref()).unwrap_or("Custom SMTP");
-    match server_type {
-        "Sendgrid" => return Some("SendGrid".to_string()),
-        "Amazon SES" => {
-            return Some(match non_empty_str(config.amazon_ses_region.as_deref()) {
-                Some(region) => format!("Amazon SES ({})", region.to_lowercase()),
-                None => "Amazon SES".to_string(),
-            })
-        }
-        "Mailgun" | "Postmark" | "Resend" => return Some(server_type.to_string()),
-        _ => {}
+    match email_config_from_env(env) {
+        Some(Ok(config)) => config.sent_through(),
+        Some(Err(_)) => None,
+        None => row?.sent_through(),
     }
-    if non_empty_str(config.smtp_transport_type.as_deref())
-        .is_some_and(|transport| transport.eq_ignore_ascii_case("Microsoft Graph"))
-    {
-        return Some("Microsoft Graph".to_string());
-    }
-    non_empty_str(config.smtp_host.as_deref()).map(str::to_string)
 }
 
 /// Says in `config` where the server's SMS and calls stand: what takes them, what is missing
