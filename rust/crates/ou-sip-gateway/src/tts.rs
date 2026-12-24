@@ -301,6 +301,15 @@ impl TtsEngine {
         Some(self.pick_piper_model(language, &valid_models))
     }
 
+    /// The language of the Piper voice that speaks when none is asked for
+    /// (`de_DE`), which its model's name begins with.
+    pub fn voice_language(&self) -> Option<String> {
+        let model = self.resolve_piper_model(None)?;
+        let name = Path::new(&model).file_name()?.to_str()?;
+        let (language, _) = name.split_once('-')?;
+        Some(language.to_string())
+    }
+
     /// The model for `language`: one whose name starts with the language as
     /// asked (`fr_FR`), else with its primary part (`fr_`), else the first.
     fn pick_piper_model(&self, language: Option<&str>, models: &[String]) -> String {

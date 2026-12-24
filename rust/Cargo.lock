@@ -5071,6 +5071,7 @@ dependencies = [
  "md-5 0.10.6",
  "ou-config",
  "ou-http-kit",
+ "ou-i18n",
  "rand 0.8.8",
  "rcgen",
  "reqwest",

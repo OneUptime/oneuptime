@@ -16,6 +16,7 @@ use std::time::Duration;
 use crate::router_support::{keyed_router, TestResult};
 use crate::telephony_support::{call_status, page_status, seed_page};
 use axum::Router;
+use chrono::{DateTime, TimeDelta, Utc};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::router::alt_callbacks::project_call_sms_config_to_alternative_config;
@@ -35,6 +36,7 @@ use ou_sip_gateway::sip_message::{
 };
 use ou_sip_gateway::transport::SipEndpointConfig;
 use ou_sip_gateway::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
+use ou_sip_gateway::webhook::Patience;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tokio::net::{TcpListener, UdpSocket};
@@ -667,50 +669,24 @@ async fn responders_pbx(
     Ok((port, dialed))
 }
 
-/// The gateway's inbound calls run the app's Incoming Call Policies (#15581):
-/// a call the gateway answers asks the app's own `/incoming-call/voice` route,
-/// which answers in the gateway's steps (not TwiML); the gateway greets the
-/// caller and dials the first responder, who is busy; the app's dial-status
-/// route answers with the next responder, who answers and is bridged until
-/// they hang up; the app records the call as answered by them, and the
-/// gateway hangs up on the caller.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn live_pg_an_inbound_call_through_the_rust_gateway_runs_the_incoming_call_policy(
-) -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
+/// The app's notification routes, whose answers name `app_url`.
+fn incoming_call_app(pool: &PgPool, app_url: &str) -> Router {
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
-    let (project, first, second) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    let policy_phone = seed_incoming_call_policy(
-        &pool,
-        project,
-        [(first, "+14155550101"), (second, "+14155550102")],
-    )
-    .await?;
+    let state = NotificationRouterState {
+        twilio_public_base_url: app_url.to_owned(),
+        ..NotificationRouterState::default()
+    }
+    .with_pg_stores(pool.clone(), service, None);
+    Router::new().nest("/notification", keyed_router(Arc::new(state)))
+}
 
-    // The app's notification routes, at the URL its answers name.
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let app_url = format!("http://{}", listener.local_addr()?);
-    let state = Arc::new(
-        NotificationRouterState {
-            twilio_public_base_url: app_url.clone(),
-            ..NotificationRouterState::default()
-        }
-        .with_pg_stores(pool.clone(), service, None),
-    );
-    let app = Router::new().nest("/notification", keyed_router(state));
-    let app_task = tokio::spawn(axum::serve(listener, app).into_future());
-
-    // The gateway's inbound side, dialing the responders through their PBX.
-    let (pbx_port, dialed) = responders_pbx("+14155550101").await?;
-    let caller = UdpSocket::bind("127.0.0.1:0").await?;
-    let caller_port = caller.local_addr()?.port();
-    let caller_rtp = UdpSocket::bind("127.0.0.1:0").await?;
-    let inbound = SipInboundServer::new(SipInboundServerConfig {
+/// The settings of a gateway that asks the app at `app_url` about its inbound calls, and dials the
+/// responders through the PBX on `pbx_port`.
+fn inbound_config(app_url: &str, pbx_port: u16) -> SipInboundServerConfig {
+    SipInboundServerConfig {
         listen_host: Some("127.0.0.1".to_string()),
         listen_port: 0,
         transport: SipInboundTransportMode::Udp,
@@ -731,10 +707,15 @@ async fn live_pg_an_inbound_call_through_the_rust_gateway_runs_the_incoming_call
             engine_preference: TtsPreference::Only(TtsBackendKind::Synthetic),
             ..TtsEngineConfig::default()
         })),
-    });
-    let (inbound_port, _) = inbound.start().await?;
+    }
+}
 
-    // The caller's PBX calls the policy's number.
+/// Somebody's PBX calls `policy_phone` through the gateway on `inbound_port`, and they stay on the
+/// line until the gateway hangs up.
+async fn call_until_hung_up_on(inbound_port: u16, policy_phone: &str) -> TestResult {
+    let caller = UdpSocket::bind("127.0.0.1:0").await?;
+    let caller_port = caller.local_addr()?.port();
+    let caller_rtp = UdpSocket::bind("127.0.0.1:0").await?;
     let offer = format!(
         "v=0\r\nc=IN IP4 127.0.0.1\r\nm=audio {} RTP/AVP 0 101\r\na=rtpmap:101 telephone-event/8000\r\n",
         caller_rtp.local_addr()?.port()
@@ -798,6 +779,43 @@ async fn live_pg_an_inbound_call_through_the_rust_gateway_runs_the_incoming_call
         }
     }
     assert!(hung_up, "the gateway never hung up on the caller");
+    Ok(())
+}
+
+/// The gateway's inbound calls run the app's Incoming Call Policies (#15581):
+/// a call the gateway answers asks the app's own `/incoming-call/voice` route,
+/// which answers in the gateway's steps (not TwiML); the gateway greets the
+/// caller and dials the first responder, who is busy; the app's dial-status
+/// route answers with the next responder, who answers and is bridged until
+/// they hang up; the app records the call as answered by them, and the
+/// gateway hangs up on the caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_pg_an_inbound_call_through_the_rust_gateway_runs_the_incoming_call_policy(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project, first, second) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let policy_phone = seed_incoming_call_policy(
+        &pool,
+        project,
+        [(first, "+14155550101"), (second, "+14155550102")],
+    )
+    .await?;
+
+    // The app's notification routes, at the URL its answers name.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let app_url = format!("http://{}", listener.local_addr()?);
+    let app = incoming_call_app(&pool, &app_url);
+    let app_task = tokio::spawn(axum::serve(listener, app).into_future());
+
+    // The gateway's inbound side, dialing the responders through their PBX.
+    let (pbx_port, dialed) = responders_pbx("+14155550101").await?;
+    let inbound = SipInboundServer::new(inbound_config(&app_url, pbx_port));
+    let (inbound_port, _) = inbound.start().await?;
+
+    // The caller's PBX calls the policy's number.
+    call_until_hung_up_on(inbound_port, &policy_phone).await?;
 
     // The responders were dialed in the policy's order.
     let asked = dialed.lock().map(|d| d.clone()).map_err(|_| "poisoned")?;
@@ -862,6 +880,73 @@ async fn live_pg_an_inbound_call_through_the_rust_gateway_runs_the_incoming_call
         .send()
         .await?;
     assert_eq!(forged.status().as_u16(), 403);
+
+    inbound.stop().await;
+    app_task.abort();
+    Ok(())
+}
+
+/// A call that comes in while the app is away ends without anybody being rung. Once the app is
+/// back the gateway tells it, and the call is in its log, with the time it came in (#17767).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_pg_a_call_the_app_was_away_for_is_in_its_log_once_it_is_back() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = Uuid::new_v4();
+    let responders = [
+        (Uuid::new_v4(), "+14155550101"),
+        (Uuid::new_v4(), "+14155550102"),
+    ];
+    let policy_phone = seed_incoming_call_policy(&pool, project, responders).await?;
+    // Nobody listens there until the app starts.
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let app_url = format!("http://{address}");
+    let (pbx_port, dialed) = responders_pbx("+14155550101").await?;
+    let patience = Patience {
+        asks_for: Duration::from_secs(1),
+        pause: Duration::from_millis(100),
+        reports_every: Duration::from_millis(100),
+        ..Patience::default()
+    };
+    let inbound = SipInboundServer::with_patience(inbound_config(&app_url, pbx_port), patience);
+    let (inbound_port, _) = inbound.start().await?;
+    let came_in = Utc::now();
+    call_until_hung_up_on(inbound_port, &policy_phone).await?;
+
+    let hung_up = Utc::now();
+    let listener = TcpListener::bind(address).await?;
+    let app = incoming_call_app(&pool, &app_url);
+    let app_task = tokio::spawn(axum::serve(listener, app).into_future());
+    let is_told = async {
+        loop {
+            let ended: Option<(String, Option<String>, String, DateTime<Utc>)> = sqlx::query_as(
+                r#"SELECT "status", "statusMessage", "callerPhoneNumber", "startedAt"
+                   FROM "IncomingCallLog" WHERE "projectId" = $1 AND "endedAt" IS NOT NULL"#,
+            )
+            .bind(project)
+            .fetch_optional(&pool)
+            .await?;
+            if let Some(ended) = ended {
+                return Ok::<_, sqlx::Error>(ended);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let (status, message, caller, started_at) =
+        tokio::time::timeout(Duration::from_secs(20), is_told).await??;
+    assert_eq!(status, "Failed");
+    let why = "OneUptime could not be reached when the call came in.";
+    assert_eq!(message.as_deref(), Some(why));
+    assert_eq!(caller, "+19998887777");
+    // The gateway names the time to the millisecond.
+    let earliest = came_in - TimeDelta::milliseconds(1);
+    assert!(
+        earliest <= started_at && started_at < hung_up,
+        "{started_at}"
+    );
+    let asked = dialed.lock().map(|d| d.clone()).map_err(|_| "poisoned")?;
+    assert!(asked.is_empty(), "{asked:?}");
 
     inbound.stop().await;
     app_task.abort();
