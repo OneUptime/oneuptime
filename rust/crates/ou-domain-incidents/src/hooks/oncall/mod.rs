@@ -58,14 +58,9 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::smtp_egress::EgressPolicy;
-use ou_notifications::telephony_config::{
-    build_channel_verification_call, build_channel_verification_email,
-    build_channel_verification_sms, build_incoming_call_number_verification_sms,
-    code_not_sent_message,
-};
-use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
+use ou_notifications::telephony_config::code_not_sent_message;
 use ou_tz::Tz;
-use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
+use ou_workers::user_notifications::{ChannelDispatcher, VerifiedMethod};
 use rand::Rng as _;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
