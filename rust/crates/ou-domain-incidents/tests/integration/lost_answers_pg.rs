@@ -1,7 +1,9 @@
-//! Paging when PostgreSQL's machine is gone without closing its connections (#17633): what is
-//! asked over them is never answered, and may have been done all the same. The job that asked
-//! fails and goes on at its next runs, and everybody is paged, soon and once, wherever in the job
-//! the silence began.
+//! Paging when PostgreSQL's machine is gone without closing its connections (#17633): what a job
+//! asked over them last may have been done all the same, and nobody hears of it. The job goes on
+//! at its next runs, and everybody is paged, soon and once, whichever of its answers was lost.
+//!
+//! The connections are broken off here: the job hears that at once, and a silence only when the
+//! server's limit for an answer is over. It knows as little of what was done.
 
 use crate::on_call_world::{Kind, OnCallWorld, Severity, TestResult, ADA, BOB};
 use chrono::Utc;
@@ -9,26 +11,21 @@ use futures::future::try_join_all;
 use ou_domain_incidents::on_their_way;
 use ou_testkit::SilentRelay;
 use sqlx::postgres::PgPoolOptions;
-use std::time::Duration;
 
-/// How long a statement has for its answer.
-const LIMIT: Duration = Duration::from_millis(500);
-
-/// After how many of a job's messages to PostgreSQL the silence begins: one test each. The job is
-/// over before the last of them.
-const MESSAGES: u64 = 96;
+/// To which of a job's messages to PostgreSQL the answer is lost: one test each. The job is over
+/// before the last of them.
+const MESSAGES: u64 = 128;
 
 /// How many of those tests run at a time, each on a database of its own.
-const AT_A_TIME: u64 = 16;
+const AT_A_TIME: u64 = 8;
 
-/// The minutes after which the job runs again, once PostgreSQL answers: everybody is paged by
-/// then.
+/// The minutes after which the job runs again: everybody is paged by then.
 const NEXT_RUNS: [i64; 2] = [8, 10];
 
 /// The minutes after which it runs later: nobody is paged again.
 const LATER_RUNS: [i64; 4] = [13, 18, 27, 44];
 
-/// A world that asks its database through a relay, and has to be answered within [`LIMIT`].
+/// A world that asks its database through a relay.
 async fn world_behind_a_relay() -> TestResult<Option<(OnCallWorld, SilentRelay)>> {
     let Some(db) = ou_db_pg::testing::fresh_database().await? else {
         return Ok(None);
@@ -36,7 +33,6 @@ async fn world_behind_a_relay() -> TestResult<Option<(OnCallWorld, SilentRelay)>
     let relay = SilentRelay::start(db.url()).await?;
     let pool = PgPoolOptions::new()
         .max_connections(10)
-        .answer_within(Some(LIMIT))
         .connect(relay.url())
         .await?;
     Ok(Some((
@@ -45,7 +41,7 @@ async fn world_behind_a_relay() -> TestResult<Option<(OnCallWorld, SilentRelay)>
     )))
 }
 
-/// What the silence comes in the middle of.
+/// The job whose answer is lost.
 #[derive(Debug, Clone, Copy)]
 enum Job {
     /// The one that pages the next level, five minutes after the first.
@@ -54,12 +50,12 @@ enum Job {
     LaterNotification,
 }
 
-/// What became of the pages when PostgreSQL fell silent in the middle of a job.
+/// What became of the pages when one of a job's answers was lost.
 #[derive(Debug)]
 struct Paged {
-    /// After how many messages it was to fall silent, and whether the job had so many.
-    messages: u64,
-    fell_silent: bool,
+    /// The answer to which of its messages, and whether it sent so many.
+    message: u64,
+    was_lost: bool,
     /// Whom it paged after its next runs, and after all of them.
     soon: Vec<String>,
     in_the_end: Vec<String>,
@@ -83,13 +79,13 @@ impl Job {
         }
     }
 
-    /// Opens an incident that pages Ada, and falls silent after `messages` of the job that is to
-    /// page the next.
-    async fn silent_after(
+    /// Opens an incident that pages Ada, and loses the answer to the `message`th message of the
+    /// job that is to page the next.
+    async fn without_the_answer(
         self,
         w: &OnCallWorld,
         relay: &SilentRelay,
-        messages: u64,
+        message: u64,
     ) -> TestResult<Paged> {
         let levels: &[(&[_], _)] = match self {
             Self::NextLevel => &[(&[ADA], 5), (&[BOB], 5)],
@@ -102,13 +98,11 @@ impl Job {
         w.wait_for_people(Kind::Incident, incident, 1).await?;
         w.settle().await;
 
-        relay.fall_silent_after(messages);
-        let silent = self.run(w, 6).await;
-        let fell_silent = relay.messages_left() == 0;
-        relay.fall_silent_after(0);
-        if let Err(error) = silent {
-            tracing::info!("The job failed after {messages} messages: {error}");
-        }
+        relay.lose_the_answer_after(message);
+        let ran = self.run(w, 6).await;
+        let was_lost = relay.messages_left() == 0;
+        relay.lose_the_answer_after(0);
+        tracing::info!("Without the answer to message {message} the job ended with {ran:?}");
         for minutes in NEXT_RUNS {
             self.run(w, minutes).await?;
         }
@@ -117,15 +111,15 @@ impl Job {
             self.run(w, minutes).await?;
         }
         Ok(Paged {
-            messages,
-            fell_silent,
+            message,
+            was_lost,
             soon,
             in_the_end: w.people_notified(Kind::Incident, incident).await?,
         })
     }
 }
 
-/// Runs `job` once for each message after which PostgreSQL may fall silent.
+/// Runs `job` once for each message whose answer may be lost.
 async fn everybody_is_paged_once(job: Job) -> TestResult {
     ou_testkit::trace_everything();
     let tests = (0..AT_A_TIME).map(|first| async move {
@@ -136,14 +130,14 @@ async fn everybody_is_paged_once(job: Job) -> TestResult {
         if matches!(job, Job::LaterNotification) {
             w.notify(ADA, 5).await?;
         }
-        for messages in (first + 1..=MESSAGES).step_by(AT_A_TIME as usize) {
-            paged.push(job.silent_after(&w, &relay, messages).await?);
+        for message in (first + 1..=MESSAGES).step_by(AT_A_TIME as usize) {
+            paged.push(job.without_the_answer(&w, &relay, message).await?);
         }
         TestResult::Ok(paged)
     });
     let paged = try_join_all(tests).await?.into_iter().flatten();
-    let (last, all): (Vec<Paged>, Vec<Paged>) = paged.partition(|test| test.messages == MESSAGES);
-    assert!(last.iter().all(|test| !test.fell_silent), "{last:?}");
+    let (last, all): (Vec<Paged>, Vec<Paged>) = paged.partition(|test| test.message == MESSAGES);
+    assert!(last.iter().all(|test| !test.was_lost), "{last:?}");
     let (soon_and_once, wrong): (Vec<Paged>, Vec<Paged>) = all
         .into_iter()
         .partition(|test| test.soon == job.pages() && test.in_the_end == job.pages());
@@ -153,11 +147,11 @@ async fn everybody_is_paged_once(job: Job) -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_next_level_is_paged_once_wherever_postgres_fell_silent() -> TestResult {
+async fn the_next_level_is_paged_once_whichever_answer_is_lost() -> TestResult {
     everybody_is_paged_once(Job::NextLevel).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_later_notification_is_sent_once_wherever_postgres_fell_silent() -> TestResult {
+async fn a_later_notification_is_sent_once_whichever_answer_is_lost() -> TestResult {
     everybody_is_paged_once(Job::LaterNotification).await
 }
