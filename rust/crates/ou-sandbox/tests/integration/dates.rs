@@ -1,7 +1,12 @@
 //! Dates, against Node running the same code as `VMRunner` does, in UTC.
 
+use ou_sandbox::js::date;
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::{json, Value};
+
+/// Texts as people and programs write dates, and others put together at random, each with the date
+/// that `new Date(text)` is in Node.js 26 at UTC; `null` for an invalid date.
+const NODE_DATE_TEXTS: &str = include_str!("../fixtures/node_date_texts.json");
 
 async fn run(code: &str) -> SandboxResult {
     SandboxRunner::new()
@@ -118,6 +123,24 @@ async fn new_date_takes_what_javascript_takes() {
         result.script_error.as_deref(),
         Some("(intermediate value).foo is not a function")
     );
+}
+
+#[tokio::test]
+async fn a_text_is_the_date_it_is_in_node() -> Result<(), serde_json::Error> {
+    let texts: Vec<(String, Option<String>)> = serde_json::from_str(NODE_DATE_TEXTS)?;
+    for (text, node) in &texts {
+        assert_eq!(&date::iso_string(date::parse(text)), node, "{text:?}");
+    }
+    returns(
+        "return ['8-Oct-94', 'Dec 25, 2025', '10:20 1/5/2024'].map((text) => [new Date(text), Date.parse(text)]);",
+        json!([
+            ["1994-10-08T00:00:00.000Z", 781_574_400_000_i64],
+            ["2025-12-25T00:00:00.000Z", 1_766_620_800_000_i64],
+            ["2024-01-05T10:20:00.000Z", 1_704_450_000_000_i64]
+        ]),
+    )
+    .await;
+    Ok(())
 }
 
 #[tokio::test]
