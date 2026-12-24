@@ -10,6 +10,7 @@
 //! server now names each one set when it starts, and `oneuptime doctor` each
 //! one `config.env` sets.
 
+use crate::settings_list::{read_setting_value, settings_list, SettingType, SettingValueState};
 use crate::{ConfigWarning, EnvSource};
 
 /// Every setting the Rust services read, a name a line, `#` lines aside.
@@ -121,6 +122,49 @@ pub fn settings_set_and_not_read(env: &EnvSource) -> Vec<ConfigWarning> {
         .collect()
 }
 
+/// What OneUptime says of the switch `name` when it is set to `raw`, which
+/// is neither true nor false: what it uses instead, and what to write.
+pub(crate) fn switch_not_understood(
+    name: &str,
+    raw: &str,
+    is_exact: bool,
+    default_value: Option<&str>,
+) -> ConfigWarning {
+    let reason = if is_exact {
+        "expected true or false, exactly as written"
+    } else {
+        "expected true or false"
+    };
+    let instead = default_value.map_or_else(
+        || "Its default is used.".to_string(),
+        |default_value| format!("Falling back to default {default_value}."),
+    );
+    ConfigWarning {
+        key: name.to_string(),
+        message: format!(
+            "Invalid environment variable {name}=\"{raw}\" ({reason}). {instead} Set {name}=true or {name}=false."
+        ),
+    }
+}
+
+/// A warning for each switch of the list `env` sets to a value OneUptime
+/// cannot read, such as `yes` or `1`: the server says them as it starts.
+pub fn switches_not_understood(env: &EnvSource) -> Vec<ConfigWarning> {
+    settings_list()
+        .iter()
+        .filter(|setting| setting.kind == SettingType::Boolean && is_setting_read(&setting.name))
+        .filter_map(|setting| {
+            let raw = env.get(&setting.name)?;
+            let is_read =
+                read_setting_value(setting, Some(raw)).state != SettingValueState::Invalid;
+            (!is_read).then(|| {
+                let default_value = setting.default_value.as_deref();
+                switch_not_understood(&setting.name, raw, setting.is_exact, default_value)
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +209,27 @@ mod tests {
         }
         let env = EnvSource::from_pairs([("DATABASE_HOST", "postgres")]);
         assert!(settings_set_and_not_read(&env).is_empty());
+    }
+
+    /// Each switch that is set to neither true nor false is named, with what is used instead.
+    #[test]
+    fn a_switch_set_to_yes_is_named_with_what_to_write() {
+        let env = EnvSource::from_pairs([
+            ("DISABLE_UPDATE_CHECK", "yes"),
+            ("PROVISION_SSL", "TRUE"),
+            ("DISABLE_TELEMETRY", " False "),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", ""),
+            ("HOST", "yes"),
+        ]);
+        let mut said = switches_not_understood(&env);
+        said.sort_by(|one, other| one.key.cmp(&other.key));
+        assert_eq!(
+            said.iter().map(|warning| warning.message.as_str()).collect::<Vec<_>>(),
+            [
+                "Invalid environment variable DISABLE_UPDATE_CHECK=\"yes\" (expected true or false). Falling back to default false. Set DISABLE_UPDATE_CHECK=true or DISABLE_UPDATE_CHECK=false.",
+                "Invalid environment variable PROVISION_SSL=\"TRUE\" (expected true or false, exactly as written). Falling back to default false. Set PROVISION_SSL=true or PROVISION_SSL=false.",
+            ]
+        );
     }
 
     /// A setting nothing reads is named when it is set, with why and what

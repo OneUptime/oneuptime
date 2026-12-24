@@ -228,7 +228,7 @@ impl NoticeSettings {
     /// The settings as `env` sets them.
     pub(super) fn from_env(env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
-        let may_tell = env.parse_bool(
+        let may_tell = env.parse_switch(
             "CUSTOM_DOMAIN_CERTIFICATE_EMAILS",
             true,
             false,

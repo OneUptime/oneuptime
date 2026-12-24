@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use ou_config::settings_list::is_switch_on;
 use ou_runtime::app_metrics::automation;
 use ou_runtime::own_telemetry::{note_all_in_span, own_telemetry_collector};
 use parking_lot::Mutex;
@@ -32,17 +33,6 @@ use crate::service::CallFailure;
 /// (`CAPTURE_MESSAGE_CONTENT_ENV_VAR`).
 pub const CAPTURE_MESSAGE_CONTENT_ENV_VAR: &str =
     "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT";
-
-/// Values of [`CAPTURE_MESSAGE_CONTENT_ENV_VAR`] that turn content recording on.
-const CAPTURE_MESSAGE_CONTENT_ON_VALUES: [&str; 7] = [
-    "true",
-    "1",
-    "yes",
-    "on",
-    "span_only",
-    "span_and_event",
-    "event_only",
-];
 
 /// Bounds on recorded GenAI content JSON lengths (`LLM_CALL_CONTENT_LIMITS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,14 +501,11 @@ pub fn build_gen_ai_metric_record(
 pub struct LlmCallTelemetry;
 
 impl LlmCallTelemetry {
-    /// Whether `value` turns GenAI prompt/answer content recording on
-    /// (`LLMCallTelemetry.isContentRecordingOn`).
+    /// Whether `value` turns GenAI prompt/answer content recording on: `true`,
+    /// or a word the list of settings reads as it, such as OpenTelemetry's
+    /// own `span_only` (`LLMCallTelemetry.isContentRecordingOn`).
     pub fn is_content_recording_on(value: Option<&str>) -> bool {
-        let Some(raw) = value else {
-            return false;
-        };
-        let normalized = raw.trim().to_ascii_lowercase();
-        CAPTURE_MESSAGE_CONTENT_ON_VALUES.contains(&normalized.as_str())
+        is_switch_on(CAPTURE_MESSAGE_CONTENT_ENV_VAR, value)
     }
 
     /// Reads [`CAPTURE_MESSAGE_CONTENT_ENV_VAR`] from the process environment.

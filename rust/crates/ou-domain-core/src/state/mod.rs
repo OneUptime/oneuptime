@@ -678,9 +678,7 @@ impl CoreDomainState {
         .collect();
         let subscription_plans = SubscriptionPlans::from_env(plan_vars);
         let server_products_env = env.get_non_empty("SERVER_PRODUCTS").unwrap_or_default();
-        let disable_telemetry_ingestion = env
-            .get_non_empty("DISABLE_TELEMETRY_INGESTION")
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+        let disable_telemetry_ingestion = env.is_switch_on("DISABLE_TELEMETRY_INGESTION");
         let github_app = GitHubAppConfig::from_env(env);
         let github_client: Arc<dyn GitHubClient> =
             if github_app.client_id.is_some() && github_app.client_secret.is_some() {

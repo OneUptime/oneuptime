@@ -1483,7 +1483,7 @@ pub const FEATURE_SETS: &[(FeatureSet, MountFn)] = &[
 pub fn log_level_controller(config: &AppConfig, env: &EnvSource) -> DynamicLogLevelController {
     let mut warnings = Vec::new();
     let runs_queue_workers = config.enabled_features.contains(&FeatureSet::Workers)
-        && !env.parse_bool("DISABLE_QUEUE_WORKERS", false, true, &mut warnings);
+        && !env.parse_switch("DISABLE_QUEUE_WORKERS", false, false, &mut warnings);
     let base_log_level = env
         .get_non_empty("LOG_LEVEL")
         .unwrap_or_else(|| "INFO".to_string());

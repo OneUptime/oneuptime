@@ -399,11 +399,10 @@ fn a_global_runner_runs_code_fixes_only_in_an_isolated_sandbox() -> TestResult {
 fn rust_only_switches_are_on_only_when_they_say_so() -> TestResult {
     for (value, on) in [
         ("true", true),
-        ("1", true),
-        ("YES", true),
+        (" TRUE ", true),
         ("false", false),
-        ("0", false),
-        ("no", false),
+        ("1", false),
+        ("yes", false),
         ("maybe", false),
     ] {
         assert_eq!(

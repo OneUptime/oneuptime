@@ -23,6 +23,7 @@ pub(super) use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
 
 mod calls;
 mod collector;
+mod sampler;
 mod spans;
 mod statements;
 #[cfg(test)]
@@ -30,6 +31,7 @@ mod tests;
 
 pub use calls::{calls_are_traced, CallSpan, DatabaseCall, DatabaseServer};
 pub use collector::*;
+pub use sampler::TracesSampler;
 pub use spans::{
     in_span, note_all_in_span, note_failure, note_in_span, note_success, take_queueing_trace,
     with_queueing_trace, OtlpSpanEvent,

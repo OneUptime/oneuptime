@@ -794,16 +794,18 @@ export const describeSettingValues: (setting: SettingDefinition) => string = (
         : setting.max !== undefined
           ? `, at most ${setting.max}`
           : "";
+  // Others are read in any case, and without the spaces around them.
+  const exactly: string = setting.isExact ? ", exactly as written" : "";
 
   switch (setting.type) {
     case SettingType.Boolean:
-      return "true or false";
+      return `true or false${exactly}`;
     case SettingType.Enum: {
       const values: ReadonlyArray<string> = setting.values || [];
 
       return values.length <= 1
         ? values.join("")
-        : `${values.slice(0, -1).join(", ")} or ${values[values.length - 1]}`;
+        : `${values.slice(0, -1).join(", ")} or ${values[values.length - 1]}${exactly}`;
     }
     case SettingType.Integer:
       return `a whole number${range}`;

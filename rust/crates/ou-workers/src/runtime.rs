@@ -140,20 +140,20 @@ impl WorkerConfig {
         let is_development = env
             .get_non_empty("NODE_ENV")
             .is_some_and(|v| v.eq_ignore_ascii_case("development"))
-            || env.parse_bool("IS_DEVELOPMENT", false, false, &mut warnings);
+            || env.parse_switch("IS_DEVELOPMENT", false, false, &mut warnings);
         let disable_queue_workers =
-            env.parse_bool("DISABLE_QUEUE_WORKERS", false, true, &mut warnings);
-        let run_database_migrations_on_boot = env.parse_bool(
+            env.parse_switch("DISABLE_QUEUE_WORKERS", false, false, &mut warnings);
+        let run_database_migrations_on_boot = env.parse_switch(
             "RUN_DATABASE_MIGRATIONS_ON_BOOT",
             true,
             false,
             &mut warnings,
         );
         let cron_stagger_enabled =
-            env.parse_bool("WORKER_CRON_STAGGER_ENABLED", true, false, &mut warnings);
+            env.parse_switch("WORKER_CRON_STAGGER_ENABLED", true, false, &mut warnings);
 
         let edition = env.get_non_empty("ONEUPTIME_EDITION");
-        let ee_requested = env.parse_bool("IS_ENTERPRISE_EDITION", false, false, &mut warnings);
+        let ee_requested = env.parse_switch("IS_ENTERPRISE_EDITION", false, true, &mut warnings);
         let ee_enabled = match edition.as_deref().map(str::to_ascii_lowercase).as_deref() {
             Some("enterprise") => true,
             Some("community") => false,
@@ -174,7 +174,7 @@ impl WorkerConfig {
             .unwrap_or_else(|| format!("worker-{}", Uuid::new_v4()));
 
         let enable_queue_dashboard =
-            env.parse_bool("ENABLE_QUEUE_DASHBOARD", false, false, &mut warnings);
+            env.parse_switch("ENABLE_QUEUE_DASHBOARD", false, false, &mut warnings);
         let queue_dashboard_secret = env
             .get_non_empty("QUEUE_DASHBOARD_SECRET")
             .unwrap_or_default();
