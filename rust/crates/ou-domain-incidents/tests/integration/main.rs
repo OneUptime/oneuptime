@@ -28,6 +28,7 @@ mod episode_bulk_add_and_create_with_members_pg;
 mod episode_roles_pg;
 mod episodes_with_their_records_pg;
 mod escalated_meanwhile_pg;
+mod escalating_a_page_pg;
 mod failed_episodes_pg;
 mod failed_reads_pg;
 mod failed_starts_pg;
