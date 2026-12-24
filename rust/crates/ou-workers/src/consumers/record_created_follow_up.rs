@@ -207,7 +207,7 @@ fn creator_of(row: &PgRow, project_id: &str) -> InteractionProps {
             ..InteractionProps::root()
         },
         ((None, _), None) => InteractionProps::root(),
-        ((Some("APIKey"), Some(key_id)), _) => {
+        ((Some("ApiKey"), Some(key_id)), _) => {
             InteractionProps::for_api_key(project_id, key_id, None::<String>)
         }
         (_, Some(user_id)) => InteractionProps::for_user(user_id, Some(project_id)),
@@ -724,6 +724,33 @@ mod tests {
     use ou_cache::{CacheBackend, LocalCacheBackend};
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_jobs::PgJobQueue;
+
+    /// The create that is gone on with is of whoever made the record, by the words a record has
+    /// for them, Node's too.
+    #[test]
+    fn the_creator_of_a_record_is_whom_its_row_names() {
+        let id = || Uuid::new_v4().to_string();
+        let project_id = id();
+        for creator in [
+            InteractionProps::root(),
+            InteractionProps::for_api_key(&project_id, id(), None::<String>),
+            InteractionProps::for_user(id(), Some(&project_id)),
+        ] {
+            let named = creator.record_actor();
+            let row = Map::from_iter([
+                (
+                    "createdByActorType".to_string(),
+                    json!(named.as_ref().map(|actor| actor.kind.as_str())),
+                ),
+                (
+                    "createdByActorId".to_string(),
+                    json!(named.as_ref().and_then(|actor| actor.actor_id.clone())),
+                ),
+                ("createdByUserId".to_string(), json!(creator.user_id)),
+            ]);
+            assert_eq!(creator_of(&row, &project_id).record_actor(), named);
+        }
+    }
 
     #[tokio::test]
     async fn live_pg_record_created_state_change_and_episode_members_follow_up(

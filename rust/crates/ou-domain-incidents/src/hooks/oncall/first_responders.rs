@@ -205,10 +205,7 @@ impl FirstResponders {
         } else {
             self.check_reach(ctx, (policy_id, project_id), props, None)
                 .await?;
-            InteractionProps {
-                user_id: props.user_id.clone(),
-                ..InteractionProps::root()
-            }
+            props.on_behalf_of()
         };
         let mut level = CreateBy::new(first_level(policy_id, project_id), props);
         level.misc_data_props = object([
