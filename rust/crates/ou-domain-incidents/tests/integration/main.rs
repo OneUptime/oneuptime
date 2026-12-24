@@ -42,6 +42,7 @@ mod incidents_alerts_episodes;
 mod incidents_rules_maintenance_pg;
 mod joined_and_left_pg;
 mod joined_people_pages_pg;
+mod later_rules_pg;
 mod linked_alerts_pg;
 mod lists_by_entry_pg;
 mod live_stores_and_providers_pg;
