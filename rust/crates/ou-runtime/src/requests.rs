@@ -20,9 +20,9 @@
 //! that no route shows the database's own words to a person, or forgets the reference (#17624).
 
 use crate::answer_memory::AnswerMemory;
-use crate::app_metrics::health::RecordedFault;
+use crate::app_metrics::health::{fault_for_http_status, RecordedFault};
 use crate::faults::Panicked;
-use crate::own_telemetry::is_ingest_request_path;
+use crate::own_telemetry::{is_ingest_request_path, note_failure};
 use crate::NotedRoute;
 use axum::body::{to_bytes, Body, HttpBody as _};
 use axum::extract::Request;
@@ -102,7 +102,7 @@ impl Asked {
 
 /// Starts `work` in a task of its own, as `tokio::spawn` does. What it logs names the request it
 /// was started for, as it did in Node wherever a handler's work went on; started for none, it
-/// names none.
+/// names none. What it does stays in the trace of whoever started it.
 pub fn spawn<F>(work: F) -> JoinHandle<F::Output>
 where
     F: Future + Send + 'static,
@@ -118,8 +118,8 @@ where
     F::Output: Send + 'static,
 {
     match Asked::now() {
-        Some(asked) => runtime.spawn(ASKED.scope(asked, work)),
-        None => runtime.spawn(work),
+        Some(asked) => runtime.spawn(ASKED.scope(asked, work).in_current_span()),
+        None => runtime.spawn(work.in_current_span()),
     }
 }
 
@@ -130,8 +130,8 @@ where
     F::Output: Send + 'static,
 {
     match Asked::now() {
-        Some(asked) => set.spawn(ASKED.scope(asked, work)),
-        None => set.spawn(work),
+        Some(asked) => set.spawn(ASKED.scope(asked, work).in_current_span()),
+        None => set.spawn(work.in_current_span()),
     };
 }
 
@@ -227,6 +227,7 @@ pub async fn work_to_the_end(mut request: Request, next: Next) -> Response {
         "{} was answered 500: {why}",
         name()
     );
+    note_failure("Panic", &why, "");
     let unexplained = ExceptionCode::ServerException;
     let mut response = ASKED.sync_scope(asked, || {
         answer_error(unexplained, "", ErrorField::Message, None, None)
@@ -279,6 +280,10 @@ async fn say_if_it_failed(
             tracing::error!("{name}: {why} ({more} more were since this was last said)");
         }
         None => tracing::debug!("{name}: {why}"),
+    }
+    if more.is_some() {
+        let fault = fault_for_http_status(status.as_u16());
+        note_failure(fault.map_or("ServerException", |(_, kind)| kind), why, "");
     }
     answer
 }
@@ -345,6 +350,9 @@ pub async fn end_with_client(request: Request, next: Next) -> Response {
 mod tests {
     use super::*;
     use crate::app_metrics::health;
+    use crate::own_telemetry::{
+        own_telemetry_collector, OtlpAttributeValue, OtlpSpanRecord, OtlpSpanStatus,
+    };
     use crate::testing::{answered, unexplained, PrintedLog};
     use crate::{build_runtime_router, RuntimeState};
     use axum::body::Body;
@@ -622,6 +630,60 @@ mod tests {
         let _listening = log.listen(None);
         failed_because("no database");
         assert_eq!(said(&log), ["ERROR no database"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_that_fails_has_its_error_in_its_trace() -> TestResult {
+        let collector = own_telemetry_collector();
+        collector.configure(false, true, false, 1.0);
+        let tee = collector.tee_subscriber(tracing_subscriber::Registry::default().into());
+        let _guard = tracing::subscriber::set_default(tee);
+        let routes = Router::new()
+            .route(
+                "/api/fails",
+                get(|| async { answer_unexplained("the disk is full", ErrorField::Message) }),
+            )
+            .route(
+                "/api/panics",
+                get(|| async {
+                    let none: Vec<StatusCode> = Vec::new();
+                    none[0]
+                }),
+            )
+            .route(
+                "/api/goes-on",
+                get(|| async {
+                    spawn(async { tracing::error!("one of a hundred was refused") })
+                        .await
+                        .map_or(StatusCode::IM_A_TEAPOT, |()| StatusCode::OK)
+                }),
+            );
+        let app = served(routes);
+        let mut spans = Vec::new();
+        for path in ["/api/fails", "/api/panics", "/api/goes-on"] {
+            let request = HttpRequest::builder().uri(path).body(Body::empty())?;
+            app.clone().oneshot(request).await?;
+            spans.extend(collector.drain_spans(10));
+        }
+        let said = |span: &OtlpSpanRecord| {
+            let said = span.events.iter().flat_map(|event| &event.attributes);
+            said.map(|(_, value)| value.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(spans.len(), 3, "{spans:?}");
+        assert_eq!(said(&spans[0]), ["ServerException", "the disk is full"]);
+        let failed = OtlpSpanStatus::Error("HTTP 500".to_string());
+        assert_eq!(spans[0].status, failed);
+        assert_eq!(said(&spans[1])[0], "Panic");
+        assert!(said(&spans[1])[1].contains("index out of bounds"));
+        assert_eq!(spans[1].status, failed);
+        // It was answered as asked: a line logged on the way is no failure.
+        assert_eq!(spans[2].status, OtlpSpanStatus::Unset);
+        assert!(spans[2].events.is_empty());
+        let status = ("http.response.status_code", OtlpAttributeValue::Int(200));
+        let mut attributes = spans[2].attributes.iter();
+        assert!(attributes.any(|(key, value)| (key.as_str(), value) == (status.0, &status.1)));
+        collector.configure(false, false, false, 1.0);
         Ok(())
     }
 
