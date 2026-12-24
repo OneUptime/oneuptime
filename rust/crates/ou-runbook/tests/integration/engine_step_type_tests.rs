@@ -265,7 +265,7 @@ fn a_steps_switches_are_read_as_node_reads_them() {
     let read = |name: &str, value: Value| -> Option<RunbookStep> {
         let mut step = stored_step(&json!("Bash"));
         step[name] = value;
-        read_runbook_steps(Some(&json!([step]))).pop()
+        serde_json::from_value(step).ok()
     };
     for (value, goes_on) in [
         (json!(true), true),

@@ -9,12 +9,16 @@ use axum::Router;
 use chrono::{Duration, SecondsFormat, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{AuditUpdate, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor};
+use ou_db_pg::{
+    AuditUpdate, InteractionProps, PgService, PgServiceConfig, RecordingAuditEmitter,
+    SqlxPgExecutor,
+};
 use ou_domain_incidents::rules::{apply_runbook_rules, RuleRecordKind};
 use ou_domain_security::playbook::engine::execute_run;
 use ou_runbook::{
-    build_router, PgRunbookStore, RegisteredRunner, RunbookExecutionEngine, RunbookExecutionStatus,
-    RunbookServerState, RunnerCapabilitySet, RunnerConnectionStatus,
+    build_router, ManualStepAction, PgRunbookStore, RegisteredRunner, RunbookExecutionEngine,
+    RunbookExecutionStatus, RunbookServerState, RunbookStepExecutionStatus, RunbookTriggerType,
+    RunnerCapabilitySet, RunnerConnectionStatus, StartRunbookRequest,
 };
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
@@ -191,6 +195,131 @@ impl World {
         Ok((case, row(&self.pool, "SecurityPlaybookRun", run).await?))
     }
 
+    /// Starts the runbook the way `trigger` does, for `incident` where the run is for one, as the
+    /// doing of `person`: what the run says of its start.
+    async fn start(
+        &self,
+        trigger: &str,
+        incident: Uuid,
+        person: Option<Uuid>,
+    ) -> TestResult<Option<Value>> {
+        let (pool, project, runbook) = (&self.pool, self.project, self.runbook);
+        match trigger {
+            // Run Now; a webhook starts a run the same way.
+            "Manual" => {
+                let store = PgRunbookStore::new(pool.clone());
+                let runbook = store.get_runbook(runbook).await?.ok_or("no runbook")?;
+                let request = StartRunbookRequest {
+                    runbook_id: runbook.id,
+                    project_id: project,
+                    trigger_type: RunbookTriggerType::Manual,
+                    trigger_details: None,
+                    inputs_body: None,
+                    raw_body_len: None,
+                    incident_id: None,
+                    alert_id: None,
+                    scheduled_maintenance_id: None,
+                    triggered_by_user_id: person,
+                };
+                self.engine.upsert_runbook(runbook);
+                self.engine.start_execution(request, Utc::now()).await?;
+                Ok(None)
+            }
+            "Rule" => {
+                let kind = RuleRecordKind::Incident;
+                let started =
+                    apply_runbook_rules(pool, &self.service, kind, project, incident).await?;
+                assert_eq!(started, 1);
+                Ok(None)
+            }
+            "SecurityPlaybook" => {
+                let (case, run) = self.case_with_a_playbook_run().await?;
+                sqlx::query(r#"UPDATE "SecurityPlaybookRun" SET "triggeredByUserId" = $1"#)
+                    .bind(person)
+                    .execute(pool)
+                    .await?;
+                execute_run(&self.deps(), run).await?;
+                Ok(Some(json!({
+                    "securityCaseId": case, "caseNumber": "CASE-12",
+                    "playbookName": "Contain host", "playbookRunId": run,
+                })))
+            }
+            "Workflow" => {
+                let workflow = Uuid::new_v4().to_string();
+                let asked = PgWorkflowRunbookBackend::new(pool.clone(), Arc::clone(&self.service))
+                    .start_runbook(RunbookStartRequest {
+                        project_id: project.to_string(),
+                        runbook_id: runbook.to_string(),
+                        workflow_id: workflow.clone(),
+                        inputs: None,
+                        incident_id: None,
+                        alert_id: None,
+                    })
+                    .await?;
+                assert!(asked.started, "{asked:?}");
+                Ok(Some(json!({ "workflowId": workflow })))
+            }
+            // For a time no server was there to start it at.
+            "Schedule" => {
+                let due = Utc::now() - Duration::minutes(30);
+                sqlx::query(
+                    r#"UPDATE "Runbook"
+                       SET "isScheduleEnabled" = TRUE, "scheduleCron" = '0 * * * *',
+                           "scheduleNextRunAt" = $2, "scheduleMissedRunPolicy" = 'Run',
+                           "scheduleOverlapPolicy" = 'Skip'
+                       WHERE "_id" = $1"#,
+                )
+                .bind(runbook)
+                .bind(due)
+                .execute(pool)
+                .await?;
+                let mut registry = DomainExecutorRegistry::ported_only();
+                ou_workers::register_executors(&mut registry, &self.deps());
+                let job = "Runbook:StartScheduledRuns";
+                let spec = find_job_spec(job, false).ok_or("the job is not in the catalog")?;
+                let context =
+                    WorkerJobContext::new(job, spec.queue, json!({}), JobDeadline::none());
+                registry.resolve(spec).execute(spec, &context).await?;
+                let scheduled_for = due.to_rfc3339_opts(SecondsFormat::Millis, true);
+                Ok(Some(
+                    json!({ "scheduledFor": scheduled_for, "isCatchUp": true }),
+                ))
+            }
+            // Auto-remediation, or OneUptime AI for a person.
+            _ => {
+                ou_ai::start_runbook_execution_in_pg(
+                    (pool, Some(&self.service)),
+                    project,
+                    runbook,
+                    Some(incident),
+                    None,
+                    trigger,
+                    person,
+                )
+                .await?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// The run that was just started.
+    async fn new_run(&self) -> TestResult<Uuid> {
+        let new = r#"SELECT "_id" FROM "RunbookExecution" WHERE "status" = 'Scheduled'"#;
+        Ok(sqlx::query_scalar(new).fetch_one(&self.pool).await?)
+    }
+
+    /// Has the project's Runner carry out the script it is sent, which goes well or fails: the job.
+    async fn carry_out(&self, goes_well: bool) -> TestResult<Value> {
+        let taken = self.answer_runner("claim-next-job", json!({})).await?;
+        let job = taken["job"]["jobId"].as_str().ok_or("no job")?;
+        let result = json!({
+            "success": goes_well, "output": "ok", "exitCode": i32::from(!goes_well),
+        });
+        self.answer_runner(&format!("job/{job}/result"), result)
+            .await?;
+        Ok(taken["job"].clone())
+    }
+
     /// What the run's row says of its start.
     async fn start_of(&self, run: Uuid) -> TestResult<(Option<String>, Option<Value>)> {
         Ok(sqlx::query_as(
@@ -245,11 +374,7 @@ impl World {
         details: Option<Value>,
         person: Option<Uuid>,
     ) -> TestResult {
-        let run: Uuid = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "RunbookExecution" WHERE "status" = 'Scheduled'"#,
-        )
-        .fetch_one(&self.pool)
-        .await?;
+        let run = self.new_run().await?;
         let start = (Some(trigger.to_string()), details);
         assert_eq!(self.start_of(run).await?, start);
         let starts = self.starts_in_audit_log();
@@ -257,12 +382,8 @@ impl World {
         assert_eq!(starts.last(), Some(&(run.to_string(), whose)), "{trigger}");
 
         self.engine.run_execution(run, Utc::now()).await?;
-        let taken = self.answer_runner("claim-next-job", json!({})).await?;
-        assert_eq!(taken["job"]["trigger"], json!(trigger), "{taken}");
-        let job = taken["job"]["jobId"].as_str().ok_or("no job")?;
-        let result = json!({ "success": true, "output": "ok", "exitCode": 0 });
-        self.answer_runner(&format!("job/{job}/result"), result)
-            .await?;
+        let job = self.carry_out(true).await?;
+        assert_eq!(job["trigger"], json!(trigger), "{job}");
         let ended = self.engine.run_execution(run, Utc::now()).await?;
         assert_eq!(ended.status, RunbookExecutionStatus::Completed);
         assert_eq!(self.start_of(run).await?, start);
@@ -278,100 +399,111 @@ async fn whatever_starts_a_run_is_what_its_script_and_its_row_say() -> TestResul
     crate::test_logged();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let world = World::new(&pool).await?;
-    let (project, runbook) = (world.project, world.runbook);
-
-    // A runbook rule, for an incident that was created.
     let incident = world.incident_with_a_rule().await?;
-    let started = apply_runbook_rules(
-        &pool,
-        &world.service,
-        RuleRecordKind::Incident,
-        project,
-        incident,
-    )
-    .await?;
-    assert_eq!(started, 1);
-    world.started_by("Rule", None, None).await?;
-
-    // Auto-remediation, by itself and once a person approved it; and OneUptime AI, for a person.
     let user = json!({ "email": "ann@example.com", "slug": "ann" });
     let ann = row(&pool, "User", user).await?;
-    let team = json!({ "projectId": project, "name": "Owners", "slug": "owners" });
+    let team = json!({ "projectId": world.project, "name": "Owners", "slug": "owners" });
     let member = json!({
-        "projectId": project, "teamId": row(&pool, "Team", team).await?, "userId": ann,
+        "projectId": world.project, "teamId": row(&pool, "Team", team).await?, "userId": ann,
         "hasAcceptedInvitation": true,
     });
     row(&pool, "TeamMember", member).await?;
-    for (trigger, person) in [
+    let starts = [
+        ("Rule", None),
+        // By itself, and once a person approved it.
         ("AutoRemediation", None),
         ("AutoRemediation", Some(ann)),
         ("AI", Some(ann)),
-    ] {
-        ou_ai::start_runbook_execution_in_pg(
-            (&pool, Some(&world.service)),
-            project,
-            runbook,
-            Some(incident),
-            None,
-            trigger,
-            person,
-        )
-        .await?;
-        world.started_by(trigger, None, person).await?;
+        ("SecurityPlaybook", Some(ann)),
+        ("Workflow", None),
+        ("Schedule", None),
+    ];
+    for (trigger, person) in starts {
+        let details = world.start(trigger, incident, person).await?;
+        world.started_by(trigger, details, person).await?;
     }
+    assert_eq!(world.starts_in_audit_log().len(), starts.len());
+    Ok(())
+}
 
-    // A step of a security playbook.
-    let (case, playbook_run) = world.case_with_a_playbook_run().await?;
-    sqlx::query(r#"UPDATE "SecurityPlaybookRun" SET "triggeredByUserId" = $1"#)
-        .bind(ann)
+/// `requireApproval` asks for an approval after its step, as steps did before an approval moved to
+/// the step it guards. Whatever starts a run, it waits before the next step, also where the step
+/// before it failed and may fail, and after the last step it waits once more (#18627).
+#[tokio::test]
+async fn an_approval_after_a_step_is_asked_before_the_next_whatever_starts_the_run() -> TestResult {
+    crate::test_logged();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(&pool).await?;
+    let incident = world.incident_with_a_rule().await?;
+    let step = |script: &str, order: i64| {
+        json!({
+            "title": script, "type": "Bash", "order": order,
+            "requireApproval": true, "continueOnFailure": true,
+            "config": { "script": script, "agentId": world.runner },
+        })
+    };
+    sqlx::query(r#"UPDATE "Runbook" SET "steps" = $1"#)
+        .bind(json!([step("restart", 2), step("check", 1)]))
         .execute(&pool)
         .await?;
-    execute_run(&world.deps(), playbook_run).await?;
-    let details = json!({
-        "securityCaseId": case, "caseNumber": "CASE-12",
-        "playbookName": "Contain host", "playbookRunId": playbook_run,
-    });
-    world
-        .started_by("SecurityPlaybook", Some(details), Some(ann))
-        .await?;
-
-    // A step of a workflow.
-    let workflow = Uuid::new_v4().to_string();
-    let asked = PgWorkflowRunbookBackend::new(pool.clone(), Arc::clone(&world.service))
-        .start_runbook(RunbookStartRequest {
-            project_id: project.to_string(),
-            runbook_id: runbook.to_string(),
-            workflow_id: workflow.clone(),
-            inputs: None,
-            incident_id: None,
-            alert_id: None,
-        })
-        .await?;
-    assert!(asked.started, "{asked:?}");
-    let details = json!({ "workflowId": workflow });
-    world.started_by("Workflow", Some(details), None).await?;
-
-    // The runbook's schedule, for a time no server was there to start it at.
-    let due = Utc::now() - Duration::minutes(30);
-    sqlx::query(
-        r#"UPDATE "Runbook"
-           SET "isScheduleEnabled" = TRUE, "scheduleCron" = '0 * * * *', "scheduleNextRunAt" = $2,
-               "scheduleMissedRunPolicy" = 'Run', "scheduleOverlapPolicy" = 'Skip'
-           WHERE "_id" = $1"#,
-    )
-    .bind(runbook)
-    .bind(due)
-    .execute(&pool)
-    .await?;
-    let mut registry = DomainExecutorRegistry::ported_only();
-    ou_workers::register_executors(&mut registry, &world.deps());
-    let job = "Runbook:StartScheduledRuns";
-    let spec = find_job_spec(job, false).ok_or("the job is not in the catalog")?;
-    let context = WorkerJobContext::new(job, spec.queue, json!({}), JobDeadline::none());
-    registry.resolve(spec).execute(spec, &context).await?;
-    let scheduled_for = due.to_rfc3339_opts(SecondsFormat::Millis, true);
-    let details = json!({ "scheduledFor": scheduled_for, "isCatchUp": true });
-    world.started_by("Schedule", Some(details), None).await?;
-    assert_eq!(world.starts_in_audit_log().len(), 7);
+    for (trigger, check_goes_well) in [
+        ("Schedule", false),
+        ("Schedule", true),
+        ("AutoRemediation", false),
+        ("AutoRemediation", true),
+        ("Rule", false),
+        ("SecurityPlaybook", false),
+        ("Workflow", false),
+        ("Manual", false),
+    ] {
+        world.start(trigger, incident, None).await?;
+        let run = world.new_run().await?;
+        let check = if check_goes_well {
+            "Completed"
+        } else {
+            "Failed"
+        };
+        for (script, goes_well, then) in [
+            (
+                "check",
+                check_goes_well,
+                [check, "WaitingForUser", "Pending"],
+            ),
+            ("restart", true, [check, "Completed", "WaitingForUser"]),
+        ] {
+            world.engine.run_execution(run, Utc::now()).await?;
+            let job = world.carry_out(goes_well).await?;
+            assert_eq!(job["script"], script, "{trigger}");
+            let waits = world.engine.run_execution(run, Utc::now()).await?;
+            let states = waits.step_executions;
+            let statuses: Vec<&str> = states
+                .iter()
+                .map(|state| state.status.as_wire_str())
+                .collect();
+            assert_eq!(statuses, then, "{trigger}");
+            let asked = states
+                .iter()
+                .find(|state| state.status == RunbookStepExecutionStatus::WaitingForManualStep)
+                .ok_or("the run waits for nobody")?;
+            world
+                .engine
+                .complete_or_skip_manual_step(
+                    run,
+                    world.project,
+                    &asked.step.id,
+                    ManualStepAction::Complete,
+                    None,
+                    &InteractionProps::root(),
+                    None,
+                    Utc::now(),
+                )
+                .await?;
+        }
+        let ended = world.engine.run_execution(run, Utc::now()).await?;
+        assert_eq!(ended.status, RunbookExecutionStatus::Completed, "{trigger}");
+        let last = ended.step_executions.last();
+        let last = last.map(|state| state.step.name.as_str());
+        assert_eq!(last, Some("Approve the result"), "{trigger}");
+    }
     Ok(())
 }

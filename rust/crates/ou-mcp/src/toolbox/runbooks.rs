@@ -5,13 +5,13 @@ use ou_ai::read_widgets::{Column, ReadCard, ReadWidget, Shown};
 use ou_ai::setup_actions::words::{
     number as plain_number, term, text as said, PluralTemplate, Sentence,
 };
-use ou_sandbox::js::value::string_to_number;
+use ou_model_hooks::runbook_run_steps::steps_of_a_run;
 use serde_json::{json, Map, Value};
 
 use super::args::Args;
 use super::citation::CitationTarget;
 use super::error::ToolError;
-use super::read::{moment_text, natural_names, object, plain, related, text, Page, Reader};
+use super::read::{moment_text, natural_names, plain, related, text, Page, Reader};
 use super::serialize::{serialize_rows, Row, HIDE_ALL};
 use super::shown::{cells_with, figure, named, yes_or_no};
 use super::ToolOutput;
@@ -35,55 +35,9 @@ fn is_set(step: &Step, key: &str) -> bool {
     step.get(key) == Some(&Value::Bool(true))
 }
 
-/// A step's place in the run: its `order`, or 0 for one written without.
-fn order_of(step: &Step) -> f64 {
-    match step.get("order") {
-        Some(Value::Number(order)) => order.as_f64().unwrap_or(0.0),
-        Some(Value::String(order)) => {
-            let order = string_to_number(order);
-            if order.is_finite() {
-                order
-            } else {
-                0.0
-            }
-        }
-        _ => 0.0,
-    }
-}
-
 /// Whether a step can ask for approval: any but a Manual one, where the run stops by itself.
 fn may_ask_approval(step: &Step) -> bool {
     !matches!(word(step, "type"), "" | MANUAL)
-}
-
-/// The steps as a run takes them (`parseSteps`): in their order, and an approval an older client
-/// wrote after a step as the one before the next, or a Manual step at the end.
-fn steps_of(steps: Option<&Value>) -> Vec<Step> {
-    let mut steps: Vec<Step> = steps
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .cloned()
-        .collect();
-    steps.sort_by(|a, b| order_of(a).total_cmp(&order_of(b)));
-    let asks_after: Vec<bool> = steps
-        .iter()
-        .map(|step| may_ask_approval(step) && is_set(step, "requireApproval"))
-        .collect();
-    for (step, asked) in steps.iter_mut().skip(1).zip(&asks_after) {
-        if *asked && may_ask_approval(step) {
-            step.insert("requireApprovalBeforeRunning".to_owned(), json!(true));
-        }
-    }
-    if asks_after.last() == Some(&true) {
-        steps.push(object(json!({
-            "type": MANUAL,
-            "title": "Approve the result",
-            "description": "Check what the steps above did, then mark this step complete to finish the run.",
-        })));
-    }
-    steps
 }
 
 /// Whether a step was written the way steps were before scripts: it names a credential.
@@ -257,7 +211,10 @@ pub(super) async fn query_runbooks(
                 ("id", value("_id")),
                 ("name", value("name")),
                 ("description", value("description")),
-                ("stepCount", json!(steps_of(runbook.get("steps")).len())),
+                (
+                    "stepCount",
+                    json!(steps_of_a_run(runbook.get("steps")).len()),
+                ),
                 ("enabled", json!(value("isEnabled") != json!(false))),
                 ("createdAt", moment_text(runbook, "createdAt")),
             ]
@@ -329,7 +286,7 @@ async fn one_runbook(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError
             target,
         ));
     };
-    let steps = steps_of(runbook.get("steps"));
+    let steps = steps_of_a_run(runbook.get("steps"));
     // Its runs have a permission of their own: whoever reads the runbook alone still gets its
     // steps, which is what this is for.
     let runs = read
@@ -422,38 +379,8 @@ async fn one_runbook(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError
 
 #[cfg(test)]
 mod tests {
+    use super::super::read::object;
     use super::*;
-
-    #[test]
-    fn steps_are_read_as_a_run_takes_them() {
-        let steps = steps_of(Some(&json!([
-            { "title": "Restart", "type": "Bash", "order": "2", "requireApproval": true },
-            { "title": "Look", "type": "AI", "order": 1, "requireApproval": true },
-            "not a step",
-            { "title": "Watch", "type": "Manual" },
-        ])));
-        let read: Vec<(&str, bool)> = steps
-            .iter()
-            .map(|step| {
-                (
-                    word(step, "title"),
-                    is_set(step, "requireApprovalBeforeRunning"),
-                )
-            })
-            .collect();
-        // The approval after Look is the one before Restart, and the last is a step of its own.
-        assert_eq!(
-            read,
-            [
-                ("Watch", false),
-                ("Look", false),
-                ("Restart", true),
-                ("Approve the result", false)
-            ]
-        );
-        assert!(steps_of(Some(&json!({ "a": 1 }))).is_empty());
-        assert!(steps_of(None).is_empty());
-    }
 
     #[test]
     fn a_step_says_what_it_does() {

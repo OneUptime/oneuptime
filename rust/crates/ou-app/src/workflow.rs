@@ -27,11 +27,9 @@ use ou_domain_security::playbook::respond::{
 };
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::runbook_run_steps::new_step_executions;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
-use ou_runbook::{
-    move_approvals_before_their_steps, read_runbook_steps, PgRunbookQueueDispatcher,
-    QueuedRunbookJob, RunbookQueueDispatcher, RunbookStep,
-};
+use ou_runbook::{PgRunbookQueueDispatcher, QueuedRunbookJob, RunbookQueueDispatcher};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
@@ -443,41 +441,6 @@ fn runbook_not_started(refusal: RunbookStartRefusal, runbook_id: &str) -> Runboo
     }
 }
 
-fn build_workflow_runbook_step_executions(steps: Option<&Value>) -> Option<Value> {
-    let parsed = read_runbook_steps(steps);
-    if parsed.is_empty() {
-        return None;
-    }
-    let mut normalized = move_approvals_before_their_steps(&parsed);
-    if normalized.iter().any(|s| s.order.is_some()) {
-        let mut indexed: Vec<(usize, RunbookStep)> = normalized.into_iter().enumerate().collect();
-        indexed.sort_by(|(ia, a), (ib, b)| {
-            a.order
-                .unwrap_or(0)
-                .cmp(&b.order.unwrap_or(0))
-                .then_with(|| ia.cmp(ib))
-        });
-        normalized = indexed.into_iter().map(|(_, s)| s).collect();
-    }
-    let step_execs: Vec<Value> = normalized
-        .into_iter()
-        .map(|step| {
-            json!({
-                "step": step,
-                "status": "Pending",
-                "runnerJobId": Value::Null,
-                "output": Value::Null,
-                "errorMessage": Value::Null,
-                "exitCode": Value::Null,
-                "note": Value::Null,
-                "startedAt": Value::Null,
-                "completedAt": Value::Null,
-            })
-        })
-        .collect();
-    Some(Value::Array(step_execs))
-}
-
 #[async_trait]
 impl RunbookStartBackend for PgWorkflowRunbookBackend {
     async fn start_runbook(
@@ -546,13 +509,13 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
                 &request.runbook_id,
             ));
         }
-        let Some(step_executions) = build_workflow_runbook_step_executions(steps_json.as_ref())
-        else {
+        let step_executions = new_step_executions(steps_json.as_ref());
+        if step_executions.is_empty() {
             return Ok(runbook_not_started(
                 RunbookStartRefusal::NoSteps,
                 &request.runbook_id,
             ));
-        };
+        }
 
         let exec_table = find_table("RunbookExecution").ok_or_else(|| {
             WorkflowError::Internal("RunbookExecution table missing from schema".to_string())
@@ -578,7 +541,7 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             Value::String(name_snapshot),
         );
         data.insert("status".to_string(), Value::String("Scheduled".to_string()));
-        data.insert("stepExecutions".to_string(), step_executions);
+        data.insert("stepExecutions".to_string(), Value::Array(step_executions));
         data.insert(
             "stuckAfter".to_string(),
             Value::String(stuck_after.to_rfc3339()),

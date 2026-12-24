@@ -1,6 +1,5 @@
 use super::*;
 use ou_model_hooks::runbook_execution::run_started_by;
-use ou_model_hooks::runbook_step_ids::step_ids_of_a_run;
 
 /// Why a run that could not be queued failed.
 const RUN_NOT_QUEUED_MESSAGE: &str =
@@ -283,28 +282,11 @@ impl RunbookExecutionEngine {
         let inputs = validate_runbook_inputs(req.inputs_body.as_ref(), req.raw_body_len)
             .map_err(EngineError::InvalidInputs)?;
 
-        let mut normalized_steps = move_approvals_before_their_steps(&runbook.steps);
-        if normalized_steps.iter().any(|s| s.order.is_some()) {
-            let mut indexed: Vec<(usize, RunbookStep)> =
-                normalized_steps.into_iter().enumerate().collect();
-            indexed.sort_by(|(ia, a), (ib, b)| {
-                a.order
-                    .unwrap_or(0)
-                    .cmp(&b.order.unwrap_or(0))
-                    .then_with(|| ia.cmp(ib))
-            });
-            normalized_steps = indexed.into_iter().map(|(_, s)| s).collect();
-        }
-
-        let saved_ids: Vec<String> = normalized_steps
-            .iter()
-            .map(|step| step.id.clone())
-            .collect();
-        let step_executions = normalized_steps
+        let step_executions = runbook
+            .steps
             .into_iter()
-            .zip(step_ids_of_a_run(&saved_ids))
-            .map(|(step, id)| RunbookStepExecutionState {
-                step: RunbookStep { id, ..step },
+            .map(|step| RunbookStepExecutionState {
+                step,
                 status: RunbookStepExecutionStatus::Pending,
                 runner_job_id: None,
                 output: None,

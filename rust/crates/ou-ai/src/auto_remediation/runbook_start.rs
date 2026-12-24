@@ -13,7 +13,8 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
 use ou_jobs::runbook_execution_job;
 use ou_model_hooks::runbook_execution::{record_run_started, run_started_by};
-use serde_json::{json, Map, Value};
+use ou_model_hooks::runbook_run_steps::new_step_executions;
+use serde_json::{Map, Value};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -120,13 +121,10 @@ pub async fn start_runbook(
         return Ok(Err(StartRefusal::TurnedOff));
     }
     let steps: Option<Value> = runbook.try_get("steps")?;
-    let Some(steps) = steps
-        .as_ref()
-        .and_then(Value::as_array)
-        .filter(|steps| !steps.is_empty())
-    else {
+    let steps = new_step_executions(steps.as_ref());
+    if steps.is_empty() {
         return Ok(Err(StartRefusal::NoSteps));
-    };
+    }
     if let Some(products) = products {
         let off = products
             .off_reason_of_server_work(ProductKey::Runbooks)
@@ -161,7 +159,7 @@ async fn write_run(
     pool: &PgPool,
     start: &RunbookStart<'_>,
     name: &str,
-    steps: &[Value],
+    steps: Vec<Value>,
     now: DateTime<Utc>,
 ) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
@@ -178,7 +176,7 @@ async fn write_run(
     .bind(start.project_id)
     .bind(start.runbook_id)
     .bind(name.chars().take(MAX_NAME_CHARS).collect::<String>())
-    .bind(waiting_steps(steps))
+    .bind(Value::Array(steps))
     .bind(start.trigger_type)
     .bind((!start.trigger_details.is_empty()).then_some(Json(&start.trigger_details)))
     .bind(Value::Object(start.inputs.clone()))
@@ -207,41 +205,6 @@ async fn fail_run(
     .execute(pool)
     .await?;
     Ok(())
-}
-
-/// A runbook's `steps`, in their order, each waiting to run (`getStepExecutions`).
-fn waiting_steps(steps: &[Value]) -> Value {
-    let mut ordered: Vec<(i64, &Value)> = (0i64..)
-        .zip(steps)
-        .map(|(index, step)| {
-            let order = step
-                .get("order")
-                .and_then(|order| {
-                    order
-                        .as_i64()
-                        .or_else(|| order.as_f64().map(|at| at as i64))
-                })
-                .unwrap_or(index);
-            (order, step)
-        })
-        .collect();
-    ordered.sort_by_key(|(order, _)| *order);
-    ordered
-        .into_iter()
-        .map(|(_, step)| {
-            json!({
-                "step": step,
-                "status": "Pending",
-                "runnerJobId": null,
-                "output": null,
-                "errorMessage": null,
-                "exitCode": null,
-                "note": null,
-                "startedAt": null,
-                "completedAt": null,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
