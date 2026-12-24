@@ -181,7 +181,6 @@ mod coverage_push_tests {
     use crate::state::{
         CoreDomainConfig, CoreStore, InMemoryCoreStore, NetworkDeviceRecord, NetworkSiteRecord,
     };
-    use crate::NetworkInventoryStore;
     use axum::http::HeaderValue;
     use ou_base_api::{
         AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
@@ -257,7 +256,7 @@ mod coverage_push_tests {
             longitude: Some(-122.4),
             active_maintenance_windows: 0,
         });
-        mem.upsert_network_device(NetworkDeviceRecord {
+        mem.insert_network_device(NetworkDeviceRecord {
             id: mem_dev.to_string(),
             project_id: pid.to_string(),
             name: "MemSW".to_string(),
@@ -265,8 +264,7 @@ mod coverage_push_tests {
             status: "Down".to_string(),
             site_id: Some(mem_site.to_string()),
             ..NetworkDeviceRecord::default()
-        })
-        .await?;
+        });
         let (mem_state, headers) = make_state(
             &pid.to_string(),
             &uid.to_string(),
