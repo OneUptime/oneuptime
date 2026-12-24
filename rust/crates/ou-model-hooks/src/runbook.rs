@@ -1,8 +1,9 @@
 //! Hooks for `Runbook` (Node's `RunbookService` + `RunbookScheduler.planNextRun`).
 //!
 //! - On create & update (before project reference checks):
-//!   - validates `steps` (rejects raw secrets in SSH/Kubernetes secret fields and rejects
-//!     removed `credentialId` references not already held by the row);
+//!   - validates `steps` (rejects raw secrets in SSH/Kubernetes secret fields, rejects
+//!     removed `credentialId` references not already held by the row, rejects two steps with the
+//!     same ID, and gives a step without an ID one);
 //!   - validates and normalizes `scheduleCron` (<= 100 chars, valid 5-field cron expression
 //!     that produces at least one run within 8 years) and `scheduleTimezone` (valid IANA
 //!     timezone parsed with `ou_tz::Tz`, defaulting to `"UTC"` on create when a schedule
@@ -24,6 +25,7 @@ use crate::cloud_cost_report::holds_any_of;
 use crate::column_writers::{column_permissions, holds_column_permission, permission_titles};
 use crate::js;
 use crate::runbook_access::{reaches_runbook, takes_labels_away, RUNBOOK_RUN_GRANULAR_PERMISSIONS};
+use crate::runbook_step_ids::settle_step_ids;
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -1166,7 +1168,7 @@ impl ModelHooks for RunbookHooks {
         let project_id = project_of(&create_by.data, &create_by.props);
         // Who may write a step that runs, before anything about the steps is read.
         assert_may_write_steps_that_run(&create_by.data, &create_by.props, project_id.as_deref())?;
-        if let Some(steps) = create_by.data.get("steps") {
+        if let Some(steps) = create_by.data.get_mut("steps") {
             if let Some(refusal) = get_unknown_step_refusal(steps) {
                 return Err(DbError::BadData(refusal));
             }
@@ -1177,6 +1179,9 @@ impl ModelHooks for RunbookHooks {
                 return Err(DbError::BadData(refusal));
             }
             if let Some(refusal) = get_removed_credential_refusal(steps, &[]) {
+                return Err(DbError::BadData(refusal));
+            }
+            if let Some(refusal) = settle_step_ids(steps) {
                 return Err(DbError::BadData(refusal));
             }
         }
@@ -1257,6 +1262,9 @@ impl ModelHooks for RunbookHooks {
                 if let Some(refusal) = get_removed_credential_refusal(&steps, &held_ids) {
                     return Err(DbError::BadData(refusal));
                 }
+            }
+            if let Some(refusal) = update_by.data.get_mut("steps").and_then(settle_step_ids) {
+                return Err(DbError::BadData(refusal));
             }
         }
 

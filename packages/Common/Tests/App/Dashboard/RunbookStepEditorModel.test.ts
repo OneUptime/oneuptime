@@ -739,6 +739,17 @@ describe("the steps the editor holds", () => {
     expect(steps[1]!.id).toBe("b");
   });
 
+  test("a step saved with the id of a step before it is given its own", () => {
+    const steps: Array<RunbookStep> = readStepsForEditor([
+      { ...step(RunbookStepType.Bash, {}), id: "a", order: 0 },
+      { ...step(RunbookStepType.Manual, {}), id: "a", order: 1 },
+      { ...step(RunbookStepType.Bash, {}), id: "b", order: 2 },
+    ]);
+
+    expect([steps[0]!.id, steps[2]!.id]).toEqual(["a", "b"]);
+    expect(steps[1]!.id).toMatch(UUID_SHAPE);
+  });
+
   test("a runbook a client saved with the old approval after a step shows it on the step it held back", () => {
     const steps: Array<RunbookStep> = readStepsForEditor([
       {
