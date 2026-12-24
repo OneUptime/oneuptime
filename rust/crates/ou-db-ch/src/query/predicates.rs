@@ -1,3 +1,4 @@
+use super::statements::append_bound_watchlist;
 use super::*;
 
 impl<'a> StatementGenerator<'a> {
@@ -328,7 +329,8 @@ impl<'a> StatementGenerator<'a> {
                 let mut expr = Statement::new();
                 expr.push_column_ref(col.key, table_alias);
                 stmt.push_sql(" AND ");
-                self.append_bound_watchlist(stmt, &expr, obj, is_arr)
+                append_bound_watchlist(stmt, &expr, obj, is_arr);
+                Ok(())
             }
             K::EqualTo | K::EqualToOrNull | K::NotEqual | K::NotEqualOrNull => self
                 .append_equality_operator(
@@ -950,7 +952,8 @@ impl<'a> StatementGenerator<'a> {
                     append_map_key_prefilter(stmt, map_key, has_attribute_keys, false, table_alias);
                 }
                 stmt.push_sql(" AND ");
-                self.append_bound_watchlist(stmt, &expr, obj, false)
+                append_bound_watchlist(stmt, &expr, obj, false);
+                Ok(())
             }
             "IsNull" => {
                 stmt.push_sql(" AND ((NOT mapContains(");

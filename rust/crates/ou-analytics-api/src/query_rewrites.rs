@@ -18,10 +18,11 @@ use ou_db_ch::{
 };
 use ou_db_pg::{DatabaseRequestType, RbacEngine};
 use ou_schema_ir::find_pg_table;
+use ou_security::sigma::watchlists::split_values;
+use ou_security::watchlist::WATCHLIST_ENTITY_IP_ADDRESS;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::net::IpAddr;
 use uuid::Uuid;
 
 /// Client-sent query key holding resource facet selections (`ResourceEntityFilter.QUERY_FILTER_KEY`).
@@ -668,21 +669,6 @@ fn collect_watchlist_names(value: &Value, names: &mut Vec<String>) {
     }
 }
 
-/// Returns `true` when `text` is a valid IPv4 or IPv6 CIDR range (`addr/prefix`).
-fn is_valid_ip_cidr(text: &str) -> bool {
-    let Some((addr_part, prefix_part)) = text.split_once('/') else {
-        return false;
-    };
-    let Ok(prefix) = prefix_part.trim().parse::<u8>() else {
-        return false;
-    };
-    match addr_part.trim().parse::<IpAddr>() {
-        Ok(IpAddr::V4(_)) => prefix <= 32,
-        Ok(IpAddr::V6(_)) => prefix <= 128,
-        Err(_) => false,
-    }
-}
-
 #[derive(Debug, Clone)]
 struct LoadedWatchlist {
     exact_values: Vec<String>,
@@ -790,20 +776,6 @@ fn rewrite_watchlist_operators(value: &mut Value, loaded: &HashMap<String, Loade
     }
 }
 
-/// Normalizes a watchlist value (trims whitespace and strips matching enclosing quotes,
-/// aligned with `ou_security::watchlist::normalize_watchlist_value`).
-fn normalize_watchlist_value(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        trimmed[1..trimmed.len() - 1].trim().to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
 /// Returns `true` when `entity_type` represents an IP address watchlist (matching Node's
 /// `"IP Address"` as well as legacy `"IPAddress"`, `"IpAddress"`, `"IP"`, `"CIDR"`).
 pub(crate) fn is_ip_entity_type(entity_type: &str) -> bool {
@@ -862,20 +834,13 @@ fn build_loaded_watchlist(
             }));
         }
     } else if let Some(values) = values {
-        let is_ip_list = is_ip_entity_type(entity_type);
-        for raw in values {
-            let v = normalize_watchlist_value(raw);
-            if v.is_empty() {
-                continue;
-            }
-            if is_ip_list && is_valid_ip_cidr(&v) {
-                ranges.push(v);
-            } else if v.contains('*') || v.contains('?') {
-                patterns.push(v.to_lowercase());
-            } else {
-                exact_values.push(v.to_lowercase());
-            }
-        }
+        let entity_type = if is_ip_entity_type(entity_type) {
+            WATCHLIST_ENTITY_IP_ADDRESS
+        } else {
+            entity_type
+        };
+        let list = split_values(values.iter().map(String::as_str), entity_type);
+        (exact_values, patterns, ranges) = (list.exact_values, list.patterns, list.ranges);
     }
 
     LoadedWatchlist {
@@ -1181,8 +1146,10 @@ mod tests {
         let project_id = "11111111-1111-1111-1111-111111111111";
         let values = vec![
             "10.20.0.0/16".to_string(),
-            "\"2001:db8::/32\"".to_string(),
+            "2001:db8::/32".to_string(),
             "192.0.2.55".to_string(),
+            // Quotes are part of a value.
+            "\"192.0.2.56\"".to_string(),
             "198.51.100.*".to_string(),
         ];
         let loaded =
@@ -1191,7 +1158,7 @@ mod tests {
             loaded.ranges,
             vec!["10.20.0.0/16".to_string(), "2001:db8::/32".to_string()]
         );
-        assert_eq!(loaded.exact_values, vec!["192.0.2.55".to_string()]);
+        assert_eq!(loaded.exact_values, ["192.0.2.55", "\"192.0.2.56\""]);
         assert_eq!(loaded.patterns, vec!["198.51.100.*".to_string()]);
 
         let mut query = Map::new();
@@ -1324,7 +1291,7 @@ mod tests {
         );
         assert!(extract_member_entity_keys(&json!(123)).is_empty());
 
-        // Watchlist name collection, CIDR check, LoadedWatchlist encoding & rewrite
+        // Watchlist name collection, LoadedWatchlist encoding & rewrite
         let mut query = json!({
             "and": [
                 { "src": { "_type": "OnWatchlist", "value": " Blocklist " } },
@@ -1336,13 +1303,6 @@ mod tests {
         collect_watchlist_names(&query, &mut names);
         assert_eq!(names, vec!["Blocklist", "Allowlist"]);
         assert!(!contains_bound_watchlist_operator(&query));
-
-        assert!(is_valid_ip_cidr("10.0.0.0/8"));
-        assert!(!is_valid_ip_cidr("10.0.0.0/33"));
-        assert!(is_valid_ip_cidr("2001:db8::/64"));
-        assert!(!is_valid_ip_cidr("2001:db8::/129"));
-        assert!(!is_valid_ip_cidr("not-a-cidr"));
-        assert!(!is_valid_ip_cidr("10.0.0.1/abc"));
 
         let wl = LoadedWatchlist {
             exact_values: vec!["1.2.3.4".to_string()],

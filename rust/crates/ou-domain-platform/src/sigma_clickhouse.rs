@@ -2,15 +2,12 @@
 //! ask of `SecurityEventItemV1`'s columns and attributes, every value of the rule bound as a
 //! parameter.
 
-use crate::security_value_match::{any_element, ip_in_any_range, or_all, wildcard_to_like};
-use chrono::Utc;
-use ou_db_ch::{
-    format_clickhouse_datetime64, holds_security_scan_word, ChParamType, ParamOptions, Statement,
-};
+use crate::security_value_match::{any_element, ip_in_any_range};
+use ou_db_ch::{holds_security_scan_word, value_match, ChParamType, ParamOptions, Statement};
 use ou_security::sigma::fields::{resolve_field, SigmaField};
 use ou_security::sigma::rule::matching_selections;
 use ou_security::sigma::watchlists::{
-    missing_message, name_key, read_placeholder, SigmaWatchlist, SigmaWatchlists, WatchlistFeed,
+    missing_message, name_key, read_placeholder, SigmaWatchlist, SigmaWatchlists,
     WATCHLIST_MODIFIER,
 };
 use ou_security::sigma::{
@@ -157,58 +154,21 @@ pub fn field_has_value(field: &str) -> Statement {
     }
 }
 
-/// The values a feed's indicators of some kinds have now (`buildActiveValuesSubquery`).
-fn feed_values(feed: &WatchlistFeed) -> Statement {
-    let now = format_clickhouse_datetime64(Utc::now());
-    let mut stmt = sql("SELECT lowerUTF8(indicatorValue) FROM (SELECT indicatorValue, stixId AS identityStixId, argMax(indicatorType, version) AS indicatorTypeLatest, argMax(revoked, version) AS revokedLatest, argMax(validFrom, version) AS validFromLatest, argMax(validUntil, version) AS validUntilLatest FROM ThreatIntelIndicatorItemV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, feed.project_id.as_str());
-    stmt.push_sql(" AND feedId = ");
-    stmt.push_param(ChParamType::String, feed.feed_id.as_str());
-    stmt.push_sql(
-        " GROUP BY indicatorValue, stixId HAVING revokedLatest = false AND validFromLatest <= ",
-    );
-    stmt.push_param(ChParamType::DateTime64, now.as_str());
-    stmt.push_sql(" AND validUntilLatest > ");
-    stmt.push_param(ChParamType::DateTime64, now.as_str());
-    stmt.push_sql(") WHERE indicatorTypeLatest IN ");
-    stmt.push_text_array_param(&feed.indicator_types, ParamOptions::plain());
-    stmt
-}
-
-/// Whether `expression` is on a watchlist (`buildWatchlistTextMatch`); an empty list holds
-/// nothing.
+/// Whether `expression` is on a watchlist (`buildWatchlistTextMatch`), as the search on events
+/// says it.
 pub fn on_watchlist(expression: &Statement, watchlist: &SigmaWatchlist) -> Statement {
-    let lowered = |comparison: &str| {
-        let mut stmt = sql("lowerUTF8(");
-        stmt.append(expression);
-        stmt.push_sql(comparison);
-        stmt
+    let feed = watchlist.feed.as_ref();
+    let watchlist = value_match::Watchlist {
+        exact_values: &watchlist.exact_values,
+        patterns: &watchlist.patterns,
+        ranges: &watchlist.ranges,
+        feed: feed.map(|feed| value_match::WatchlistFeed {
+            project_id: &feed.project_id,
+            feed_id: &feed.feed_id,
+            indicator_types: &feed.indicator_types,
+        }),
     };
-    let mut parts = Vec::new();
-    if !watchlist.exact_values.is_empty() {
-        let mut part = lowered(") IN ");
-        part.push_hex_set_param(&watchlist.exact_values);
-        parts.push(part);
-    }
-    for pattern in &watchlist.patterns {
-        let mut part = lowered(") LIKE ");
-        part.push_text_param(&wildcard_to_like(pattern), ParamOptions::keep_out_of_plan());
-        parts.push(part);
-    }
-    if !watchlist.ranges.is_empty() {
-        parts.push(ip_in_any_range(expression, &watchlist.ranges));
-    }
-    if let Some(feed) = &watchlist.feed {
-        let mut part = lowered(") GLOBAL IN (");
-        part.append(&feed_values(feed));
-        part.push_sql(")");
-        parts.push(part);
-    }
-    match parts.as_slice() {
-        [] => sql("0"),
-        [part] => part.clone(),
-        parts => or_all(parts),
-    }
+    value_match::on_watchlist(expression, &watchlist)
 }
 
 /// Where a requirement's field is: the column or attribute itself, and the same as text.
