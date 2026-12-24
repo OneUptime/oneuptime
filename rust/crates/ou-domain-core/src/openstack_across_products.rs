@@ -73,7 +73,8 @@ pub struct ReachOfPartInput<'a> {
     pub facts: Option<&'a Value>,
 }
 
-fn escape_like(text: &str) -> String {
+/// `text` for a LIKE pattern, with LIKE's own characters matched as themselves.
+pub(crate) fn escape_like(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for ch in text.chars() {
         if matches!(ch, '\\' | '%' | '_') {
