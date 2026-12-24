@@ -395,7 +395,7 @@ O OneUptime 18 monitora o XCP-ng: um agente ao lado do Xen Orchestra adiciona os
    openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=db.example.com" -addext "subjectAltName=DNS:db.example.com" -keyout server.key -out server.crt
    ```
 
-   Two things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block is not read in these settings: write it anew, with `openssl x509 -in old.pem -out new.pem`. And a certificate for `localhost` is not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address: make one that names the address, with `IP:10.0.0.5` in place of `DNS:db.example.com` above.
+   Three things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block is not read in these settings: write it anew, with `openssl x509 -in old.pem -out new.pem`. A certificate for `localhost` is not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address: make one that names the address, with `IP:10.0.0.5` in place of `DNS:db.example.com` above. And a CA that may sign only for certain names (`nameConstraints`) is held to them whatever way the certificate names the datastore: make one that may sign for it.
 
 ### Outras mudanças na 18
 
