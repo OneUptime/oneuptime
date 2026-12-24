@@ -402,6 +402,22 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         pages.retain(|page| page.is_of_person_in(run, user_id));
         Ok(pages)
     }
+    /// The pages `user_id` has about a record, the first written first.
+    async fn list_pages_of_person_about(
+        &self,
+        project_id: &str,
+        record_kind: crate::escalation::TriggeredRecordKind,
+        record_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError> {
+        let mut pages = self.list_user_on_call_logs(project_id).await?;
+        pages.retain(|page| {
+            page.record_kind == record_kind
+                && page.record_id.eq_ignore_ascii_case(record_id)
+                && page.user_id.eq_ignore_ascii_case(user_id)
+        });
+        Ok(pages)
+    }
     /// Upserts a `UserOnCallLog`.
     async fn upsert_user_on_call_log(
         &self,
@@ -490,6 +506,13 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         _user_ids: &[String],
     ) -> Result<HashMap<String, PersonInWords>, DomainError> {
         Ok(HashMap::new())
+    }
+
+    /// The time zone `user_id` reads times in, when they chose one.
+    async fn timezone_of(&self, user_id: &str) -> Result<Option<String>, DomainError> {
+        let user_id = user_id.to_lowercase();
+        let mut people = self.read_people(std::slice::from_ref(&user_id)).await?;
+        Ok(people.remove(&user_id).and_then(|person| person.timezone))
     }
 
     /// Resolves user profiles (`_id`, `name`, `email`, `profilePictureId`) for `user_ids`
@@ -603,6 +626,17 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         _goes_on_until_answered: bool,
     ) -> Result<bool, DomainError> {
         Ok(false)
+    }
+
+    /// Who acknowledged a record last, by its state timeline
+    /// (`OnCallAcknowledgementTimeout.readRecordStanding`). `None` when nobody did by name.
+    async fn read_acknowledger(
+        &self,
+        _project_id: &str,
+        _record_kind: crate::escalation::TriggeredRecordKind,
+        _record_id: &str,
+    ) -> Result<Option<String>, DomainError> {
+        Ok(None)
     }
 
     /// Starts or restarts `OnCallDutyPolicyExecutionLog.acknowledgementTimeoutStartedAt`
@@ -1728,6 +1762,15 @@ impl OnCallStore for InMemoryOnCallStore {
     ) -> Result<bool, DomainError> {
         let key = (record_kind, record_id.to_lowercase());
         Ok(!goes_on_until_answered && self.acknowledged_records.read().contains_key(&key))
+    }
+
+    async fn read_acknowledger(
+        &self,
+        _project_id: &str,
+        record_kind: crate::escalation::TriggeredRecordKind,
+        record_id: &str,
+    ) -> Result<Option<String>, DomainError> {
+        Ok(self.get_acknowledged_record(record_kind, record_id))
     }
 
     async fn start_ack_timeout_on_page_acknowledged(
