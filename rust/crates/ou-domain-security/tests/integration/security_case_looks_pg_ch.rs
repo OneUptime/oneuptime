@@ -8,7 +8,10 @@ use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::testing::{fresh_pool, RecordedChannels};
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::security_case_ai_response::{
     nudge_ai_look_now, start_due_looks, start_for_person, ResponseStartResult, StartLookRequest,
@@ -302,7 +305,7 @@ impl Shop {
         Ok(())
     }
 
-    /// A person answers what the engine asks about the case.
+    /// Ana, who may change playbook runs, answers what the engine asks about the case.
     async fn answer(&self, case: Uuid, approved: bool) -> TestResult {
         let run: Uuid = sqlx::query_scalar(
             r#"SELECT "_id" FROM "SecurityPlaybookRun"
@@ -311,6 +314,13 @@ impl Shop {
         .bind(case)
         .fetch_one(&self.ai.pool)
         .await?;
+        let project = self.ai.id.to_string();
+        let mut ana = InteractionProps::for_user(self.ana.to_string(), Some(project.clone()));
+        let access = UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("SecurityMember")],
+            is_sso_sign_in_awaited: false,
+        };
+        ana.user_tenant_access_permission.insert(project, access);
         let decision = StepDecision {
             project_id: self.ai.id,
             run_id: run,
@@ -320,7 +330,7 @@ impl Shop {
             targets: None,
             expected: None,
             from: None,
-            audit: None,
+            audit: Some((self.ai.services.deps.service.as_ref(), &ana)),
         };
         decide_step(&self.ai.pool, None, &decision)
             .await
