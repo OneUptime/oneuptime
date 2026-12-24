@@ -192,40 +192,6 @@ impl PgRunbookStore {
         Ok(StepRunnerResolution::Global)
     }
 
-    /// Finds an existing in-cluster kubernetes-agent Runner bound to `(project_id, cluster_identifier)`.
-    pub async fn find_kubernetes_agent_runner(
-        &self,
-        project_id: Uuid,
-        cluster_identifier: &str,
-    ) -> Result<Option<RegisteredRunner>, PgRunbookStoreError> {
-        let row = sqlx::query(
-            r#"
-            SELECT r."_id", r."projectId", r."key", r."isGlobalRunner",
-                   r."canRunRunbooks", r."canRunCodeFixes", r."canRunAiCommands",
-                   r."agentVersion", r."name", r."hostInfo", r."takesCodeFixes",
-                   r."connectionStatus", r."lastAlive",
-                   kc."clusterIdentifier" AS "boundClusterIdentifier"
-            FROM "Runner" r
-            INNER JOIN "KubernetesCluster" kc
-              ON kc."aiAccessRunnerId" = r."_id"
-             AND kc."projectId" = $1
-             AND kc."clusterIdentifier" = $2
-             AND kc."deletedAt" IS NULL
-            WHERE r."projectId" = $1 AND r."deletedAt" IS NULL
-            LIMIT 1
-            "#,
-        )
-        .bind(project_id)
-        .bind(cluster_identifier)
-        .fetch_optional(&self.pool)
-        .await?;
-
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        Ok(Some(self.row_to_runner(&row)?))
-    }
-
     pub(super) fn row_to_runner(
         &self,
         row: &sqlx::postgres::PgRow,
@@ -235,7 +201,8 @@ impl PgRunbookStore {
             .unwrap_or_else(|| Value::Object(Map::new()));
         let bound_cluster: Option<String> = row.try_get("boundClusterIdentifier")?;
         let host_cluster = host_info
-            .get("clusterIdentifier")
+            .pointer("/kubernetes/clusterIdentifier")
+            .or_else(|| host_info.get("clusterIdentifier"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
         let cluster_identifier = bound_cluster.clone().or(host_cluster);
@@ -461,24 +428,39 @@ impl PgRunbookStore {
         Ok(())
     }
 
-    /// Finds or creates a `"KubernetesCluster"` row for `(project_id, cluster_identifier)`.
-    pub async fn ensure_kubernetes_cluster(
+    /// The row of the project's cluster `cluster_identifier`, if there is one. Telemetry, a
+    /// chart and a person do not write its case alike.
+    async fn find_kubernetes_cluster(
         &self,
         project_id: Uuid,
         cluster_identifier: &str,
-    ) -> Result<Uuid, PgRunbookStoreError> {
-        if let Some(existing) = sqlx::query_scalar::<_, Uuid>(
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        sqlx::query_scalar(
             r#"
             SELECT "_id"
             FROM "KubernetesCluster"
-            WHERE "projectId" = $1 AND "clusterIdentifier" = $2 AND "deletedAt" IS NULL
+            WHERE "projectId" = $1 AND LOWER("clusterIdentifier") = LOWER($2)
+              AND "deletedAt" IS NULL
+            ORDER BY "clusterIdentifier" = $2 DESC, "createdAt"
             LIMIT 1
             "#,
         )
         .bind(project_id)
         .bind(cluster_identifier)
         .fetch_optional(&self.pool)
-        .await?
+        .await
+    }
+
+    /// Finds or creates a `"KubernetesCluster"` row for `(project_id, cluster_identifier)`
+    /// (`KubernetesClusterService.findOrCreateByClusterIdentifier`).
+    pub async fn ensure_kubernetes_cluster(
+        &self,
+        project_id: Uuid,
+        cluster_identifier: &str,
+    ) -> Result<Uuid, PgRunbookStoreError> {
+        if let Some(existing) = self
+            .find_kubernetes_cluster(project_id, cluster_identifier)
+            .await?
         {
             return Ok(existing);
         }
@@ -486,13 +468,14 @@ impl PgRunbookStore {
         let id = Uuid::new_v4();
         let short_name: String = cluster_identifier.chars().take(100).collect();
         let slug = slug_for(&short_name, id);
-        sqlx::query(
+        let made = sqlx::query(
             r#"
             INSERT INTO "KubernetesCluster" (
                 "_id", "createdAt", "updatedAt", "version", "projectId",
-                "name", "slug", "clusterIdentifier"
+                "name", "slug", "clusterIdentifier", "otelCollectorStatus", "lastSeenAt"
             )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5)
+            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'connected', NOW())
+            ON CONFLICT ("projectId", "clusterIdentifier") DO NOTHING
             "#,
         )
         .bind(id)
@@ -502,6 +485,13 @@ impl PgRunbookStore {
         .bind(&short_name)
         .execute(&self.pool)
         .await?;
+        if made.rows_affected() == 0 {
+            // Another request made it meanwhile.
+            let theirs = self
+                .find_kubernetes_cluster(project_id, &short_name)
+                .await?;
+            return theirs.ok_or(PgRunbookStoreError::Database(sqlx::Error::RowNotFound));
+        }
         // Its feed says how it came, as `KubernetesClusterService` wrote it when an agent's
         // registration made one, and its project's label and owner rules are applied
         // (`onCreateSuccess`).
@@ -985,7 +975,7 @@ impl PgRunbookStore {
                       AND (
                           j."stepType" <> 'Kubectl'
                           OR j."kubernetesClusterId" IS NULL
-                          OR kc."clusterIdentifier" = $6
+                          OR LOWER(kc."clusterIdentifier") = LOWER($6)
                       )
                     ORDER BY j."createdAt" ASC, j."_id" ASC
                     FOR UPDATE OF j SKIP LOCKED

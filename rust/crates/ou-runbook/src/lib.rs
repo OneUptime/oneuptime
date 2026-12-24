@@ -18,6 +18,7 @@ pub mod engine;
 pub mod git_command_error;
 pub mod git_host_guard;
 pub mod governance;
+mod in_cluster_runner;
 #[cfg(unix)]
 pub mod js_step_process;
 pub mod js_step_sandbox;

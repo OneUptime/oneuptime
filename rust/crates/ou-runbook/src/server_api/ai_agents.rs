@@ -88,7 +88,7 @@ pub(super) fn valid_k8s_ai_agent_cluster_name(body: &Value) -> Result<&str, Resp
 
 /// Whether a Runner is online now (`KubernetesClusterAiAccessService.isRunnerOnline`): it
 /// heartbeated within the alive window and has not signed off since.
-pub(super) fn is_runner_online(
+pub(crate) fn is_runner_online(
     last_alive: Option<DateTime<Utc>>,
     status: RunnerConnectionStatus,
     now: DateTime<Utc>,
@@ -97,6 +97,19 @@ pub(super) fn is_runner_online(
         now.signed_duration_since(at) < ChronoDuration::seconds(RUNNER_ALIVE_WINDOW_SECONDS)
     });
     heard_lately && status != RunnerConnectionStatus::Disconnected
+}
+
+/// Whether a Kubernetes AI agent is online now (`KubernetesAiAgentService.isOnline`), which is
+/// said to be for as long as a Runner.
+pub(crate) fn is_ai_agent_online(
+    last_alive: Option<DateTime<Utc>>,
+    status: RunnerConnectionStatus,
+    now: DateTime<Utc>,
+) -> bool {
+    let heard_lately = last_alive.is_some_and(|at| {
+        now.signed_duration_since(at) <= ChronoDuration::seconds(RUNNER_ALIVE_WINDOW_SECONDS)
+    });
+    heard_lately && status == RunnerConnectionStatus::Connected
 }
 
 /// Refuses a Kubernetes AI agent's registration while its cluster's previous in-cluster Runner -

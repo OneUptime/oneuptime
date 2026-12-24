@@ -1,0 +1,576 @@
+//! What a cluster's in-cluster Runner is answered when it registers, what that changes and what
+//! the cluster's feed says of it, held to what Node's own code did with the same rows
+//! (`tests/fixtures/in_cluster_runner_registrations.json`, recorded from
+//! `KubernetesClusterAiAccessService.registerKubernetesAgentRunner` at 18.8.0).
+
+use axum::{
+    body::Body,
+    http::{header, HeaderMap, Method, Request, StatusCode},
+    Router,
+};
+use chrono::{DateTime, Duration, Utc};
+use http_body_util::BodyExt as _;
+use ou_cache::LocalCacheBackend;
+use ou_runbook::{
+    DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, RegisteredRunner,
+    RunnerCapabilitySet, RunnerConnectionStatus, ServerSecurityConfig,
+};
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row as _};
+use std::error::Error;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const RECORDED: &str = include_str!("../fixtures/in_cluster_runner_registrations.json");
+const REGISTER: &str = "/runner-ingest/register-kubernetes-agent";
+/// The id of the cluster's own Runner in the recording.
+const RECORDED_RUNNER: &str = "5b1f0a0e-00aa-4c1e-9a1e-0000000000a1";
+/// How long a case may take on a slow machine, in seconds.
+const TOLERANCE: i64 = 45;
+
+/// A server process, which others share its database with.
+struct Server {
+    router: Router,
+    state: PgRunbookServerState,
+    pool: PgPool,
+}
+
+/// A project with its telemetry ingestion key.
+struct Project {
+    id: Uuid,
+    key: String,
+}
+
+impl Server {
+    fn new(pool: &PgPool) -> Self {
+        let store = PgRunbookStore::new(pool.clone()).with_encryption_secrets("test-secret", None);
+        let state = PgRunbookServerState::with_store(
+            Arc::new(store),
+            Arc::new(DefaultWorkerStepExecutor::default()),
+            ServerSecurityConfig::default(),
+            None,
+            None,
+            "registrations:",
+            Arc::new(LocalCacheBackend::new(64)),
+        );
+        Self {
+            router: state.router(),
+            state,
+            pool: pool.clone(),
+        }
+    }
+
+    async fn project(&self) -> Result<Project, Box<dyn Error>> {
+        let slug = format!("clusters-{}", Uuid::new_v4().simple());
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Clusters', $1) RETURNING _id"#,
+        )
+        .bind(&slug)
+        .fetch_one(&self.pool)
+        .await?;
+        let project = Project { id, key: slug };
+        self.knows(&project);
+        Ok(project)
+    }
+
+    fn knows(&self, project: &Project) {
+        self.state
+            .server_state()
+            .add_telemetry_ingest_key(&project.key, project.id);
+    }
+
+    async fn post(
+        &self,
+        uri: &str,
+        project: &Project,
+        body: &Value,
+    ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn Error>> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-oneuptime-token", &project.key)
+            .body(Body::from(serde_json::to_vec(body)?))?;
+        let response = self.router.clone().oneshot(request).await?;
+        let (parts, body) = response.into_parts();
+        let bytes = body.collect().await?.to_bytes();
+        Ok((
+            parts.status,
+            parts.headers,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    }
+
+    /// The project's Runners, clusters and feed lines as they are stored.
+    async fn stored(&self, project: &Project) -> Result<Vec<Value>, Box<dyn Error>> {
+        let mut stored = Vec::new();
+        for table in ["Runner", "KubernetesCluster", "KubernetesClusterFeed"] {
+            let rows: Vec<Value> = sqlx::query_scalar(&format!(
+                r#"SELECT to_jsonb(t) FROM "{table}" t WHERE "projectId" = $1 ORDER BY "_id""#
+            ))
+            .bind(project.id)
+            .fetch_all(&self.pool)
+            .await?;
+            stored.push(Value::from(rows));
+        }
+        Ok(stored)
+    }
+}
+
+fn seconds_ago(seconds: Option<i64>) -> Option<DateTime<Utc>> {
+    seconds.map(|seconds| Utc::now() - Duration::seconds(seconds))
+}
+
+/// The rows a case starts with.
+struct Rows {
+    cluster: Uuid,
+    own: Uuid,
+    other: Uuid,
+}
+
+async fn runner(
+    pool: &PgPool,
+    project: &Project,
+    id: Uuid,
+    row: &Value,
+) -> Result<(), Box<dyn Error>> {
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", version, "projectId", name, slug, key, "connectionStatus",
+             "lastAlive", "canRunRunbooks", "canRunAiCommands", "hostInfo")
+           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9)"#,
+    )
+    .bind(id)
+    .bind(project.id)
+    .bind(row["name"].as_str())
+    .bind(id.simple().to_string())
+    .bind(row["key"].as_str())
+    .bind(row["status"].as_str())
+    .bind(seconds_ago(row["secondsSilent"].as_i64()))
+    .bind(row["canRunRunbooks"].as_bool())
+    .bind(row.get("hostInfo").filter(|info| !info.is_null()))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn cluster(
+    pool: &PgPool,
+    project: &Project,
+    identifier: &str,
+    row: &Value,
+    runner: Option<Uuid>,
+) -> Result<Uuid, Box<dyn Error>> {
+    Ok(sqlx::query_scalar(
+        r#"INSERT INTO "KubernetesCluster" (version, "projectId", name, slug, "clusterIdentifier",
+             "aiAccessRunnerId", "isAiInvestigationEnabled", "aiRemediationMode",
+             "aiAccessConfiguredAt", "aiAccessRunnerBoundAt", "aiAccessLastVerifiedAt",
+             "aiAccessLastError")
+           VALUES (1, $1, $2, $3, $2, $4, $5, $6,
+             CASE WHEN $7 THEN now() - interval '1 day' END,
+             CASE WHEN $8 THEN now() - interval '1 day' END,
+             CASE WHEN $9 THEN now() - interval '1 hour' END, $10)
+           RETURNING _id"#,
+    )
+    .bind(project.id)
+    .bind(identifier)
+    .bind(Uuid::new_v4().simple().to_string())
+    .bind(runner)
+    .bind(row["investigation"].as_bool().unwrap_or(true))
+    .bind(row["mode"].as_str().unwrap_or("Disabled"))
+    .bind(row["configuredAt"].as_bool() == Some(true))
+    .bind(row["boundAt"].as_bool() == Some(true))
+    .bind(row["verifiedAt"].as_bool() == Some(true))
+    .bind(row["lastError"].as_str())
+    .fetch_one(pool)
+    .await?)
+}
+
+/// What an operator gave the cluster's own Runner, and what counts as nothing given.
+async fn holdings(
+    pool: &PgPool,
+    project: &Project,
+    holds: &Value,
+    own: Uuid,
+) -> Result<(), Box<dyn Error>> {
+    let number = |what: &str| holds[what].as_i64().unwrap_or(0);
+    let picks_none = (0..1).map(|_| None);
+    let repositories = (0..number("repositories")).map(|_| Some(own));
+    for runner in picks_none.chain(repositories) {
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug, "repositoryHostedAt",
+                 "organizationName", "repositoryName", "runnerId")
+               VALUES (1, $1, 'shop', $2, 'GitHub', 'example', 'shop', $3)"#,
+        )
+        .bind(project.id)
+        .bind(Uuid::new_v4().simple().to_string())
+        .bind(runner)
+        .execute(pool)
+        .await?;
+    }
+    let secrets = (0..number("secrets")).map(|_| true);
+    for (n, is_secret) in std::iter::once(false).chain(secrets).enumerate() {
+        sqlx::query(
+            r#"WITH variable AS (
+                 INSERT INTO "RunbookVariable" (version, "projectId", name, "isSecret")
+                 VALUES (1, $1, $2, $3) RETURNING _id
+               )
+               INSERT INTO "RunbookVariableRunner" ("runbookVariableId", "runnerId")
+               SELECT _id, $4 FROM variable"#,
+        )
+        .bind(project.id)
+        .bind(format!("VARIABLE_{n}"))
+        .bind(is_secret)
+        .bind(own)
+        .execute(pool)
+        .await?;
+    }
+    for n in 0..number("clusters") {
+        cluster(
+            pool,
+            project,
+            &format!("other-{n}"),
+            &Value::Null,
+            Some(own),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The rows of a case, in a project of its own.
+async fn rows(pool: &PgPool, project: &Project, case: &Value) -> Result<Rows, Box<dyn Error>> {
+    let (own, other) = (Uuid::new_v4(), Uuid::new_v4());
+    if case["own"].is_object() {
+        runner(pool, project, own, &case["own"]).await?;
+    }
+    let bound = match case["cluster"]["runner"].as_str() {
+        Some("own") => Some(own),
+        Some("other") => {
+            let build_host = json!({ "name": "build-host", "key": "other-key", "status": "connected", "secondsSilent": 5, "canRunRunbooks": true });
+            runner(pool, project, other, &build_host).await?;
+            Some(other)
+        }
+        _ => None,
+    };
+    let cluster = cluster(pool, project, "prod-eu", &case["cluster"], bound).await?;
+    if case["own"].is_object() {
+        holdings(pool, project, &case["holds"], own).await?;
+    }
+    if case["agent"].is_object() {
+        sqlx::query(
+            r#"INSERT INTO "KubernetesAiAgent" (version, "projectId", "kubernetesClusterId",
+                 "connectionStatus", "lastAliveAt", posture)
+               VALUES (1, $1, $2, $3, $4, $5)"#,
+        )
+        .bind(project.id)
+        .bind(cluster)
+        .bind(case["agent"]["status"].as_str())
+        .bind(seconds_ago(case["agent"]["secondsSilent"].as_i64()))
+        .bind(Some(&case["agent"]["posture"]).filter(|posture| !posture.is_null()))
+        .execute(pool)
+        .await?;
+    }
+    if let (Some(total), Some(lately)) = (case["count"][0].as_i64(), case["count"][1].as_i64()) {
+        sqlx::query(
+            r#"INSERT INTO "Runner" (version, "projectId", name, slug, key, "canRunRunbooks", "createdAt")
+               SELECT 1, $1, 'Kubernetes-Agent/other-' || n, $2 || n, 'key-' || n, FALSE,
+                      now() - CASE WHEN n <= $4 THEN interval '1 minute' ELSE interval '2 days' END
+               FROM generate_series(1, $3) AS n"#,
+        )
+        .bind(project.id)
+        .bind(format!("{}-", project.id.simple()))
+        .bind(total)
+        .bind(lately)
+        .execute(pool)
+        .await?;
+    }
+    Ok(Rows {
+        cluster,
+        own,
+        other,
+    })
+}
+
+/// Holds an admitted registration, its rows and its feed line to what Node made of the case.
+async fn hold_to_the_recording(
+    server: &Server,
+    rows: &Rows,
+    case: &Value,
+    answer: &Value,
+) -> TestResult {
+    let name = case["name"].as_str().unwrap_or("");
+    let runner_id = answer["runnerId"].as_str().ok_or("no runnerId")?;
+    let cluster_id = Uuid::parse_str(answer["clusterId"].as_str().ok_or("no clusterId")?)?;
+    let is_named = |id: &str| match id {
+        id if id == rows.own.to_string() => "own",
+        id if id == rows.other.to_string() => "other",
+        _ => "new",
+    };
+    assert_eq!(
+        json!({
+            "runner": is_named(runner_id),
+            "binding": answer["bindingState"],
+            "isBound": answer["isBoundToCluster"],
+        }),
+        case["answers"],
+        "{name}"
+    );
+    if case["asks"]["clusterName"].as_str().map(str::len) != Some(100) {
+        assert_eq!(cluster_id, rows.cluster, "{name}");
+    }
+
+    let row = sqlx::query(r#"SELECT to_jsonb(r) AS "row" FROM "Runner" r WHERE "_id" = $1::uuid"#)
+        .bind(runner_id)
+        .fetch_one(&server.pool)
+        .await?;
+    let row: Value = row.try_get("row")?;
+    for (field, recorded) in case["runner"].as_object().ok_or("no Runner recorded")? {
+        assert_eq!(&row[field], recorded, "{name}: {field}");
+    }
+
+    let after = sqlx::query(
+        r#"SELECT "aiAccessRunnerId"::text AS "runner", "isAiInvestigationEnabled",
+                  "aiRemediationMode",
+                  COALESCE("aiAccessRunnerBoundAt" > now() - interval '1 hour', FALSE) AS "isBoundNow",
+                  COALESCE("aiAccessConfiguredAt" > now() - interval '1 hour', FALSE) AS "isConfiguredNow"
+           FROM "KubernetesCluster" WHERE "_id" = $1"#,
+    )
+    .bind(cluster_id)
+    .fetch_one(&server.pool)
+    .await?;
+    let bound: Option<String> = after.try_get("runner")?;
+    assert_eq!(
+        json!({
+            "runner": bound.as_deref().map(is_named),
+            "investigation": after.try_get::<bool, _>("isAiInvestigationEnabled")?,
+            "mode": after.try_get::<String, _>("aiRemediationMode")?,
+            "isBoundNow": after.try_get::<bool, _>("isBoundNow")?,
+            "isConfiguredNow": after.try_get::<bool, _>("isConfiguredNow")?,
+        }),
+        case["after"],
+        "{name}"
+    );
+
+    let lines: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object('event', "kubernetesClusterFeedEventType",
+                    'colour', "displayColor", 'says', "feedInfoInMarkdown",
+                    'more', "moreInformationInMarkdown")
+           FROM "KubernetesClusterFeed"
+           WHERE "kubernetesClusterId" = $1
+             AND "kubernetesClusterFeedEventType" <> 'KubernetesClusterCreated'"#,
+    )
+    .bind(cluster_id)
+    .fetch_all(&server.pool)
+    .await?;
+    let mut line = case["feed"].clone();
+    let more = line["more"].as_str().unwrap_or("");
+    line["more"] = json!(more
+        .replace("NEW_RUNNER", runner_id)
+        .replace(RECORDED_RUNNER, runner_id));
+    assert_eq!(lines, [line], "{name}");
+
+    // The key it is given is the one that lets it in from now on.
+    let stored = server.state.store().get_runner(runner_id.parse()?).await?;
+    let stored = stored.ok_or("no Runner")?;
+    assert_eq!(answer["runnerKey"], json!(stored.key), "{name}");
+    assert_ne!(answer["runnerKey"], case["own"]["key"], "{name}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_registration_does_what_it_did_on_node() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool);
+    let recorded: Value = serde_json::from_str(RECORDED)?;
+    let cases = recorded["cases"].as_array().ok_or("no cases")?;
+    assert_eq!(cases.len(), 43);
+    for case in cases {
+        let name = case["name"].as_str().unwrap_or("");
+        let project = server.project().await?;
+        let rows = rows(&pool, &project, case).await?;
+        let before = server.stored(&project).await?;
+
+        let (status, headers, answer) = server.post(REGISTER, &project, &case["asks"]).await?;
+
+        let Some(refused) = case["refused"].as_object() else {
+            assert_eq!(status, StatusCode::OK, "{name}: {answer}");
+            hold_to_the_recording(&server, &rows, case, &answer).await?;
+            continue;
+        };
+        assert_eq!(
+            json!(status.as_u16()),
+            refused["status"],
+            "{name}: {answer}"
+        );
+        assert_eq!(answer["message"], refused["message"], "{name}");
+        assert_eq!(answer.get("reason"), refused.get("reason"), "{name}");
+        let waits = refused
+            .get("retryAfterSeconds")
+            .and_then(Value::as_i64)
+            .map(|seconds| (seconds - TOLERANCE).max(1)..=seconds);
+        let wait = answer.get("retryAfterSeconds").and_then(Value::as_i64);
+        assert_eq!(wait.is_some(), waits.is_some(), "{name}: {answer}");
+        if let (Some(wait), Some(waits)) = (wait, waits) {
+            assert!(waits.contains(&wait), "{name}: {wait} s");
+        }
+        assert_eq!(
+            headers
+                .get(header::RETRY_AFTER)
+                .map(header::HeaderValue::as_bytes),
+            wait.map(|seconds| seconds.to_string())
+                .as_deref()
+                .map(str::as_bytes),
+            "{name}"
+        );
+        // Nothing was changed for it: the Runner keeps its key.
+        assert_eq!(server.stored(&project).await?, before, "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn of_two_registrations_at_once_one_makes_the_clusters_runner() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (one, two) = (Server::new(&pool), Server::new(&pool));
+    let project = one.project().await?;
+    two.knows(&project);
+
+    let body = json!({ "clusterName": "prod-eu", "agentVersion": "14.0.8" });
+    let (first, second) = tokio::join!(
+        one.post(REGISTER, &project, &body),
+        two.post(REGISTER, &project, &body),
+    );
+
+    let mut answers = [first?, second?].map(|(status, _, answer)| (status, answer));
+    answers.sort_by_key(|(status, _)| *status);
+    let [(made, _), (refused, why)] = &answers;
+    assert_eq!((*made, *refused), (StatusCode::OK, StatusCode::FORBIDDEN));
+    assert_eq!(why["reason"], "previous_instance_online");
+    for table in ["Runner", "KubernetesCluster"] {
+        let rows: i64 = sqlx::query_scalar(&format!(
+            r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1"#
+        ))
+        .bind(project.id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(rows, 1, "{table}");
+    }
+    Ok(())
+}
+
+/// Before it gave them Node's names, this server called a cluster's in-cluster Runner
+/// `k8s-runner-<cluster>`. A Runner that merely has such a name is not the cluster's.
+#[tokio::test]
+async fn a_runner_this_server_named_otherwise_before_is_still_its_clusters() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool);
+    for is_in_cluster in [true, false] {
+        let project = server.project().await?;
+        let id = Uuid::new_v4();
+        server
+            .state
+            .store()
+            .upsert_runner(&RegisteredRunner {
+                id,
+                project_id: Some(project.id),
+                key: "own-key".to_string(),
+                is_global_runner: false,
+                is_kubernetes_agent: true,
+                cluster_identifier: Some("prod-eu".to_string()),
+                capabilities: RunnerCapabilitySet {
+                    can_run_runbooks: false,
+                    can_run_code_fix_tasks: false,
+                    can_run_ai_commands: true,
+                },
+                version: None,
+                host_info: json!({}),
+                takes_code_fixes: None,
+                connection_status: RunnerConnectionStatus::Connected,
+                last_alive: seconds_ago(Some(600)),
+                diagnostic_log_lines: Vec::new(),
+            })
+            .await?;
+        if !is_in_cluster {
+            sqlx::query(r#"UPDATE "Runner" SET "hostInfo" = '{"isKubernetesAgentMode": false}' WHERE "_id" = $1"#)
+                .bind(id)
+                .execute(&pool)
+                .await?;
+        }
+
+        let body = json!({ "clusterName": "PROD-EU" });
+        let (status, _, answer) = server.post(REGISTER, &project, &body).await?;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (binding, is_the_same) = match is_in_cluster {
+            true => ("already_bound", true),
+            false => ("bound_to_other_runner", false),
+        };
+        assert_eq!(answer["bindingState"], binding);
+        assert_eq!(answer["runnerId"] == json!(id), is_the_same);
+        let runner_id = answer["runnerId"].as_str().ok_or("no runnerId")?;
+        let name: String =
+            sqlx::query_scalar(r#"SELECT name FROM "Runner" WHERE "_id" = $1::uuid"#)
+                .bind(runner_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(name, "kubernetes-agent/PROD-EU");
+    }
+    Ok(())
+}
+
+/// The Kubernetes AI agent that replaces a cluster's in-cluster Runner waits for that Runner
+/// alone, bound or not, and however its chart wrote the cluster's name.
+#[tokio::test]
+async fn a_clusters_ai_agent_waits_for_its_in_cluster_runner_and_no_other() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool);
+    let in_cluster = |identifier: &str| json!({ "kubernetes": { "inCluster": true, "clusterIdentifier": identifier } });
+    for (name, host_info, is_bound, waits) in [
+        ("Kubernetes-Agent/prod-eu", Value::Null, false, true),
+        (
+            "kubernetes-agent/prod-eu",
+            in_cluster("prod-us"),
+            true,
+            false,
+        ),
+        ("renamed", in_cluster("PROD-eu"), true, true),
+        ("renamed", in_cluster("prod-eu"), false, false),
+        (
+            "build-host",
+            json!({ "hostname": "build-host" }),
+            true,
+            false,
+        ),
+    ] {
+        let project = server.project().await?;
+        let id = Uuid::new_v4();
+        let row = json!({
+            "name": name, "key": "own-key", "status": "connected", "secondsSilent": 5,
+            "canRunRunbooks": false, "hostInfo": host_info,
+        });
+        runner(&pool, &project, id, &row).await?;
+        cluster(
+            &pool,
+            &project,
+            "prod-eu",
+            &Value::Null,
+            is_bound.then_some(id),
+        )
+        .await?;
+
+        let body = json!({ "clusterName": "PROD-EU" });
+        let (status, _, answer) = server
+            .post("/kubernetes-ai-agent-ingest/register", &project, &body)
+            .await?;
+
+        let expected = match waits {
+            true => (StatusCode::FORBIDDEN, json!("legacy_runner_online")),
+            false => (StatusCode::OK, Value::Null),
+        };
+        assert_eq!((status, answer["reason"].clone()), expected, "{row}");
+    }
+    Ok(())
+}

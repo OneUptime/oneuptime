@@ -53,7 +53,7 @@ impl PgRunbookStore {
             FROM "KubernetesAiAgent" a
             INNER JOIN "KubernetesCluster" kc ON kc."_id" = a."kubernetesClusterId"
             WHERE a."projectId" = $1
-              AND kc."clusterIdentifier" = $2
+              AND LOWER(kc."clusterIdentifier") = LOWER($2)
               AND a."deletedAt" IS NULL
             LIMIT 1
             "#,
