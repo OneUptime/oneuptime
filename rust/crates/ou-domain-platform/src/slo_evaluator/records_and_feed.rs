@@ -81,6 +81,16 @@ pub(super) fn log_slo_no_longer_evaluated(project_id: Uuid, slo_id: Uuid) {
     );
 }
 
+/// Tells open pages that an evaluation changed the SLO's numbers or its status: its page and
+/// the list of SLOs read it again.
+pub(super) async fn tell_open_pages_of_slo(deps: &ExecutorDeps, project_id: Uuid, slo_id: Uuid) {
+    if let Some(table) = find_table("ServiceLevelObjective") {
+        deps.service
+            .tell_open_pages_of_update(table, slo_id, project_id)
+            .await;
+    }
+}
+
 /// A guard that stops the measurement (`setGuardStatusAndResolveOpenAlerts`): Waiting,
 /// Misconfigured or Paused, and why.
 pub(super) struct SloGuard<'a> {
@@ -129,6 +139,7 @@ impl SloGuard<'_> {
         .execute(&self.deps.pool)
         .await
         .map_err(|err| format!("Failed to set the status of SLO {}: {err}", self.slo_id))?;
+        tell_open_pages_of_slo(self.deps, self.project_id, self.slo_id).await;
         let parts = status_changed_feed_parts(
             self.slo_markdown_link,
             Some(self.stored_status),

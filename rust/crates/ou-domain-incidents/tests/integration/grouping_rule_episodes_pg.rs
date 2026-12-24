@@ -15,14 +15,15 @@
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
-    RecordingAuditEmitter, RecordingWorkflowEmitter, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
+    RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -170,6 +171,18 @@ pub(crate) fn service(
     workflows: &Arc<RecordingWorkflowEmitter>,
     audit: &Arc<RecordingAuditEmitter>,
 ) -> TestResult<PgService> {
+    service_with(
+        pool,
+        PgServiceConfig {
+            audit_emitter: Some(Arc::clone(audit) as _),
+            workflow_emitter: Some(Arc::clone(workflows) as _),
+            ..PgServiceConfig::default()
+        },
+    )
+}
+
+/// The service of `config`, with the hooks of incidents and alerts.
+fn service_with(pool: &PgPool, config: PgServiceConfig) -> TestResult<PgService> {
     let mut hooks = PgHookRegistry::new();
     register_base_model_hooks(
         &mut hooks,
@@ -179,12 +192,7 @@ pub(crate) fn service(
     register_model_hooks(&mut hooks, &deps)?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            hooks,
-            audit_emitter: Some(Arc::clone(audit) as _),
-            workflow_emitter: Some(Arc::clone(workflows) as _),
-            ..PgServiceConfig::default()
-        },
+        PgServiceConfig { hooks, ..config },
     ))
 }
 
@@ -895,5 +903,83 @@ async fn an_alert_episode_a_rule_reopens() -> TestResult {
             Some("#ffbf53".to_string()),
         )]
     );
+    Ok(())
+}
+
+#[test]
+fn records_that_join_and_leave_an_episode_are_told_to_open_pages() -> TestResult {
+    on_a_deep_stack(records_join_and_leave_an_episode)
+}
+
+/// Open pages hear that an incident or an alert changed when its rule puts it in an episode, and
+/// when it is taken out of it (#17123).
+async fn records_join_and_leave_an_episode() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    let pages = Arc::new(RecordingRealtimeEmitter::default());
+    let service = service_with(
+        &pool,
+        PgServiceConfig {
+            realtime_emitter: Some(Arc::clone(&pages) as _),
+            ..PgServiceConfig::default()
+        },
+    )?;
+    let incident = json!({
+        "projectId": PROJECT, "title": "Checkout down", "incidentSeverityId": INCIDENT_SEVERITY
+    });
+    let alert = json!({
+        "projectId": PROJECT, "title": "Checkout slow", "alertSeverityId": ALERT_SEVERITY
+    });
+    for (table, record, rules, rule, rule_column) in [
+        (
+            "Incident",
+            incident,
+            "IncidentGroupingRule",
+            INCIDENT_RULE,
+            "incidentGroupingRuleId",
+        ),
+        (
+            "Alert",
+            alert,
+            "AlertGroupingRule",
+            ALERT_RULE,
+            "alertGroupingRuleId",
+        ),
+    ] {
+        let updates = |id: &str| {
+            let events = pages.events();
+            let of_record = events.iter().filter(|event| {
+                event.table_name == table && event.event_type == "update" && event.record_id == id
+            });
+            of_record.count()
+        };
+        let alone = create(&service, table, record.clone()).await?;
+        seed_rule(&pool, rules, rule, rule_column).await?;
+        let joined = create(&service, table, record).await?;
+        let told = updates(&joined);
+        assert_eq!(told, updates(&alone) + 1, "{table} joined an episode");
+
+        let (members, column) = (format!("{table}EpisodeMember"), table.to_lowercase());
+        let member: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id" FROM "{members}" WHERE "{column}Id" = $1::uuid"#
+        )))
+        .bind(&joined)
+        .fetch_one(&pool)
+        .await?;
+        let members = find_table(&members).ok_or("no table")?;
+        service
+            .delete_one_by_id(members, member, false, &InteractionProps::root())
+            .await?;
+        assert_eq!(updates(&joined), told + 1, "{table} left it");
+        let episode: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "{column}EpisodeId" FROM "{table}" WHERE "_id" = $1::uuid"#
+        )))
+        .bind(&joined)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(episode, None);
+    }
     Ok(())
 }

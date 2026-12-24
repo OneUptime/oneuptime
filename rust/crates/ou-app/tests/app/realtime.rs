@@ -35,8 +35,8 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::support::{
-    composition, get, master_admin_cookie, post_json, request, send, signing_key, Deaf, Services,
-    TestResult, LIMIT,
+    compose, composition, get, image, master_admin_cookie, mounted, on_a_stack_of_its_own,
+    post_json, request, send, signing_key, Deaf, Services, TestResult, LIMIT,
 };
 
 #[tokio::test]
@@ -662,4 +662,133 @@ async fn a_note_written_elsewhere_goes_into_the_document_its_writers_have_open()
     // Their next save has nothing of it to undo.
     assert!(!world.store.write_back(&id).await?.is_note_written);
     Ok(())
+}
+
+/// A page of the Dashboard that long-polls the live updates of a composed server.
+struct OpenPage<'a> {
+    router: &'a Router,
+    cookie: &'a str,
+    socket: String,
+}
+
+impl<'a> OpenPage<'a> {
+    async fn open(router: &'a Router, cookie: &'a str) -> TestResult<Self> {
+        let socket = "/realtime/socket/?EIO=4&transport=polling".to_string();
+        let opened = get(router, &socket, &[("cookie", cookie)]).await?;
+        let handshake: Value =
+            serde_json::from_str(opened.body.strip_prefix('0').unwrap_or_default())?;
+        let sid = handshake["sid"].as_str().ok_or("no session")?;
+        let page = Self {
+            router,
+            cookie,
+            socket: format!("{socket}&sid={sid}"),
+        };
+        page.says("40").await?;
+        Ok(page)
+    }
+
+    async fn says(&self, packet: &str) -> TestResult {
+        let mut said = request(Method::POST, &self.socket, &[("cookie", self.cookie)])?;
+        *said.body_mut() = Body::from(packet.to_string());
+        let taken = send(self.router, said).await?;
+        assert_eq!((taken.status, &*taken.body), (StatusCode::OK, "ok"));
+        Ok(())
+    }
+
+    /// Every packet it gets, up to `last`.
+    async fn hears(&self, last: &str) -> TestResult<Vec<String>> {
+        let hearing = async {
+            let mut heard: Vec<String> = Vec::new();
+            while !heard.iter().any(|packet| packet == last) {
+                let polled = get(self.router, &self.socket, &[("cookie", self.cookie)]).await?;
+                assert_eq!(polled.status, StatusCode::OK, "{}", polled.body);
+                for packet in polled.body.split('\u{1e}') {
+                    match packet {
+                        "2" => self.says("3").await?,
+                        packet => heard.push(packet.to_string()),
+                    }
+                }
+            }
+            TestResult::Ok(heard)
+        };
+        tokio::time::timeout(LIMIT, hearing)
+            .await
+            .map_err(|_| format!("the page did not hear {last}"))?
+    }
+}
+
+/// Which products a project has set up is read once by the page: the first record of a product
+/// made through the API tells it to read that again, and so does the last one's delete (#17123).
+#[test]
+fn a_product_set_up_through_the_api_and_emptied_again_reaches_the_open_page() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let pool = services.db.connect().await?;
+        let files = image()?;
+        let env = services.env(&[
+            ("HOST", "oneuptime.example.com"),
+            ("ONEUPTIME_SECRET", concat!("usage-test-", "cluster-key")),
+            ("ENCRYPTION_SECRET", concat!("usage-test-", "secret")),
+        ]);
+        let server = compose(&env, files.path(), Vec::new()).await?;
+        mounted(&server).await?;
+        let router = &server.router;
+        let admin = master_admin_cookie(&pool, &env).await?;
+        let page = OpenPage::open(router, &admin).await?;
+
+        let [acme, globex] = [(); 2].map(|()| Uuid::new_v4().to_string());
+        for project in [&acme, &globex] {
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+                   VALUES ($1::uuid, 1, 'Project', $1)"#,
+            )
+            .bind(project)
+            .execute(&pool)
+            .await?;
+            let listen = json!(["ListenToProjectUsage", {"tenantId": project}]);
+            page.says(&format!("420{listen}")).await?;
+            page.hears(r#"430[{"outcome":"Joined"}]"#).await?;
+        }
+        let usage_of = |project: &str| format!(r#"42["{project}-ProjectUsage",{{}}]"#);
+        let add_fleet = async |project: &str, name: &str| -> TestResult<String> {
+            let made = post_json(
+                router,
+                "/api/iot-fleet",
+                &json!({"data": {"projectId": project, "name": name}}),
+                &[("cookie", &admin), ("tenantid", project)],
+            )
+            .await?;
+            assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+            Ok(made.json()?["_id"].as_str().ok_or("no id")?.to_string())
+        };
+        let delete_fleet = async |project: &str, fleet: &str| -> TestResult {
+            let gone = send(
+                router,
+                request(
+                    Method::DELETE,
+                    &format!("/api/iot-fleet/{fleet}"),
+                    &[("cookie", &admin), ("tenantid", project)],
+                )?,
+            )
+            .await?;
+            assert_eq!(gone.status, StatusCode::OK, "{}", gone.body);
+            Ok(())
+        };
+
+        // Acme's first fleet.
+        let first = add_fleet(&acme, "Sensors").await?;
+        assert_eq!(page.hears(&usage_of(&acme)).await?, [usage_of(&acme)]);
+        // Its second, and one of the two deleted, change nothing: the next thing the page hears
+        // is Globex's first.
+        let second = add_fleet(&acme, "Cameras").await?;
+        delete_fleet(&acme, &first).await?;
+        add_fleet(&globex, "Meters").await?;
+        assert_eq!(page.hears(&usage_of(&globex)).await?, [usage_of(&globex)]);
+        // Acme's last one gone.
+        delete_fleet(&acme, &second).await?;
+        assert_eq!(page.hears(&usage_of(&acme)).await?, [usage_of(&acme)]);
+        Ok(())
+    })
 }

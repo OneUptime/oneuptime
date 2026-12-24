@@ -27,7 +27,8 @@ use ou_db_ch::{
     ClusterTarget, QuerySettings, Statement,
 };
 use ou_db_pg::{
-    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    RecordingRealtimeEmitter, SqlxPgExecutor,
 };
 use ou_domain_incidents::hooks::{
     register_model_hooks as register_record_hooks, IncidentsHookDeps,
@@ -3027,5 +3028,74 @@ async fn a4_t3_22_burn_rate_recommendations_exclude_archived_severity_and_use_pg
         !audit.events().is_empty(),
         "PgService create must emit audit events for recommended burn-rate rules"
     );
+    Ok(())
+}
+
+#[test]
+fn an_slo_that_changed_is_told_to_open_pages_once() -> TestResult {
+    on_a_deep_stack(an_slo_that_changed)
+}
+
+/// Open pages hear once that an SLO changed when an evaluation gives it other numbers or another
+/// status, and hear nothing of one that measures the same again (#17123).
+async fn an_slo_that_changed() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let pages = Arc::new(RecordingRealtimeEmitter::default());
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            hooks: record_hooks(&pool).await?,
+            realtime_emitter: Some(Arc::clone(&pages) as _),
+            ..PgServiceConfig::default()
+        },
+    );
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::new(service),
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    let project_id = seed_project(&pool).await?;
+    let statuses = seed_monitor_statuses(&pool, project_id).await?;
+    let monitor_id =
+        seed_monitor_down_for_the_last_hour(&pool, project_id, statuses, Utc::now()).await?;
+    let measured = seed_slo(&pool, project_id, "Checkout", "Monitor Uptime").await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(measured)
+    .bind(monitor_id)
+    .execute(&pool)
+    .await?;
+    let without_monitors = seed_slo(&pool, project_id, "No monitors", "Monitor Uptime").await?;
+    let told = |slo: Uuid| {
+        let events = pages.events();
+        let of_slo = events.iter().filter(|event| {
+            event.table_name == "ServiceLevelObjective"
+                && event.event_type == "update"
+                && event.record_id == slo.to_string()
+        });
+        of_slo.count()
+    };
+
+    // The first numbers of the one, the status Misconfigured of the other.
+    run_job(&deps).await?;
+    assert_eq!((told(measured), told(without_monitors)), (1, 1));
+
+    // Other numbers; the other SLO keeps its status.
+    recover(&pool, measured, monitor_id, statuses.0).await?;
+    recover(&pool, without_monitors, monitor_id, statuses.0).await?;
+    let evaluated = run_job(&deps).await?;
+    assert_eq!(evaluated.records_processed, 2, "{}", evaluated.summary);
+    assert_eq!((told(measured), told(without_monitors)), (2, 1));
+
+    // The same numbers.
+    recover(&pool, measured, monitor_id, statuses.0).await?;
+    let evaluated = run_job(&deps).await?;
+    assert_eq!(evaluated.records_processed, 1, "{}", evaluated.summary);
+    assert_eq!(told(measured), 2);
     Ok(())
 }
