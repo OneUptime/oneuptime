@@ -810,6 +810,27 @@ impl WorkflowStore for PgWorkflowStore {
             .map_err(stored)
     }
 
+    async fn names_of_person(&self, user_id: &str) -> Vec<String> {
+        const COLUMNS: [&str; 2] = ["name", "email"];
+        if Uuid::parse_str(user_id).is_err() {
+            return Vec::new();
+        }
+        let query = json!({ "_id": user_id });
+        match self.find_rows("User", query, &COLUMNS, None, 1).await {
+            Ok(rows) => {
+                let person = rows.first();
+                let names = COLUMNS
+                    .iter()
+                    .filter_map(|column| optional_text(person?, column));
+                names.collect()
+            }
+            Err(err) => {
+                tracing::error!(%err, "could not read who started a test run of a workflow");
+                Vec::new()
+            }
+        }
+    }
+
     async fn mark_timed_out_atomic(
         &self,
         log_id: &str,

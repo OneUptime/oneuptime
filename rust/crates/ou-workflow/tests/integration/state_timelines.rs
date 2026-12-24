@@ -285,7 +285,7 @@ impl Project {
             Some(line[said..].to_string())
         };
         Ok(Told {
-            deleted: ran.return_values["items-deleted"].clone(),
+            deleted: ran.return_values["items-deleted"].clone().into(),
             lines: log.logs.lines().filter_map(told).collect(),
         })
     }

@@ -439,6 +439,19 @@ pub(crate) fn utf16_prefix(text: &str, units: usize) -> &str {
     text
 }
 
+/// A whole number as `toLocaleString("en-US")` writes it: 1234567 is "1,234,567".
+pub(crate) fn with_thousands(value: usize) -> String {
+    let digits = value.to_string();
+    let mut written = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            written.push(',');
+        }
+        written.push(digit);
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
