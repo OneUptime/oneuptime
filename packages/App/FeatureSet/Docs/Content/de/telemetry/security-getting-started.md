@@ -22,7 +22,7 @@ Zum Einrichten von Sicherheit braucht es die Rolle Projektinhaber, Projektadmini
 
 ### Einen Testangriff senden
 
-Klicken Sie auf **Testangriff senden**. Ein Dutzend fehlgeschlagener Anmeldungen von einer Dokumentationsadresse durchläuft die echte Verarbeitung: Sie werden gespeichert, die Brute-Force-Regel erkennt sie, und ein Fall wird eröffnet. Niemand wird alarmiert, und kein SIEM erhält sie.
+Klicken Sie auf **Testangriff senden**. Ein Dutzend fehlgeschlagener Anmeldungen von einer Dokumentationsadresse durchläuft die echte Verarbeitung: Sie werden gespeichert, die Brute-Force-Regel erkennt sie, und ein Fall wird eröffnet. Niemand wird alarmiert, und kein SIEM erhält sie. Diese Ereignisse gehören allein zum Test: Ihre anderen Regeln, Threat-Intelligence-Feeds und Monitore zählen sie nicht, und **Auf vergangene Ereignisse anwenden** lässt sie aus.
 
 ### Den Fall öffnen
 

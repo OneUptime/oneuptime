@@ -1,6 +1,7 @@
 import SecurityEvent from "../../Models/AnalyticsModels/SecurityEvent";
 import InBetween from "../BaseDatabase/InBetween";
 import Includes from "../BaseDatabase/Includes";
+import NotEqual from "../BaseDatabase/NotEqual";
 import Query from "../BaseDatabase/Query";
 import Search from "../BaseDatabase/Search";
 import OneUptimeDate from "../Date";
@@ -14,6 +15,7 @@ import {
   getArrivalEventTimeBounds,
   toSecurityEventArrivalQueryValue,
 } from "../SecurityEvent/SecurityEventArrival";
+import { SETUP_TEST_PRODUCT_NAME } from "../SecurityEvent/SecuritySetupTest";
 import {
   SecurityWatchlistFilter,
   applySecurityWatchlistFiltersToQuery,
@@ -47,7 +49,10 @@ export class MonitorStepSecurityEventsMonitorUtil {
     monitorStep: MonitorStepSecurityEventsMonitor,
     evaluateUntil?: Date | undefined,
   ): Query<SecurityEvent> {
-    const query: Query<SecurityEvent> = {};
+    // The events of "Send a test attack" are the test's alone.
+    const query: Query<SecurityEvent> = {
+      productName: new NotEqual<string>(SETUP_TEST_PRODUCT_NAME),
+    };
 
     if (
       monitorStep.telemetryServiceIds &&

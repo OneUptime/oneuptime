@@ -4,6 +4,7 @@ import MonitorStepSecurityEventsMonitor, {
 import SecurityEvent from "../../../Models/AnalyticsModels/SecurityEvent";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import NotEqual from "../../../Types/BaseDatabase/NotEqual";
 import NotOnWatchlist from "../../../Types/BaseDatabase/NotOnWatchlist";
 import OnWatchlist from "../../../Types/BaseDatabase/OnWatchlist";
 import Query from "../../../Types/BaseDatabase/Query";
@@ -28,6 +29,11 @@ const SERVICE_ID_A: ObjectID = new ObjectID(
 const SERVICE_ID_B: ObjectID = new ObjectID(
   "22222222-2222-4222-8222-222222222222",
 );
+
+// What "Send a test attack" stores is counted by no monitor.
+const NO_TEST_ATTACK: Query<SecurityEvent> = {
+  productName: new NotEqual<string>("OneUptime setup test"),
+};
 
 function buildConfig(
   overrides: Partial<MonitorStepSecurityEventsMonitor> = {},
@@ -70,6 +76,7 @@ describe("MonitorStepSecurityEventsMonitorUtil.toQuery", () => {
       const start: number = now.getTime() - seconds * 1000;
 
       expect(query).toEqual({
+        ...NO_TEST_ATTACK,
         time: new InBetween<Date>(
           new Date(start - 24 * 60 * 60 * 1000),
           new Date(now.getTime() + 61 * 60 * 1000),
@@ -82,13 +89,13 @@ describe("MonitorStepSecurityEventsMonitorUtil.toQuery", () => {
     },
   );
 
-  test("a zero-second window produces no filters at all", () => {
+  test("a zero-second window leaves out a test attack and nothing else", () => {
     const query: Query<SecurityEvent> =
       MonitorStepSecurityEventsMonitorUtil.toQuery(
         buildConfig({ lastXSecondsOfEvents: 0 }),
       );
 
-    expect(query).toEqual({});
+    expect(query).toEqual(NO_TEST_ATTACK);
   });
 
   test("severityNames become an Includes filter on severityName", () => {
@@ -176,6 +183,7 @@ describe("MonitorStepSecurityEventsMonitorUtil.toQuery", () => {
       );
 
     expect(query).toEqual({
+      ...NO_TEST_ATTACK,
       principalUser: new OnWatchlist("vip_users"),
       principalIp: new NotOnWatchlist("admin_addresses"),
     });
@@ -221,14 +229,14 @@ describe("MonitorStepSecurityEventsMonitorUtil.toQuery", () => {
         }),
       );
 
-    expect(unfinished).toEqual({});
+    expect(unfinished).toEqual(NO_TEST_ATTACK);
 
     const withoutFilters: Query<SecurityEvent> =
       MonitorStepSecurityEventsMonitorUtil.toQuery(
         buildConfig({ lastXSecondsOfEvents: 0, messageContains: "x" }),
       );
 
-    expect(Object.keys(withoutFilters)).toEqual(["message"]);
+    expect(Object.keys(withoutFilters)).toEqual(["productName", "message"]);
   });
 
   test("a monitor saved before watchlists could be read has none", () => {
@@ -240,6 +248,7 @@ describe("MonitorStepSecurityEventsMonitorUtil.toQuery", () => {
     delete config.watchlistFilters;
 
     expect(MonitorStepSecurityEventsMonitorUtil.toQuery(config)).toEqual({
+      ...NO_TEST_ATTACK,
       className: new Includes(["Authentication"]),
     });
   });

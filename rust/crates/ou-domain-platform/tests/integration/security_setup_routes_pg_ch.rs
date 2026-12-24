@@ -4,26 +4,36 @@
 //! - `POST /api/security-case/setup/test`
 
 use crate::common;
+use crate::common::stored_jobs::StoredJobs;
 use crate::common::{member_headers, send_json, HttpResponse, TestResult};
+use crate::detection_rules_pg_ch::{
+    fresh_clickhouse, hooked_service, save_rule, seed_project, sign_in_event, store_events,
+    FAILED_SIGN_IN_SIGMA,
+};
 use axum::http::{Method, StatusCode};
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
-use ou_db_ch::{ClickHouseClient, Statement};
+use ou_db_ch::{ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_rule_library::SETUP_TEST_DETECTION_RULE_ID;
 use ou_domain_platform::security_setup::{
-    SETUP_TEST_EVENT_COUNT, SETUP_TEST_PRODUCT_NAME, SETUP_TEST_SOURCE_IP,
+    SETUP_TEST_EVENT_COUNT, SETUP_TEST_HOST, SETUP_TEST_PRODUCT_NAME, SETUP_TEST_SOURCE_IP,
+    SETUP_TEST_USER,
 };
+use ou_domain_platform::security_signals::security_case_grouping_key;
 use ou_domain_platform::state::*;
 use ou_domain_platform::testing::follow_ups::run_follow_ups;
+use ou_security_rules::real_time::{self, REAL_TIME_JOB};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 fn build_state(
@@ -498,5 +508,214 @@ async fn setup_test_runs_pipeline_end_to_end_and_stays_inside_oneuptime() -> Tes
     assert_eq!(run2_json["ruleAdded"], json!(false));
     assert_eq!(run2_json["caseId"], json!(case_id.to_string()));
 
+    Ok(())
+}
+
+/// A real sign-in fails from this address while the tests below run.
+const REAL_ADDRESS: &str = "198.51.100.9";
+
+/// Rules that failed sign-ins match, each as another kind of rule reads them: every one, three of
+/// one account, three of anybody, and a correlation of three.
+async fn save_rules_of_failed_sign_ins(pool: &PgPool, project: Uuid) -> TestResult<[Uuid; 4]> {
+    let correlation = format!(
+        "title: Many failures\ncorrelation:\n  type: event_count\n  rules: [failed]\n  group-by: principalUser\n  timespan: 10m\n  condition: {{gte: 3}}\n---\nname: failed\n{}",
+        FAILED_SIGN_IN_SIGMA.trim_start()
+    );
+    let save = |name: &'static str, yaml: String, threshold: i32, group: Option<&'static str>| async move {
+        let rule = save_rule(
+            pool,
+            project,
+            name,
+            &yaml,
+            threshold,
+            None,
+            Some(true),
+            None,
+        )
+        .await?;
+        sqlx::query(r#"UPDATE "DetectionRule" SET "groupByField" = $2 WHERE "_id" = $1"#)
+            .bind(rule)
+            .bind(group)
+            .execute(pool)
+            .await?;
+        Ok::<Uuid, Box<dyn std::error::Error + Send + Sync>>(rule)
+    };
+    let each = FAILED_SIGN_IN_SIGMA.to_string();
+    Ok([
+        save("Failed sign-in", each.clone(), 1, Some("principalIp")).await?,
+        save("One account", each.clone(), 3, Some("principalUser")).await?,
+        save("Anybody", each, 3, None).await?,
+        save("Many failures", correlation, 1, None).await?,
+    ])
+}
+
+/// Sends a test attack: the case it opened or joined.
+async fn send_test_attack(state: &Arc<PlatformDomainState>, project: Uuid) -> TestResult<Uuid> {
+    let path = "/api/security-case/setup/test";
+    let sent = post_as(state, project, "ProjectOwner", path, json!({})).await?;
+    let sent = sent.json()?;
+    let case = sent["caseId"].as_str().ok_or_else(|| format!("{sent}"))?;
+    Ok(Uuid::parse_str(case)?)
+}
+
+/// What a query about a project answers, sorted here.
+async fn texts_of(pool: &PgPool, sql: &'static str, project: Uuid) -> TestResult<Vec<String>> {
+    let mut texts: Vec<String> = sqlx::query_scalar(sql)
+        .bind(project)
+        .fetch_all(pool)
+        .await?;
+    texts.sort();
+    Ok(texts)
+}
+
+/// The messages of the project's events that `condition` holds for.
+async fn messages_of(
+    ch: &ClickHouseClient,
+    project: Uuid,
+    condition: &str,
+) -> TestResult<Vec<String>> {
+    let read = Statement::from_sql(format!(
+        "SELECT message FROM {}.SecurityEventItemV1 WHERE projectId = '{project}' AND {condition}",
+        ch.database()
+    ));
+    let rows = ch
+        .query_statement_json_values(&read, &QuerySettings::interactive())
+        .await?;
+    let message = |row: &Value| row["message"].as_str().unwrap_or_default().to_string();
+    Ok(rows.iter().map(message).collect())
+}
+
+/// The rules of a project run on after a test attack, and what they find is the one real sign-in
+/// that failed meanwhile, whether the test's case is still open or was closed as a test.
+#[tokio::test]
+async fn a_test_attack_stays_its_one_case_whenever_the_rules_run_after_it() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let state = build_state(&pool, Some(ch.clone()), false)?;
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+    let deps =
+        ExecutorDeps::new(pool.clone(), hooked_service(&pool)?, cache).with_clickhouse(ch.clone());
+    for is_closed in [false, true] {
+        let project = seed_project(&pool).await?.project_id;
+        let [each, _, anybody, correlation] = save_rules_of_failed_sign_ins(&pool, project).await?;
+        sqlx::query(
+            r#"INSERT INTO "SecurityPlaybook" (
+                   "_id", "version", "projectId", "name", "isEnabled", "trigger", "steps",
+                   "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES (gen_random_uuid(), 1, $1, 'Write a note', TRUE, 'Case Opened', $2,
+                         'System', NOW(), NOW())"#,
+        )
+        .bind(project)
+        .bind(json!([{ "id": "s1", "action": "Add Case Note", "config": { "note": "hi" } }]))
+        .execute(&pool)
+        .await?;
+        // The second test joins the first one's case.
+        let case = send_test_attack(&state, project).await?;
+        assert_eq!(send_test_attack(&state, project).await?, case);
+        if is_closed {
+            sqlx::query(
+                r#"UPDATE "SecurityCase" SET "securityCaseStatusId" = (
+                       SELECT "_id" FROM "SecurityCaseStatus"
+                       WHERE "projectId" = $2 AND "isClosedStatus" = true
+                   ) WHERE "_id" = $1"#,
+            )
+            .bind(case)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        }
+        let now = Utc::now();
+        let failed = now - Duration::seconds(10);
+        let real = sign_in_event(project, "ana", REAL_ADDRESS, failed, now);
+        store_events(&ch, &[real]).await?;
+
+        for minutes in [3, 9, 45] {
+            let at = now + Duration::minutes(minutes);
+            let budget = StdDuration::from_secs(120);
+            let run = evaluate_due_detection_rules(&deps, at, budget).await?;
+            assert_eq!(run.rules_failed, 0, "{is_closed} {minutes}: {run:?}");
+        }
+
+        let found = format!("[Detection] Failed sign-in — {REAL_ADDRESS}");
+        let alerts = r#"SELECT "title" FROM "Alert" WHERE "projectId" = $1"#;
+        assert_eq!(
+            texts_of(&pool, alerts, project).await?,
+            std::slice::from_ref(&found)
+        );
+        let incidents = r#"SELECT "title" FROM "Incident" WHERE "projectId" = $1"#;
+        assert_eq!(texts_of(&pool, incidents, project).await?, [found]);
+        let cases = r#"SELECT "groupingKey" FROM "SecurityCase" WHERE "projectId" = $1"#;
+        let mut expected = [REAL_ADDRESS, SETUP_TEST_SOURCE_IP]
+            .map(|address| security_case_grouping_key(Some(address), ""));
+        expected.sort();
+        assert_eq!(texts_of(&pool, cases, project).await?, expected);
+        // The playbook ran once on each of the two.
+        run_follow_ups(&deps, None).await?;
+        let playbook_runs = r#"SELECT c."groupingKey" FROM "SecurityPlaybookRun" r
+            JOIN "SecurityCase" c ON c."_id" = r."securityCaseId" WHERE r."projectId" = $1"#;
+        assert_eq!(texts_of(&pool, playbook_runs, project).await?, expected);
+        let risks = r#"SELECT "entityValue" FROM "SecurityEntityRisk" WHERE "projectId" = $1"#;
+        let risks = texts_of(&pool, risks, project).await?;
+        for of_the_test in [SETUP_TEST_SOURCE_IP, SETUP_TEST_USER, SETUP_TEST_HOST] {
+            assert!(!risks.iter().any(|risk| risk == of_the_test), "{risks:?}");
+        }
+        assert!(risks.iter().any(|risk| risk == REAL_ADDRESS), "{risks:?}");
+        let findings = messages_of(&ch, project, "classUid = 2004").await?;
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].contains(REAL_ADDRESS), "{findings:?}");
+        // The Events page still has them all.
+        let of_the_tests = format!("productName = '{SETUP_TEST_PRODUCT_NAME}'");
+        let kept = messages_of(&ch, project, &of_the_tests).await?;
+        assert_eq!(kept.len(), 2 * SETUP_TEST_EVENT_COUNT);
+
+        // **Run on Past Events** says of each rule what its runs found.
+        for (rule, matched, fired) in [
+            (each, json!(1), 1),
+            (anybody, json!(1), 0),
+            (correlation, Value::Null, 0),
+        ] {
+            let path = "/api/detection-rule/retrohunt";
+            let asked = json!({ "detectionRuleId": rule, "periodInHours": 24 });
+            let past = post_as(&state, project, "ProjectOwner", path, asked).await?;
+            let past = past.json()?;
+            assert_eq!(past["matchedEventCount"], matched, "{past}");
+            assert_eq!(past["firedCount"], fired, "{past}");
+        }
+    }
+    Ok(())
+}
+
+/// A rule in real time that counts a window is asked by a real event, and counts it alone.
+#[tokio::test]
+async fn a_rule_in_real_time_counts_no_test_attack_in_its_window() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let state = build_state(&pool, Some(ch.clone()), false)?;
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+    let deps =
+        ExecutorDeps::new(pool.clone(), hooked_service(&pool)?, cache).with_clickhouse(ch.clone());
+    let worker = StoredJobs::new(&deps).await?;
+    let project = seed_project(&pool).await?.project_id;
+    let [each, one_account, anybody, _] = save_rules_of_failed_sign_ins(&pool, project).await?;
+    sqlx::query(r#"UPDATE "DetectionRule" SET "isRealTime" = true WHERE "_id" = ANY($1)"#)
+        .bind(vec![each, one_account, anybody])
+        .execute(&pool)
+        .await?;
+    send_test_attack(&state, project).await?;
+
+    let now = Utc::now();
+    let write = [sign_in_event(project, "ana", REAL_ADDRESS, now, now)];
+    store_events(&ch, &write).await?;
+    real_time::screen(&pool, project, &write).await?;
+    let ends = worker.run(REAL_TIME_JOB).await?;
+    assert!(
+        !ends.is_empty() && ends.iter().all(Result::is_ok),
+        "{ends:?}"
+    );
+    let alerts = r#"SELECT "title" FROM "Alert" WHERE "projectId" = $1"#;
+    assert_eq!(
+        texts_of(&pool, alerts, project).await?,
+        [format!("[Detection] Failed sign-in — {REAL_ADDRESS}")]
+    );
     Ok(())
 }

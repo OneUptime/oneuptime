@@ -22,7 +22,7 @@ Det kræver rollen Projektejer, Projektadministrator eller Sikkerhedsadministrat
 
 ### Send et testangreb
 
-Klik på **Send et testangreb**. Et dusin mislykkede logins fra én dokumentationsadresse går gennem den rigtige behandling: De gemmes, brute force-reglen fanger dem, og en sag åbnes. Ingen bliver tilkaldt, og intet SIEM modtager dem.
+Klik på **Send et testangreb**. Et dusin mislykkede logins fra én dokumentationsadresse går gennem den rigtige behandling: De gemmes, brute force-reglen fanger dem, og en sag åbnes. Ingen bliver tilkaldt, og intet SIEM modtager dem. Disse hændelser hører kun til testen: Dine andre regler, feeds med trusselsintelligens og monitorer tæller dem ikke, og **Kør på tidligere hændelser** udelader dem.
 
 ### Åbn sagen
 

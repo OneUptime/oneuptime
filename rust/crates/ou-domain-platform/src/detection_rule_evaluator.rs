@@ -42,7 +42,7 @@ mod tests;
 
 use crate::detection_reads::{read_date, read_number, read_rows, ArrivedEvents, DetectionArrival};
 use crate::detection_rule_exceptions::{
-    and_restrictions, exceptions_filter, load_exceptions_for_project, DetectionRuleException,
+    and_restrictions, events_to_judge, load_exceptions_for_project, DetectionRuleException,
 };
 use crate::security_arrivals::{iso, read_storing, stored_too_late, stored_too_late_notice};
 use crate::security_case_ingest::LONGEST_WAIT_FOR_CASES;
@@ -1217,8 +1217,8 @@ pub(super) async fn judge_arrivals(
         .await?;
         return Ok((range.arrived_until, judgement));
     }
-    let filter = exceptions_filter(exceptions);
-    let condition = and_restrictions(Some(&definition.condition), filter.as_ref())
+    let judged = events_to_judge(exceptions);
+    let condition = and_restrictions(Some(&definition.condition), Some(&judged))
         .unwrap_or_else(|| definition.condition.clone());
     let windows = read_arrival_windows(
         context,

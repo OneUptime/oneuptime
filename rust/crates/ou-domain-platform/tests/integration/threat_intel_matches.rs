@@ -26,6 +26,7 @@ use ou_domain_platform::threat_intel::indicator_rows::{
 use ou_domain_platform::threat_intel::matcher::ThreatIntelMatches;
 use ou_domain_platform::threat_intel::range_lengths::{self, RangeLengths};
 use ou_telemetry::cache_generations::SHARED_READ_TTL;
+use ou_telemetry::security_event_rows::SETUP_TEST_PRODUCT_NAME;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -569,9 +570,14 @@ async fn a_check_looks_up_what_its_window_names_and_finds_what_the_whole_feed_ho
     let now = Utc::now();
     let recent = now - Duration::minutes(2);
     let two_hours_ago = now - Duration::hours(2);
+    // What **Send a test attack** stores is no feed's to match.
+    let named_by_a_test = ["203.0.113.7", "198.51.100.77", "host-8.example"];
+    let mut of_a_test = event(project_id, &named_by_a_test, 3002, recent);
+    of_a_test["productName"] = json!(SETUP_TEST_PRODUCT_NAME);
     store_events(
         &ch,
         &[
+            of_a_test,
             event(project_id, &["203.0.113.7", "alice"], 3002, recent),
             event(project_id, &["203.0.113.7", "host-7.example"], 3002, recent),
             event(project_id, &["EVIL.example"], 3002, recent),
