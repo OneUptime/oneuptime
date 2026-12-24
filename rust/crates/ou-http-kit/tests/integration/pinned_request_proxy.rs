@@ -144,11 +144,11 @@ async fn a_step_says_that_the_proxy_opened_no_connection_to_its_server() -> Test
             time_limit: retry().request_timeout,
             certificate_check: StepCertificateCheck::AsEveryRequest,
         };
-        let refused = format!("The outbound proxy did not open a connection to pinned.test:{port}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.");
+        let hung_up = format!("The outbound proxy did not open a connection to pinned.test:{port}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.");
         for words in [
             format!("The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to pinned.test:{port} was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY."),
-            refused.clone(),
-            refused,
+            told_of_a_403(&port),
+            hung_up,
         ] {
             let request = PinnedRequest {
                 method: Method::GET,
@@ -185,7 +185,7 @@ async fn a_step_says_that_the_proxy_opened_no_connection_to_its_server() -> Test
 async fn a_request_the_proxy_refuses_says_so() -> TestResult {
     if let Some(port) = child_target_port()? {
         let no_login = format!("HTTP request failed: The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to pinned.test:{port} was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.");
-        let not_opened = format!("HTTP request failed: The outbound proxy did not open a connection to pinned.test:{port}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.");
+        let not_opened = format!("HTTP request failed: {}", told_of_a_403(&port));
         for (scheme, words) in [
             ("https", &no_login),
             ("https", &not_opened),
@@ -277,6 +277,16 @@ async fn a_server_name_of_the_request_s_own_is_not_whom_the_proxy_is_asked_for()
     let asked = run_behind_a_proxy(test, "").await?;
     assert_eq!(asked, ["CONNECT pinned.test:443"]);
     Ok(())
+}
+
+/// What a request says that the proxy answered with `403`. The library through which the agent and
+/// the CLI open their connections tells of no status but `407`.
+fn told_of_a_403(port: &str) -> String {
+    let not_sent = match cfg!(feature = "openssl") {
+        true => ": it answered 403 Forbidden. The request was not sent",
+        false => ", so the request was not sent",
+    };
+    format!("The outbound proxy did not open a connection to pinned.test:{port}{not_sent}. Ask whoever runs this OneUptime server to let the proxy reach that host.")
 }
 
 fn child_target_port() -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
