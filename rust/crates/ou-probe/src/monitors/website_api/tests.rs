@@ -68,6 +68,72 @@ async fn spawn_target_http() -> Result<String, crate::test_support::BoxError> {
 }
 
 #[tokio::test]
+async fn a_check_has_one_random_text_wherever_it_stands_and_at_each_attempt(
+) -> Result<(), crate::test_support::BoxError> {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = Arc::clone(&seen);
+    let answer = move |uri: Uri, headers: AxumHeaders, body: String| async move {
+        let header = headers.get("x-request").and_then(|id| id.to_str().ok());
+        let mut log = log.lock();
+        log.push(format!("{uri} {} {body}", header.unwrap_or_default()));
+        match log.len() {
+            1 => StatusCode::BAD_GATEWAY,
+            _ => StatusCode::OK,
+        }
+    };
+    let address = serve(Router::new().route("/health", post(answer))).await?;
+    let mut config = HttpMonitorRequestConfig::api(
+        format!("http://{address}/health?id={{{{random}}}}&again={{{{random}}}}"),
+        Method::POST,
+        BTreeMap::from([("X-Request".to_string(), "{{random}}".to_string())]),
+        ApiRequestBody::Text("{{random}}".to_string()),
+        loopback_allowlist_policy(),
+    );
+    config.retries = 1;
+    config.retry_delay = Duration::ZERO;
+    let outcome = execute_http_monitor(&config).await;
+    assert!(outcome.is_online, "{}", outcome.failure_cause);
+
+    let seen = seen.lock().clone();
+    let random = seen.first().and_then(|first| first.split(' ').nth(2));
+    let random = random.ok_or("nothing was sent")?;
+    assert_eq!(random.len(), 32, "{random}");
+    let sent = format!("/health?id={random}&again={random} {random} {random}");
+    assert_eq!(seen, [sent.clone(), sent]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_that_is_too_large_is_asked_for_once() -> Result<(), crate::test_support::BoxError>
+{
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    let answer = move |uri: Uri| async move {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let length = uri.path().trim_start_matches('/').parse();
+        "x".repeat(length.unwrap_or_default())
+    };
+    let address = serve(Router::new().fallback(answer)).await?;
+    // The guides say that a probe reads 512 KiB.
+    for (length, cause) in [
+        (512 * 1024, ""),
+        (512 * 1024 + 1, "Remote response exceeded the allowed size."),
+    ] {
+        let url = format!("http://{address}/{length}");
+        let mut config = HttpMonitorRequestConfig::website(url, false, loopback_allowlist_policy());
+        config.retries = 3;
+        config.retry_delay = Duration::ZERO;
+        let before = asked.load(Ordering::SeqCst);
+        let outcome = execute_http_monitor(&config).await;
+        assert_eq!(outcome.failure_cause, cause);
+        assert_eq!(outcome.is_online, cause.is_empty());
+        assert_eq!(outcome.total_attempts, 1);
+        assert_eq!(asked.load(Ordering::SeqCst) - before, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn website_and_api_monitors_redirects_totp_redaction_and_ssrf(
 ) -> Result<(), crate::test_support::BoxError> {
     let base = spawn_target_http().await?;
