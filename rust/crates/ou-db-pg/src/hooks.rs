@@ -429,8 +429,8 @@ pub struct OnCreate {
     /// sets: the one that goes on with the create should its server stop.
     pub job: Option<JobWithRecord>,
     /// Set on a create that goes on after its server stopped, or after a step of it failed
-    /// ([`PgService::go_on_with_create`]), to what the hooks had handed on then: a step of
-    /// `on_create_success` that is done already is not done again.
+    /// ([`PgService::go_on_with_create`], [`PgService::finish_create`]), to what the hooks had
+    /// handed on then: a step of `on_create_success` that is done already is not done again.
     pub resumed: Option<Value>,
     /// Whether a step of the create failed and is left to do. A record whose `job` goes on with
     /// its create has it done then.
@@ -652,10 +652,22 @@ pub trait ModelHooks: Send + Sync {
     }
 
     /// Runs right after `on_create_success` and `auto_owner_on_create`, once the creator has been
-    /// added as an owner of the new record. Hooks that hold `RecordCreatedFollowUp` release it
-    /// here (unless `on_create.create_by.caller_holds_follow_up` is true) so workspace
-    /// notification rules that ask who owns the record see its creator.
+    /// added as an owner of the new record. Hooks that queued `RecordCreatedFollowUp` as the create
+    /// began release it here (unless `on_create.create_by.caller_holds_follow_up` is true) so
+    /// workspace notification rules that ask who owns the record see its creator.
     async fn after_create_owners(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        _created: &PgRow,
+    ) {
+    }
+
+    /// Runs last in a create, once the workflows that listen for the new record have started, or
+    /// are a step left to do (`on_create.steps_left`). A hook whose record was written with a job
+    /// that goes on with its create (`on_create.job`) lets that job go here: it has nothing of the
+    /// create left to do then, or goes on with it soon.
+    async fn on_create_end(
         &self,
         _ctx: HookContext<'_>,
         _on_create: &mut OnCreate,
@@ -1278,6 +1290,13 @@ impl ModelHooks for Layered {
     ) {
         let _: Result<(), DbError> = base_then_own_carrying!(self, on_create, |hooks| async {
             hooks.after_create_owners(ctx, on_create, created).await;
+            Ok(())
+        });
+    }
+
+    async fn on_create_end(&self, ctx: HookContext<'_>, on_create: &mut OnCreate, created: &PgRow) {
+        let _: Result<(), DbError> = base_then_own_carrying!(self, on_create, |hooks| async {
+            hooks.on_create_end(ctx, on_create, created).await;
             Ok(())
         });
     }
