@@ -18,20 +18,19 @@
 use super::records::{add_owners, run_feed};
 use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::{
-    columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle,
-    moved_together, object, project_of, queue_follow_up_with_record, refuse,
-    request_network_site_rollups, IncidentsHookDeps, MeasuredRecordKind,
-    MeasurementAndAnalyticsSink,
+    columns, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle, moment_of,
+    moved_together, project_of, queue_follow_up_with_record, refuse, request_network_site_rollups,
+    IncidentsHookDeps, MeasuredRecordKind, MeasurementAndAnalyticsSink,
 };
 use crate::grouping::{EpisodeTemplateVariables, EPISODE_MEMBERS_ADDED_TOGETHER};
 use crate::monitor_pause::{give_monitors_back, LetGo};
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_on_call::alert_owners_changed;
 use crate::rules::{
-    apply_label_rules, apply_owner_rules, apply_owner_rules_again, apply_runbook_rules,
+    apply_label_rules, apply_owner_rules, apply_runbook_rules, follow_moved_start,
     refresh_reminder_schedule, ReminderRecordKind, RuleRecordKind,
 };
-use crate::state::EpisodeKind;
+use crate::state::{DomainError, EpisodeKind};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::CacheBackend;
@@ -50,10 +49,12 @@ use ou_markdown::MarkdownArg;
 use ou_model_hooks::alert_episode_feed::ALERT_EPISODE_FEED;
 use ou_model_hooks::alert_feed::ALERT_FEED;
 use ou_model_hooks::card_facts;
+use ou_model_hooks::column_value::to_stored_boolean;
+use ou_model_hooks::edit_entries::select_to_tell;
 use ou_model_hooks::entry_words::owner_changed;
 use ou_model_hooks::feed::{
-    create_feed_item, team_name, text_markdown, user_markdown, FeedItem, FeedTable, BLUE_500,
-    GRAY_500, RED_500, SCHEDULED_MAINTENANCE_FEED,
+    create_feed_item, team_name, text_markdown, user_markdown, FeedItem, FeedTable, GRAY_500,
+    RED_500, SCHEDULED_MAINTENANCE_FEED,
 };
 use ou_model_hooks::incident_episode_feed::INCIDENT_EPISODE_FEED;
 use ou_model_hooks::incident_feed::{FeedApiKeyActor, INCIDENT_FEED};
@@ -67,9 +68,9 @@ use ou_workers::consumers::record_created_follow_up::{
     EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
 };
 use ou_workers::queues::QueueName;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{error, warn};

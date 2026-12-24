@@ -917,12 +917,12 @@ impl RecordHooks {
             .is_some_and(|lists| lists.contains_key("labels"));
         let labels_written = data.contains_key("labels") || labels_list_changed;
         let reminders_written = data.contains_key("enableReminders");
-        let affects_on_call_or_owner_rules = sev_written
+        let affects_on_call_rules = sev_written
             || data.contains_key("title")
             || data.contains_key("description")
             || labels_written
             || data.contains_key("monitors");
-        if !affects_on_call_or_owner_rules && !reminders_written {
+        if !affects_on_call_rules && !reminders_written {
             return;
         }
         let Some(ref pool) = self.postgres else {
@@ -931,10 +931,6 @@ impl RecordHooks {
         let kind = match self.record {
             Record::Incident => TriggeredRecordKind::Incident,
             Record::Alert => TriggeredRecordKind::Alert,
-        };
-        let rule_kind = match self.record {
-            Record::Incident => RuleRecordKind::Incident,
-            Record::Alert => RuleRecordKind::Alert,
         };
         let reminder_kind = match self.record {
             Record::Incident => ReminderRecordKind::Incident,
@@ -964,15 +960,7 @@ impl RecordHooks {
             )
             .await;
 
-            // Only an incident's feed says what has its rules run again.
-            let what_changed = match self.record {
-                Record::Incident => {
-                    changed_in_words(changes.severity_changed, changes.labels_changed)
-                }
-                Record::Alert => None,
-            };
-
-            if affects_on_call_or_owner_rules {
+            if affects_on_call_rules {
                 match reevaluate_waiting_runs_on_record_change_with_feed(
                     pool,
                     Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
@@ -1009,40 +997,19 @@ impl RecordHooks {
                             "Failed releasing AI first-responder holds on record update"
                         ),
                     }
-                    if self.record == Record::Incident {
-                        match apply_incident_on_call_rules_on_change(
-                            pool,
-                            Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
-                            proj_uuid,
-                            rec_id,
-                            what_changed,
-                            now,
-                        )
-                        .await
-                        {
-                            Ok(scheduled) => self.run_starter.start_in_background(scheduled),
-                            Err(err) => tracing::error!(
-                                record_id = %rec_id,
-                                project_id = %proj_uuid,
-                                error = %err,
-                                "Failed evaluating IncidentOnCallRule on incident update"
-                            ),
-                        }
-                    }
                 }
-                let record = (proj_uuid, rec_id);
-                if let Err(err) =
-                    apply_owner_rules_again(pool, ctx.service, rule_kind, record, what_changed)
-                        .await
+                // A resolved incident runs nothing.
+                if self.record == Record::Incident
+                    && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id).await
                 {
-                    tracing::error!(
-                        record_id = %rec_id,
-                        project_id = %proj_uuid,
-                        error = %err,
-                        "Failed to re-evaluate owner rules on record update"
-                    );
-                }
-                if self.record == Record::Incident {
+                    if let Some(what_changed) =
+                        changed_in_words(changes.severity_changed, changes.labels_changed)
+                    {
+                        let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                        let incident = (proj_uuid, rec_id);
+                        let runs = run_incident_rules_again(feed, incident, what_changed).await;
+                        self.run_starter.start_in_background(runs);
+                    }
                     if let Err(err) =
                         recalculate_sla_for_incident(pool, ctx.service, proj_uuid, rec_id).await
                     {
@@ -1053,9 +1020,7 @@ impl RecordHooks {
                             "Failed to recalculate incident SLA on record update"
                         );
                     }
-                    if !moved_state_ids.contains(&rec_id)
-                        && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id).await
-                    {
+                    if !moved_state_ids.contains(&rec_id) {
                         let ws_record = self
                             .record
                             .workspace(&proj_uuid.to_string(), &rec_id.to_string());
@@ -1083,7 +1048,7 @@ impl RecordHooks {
                     );
                 }
             }
-            if affects_on_call_or_owner_rules {
+            if affects_on_call_rules {
                 let project_llm = self.project_llm.get();
                 let starter = ou_ai::InvestigationStarter {
                     pool,

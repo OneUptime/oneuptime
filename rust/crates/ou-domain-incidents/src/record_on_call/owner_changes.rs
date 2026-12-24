@@ -19,7 +19,7 @@ use uuid::Uuid;
 /// One change of an alert's owners has its rules run at a time: of two owners added one after the
 /// other, the second finds on the alert what the first put there.
 const LOCK_NAMESPACE: &str = "alert-on-call-rules-on-owner-change";
-const LOCK_TIMES: LockTimes = LockTimes {
+pub(super) const LOCK_TIMES: LockTimes = LockTimes {
     lasts: Duration::from_secs(2 * 60),
     wait: Duration::from_secs(60),
 };
@@ -127,7 +127,7 @@ async fn run_owner_rules(
     let ran = run_rules_on_change(feed.pool, spec, record, &rules, Utc::now()).await;
     lock.release().await;
     let ran = ran?;
-    ran.tell(feed, spec.kind, record, Some("its owners changed"))
+    ran.tell(feed, spec.kind, record, "its owners changed")
         .await;
     Ok(ran.execution_log_ids)
 }

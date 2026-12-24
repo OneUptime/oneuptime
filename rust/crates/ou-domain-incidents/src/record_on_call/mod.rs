@@ -56,6 +56,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod follow_up;
+mod incident_changes;
 mod owner_changes;
 mod quiet_alerts;
 mod rules;
@@ -63,6 +64,7 @@ mod rules;
 mod tests;
 
 pub use follow_up::FollowUpPaging;
+pub(crate) use incident_changes::run_incident_rules_again;
 pub(crate) use owner_changes::{alert_owners_changed, NewAlert};
 pub(crate) use quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
 use rules::{
@@ -1221,37 +1223,6 @@ async fn tell_runs_ended(feed: Option<PagingFeedDeps<'_>>, ended: &[Uuid]) {
     }
 }
 
-/// Evaluates enabled `IncidentOnCallRule`s when an ongoing incident's severity or labels change
-/// (Node `IncidentRulesOnChange.ts:154-249`, `A4-T2-05`):
-/// - skips resolved incidents;
-/// - attaches newly matching responder policies not already attached on `IncidentOnCallDutyPolicy`
-///   and schedules responder execution logs for them (including policies that previously only
-///   paged as observers);
-/// - schedules observer execution logs for newly matching observer policies not already paged;
-/// - treats `"After OneUptime AI"` rules as paging right away (AI first responder applies to new
-///   incidents only, matching `IncidentRulesOnChange.ts:33-34`);
-/// - says in the incident's feed which rules did, and that it matches them now because of
-///   `what_changed`.
-pub(crate) async fn apply_incident_on_call_rules_on_change(
-    pool: &PgPool,
-    feed: Option<PagingFeedDeps<'_>>,
-    project_id: Uuid,
-    incident_id: Uuid,
-    what_changed: Option<&'static str>,
-    now: DateTime<Utc>,
-) -> Result<Vec<Uuid>, DomainError> {
-    let Some(spec) = RecordOnCallSpec::for_kind(TriggeredRecordKind::Incident) else {
-        return Ok(Vec::new());
-    };
-    let rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
-    let incident = (project_id, incident_id);
-    let ran = run_rules_on_change(pool, spec, incident, &rules, now).await?;
-    if let Some(feed) = feed {
-        ran.tell(feed, spec.kind, incident, what_changed).await;
-    }
-    Ok(ran.execution_log_ids)
-}
-
 /// What a record's on-call rules did when they ran again, because it changed.
 #[derive(Debug, Default)]
 struct RanOnChange {
@@ -1268,7 +1239,7 @@ impl RanOnChange {
         feed: PagingFeedDeps<'_>,
         kind: TriggeredRecordKind,
         record: (Uuid, Uuid),
-        what_changed: Option<&'static str>,
+        what_changed: &'static str,
     ) {
         let occasion = RuleOccasion::Changed(what_changed);
         tell_rules_of(feed.pool, feed.service, kind, record, occasion, &self.did).await;

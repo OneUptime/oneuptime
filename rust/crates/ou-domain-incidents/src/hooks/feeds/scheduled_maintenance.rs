@@ -31,9 +31,77 @@ struct DeletedMaintenanceEvents {
     events: Vec<(String, String, Vec<String>, Vec<Uuid>)>,
 }
 
+/// The events an update writes, as they were before it.
 #[derive(Debug)]
 struct UpdatedMaintenanceSnapshot {
     rows: Vec<PgRow>,
+}
+
+/// The columns an update writes, whole or entry by entry (`addToList`).
+fn columns_written(update_by: &UpdateBy) -> PgRow {
+    let mut written = update_by.data.clone();
+    for list in update_by.list_changes.iter().flat_map(|lists| lists.keys()) {
+        written.entry(list.clone()).or_insert(Value::Null);
+    }
+    written
+}
+
+/// What to read of an event, before an update and after it, of what its reminders follow: its
+/// labels, which its reminder rule is matched on, its switch and its start.
+fn select_for_reminders(written: &PgRow) -> Map<String, Value> {
+    ["labels", "enableReminders", "startsAt"]
+        .into_iter()
+        .filter(|column| written.contains_key(*column))
+        .map(|column| {
+            let read = if column == "labels" {
+                json!({ "_id": true })
+            } else {
+                json!(true)
+            };
+            (column.to_string(), read)
+        })
+        .collect()
+}
+
+impl ScheduledMaintenanceLifecycleHooks {
+    /// Has an event's next reminder follow what an update changed. A save that changes neither its
+    /// labels, nor its switch, nor its start leaves the reminder when it is: every save sends them.
+    async fn reminders_follow(
+        &self,
+        ctx: HookContext<'_>,
+        written: &PgRow,
+        before: &PgRow,
+        (project_id, event_id): (Uuid, Uuid),
+    ) -> Result<(), DomainError> {
+        let mut select = select_for_reminders(written);
+        let Some(pool) = self.postgres.as_ref().filter(|_| !select.is_empty()) else {
+            return Ok(());
+        };
+        select.insert("_id".to_string(), json!(true));
+        let root = InteractionProps::root();
+        let after = ctx
+            .service
+            .find_one_by_id(ctx.table, event_id, Some(&select), &root)
+            .await?;
+        let Some(after) = after else {
+            return Ok(());
+        };
+        let labels = |row: &PgRow| -> BTreeSet<String> {
+            extract_relation_ids(row.get("labels"))
+                .into_iter()
+                .collect()
+        };
+        let is_on = |row: &PgRow| to_stored_boolean(row.get("enableReminders")) != Some(false);
+        let start = |row: &PgRow| row.get("startsAt").and_then(moment_of);
+        let now = Utc::now();
+        if labels(before) != labels(&after) || is_on(before) != is_on(&after) {
+            let kind = ReminderRecordKind::ScheduledMaintenance;
+            refresh_reminder_schedule(pool, kind, project_id, event_id, now).await?;
+        } else if start(before) != start(&after) {
+            follow_moved_start(pool, project_id, event_id, start(before), now).await?;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -224,7 +292,12 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             .await?;
         lifecycle::resolve_maintenance_subscriber_reminder_on_update(ctx, &mut update_by).await?;
 
-        let select = columns(&["_id", "projectId", "title"]);
+        let written = columns_written(&update_by);
+        let mut select = select_for_reminders(&written);
+        select.extend(columns(&["_id", "projectId"]));
+        select.extend(
+            select_to_tell(WorkspaceEventType::ScheduledMaintenance, &written).unwrap_or_default(),
+        );
         let rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
@@ -255,24 +328,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             }
             return Ok(());
         };
-        let mut changed_fields: Vec<&str> = Vec::new();
-        for (col, label) in [
-            ("title", "title"),
-            ("description", "description"),
-            ("startsAt", "start time"),
-            ("endsAt", "end time"),
-        ] {
-            if on_update.update_by.data.contains_key(col) {
-                changed_fields.push(label);
-            }
-        }
-        let affects_rules = on_update.update_by.data.contains_key("title")
-            || on_update.update_by.data.contains_key("description")
-            || on_update.update_by.data.contains_key("labels")
-            || on_update.update_by.data.contains_key("monitors");
-        let affects_reminders =
-            affects_rules || on_update.update_by.data.contains_key("enableReminders");
-
+        let written = columns_written(&on_update.update_by);
         let updated_set: HashSet<String> = updated_ids
             .iter()
             .map(|id| id.to_string().to_ascii_lowercase())
@@ -282,7 +338,6 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         let mut anchor_by_project: std::collections::HashMap<Uuid, Vec<Uuid>> =
             std::collections::HashMap::new();
         let mut invalidated_projects: Vec<String> = Vec::new();
-        let now = Utc::now();
         for row in snapshot.rows {
             let id = id_of(&row, "_id");
             if !updated_set.contains(&id.to_ascii_lowercase()) {
@@ -303,56 +358,19 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                         .push(ev_uuid);
                 }
             }
-            if !changed_fields.is_empty() {
-                let summary = format!(
-                    "Scheduled maintenance {} updated.",
-                    changed_fields.join(", ")
-                );
-                write_feed_entry(
-                    ctx.service,
-                    FeedEntryWrite {
-                        kind: FeedRecordKind::ScheduledMaintenance,
-                        project_id: &project_id,
-                        record_id: &id,
-                        event_type: "ScheduledMaintenanceUpdated",
-                        markdown: summary,
-                        more_info: None,
-                        display_color: Some(BLUE_500.to_string()),
-                    },
-                    &on_update.update_by.props,
-                )
+            let record = WorkspaceRecord::new(
+                project_id.as_str(),
+                WorkspaceEventType::ScheduledMaintenance,
+                id.as_str(),
+            );
+            let props = &on_update.update_by.props;
+            self.feeds
+                .tell_edited(ctx.service, &record, &written, &row, props)
                 .await;
-            }
-            if let (Some(pool), Ok(proj_uuid), Ok(ev_uuid)) = (
-                self.postgres.as_ref(),
-                Uuid::parse_str(&project_id),
-                Uuid::parse_str(&id),
-            ) {
-                if affects_rules {
-                    if let Err(err) = apply_owner_rules_again(
-                        pool,
-                        ctx.service,
-                        RuleRecordKind::ScheduledMaintenance,
-                        (proj_uuid, ev_uuid),
-                        None,
-                    )
-                    .await
-                    {
-                        error!(event_id = %ev_uuid, project_id = %proj_uuid, error = %err, "Owner rules failed on ScheduledMaintenance update");
-                    }
-                }
-                if affects_reminders {
-                    if let Err(err) = refresh_reminder_schedule(
-                        pool,
-                        ReminderRecordKind::ScheduledMaintenance,
-                        proj_uuid,
-                        ev_uuid,
-                        now,
-                    )
-                    .await
-                    {
-                        error!(event_id = %ev_uuid, project_id = %proj_uuid, error = %err, "Reminder schedule refresh failed on ScheduledMaintenance update");
-                    }
+            if let (Ok(project), Ok(event)) = (Uuid::parse_str(&project_id), Uuid::parse_str(&id)) {
+                let event = (project, event);
+                if let Err(err) = self.reminders_follow(ctx, &written, &row, event).await {
+                    error!(event_id = id, project_id, error = %err, "Reminder schedule refresh failed on ScheduledMaintenance update");
                 }
             }
         }
