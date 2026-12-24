@@ -559,7 +559,7 @@ async fn email_event_dedupe_is_shared_across_instances_via_valkey() -> TestResul
     let (project_id, _) = seed_project_and_user(&pool).await?;
 
     let email_log_id = Uuid::new_v4();
-    let msg_id = format!("<dedupe-{}@mg.acme.test>", Uuid::new_v4().simple());
+    let msg_id = format!("dedupe-{}@mg.acme.test", Uuid::new_v4().simple());
     let recipient = "oncall@acme.test";
     sqlx::query(
         r#"INSERT INTO "EmailLog" ("_id", "version", "projectId", "toEmail", "fromEmail",
@@ -603,6 +603,7 @@ async fn email_event_dedupe_is_shared_across_instances_via_valkey() -> TestResul
         "signature": { "timestamp": ts, "token": tok, "signature": sig },
         "event-data": {
             "event": "failed",
+            "severity": "permanent",
             "recipient": recipient,
             "message": { "headers": { "message-id": msg_id } },
             "delivery-status": { "code": 550, "message": "User unknown" }

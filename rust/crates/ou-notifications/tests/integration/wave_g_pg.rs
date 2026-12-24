@@ -48,6 +48,7 @@ use ou_notifications::delivery_reports::{
 };
 use ou_notifications::email::{HttpMailApi, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService};
 use ou_notifications::email_color::template_variables;
+use ou_notifications::email_events::EmailEvent;
 use ou_notifications::email_providers::{
     AmazonSesTransport, GraphOAuth, MailgunRegion, MailgunTransport, MicrosoftGraphTransport,
     PostmarkTransport,
@@ -791,14 +792,7 @@ async fn notification_data_store_trait_default_methods_behave_safely() -> TestRe
     assert!(!store.apply_on_call_keypad_digit("tl-1", "1").await?);
     assert_eq!(
         store
-            .record_email_delivery_event(
-                "sendgrid",
-                EmailDeliveryEventKind::Delivered,
-                &["m1".to_owned()],
-                Some("a@example.com"),
-                None,
-                None,
-            )
+            .record_email_delivery_event(&email_event(EmailDeliveryEventKind::Delivered))
             .await?,
         0
     );
@@ -831,6 +825,20 @@ async fn notification_data_store_trait_default_methods_behave_safely() -> TestRe
     .pg_service()
     .is_none());
     Ok(())
+}
+
+/// What SendGrid says became of an email.
+fn email_event(kind: EmailDeliveryEventKind) -> EmailEvent {
+    EmailEvent {
+        service: DeliveryProvider::SendGrid,
+        kind,
+        message_ids: vec!["m1".to_owned()],
+        recipient: Some("a@example.com".to_owned()),
+        answer: Some("550 bounced".to_owned()),
+        code: Some("550".to_owned()),
+        reply_code: Some("550".to_owned()),
+        at: None,
+    }
 }
 
 #[derive(Debug)]
@@ -1597,9 +1605,9 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
         project_id: Some("proj-1"),
         written_at: Some(Utc::now()),
     };
-    count_email_event(false, true, reported, None);
-    count_email_event(true, false, reported, None);
-    count_email_event(false, false, reported, Some("550 bounced".to_owned()));
+    count_email_event(&email_event(EmailDeliveryEventKind::Spam), reported);
+    count_email_event(&email_event(EmailDeliveryEventKind::Delivered), reported);
+    count_email_event(&email_event(EmailDeliveryEventKind::Bounced), reported);
 
     // 2b. fit_notification_sms_for_sending (trimming turn-off footer fits into 1 SMS segment)
     //     + parse_snpp_response_line malformed lines + VAPID key pair mismatch

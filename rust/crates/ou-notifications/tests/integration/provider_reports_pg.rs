@@ -14,6 +14,7 @@ use base64::Engine as _;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::DeliveryConfig;
 use ou_http_kit::sign_oneuptime_webhook;
+use ou_notifications::email_log::EMAIL_SENT_STATUS_MESSAGE;
 use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::alt_callbacks::StoreSmppReceipts;
 use ou_notifications::router::{
@@ -387,6 +388,57 @@ impl Installation {
         Ok(())
     }
 
+    /// An email went out to `to` at example.com, and Postmark calls it `to`: the log of it. It went
+    /// for `page`, or `through` a mail server of the project's own.
+    async fn emailed(
+        &self,
+        project: Uuid,
+        to: &str,
+        page: Option<Uuid>,
+        through: Option<Uuid>,
+    ) -> Result<Uuid, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"INSERT INTO "EmailLog" ("projectId", "toEmail", "subject", "status", "statusMessage", "providerMessageId", "userOnCallLogTimelineId", "projectSmtpConfigId", "version")
+               VALUES ($1, $2, 'Disk full', 'Success', $3, $4, $5, $6, 1) RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(format!("{to}@example.com"))
+        .bind(EMAIL_SENT_STATUS_MESSAGE)
+        .bind(to)
+        .bind(page)
+        .bind(through)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// A mail server of the project's own.
+    async fn mail_server(&self, project: Uuid) -> Result<Uuid, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"INSERT INTO "ProjectSMTPConfig" ("projectId", "name", "slug", "fromEmail", "fromName", "version")
+               VALUES ($1, 'Theirs', 'theirs', 'ops@example.com', 'Ops', 1) RETURNING "_id""#,
+        )
+        .bind(project)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// What the log of an email says, and its page: the status and the words of each.
+    async fn says_of_email(&self, log: Uuid, page: Uuid) -> Result<[Said; 2], sqlx::Error> {
+        let of_log = r#"SELECT "status", "statusMessage" FROM "EmailLog" WHERE "_id" = $1"#;
+        let of_page =
+            r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#;
+        Ok([
+            sqlx::query_as(of_log)
+                .bind(log)
+                .fetch_one(&self.pool)
+                .await?,
+            sqlx::query_as(of_page)
+                .bind(page)
+                .fetch_one(&self.pool)
+                .await?,
+        ])
+    }
+
     /// What Postmark reports of an email.
     async fn hears_from_postmark(&self, event: Value) -> Result<StatusCode, BoxError> {
         let credentials = STANDARD.encode(format!("postmark:{SECRET}"));
@@ -419,6 +471,9 @@ impl Installation {
         Ok([log, page_status(&self.pool, message.page).await?])
     }
 }
+
+/// The status and the words of a log.
+type Said = (Option<String>, Option<String>);
 
 /// What a page says whose message did not reach anybody.
 fn page_of(is_call: bool) -> &'static str {
@@ -696,30 +751,20 @@ async fn a_bounce_the_database_did_not_take_is_taken_when_it_comes_again() -> Te
     let Some(installation) = Installation::new().await? else {
         return Ok(());
     };
-    let [project, user, page, email] = std::array::from_fn(|_| Uuid::new_v4());
+    let [project, user, page] = std::array::from_fn(|_| Uuid::new_v4());
     seed_page(&installation.pool, project, user, page).await?;
-    sqlx::query(
-        r#"INSERT INTO "EmailLog" ("_id", "projectId", "toEmail", "subject", "status", "providerMessageId", "userOnCallLogTimelineId", "version")
-           VALUES ($1, $2, 'ada@example.com', 'Disk full', 'Success', 'message-1', $3, 1)"#,
-    )
-    .bind(email)
-    .bind(project)
-    .bind(page)
-    .execute(&installation.pool)
-    .await?;
+    let email = installation
+        .emailed(project, "ada", Some(page), None)
+        .await?;
     let bounce = json!({
         "RecordType": "Bounce", "Type": "HardBounce", "TypeCode": 1, "ID": 42,
-        "MessageID": "message-1", "Email": "ada@example.com",
+        "MessageID": "ada", "Email": "ada@example.com",
         "Description": "The mailbox does not exist.",
     });
     let arrives = || installation.hears_from_postmark(bounce.clone());
     let says = || async {
-        let log: Option<String> =
-            sqlx::query_scalar(r#"SELECT "status" FROM "EmailLog" WHERE "_id" = $1"#)
-                .bind(email)
-                .fetch_one(&installation.pool)
-                .await?;
-        Ok::<_, BoxError>([log, page_status(&installation.pool, page).await?])
+        let [(log, _), (on_page, _)] = installation.says_of_email(email, page).await?;
+        Ok::<_, BoxError>([log, on_page])
     };
 
     installation.cannot_write("EmailLog").await?;
@@ -803,27 +848,13 @@ async fn a_bounce_says_which_address_the_servers_email_does_not_reach() -> TestR
     let Some(installation) = Installation::new().await? else {
         return Ok(());
     };
-    let [project, user, page, mail_server] = std::array::from_fn(|_| Uuid::new_v4());
+    let [project, user, page] = std::array::from_fn(|_| Uuid::new_v4());
     seed_page(&installation.pool, project, user, page).await?;
-    sqlx::query(
-        r#"INSERT INTO "ProjectSMTPConfig" ("_id", "projectId", "name", "slug", "fromEmail", "fromName", "version")
-           VALUES ($1, $2, 'Theirs', 'theirs', 'ops@example.com', 'Ops', 1)"#,
-    )
-    .bind(mail_server)
-    .bind(project)
-    .execute(&installation.pool)
-    .await?;
+    let mail_server = installation.mail_server(project).await?;
     for (message, through) in [("logged", None), ("theirs", Some(mail_server))] {
-        sqlx::query(
-            r#"INSERT INTO "EmailLog" ("projectId", "toEmail", "subject", "status", "providerMessageId", "projectSmtpConfigId", "version")
-               VALUES ($1, $2, 'Disk full', 'Success', $3, $4, 1)"#,
-        )
-        .bind(project)
-        .bind(format!("{message}@example.com"))
-        .bind(message)
-        .bind(through)
-        .execute(&installation.pool)
-        .await?;
+        installation
+            .emailed(project, message, None, through)
+            .await?;
     }
     let messages = ["logged", "invitation", "theirs"];
     for message in messages {
@@ -862,5 +893,134 @@ async fn a_bounce_says_which_address_the_servers_email_does_not_reach() -> TestR
     let left = &known["recipientRefusals"];
     assert_eq!(left.as_array().map(Vec::len), Some(1), "{known}");
     assert_eq!(left[0]["recipient"], "logged@example.com");
+    Ok(())
+}
+
+/// The project reads in the log of an email who said that it arrived, and why it did not. What
+/// Postmark tries again, an out-of-office answer and what is said of another address leave the
+/// log and its page as they were.
+#[tokio::test]
+async fn the_log_of_an_email_says_what_became_of_it() -> TestResult {
+    let Some(installation) = Installation::new().await? else {
+        return Ok(());
+    };
+    let [project, user, page] = std::array::from_fn(|_| Uuid::new_v4());
+    seed_page(&installation.pool, project, user, page).await?;
+    let log = installation
+        .emailed(project, "ada", Some(page), None)
+        .await?;
+    let [_, page_before] = installation.says_of_email(log, page).await?;
+    let arrived = "Email sent successfully. Postmark reported that the recipient's mail server \
+                   accepted the email.";
+    let refused = "The recipient's mail server refused the email for good: smtp;550 5.1.1 User \
+                   unknown.";
+    let on_page = "Delivery status: Bounced. Provider error code: 5.1.1. Provider error: \
+                   smtp;550 5.1.1 User unknown.";
+    let bounce = |kind: &str, to: &str| {
+        json!({
+            "RecordType": "Bounce", "Type": kind, "MessageID": "ada", "Email": to,
+            "Details": "smtp;550 5.1.1 User unknown.",
+        })
+    };
+    let ada = "ada@example.com";
+    let delivery = json!({ "RecordType": "Delivery", "MessageID": "ada", "Recipient": ada });
+    for (event, status, said, is_page_told) in [
+        (
+            bounce("AutoResponder", ada),
+            "Success",
+            EMAIL_SENT_STATUS_MESSAGE,
+            false,
+        ),
+        (
+            bounce("SoftBounce", ada),
+            "Success",
+            EMAIL_SENT_STATUS_MESSAGE,
+            false,
+        ),
+        (
+            bounce("Transient", ada),
+            "Success",
+            EMAIL_SENT_STATUS_MESSAGE,
+            false,
+        ),
+        (
+            bounce("HardBounce", "copy@example.com"),
+            "Success",
+            EMAIL_SENT_STATUS_MESSAGE,
+            false,
+        ),
+        (delivery, "Delivered", arrived, false),
+        (bounce("AutoResponder", ada), "Delivered", arrived, false),
+        (
+            bounce("HardBounce", "ADA@example.com"),
+            "Bounced",
+            refused,
+            true,
+        ),
+    ] {
+        let answer = installation.hears_from_postmark(event.clone()).await?;
+        assert_eq!(answer, StatusCode::OK, "{event}");
+        let [of_log, of_page] = installation.says_of_email(log, page).await?;
+        let now = (Some(status.to_owned()), Some(said.to_owned()));
+        assert_eq!(of_log, now, "{event}");
+        let page_now = if is_page_told {
+            (Some("Error".to_owned()), Some(on_page.to_owned()))
+        } else {
+            page_before.clone()
+        };
+        assert_eq!(of_page, page_now, "{event}");
+    }
+    Ok(())
+}
+
+/// OneUptime Health > Delivery counts what became of an email once, by whose mail server it went
+/// out through: one without a log, such as an invitation, is the server's own.
+#[tokio::test]
+async fn what_became_of_an_email_is_counted_with_its_log_and_without() -> TestResult {
+    let Some(installation) = Installation::new().await? else {
+        return Ok(());
+    };
+    let Some(ledger) = OwnLedger::install().await? else {
+        return Ok(());
+    };
+    let [project, user, page] = std::array::from_fn(|_| Uuid::new_v4());
+    seed_page(&installation.pool, project, user, page).await?;
+    let mail_server = installation.mail_server(project).await?;
+    installation
+        .emailed(project, "paged", Some(page), None)
+        .await?;
+    installation
+        .emailed(project, "theirs", None, Some(mail_server))
+        .await?;
+    let bounce = |kind: &str, to: &str| {
+        json!({
+            "RecordType": "Bounce", "Type": kind, "MessageID": to,
+            "Email": format!("{to}@example.com"), "Details": "550 5.1.1 User unknown",
+        })
+    };
+    for event in [
+        bounce("HardBounce", "paged"),
+        bounce("HardBounce", "theirs"),
+        bounce("HardBounce", "invited"),
+        bounce("AutoResponder", "away"),
+        json!({ "RecordType": "Delivery", "MessageID": "a", "Recipient": "ada@example.com" }),
+        json!({ "RecordType": "SpamComplaint", "MessageID": "b", "Email": "bob@example.com" }),
+    ] {
+        // Postmark says again what was not answered in time.
+        for _ in 0..2 {
+            let answer = installation.hears_from_postmark(event.clone()).await?;
+            assert_eq!(answer, StatusCode::OK, "{event}");
+        }
+    }
+    let read = ledger.counted(5).await?;
+    let counted = counted_fields(&read);
+    let expected = [
+        "email|project|0|undelivered|smtp:550",
+        "email|server|0|complained|",
+        "email|server|0|delivered|",
+        "email|server|0|undelivered|smtp:550",
+        "email|server|1|undelivered|smtp:550",
+    ];
+    assert_eq!(counted, expected.map(|field| (field.to_owned(), 1)));
     Ok(())
 }

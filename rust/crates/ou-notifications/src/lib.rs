@@ -28,6 +28,7 @@ pub mod email;
 pub mod email_address;
 pub mod email_address_list;
 pub mod email_color;
+pub mod email_events;
 pub mod email_log;
 pub mod email_logos;
 pub mod email_mime;

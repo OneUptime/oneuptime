@@ -1,10 +1,12 @@
 //! Email send and provider webhook event handlers (`/email/send`, `/email/events/{provider}`).
 
 use super::*;
+use crate::delivery_reports::email_event_provider;
 use crate::email::{
     verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event, verify_resend_event,
     verify_sendgrid_event,
 };
+use crate::email_events::{self, EmailEvent};
 use crate::email_service::{send_mail_of_request_body, EmailSendError};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -70,9 +72,10 @@ const EMAIL_EVENT_KEPT_FOR: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 /// Maximum byte length allowed for an Amazon SNS signing certificate PEM response (64 KiB).
 const MAX_SNS_CERT_BYTES: usize = 64 * 1024;
 
-fn email_event_dedupe_key(provider: &str, ev: &ParsedEmailEvent) -> String {
+fn email_event_dedupe_key(ev: &EmailEvent) -> String {
     let raw = format!(
-        "{provider}:{:?}:{}:{}",
+        "{}:{:?}:{}:{}",
+        ev.service.as_str(),
         ev.kind,
         ev.message_ids.join(","),
         ev.recipient.as_deref().unwrap_or("")
@@ -84,11 +87,7 @@ fn email_event_dedupe_key(provider: &str, ev: &ParsedEmailEvent) -> String {
 }
 
 /// Whether the event did not come before. One that names no message cannot be told apart.
-async fn is_first_email_event(
-    state: &NotificationRouterState,
-    provider: &str,
-    ev: &ParsedEmailEvent,
-) -> bool {
+async fn is_first_email_event(state: &NotificationRouterState, ev: &EmailEvent) -> bool {
     if ev.message_ids.is_empty() {
         return true;
     }
@@ -96,24 +95,17 @@ async fn is_first_email_event(
         .seen_email_events
         .is_first(
             state.cache.as_deref(),
-            &email_event_dedupe_key(provider, ev),
+            &email_event_dedupe_key(ev),
             EMAIL_EVENT_KEPT_FOR,
         )
         .await
 }
 
 /// Takes the event again when it is sent again.
-async fn forget_email_event(
-    state: &NotificationRouterState,
-    provider: &str,
-    ev: &ParsedEmailEvent,
-) {
+async fn forget_email_event(state: &NotificationRouterState, ev: &EmailEvent) {
     state
         .seen_email_events
-        .forget(
-            state.cache.as_deref(),
-            &email_event_dedupe_key(provider, ev),
-        )
+        .forget(state.cache.as_deref(), &email_event_dedupe_key(ev))
         .await;
 }
 
@@ -255,250 +247,6 @@ async fn merge_email_event_secrets(state: &NotificationRouterState) -> EmailEven
     merged
 }
 
-struct ParsedEmailEvent {
-    kind: EmailDeliveryEventKind,
-    message_ids: Vec<String>,
-    recipient: Option<String>,
-    detail: Option<String>,
-    code: Option<String>,
-}
-
-fn parse_verified_email_events(provider: &str, body: &[u8]) -> Vec<ParsedEmailEvent> {
-    let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    match provider {
-        "sendgrid" => {
-            let items: Vec<&Value> = match parsed.as_array() {
-                Some(arr) => arr.iter().collect(),
-                None => vec![&parsed],
-            };
-            for ev in items {
-                let ev_type = ev
-                    .get("event")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                let kind = match ev_type.as_str() {
-                    "delivered" => EmailDeliveryEventKind::Delivered,
-                    "bounce" | "dropped" | "blocked" => EmailDeliveryEventKind::Bounced,
-                    "spamreport" => EmailDeliveryEventKind::Spam,
-                    _ => continue,
-                };
-                let mut ids = Vec::new();
-                for key in ["sg_message_id", "smtp-id", "smtp_id"] {
-                    if let Some(s) = ev
-                        .get(key)
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        ids.push(s.to_owned());
-                    }
-                }
-                let recipient = ev.get("email").and_then(Value::as_str).map(str::to_owned);
-                let detail = ev
-                    .get("reason")
-                    .or_else(|| ev.get("response"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let code = ev.get("status").and_then(Value::as_str).map(str::to_owned);
-                out.push(ParsedEmailEvent {
-                    kind,
-                    message_ids: ids,
-                    recipient,
-                    detail,
-                    code,
-                });
-            }
-        }
-        "mailgun" => {
-            let ev_data = parsed.get("event-data").unwrap_or(&parsed);
-            let ev_name = ev_data
-                .get("event")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let kind = match ev_name.as_str() {
-                "delivered" => Some(EmailDeliveryEventKind::Delivered),
-                "failed" | "bounced" | "rejected" => Some(EmailDeliveryEventKind::Bounced),
-                "complained" => Some(EmailDeliveryEventKind::Spam),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                let mut ids = Vec::new();
-                if let Some(s) = ev_data
-                    .pointer("/message/headers/message-id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    ids.push(s.to_owned());
-                }
-                let recipient = ev_data
-                    .get("recipient")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let detail = ev_data
-                    .pointer("/delivery-status/message")
-                    .or_else(|| ev_data.pointer("/delivery-status/description"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let code = ev_data.pointer("/delivery-status/code").and_then(|v| {
-                    v.as_i64()
-                        .map(|n| n.to_string())
-                        .or_else(|| v.as_str().map(str::to_owned))
-                });
-                out.push(ParsedEmailEvent {
-                    kind,
-                    message_ids: ids,
-                    recipient,
-                    detail,
-                    code,
-                });
-            }
-        }
-        "postmark" => {
-            let record_type = parsed
-                .get("RecordType")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let kind = match record_type.as_str() {
-                "delivery" => Some(EmailDeliveryEventKind::Delivered),
-                "bounce" => Some(EmailDeliveryEventKind::Bounced),
-                "spamcomplaint" => Some(EmailDeliveryEventKind::Spam),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                let mut ids = Vec::new();
-                if let Some(s) = parsed
-                    .get("MessageID")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    ids.push(s.to_owned());
-                }
-                let recipient = parsed
-                    .get("Recipient")
-                    .or_else(|| parsed.get("Email"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let detail = parsed
-                    .get("Description")
-                    .or_else(|| parsed.get("Details"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let code = parsed
-                    .get("TypeCode")
-                    .and_then(|v| v.as_i64().map(|n| n.to_string()));
-                out.push(ParsedEmailEvent {
-                    kind,
-                    message_ids: ids,
-                    recipient,
-                    detail,
-                    code,
-                });
-            }
-        }
-        "resend" => {
-            let ev_type = parsed
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let kind = match ev_type.as_str() {
-                "email.delivered" => Some(EmailDeliveryEventKind::Delivered),
-                "email.bounced" | "email.failed" => Some(EmailDeliveryEventKind::Bounced),
-                "email.complained" => Some(EmailDeliveryEventKind::Spam),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                let mut ids = Vec::new();
-                if let Some(s) = parsed
-                    .pointer("/data/email_id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    ids.push(s.to_owned());
-                }
-                let recipient = parsed
-                    .pointer("/data/to/0")
-                    .or_else(|| parsed.pointer("/data/to"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let detail = parsed
-                    .pointer("/data/bounce/message")
-                    .or_else(|| parsed.pointer("/data/reason"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                out.push(ParsedEmailEvent {
-                    kind,
-                    message_ids: ids,
-                    recipient,
-                    detail,
-                    code: None,
-                });
-            }
-        }
-        "amazon-ses" => {
-            let inner: Value = parsed
-                .get("Message")
-                .and_then(Value::as_str)
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .unwrap_or(parsed);
-            let ev_type = inner
-                .get("eventType")
-                .or_else(|| inner.get("notificationType"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let kind = match ev_type.as_str() {
-                "delivery" => Some(EmailDeliveryEventKind::Delivered),
-                "bounce" | "reject" => Some(EmailDeliveryEventKind::Bounced),
-                "complaint" => Some(EmailDeliveryEventKind::Spam),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                let mut ids = Vec::new();
-                if let Some(s) = inner
-                    .pointer("/mail/messageId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    ids.push(s.to_owned());
-                }
-                let recipient = inner
-                    .pointer("/bounce/bouncedRecipients/0/emailAddress")
-                    .or_else(|| inner.pointer("/complaint/complainedRecipients/0/emailAddress"))
-                    .or_else(|| inner.pointer("/delivery/recipients/0"))
-                    .or_else(|| inner.pointer("/mail/destination/0"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let detail = inner
-                    .pointer("/bounce/bouncedRecipients/0/diagnosticCode")
-                    .or_else(|| inner.pointer("/bounce/bounceSubType"))
-                    .or_else(|| inner.pointer("/complaint/complaintFeedbackType"))
-                    .or_else(|| inner.pointer("/delivery/smtpResponse"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let code = inner
-                    .pointer("/bounce/bouncedRecipients/0/status")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                out.push(ParsedEmailEvent {
-                    kind,
-                    message_ids: ids,
-                    recipient,
-                    detail,
-                    code,
-                });
-            }
-        }
-        _ => {}
-    }
-    out
-}
-
 /// `POST /email/events/{provider}`, answered as Node's `API/EmailEvents.ts` and
 /// `Services/EmailEvents/EmailEventIntake.ts` answer it: `404` for a provider whose
 /// events the server does not read, `403` while nothing is saved to check its events
@@ -617,23 +365,14 @@ pub(super) async fn handle_email_events(
 
     let mut is_every_one_written = true;
     if let Some(store) = &state.data_store {
-        for ev in parse_verified_email_events(&provider, &body) {
-            if !is_first_email_event(&state, &provider, &ev).await {
+        let posted = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+        for event in email_events::read(email_event_provider(&provider), &posted) {
+            if !is_first_email_event(&state, &event).await {
                 continue;
             }
-            if let Err(err) = store
-                .record_email_delivery_event(
-                    &provider,
-                    ev.kind,
-                    &ev.message_ids,
-                    ev.recipient.as_deref(),
-                    ev.detail.as_deref(),
-                    ev.code.as_deref(),
-                )
-                .await
-            {
+            if let Err(err) = store.record_email_delivery_event(&event).await {
                 tracing::error!(error = %err, %provider, "What became of an email could not be written down; its mail service is asked to say it again.");
-                forget_email_event(&state, &provider, &ev).await;
+                forget_email_event(&state, &event).await;
                 is_every_one_written = false;
             }
         }
@@ -661,6 +400,7 @@ mod sns_cert_and_dedupe_tests {
     use axum::routing::get;
     use axum::Router;
     use ou_cache::{CacheBackend, CacheError};
+    use ou_delivery_ledger::DeliveryProvider;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -744,7 +484,7 @@ mod sns_cert_and_dedupe_tests {
     }
 
     #[tokio::test]
-    async fn sns_cert_validation_cache_dedupe_eviction_and_event_parsing(
+    async fn sns_cert_validation_cache_and_dedupe_eviction(
     ) -> Result<(), Box<dyn std::error::Error>> {
         #[derive(Debug)]
         struct FailingCache {
@@ -809,144 +549,22 @@ mod sns_cert_and_dedupe_tests {
         assert!(invalid.is_err_and(|e| e.contains("not a valid amazon sns pem url")));
 
         // 3. An event is recorded once by a server whose cache does not work.
-        let ev_get = ParsedEmailEvent {
-            kind: EmailDeliveryEventKind::Delivered,
-            message_ids: vec![format!("msg-get-{}", Uuid::new_v4().simple())],
-            recipient: Some("a@example.com".to_owned()),
-            detail: None,
-            code: None,
-        };
-        let s_get = NotificationRouterState {
-            cache: Some(Arc::new(FailingCache { fail_get: true })),
-            ..NotificationRouterState::default()
-        };
-        assert!(is_first_email_event(&s_get, "sendgrid", &ev_get).await);
-        assert!(!is_first_email_event(&s_get, "sendgrid", &ev_get).await);
-
-        let ev_set = ParsedEmailEvent {
-            kind: EmailDeliveryEventKind::Bounced,
-            message_ids: vec![format!("msg-set-{}", Uuid::new_v4().simple())],
-            recipient: Some("b@example.com".to_owned()),
-            detail: None,
-            code: None,
-        };
-        let s_set = NotificationRouterState {
-            cache: Some(Arc::new(FailingCache { fail_get: false })),
-            ..NotificationRouterState::default()
-        };
-        assert!(is_first_email_event(&s_set, "sendgrid", &ev_set).await);
-        assert!(!is_first_email_event(&s_set, "sendgrid", &ev_set).await);
-
-        // 4. parse_verified_email_events for mailgun, resend, and amazon-ses (Delivery/Bounce/Reject/Complaint/unknown).
-        let mg_delivered = serde_json::to_vec(&json!({
-            "event-data": {
-                "event": "delivered",
-                "recipient": "mg@example.com",
-                "message": { "headers": { "message-id": "<mg-1@example.com>" } }
+        for fail_get in [true, false] {
+            let id = format!("message-{}", Uuid::new_v4().simple());
+            let delivered = json!({
+                "RecordType": "Delivery", "MessageID": id, "Recipient": "ada@example.com",
+            });
+            let state = NotificationRouterState {
+                cache: Some(Arc::new(FailingCache { fail_get })),
+                ..NotificationRouterState::default()
+            };
+            let events = email_events::read(DeliveryProvider::Postmark, &delivered);
+            assert_eq!(events.len(), 1);
+            for event in &events {
+                assert!(is_first_email_event(&state, event).await);
+                assert!(!is_first_email_event(&state, event).await);
             }
-        }))?;
-        let parsed_mg = parse_verified_email_events("mailgun", &mg_delivered);
-        assert_eq!(parsed_mg.len(), 1);
-        assert_eq!(parsed_mg[0].kind, EmailDeliveryEventKind::Delivered);
-
-        let mg_spam = serde_json::to_vec(&json!({
-            "event-data": { "event": "complained", "recipient": "mg@example.com" }
-        }))?;
-        assert_eq!(
-            parse_verified_email_events("mailgun", &mg_spam)[0].kind,
-            EmailDeliveryEventKind::Spam
-        );
-        let mg_other = serde_json::to_vec(&json!({
-            "event-data": { "event": "opened" }
-        }))?;
-        assert!(parse_verified_email_events("mailgun", &mg_other).is_empty());
-
-        let rs_delivered = serde_json::to_vec(&json!({
-            "type": "email.delivered",
-            "data": { "email_id": "rs-1", "to": ["r@example.com"] }
-        }))?;
-        assert_eq!(
-            parse_verified_email_events("resend", &rs_delivered)[0].kind,
-            EmailDeliveryEventKind::Delivered
-        );
-        let rs_spam = serde_json::to_vec(&json!({
-            "type": "email.complained",
-            "data": { "email_id": "rs-2", "to": "r@example.com" }
-        }))?;
-        assert_eq!(
-            parse_verified_email_events("resend", &rs_spam)[0].kind,
-            EmailDeliveryEventKind::Spam
-        );
-        let rs_other = serde_json::to_vec(&json!({ "type": "email.clicked" }))?;
-        assert!(parse_verified_email_events("resend", &rs_other).is_empty());
-
-        let ses_delivery = serde_json::to_vec(&json!({
-            "Message": serde_json::to_string(&json!({
-                "eventType": "Delivery",
-                "mail": { "messageId": "ses-del-1", "destination": ["d@example.com"] },
-                "delivery": { "recipients": ["d@example.com"], "smtpResponse": "250 OK" }
-            }))?
-        }))?;
-        let del_evs = parse_verified_email_events("amazon-ses", &ses_delivery);
-        assert_eq!(del_evs.len(), 1);
-        assert_eq!(del_evs[0].kind, EmailDeliveryEventKind::Delivered);
-        assert_eq!(del_evs[0].message_ids, vec!["ses-del-1"]);
-        assert_eq!(del_evs[0].detail.as_deref(), Some("250 OK"));
-
-        let ses_bounce = serde_json::to_vec(&json!({
-            "Message": serde_json::to_string(&json!({
-                "notificationType": "Bounce",
-                "mail": { "messageId": "ses-bnc-1" },
-                "bounce": {
-                    "bounceSubType": "General",
-                    "bouncedRecipients": [{
-                        "emailAddress": "b@example.com",
-                        "status": "5.1.1",
-                        "diagnosticCode": "550 No such user"
-                    }]
-                }
-            }))?
-        }))?;
-        let bnc_evs = parse_verified_email_events("amazon-ses", &ses_bounce);
-        assert_eq!(bnc_evs[0].kind, EmailDeliveryEventKind::Bounced);
-        assert_eq!(bnc_evs[0].code.as_deref(), Some("5.1.1"));
-        assert_eq!(bnc_evs[0].detail.as_deref(), Some("550 No such user"));
-
-        let ses_complaint = serde_json::to_vec(&json!({
-            "eventType": "Complaint",
-            "mail": { "messageId": "ses-cmp-1" },
-            "complaint": {
-                "complaintFeedbackType": "abuse",
-                "complainedRecipients": [{ "emailAddress": "c@example.com" }]
-            }
-        }))?;
-        let cmp_evs = parse_verified_email_events("amazon-ses", &ses_complaint);
-        assert_eq!(cmp_evs[0].kind, EmailDeliveryEventKind::Spam);
-        assert_eq!(cmp_evs[0].recipient.as_deref(), Some("c@example.com"));
-
-        let ses_other = serde_json::to_vec(&json!({ "eventType": "Open" }))?;
-        assert!(parse_verified_email_events("amazon-ses", &ses_other).is_empty());
-
-        // Single JSON object for SendGrid (not array), unknown event skipped, destination[0] fallback for SES, unknown provider
-        let sg_single = serde_json::to_vec(&json!({
-            "event": "delivered",
-            "sg_message_id": "sg-single-1",
-            "email": "s@example.com"
-        }))?;
-        assert_eq!(parse_verified_email_events("sendgrid", &sg_single).len(), 1);
-        let sg_skip = serde_json::to_vec(&json!([{"event": "open", "email": "x@example.com"}]))?;
-        assert!(parse_verified_email_events("sendgrid", &sg_skip).is_empty());
-        let ses_dest_fallback = serde_json::to_vec(&json!({
-            "eventType": "Delivery",
-            "mail": { "messageId": "ses-d0", "destination": ["dest0@example.com"] },
-            "delivery": { "recipients": [] }
-        }))?;
-        let d0 = parse_verified_email_events("amazon-ses", &ses_dest_fallback);
-        assert_eq!(d0.len(), 1);
-        assert_eq!(d0[0].recipient.as_deref(), Some("dest0@example.com"));
-        assert!(parse_verified_email_events("unknown-provider", b"{}").is_empty());
-        assert!(parse_verified_email_events("sendgrid", b"not-json").is_empty());
-
+        }
         Ok(())
     }
 }

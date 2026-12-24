@@ -1,11 +1,16 @@
 //! What Twilio says of the server's own SMS and calls after it took them (#17970): from its signed
-//! callbacks to what the server's admins read, and what a project is told that it can send.
+//! callbacks to what the server's admins read, and what a project is told that it can send. What a
+//! mail service says became of an email is read by both (#18155).
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use ou_app::AppServer;
+use ou_notifications::email_log::EMAIL_SENT_STATUS_MESSAGE;
 use ou_notifications::voice_sms::compute_twilio_signature;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -14,8 +19,8 @@ use url::form_urlencoded;
 use uuid::Uuid;
 
 use crate::support::{
-    compose, get, image, master_admin_cookie, mounted, on_a_stack_of_its_own, send,
-    signed_in_owner, Services, TestResult,
+    compose, get, image, master_admin_cookie, mounted, on_a_stack_of_its_own, post_json, send,
+    signed_in_owner, Services, TestResult, LIMIT,
 };
 
 const SECRET: &str = concat!("sending-health-", "encryption-0123456789");
@@ -387,6 +392,120 @@ fn a_channel_is_untested_again_when_the_server_starts_with_other_settings() -> T
         ];
         let now = states(world.starts(&another_key).await?).await?;
         assert_eq!(now, ["untested"; 3]);
+        Ok(())
+    })
+}
+
+/// What Postmark says of the server's emails: a project reads in its Email Log which of its own
+/// arrived, and the server's admins in OneUptime Health > Delivery how many did not. An
+/// out-of-office answer is no news.
+#[test]
+fn what_postmark_says_of_an_email_is_read_by_its_project_and_the_admins() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(world) = World::new().await? else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "postmarkWebhookUsername" = 'postmark',
+                   "postmarkWebhookPassword" = $1"#,
+        )
+        .bind(ou_crypto::encrypt("of-the-events", SECRET))
+        .execute(&world.pool)
+        .await?;
+        for to in ["ada", "gone"] {
+            sqlx::query(
+                r#"INSERT INTO "EmailLog" ("version", "projectId", "toEmail", "subject", "status",
+                       "statusMessage", "providerMessageId")
+                   VALUES (1, $1, $2 || '@example.com', 'To ' || $2, 'Success', $3, $2)"#,
+            )
+            .bind(world.project)
+            .bind(to)
+            .bind(EMAIL_SENT_STATUS_MESSAGE)
+            .execute(&world.pool)
+            .await?;
+        }
+        // It counts, as a server does, and where no other test does: they share the Valkey.
+        ou_app::record_this_process();
+        let server = world.starts(&[("VALKEY_HOST", "")]).await?;
+
+        let as_postmark = format!("Basic {}", STANDARD.encode("postmark:of-the-events"));
+        let hears = |to: &'static str, mut said: Value| {
+            said["MessageID"] = json!(to);
+            said["Email"] = json!(format!("{to}@example.com"));
+            let (server, as_postmark) = (&server, &as_postmark);
+            async move {
+                let path = "/api/notification/email/events/postmark";
+                let headers = [("authorization", as_postmark.as_str())];
+                let answer = post_json(&server.router, path, &said, &headers).await?;
+                assert_eq!(answer.status, StatusCode::OK, "{said}: {}", answer.body);
+                TestResult::Ok(())
+            }
+        };
+        let project = world.project.to_string();
+        let as_owner = [("cookie", world.owner.as_str()), ("tenantid", &project)];
+        let log = || async {
+            let asked = json!({
+                "query": {}, "sort": { "subject": "ASC" },
+                "select": { "subject": true, "status": true, "statusMessage": true },
+            });
+            let path = "/api/email-log/get-list?skip=0&limit=10";
+            let answer = post_json(&server.router, path, &asked, &as_owner).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+            let list = answer.json()?;
+            let emails = list["data"].as_array().ok_or("no list")?.iter();
+            let each = emails.map(|email| {
+                let text = |column: &str| email[column].as_str().unwrap_or_default().to_owned();
+                [text("subject"), text("status"), text("statusMessage")]
+            });
+            TestResult::Ok(each.collect::<Vec<_>>())
+        };
+
+        let is_away = json!({ "RecordType": "Bounce", "Type": "AutoResponder" });
+        hears("ada", is_away).await?;
+        let went_out = ["To ada", "To gone"]
+            .map(|subject| [subject, "Success", EMAIL_SENT_STATUS_MESSAGE].map(str::to_owned));
+        assert_eq!(log().await?, went_out);
+
+        hears("ada", json!({ "RecordType": "Delivery" })).await?;
+        let refused = json!({
+            "RecordType": "Bounce", "Type": "HardBounce", "Details": "550 5.1.1 User unknown",
+        });
+        // An invitation is in no project's log.
+        for to in ["gone", "invited"] {
+            hears(to, refused.clone()).await?;
+        }
+        let arrived = "Email sent successfully. Postmark reported that the recipient's mail \
+                       server accepted the email.";
+        let bounced = "The recipient's mail server refused the email for good: 550 5.1.1 User \
+                       unknown";
+        let now = [
+            ["To ada", "Delivered", arrived],
+            ["To gone", "Bounced", bounced],
+        ];
+        assert_eq!(log().await?, now.map(|email| email.map(str::to_owned)));
+
+        let started = Instant::now();
+        let delivery = loop {
+            let path = "/api/admin/health/delivery";
+            let answer = get(&server.router, path, &[("cookie", &world.admin)]).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+            let delivery = answer.json()?;
+            let counts = &delivery["channels"][0]["lastDay"]["counts"];
+            let counted = ["delivered", "undelivered"].map(|kind| counts[kind].as_u64());
+            // A count is written behind what is answered.
+            if counted.iter().flatten().sum::<u64>() >= 3 {
+                break delivery;
+            }
+            assert!(started.elapsed() < LIMIT, "{delivery}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let email = &delivery["channels"][0];
+        assert_eq!(email["channel"], "email", "{delivery}");
+        assert_eq!(email["lastDay"]["counts"]["delivered"], 1, "{delivery}");
+        assert_eq!(email["lastDay"]["counts"]["undelivered"], 2, "{delivery}");
+        let reputation = json!({ "sent": 0, "bounced": 2, "complained": 0 });
+        assert_eq!(delivery["emailReputation"], reputation, "{delivery}");
+        assert_eq!(delivery["reasons"][0]["label"], "SMTP 550", "{delivery}");
         Ok(())
     })
 }

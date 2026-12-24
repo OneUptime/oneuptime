@@ -10,6 +10,7 @@ use ou_delivery_ledger::DeliveryProvider;
 use serde_json::{json, Value};
 
 use crate::delivery_health::{calling_code, DeliveryFailureKind, ServerDeliveryReport};
+use crate::email_events::EmailEvent;
 use crate::messaging_push::WhatsAppDeliveryStatus;
 use crate::router::EmailDeliveryEventKind;
 use crate::sending_entry::digits_of_number;
@@ -202,44 +203,22 @@ fn meta_words(code: Option<String>, words: String) -> String {
 
 /// What an event of the mail service says of the server's email (`EmailEventRecorder`): a bounce is
 /// its recipient's, with what their mail server answered. None for an email marked as spam, which
-/// arrived.
-pub(crate) fn email_report(
-    kind: EmailDeliveryEventKind,
-    recipient: Option<&str>,
-    detail: Option<&str>,
-    code: Option<&str>,
-) -> Option<ServerDeliveryReport> {
+/// arrived. The email was `to` this address.
+pub(crate) fn email_report(event: &EmailEvent, to: Option<&str>) -> Option<ServerDeliveryReport> {
     let channel = ServerSendingChannel::Email;
-    let said = match kind {
+    let said = match event.kind {
         EmailDeliveryEventKind::Delivered => ServerDeliveryReport::delivered(channel),
         EmailDeliveryEventKind::Bounced => ServerDeliveryReport::not_delivered(
             channel,
             DeliveryFailureKind::Recipient,
-            bounce_words(detail, code),
+            event.bounce_words(),
         ),
         EmailDeliveryEventKind::Spam => return None,
     };
-    let recipient = recipient.map(str::trim).filter(|to| !to.is_empty());
     Some(ServerDeliveryReport {
-        recipient: recipient.map(str::to_owned),
+        recipient: to.map(str::to_owned),
         ..said
     })
-}
-
-/// Why an email bounced (`EmailEventRecorder.getBounceMessage`), with its code once: "550 5.1.1 No
-/// such user" says "5.1.1" already.
-fn bounce_words(detail: Option<&str>, code: Option<&str>) -> String {
-    const REFUSED: &str = "The recipient's mail server refused the email for good";
-    let (detail, code) = (detail.unwrap_or_default(), code.unwrap_or_default());
-    let said = if detail.contains(code) {
-        detail.trim().to_owned()
-    } else {
-        format!("{} {}", code.trim(), detail.trim())
-    };
-    match said.trim() {
-        "" => format!("{REFUSED}."),
-        said => format!("{REFUSED}: {said}"),
-    }
 }
 
 /// What Expo answers when Apple or Google refuse the push credentials
@@ -324,6 +303,7 @@ fn refused_push_credentials(code: &str, is_relay: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::email_events;
     use DeliveryFailureKind::{Account, Recipient, Sender, Unclear};
 
     const FROM: &str = "+14155550100";
@@ -484,34 +464,23 @@ mod tests {
 
     #[test]
     fn a_bounce_is_kept_with_its_recipient_and_spam_says_nothing() {
-        use EmailDeliveryEventKind::{Bounced, Delivered, Spam};
-
-        for (detail, code, said) in [
-            (
-                Some("550 5.1.1 No such user"),
-                Some("5.1.1"),
-                ": 550 5.1.1 No such user",
-            ),
-            (Some("No such user"), Some("550"), ": 550 No such user"),
-            (Some("Mailbox full"), None, ": Mailbox full"),
-            (None, Some("550"), ": 550"),
-            (Some(" "), None, "."),
-            (None, None, "."),
-        ] {
-            let report = email_report(Bounced, Some(" ada@example.com "), detail, code);
-            let report = report.as_ref();
-            let why = format!("The recipient's mail server refused the email for good{said}");
-            let told = report.and_then(failure);
-            assert_eq!(told, Some((Recipient, why.as_str())), "{detail:?} {code:?}");
-            let recipient = report.and_then(|report| report.recipient.as_deref());
-            assert_eq!(recipient, Some("ada@example.com"));
-        }
-        let delivered = email_report(Delivered, Some("ada@example.com"), None, None);
-        assert!(delivered.is_some_and(|report| report.failure.is_none()));
-        assert_eq!(
-            email_report(Spam, Some("ada@example.com"), None, None),
-            None
-        );
+        let told = |kind: &str| {
+            let posted = json!({
+                "RecordType": kind, "Type": "HardBounce", "Email": "ada@example.com",
+                "Details": "550 5.1.1 No such user",
+            });
+            let events = email_events::read(DeliveryProvider::Postmark, &posted);
+            assert_eq!(events.len(), 1, "{kind}");
+            email_report(&events[0], events[0].recipient.as_deref())
+        };
+        let bounced = told("Bounce");
+        let bounced = bounced.as_ref();
+        let why = "The recipient's mail server refused the email for good: 550 5.1.1 No such user";
+        assert_eq!(bounced.and_then(failure), Some((Recipient, why)));
+        let recipient = bounced.and_then(|report| report.recipient.as_deref());
+        assert_eq!(recipient, Some("ada@example.com"));
+        assert!(told("Delivery").is_some_and(|report| report.failure.is_none()));
+        assert_eq!(told("SpamComplaint"), None);
     }
 
     fn push(phone: Option<&str>, sent_at: i64, code: Option<&str>) -> PushReceiptRead {
