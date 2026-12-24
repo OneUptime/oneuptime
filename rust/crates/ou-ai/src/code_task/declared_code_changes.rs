@@ -60,6 +60,7 @@ use super::writes::{assert_can_start, read_message, start_task, StartedTask, Tur
 use super::{
     answer, body_of, caller, is_uuid, next_err, CodeTaskApiState, AUTHENTICATION_REQUIRED_MESSAGE,
 };
+use crate::auto_remediation::cloud_targets;
 use crate::auto_remediation::command_plan::{
     CommandPlan, CommandRunStatus, CommandStepType, PlanCommand,
 };
@@ -477,7 +478,15 @@ async fn read_step(
     let change = lasting_cloud_change(resource_type.as_str(), &command.command)
         .ok_or_else(|| DbError::BadData(DECLARED_CODE_NOT_LASTING_MESSAGE.to_string()))?;
     // The resource as the account's inventory has it: its name and tags.
-    let target = find_change_target(state, project_id, account_id, &change).await?;
+    let target = cloud_targets::find(
+        &state.pool,
+        project_id,
+        change.provider,
+        account_id,
+        &change.resource_id,
+    )
+    .await
+    .map_err(failed)?;
     let resource = DeclaredResourceFacts {
         provider_resource_id: target
             .as_ref()
@@ -489,7 +498,12 @@ async fn read_step(
             .map(|target| target.name.clone())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| change.resource_name.clone()),
-        tags: target.map(|target| target.tags).unwrap_or_default(),
+        tags: target
+            .and_then(|target| target.tags)
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| Some((key, value?)))
+            .collect(),
     };
     let managed_as_code = command
         .managed_as_code
@@ -504,93 +518,6 @@ async fn read_step(
         declared,
         managed_as_code,
     })
-}
-
-/// A cloud resource as the account's inventory lists it (`CloudChangeTarget`).
-#[derive(Debug, Clone)]
-struct ChangeTarget {
-    provider_resource_id: String,
-    name: String,
-    /// Its tags whose values are text.
-    tags: Vec<(String, String)>,
-}
-
-/// `CloudAiTargets.findChangeTarget`: the inventory row a change names in the account the step's
-/// agent serves - live and not archived - or none when the inventory does not list it. Azure ids
-/// are compared without case, the others exactly.
-async fn find_change_target(
-    state: &CodeTaskApiState,
-    project_id: Uuid,
-    cloud_account_id: Uuid,
-    change: &LastingCloudChange,
-) -> Result<Option<ChangeTarget>, DbError> {
-    if change.resource_id.is_empty() {
-        return Ok(None);
-    }
-    let provider = change.provider.key();
-    let account: Option<Option<String>> = sqlx::query_scalar(
-        r#"SELECT "accountId" FROM "CloudAccount"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "provider" = $3 AND "deletedAt" IS NULL"#,
-    )
-    .bind(cloud_account_id)
-    .bind(project_id)
-    .bind(provider)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(failed)?;
-    let Some(account) = account.flatten().filter(|account| !account.is_empty()) else {
-        return Ok(None);
-    };
-    let same_id = if provider == "azure" {
-        r#"lower(r."providerResourceId") = lower($4)"#
-    } else {
-        r#"r."providerResourceId" = $4"#
-    };
-    // Its tags whose values are text, in the order the inventory keeps them (`Object.keys`).
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT r."name", r."providerResourceId",
-                  (SELECT jsonb_agg(jsonb_build_array(t.key, t.value))
-                     FROM jsonb_each(CASE WHEN jsonb_typeof(r."cloudTags") = 'object'
-                                          THEN r."cloudTags" ELSE '{{}}'::jsonb END) AS t
-                    WHERE jsonb_typeof(t.value) = 'string') AS "tagPairs"
-           FROM "CloudResource" r
-           WHERE r."projectId" = $1 AND r."cloudProvider" = $2
-             AND lower(r."cloudAccountId") = lower($3) AND {same_id}
-             AND r."isArchived" = FALSE AND r."deletedAt" IS NULL
-           LIMIT 1"#
-    )))
-    .bind(project_id)
-    .bind(provider)
-    .bind(&account)
-    .bind(&change.resource_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(failed)?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let tags: Option<Value> = row.try_get("tagPairs").map_err(failed)?;
-    Ok(Some(ChangeTarget {
-        provider_resource_id: row
-            .try_get::<Option<String>, _>("providerResourceId")
-            .map_err(failed)?
-            .unwrap_or_default(),
-        name: row
-            .try_get::<Option<String>, _>("name")
-            .map_err(failed)?
-            .unwrap_or_default(),
-        tags: match tags {
-            Some(Value::Array(pairs)) => pairs
-                .iter()
-                .filter_map(|pair| {
-                    let key = pair.get(0)?.as_str()?;
-                    let value = pair.get(1)?.as_str()?;
-                    Some((key.to_string(), value.to_string()))
-                })
-                .collect(),
-            _ => Vec::new(),
-        },
-    }))
 }
 
 /// `getPrivateRecord`: the kind of private record the fix is for, when it is for one - its
