@@ -2,6 +2,7 @@
 
 use super::event_loop::{Answering, PendingRequest, RequestAnswer};
 use super::*;
+use crate::js::by_deadline;
 
 impl Evaluator {
     pub(super) async fn call_axios_promise(
@@ -163,6 +164,10 @@ impl Evaluator {
             ));
         }
 
+        self.host
+            .memory
+            .send_or_read(body_bytes.as_ref().map_or(0, Vec::len))?;
+
         let remaining_ms = self.host.remaining_duration().as_millis() as u64;
         let request_timeout = sanitized.timeout_ms.filter(|t| *t < remaining_ms);
         let timeout_message = config_map
@@ -180,7 +185,10 @@ impl Evaluator {
             url: final_url,
             headers,
             body: body_bytes,
-            timeout_ms: remaining_ms.max(1),
+            // The script's own time stands still while it waits for memory.
+            timeout_ms: remaining_ms
+                .saturating_add(self.host.memory.longest_wait().as_millis() as u64)
+                .max(1),
             max_response_bytes: remaining_resp.min(sanitized.max_content_length),
             reject_unauthorized: sanitized.reject_unauthorized,
             tls_options: sanitized.tls_options.clone(),
@@ -195,13 +203,18 @@ impl Evaluator {
         };
         let bridge = Arc::clone(&self.host.http_bridge);
         let budget = Arc::clone(&self.host.http_budget);
+        let memory = Arc::clone(&self.host.memory);
         let sent = tokio::spawn(async move {
             let _in_flight = in_flight_guard;
             let asked = bridge.execute_within(req, budget.answers());
-            let result = match request_timeout {
-                Some(ms) => tokio::time::timeout(Duration::from_millis(ms), asked)
-                    .await
-                    .unwrap_or(Err(SandboxError::HttpError(timeout_message))),
+            let result = match request_timeout.map(Duration::from_millis) {
+                Some(timeout) => {
+                    let (sent_at, waited) = (Instant::now(), memory.waited());
+                    let deadline = || sent_at + timeout + memory.waited().saturating_sub(waited);
+                    by_deadline(deadline, asked)
+                        .await
+                        .unwrap_or(Err(SandboxError::HttpError(timeout_message)))
+                }
                 None => asked.await,
             };
             *answering.place.lock() = Some(RequestAnswer {

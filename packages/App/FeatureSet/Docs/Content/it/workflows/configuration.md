@@ -254,6 +254,8 @@ La finestra scorre: ogni esecuzione registrata dal progetto, a mano o da un trig
 
 L'esecutore controlla la scadenza prima e dopo ogni blocco, e segna un'esecuzione in ritardo come **Tempo scaduto** non appena riprende il controllo. Non può interrompere un blocco a metà, quindi i blocchi che attendono la rete hanno limiti di tempo propri: una richiesta di Generate Text with AI si arrende dopo al massimo 60 secondi, e una richiesta di token OAuth 2.0 dopo 20. Un'attesa su un blocco **Pausa** non conta nel tempo di un'esecuzione: l'esecuzione viene messa da parte e riceve 2 nuovi minuti al risveglio.
 
+Un blocco **Esegui JavaScript personalizzato** può usare fino a 128 MB di memoria. Uno script che ha bisogno di più di 2 MB prende il resto da quanto il server ha per tutti gli script, 512 MB. Quando altri script la occupano, attende che finiscano. L'attesa non conta nei 5 secondi del blocco, ma conta nei 2 minuti dell'esecuzione.
+
 ## Limite alle chiamate tra flussi di lavoro
 
 Il componente **Esegui un altro flusso di lavoro** permette a un flusso di lavoro di avviarne un altro. Per evitare cicli in cui il flusso di lavoro A avvia B, che avvia di nuovo A, una catena di flussi di lavoro che si avviano a vicenda viene rifiutata quando tornerebbe a un flusso di lavoro che ne fa già parte, o supererebbe i 10 flussi di lavoro di profondità. Il blocco **Esegui un altro flusso di lavoro** prende allora la sua uscita **Errore**, e l'errore mostra la catena.

@@ -360,6 +360,20 @@ pub fn room() -> usize {
     })
 }
 
+/// A text of fewer bytes is only counted once it is written.
+const COUNTED_WHILE_WRITTEN: usize = 256 * 1024;
+
+/// Whether the script of this thread may go on writing a text that comes to `bytes`: it is
+/// counted as held only when it is done. Waits for the memory if other scripts hold it.
+pub fn may_write(bytes: usize) -> bool {
+    bytes < COUNTED_WHILE_WRITTEN
+        || TRACKER.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_none_or(|tracker| tracker.may_hold(bytes))
+        })
+}
+
 /// Releases `bytes` from this thread's tracker, if it has one.
 pub fn release(bytes: usize) {
     if bytes > 0 {
