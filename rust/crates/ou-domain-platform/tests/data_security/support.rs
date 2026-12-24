@@ -21,6 +21,8 @@ use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::data_security::ai::executor::DataSecurityAiExecutor;
 use ou_domain_platform::data_security::evaluator::{evaluate_project, EvaluationResult};
 use ou_domain_platform::data_security::executor::{DataSecurityExecutor, JOBS_NODE_DID_NOT_HAVE};
+use ou_domain_platform::data_security::issue_alerts::ISSUES_CLOSED_JOB;
+use ou_domain_platform::data_security::jobs::EMAIL_OWNERS_JOB;
 use ou_domain_platform::data_security::opened_issues::ISSUES_OPENED_JOB;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_jobs::PgJobQueue;
@@ -40,20 +42,51 @@ use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Every email the server sent.
+/// Why the mail server does not take an email.
+#[derive(Debug, Clone, Copy)]
+pub enum Refusal {
+    /// It is away for a moment.
+    Away,
+    /// It knows nobody by that address.
+    Unknown,
+}
+
+/// Every email the server sent, and the readers that the mail server takes none for.
 #[derive(Debug, Default)]
-pub struct Mailbox(Mutex<Vec<EmailMessage>>);
+pub struct Mailbox {
+    sent: Mutex<Vec<EmailMessage>>,
+    refused: Mutex<HashMap<String, Refusal>>,
+    asked: Mutex<Vec<String>>,
+}
 
 impl Mailbox {
+    /// From here on the mail server takes an email to `reader` as `refusal` says: every one for
+    /// none.
+    pub fn refuse(&self, reader: &str, refusal: Option<Refusal>) {
+        let mut refused = self.refused.lock();
+        match refusal {
+            Some(refusal) => refused.insert(reader.to_string(), refusal),
+            None => refused.remove(reader),
+        };
+    }
+
+    /// Whom the mail server was asked to mail, taken or not, since this was asked last.
+    pub fn take_asked(&self) -> Vec<String> {
+        let mut asked = std::mem::take(&mut *self.asked.lock());
+        asked.sort_unstable();
+        asked
+    }
+
     /// Who was mailed, about what, in what words.
     pub fn sent(&self) -> Vec<(String, String, String)> {
-        self.0
+        self.sent
             .lock()
             .iter()
             .map(|message| {
@@ -77,7 +110,23 @@ impl MailTransport for Transports {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        self.0 .0.lock().push(message.clone());
+        let mailbox = &self.0;
+        mailbox.asked.lock().push(message.to.clone());
+        match mailbox.refused.lock().get(&message.to) {
+            Some(Refusal::Away) => {
+                return Err(EmailError::Transport("the mail server is away".to_string()));
+            }
+            Some(Refusal::Unknown) => {
+                return Err(EmailError::Smtp {
+                    response_code: Some(550),
+                    response: "550 no such user".to_string(),
+                    message: "no such user".to_string(),
+                    refused_inline_images: false,
+                });
+            }
+            None => {}
+        }
+        mailbox.sent.lock().push(message.clone());
         Ok(None)
     }
 }
@@ -233,8 +282,18 @@ impl Harness {
         Ok(id)
     }
 
-    /// Runs the job `name` as the worker does, with `data`.
+    /// Runs the job `name` as the worker does, with `data`: its only try.
     pub async fn job(&self, name: &str, data: Value) -> TestResult<String> {
+        self.job_on_try(name, data, (1, 1)).await
+    }
+
+    /// The same, as the try `attempt` of `of`.
+    pub async fn job_on_try(
+        &self,
+        name: &str,
+        data: Value,
+        (attempt, of): (i32, i32),
+    ) -> TestResult<String> {
         let own = JOBS_NODE_DID_NOT_HAVE.iter().find(|spec| spec.name == name);
         let spec = (find_job_spec(name, false).or(own)).ok_or_else(|| format!("no job {name}"))?;
         let ctx = WorkerJobContext::new(
@@ -242,31 +301,34 @@ impl Harness {
             QueueName::Worker,
             json!({ "jobName": name, "data": data }),
             JobDeadline::with_timeout(Duration::from_secs(60)),
-        );
+        )
+        .with_attempt(attempt, of);
         Ok(DataSecurityExecutor::new(self.deps.clone())
             .execute(spec, &ctx)
             .await?
             .summary)
     }
 
-    /// Evaluates the project, and has its new issues start elsewhere what they owe, as the worker
-    /// does.
+    /// Evaluates the project, and does what its issues that opened or closed left to be done, as
+    /// the worker does.
     pub async fn evaluate(&self, now: DateTime<Utc>) -> TestResult<EvaluationResult> {
         let result = evaluate_project(&self.deps, self.project, now).await?;
-        self.start_what_opened().await?;
+        for name in [ISSUES_OPENED_JOB, EMAIL_OWNERS_JOB, ISSUES_CLOSED_JOB] {
+            self.run_waiting(name).await?;
+        }
         Ok(result)
     }
 
-    /// Runs the waiting jobs of issues that opened: how many there were.
-    pub async fn start_what_opened(&self) -> TestResult<usize> {
+    /// Runs the waiting jobs called `name`: how many there were.
+    pub async fn run_waiting(&self, name: &str) -> TestResult<usize> {
         let jobs: Vec<Value> = sqlx::query_scalar(
             r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' = $1 RETURNING "payload"->'data'"#,
         )
-        .bind(ISSUES_OPENED_JOB)
+        .bind(name)
         .fetch_all(&self.pool)
         .await?;
         for data in &jobs {
-            self.job(ISSUES_OPENED_JOB, data.clone()).await?;
+            self.job(name, data.clone()).await?;
         }
         Ok(jobs.len())
     }

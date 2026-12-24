@@ -1,21 +1,26 @@
-//! What an issue that opens owes elsewhere in OneUptime, kept with it until it is done: its
-//! security case, its alert, its incident and its store's risk
-//! ([`super::integrations::start_elsewhere`], #18740).
+//! What an issue that opens starts, kept with it until it is done: its security case, its alert,
+//! its incident and its store's risk ([`super::integrations::start_elsewhere`], #18740), the email
+//! to its store's owners ([`super::ai::owner_notice`]) and OneUptime AI's work on it (#18835).
 //!
-//! The transaction that opens an issue queues a job for it, one for all that open on a store
-//! together. The job runs once the store is evaluated, whatever the evaluation does next; a
-//! server that stops before that leaves it to run by itself a minute later. A job that could not
-//! write everything is tried again for a quarter of an hour, and writes nothing twice. An issue
-//! that is no longer open when its job runs starts nothing.
+//! The transaction that opens an issue queues a job for each: one with what all that open on a
+//! store together start elsewhere, one with their owners' email, and one of OneUptime AI's for
+//! each issue. They run once the store is evaluated, whatever the evaluation does next; a server
+//! that stops before that leaves them to run by themselves a minute later. A job that could not
+//! do everything is tried again for a quarter of an hour, and does nothing twice. An issue that is
+//! no longer open when its job runs starts nothing.
 
+use super::feed::{write_issue_line, IssueLine, RED_500};
 use super::integrations::{start_elsewhere, OpenedOnStore};
+use super::issue_alerts::{self, ClosedIssue, IssuesClosed};
+use super::jobs::{ai_evaluation_job, ai_evaluation_name, EMAIL_OWNERS_JOB};
 use super::reconciler::status;
 use super::risk::{Sensitivity, Severity};
 use super::settings::settings_of;
+use crate::security_case_follow_ups::queue_on;
 use crate::security_data_hooks::common::id_of;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::job_with_record::{let_go, JobWithRecord};
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{DbError, PgRow, PostgresErrorTranslator};
 use ou_workers::executors::support::ExecutorDeps;
@@ -30,12 +35,12 @@ use uuid::Uuid;
 /// Does what the issues that opened on a store owe elsewhere.
 pub const ISSUES_OPENED_JOB: &str = "DataSecurity:IssuesOpened";
 
-/// When the job runs if nobody lets it go: longer than a store's evaluation takes.
+/// When the jobs run if nobody lets them go: longer than a store's evaluation takes.
 const HELD_FOR: Duration = Duration::from_secs(60);
-/// How long the job waits before its second try, and twice as long before each one after.
-const TRIED_AGAIN_AFTER_MS: u64 = 60_000;
+/// How long a job waits before its second try, and twice as long before each one after.
+pub(super) const TRIED_AGAIN_AFTER_MS: u64 = 60_000;
 /// The most issues of one job: a store has one for each check.
-const MOST_ISSUES: i32 = 100;
+pub(super) const MOST_ISSUES: i32 = 100;
 
 /// Issues that opened on a store, as their job is told of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,16 +62,63 @@ fn job_name(data_store_id: Uuid) -> String {
     format!("data-security-issues-opened-{data_store_id}")
 }
 
-/// Queues the job of an issue in the transaction that opens the issue.
+fn owners_job_name(data_store_id: Uuid) -> String {
+    format!("data-security-owner-notice-{data_store_id}")
+}
+
+/// Queues the jobs of an issue in the transaction that opens the issue.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct OwedElsewhere {
+pub(super) struct StartsWithIssue {
     pub(super) project_id: Uuid,
     pub(super) data_store_id: Uuid,
     pub(super) sensitivity: Sensitivity,
+    /// Whether the store's owners are emailed about it.
+    pub(super) tells_owners: bool,
+    /// Whether OneUptime AI works on it.
+    pub(super) is_ai_working: bool,
+}
+
+impl StartsWithIssue {
+    async fn queue_on(
+        &self,
+        connection: &mut PgConnection,
+        issue_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        let now = Utc::now();
+        let opened = json!(IssuesOpened {
+            project_id: self.project_id,
+            data_store_id: self.data_store_id,
+            sensitivity: self.sensitivity.as_str().to_string(),
+            // To the millisecond, as an email's longest wait is counted from it.
+            opened_at: DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now),
+            issue_ids: vec![issue_id],
+        });
+        let mut gathered = vec![(ISSUES_OPENED_JOB, job_name(self.data_store_id))];
+        if self.tells_owners {
+            gathered.push((EMAIL_OWNERS_JOB, owners_job_name(self.data_store_id)));
+        }
+        for (name, idempotency_key) in gathered {
+            let mut payload = json!({ "jobName": name, "data": opened });
+            payload[JOB_BACKOFF_DELAY_FIELD] = json!(TRIED_AGAIN_AFTER_MS);
+            let job = JobWithRecord {
+                queue: QueueName::Worker.as_str(),
+                idempotency_key,
+                payload,
+                held_for: HELD_FOR,
+            };
+            job.gather_on(connection, &["data", "issueIds"], MOST_ISSUES)
+                .await?;
+        }
+        if self.is_ai_working {
+            let job = ai_evaluation_job(self.project_id, issue_id, HELD_FOR);
+            queue_on(connection, &[job]).await?;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
-impl WritesWithRecord for OwedElsewhere {
+impl WritesWithRecord for StartsWithIssue {
     fn columns(&self) -> &'static [&'static str] {
         &["_id"]
     }
@@ -80,39 +132,21 @@ impl WritesWithRecord for OwedElsewhere {
         let issue_id = id_of(issue, "_id")
             .and_then(|id| Uuid::parse_str(&id).ok())
             .ok_or_else(|| DbError::Database("The issue has no id.".to_string()))?;
-        let opened = IssuesOpened {
-            project_id: self.project_id,
-            data_store_id: self.data_store_id,
-            sensitivity: self.sensitivity.as_str().to_string(),
-            opened_at: Utc::now(),
-            issue_ids: vec![issue_id],
-        };
-        let mut payload = json!({ "jobName": ISSUES_OPENED_JOB, "data": opened });
-        payload[JOB_BACKOFF_DELAY_FIELD] = json!(TRIED_AGAIN_AFTER_MS);
-        let job = JobWithRecord {
-            queue: QueueName::Worker.as_str(),
-            idempotency_key: job_name(self.data_store_id),
-            payload,
-            held_for: HELD_FOR,
-        };
-        job.gather_on(connection, &["data", "issueIds"], MOST_ISSUES)
-            .await
-            .map_err(|error| {
-                PostgresErrorTranslator::translate_sqlx(&error, Some("DataSecurityIssue"))
-            })
+        self.queue_on(connection, issue_id).await.map_err(|error| {
+            PostgresErrorTranslator::translate_sqlx(&error, Some("DataSecurityIssue"))
+        })
     }
 }
 
-/// Lets the job of the issues that opened on a store run now, as the store is evaluated.
-pub(super) async fn start(pool: &PgPool, data_store_id: Uuid) {
-    let job = JobWithRecord {
-        queue: QueueName::Worker.as_str(),
-        idempotency_key: job_name(data_store_id),
-        payload: json!({}),
-        held_for: Duration::ZERO,
-    };
-    if let Err(error) = job.let_go(pool).await {
-        tracing::warn!("DataSecurity: what the new issues of store {data_store_id} start elsewhere waits for a minute: {error}");
+/// Lets the jobs of `issues`, which opened on a store, run now, as the store is evaluated.
+pub(super) async fn start(pool: &PgPool, data_store_id: Uuid, issues: &[Uuid]) {
+    if issues.is_empty() {
+        return;
+    }
+    let mut names = vec![job_name(data_store_id), owners_job_name(data_store_id)];
+    names.extend(issues.iter().copied().map(ai_evaluation_name));
+    if let Err(error) = let_go(pool, QueueName::Worker.as_str(), &names).await {
+        tracing::warn!("DataSecurity: what the new issues of store {data_store_id} start waits for a minute: {error}");
     }
 }
 
@@ -123,19 +157,24 @@ type OpenRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
     Option<Uuid>,
     Option<Uuid>,
     Option<Uuid>,
 );
 
-/// The issues that are open still, on a store that is there still.
-async fn read_open(
+/// Those of the issues that opened on a store that are open still, while the store is there. It is
+/// as sensitive as `sensitivity` says, or as its row does.
+pub(super) async fn read_open(
     pool: &PgPool,
-    opened: &IssuesOpened,
+    (project_id, data_store_id): (Uuid, Uuid),
+    issue_ids: &[Uuid],
+    sensitivity: Option<Sensitivity>,
 ) -> Result<Vec<OpenedOnStore>, sqlx::Error> {
     let rows: Vec<OpenRow> = sqlx::query_as(
         r#"SELECT issue."_id", issue."checkId", issue."title", issue."severity",
                   store."name", store."storeKey",
+                  COALESCE(NULLIF(store."sensitivityOverride", ''), store."sensitivity"),
                   store."cloudResourceId", store."databaseServerId", store."serviceId"
            FROM "DataSecurityIssue" issue
            JOIN "DataStore" store ON store."_id" = issue."dataStoreId"
@@ -143,17 +182,27 @@ async fn read_open(
              AND issue."status" = $4 AND issue."deletedAt" IS NULL AND store."deletedAt" IS NULL
            ORDER BY issue."createdAt", issue."_id""#,
     )
-    .bind(opened.project_id)
-    .bind(opened.data_store_id)
-    .bind(&opened.issue_ids)
+    .bind(project_id)
+    .bind(data_store_id)
+    .bind(issue_ids)
     .bind(status::OPEN)
     .fetch_all(pool)
     .await?;
-    let sensitivity = Sensitivity::parse(&opened.sensitivity).unwrap_or_default();
     Ok(rows
         .into_iter()
         .map(
-            |(issue_id, check, title, severity, name, key, cloud_resource, server, service)| {
+            |(
+                issue_id,
+                check,
+                title,
+                severity,
+                name,
+                key,
+                held,
+                cloud_resource,
+                server,
+                service,
+            )| {
                 OpenedOnStore {
                     issue_id,
                     check_id: check.unwrap_or_default(),
@@ -162,10 +211,12 @@ async fn read_open(
                         .as_deref()
                         .and_then(Severity::parse)
                         .unwrap_or(Severity::Low),
-                    data_store_id: opened.data_store_id,
+                    data_store_id,
                     data_store_name: name.unwrap_or_default(),
                     data_store_key: key.unwrap_or_default(),
-                    sensitivity,
+                    sensitivity: sensitivity
+                        .or_else(|| Sensitivity::parse(&held?))
+                        .unwrap_or_default(),
                     cloud_resource_id: cloud_resource,
                     database_server_id: server,
                     service_id: service,
@@ -175,26 +226,49 @@ async fn read_open(
         .collect())
 }
 
-/// Runs the job: how many of the issues are open still, and have what they owe.
+/// Runs the job: how many of the issues are open still, and have what they owe elsewhere.
 ///
 /// # Errors
 ///
-/// What could not be written, when the job is to be tried again.
-pub(super) async fn run(deps: &ExecutorDeps, opened: &IssuesOpened) -> Result<usize, String> {
-    let issues = read_open(&deps.pool, opened)
+/// What could not be written, when the job is to be tried again. On its last try the timelines of
+/// the issues say it too.
+pub(super) async fn run(
+    deps: &ExecutorDeps,
+    opened: &IssuesOpened,
+    is_last_try: bool,
+) -> Result<usize, String> {
+    let project_id = opened.project_id;
+    let store = (project_id, opened.data_store_id);
+    let sensitivity = Sensitivity::parse(&opened.sensitivity);
+    let issues = read_open(&deps.pool, store, &opened.issue_ids, sensitivity)
         .await
         .map_err(|error| error.to_string())?;
-    if issues.is_empty() {
-        return Ok(0);
+    let mut started = Ok(());
+    if !issues.is_empty() {
+        let settings = settings_of(&deps.service, &deps.pool, project_id).await?;
+        started = start_elsewhere(deps, project_id, &settings, &issues, opened.opened_at).await;
     }
-    let settings = settings_of(&deps.service, &deps.pool, opened.project_id).await?;
-    start_elsewhere(
-        deps,
-        opened.project_id,
-        &settings,
-        &issues,
-        opened.opened_at,
-    )
-    .await?;
+    if let (Err(not_started), true) = (&started, is_last_try) {
+        for (issue_id, event_type, markdown) in not_started.lines() {
+            let line = IssueLine {
+                event_type,
+                color: RED_500,
+                markdown,
+            };
+            write_issue_line(&deps.service, project_id, issue_id, line, None).await;
+        }
+    }
+    // One that closed meanwhile had no alert yet that could end with it.
+    let closed = opened.issue_ids.iter().map(|&issue_id| ClosedIssue {
+        issue_id,
+        why: "it closed while its alert was being raised".to_string(),
+    });
+    let closed = IssuesClosed {
+        project_id,
+        issues: closed.collect(),
+    };
+    let ended = issue_alerts::run(&deps.service, &deps.pool, &closed, is_last_try).await;
+    started.map_err(|not_started| not_started.to_string())?;
+    ended?;
     Ok(issues.len())
 }

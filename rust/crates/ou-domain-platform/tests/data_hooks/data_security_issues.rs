@@ -147,6 +147,39 @@ async fn an_issue_marked_resolved_is_checked_again_and_asks_nothing_more() -> Te
 }
 
 #[tokio::test]
+async fn an_issue_a_person_closes_ends_its_alert_and_one_that_stays_open_does_not() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let id = issue(&h).await?;
+    h.raise_alert(&id).await?;
+    let ends = |why: &str| (id.clone(), why.to_string());
+    let until = (Utc::now() + Duration::days(30)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    for (data, ended) in [
+        // Nothing closes: it is open already.
+        (json!({ "status": "Open" }), vec![]),
+        (
+            json!({ "status": "Accepted", "acceptedReason": "Public", "acceptedUntil": until }),
+            vec![ends("its risk was accepted")],
+        ),
+        (json!({ "status": "Open" }), vec![]),
+        (
+            json!({ "status": "Not an issue", "notAnIssueReason": "Test data" }),
+            vec![ends("it was marked not an issue")],
+        ),
+        (
+            json!({ "status": "Resolved" }),
+            vec![ends("it was marked resolved")],
+        ),
+    ] {
+        h.clear_jobs().await?;
+        change(&h, &id, data.clone()).await?;
+        assert_eq!(h.ended_alerts().await?, ended, "{data}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_issue_that_is_none_says_why_and_an_assignment_is_said() -> TestResult {
     let Some(h) = Harness::start().await? else {
         return Ok(());

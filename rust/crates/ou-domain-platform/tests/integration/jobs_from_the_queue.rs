@@ -5,7 +5,7 @@
 
 use crate::common::stored_jobs::{Ended, StoredJobs};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_cache::{AtomicCacheBackend as _, LocalCacheBackend};
 use ou_config::EnvSource;
@@ -218,14 +218,6 @@ impl Server {
         jobs::queue_issue_grouping(pool, project).await;
         jobs::queue_exposure_assessment(pool, project, CASE, ISSUE).await;
         jobs::queue_ai_evaluation(pool, project, ISSUE).await;
-        let notice = jobs::HeldOwnerNotice {
-            project_id: project,
-            data_store_id: STORE,
-            issue_ids: vec![ISSUE],
-            opened_at: self.opened_at,
-            attempt: 1,
-        };
-        jobs::queue_owner_notice(pool, &notice).await;
         ai::jobs::queue_store_owner_proposals(pool, project, None).await;
         ai::jobs::queue_owner_rule_proposals(pool, project).await;
         ai::jobs::queue_record_drafting(pool, project).await;
@@ -245,6 +237,18 @@ impl Server {
                 project_id: project,
                 data_store_id: STORE,
             }),
+            // As a server of an earlier version queues it.
+            worker_job(
+                jobs::NOTIFY_OWNERS_JOB,
+                json!({
+                    "projectId": project_id,
+                    "dataStoreId": STORE,
+                    "issueIds": ISSUE.to_string(),
+                    "openedAt": self.opened_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                }),
+                StdDuration::ZERO,
+                Some(format!("data-security-owner-notice-{STORE}-1")),
+            ),
             worker_job(
                 table_usage_jobs::DISCOVER_JOB,
                 json!({ "projectId": project_id }),

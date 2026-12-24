@@ -16,7 +16,7 @@ use super::data_rows::{project_ids_of, rows_deleted};
 use super::data_security_jobs::queue_data_security_evaluations;
 use super::probe_stores::{make_due_now, tell_probes, DueColumn, ProbeStores};
 use crate::data_security::feed::{store_markdown_link, BLUE_500, DATA_STORE_FEED, GRAY_500};
-use crate::data_security::issue_alerts::{resolve_for_closed_issues, ClosedIssue};
+use crate::data_security::issue_alerts::jobs_of_deleted_issues;
 use crate::data_security::kinds::{environment, kind, kind_info, provider, SEARCH_ENGINE_KINDS};
 use crate::data_security::posture::{exposure, exposure_of, Posture};
 use crate::data_security::risk::Sensitivity;
@@ -27,7 +27,7 @@ use ou_database_agent::js::{js_trim, utf16_prefix};
 use ou_db_pg::data_store_kinds::collector_engine_of_kind;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
-    OnDelete, OnUpdate, PgRow, UpdateBy,
+    OnDelete, OnUpdate, PgRow, PostgresErrorTranslator, UpdateBy,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, user_markdown, FeedItem};
@@ -35,7 +35,6 @@ use ou_model_hooks::js;
 use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
 /// Why a deleted store's issues are no longer open, for their alerts (`DELETED_STORE_WHY`).
@@ -57,8 +56,6 @@ const MAX_WATCHED_PATHS: usize = 50;
 const MAX_WATCHED_PATH_LENGTH: usize = 500;
 /// The most tables one Dataverse environment names to watch (`MAX_WATCHED_DATAVERSE_TABLES`).
 const MAX_WATCHED_DATAVERSE_TABLES: usize = 500;
-/// The most open issues one delete reads.
-const MAX_OPEN_ISSUES: i64 = 10_000;
 
 /// The six legal bases of a record of processing (`RECORD_LEGAL_BASES`).
 pub const RECORD_LEGAL_BASES: [&str; 6] = [
@@ -372,14 +369,6 @@ fn due_columns_made_claimable(data: &PgRow) -> Result<Vec<DueColumn>, DbError> {
         due.push(DueColumn::ContentScan);
     }
     Ok(due)
-}
-
-/// The stores a delete removes, and their open issues, read before it takes them.
-#[derive(Debug, Default)]
-struct DeletedStores {
-    stores: Vec<PgRow>,
-    /// Each open issue: itself, its project and its store.
-    open_issues: Vec<(Uuid, Uuid, Uuid)>,
 }
 
 /// `DataStoreService`'s hooks.
@@ -716,8 +705,8 @@ impl ModelHooks for DataStoreHooks {
         Ok(())
     }
 
-    /// The stores a delete removes, and the delete held to them, with their open issues: the
-    /// issues go with the store, so they are read first.
+    /// The stores a delete removes, and the delete held to them. Their open issues go with them,
+    /// and an alert one of these raised ends with it.
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
@@ -735,64 +724,49 @@ impl ModelHooks for DataStoreHooks {
             .iter()
             .filter_map(|store| Uuid::parse_str(&id_of(store, "_id")?).ok())
             .collect();
-        let open_issues = match self.deps.postgres.as_ref() {
-            Some(pool) if !ids.is_empty() => sqlx::query_as(
-                r#"SELECT "_id", "projectId", "dataStoreId" FROM "DataSecurityIssue"
-                   WHERE "dataStoreId" = ANY($1) AND "status" = 'Open' AND "deletedAt" IS NULL
-                   LIMIT $2"#,
+        if let (Some(pool), false) = (self.deps.postgres.as_ref(), ids.is_empty()) {
+            let with_alert: Vec<(Uuid, Uuid)> = sqlx::query_as(
+                r#"SELECT "projectId", "_id" FROM "DataSecurityIssue"
+                   WHERE "dataStoreId" = ANY($1) AND "status" = 'Open'
+                     AND "alertId" IS NOT NULL AND "deletedAt" IS NULL
+                   ORDER BY "projectId""#,
             )
             .bind(&ids)
-            .bind(MAX_OPEN_ISSUES)
             .fetch_all(pool)
             .await
-            .unwrap_or_else(|error| {
-                tracing::error!("DataSecurity: could not read the open issues of the stores being deleted: {error}");
-                Vec::new()
-            }),
-            _ => Vec::new(),
-        };
+            .map_err(|error| {
+                PostgresErrorTranslator::translate_sqlx(&error, Some("DataSecurityIssue"))
+            })?;
+            for of_project in with_alert.chunk_by(|a, b| a.0 == b.0) {
+                let Some(&(project_id, _)) = of_project.first() else {
+                    continue;
+                };
+                let issues: Vec<Uuid> = of_project.iter().map(|&(_, issue)| issue).collect();
+                let jobs = jobs_of_deleted_issues(project_id, &issues, DELETED_STORE_WHY);
+                delete_by.jobs.extend(jobs);
+            }
+        }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(DeletedStores {
-                stores,
-                open_issues,
-            }),
+            CarryForward::new(stores),
         ))
     }
 
-    /// The deleted stores' open issues' alerts end with them.
     async fn on_delete_success(
         &self,
-        ctx: HookContext<'_>,
+        _ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let (Some(carried), Some(pool)) = (
-            on_delete.carry_forward.take::<DeletedStores>(),
+        let (Some(stores), Some(pool)) = (
+            on_delete.carry_forward.take::<Vec<PgRow>>(),
             self.deps.postgres.as_ref(),
         ) else {
             return Ok(());
         };
-        let deleted: HashSet<Uuid> = rows_deleted(&carried.stores, deleted_ids)
-            .into_iter()
-            .filter_map(|store| Uuid::parse_str(&id_of(store, "_id")?).ok())
-            .collect();
-        let mut closed: BTreeMap<Uuid, Vec<ClosedIssue>> = BTreeMap::new();
-        for (issue_id, project_id, store_id) in carried.open_issues {
-            if deleted.contains(&store_id) {
-                closed.entry(project_id).or_default().push(ClosedIssue {
-                    issue_id,
-                    why: DELETED_STORE_WHY.to_string(),
-                });
-            }
-        }
-        for (project_id, issues) in closed {
-            // Best effort, and the issues are gone with their timeline.
-            resolve_for_closed_issues(ctx.service, pool, project_id, &issues, false).await;
-        }
-        if !deleted.is_empty() {
+        if !rows_deleted(&stores, deleted_ids).is_empty() {
             // What the project's other lists say of them goes with the evaluation.
-            let projects = project_ids_of(&carried.stores);
+            let projects = project_ids_of(&stores);
             queue_data_security_evaluations(Some(pool), projects.iter().map(String::as_str)).await;
         }
         Ok(())
