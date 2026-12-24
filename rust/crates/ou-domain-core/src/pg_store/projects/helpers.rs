@@ -219,7 +219,7 @@ impl PgCoreStore {
         let twilio_rows = sqlx::query(
             r#"SELECT "projectId", "usedFor", "isProjectDefault", "isProjectDefaultForSms",
                "isProjectDefaultForCalls", "twilioAccountSID", "twilioAuthToken",
-               "providerType", "providerConfig", "sendingHealth"
+               "providerType", "providerConfig"
                FROM "ProjectCallSMSConfig"
                WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL"#,
         )
@@ -246,15 +246,7 @@ impl PgCoreStore {
             if !configured {
                 continue;
             }
-            let health: Option<Value> = row.try_get("sendingHealth").map_err(failed)?;
-            let health_failing = health
-                .as_ref()
-                .and_then(|h| h.get("status"))
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.eq_ignore_ascii_case("failing"));
-            if health_failing {
-                continue;
-            }
+            // One that fails is tried all the same: the next message that goes out ends that.
             let used_for = text(row, "usedFor").map_err(failed)?;
             let for_sms = matches!(used_for.as_str(), "" | "Calls and SMS" | "SMS only");
             let for_calls = matches!(used_for.as_str(), "" | "Calls and SMS" | "Calls only");

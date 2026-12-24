@@ -7,7 +7,7 @@ pub(super) use super::model::{
     Dismissal, DomainCertificateFact, DomainCertificateNoticeFact, DomainFact, DomainParent, Facts,
     FleetFacts, IngestionKeyFact, MonitorFact, MonitorWatch, OwnersFact, PolicyFact, ProbeFact,
     ProjectSenderFact, RecordKind, ResponderFact, ResponderReason, RunnerFact, ScheduleFact,
-    StatusPageFact, TwilioFailing, WorkspaceFact, WorkspaceRuleFact, HOST_COLLECTOR_PINNED_VERSION,
+    StatusPageFact, WorkspaceFact, WorkspaceRuleFact, HOST_COLLECTOR_PINNED_VERSION,
     SCHEDULE_GAP_LOOKAHEAD_IN_DAYS,
 };
 pub(super) use super::schedule::{
@@ -163,20 +163,6 @@ fn parse_js_date(text: &str) -> Option<DateTime<Utc>> {
                 .ok()
                 .map(|at| at.with_timezone(&Utc))
         })
-}
-
-/// At most `max` UTF-16 units of `text`, as JavaScript's `slice` cuts it.
-fn js_slice(text: &str, max: usize) -> String {
-    let mut units = 0;
-    let mut out = String::new();
-    for c in text.chars() {
-        units += c.len_utf16();
-        if units > max {
-            break;
-        }
-        out.push(c);
-    }
-    out
 }
 
 // ============================================================================

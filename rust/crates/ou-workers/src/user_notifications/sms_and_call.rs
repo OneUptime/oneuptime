@@ -14,11 +14,11 @@ use ou_notifications::project_messaging::{
     check_project_channel_gate_with_notice, deduct_project_messaging_balance, detects_voicemail,
     project_name, ChannelGateOutcome, PaidMessagingChannel,
 };
-use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED};
-use ou_notifications::sending_health::{
-    record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
-    ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel,
+use ou_notifications::project_sending::{
+    record_project_sending_outcome, ProjectFailure, ProjectMessage, ProjectSendingOutcome,
 };
+use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED};
+use ou_notifications::sending_health::{record_server_sending_outcome, ServerSendingChannel};
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use ou_notifications::twilio_numbers::PassedOver;
 use ou_notifications::voice_sms::{
@@ -423,7 +423,7 @@ impl ChannelDispatcher {
         message: OutgoingMessage<'_>,
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<TakenMessage, NotTaken> {
+    ) -> Result<TakenMessage, TelephonyError> {
         delivery.set_provider(other.kind.delivery_provider());
         let is_call = message.is_call;
         let told = self.told_about(other.kind, about).await;
@@ -440,7 +440,7 @@ impl ChannelDispatcher {
             .alternative_dispatcher
             .dispatch(&provider, to, text, is_call)
             .await
-            .map_err(|error| failed_with(delivery, &error))?;
+            .map_err(|error| failed_with(delivery, error))?;
         Ok(TakenMessage::of(is_call, taken, is_awaited))
     }
 
@@ -473,7 +473,7 @@ impl ChannelDispatcher {
         sender: Sender,
         input: &SmsDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<TakenMessage, NotTaken> {
+    ) -> Result<TakenMessage, TelephonyError> {
         let SmsDispatchInput {
             log_id,
             callback_token,
@@ -505,7 +505,7 @@ impl ChannelDispatcher {
             .client(self.twilio_base_url.clone())
             .send_sms(to_number, sms_text, callback.as_deref())
             .await
-            .map_err(|error| failed_with(delivery, &error))?;
+            .map_err(|error| failed_with(delivery, error))?;
         let taken = ProviderDispatchResult::by_twilio(sid);
         Ok(TakenMessage::sms(taken, callback.is_some()))
     }
@@ -517,7 +517,7 @@ impl ChannelDispatcher {
         owner: &ProviderOwner,
         is_call: bool,
         to: &str,
-        failed: Option<FailedSend>,
+        failed: Option<&TelephonyError>,
     ) {
         let ProviderOwner::Project {
             project_id,
@@ -531,7 +531,7 @@ impl ChannelDispatcher {
             };
             let outcome = match failed {
                 None => went_out(channel, to),
-                Some(failed) => failed.outcome(channel, to),
+                Some(error) => FailedSend::of_telephony(error).outcome(channel, to),
             };
             let _ = record_server_sending_outcome(&self.pool, &outcome).await;
             return;
@@ -542,25 +542,24 @@ impl ChannelDispatcher {
         };
         let outcome = ProjectSendingOutcome {
             project_id,
-            sender_type: ProjectSenderType::CallSmsConfig,
             sender_id,
-            part: if is_call {
-                ProjectSendingPart::Call
+            message: if is_call {
+                ProjectMessage::Call
             } else {
-                ProjectSendingPart::Sms
+                ProjectMessage::Sms
             },
-            succeeded: failed.is_none(),
-            error_code: failed.as_ref().and_then(|failed| failed.code.clone()),
-            failure_reason: failed.map(|failed| failed.why),
+            failed: failed.map(ProjectFailure::of_telephony),
             at: Utc::now(),
         };
-        let mail_service = self.mail_service.as_ref();
-        let _ = record_project_sending_outcome(&self.pool, &outcome, mail_service).await;
+        let mail = self.mail_service.as_deref();
+        if let Err(error) = record_project_sending_outcome(&self.pool, &outcome, mail).await {
+            tracing::warn!(%error, "It could not be written down how a project's own phone account did");
+        }
     }
 
     async fn finalize_sms_dispatch_outcome(
         &self,
-        dispatch_res: Result<TakenMessage, NotTaken>,
+        dispatch_res: Result<TakenMessage, TelephonyError>,
         log_id: Option<Uuid>,
         charged: i32,
         owner: &ProviderOwner,
@@ -585,14 +584,14 @@ impl ChannelDispatcher {
                     .await;
                 sent(taken, charged)
             }
-            Err(NotTaken { not_sent, failed }) => {
-                let NotSent { why, another_try } = not_sent;
-                let why = clip_text(&why, MAX_STATUS_MSG_LEN);
+            Err(error) => {
+                let why = clip_text(&error.to_string(), MAX_STATUS_MSG_LEN);
                 if let Some(lid) = log_id {
                     self.finalize_sms_log(lid, "Error", &why, None, 0, 1).await;
                 }
-                self.note_sending(owner, false, to_number, Some(failed))
+                self.note_sending(owner, false, to_number, Some(&error))
                     .await;
+                let another_try = error.another_try();
                 ChannelDeliveryOutcome::unsent("Error", NotSent { why, another_try })
             }
         }
@@ -888,7 +887,7 @@ impl ChannelDispatcher {
         sender: Sender,
         input: &CallDispatchInput<'_>,
         delivery: &mut DeliveryDispatch,
-    ) -> Result<TakenMessage, NotTaken> {
+    ) -> Result<TakenMessage, TelephonyError> {
         let CallDispatchInput {
             call_log_id,
             callback_token,
@@ -932,7 +931,7 @@ impl ChannelDispatcher {
             .client(self.twilio_base_url.clone())
             .place(to_number, call, callback.as_deref(), voicemail.as_deref())
             .await
-            .map_err(|error| failed_with(delivery, &error))?;
+            .map_err(|error| failed_with(delivery, error))?;
         if said != call && !about.is_sensitive {
             let call_data = if detects_voicemail {
                 call_data_for_voicemail(said)
@@ -962,7 +961,7 @@ impl ChannelDispatcher {
 
     async fn finalize_call_dispatch_outcome(
         &self,
-        dispatch_res: Result<TakenMessage, NotTaken>,
+        dispatch_res: Result<TakenMessage, TelephonyError>,
         call_log_id: Option<Uuid>,
         charged: i32,
         owner: &ProviderOwner,
@@ -987,14 +986,14 @@ impl ChannelDispatcher {
                     .await;
                 sent(taken, charged)
             }
-            Err(NotTaken { not_sent, failed }) => {
-                let NotSent { why, another_try } = not_sent;
-                let why = clip_text(&why, MAX_STATUS_MSG_LEN);
+            Err(error) => {
+                let why = clip_text(&error.to_string(), MAX_STATUS_MSG_LEN);
                 if let Some(lid) = call_log_id {
                     self.finalize_call_log(lid, "Error", &why, None, 0, 1).await;
                 }
-                self.note_sending(owner, true, to_number, Some(failed))
+                self.note_sending(owner, true, to_number, Some(&error))
                     .await;
+                let another_try = error.another_try();
                 ChannelDeliveryOutcome::unsent("Error", NotSent { why, another_try })
             }
         }
