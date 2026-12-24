@@ -7,7 +7,9 @@
 //!   the moment of its backup, when that very backup was still running.
 //! - A succeeded row at this destination whose backup is no longer there goes.
 //!
-//! Run after every restore, and from Find backups.
+//! Run after every restore, and from Find backups. The row of a finished backup that says it is
+//! running is also put right on its own: as soon as a restore has switched to the backup's data,
+//! and before what a stopped backup wrote is cleaned up.
 
 use crate::backup_destination::{BackupDestination, BackupManifest};
 use crate::backup_engine::{is_backup_name, said, BACKUP_MANIFEST_FILE_NAME};
@@ -103,15 +105,13 @@ pub async fn sync_catalog(
                 if run.status == "succeeded"
                     && run.fingerprint.as_deref() == Some(&fingerprint) => {}
             Some(run) => {
-                write_row(pool, run.id, &manifest, destination)
+                write_finished_backup(pool, Some(run.id), &manifest, destination)
                     .await
                     .map_err(said)?;
                 sync.updated += 1;
             }
             None => {
-                // The backup's own id: the row reads the same on every installation.
-                let id = manifest_id.unwrap_or_else(Uuid::new_v4);
-                write_row(pool, id, &manifest, destination)
+                write_finished_backup(pool, None, &manifest, destination)
                     .await
                     .map_err(said)?;
                 sync.added += 1;
@@ -138,14 +138,19 @@ pub async fn sync_catalog(
     Ok(sync)
 }
 
-/// The row of a backup at the destination, as its manifest says (`toRunFields`): made, or
-/// brought up to it.
-async fn write_row(
+/// The row of a backup at the destination, finished as its manifest says (`toRunFields`): the
+/// row `run`, or the one with the backup's own id, which reads the same on every installation.
+/// It is made, or brought up to the manifest; the steps of a row that did not know how its
+/// backup ended go.
+pub(crate) async fn write_finished_backup(
     pool: &PgPool,
-    id: Uuid,
+    run: Option<Uuid>,
     manifest: &BackupManifest,
     destination: &BackupDestination,
 ) -> Result<(), sqlx::Error> {
+    let id = run
+        .or_else(|| Uuid::parse_str(&manifest.backup_id).ok())
+        .unwrap_or_else(Uuid::new_v4);
     let trigger = if MANIFEST_TRIGGERS.contains(&manifest.trigger.as_str()) {
         &manifest.trigger
     } else {
@@ -165,7 +170,9 @@ async fn write_row(
                "startedAt" = EXCLUDED."startedAt", "finishedAt" = EXCLUDED."finishedAt",
                "postgresSizeInBytes" = EXCLUDED."postgresSizeInBytes",
                "clickhouseSizeInBytes" = EXCLUDED."clickhouseSizeInBytes",
-               manifest = EXCLUDED.manifest, error = NULL, "deletedAt" = NULL, "updatedAt" = NOW()"#,
+               manifest = EXCLUDED.manifest, error = NULL, "deletedAt" = NULL, "updatedAt" = NOW(),
+               steps = CASE WHEN "BackupRun".status = 'succeeded' THEN "BackupRun".steps END,
+               "runnerState" = NULL"#,
     )
     .bind(id)
     .bind(trigger)
@@ -177,8 +184,18 @@ async fn write_row(
     .bind(destination.fingerprint())
     .bind(manifest.started_at)
     .bind(manifest.finished_at)
-    .bind(manifest.postgres.as_ref().map(|part| size(part.size_in_bytes)))
-    .bind(manifest.clickhouse.as_ref().map(|part| size(part.size_in_bytes)))
+    .bind(
+        manifest
+            .postgres
+            .as_ref()
+            .map(|part| size(part.size_in_bytes)),
+    )
+    .bind(
+        manifest
+            .clickhouse
+            .as_ref()
+            .map(|part| size(part.size_in_bytes)),
+    )
     .bind(sqlx::types::Json(manifest))
     .execute(pool)
     .await

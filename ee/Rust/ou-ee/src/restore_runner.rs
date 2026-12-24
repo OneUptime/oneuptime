@@ -6,7 +6,8 @@
 //! 2. Back up the current data: a backup first, unless the master admin chose not to.
 //! 3. Restore PostgreSQL: into a new database beside the live one.
 //! 4. Restore ClickHouse: the live telemetry set aside, the backup's restored.
-//! 5. Switch over: the restored PostgreSQL takes the live one's name.
+//! 5. Switch over: the restored PostgreSQL takes the live one's name, and knows the backup it
+//!    came from, which was still running then, as the finished one it is.
 //! 6. Upgrade the restored data: schema migrations, ClickHouse's tables and views, the cached
 //!    permissions, and whose backup settings stay (#13068).
 //! 7. Clean up: the data set aside goes once a backup of it exists.
@@ -17,7 +18,7 @@
 //! up, so a run that stops half way (the worker restarted) is undone by the next tick
 //! ([`BackupRunner::recover_interrupted_restore`]).
 
-use crate::backup_catalog::sync_catalog;
+use crate::backup_catalog::{sync_catalog, write_finished_backup};
 use crate::backup_destination::{
     describe_destination, destination_fingerprint, BackupDestination, BackupManifest,
     CREDENTIAL_CONFIG_KEYS,
@@ -328,7 +329,10 @@ impl BackupRunner<'_> {
         let mut own_setting = None;
         if run.includes_postgres {
             own_setting = recorder
-                .run_step(StepKey::SwitchOver, self.switch_over(&mut restore))
+                .run_step(
+                    StepKey::SwitchOver,
+                    self.switch_over(&mut restore, &destination, &manifest),
+                )
                 .await?;
         } else {
             recorder
@@ -586,6 +590,8 @@ impl BackupRunner<'_> {
     async fn switch_over(
         &self,
         restore: &mut Restore<'_>,
+        destination: &BackupDestination,
+        manifest: &BackupManifest,
     ) -> Result<(Option<SettingRow>, Option<String>), RunStop> {
         let live = self.postgres.live().to_string();
         let set_aside =
@@ -600,7 +606,13 @@ impl BackupRunner<'_> {
             .unwrap_or_default();
         self.postgres.switch_over(&restored, &set_aside).await?;
         restore.state.postgres_switched = true;
-        // The live database is the backup's now: this run's row is written there again.
+        // The live database is the backup's now. It was read while that backup ran, and says so:
+        // whatever happens from here on, it is not one to clean up after.
+        let listed = write_finished_backup(self.store.pool(), None, manifest, destination).await;
+        if let Err(err) = listed {
+            tracing::warn!("Backups: the restored data could not be told that its backup is finished; the list of backups is refreshed at the end of the restore. {err}");
+        }
+        // This run's row is written there again.
         restore.recorder.reattach().await?;
         restore.save_state().await;
         Ok((own, None))

@@ -1,8 +1,9 @@
 //! What runs backups (Node's `ee/Server/Backup/BackupScheduler.ts`, #14512): a tick every
 //! minute (`Backup:RunBackups`) that, while it holds the instance's one backup lock,
 //!
-//!   1. fails the runs whose worker stopped (no heartbeat for three minutes), and runs a
-//!      scheduled backup a restart cut short again ten minutes later, once;
+//!   1. fails the runs whose worker stopped (no heartbeat for three minutes), but for a backup
+//!      that was finished by then, and runs a scheduled backup a restart cut short again ten
+//!      minutes later, once;
 //!   2. queues the scheduled backup once it is due (and moves the next one on), behind a run
 //!      that is going on, which it then follows;
 //!   3. queues the weekly restore drill once it is due and nothing else is queued or running;
@@ -50,6 +51,8 @@ pub struct BackupTick {
     pub skipped: Option<&'static str>,
     /// Runs whose worker stopped, failed.
     pub recovered: u64,
+    /// Backups that said they were running, and were finished.
+    pub finished: u64,
     /// The scheduled backup it queued.
     pub queued_backup: Option<Uuid>,
     /// The restore drill it queued.
@@ -65,6 +68,7 @@ impl BackupTick {
     /// How many things it did, for the job's record count.
     pub fn count(&self) -> u64 {
         self.recovered
+            + self.finished
             + u64::from(self.queued_backup.is_some())
             + u64::from(self.queued_drill.is_some())
             + self.refused
@@ -81,6 +85,12 @@ impl BackupTick {
             parts.push(format!(
                 "failed {} run(s) whose worker stopped",
                 self.recovered
+            ));
+        }
+        if self.finished > 0 {
+            parts.push(format!(
+                "kept {} finished backup(s) that said they were running",
+                self.finished
             ));
         }
         if self.queued_backup.is_some() {
@@ -226,11 +236,13 @@ impl BackupScheduler {
         is_backups_active: bool,
         now: DateTime<Utc>,
     ) -> Result<(BackupTick, Option<ClaimedBackupRun>), sqlx::Error> {
+        let (recovered, finished) = self
+            .store
+            .recover_stale_backup_runs(self.current_run_id(), is_backups_active, now)
+            .await?;
         let mut tick = BackupTick {
-            recovered: self
-                .store
-                .recover_stale_backup_runs(self.current_run_id(), is_backups_active, now)
-                .await?,
+            recovered,
+            finished,
             ..BackupTick::default()
         };
         tick.queued_backup = self
