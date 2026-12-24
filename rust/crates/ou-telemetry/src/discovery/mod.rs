@@ -118,15 +118,25 @@ impl DiscoveredResource {
         }
     }
 
-    /// The columns of `facts`, each from the first of its attributes that says it.
     fn with_facts(mut self, attributes: &[KeyValue], facts: &[(&'static str, &[&str])]) -> Self {
-        for (column, keys) in facts {
-            if let Some(value) = keys.iter().find_map(|key| text_label(attributes, key)) {
-                self.facts.push((column, value.to_string()));
-            }
-        }
+        self.facts.extend(facts_of(attributes, facts));
         self
     }
+}
+
+/// The columns of `facts` the attributes fill, each from the first of its attributes that
+/// says it.
+fn facts_of(
+    attributes: &[KeyValue],
+    facts: &[(&'static str, &[&str])],
+) -> Vec<(&'static str, String)> {
+    facts
+        .iter()
+        .filter_map(|(column, keys)| {
+            let value = keys.iter().find_map(|key| text_label(attributes, key))?;
+            Some((*column, value.to_string()))
+        })
+        .collect()
 }
 
 /// What a database's own telemetry - a collector's database receiver, or the OneUptime
@@ -218,7 +228,12 @@ fn database_resource(report: DatabaseReport) -> DiscoveredResource {
 const AGENT_VERSION: (&str, &[&str]) = ("agentVersion", &["oneuptime.agent.version"]);
 const OS_TYPE: (&str, &[&str]) = ("osType", &["os.type"]);
 const OS_VERSION: (&str, &[&str]) = ("osVersion", &["os.description", "os.version"]);
+const DEPLOYMENT_ENVIRONMENT: (&str, &[&str]) = (
+    "deploymentEnvironment",
+    &["deployment.environment.name", "deployment.environment"],
+);
 const CLOUD_PROVIDER: (&str, &[&str]) = ("cloudProvider", &["cloud.provider"]);
+const CLOUD_PLATFORM: (&str, &[&str]) = ("cloudPlatform", &["cloud.platform"]);
 const CLOUD_REGION: (&str, &[&str]) = ("cloudRegion", &["cloud.region"]);
 const CLOUD_ACCOUNT: (&str, &[&str]) = ("cloudAccountId", &["cloud.account.id"]);
 const RUNTIME_NAME: (&str, &[&str]) = ("runtimeName", &["process.runtime.name"]);
@@ -341,14 +356,11 @@ pub fn discover(attributes: &[KeyValue], batch: Batch) -> Vec<DiscoveredResource
                 ("hostArch", &["host.arch"]),
                 ("hostType", &["host.type"]),
                 AGENT_VERSION,
-                (
-                    "deploymentEnvironment",
-                    &["deployment.environment.name", "deployment.environment"],
-                ),
+                DEPLOYMENT_ENVIRONMENT,
                 RUNTIME_NAME,
                 RUNTIME_VERSION,
                 CLOUD_PROVIDER,
-                ("cloudPlatform", &["cloud.platform"]),
+                CLOUD_PLATFORM,
                 CLOUD_REGION,
                 CLOUD_ACCOUNT,
             ],
@@ -464,6 +476,30 @@ pub fn discover(attributes: &[KeyValue], batch: Batch) -> Vec<DiscoveredResource
     }
     found.retain(|resource| is_told_by(resource.kind, batch.signal));
     found
+}
+
+/// What a service's resource says of it beside its name: columns of its row
+/// (`buildServiceMetadataFromAttributes`).
+pub fn service_facts(attributes: &[KeyValue]) -> Vec<(&'static str, String)> {
+    let mut facts = facts_of(
+        attributes,
+        &[
+            ("serviceVersion", &["service.version"]),
+            DEPLOYMENT_ENVIRONMENT,
+            ("serviceNamespace", &["service.namespace"]),
+            RUNTIME_NAME,
+            RUNTIME_VERSION,
+            CLOUD_PROVIDER,
+            CLOUD_PLATFORM,
+            CLOUD_REGION,
+            CLOUD_ACCOUNT,
+        ],
+    );
+    // The language's icon and its golden metrics are looked up by its lower-case name.
+    if let Some(language) = text_label(attributes, "telemetry.sdk.language") {
+        facts.push(("telemetrySdkLanguage", language.to_lowercase()));
+    }
+    facts
 }
 
 /// The web or mobile app a browser's or a device's telemetry is of (`autoDiscoverRum`).
@@ -597,6 +633,35 @@ mod tests {
             .map(|(column, value)| (column, value.to_string()))
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_service_says_what_it_is() {
+        let mut resource = attributes(&[
+            ("service.name", "checkout"),
+            ("service.version", " 1.4.2 "),
+            ("deployment.environment", "production"),
+            ("deployment.environment.name", "prod"),
+            ("telemetry.sdk.language", "NodeJS"),
+            ("cloud.region", " "),
+        ]);
+        resource.push(KeyValue {
+            key: "service.namespace".to_string(),
+            value: AnyValue::Int(7),
+        });
+        assert_eq!(
+            service_facts(&resource),
+            [
+                ("serviceVersion", "1.4.2"),
+                ("deploymentEnvironment", "prod"),
+                ("telemetrySdkLanguage", "nodejs"),
+            ]
+            .map(|(column, value)| (column, value.to_string()))
+        );
+        assert_eq!(
+            service_facts(&attributes(&[("service.name", "checkout")])),
+            []
+        );
     }
 
     #[test]

@@ -18,10 +18,12 @@ use ou_db_pg::{PgService, ReadAudience};
 use ou_http_kit::SsrfPolicy;
 use ou_runbook::{
     redact_secrets, truncate_step_output, AiStepExecutionContext, DefaultWorkerStepExecutor,
-    HttpStepExecutionContext, PgRunbookServerState, RunbookStep, RunbookStepExecutionState,
-    RunbookTriggerType, RunnerJobResult, ServerSecurityConfig, WorkerStepExecutor,
+    HttpStepExecutionContext, PgRunbookServerState, PgRunbookStore, RunbookStep,
+    RunbookStepExecutionState, RunbookTriggerType, RunnerJobResult, ServerSecurityConfig,
+    WorkerStepExecutor,
 };
 use ou_security::{CacheRateLimitStore, ClientIpResolver, RateLimitStore, WrongComponentKeyLimit};
+use ou_telemetry::OwnChanges;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
@@ -1241,6 +1243,24 @@ pub(crate) fn runbook_step_executor(
     )
 }
 
+/// The runbooks, their runs and the Runners' jobs, on `datastores`. What ends there is recorded as
+/// a change OneUptime made.
+pub(crate) fn runbook_store(env: &EnvSource, datastores: &Datastores) -> Arc<PgRunbookStore> {
+    let changes = OwnChanges::new(
+        datastores.postgres.clone(),
+        datastores.clickhouse.clone(),
+        datastores.atomic_cache(),
+    );
+    Arc::new(
+        PgRunbookStore::new(datastores.postgres.clone())
+            .with_encryption_secrets(
+                crate::keys::encryption_secret(env),
+                env.previous_encryption_secret(),
+            )
+            .with_own_changes(changes),
+    )
+}
+
 /// The redaction a model is shown text with (Node's `ToolResultSerializer.redact(text).text`), the
 /// last pass over an AI job's stored output and error message.
 fn redact_ai_job_text_for_models(text: &str) -> String {
@@ -1256,13 +1276,8 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
         trusted_proxy_hops: ClientIpResolver::from_env(context.env).trusted_proxy_hops,
         ..ServerSecurityConfig::default()
     };
-    let runbook_store = Arc::new(
-        ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
-            .with_encryption_secrets(
-                crate::keys::encryption_secret(context.env),
-                context.env.previous_encryption_secret(),
-            ),
-    );
+    let runbook_store = runbook_store(context.env, context.datastores);
+    let records_own_changes = runbook_store.records_own_changes();
     let step_executor =
         runbook_step_executor(WiringParts::of(context), Arc::clone(&shared.ai.ai_service));
     let pg_runbook = PgRunbookServerState::with_store(
@@ -1333,6 +1348,7 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
             "records_audit_events",
             pg_runbook.server_state().has_audit_emitter(),
         ),
+        ("records_own_changes", records_own_changes),
     ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
     builder.wired(RUNBOOK_ROUTER, wiring);

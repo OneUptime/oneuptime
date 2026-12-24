@@ -205,3 +205,36 @@ async fn a_pinned_key_files_every_protocol_under_its_service() -> TestResult {
     }
     Ok(())
 }
+
+/// The exception an error of another protocol becomes says when it happened as OTLP's do: in UTC.
+#[tokio::test]
+async fn an_event_made_of_another_protocol_says_its_time_in_utc() -> TestResult {
+    let sentry = format!("Sentry sentry_version=7, sentry_key={KEY}");
+    for (uri, header, body) in [
+        (
+            "/datadog/api/v0.2/traces",
+            ("dd-api-key", KEY),
+            br#"[[{"name":"pay","service":"orders","trace_id":101,"span_id":202,"start":1798034576500000000,"duration":500000,"error":1,"meta":{"error.type":"PaymentError","error.message":"Card declined"}}]]"#.to_vec(),
+        ),
+        (
+            "/sentry/api/1/envelope",
+            ("x-sentry-auth", sentry.as_str()),
+            concat!(
+                "{\"event_id\":\"aa11bb22cc33dd44ee55ff6677889900\"}\n",
+                "{\"type\":\"event\"}\n",
+                "{\"event_id\":\"bb11bb22cc33dd44ee55ff6677889900\",\"timestamp\":1798034576.5,",
+                "\"exception\":{\"values\":[{\"type\":\"PaymentError\",\"value\":\"Card declined\"}]}}\n",
+            )
+            .as_bytes()
+            .to_vec(),
+        ),
+    ] {
+        let rows = kept(uri, header, body).await?;
+        let span = rows.iter().find(|(table, _)| table == "SpanItemV3");
+        let (_, span) = span.ok_or(format!("{uri}: no span"))?;
+        let event = &span["events"][0];
+        assert_eq!(event["time"], "2026-12-23T14:02:56.500Z", "{uri}: {event}");
+        assert_eq!(event["timeUnixNano"], "1798034576500000000", "{uri}: {event}");
+    }
+    Ok(())
+}

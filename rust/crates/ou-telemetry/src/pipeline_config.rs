@@ -9,11 +9,11 @@
 use crate::auth::BudgetSignal;
 use crate::otlp_http::{PipelineConfigProvider, ProjectPipelineConfig};
 use crate::pipelines::{
-    is_openstack_default_drop_filter, resolve_key_value_parser_options, trim_js, CategoryRule,
-    DropFilterAction, DropFilterRule, LlmModelPrice, LogPipeline, LogPipelineProcessor,
-    MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType, MetricPipelineRule,
-    MetricPipelineRuleType, MetricRuleFilter, SeverityMapping, SpanKindMapping, SpanNameMapping,
-    SpanStatusMapping, TracePipeline, TracePipelineProcessor,
+    compiled_grok_cached, is_openstack_default_drop_filter, resolve_key_value_parser_options,
+    trim_js, CategoryRule, DropFilterAction, DropFilterRule, LlmModelPrice, LogPipeline,
+    LogPipelineProcessor, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
+    MetricPipelineRule, MetricPipelineRuleType, MetricRuleFilter, SeverityMapping, SpanKindMapping,
+    SpanNameMapping, SpanStatusMapping, TracePipeline, TracePipelineProcessor,
 };
 use crate::telemetry_config::{
     pg_project_set_read, reads_only_its_kind, ConfigLoad, ConfigReadError, ConfiguredProjects,
@@ -23,6 +23,7 @@ use crate::telemetry_config::{
 use crate::ttl_cache::{CacheClock, TtlCache};
 use async_trait::async_trait;
 use futures::FutureExt;
+use ou_config::js;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
@@ -38,9 +39,9 @@ use uuid::Uuid;
 pub const SECURITY_EVENTS_READS_TTL: Duration = Duration::from_secs(60);
 /// How long a read of it that failed answers no (`SECURITY_EVENTS_READS_FAILURE_TTL_MS`).
 pub const SECURITY_EVENTS_READS_FAILURE_TTL: Duration = Duration::from_secs(10);
-/// How many key=value processors' delimiters are remembered as said not to
-/// validate before all are forgotten (`MAX_LOGGED_INVALID_KEY_VALUE_CONFIGS`).
-pub const MAX_LOGGED_INVALID_KEY_VALUE_CONFIGS: usize = 1000;
+/// How many processors' wrong settings are remembered as said before all are
+/// forgotten (`MAX_LOGGED_INVALID_KEY_VALUE_CONFIGS`, `MAX_LOGGED_INVALID_GROK_PATTERNS`).
+const MAX_LOGGED_INVALID_PROCESSORS: usize = 1000;
 
 /// The columns of a list Node keeps in the order people put it in, read in
 /// that order (`getListOrderReadSort`, then the primary key), at most
@@ -66,21 +67,45 @@ const SECURITY_LOG_SOURCE_SQL: &str = r#"SELECT _id::text FROM "SecurityLogSourc
 
 /// One of a pipeline's processors, as read before it is understood.
 struct ProcessorRow {
+    id: String,
     pipeline_id: String,
     name: String,
     processor_type: String,
     configuration: Value,
 }
 
-/// Which key=value processors' delimiters were said not to validate: each
-/// pair of delimiters once (`logInvalidKeyValueConfigOnce`).
+/// Which processors were said not to run, for delimiters that do not validate or a Grok pattern
+/// that does not compile: each such setting once (`logInvalidKeyValueConfigOnce`,
+/// `logInvalidGrokPatternOnce`).
 #[derive(Debug, Default)]
-struct InvalidKeyValueConfigs {
+struct InvalidProcessors {
     said: Mutex<HashSet<String>>,
 }
 
-impl InvalidKeyValueConfigs {
-    fn say(&self, processor_name: &str, saved: &[Option<&Value>; 2], reason: &str) {
+impl InvalidProcessors {
+    /// Whether `setting` was not said yet.
+    fn is_new(&self, setting: String) -> bool {
+        let mut said = self.said.lock();
+        if said.contains(&setting) {
+            return false;
+        }
+        if said.len() >= MAX_LOGGED_INVALID_PROCESSORS {
+            said.clear();
+        }
+        said.insert(setting)
+    }
+
+    /// Each processor's pattern is said once: the same one in another is another to edit.
+    fn say_pattern(&self, processor: &ProcessorRow, pattern: &str, reason: &str) {
+        if self.is_new(format!("{} {pattern}", processor.id)) {
+            let ProcessorRow { id, name, .. } = processor;
+            tracing::error!(
+                "Grok processor \"{name}\" ({id}) has a pattern that does not compile and will not run: {reason}"
+            );
+        }
+    }
+
+    fn say_delimiters(&self, processor_name: &str, saved: &[Option<&Value>; 2], reason: &str) {
         let key = Value::Array(
             saved
                 .iter()
@@ -88,15 +113,8 @@ impl InvalidKeyValueConfigs {
                 .collect(),
         )
         .to_string();
-        {
-            let mut said = self.said.lock();
-            if said.contains(&key) {
-                return;
-            }
-            if said.len() >= MAX_LOGGED_INVALID_KEY_VALUE_CONFIGS {
-                said.clear();
-            }
-            said.insert(key);
+        if !self.is_new(key) {
+            return;
         }
         let message = format!(
             "Key=value processor \"{processor_name}\" has delimiters that do not validate and will not run: {reason}"
@@ -225,7 +243,7 @@ pub struct PgPipelineConfigProvider {
     llm_prices: Kind<Vec<LlmModelPrice>>,
     security_events: Arc<SecurityEventsReads>,
     project_retention: Mutex<TtlCache<ProjectRetention>>,
-    invalid_key_value: Arc<InvalidKeyValueConfigs>,
+    invalid_processors: Arc<InvalidProcessors>,
     failed_loads: FailedLoads,
 }
 
@@ -293,7 +311,7 @@ impl PgPipelineConfigProvider {
                 kept: Mutex::new(TtlCache::new(MAX_CACHED_PROJECTS)),
             }),
             project_retention: Mutex::new(TtlCache::new(MAX_CACHED_PROJECTS)),
-            invalid_key_value: Arc::default(),
+            invalid_processors: Arc::default(),
             failed_loads: FailedLoads::new(Arc::clone(&clock)),
             clock,
             pool,
@@ -387,7 +405,7 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
             BudgetSignal::Logs => {
                 let surface = "OTLP logs";
                 let security_events = Arc::clone(&self.security_events);
-                let invalid = Arc::clone(&self.invalid_key_value);
+                let invalid = Arc::clone(&self.invalid_processors);
                 let (pipelines, filters) = tokio::join!(
                     self.load_or_none(
                         surface,
@@ -544,7 +562,7 @@ async fn read_pipeline_rows(
         ids.push(pipeline.try_get::<Uuid, _>("pipeline_uuid")?);
     }
     let columns = format!(
-        r#"name, "processorType" AS processor_type, configuration, "{pipeline_column}"::text AS pipeline_id"#
+        r#"_id::text AS id, name, "processorType" AS processor_type, configuration, "{pipeline_column}"::text AS pipeline_id"#
     );
     let all = sqlx::query(sqlx::AssertSqlSafe(list_sql(
         &columns,
@@ -575,6 +593,7 @@ async fn read_pipeline_rows(
     };
     for row in &rows {
         let processor = ProcessorRow {
+            id: row.try_get("id")?,
             pipeline_id: row.try_get("pipeline_id")?,
             name: text_column(row, "name")?,
             processor_type: text_column(row, "processor_type")?,
@@ -591,7 +610,7 @@ async fn read_pipeline_rows(
 async fn read_log_pipelines(
     pool: PgPool,
     project: Uuid,
-    invalid: Arc<InvalidKeyValueConfigs>,
+    invalid: Arc<InvalidProcessors>,
 ) -> Result<Vec<LogPipeline>, ConfigReadError> {
     let (pipelines, mut processors) = read_pipeline_rows(
         &pool,
@@ -699,6 +718,19 @@ fn objects<'a>(
         .filter_map(Value::as_object)
 }
 
+/// The status a mapping sets, a number or its digits, as the API takes both; Unset for anything
+/// else.
+fn status_code(saved: Option<&Value>) -> i32 {
+    let code = match saved {
+        Some(Value::Number(number)) => number.as_f64(),
+        Some(Value::String(digits)) => Some(js::number(digits)),
+        _ => None,
+    };
+    code.filter(|code| js::is_safe_integer(*code))
+        .and_then(|code| i32::try_from(code as i64).ok())
+        .unwrap_or_default()
+}
+
 /// A mapping's value to match: text alone, which only text equals.
 fn match_value(mapping: &Map<String, Value>) -> Option<String> {
     mapping
@@ -723,11 +755,11 @@ fn key_value_delimiters(
     Ok((pair, key_value))
 }
 
-/// A log pipeline processor as Node runs it; none for one it does not run:
-/// a type it does not know, or delimiters that do not validate, said once.
+/// A log pipeline processor as Node runs it; none for one it does not run: a
+/// type it does not know, or delimiters or a pattern that is wrong, said once.
 fn log_processor(
     processor: &ProcessorRow,
-    invalid: &InvalidKeyValueConfigs,
+    invalid: &InvalidProcessors,
 ) -> Option<LogPipelineProcessor> {
     let c = configuration_of(&processor.configuration);
     Some(match processor.processor_type.as_str() {
@@ -768,11 +800,22 @@ fn log_processor(
             target_key: text(&c, "targetKey"),
             categories: categories(&c),
         },
-        "GrokParser" => LogPipelineProcessor::GrokParser {
-            source: text(&c, "source"),
-            pattern: text(&c, "pattern"),
-            target_prefix: text_of(c.get("targetPrefix")),
-        },
+        "GrokParser" => {
+            let pattern = text(&c, "pattern");
+            let written = trim_js(&pattern);
+            // One without a pattern reads nothing, and nothing is wrong with it.
+            if !written.is_empty() {
+                if let Err(reason) = compiled_grok_cached(written) {
+                    invalid.say_pattern(processor, written, &reason);
+                    return None;
+                }
+            }
+            LogPipelineProcessor::GrokParser {
+                source: text(&c, "source"),
+                pattern,
+                target_prefix: text_of(c.get("targetPrefix")),
+            }
+        }
         "KeyValueParser" => match key_value_delimiters(&c) {
             Ok((pair_delimiter, kv_delimiter)) => LogPipelineProcessor::KeyValueParser {
                 source: text(&c, "source"),
@@ -782,7 +825,7 @@ fn log_processor(
                 override_on_conflict: c.get("overrideOnConflict") == Some(&Value::Bool(true)),
             },
             Err(reason) => {
-                invalid.say(
+                invalid.say_delimiters(
                     &processor.name,
                     &[c.get("pairDelimiter"), c.get("keyValueDelimiter")],
                     &reason,
@@ -831,12 +874,7 @@ fn trace_processor(processor_type: &str, saved: &Value) -> Option<TracePipelineP
                 .filter_map(|mapping| {
                     Some(SpanStatusMapping {
                         match_value: match_value(mapping)?,
-                        // A code that is no number is stored as none: Unset.
-                        status_code: mapping
-                            .get("statusCode")
-                            .and_then(Value::as_i64)
-                            .and_then(|code| i32::try_from(code).ok())
-                            .unwrap_or_default(),
+                        status_code: status_code(mapping.get("statusCode")),
                         status_message: text_of(mapping.get("statusMessage")),
                     })
                 })
@@ -978,8 +1016,7 @@ pub async fn read_llm_prices(
                 model_prefix,
                 input_price_per_million: input,
                 output_price_per_million: output,
-                cache_read_price_per_million: None,
-                cache_write_price_per_million: None,
+                ..LlmModelPrice::default()
             });
         }
     }

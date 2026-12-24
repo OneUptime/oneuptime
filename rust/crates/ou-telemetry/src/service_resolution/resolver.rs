@@ -18,6 +18,8 @@ pub struct TelemetryServiceResolver {
     pub(crate) probe_reads: LocalCacheBackend,
     dashboard_url: DashboardUrl,
     maintenance_fences: LocalCacheBackend,
+    /// The deploys and rollouts the resources it resolves tell of.
+    pub(crate) change_detector: ChangeDetector,
 }
 
 impl std::fmt::Debug for TelemetryServiceResolver {
@@ -66,6 +68,7 @@ impl TelemetryServiceResolver {
     pub fn new(store: Arc<dyn TelemetryServiceStore>, shared: Arc<dyn CacheBackend>) -> Self {
         Self {
             store,
+            change_detector: ChangeDetector::new(Arc::clone(&shared)),
             shared,
             resolutions: LocalCacheBackend::new(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES),
             resource_resolutions: LocalCacheBackend::new(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES),
@@ -386,14 +389,9 @@ impl TelemetryServiceResolver {
         if let Some(service_name) = self.service_name(project_id, attributes, filing).await {
             let truncated_name = truncate_utf16(&service_name, SERVICE_NAME_MAX_LENGTH);
             let resolution = self.resolve_service(project_id, &truncated_name).await?;
-            if self
-                .claim_maintenance_fence("service", &resolution.service_id, None)
-                .await
-            {
-                self.store
-                    .touch_service_maintenance(project_id, &resolution.service_id, &labels)
-                    .await;
-            }
+            let facts = discovery::service_facts(attributes);
+            self.keep_service(project_id, &resolution.service_id, &facts, &labels)
+                .await;
             return Ok(ResolvedPrimaryEntity {
                 entity: PrimaryEntity {
                     id: resolution.service_id,
@@ -915,15 +913,32 @@ impl TelemetryServiceResolver {
     ) -> Result<ServiceResolution, ServiceResolutionError> {
         let name = truncate_utf16(service_name, SERVICE_NAME_MAX_LENGTH);
         let resolution = self.resolve_service(project_id, &name).await?;
+        self.keep_service(project_id, &resolution.service_id, &[], &[])
+            .await;
+        Ok(resolution)
+    }
+
+    /// Keeps a service's row: that it was seen, what its resource says of it (`facts`) and
+    /// its labels. Each different set of facts has a fence of its own: a new version is
+    /// written with its first batch, and senders that disagree each write once a window, not
+    /// with every batch.
+    async fn keep_service(
+        &self,
+        project_id: &str,
+        service_id: &str,
+        facts: &[(&'static str, String)],
+        labels: &[String],
+    ) {
+        let said = (!facts.is_empty())
+            .then(|| hex::encode(Sha256::digest(format!("{facts:?}").as_bytes())));
         if self
-            .claim_maintenance_fence("service", &resolution.service_id, None)
+            .claim_maintenance_fence("service", service_id, said.as_deref())
             .await
         {
             self.store
-                .touch_service_maintenance(project_id, &resolution.service_id, &[])
+                .touch_service_maintenance(project_id, service_id, facts, labels)
                 .await;
         }
-        Ok(resolution)
     }
 
     /// The project's service named `service_name`, as Node's `findOrCreateTelemetryService`
@@ -989,7 +1004,7 @@ impl TelemetryServiceResolver {
     }
 }
 
-pub(super) fn truncate_utf16(input: &str, max_units: usize) -> String {
+pub(crate) fn truncate_utf16(input: &str, max_units: usize) -> String {
     let mut units = 0usize;
     let mut end_byte = 0usize;
     for (idx, ch) in input.char_indices() {

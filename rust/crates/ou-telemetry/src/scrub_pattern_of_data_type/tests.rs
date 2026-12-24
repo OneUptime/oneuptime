@@ -1,7 +1,6 @@
 use super::*;
 
-use ou_model_hooks::linear_pattern::check_scrub_rule_custom_regex;
-use ou_telemetry::pipelines::{
+use crate::pipelines::{
     compile_scrub_rules, does_scrub_rule_find, ScrubActionType, ScrubFieldsTarget,
     ScrubPatternType, ScrubRule,
 };

@@ -83,7 +83,7 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
-use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
+use ou_runbook::{PgRunbookServerState, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -715,12 +715,8 @@ pub(crate) async fn start_with(
     let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
 
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
-    let runbook_store = Arc::new(PgRunbookStore::new(pool.clone()).with_encryption_secrets(
-        crate::keys::encryption_secret(&composition.env),
-        composition.env.previous_encryption_secret(),
-    ));
     let pg_runbook = PgRunbookServerState::with_store(
-        runbook_store,
+        crate::features::runbook_store(&composition.env, &composition.datastores),
         crate::features::runbook_step_executor(parts, Arc::clone(&shared.ai.ai_service)),
         ServerSecurityConfig::default(),
         Some(parts.resolver()),

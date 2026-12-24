@@ -31,8 +31,8 @@ pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::Json;
 pub(super) use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
 pub(super) use ou_db_ch::{
-    escape_ilike_pattern, format_clickhouse_datetime64, holds_scrub_hash_token,
-    parse_datetime_value, ChParamType, ParamOptions, QuerySettings, Statement,
+    escape_ilike_pattern, format_clickhouse_datetime64, parse_datetime_value, ChParamType,
+    ParamOptions, QuerySettings, Statement,
 };
 pub(super) use ou_telemetry::llm_calls::{
     message_text, newest_question, normalize_messages, scalar_to_string,

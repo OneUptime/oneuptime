@@ -13,6 +13,19 @@ pub fn is_scrub_placeholder(value: &str) -> bool {
         || holds_scrub_hash_token(value)
 }
 
+/// Whether a text holds a Hash rule's token: 16 hex characters, or 8 in what was stored before
+/// tokens were keyed.
+fn holds_scrub_hash_token(value: &str) -> bool {
+    value.split("[HASHED:").skip(1).any(|rest| {
+        rest.split_once(']').is_some_and(|(token, _)| {
+            matches!(token.len(), 8 | 16)
+                && token
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    })
+}
+
 /// Reads an AI call's person label identically to `LlmCallIdentity.readLlmCallPerson`:
 /// email (when un-scrubbed), else id (when un-scrubbed), else `[REDACTED]` when either
 /// held a scrub placeholder, else `""`.
@@ -47,7 +60,9 @@ pub(super) fn append_holds_scrub_placeholder_sql(stmt: &mut Statement, expr: &st
     stmt.push_sql("))");
 }
 
-pub(super) fn append_llm_person_sql(stmt: &mut Statement) {
+/// A call's person: its email, else its id, past what a scrub rule left of either;
+/// [`LLM_USAGE_HIDDEN_GROUP_KEY`] when a rule hid every name it has, `''` when it has none.
+pub(crate) fn append_llm_person_sql(stmt: &mut Statement) {
     const EMAIL_SQL: &str = "ifNull(llmUserEmail, '')";
     const ID_SQL: &str = "ifNull(llmUserId, '')";
     stmt.push_sql("multiIf(");
@@ -69,4 +84,17 @@ pub(super) fn append_llm_person_sql(stmt: &mut Statement) {
     stmt.push_sql(", ");
     stmt.push_text_param(LLM_USAGE_HIDDEN_GROUP_KEY, ParamOptions::plain());
     stmt.push_sql(", '')");
+}
+
+/// A call's team: its name, [`LLM_USAGE_HIDDEN_GROUP_KEY`] when a scrub rule hid it, `''` when it
+/// has none.
+pub(crate) fn append_llm_team_sql(stmt: &mut Statement) {
+    const TEAM_SQL: &str = "ifNull(llmTeam, '')";
+    stmt.push_sql("if(");
+    append_holds_scrub_placeholder_sql(stmt, TEAM_SQL);
+    stmt.push_sql(", ");
+    stmt.push_text_param(LLM_USAGE_HIDDEN_GROUP_KEY, ParamOptions::plain());
+    stmt.push_sql(", ");
+    stmt.push_sql(TEAM_SQL);
+    stmt.push_sql(")");
 }

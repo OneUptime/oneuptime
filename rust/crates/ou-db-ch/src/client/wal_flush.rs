@@ -5,6 +5,7 @@ use super::*;
 use crate::settings::DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK;
 use crate::wal::{LocalDiskWal, WalRecord};
 use ou_runtime::app_metrics::telemetry_ingest;
+use parking_lot::Mutex;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -396,35 +397,40 @@ impl ClickHouseClient {
         on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
     ) -> Result<RecordDelivery, (WalRecord, ClickHouseError)> {
         let WalRecord { table, payload } = record;
-        let dead_letter = |payload: Vec<u8>, reason: &ClickHouseError| {
+        // Kept until the rest is written: the log still holds them meanwhile.
+        let refused = Mutex::new(Vec::new());
+        let delivered = self
+            .insert_in_parts(&table, payload, on_flushed, &|payload, reason| {
+                refused.lock().push((payload, reason.to_string()));
+            })
+            .await;
+        for (payload, reason) in refused.into_inner() {
+            let payload_bytes = payload.len();
             let poison = WalRecord {
                 table: table.clone(),
                 payload,
             };
-            match wal.dead_letter_record(&poison, &reason.to_string()) {
-                Ok(dlq_path) => {
+            match wal.dead_letter(poison, reason.clone()).await {
+                Ok(()) => {
                     tracing::error!(
-                        table = %poison.table,
-                        payload_bytes = poison.payload.len(),
-                        dead_letter_path = %dlq_path.display(),
+                        table,
+                        payload_bytes,
+                        dead_letter_path = %wal.dead_letter_path().display(),
                         error = %reason,
                         "ClickHouse permanently rejected telemetry WAL record; moved to dead-letter log and continuing WAL drain"
                     );
                 }
                 Err(dlq_err) => {
                     tracing::error!(
-                        table = %poison.table,
-                        payload_bytes = poison.payload.len(),
+                        table,
+                        payload_bytes,
                         error = %reason,
                         dead_letter_error = %dlq_err,
                         "ClickHouse permanently rejected telemetry WAL record and dead-letter write failed; skipping poison record"
                     );
                 }
             }
-        };
-        let delivered = self
-            .insert_in_parts(&table, payload, on_flushed, &dead_letter)
-            .await;
+        }
         match delivered {
             Ok(InsertedParts { refused: 0, .. }) => Ok(RecordDelivery::Flushed),
             Ok(InsertedParts { flushed, refused }) => Ok(RecordDelivery::DeadLettered {
@@ -461,7 +467,7 @@ impl ClickHouseClient {
         on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
     ) -> Result<WalFlushReport, ClickHouseError> {
         let _flush_guard = wal.lock_flush().await;
-        let segments = wal.read_sealed_segments_sync()?;
+        let segments = wal.read_sealed_segments().await?;
         if segments.is_empty() {
             return Ok(WalFlushReport::default());
         }
@@ -474,7 +480,7 @@ impl ClickHouseClient {
         let mut report = WalFlushReport::default();
         for (seg_id, records) in segments {
             if records.is_empty() {
-                if wal.compact_sealed_segment(seg_id)? {
+                if wal.compact_sealed_segment(seg_id).await? {
                     report.compacted_segments += 1;
                 }
                 continue;
@@ -483,7 +489,7 @@ impl ClickHouseClient {
             let per_table =
                 coalesce_segment_records_by_table(records, max_batch_bytes, max_batch_rows);
             if per_table.is_empty() {
-                if wal.compact_sealed_segment(seg_id)? {
+                if wal.compact_sealed_segment(seg_id).await? {
                     report.compacted_segments += 1;
                 }
                 continue;
@@ -576,7 +582,10 @@ impl ClickHouseClient {
             }
             // What was dead-lettered of the segment was received from about when it was begun.
             if segment_dead_lettered > 0 {
-                let begun = wal.segment_begun_at(seg_id).unwrap_or_else(SystemTime::now);
+                let begun = wal
+                    .segment_begun_at(seg_id)
+                    .await
+                    .unwrap_or_else(SystemTime::now);
                 report.dead_lettered_since = Some(
                     report
                         .dead_lettered_since
@@ -587,11 +596,11 @@ impl ClickHouseClient {
             if let Some(err) = transient_err {
                 // Keep only unsent records in this sealed segment so already-delivered
                 // tables/records are never re-sent on the next retry.
-                wal.rewrite_sealed_segment(seg_id, &remaining)?;
+                wal.rewrite_sealed_segment(seg_id, remaining).await?;
                 return Err(err);
             }
 
-            if wal.compact_sealed_segment(seg_id)? {
+            if wal.compact_sealed_segment(seg_id).await? {
                 report.compacted_segments += 1;
             }
         }

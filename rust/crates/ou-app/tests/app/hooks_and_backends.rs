@@ -380,7 +380,7 @@ async fn database_telemetry_validation_hooks_enforce_rules_on_create_and_update(
                 "projectId": project_id.to_string(),
                 "name": "Bad Regex Filter",
                 "ruleType": "Drop",
-                "filters": "[{\"conditionType\":\"MatchesPattern\",\"value\":\"[unclosed\"}]"
+                "filters": "[{\"conditionType\":\"Matches Regex\",\"value\":\"[unclosed\"}]"
             })),
             &root,
             Vec::new(),

@@ -573,18 +573,21 @@ fn save_time_validators_refuse_invalid_rules_filters_grok_reserved_metrics_and_r
         filter_query: "severityText = 'Error' AND (unclosed",
         action: "drop",
         sample_percentage: None,
+        record_noun: "logs",
     })
     .is_err());
     assert!(validate_drop_filter(&DropFilterValidationCandidate {
         filter_query: "severityText = 'Error'",
         action: "sample",
         sample_percentage: Some(150.0),
+        record_noun: "logs",
     })
     .is_err());
     assert!(validate_drop_filter(&DropFilterValidationCandidate {
         filter_query: "severityText = 'Error'",
         action: "drop",
         sample_percentage: None,
+        record_noun: "logs",
     })
     .is_ok());
 
@@ -606,7 +609,6 @@ fn save_time_validators_refuse_invalid_rules_filters_grok_reserved_metrics_and_r
     assert!(
         validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
             rule_type: "RenameMetric",
-            filter_regex_patterns: &[],
             rename_to_metric_name: Some("oneuptime.kubernetes.cost.total"),
             sample_percentage: None,
         })

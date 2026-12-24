@@ -16,6 +16,7 @@
 //! this way.
 
 use crate::error::SandboxError;
+use crate::js::regexp::MatchGroups;
 use crate::js::regexp_backtrack::{
     is_ascii_word, is_line_terminator, AnchorKind, ClassItem, Flags, Node,
 };
@@ -24,11 +25,12 @@ use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, Look as Hir
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// How many steps a pattern may compile to (`DEFAULT_MAX_STEPS`).
-const MAX_STEPS: usize = 10_000;
+/// How many steps a pattern may compile to: what a Grok pattern may, those people write that may
+/// be the longest (`MAX_GROK_STEPS`).
+const MAX_STEPS: usize = 20_000;
 /// How many parts of a pattern compiling it may visit: a part such as `(?:)` makes no step, and a
 /// count repeats it.
-const MAX_VISITED_PARTS: usize = 100_000;
+const MAX_VISITED_PARTS: usize = 200_000;
 /// How many different look-arounds a pattern may hold (`MAX_LOOKAROUNDS`).
 const MAX_LOOKAROUNDS: usize = 32;
 /// How deep repeats of what can match nothing may sit in one another
@@ -42,7 +44,7 @@ const VISITS_PER_BYTE: usize = 512;
 const MAX_REQUIRED: usize = 4;
 /// The memory an expression that says whether a text can hold a match may take.
 const OUTLINE_SIZE_LIMIT: usize = 2 * 1024 * 1024;
-/// A slot no repetition has written.
+/// A slot no group and no repetition has written.
 const NOT_SET: usize = usize::MAX;
 
 /// What one step of a pattern does: it reads a character, or goes on without reading.
@@ -55,6 +57,11 @@ enum Step {
     Jump(usize),
     /// On to both, the first one preferred.
     Split(usize, usize),
+    /// Remembers the position, as where a group starts or ends.
+    Save(usize),
+    /// Forgets the slots from the first to the last of these, as each repetition forgets what its
+    /// groups captured.
+    Forget(usize, usize),
     /// Remembers where a repetition starts that fails when it reads nothing.
     RepetitionStarts(usize),
     /// Fails when that repetition has read nothing.
@@ -72,7 +79,8 @@ enum Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Program {
     steps: Vec<Step>,
-    /// How many repetitions remember where they start.
+    /// Two for each group, the whole match the first of them, then one for each repetition that
+    /// remembers where it starts.
     slots: usize,
     /// Which of `scopes` each step is in.
     scope_of: Vec<usize>,
@@ -192,6 +200,7 @@ enum Look {
 #[derive(Debug, Clone)]
 pub(super) struct LinearRegex {
     main: Program,
+    groups: usize,
     /// The pattern backwards: read from a text's end, it says where matches start.
     reversed: Program,
     /// Every look-around, those inside another one before it.
@@ -204,21 +213,23 @@ pub(super) struct LinearRegex {
 }
 
 impl LinearRegex {
-    /// The pattern `root` as steps; none when it cannot be run this way.
-    pub(super) fn compile(root: &Node, flags: Flags, unicode: bool) -> Option<Self> {
+    /// The pattern `root`, which has so many `groups`, as steps; none when it cannot be run this
+    /// way.
+    pub(super) fn compile(root: &Node, groups: usize, flags: Flags, unicode: bool) -> Option<Self> {
         let mut compiler = Compiler {
             unicode,
             looks: Vec::new(),
             atoms: Vec::new(),
             known: HashMap::new(),
         };
-        let main = compiler.program(root, flags, Reading::Match)?;
+        let main = compiler.program(root, flags, Reading::Match { groups })?;
         let reversed = compiler.program(root, flags, Reading::Backwards)?;
         let mut required = Vec::new();
         required_looks(root, flags, unicode, &mut required);
         required.truncate(MAX_REQUIRED);
         Some(Self {
             main,
+            groups,
             reversed,
             looks: compiler.looks,
             atoms: compiler.atoms,
@@ -230,15 +241,48 @@ impl LinearRegex {
     /// Where every match is, in bytes, as JavaScript's `replace` finds them with the `g` flag.
     pub(super) fn match_ranges(&self, text: &str) -> Result<Vec<(usize, usize)>, SandboxError> {
         let mut ranges = Vec::new();
+        self.each_match(text, false, |start, end, _| {
+            ranges.push((start, end));
+            true
+        })?;
+        Ok(ranges)
+    }
+
+    /// The first match, as `JsRegExp::first_match` tells it.
+    pub(super) fn first_match(&self, text: &str) -> Result<Option<MatchGroups>, SandboxError> {
+        let mut first = None;
+        self.each_match(text, true, |start, end, slots| {
+            let groups = slots[2..].as_chunks::<2>().0.iter().take(self.groups);
+            first = Some(
+                std::iter::once(Some((start, end)))
+                    .chain(groups.map(|group| match *group {
+                        [start, end] if start != NOT_SET && end != NOT_SET => Some((start, end)),
+                        _ => None,
+                    }))
+                    .collect(),
+            );
+            false
+        })?;
+        Ok(first)
+    }
+
+    /// Calls `found` with each match from left to right, where it starts and ends and its slots,
+    /// until it says to stop. The slots hold what the groups captured only when `keeps_groups`.
+    fn each_match(
+        &self,
+        text: &str,
+        keeps_groups: bool,
+        mut found: impl FnMut(usize, usize, &[usize]) -> bool,
+    ) -> Result<(), SandboxError> {
         let mut from = match &self.outline {
             Some(outline) => match outline.find(text) {
                 Some(first) => first.start(),
-                None => return Ok(ranges),
+                None => return Ok(()),
             },
             None => 0,
         };
         if !self.required.iter().all(|look| look.is_match(text)) {
-            return Ok(ranges);
+            return Ok(());
         }
         let mut visits = Visits {
             left: VISITS_PER_TEXT.saturating_add(text.len().saturating_mul(VISITS_PER_BYTE)),
@@ -254,17 +298,19 @@ impl LinearRegex {
             });
         }
         let starts = self.read(&self.reversed, text, (false, from), &held, &mut visits)?;
-        let mut machine = Machine::new(&self.main);
+        let mut machine = Machine::new(&self.main, keeps_groups);
         while let Some(start) = starts.next(from) {
             match machine.run(self, text, start, &held, &mut visits)? {
-                Some(end) => {
-                    ranges.push((start, end));
+                Some((end, slots)) => {
+                    if !found(start, end, &slots) {
+                        break;
+                    }
                     from = if end > start { end } else { end + 1 };
                 }
                 None => from = start + 1,
             }
         }
-        Ok(ranges)
+        Ok(())
     }
 
     /// Whether the look-around of this number holds at `position`.
@@ -347,7 +393,10 @@ impl LinearRegex {
                             step = one;
                             continue;
                         }
-                        Step::RepetitionStarts(_) | Step::RepetitionHasRead(_) => true,
+                        Step::Save(_)
+                        | Step::Forget(..)
+                        | Step::RepetitionStarts(_)
+                        | Step::RepetitionHasRead(_) => true,
                         Step::Assert(kind, multiline) => {
                             assertion_holds(kind, multiline, text, position)
                         }
@@ -420,13 +469,18 @@ impl Positions {
     }
 }
 
-/// A way through the pattern: the step it is at, and where the repetitions around it started.
-type Way = (usize, Rc<Vec<usize>>);
+/// What a way through the pattern remembers: where its groups are, and where the repetitions
+/// around it started.
+type Slots = Rc<Vec<usize>>;
+
+/// A way through the pattern: the step it is at, and its slots.
+type Way = (usize, Slots);
 
 /// The machine that finds the match a backtracking engine takes from one position: it keeps
 /// every way through the pattern in the order such an engine tries them.
 struct Machine<'a> {
     program: &'a Program,
+    keeps_groups: bool,
     /// How many different ways there can be at one step.
     width: usize,
     marks: Vec<usize>,
@@ -437,10 +491,11 @@ struct Machine<'a> {
 }
 
 impl<'a> Machine<'a> {
-    fn new(program: &'a Program) -> Self {
+    fn new(program: &'a Program, keeps_groups: bool) -> Self {
         let width = 1 + program.scopes.iter().map(Vec::len).max().unwrap_or(0);
         Self {
             program,
+            keeps_groups,
             width,
             marks: vec![0; program.steps.len() * width],
             mark: 0,
@@ -450,7 +505,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// Where the match that starts at `start` ends.
+    /// Where the match that starts at `start` ends, and its slots.
     fn run(
         &mut self,
         regex: &LinearRegex,
@@ -458,7 +513,7 @@ impl<'a> Machine<'a> {
         start: usize,
         held: &[Positions],
         visits: &mut Visits,
-    ) -> Result<Option<usize>, SandboxError> {
+    ) -> Result<Option<(usize, Slots)>, SandboxError> {
         let mut found = None;
         let mut position = start;
         let way = (0, Rc::new(vec![NOT_SET; self.program.slots]));
@@ -476,7 +531,7 @@ impl<'a> Machine<'a> {
                     (Step::Match, _) => {
                         // The best match so far: a backtracking engine never gets to the ways
                         // after this one.
-                        found = Some(position);
+                        found = Some((position, slots));
                         break;
                     }
                     (Step::Read(atom), Some(c)) if regex.atoms[atom].reads(c) => {
@@ -528,6 +583,18 @@ impl<'a> Machine<'a> {
                         step = one;
                         continue;
                     }
+                    Step::Save(slot) => {
+                        if self.keeps_groups {
+                            Rc::make_mut(&mut slots)[slot] = position;
+                        }
+                        true
+                    }
+                    Step::Forget(first, last) => {
+                        if self.keeps_groups {
+                            Rc::make_mut(&mut slots)[first..=last].fill(NOT_SET);
+                        }
+                        true
+                    }
                     Step::RepetitionStarts(slot) => {
                         Rc::make_mut(&mut slots)[slot] = position;
                         true
@@ -565,8 +632,8 @@ impl<'a> Machine<'a> {
 /// What a program is read for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
-    /// Which match a backtracking engine finds.
-    Match,
+    /// Which match a backtracking engine finds, and what so many groups captured.
+    Match { groups: usize },
     /// Only whether it matches, from left to right.
     Forwards,
     /// Only whether it matches, from right to left.
@@ -590,7 +657,10 @@ impl Compiler {
             scope: 0,
             program: Program {
                 steps: Vec::new(),
-                slots: 0,
+                slots: match reading {
+                    Reading::Match { groups } => 2 * (groups + 1),
+                    Reading::Forwards | Reading::Backwards => 0,
+                },
                 scope_of: Vec::new(),
                 scopes: vec![Vec::new()],
                 first: None,
@@ -643,6 +713,14 @@ impl Compiler {
                     out.program.steps[jump] = Step::Jump(out.next());
                 }
             }
+            Node::Group {
+                index: Some(index),
+                body,
+            } if out.finds_the_match() => {
+                out.push(Step::Save(2 * index))?;
+                self.write(out, body, flags)?;
+                out.push(Step::Save(2 * index + 1))?;
+            }
             Node::Group { body, .. } => self.write(out, body, flags)?,
             Node::Modified { flags, body } => self.write(out, body, *flags)?,
             Node::Lookaround {
@@ -656,27 +734,31 @@ impl Compiler {
                     holds: *positive,
                 })?;
             }
-            Node::Repeat {
-                body,
-                min,
-                max,
-                greedy,
-                ..
-            } => self.write_repeat(out, (body, flags), (*min, *max), *greedy)?,
+            Node::Repeat { .. } => self.write_repeat(out, node, flags)?,
             Node::Backref(_) => return None,
         }
         Some(())
     }
 
-    fn write_repeat(
-        &mut self,
-        out: &mut Writer,
-        (body, flags): (&Node, Flags),
-        (min, max): (usize, Option<usize>),
-        greedy: bool,
-    ) -> Option<()> {
-        for _ in 0..min {
+    fn write_repeat(&mut self, out: &mut Writer, repeat: &Node, flags: Flags) -> Option<()> {
+        let Node::Repeat {
+            body,
+            min,
+            max,
+            greedy,
+            capture_start,
+            capture_end,
+        } = repeat
+        else {
+            return None;
+        };
+        let forgets = (out.finds_the_match() && capture_start <= capture_end)
+            .then_some(Step::Forget(2 * capture_start, 2 * capture_end + 1));
+        for _ in 0..*min {
             let before = out.next();
+            if let Some(forgets) = forgets {
+                out.push(forgets)?;
+            }
             self.write(out, body, flags)?;
             if out.next() == before {
                 // A body with no steps, such as `(?:)`.
@@ -685,13 +767,16 @@ impl Compiler {
         }
         // JavaScript fails a repetition past the minimum that has read nothing. Which match it
         // finds depends on that; whether the pattern matches at all does not.
-        let slot = (out.reading == Reading::Match && can_match_nothing(body)).then(|| {
+        let slot = (out.finds_the_match() && can_match_nothing(body)).then(|| {
             out.program.slots += 1;
             out.program.slots - 1
         });
         let mut splits = Vec::new();
-        for _ in 0..max.map_or(1, |max| max.saturating_sub(min)) {
+        for _ in 0..max.map_or(1, |max| max.saturating_sub(*min)) {
             splits.push(out.push(Step::Split(0, 0))?);
+            if let Some(forgets) = forgets {
+                out.push(forgets)?;
+            }
             if let Some(slot) = slot {
                 out.push(Step::RepetitionStarts(slot))?;
                 out.enter(slot)?;
@@ -707,7 +792,7 @@ impl Compiler {
         }
         let end = out.next();
         for split in splits {
-            out.program.steps[split] = if greedy {
+            out.program.steps[split] = if *greedy {
                 Step::Split(split + 1, end)
             } else {
                 Step::Split(end, split + 1)
@@ -809,6 +894,10 @@ struct Writer {
 }
 
 impl Writer {
+    fn finds_the_match(&self) -> bool {
+        matches!(self.reading, Reading::Match { .. })
+    }
+
     fn next(&self) -> usize {
         self.program.steps.len()
     }
@@ -921,6 +1010,30 @@ pub(super) fn repeats_nothing(node: &Node) -> bool {
         Node::Seq(nodes) | Node::Alt(nodes) => nodes.iter().any(repeats_nothing),
         Node::Group { body, .. } | Node::Modified { body, .. } | Node::Lookaround { body, .. } => {
             repeats_nothing(body)
+        }
+        Node::Empty
+        | Node::Literal(_)
+        | Node::Dot
+        | Node::CharClass { .. }
+        | Node::Anchor(_)
+        | Node::Backref(_) => false,
+    }
+}
+
+/// Whether a group is in a part repeated more than once: JavaScript forgets at each repetition what
+/// the group captured in the one before.
+pub(super) fn repeats_a_group(node: &Node) -> bool {
+    match node {
+        Node::Repeat {
+            body,
+            max,
+            capture_start,
+            capture_end,
+            ..
+        } => (capture_start <= capture_end && *max != Some(1)) || repeats_a_group(body),
+        Node::Seq(nodes) | Node::Alt(nodes) => nodes.iter().any(repeats_a_group),
+        Node::Group { body, .. } | Node::Modified { body, .. } | Node::Lookaround { body, .. } => {
+            repeats_a_group(body)
         }
         Node::Empty
         | Node::Literal(_)

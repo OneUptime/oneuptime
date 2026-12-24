@@ -7,17 +7,22 @@
 mod answer_issues;
 mod attributes;
 mod call_kind;
+mod claude_model;
 mod conventions;
 mod message_parser;
 mod model_reasoning;
+mod providers;
 
 pub use answer_issues::LlmAnswerIssue;
 pub(crate) use answer_issues::{issues_of_row, with_final_status, IssuesOfRow};
 pub use attributes::scalar_to_string;
 pub use call_kind::LlmCallKind;
-pub(crate) use conventions::TOOL_NAME_KEYS;
+pub use claude_model::{claude_model_version, ClaudeModelVersion};
 pub use conventions::{
     LLM_COMPLETION_EVENT_NAMES, LLM_INFERENCE_DETAILS_EVENT_NAME, LLM_PROMPT_EVENT_NAMES,
+};
+pub(crate) use conventions::{
+    TEAM_KEYS, TEAM_NAME_KEYS, TOOL_NAME_KEYS, USER_EMAIL_KEYS, USER_ID_KEYS,
 };
 pub(crate) use message_parser::newest_question_of_row;
 pub use message_parser::{
@@ -25,6 +30,11 @@ pub use message_parser::{
     LLM_MESSAGE_MAX_JSON_LENGTH,
 };
 pub use model_reasoning::{join_reasoning, ModelReasoning, ModelReasoningReading};
+pub(crate) use providers::llm_provider_of_call;
+pub use providers::{
+    llm_provider_host_suffixes, llm_provider_hosts, llm_provider_name, llm_provider_of_address,
+    llm_provider_stored_values, BEDROCK_HOST_PREFIX, BEDROCK_HOST_SUFFIX,
+};
 
 use serde::{Deserialize, Serialize};
 

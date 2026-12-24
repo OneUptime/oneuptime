@@ -832,7 +832,43 @@ pub fn serialize_analytics_row_for_wire(table: &ChTableDescriptor, row: &mut Val
                     }
                 }
             }
+            // ClickHouse keeps these as text; what is no JSON is read as nothing
+            // (`CommonModel.setColumnValue`).
+            "JSON" => {
+                if let Some(text) = val.as_str() {
+                    *val = serde_json::from_str(text).unwrap_or_else(|_| json!({}));
+                }
+            }
+            "JSON Array" => {
+                if let Some(text) = val.as_str() {
+                    *val = serde_json::from_str(text)
+                        .ok()
+                        .filter(Value::is_array)
+                        .unwrap_or_else(|| json!([]));
+                }
+                if table.table_name == "SpanItemV3" && col_name == "events" {
+                    say_event_times_are_utc(val);
+                }
+            }
             _ => {}
+        }
+    }
+}
+
+/// Writes the times of a span's events that were stored without a zone (#17087) with the one they
+/// are in, UTC: a browser takes a time without one for its own.
+fn say_event_times_are_utc(events: &mut Value) {
+    let times = events
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter_map(|event| event.get_mut("time"));
+    for time in times {
+        let without_zone = time
+            .as_str()
+            .and_then(|text| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").ok());
+        if let Some(utc) = without_zone {
+            *time = Value::from(utc.and_utc().to_rfc3339_opts(SecondsFormat::Millis, true));
         }
     }
 }

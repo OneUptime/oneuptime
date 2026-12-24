@@ -1180,7 +1180,7 @@ impl PgRunbookStore {
               AND "assignedAgentId" = $2
               AND "status" IN ('Claimed', 'Running')
               AND "deletedAt" IS NULL
-            RETURNING "runbookExecutionId"
+            RETURNING "runbookExecutionId", "origin"
             "#,
         )
         .bind(job_id)
@@ -1193,10 +1193,16 @@ impl PgRunbookStore {
         .fetch_optional(&self.pool)
         .await?;
 
-        match row {
-            Some(r) => Ok(Some(r.try_get("runbookExecutionId")?)),
-            None => Ok(None),
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let origin: String = row.try_get("origin")?;
+        if origin == job_origin_to_str(RunnerJobOrigin::AiRemediation) {
+            if let Some(changes) = &self.own_changes {
+                changes.ai_command_ended(job_id);
+            }
         }
+        Ok(Some(row.try_get("runbookExecutionId")?))
     }
 
     /// Cancels all non-terminal `RunnerJob`s belonging to `execution_id`.

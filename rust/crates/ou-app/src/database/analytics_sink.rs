@@ -4,8 +4,10 @@
 //! [`super::MetricsBehind`] calls these, behind the requests that change the records.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::mutable_metric::{
     insert_mutable_metric_points, replace_entity_mutable_metrics, MutableMetricPoint,
 };
@@ -97,11 +99,32 @@ impl MetricsError {
 pub(super) struct RecordMetrics {
     pool: PgPool,
     clickhouse: ClickHouseClient,
+    /// Where the metrics' names are claimed once for every process.
+    valkey: Option<Arc<ValkeyCacheBackend>>,
 }
 
 impl RecordMetrics {
-    pub(super) fn new(pool: PgPool, clickhouse: ClickHouseClient) -> Self {
-        Self { pool, clickhouse }
+    pub(super) fn new(
+        pool: PgPool,
+        clickhouse: ClickHouseClient,
+        valkey: Option<Arc<ValkeyCacheBackend>>,
+    ) -> Self {
+        Self {
+            pool,
+            clickhouse,
+            valkey,
+        }
+    }
+
+    /// Lists the metrics of the project that were written.
+    async fn list_metrics(
+        &self,
+        service: &PgService,
+        project_id: &str,
+        metrics: &[MetricTypeEntry],
+    ) {
+        let valkey = self.valkey.as_deref();
+        index_metric_name_service_name_map(&self.pool, service, valkey, project_id, metrics).await;
     }
 
     /// Keeps the values of the project's measurements for the records `ids`, which their pages
@@ -114,7 +137,8 @@ impl RecordMetrics {
         ids: &[Uuid],
     ) {
         let measured = to_measured_record(kind);
-        let kept = recompute(service, &self.pool, None, measured, project_id, ids).await;
+        let valkey = self.valkey.as_deref();
+        let kept = recompute(service, &self.pool, None, valkey, measured, project_id, ids).await;
         if let Err(error) = kept {
             tracing::warn!(
                 table = kind.table_name(),
@@ -191,6 +215,7 @@ impl RecordMetrics {
             service,
             &self.pool,
             Some(&self.clickhouse),
+            self.valkey.as_deref(),
             to_measured_record(kind),
             project_id,
             &[id],
@@ -542,7 +567,7 @@ impl RecordMetrics {
             retention,
         )
         .await?;
-        index_metric_name_service_name_map(&self.pool, service, None, &pid, &catalog).await;
+        self.list_metrics(service, &pid, &catalog).await;
         Ok(())
     }
 
@@ -699,7 +724,7 @@ impl RecordMetrics {
             retention,
         )
         .await?;
-        index_metric_name_service_name_map(&self.pool, service, None, &pid, &catalog).await;
+        self.list_metrics(service, &pid, &catalog).await;
         Ok(())
     }
 }

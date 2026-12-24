@@ -153,6 +153,7 @@ impl Walk {
                     &deps.service,
                     &deps.pool,
                     deps.clickhouse.as_ref(),
+                    deps.valkey.as_deref(),
                     record,
                     self.project,
                     &fresh,
