@@ -151,6 +151,28 @@ fn build_test_mail_service(pool: &PgPool) -> (Arc<MailService>, RecordingMailTra
     (mail, transports)
 }
 
+/// A severity of `project_id` for incidents.
+async fn incident_severity(pool: &PgPool, project_id: Uuid) -> TestResult<Uuid> {
+    let severity = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Critical', $3, '#ef4444', 1, 1, now(), now())"#,
+    )
+    .bind(severity)
+    .bind(project_id)
+    .bind(format!("critical-{}", severity.simple()))
+    .execute(pool)
+    .await?;
+    Ok(severity)
+}
+
+/// Asks for a test of an incident of `severity`, of the person or the policy that `whom` names.
+fn test_of(severity: Uuid, mut whom: Value) -> Option<Value> {
+    whom["recordKind"] = json!("Incident");
+    whom["severityId"] = json!(severity);
+    Some(whom)
+}
+
 async fn send_router_json(
     app: &Router,
     method: Method,
@@ -1552,13 +1574,14 @@ async fn r3_t7_04_test_page_rejects_cross_tenant_user_and_scopes_profiles_pg() -
     let app = build_router(state);
 
     // 1. Cross-tenant preview refused with 422 and zero victim PII in body.
+    let severity = incident_severity(&pool, proj_a).await?;
     let (st_prev, body_prev) = send_router_json(
         &app,
         Method::POST,
         "/on-call-test-page/preview",
         &jwt_a,
         proj_a,
-        Some(json!({ "userId": victim_b.to_string() })),
+        test_of(severity, json!({ "userId": victim_b.to_string() })),
     )
     .await?;
     assert_eq!(st_prev, StatusCode::UNPROCESSABLE_ENTITY, "{body_prev}");
@@ -1573,7 +1596,7 @@ async fn r3_t7_04_test_page_rejects_cross_tenant_user_and_scopes_profiles_pg() -
         "/on-call-test-page/page-person",
         &jwt_a,
         proj_a,
-        Some(json!({ "userId": victim_b.to_string() })),
+        test_of(severity, json!({ "userId": victim_b.to_string() })),
     )
     .await?;
     assert_eq!(st_page, StatusCode::UNPROCESSABLE_ENTITY, "{body_page}");
@@ -1648,6 +1671,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         all_users.push((*uid, name.as_str(), email.as_str()));
     }
     seed_project_and_users(&pool, project_id, &all_users, team_id).await?;
+    let severity = incident_severity(&pool, project_id).await?;
 
     // Rules of admin_id by a verified number for SMS and one for calls, so the preview prices both.
     let sms_id = Uuid::new_v4();
@@ -1668,14 +1692,15 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         .await?;
     }
     sqlx::query(
-        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType", "notifyAfterMinutes", "userSmsId", "userCallId", "version", "createdAt", "updatedAt")
-           VALUES (gen_random_uuid(), $1, $2, 'When incident on-call policy is executed', 0, $3, NULL, 1, now(), now()),
-                  (gen_random_uuid(), $1, $2, 'When incident on-call policy is executed', 0, NULL, $4, 1, now(), now())"#,
+        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType", "notifyAfterMinutes", "incidentSeverityId", "userSmsId", "userCallId", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), $1, $2, 'When incident on-call policy is executed', 0, $5, $3, NULL, 1, now(), now()),
+                  (gen_random_uuid(), $1, $2, 'When incident on-call policy is executed', 0, $5, NULL, $4, 1, now(), now())"#,
     )
     .bind(project_id)
     .bind(admin_id)
     .bind(sms_id)
     .bind(call_id)
+    .bind(severity)
     .execute(&pool)
     .await?;
 
@@ -1795,7 +1820,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/preview",
         &staging_jwt,
         project_id,
-        Some(json!({ "policyId": pol_staging.to_string() })),
+        test_of(severity, json!({ "policyId": pol_staging.to_string() })),
     )
     .await?;
     assert_eq!(st_ok, StatusCode::OK);
@@ -1829,7 +1854,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/preview",
         &admin_jwt,
         project_id,
-        Some(json!({ "userId": admin_id.to_string() })),
+        test_of(severity, json!({ "userId": admin_id.to_string() })),
     )
     .await?;
     assert_eq!(st_off, StatusCode::OK, "{off_body}");
@@ -1849,7 +1874,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/preview",
         &admin_jwt,
         project_id,
-        Some(json!({ "userId": admin_id.to_string() })),
+        test_of(severity, json!({ "userId": admin_id.to_string() })),
     )
     .await?;
     assert_eq!(st_cost, StatusCode::OK, "{cost_body}");
@@ -1880,7 +1905,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/preview",
         &admin_jwt,
         project_id,
-        Some(json!({ "userId": admin_id.to_string() })),
+        test_of(severity, json!({ "userId": admin_id.to_string() })),
     )
     .await?;
     assert_eq!(cost_own_sms["cost"]["isPaid"], json!(true));
@@ -1898,7 +1923,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/preview",
         &admin_jwt,
         project_id,
-        Some(json!({ "userId": admin_id.to_string() })),
+        test_of(severity, json!({ "userId": admin_id.to_string() })),
     )
     .await?;
     assert_eq!(cost_off_call["cost"]["callCount"], json!(0));
@@ -1912,7 +1937,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/page-person",
         &admin_jwt,
         project_id,
-        Some(json!({ "userId": admin_id.to_string() })),
+        test_of(severity, json!({ "userId": admin_id.to_string() })),
     )
     .await?;
     assert_eq!(p1, StatusCode::OK);
@@ -1922,7 +1947,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/page-person",
         &admin_jwt,
         project_id,
-        Some(json!({ "userId": admin_id.to_string() })),
+        test_of(severity, json!({ "userId": admin_id.to_string() })),
     )
     .await?;
     assert_eq!(p2, StatusCode::TOO_MANY_REQUESTS, "{p2_body}");
@@ -1937,7 +1962,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/page-policy",
         &admin_jwt,
         project_id,
-        Some(json!({ "policyId": pol_staging.to_string() })),
+        test_of(severity, json!({ "policyId": pol_staging.to_string() })),
     )
     .await?;
     assert_eq!(pol1, StatusCode::OK);
@@ -1947,7 +1972,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/page-policy",
         &admin_jwt,
         project_id,
-        Some(json!({ "policyId": pol_staging.to_string() })),
+        test_of(severity, json!({ "policyId": pol_staging.to_string() })),
     )
     .await?;
     assert_eq!(pol2, StatusCode::TOO_MANY_REQUESTS, "{pol2_body}");
@@ -1963,7 +1988,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
             "/on-call-test-page/page-person",
             &admin_jwt,
             project_id,
-            Some(json!({ "userId": uid.to_string() })),
+            test_of(severity, json!({ "userId": uid.to_string() })),
         )
         .await?;
         assert_eq!(
@@ -1978,7 +2003,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/page-person",
         &admin_jwt,
         project_id,
-        Some(json!({ "userId": extra_users[18].to_string() })),
+        test_of(severity, json!({ "userId": extra_users[18].to_string() })),
     )
     .await?;
     assert_eq!(st_cap, StatusCode::TOO_MANY_REQUESTS, "{cap_body}");
@@ -1997,7 +2022,7 @@ async fn r3_t7_07_test_page_rate_limits_policy_label_rbac_and_real_is_paid_pg() 
         "/on-call-test-page/page-person",
         &admin_jwt,
         project_id,
-        Some(json!({ "userId": extra_users[19].to_string() })),
+        test_of(severity, json!({ "userId": extra_users[19].to_string() })),
     )
     .await?;
     assert_eq!(st_fail_closed, StatusCode::TOO_MANY_REQUESTS, "{fc_body}");

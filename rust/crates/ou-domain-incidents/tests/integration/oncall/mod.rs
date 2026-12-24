@@ -364,7 +364,18 @@ impl World {
         Ok((status, value))
     }
 
-    async fn post(&self, uri: &str, who: Who, body: Value) -> Answer {
+    /// Posts `body`. A test page that does not say what it stands in for is one of an incident,
+    /// of the project's severity.
+    async fn post(&self, uri: &str, who: Who, mut body: Value) -> Answer {
+        let route = uri.strip_prefix("/on-call-test-page/");
+        if matches!(route, Some("preview" | "page-person" | "page-policy"))
+            && body.get("severityId").is_none()
+        {
+            let store = &self.state.incidents_store;
+            let (severities, _) = store.list_project_severities(PROJ).await?;
+            body["recordKind"] = json!("Incident");
+            body["severityId"] = json!(severities.first().map(|(id, _)| id));
+        }
         self.send(Method::POST, uri, who, Some(body)).await
     }
 

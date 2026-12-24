@@ -270,6 +270,12 @@ impl PgOnCallStore {
                     step.method_type
                 ))
             })?;
+            let not_usable = || DomainError::BadData(METHOD_NOT_USABLE_MESSAGE.to_string());
+            let named = step.method_id.as_deref();
+            let named = named.filter(|id| !id.trim().is_empty());
+            let named = named
+                .map(|id| uuid_of(id).ok_or_else(not_usable))
+                .transpose()?;
             let methods: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT u.id::uuid FROM ({}) u WHERE $3::uuid IS NULL OR u.id::uuid = $3
                    ORDER BY u.id"#,
@@ -277,12 +283,12 @@ impl PgOnCallStore {
             )))
             .bind(project_id)
             .bind(user_id)
-            .bind(optional_id(step.method_id.as_deref())?)
+            .bind(named)
             .fetch_all(&mut *conn)
             .await
             .map_err(failed)?;
             if step.method_id.is_some() && methods.is_empty() {
-                return Err(DomainError::BadData(METHOD_NOT_USABLE_MESSAGE.to_string()));
+                return Err(not_usable());
             }
             ladder.extend(methods.iter().map(|method| LadderStep {
                 method_column: table.column,
@@ -316,6 +322,10 @@ impl PgOnCallStore {
         let ladder = self
             .steps_by_method(&mut tx, project_id, user_id, steps)
             .await?;
+        // They have no method of any step. Saved, it would delete all of their rules.
+        if ladder.is_empty() && !steps.is_empty() {
+            return Err(DomainError::BadData(METHOD_NOT_USABLE_MESSAGE.to_string()));
+        }
         let mut cards = live_cards(&mut tx, project_id).await?;
         cards.retain(|card| {
             !keep_cards.iter().any(|kept| {

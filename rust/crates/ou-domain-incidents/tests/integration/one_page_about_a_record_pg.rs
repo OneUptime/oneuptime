@@ -311,7 +311,11 @@ async fn observers_tests_and_what_a_person_starts_are_paged_apart() -> TestResul
             CAT,
             Method::POST,
             "/on-call-test-page/page-person",
-            Some(&json!({ "userId": BOB })),
+            Some(&json!({
+                "userId": BOB,
+                "recordKind": "Incident",
+                "severityId": Kind::Incident.severity(Severity::Critical),
+            })),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{sent}");
