@@ -65,6 +65,7 @@ mod security_case_notifications_pg;
 mod security_case_pull_request_follower;
 mod security_case_pull_request_hooks;
 mod security_case_record_hooks;
+mod security_case_repeated_detections_pg;
 mod security_case_step_checks_pg_ch;
 mod security_case_writes;
 mod security_cloud_waf_edges;
