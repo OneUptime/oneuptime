@@ -17,6 +17,7 @@ use ou_db_pg::{
 };
 use ou_model_hooks::js;
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::time::Duration;
 use uuid::Uuid;
@@ -32,7 +33,8 @@ pub const RISK_ENTITY_TYPES: [&str; 4] = [
 ];
 /// How much an entity matters (`SecurityEntityCriticality`).
 const CRITICALITIES: [&str; 3] = ["Low", "High", "Extreme"];
-const VALUE_MAX_LENGTH: usize = 500;
+/// The longest name an entry may be for.
+pub(crate) const VALUE_MAX_LENGTH: usize = 500;
 const LIMIT_PER_PROJECT: u32 = 10_000;
 
 fn bad_data(message: impl Into<String>) -> DbError {
@@ -109,6 +111,25 @@ async fn assert_not_listed(
     Ok(())
 }
 
+/// Asks for the project's risk scores to be worked out again after `delay`: once, while that
+/// waits (`queueSecurityEntityRiskRecompute`).
+pub(crate) async fn queue_risk_recompute(
+    postgres: Option<&PgPool>,
+    project_id: &str,
+    delay: Duration,
+) {
+    let job = worker_job(
+        SECURITY_ENTITY_RISK_RECOMPUTE_JOB,
+        json!({ "projectId": project_id }),
+        delay,
+        Some(format!("security-entity-risk-recompute-{project_id}")),
+    );
+    let what = format!(
+        "SecurityEntityRisk: could not queue the recompute of project {project_id}'s entity risk:"
+    );
+    enqueue(postgres, &job, &what).await;
+}
+
 /// The projects whose list a write changes.
 struct Projects(BTreeSet<String>);
 
@@ -131,18 +152,8 @@ impl SecurityEntityCriticalityHooks {
         Self { deps }
     }
 
-    /// Queues the project's risk scores, once while one waits (`queueSecurityEntityRiskRecompute`).
     async fn recompute(&self, project_id: &str) {
-        let job = worker_job(
-            SECURITY_ENTITY_RISK_RECOMPUTE_JOB,
-            json!({ "projectId": project_id }),
-            Duration::ZERO,
-            Some(format!("security-entity-risk-recompute-{project_id}")),
-        );
-        let what = format!(
-            "SecurityEntityRisk: could not queue the recompute of project {project_id}'s entity risk:"
-        );
-        enqueue(self.deps.postgres.as_ref(), &job, &what).await;
+        queue_risk_recompute(self.deps.postgres.as_ref(), project_id, Duration::ZERO).await;
     }
 
     async fn recompute_all(&self, carried: &mut CarryForward) {

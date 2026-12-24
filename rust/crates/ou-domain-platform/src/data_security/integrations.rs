@@ -24,6 +24,7 @@
 
 use super::ai::engine::read_switches;
 use super::checks::is_telemetry_finding_check;
+use super::entity_criticality::list_sensitive_stores;
 use super::exposure::reads::is_exposure_check;
 use super::feed::{issue_link, store_link, write_issue_line, IssueLine, BLUE_500, RED_500};
 use super::issue_alerts::issue_fingerprint;
@@ -181,7 +182,9 @@ pub async fn on_issues_opened(
         queue_ai_work(&deps.pool, project_id, issues).await;
     }
     // After the cases, so a risk that reaches the threshold joins a store's own; and last, since
-    // no page and no email should wait for the project's risk to be free.
+    // no page and no email should wait for the project's risk to be free. A store that turned out to
+    // be sensitive is listed before, so its first issues count for more already.
+    list_sensitive_stores(deps, project_id).await;
     record_risk(deps, project_id, issues).await;
 }
 

@@ -13,7 +13,8 @@
 //!
 //! Flows and copies are worked out first, because a copy of production data is evidence for a
 //! check; the integrations - cases, alerts, owners - run last, on what opened. Then every
-//! identity the stores' grants name is worked out from them.
+//! identity the stores' grants name is worked out from them, and the project's Entity Criticality
+//! lists the stores that turned out to be sensitive.
 
 use super::access::{read_access, AccessRow};
 use super::ai::jobs::queue_telemetry_fixes;
@@ -21,6 +22,7 @@ use super::checks::{
     custom_data_type_id, evaluate_checks, telemetry_check_of_data_type, CheckInput, CheckedFinding,
     FINDING_FRESHNESS_IN_DAYS,
 };
+use super::entity_criticality::list_sensitive_stores;
 use super::flows::{compute_project_flows, flow_kind};
 use super::identities::{build_identities, write_identities, IdentityStore};
 use super::integrations::{
@@ -114,6 +116,8 @@ pub async fn evaluate_project(
     let failed = |error: sqlx::Error| error.to_string();
     let stores = read_stores(pool, project_id).await.map_err(failed)?;
     if stores.is_empty() {
+        // The last store's entry goes with it.
+        list_sensitive_stores(deps, project_id).await;
         return Ok(EvaluationResult::default());
     }
     // Flows and copies first: a copy of production data is a check's evidence.
@@ -220,6 +224,8 @@ pub async fn evaluate_project(
             "DataSecurity: could not work out the identities of project {project_id}: {error}"
         );
     }
+    // Whether an issue opened or not.
+    list_sensitive_stores(deps, project_id).await;
     // The issues one mistake made, grouped by what made them, a little after.
     queue_issue_grouping(pool, project_id).await;
     // Services still leaking sensitive data to telemetry get one combined code-fix proposal each.

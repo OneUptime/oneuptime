@@ -4,6 +4,7 @@
 //! The crons only decide what is due, every project of it, a page at a time; each piece of work
 //! is its own queue job ([`super::jobs`]).
 
+use super::entity_criticality::AS_DATA_SECURITY_LEFT_IT;
 use super::kinds::{source, DATA_STORE_KINDS, SWEEP_STORE_SOURCES, TELEMETRY_KINDS};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -47,21 +48,32 @@ WHERE p."deletedAt" IS NULL
 ORDER BY p."_id" ASC
 LIMIT $2"#;
 
-/// `buildEvaluationProjectsStatement`: the projects with a store to evaluate, and checks not
-/// switched off.
-const EVALUATION_PROJECTS: &str = r#"SELECT p."_id"
+/// `buildEvaluationProjectsStatement`: the projects with a store to evaluate, or with an entry
+/// of Data Security's own on Entity Criticality that outlived its store, and checks not switched
+/// off.
+fn evaluation_projects_statement() -> String {
+    format!(
+        r#"SELECT p."_id"
 FROM "Project" p
 LEFT JOIN "DataSecuritySetting" s
   ON s."projectId" = p."_id" AND s."deletedAt" IS NULL
 WHERE p."deletedAt" IS NULL
   AND p."_id" > $1
   AND COALESCE(s."isConfigurationScanEnabled", true) = true
-  AND EXISTS (
-    SELECT 1 FROM "DataStore"
-    WHERE "projectId" = p."_id" AND "deletedAt" IS NULL AND "isArchived" = false
+  AND (
+    EXISTS (
+      SELECT 1 FROM "DataStore"
+      WHERE "projectId" = p."_id" AND "deletedAt" IS NULL AND "isArchived" = false
+    )
+    OR EXISTS (
+      SELECT 1 FROM "SecurityEntityCriticality"
+      WHERE "projectId" = p."_id" AND "deletedAt" IS NULL AND {AS_DATA_SECURITY_LEFT_IT}
+    )
   )
 ORDER BY p."_id" ASC
-LIMIT $2"#;
+LIMIT $2"#
+    )
+}
 
 /// `listDiscoveryProjectIds`: every project the quarter-hourly discovery is queued for - never
 /// one that only sends telemetry, whose stores the telemetry scan makes.
@@ -98,10 +110,11 @@ pub async fn discovery_projects(pool: &PgPool) -> Result<Vec<Uuid>, sqlx::Error>
 
 /// `listEvaluationProjectIds`: every project the daily evaluation is queued for.
 pub async fn evaluation_projects(pool: &PgPool) -> Result<Vec<Uuid>, sqlx::Error> {
+    let statement = evaluation_projects_statement();
     let mut projects = Vec::new();
     let mut after = Uuid::nil();
     loop {
-        let page: Vec<Uuid> = sqlx::query_scalar(EVALUATION_PROJECTS)
+        let page: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(statement.as_str()))
             .bind(after)
             .bind(PROJECTS_PAGE_SIZE)
             .fetch_all(pool)

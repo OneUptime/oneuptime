@@ -253,6 +253,10 @@ async fn what_a_person_changes_is_said_and_has_the_project_evaluated() -> TestRe
     .await?;
     assert_eq!(feed_of(&h, &store).await?.len(), feed.len());
     assert_eq!(evaluations(&h).await?, 0);
+    // An archived store is judged no longer, which its project's lists have to follow.
+    h.update("DataStore", &store, json!({ "isArchived": true }), &admin())
+        .await?;
+    assert_eq!(evaluations(&h).await?, 1);
 
     // A search cluster's address is no PostgreSQL connection string, whoever else it would suit.
     assert!(refusal(
@@ -358,7 +362,13 @@ async fn a_deleted_stores_alerts_end_with_it_and_only_who_may_deletes() -> TestR
     let reader = person(ADA, &["ReadDataStore"]);
     assert!(h.delete("DataStore", &store, &reader).await.is_err());
     assert!(h.exists("DataStore", &store).await?);
+    h.clear_jobs().await?;
     h.delete("DataStore", &store, &admin()).await?;
+    assert_eq!(
+        evaluations(&h).await?,
+        1,
+        "its project is judged without it"
+    );
     let state: Uuid =
         sqlx::query_scalar(r#"SELECT "alertStateId" FROM "AlertStateTimeline" WHERE "alertId" = $1::uuid ORDER BY "createdAt" DESC LIMIT 1"#)
             .bind(&alert)
