@@ -514,7 +514,7 @@ Because subscribing is a public operation on a public page, OneUptime guards the
 
 - A generic **Webhook URL** is checked when it is saved, when it is changed and again before every send. Loopback, link-local and cloud-metadata addresses are always rejected. Private addresses, such as `10.0.0.0/8` or `192.168.0.0/16`, are rejected for a subscriber who signs up on the status page, whatever your instance allows. A webhook subscriber your team adds, from the dashboard, with an API key or by a workflow, may use a private address once a self-hosted instance allows it (see [Private Network Access](/docs/self-hosted/private-network-access)); until then it is rejected too.
 - A **Slack Incoming Webhook URL** must start with `https://hooks.slack.com/services/`.
-- A **Microsoft Teams Incoming Webhook URL** must be an `https` address on `office.com`, `office365.com`, `logic.azure.com` or `environment.api.powerplatform.com`, or a subdomain of one of them.
+- A **Microsoft Teams Incoming Webhook URL** must be an `https` address on `office.com`, `office365.com`, `logic.azure.com`, `logic.azure.us`, `environment.api.gov.powerplatform.microsoft.us`, `environment.api.high.powerplatform.microsoft.us`, `environment.api.appsplatform.us` or `environment.api.powerplatform.com`, or a subdomain of one of them.
 
 If a webhook subscription is rejected at signup, an internal or malformed URL is the first thing to check.
 

@@ -53,6 +53,7 @@ pub(crate) mod typed_text;
 
 pub use cards::*;
 pub use client::*;
+pub use ou_model_hooks::is_valid_teams_incoming_webhook_url;
 
 /// Clock skew tolerance for Azure Bot Service JWT validation (`±300s`).
 pub const BOT_JWT_CLOCK_TOLERANCE_SECS: i64 = 300;
@@ -74,13 +75,6 @@ const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'\'')
     .remove(b'(')
     .remove(b')');
-
-const TEAMS_INCOMING_WEBHOOK_DOMAINS: &[&str] = &[
-    "office.com",
-    "office365.com",
-    "logic.azure.com",
-    "environment.api.powerplatform.com",
-];
 
 /// Errors returned by the Microsoft Teams subsystem.
 #[derive(Debug, Error)]
@@ -438,25 +432,6 @@ pub fn validate_graph_next_link(
         return Err(untrusted());
     }
     Ok(parsed)
-}
-
-/// Validates a Microsoft Teams Incoming Webhook URL against Microsoft's allowlisted domains:
-/// `office.com`, `office365.com`, `logic.azure.com`, `environment.api.powerplatform.com`.
-pub fn is_valid_teams_incoming_webhook_url(raw_url: &str) -> bool {
-    let Ok(parsed) = Url::parse(raw_url.trim()) else {
-        return false;
-    };
-    // An `https` URL always has a host, so the host check needs no other branch.
-    parsed.scheme() == "https"
-        && parsed.port().is_none()
-        && parsed.username().is_empty()
-        && parsed.password().is_none()
-        && parsed.host_str().is_some_and(|host| {
-            let lower = host.trim_end_matches('.').to_ascii_lowercase();
-            TEAMS_INCOMING_WEBHOOK_DOMAINS
-                .iter()
-                .any(|d| lower == *d || lower.ends_with(&format!(".{d}")))
-        })
 }
 
 // ============================================================================

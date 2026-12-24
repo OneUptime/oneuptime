@@ -13,7 +13,7 @@ use crate::common;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::common::{member_headers, send, user_headers, TestResult};
+use crate::common::{member_headers, refused_connection, send, user_headers, TestResult};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{get, post};
@@ -58,6 +58,8 @@ struct Microsoft {
     me_user_id: Option<String>,
     /// What the bot said: the token, the conversation and the activity.
     said: Vec<(String, String, Value)>,
+    /// Whether the app's client secret has expired.
+    is_secret_expired: bool,
 }
 
 type Shared = Arc<Mutex<Microsoft>>;
@@ -72,7 +74,7 @@ async fn token(
     State(microsoft): State<Shared>,
     Path(tenant): Path<String>,
     body: String,
-) -> Json<Value> {
+) -> (StatusCode, Json<Value>) {
     let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
         .into_owned()
         .collect();
@@ -80,7 +82,18 @@ async fn token(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     microsoft.token_forms.push((tenant.clone(), form.clone()));
-    match (
+    if microsoft.is_secret_expired {
+        let code = form.get("code").map(String::as_str).unwrap_or_default();
+        let refused = json!({
+            "error": "invalid_client",
+            "error_description": format!(
+                "AADSTS7000222: The provided client secret keys are expired.\r\nSent: {APP_SECRET} {code}"
+            ),
+            "error_codes": [7000222],
+        });
+        return (StatusCode::UNAUTHORIZED, Json(refused));
+    }
+    let answer = match (
         form.get("grant_type").map(String::as_str),
         form.get("code").map(String::as_str),
     ) {
@@ -107,7 +120,8 @@ async fn token(
             Json(json!({ "access_token": "user-token" }))
         }
         _ => Json(json!({ "error": "invalid_grant" })),
-    }
+    };
+    (StatusCode::OK, answer)
 }
 
 async fn said(
@@ -612,6 +626,122 @@ async fn connect_microsoft_teams_proves_the_tenant_and_keeps_the_teams() -> Test
             json!({ "id": "team-ops", "name": "Ops" }),
             json!({ "id": "team-sre", "name": "SRE" }),
         ]
+    );
+    Ok(())
+}
+
+/// A connection that Microsoft refuses leaves one line in the server's log, with Microsoft's own
+/// code and sentence, which no page shows (#18630).
+#[tokio::test]
+async fn a_refused_microsoft_teams_connection_says_why_in_the_log() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let microsoft: Shared = Arc::default();
+    let base = fake_microsoft(Arc::clone(&microsoft)).await?;
+    let router = platform(&pool, &base);
+    let (project, admin) = (Uuid::new_v4(), Uuid::new_v4());
+    seed(&pool, project, admin, "ProjectAdmin").await?;
+    let (project_id, admin_id) = (project.to_string(), admin.to_string());
+    let headers = user_headers(&admin_id, &project_id);
+    let log = ou_testkit::CapturedLog::default();
+    let _listening = log.listen();
+    let line = |code: &str, why: &str| {
+        format!(
+            "INFO Connect callback refused: {why} error_code={code:?} provider=\"microsoft-teams\""
+        )
+    };
+    let set_expired = |is_expired: bool| {
+        microsoft
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_secret_expired = is_expired;
+    };
+
+    // What Microsoft answers to the exchange, and an address that was used already.
+    let (sign_in, cookie) = consent(&router, &headers, &microsoft).await?;
+    let state = query_param(&sign_in, "state").ok_or("no state")?;
+    let uri =
+        format!("/api/microsoft-teams/admin-consent/callback?code=consent-code&state={state}");
+    set_expired(true);
+    let refused = refused_connection(&router, &log, (&uri, &cookie), "could-not-finish").await?;
+    assert_eq!(
+        refused,
+        line(
+            "could-not-finish",
+            "Microsoft answered the admin consent sign-in code exchange with HTTP 401 Unauthorized. It said: invalid_client (AADSTS7000222: The provided client secret keys are expired. Sent: [redacted] [redacted])"
+        )
+    );
+    let again = refused_connection(&router, &log, (&uri, &cookie), "link-invalid").await?;
+    assert_eq!(
+        again,
+        line(
+            "link-invalid",
+            "The connection state is unknown, expired, already used, issued for another flow, or brought back by another browser."
+        )
+    );
+
+    // Connected at last: what Microsoft sends back with a person who signs in.
+    set_expired(false);
+    let (sign_in, cookie) = consent(&router, &headers, &microsoft).await?;
+    let state = query_param(&sign_in, "state").ok_or("no state")?;
+    let uri =
+        format!("/api/microsoft-teams/admin-consent/callback?code=consent-code&state={state}");
+    let connected = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("cookie", cookie.as_str())],
+        None,
+    )
+    .await?;
+    let landed = connected.header("location").ok_or("no redirect")?;
+    assert!(!landed.contains("error="), "{landed}");
+    let sign_in = send(
+        &router,
+        Method::GET,
+        "/api/microsoft-teams/sign-in-url",
+        &headers,
+        None,
+    )
+    .await?;
+    let cookie = binding_cookie(sign_in.header("set-cookie"))?;
+    let sign_in = sign_in.json()?;
+    let sign_in_url = sign_in["authorizationUrl"]
+        .as_str()
+        .ok_or("no authorizationUrl")?;
+    let state = query_param(sign_in_url, "state").ok_or("no state")?;
+    let uri = format!(
+        "/api/microsoft-teams/auth?error=invalid_request&error_description=AADSTS50194%3A%20Not%20a%20multi-tenant%20application.&state={state}"
+    );
+    let refused = refused_connection(&router, &log, (&uri, &cookie), "could-not-finish").await?;
+    assert_eq!(
+        refused,
+        line(
+            "could-not-finish",
+            "The provider answered with an error: invalid_request (AADSTS50194: Not a multi-tenant application.)"
+        )
+    );
+
+    // The list of teams is read for a page: what Microsoft said is in the log alone.
+    set_expired(true);
+    let teams = send(
+        &router,
+        Method::GET,
+        "/api/microsoft-teams/teams",
+        &headers,
+        None,
+    )
+    .await?;
+    assert_eq!(teams.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        teams.json()?["message"],
+        "Microsoft answered the Graph app token request with HTTP 401 Unauthorized."
+    );
+    let lines = log.lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("teams were not read") && line.contains("AADSTS7000222")),
+        "{lines:?}"
     );
     Ok(())
 }

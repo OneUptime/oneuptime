@@ -15,6 +15,39 @@ use ou_http_kit::{
 use ou_sandbox::{DnsLookup, TokioDnsLookup};
 use url::Url;
 
+/// Where Microsoft Teams has its incoming webhooks (`MICROSOFT_TEAMS_WEBHOOK_DOMAINS`): Office's
+/// connectors, the workflows of Teams and Power Automate's triggers, and the last two again in
+/// each of Microsoft's US Government clouds.
+pub const TEAMS_WEBHOOK_DOMAINS: [&str; 8] = [
+    "office.com",
+    "office365.com",
+    "logic.azure.com",
+    "environment.api.powerplatform.com",
+    "logic.azure.us",
+    "environment.api.gov.powerplatform.microsoft.us",
+    "environment.api.high.powerplatform.microsoft.us",
+    "environment.api.appsplatform.us",
+];
+
+/// Whether `raw_url` is an incoming webhook of Microsoft Teams: `https`, on one of
+/// [`TEAMS_WEBHOOK_DOMAINS`] or below it, without a port or a password.
+pub fn is_valid_teams_incoming_webhook_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.host_str().is_some_and(|host| {
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            TEAMS_WEBHOOK_DOMAINS.iter().any(|domain| {
+                host.strip_suffix(*domain)
+                    .is_some_and(|below| below.is_empty() || below.ends_with('.'))
+            })
+        })
+}
+
 /// What a refusal adds for the webhook of somebody who signed up on a status page
 /// (`SIGNED_UP_SUBSCRIBER_PRIVATE_NETWORK_HINT`): the server's settings may allow private
 /// networks and still not apply.
@@ -180,6 +213,38 @@ mod tests {
             Ok(()) => String::new(),
             Err(DbError::BadData(sentence)) => sentence,
             Err(other) => format!("another error: {other}"),
+        }
+    }
+
+    #[test]
+    fn an_incoming_webhook_of_microsoft_teams_may_be_in_any_of_its_clouds() {
+        for webhook in [
+            "https://contoso.webhook.office.com/webhookb2/abc",
+            "https://outlook.office.com/webhook/abc",
+            "https://outlook.office365.com/webhook/abc",
+            "https://prod-01.westus.logic.azure.com/workflows/abc",
+            "https://default.environment.api.powerplatform.com/flows/abc",
+            // GCC, GCC High and DoD.
+            "https://prod-01.usgovtexas.logic.azure.us/workflows/abc",
+            "https://default.environment.api.gov.powerplatform.microsoft.us/flows/abc",
+            "https://default.environment.api.high.powerplatform.microsoft.us/flows/abc",
+            "https://default.environment.api.appsplatform.us/flows/abc",
+            " https://Contoso.Webhook.Office.com./webhookb2/abc ",
+        ] {
+            assert!(is_valid_teams_incoming_webhook_url(webhook), "{webhook}");
+        }
+        for other in [
+            "http://prod-01.usgovtexas.logic.azure.us/workflows/abc",
+            "https://prod-01.usgovtexas.logic.azure.us:8443/workflows/abc",
+            "https://user:pw@prod-01.usgovtexas.logic.azure.us/workflows/abc",
+            "https://notlogic.azure.us/workflows/abc",
+            "https://portal.azure.us/workflows/abc",
+            "https://default.environment.api.appsplatform.us.example.com/flows/abc",
+            "https://flow.appsplatform.us/flows/abc",
+            "mailto:ops@example.com",
+            "not a url",
+        ] {
+            assert!(!is_valid_teams_incoming_webhook_url(other), "{other}");
         }
     }
 
