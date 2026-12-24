@@ -13,6 +13,7 @@
 use crate::data_observability::asset_facts::{data_asset_late_at, metric};
 use crate::data_observability::read_scope::{db, iso, table};
 use chrono::{DateTime, Utc};
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -215,11 +216,12 @@ pub async fn record_feedback(
         )
         .await?;
     }
-    let resolved: Option<Uuid> = sqlx::query_scalar(
+    let resolved: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id" FROM "AlertState"
            WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
-           ORDER BY "order" ASC LIMIT 1"#,
-    )
+           ORDER BY {} LIMIT 1"#,
+        in_list_order("AlertState")
+    )))
     .bind(project_id)
     .fetch_optional(pool)
     .await

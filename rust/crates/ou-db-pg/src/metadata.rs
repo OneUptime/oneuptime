@@ -131,6 +131,17 @@ pub struct ListOrderSpec {
     pub is_numbered_list: bool,
 }
 
+impl ListOrderSpec {
+    /// The columns that say which of two rows at one number is read first, the lowest value first.
+    pub(crate) const fn ties(self) -> &'static [&'static str] {
+        if self.is_numbered_list {
+            &["_id"]
+        } else {
+            &["createdAt", "_id"]
+        }
+    }
+}
+
 pub(super) const SCOPE_PROJECT: &[&str] = &["projectId"];
 pub(super) const SCOPE_STATUS_PAGE: &[&str] = &["statusPageId"];
 pub(super) const SCOPE_CLOUD_COST_VIEW: &[&str] = &["cloudCostViewId"];

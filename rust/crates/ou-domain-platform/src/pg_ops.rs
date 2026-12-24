@@ -16,6 +16,7 @@ use crate::state::{
 };
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::PlanType;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::shift_materializer::materialize_for_schedules;
@@ -1253,13 +1254,14 @@ impl PgPlatformStore {
             });
         }
 
-        let state_rows = sqlx::query(
+        let state_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id", "name", "order", "isScheduledState", "isOngoingState",
                       "isEndedState", "isResolvedState"
                FROM "ScheduledMaintenanceState"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC, "_id" ASC"#,
-        )
+               ORDER BY {}"#,
+            in_list_order("ScheduledMaintenanceState")
+        )))
         .bind(project_uuid)
         .fetch_all(self.pool())
         .await

@@ -7,6 +7,8 @@
 //! number on top. A row without a number comes after every row that has one, and two rows at
 //! one number are read the older first, then by id.
 
+use crate::metadata::list_order_spec;
+use crate::query::SortDirection;
 use chrono::DateTime;
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -149,6 +151,40 @@ pub fn sort_items(items: &[ListOrderItem], sort_order: SortOrder) -> Vec<ListOrd
     let mut sorted = items.to_vec();
     sorted.sort_by(|a, b| compare_items(a, b, sort_order));
     sorted
+}
+
+/// What a query's `ORDER BY` says to read the rows of `table` as its list shows them, its top
+/// first: by number, of two at one number the older first, then by ID, as [`compare_items`] has
+/// them. The five numbered lists go from the number to the ID, as each of them says. The rows of a
+/// table that is no such list come the newest first, as a read that asks for no order gives them.
+pub fn in_list_order(table: &str) -> String {
+    order_by(table, false)
+}
+
+/// [`in_list_order`] from the end of the list up, the last row it shows first: how the least
+/// severe of a project's severities is read.
+pub fn from_end_of_list(table: &str) -> String {
+    order_by(table, true)
+}
+
+fn order_by(table: &str, from_end: bool) -> String {
+    let (first, ties) = match list_order_spec(table) {
+        Some(spec) => ((spec.column, SortDirection::of_list(spec)), spec.ties()),
+        None => (("createdAt", SortDirection::Desc), &["_id"][..]),
+    };
+    let ties = ties.iter().map(|column| (*column, SortDirection::Asc));
+    let columns: Vec<String> = std::iter::once(first)
+        .chain(ties)
+        .map(|(column, direction)| {
+            let direction = if from_end {
+                direction.reversed()
+            } else {
+                direction
+            };
+            format!("\"{column}\" {}", direction.as_sql())
+        })
+        .collect();
+    columns.join(", ")
 }
 
 /// Node's `needsListOrderNormalization`: whether any row lacks a number or two

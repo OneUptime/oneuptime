@@ -27,6 +27,7 @@ use crate::data_observability::record_monitor::{
     left_as_it_is, make_monitor, LiveMonitor, MonitorTexts, NewMonitor, RecordSays,
 };
 use crate::security_data_hooks::data_product::DEFAULT_SLA_TARGET_PERCENTAGE;
+use ou_db_pg::list_order::{from_end_of_list, in_list_order};
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgService, UpdateBy};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -145,49 +146,28 @@ pub fn build_data_product_monitor_steps(
 /// `readSeed`: the project's first operational status, its least serious degraded one (else its
 /// first offline one), and its least severe incident and alert severities.
 pub async fn read_product_seed(pool: &PgPool, project_id: Uuid) -> Result<ProductSeed, DbError> {
-    let first = |sql: &'static str| async move {
-        sqlx::query_scalar::<_, Uuid>(sql)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(db)
+    let first = |table: &'static str, which: &'static str, order: String| async move {
+        sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id" FROM "{table}"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL{which}
+               ORDER BY {order} LIMIT 1"#
+        )))
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)
     };
-    let online = first(
-        r#"SELECT "_id" FROM "MonitorStatus"
-           WHERE "projectId" = $1 AND "isOperationalState" = true AND "deletedAt" IS NULL
-           ORDER BY "priority" ASC, "createdAt" ASC LIMIT 1"#,
-    )
-    .await?;
-    let degraded = match first(
-        r#"SELECT "_id" FROM "MonitorStatus"
-           WHERE "projectId" = $1 AND "isOperationalState" = false AND "isOfflineState" = false
-             AND "deletedAt" IS NULL
-           ORDER BY "priority" ASC, "createdAt" ASC LIMIT 1"#,
-    )
-    .await?
-    {
+    let status = |which| first("MonitorStatus", which, in_list_order("MonitorStatus"));
+    let least_severe = |table| first(table, "", from_end_of_list(table));
+    let online = status(r#" AND "isOperationalState" = true"#).await?;
+    let degraded =
+        status(r#" AND "isOperationalState" = false AND "isOfflineState" = false"#).await?;
+    let degraded = match degraded {
         Some(degraded) => Some(degraded),
-        None => {
-            first(
-                r#"SELECT "_id" FROM "MonitorStatus"
-                   WHERE "projectId" = $1 AND "isOfflineState" = true AND "deletedAt" IS NULL
-                   ORDER BY "priority" ASC, "createdAt" ASC LIMIT 1"#,
-            )
-            .await?
-        }
+        None => status(r#" AND "isOfflineState" = true"#).await?,
     };
-    let incident_severity = first(
-        r#"SELECT "_id" FROM "IncidentSeverity"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" DESC LIMIT 1"#,
-    )
-    .await?;
-    let alert_severity = first(
-        r#"SELECT "_id" FROM "AlertSeverity"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" DESC LIMIT 1"#,
-    )
-    .await?;
+    let incident_severity = least_severe("IncidentSeverity").await?;
+    let alert_severity = least_severe("AlertSeverity").await?;
     match (online, degraded, incident_severity, alert_severity) {
         (Some(online), Some(degraded), Some(incident), Some(alert)) => Ok(ProductSeed {
             online_monitor_status_id: online.to_string(),

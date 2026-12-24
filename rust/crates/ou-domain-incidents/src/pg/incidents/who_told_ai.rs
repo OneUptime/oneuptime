@@ -2,6 +2,7 @@
 
 use super::rows::*;
 use super::*;
+use ou_db_pg::list_order::in_list_order;
 
 impl PgIncidentsStore {
     /// Lists the project's resources across Node's 18 resource tables, as the server: for the
@@ -237,20 +238,22 @@ impl PgIncidentsStore {
         let Some(pid) = uuid_of(project_id) else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let incident_rows: Vec<(Uuid, String)> = sqlx::query_as(
+        let incident_rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id", "name" FROM "IncidentSeverity"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC, "name" ASC"#,
-        )
+               ORDER BY {}"#,
+            in_list_order("IncidentSeverity")
+        )))
         .bind(pid)
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
-        let alert_rows: Vec<(Uuid, String)> = sqlx::query_as(
+        let alert_rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id", "name" FROM "AlertSeverity"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC, "name" ASC"#,
-        )
+               ORDER BY {}"#,
+            in_list_order("AlertSeverity")
+        )))
         .bind(pid)
         .fetch_all(&self.pool)
         .await

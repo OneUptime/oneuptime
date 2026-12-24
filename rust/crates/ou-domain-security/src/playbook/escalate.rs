@@ -13,6 +13,7 @@
 use super::actions::{said, Outcome, StepContext};
 use super::engine::{ai_name, Run, EVENT_NOTIFICATION};
 use chrono::{DateTime, Utc};
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::{find_table, InteractionProps};
 use ou_domain_platform::security_case_incident_links::{
     apply_linked_resources, declare_incident_for_case, read_case_incident_links,
@@ -264,11 +265,12 @@ impl StepContext<'_> {
     /// itself once it is set up (`createAlert`): of the project's first alert severity that is not
     /// archived. The alert's label, or why nobody was paged.
     async fn open_alert_naming(&self, policy_id: Uuid) -> Result<Result<String, String>, String> {
-        let severity: Option<Uuid> = sqlx::query_scalar(
+        let severity: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id" FROM "AlertSeverity"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", FALSE) = FALSE
-               ORDER BY "order" ASC LIMIT 1"#,
-        )
+               ORDER BY {} LIMIT 1"#,
+            in_list_order("AlertSeverity")
+        )))
         .bind(self.case.project_id)
         .fetch_optional(&self.deps.pool)
         .await

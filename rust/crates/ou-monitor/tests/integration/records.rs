@@ -675,9 +675,9 @@ fn tells_resolved_states_apart_as_node_does() -> TestResult {
         );
         assert_eq!(states.resolved.as_deref(), node_resolved_state(scenario));
     }
-    // Node's order: by number, a state without one after those with one,
-    // then by id. The first state flagged resolved is the resolved state,
-    // and every state after it is resolved too.
+    // By number, a state without one after those with one, and of two at one number
+    // the one the list has first. The first state flagged resolved is the resolved
+    // state, and every state after it is resolved too.
     let row = |id: &str, order: Option<f64>, is_resolved: bool| StateRow {
         id: id.to_string(),
         order,
@@ -693,7 +693,7 @@ fn tells_resolved_states_apart_as_node_does() -> TestResult {
         row("e", Some(3.0), false),
         row("", Some(0.0), false),
     ]);
-    assert_eq!(states.resolved.as_deref(), Some("a"));
+    assert_eq!(states.resolved.as_deref(), Some("b"));
     assert_eq!(states.unresolved, ["c", "d"]);
     // A resolved state without an order makes no other state resolved.
     let states = ProjectStates::of(&[row("r", None, true), row("s", Some(9.0), false)]);

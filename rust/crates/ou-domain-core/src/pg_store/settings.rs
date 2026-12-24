@@ -29,8 +29,9 @@ use crate::DomainError;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_config::each_once;
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::stored_files::{hold_for_files, size_of_files, COPIES_WHILE_SENT};
-use ou_db_pg::{list_order_spec, InteractionProps, CUSTOM_FIELD_RECORD_KINDS};
+use ou_db_pg::{InteractionProps, CUSTOM_FIELD_RECORD_KINDS};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -294,19 +295,7 @@ impl PgCoreStore {
     ) -> Result<Vec<CustomFieldCopier>, DomainError> {
         let mut copiers = Vec::new();
         for (resource, table) in MAPPING_TARGETS {
-            let order = match list_order_spec(table) {
-                Some(spec) => format!(
-                    r#""{}" {}{}, "_id" ASC"#,
-                    spec.column,
-                    if spec.descending { "DESC" } else { "ASC" },
-                    if spec.is_numbered_list {
-                        ""
-                    } else {
-                        r#", "createdAt" ASC"#
-                    }
-                ),
-                None => r#""createdAt" DESC, "_id" ASC"#.to_string(),
-            };
+            let order = in_list_order(table);
             let names: Vec<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT "name" FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL
                    AND "mapFromResourceType" = 'Monitor' AND "mapFromCustomFieldName" = $2

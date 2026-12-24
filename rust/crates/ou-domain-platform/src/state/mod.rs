@@ -2169,7 +2169,7 @@ mod tests {
             .read_content(&ContentRead {
                 selection: &crate::status_page_content::PAGE_ANNOUNCEMENT_SETTINGS,
                 filters: Vec::new(),
-                order: &[],
+                order: crate::node_rows::ReadOrder::AsListed,
                 limit: Some(1),
             })
             .await;

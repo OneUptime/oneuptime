@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;
 use ou_db_pg::{find_table, relation_id, CreateBy, DbError, InteractionProps, PgService};
 use ou_model_hooks::dashboard::TEMPLATE_KEY;
@@ -284,14 +285,15 @@ async fn create_dashboard(maker: &Maker<'_>, pool: &PgPool, project_id: Uuid) ->
 }
 
 async fn read_alert_seeds(pool: &PgPool, project_id: Uuid) -> Option<AlertSeeds> {
-    let statuses = sqlx::query(
+    let statuses = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         SELECT "_id", "isOperationalState", "isOfflineState"
         FROM "MonitorStatus"
         WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", false) = false
-        ORDER BY "priority" ASC
+        ORDER BY {}
         "#,
-    )
+        in_list_order("MonitorStatus")
+    )))
     .bind(project_id)
     .fetch_all(pool)
     .await
@@ -316,14 +318,15 @@ async fn read_alert_seeds(pool: &PgPool, project_id: Uuid) -> Option<AlertSeeds>
     let offline_status_id = offline?;
     let degraded_status_id = degraded.unwrap_or(offline_status_id);
 
-    let alert_severities: Vec<Uuid> = sqlx::query_scalar(
+    let alert_severities: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"
         SELECT "_id"
         FROM "AlertSeverity"
         WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", false) = false
-        ORDER BY "order" ASC
+        ORDER BY {}
         "#,
-    )
+        in_list_order("AlertSeverity")
+    )))
     .bind(project_id)
     .fetch_all(pool)
     .await

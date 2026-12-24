@@ -3,6 +3,7 @@
 use super::*;
 use crate::readiness::RuleMethod;
 use crate::who_is_told::people::read_fallback_picks;
+use ou_db_pg::list_order::in_list_order;
 
 /// The columns of a rule that name what it goes to, each with its channel.
 const RULE_METHOD_COLUMNS: [(&str, &str); 11] = [
@@ -1060,23 +1061,26 @@ impl PgOnCallStore {
             };
 
         // 6. Severities for the coverage grid.
-        let incident_severities: Vec<(Uuid, String)> = sqlx::query_as(
-            r#"SELECT "_id", "name"
+        let incident_severities: Vec<(Uuid, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "_id", "name"
                FROM "IncidentSeverity"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND NOT "isArchived"
-               ORDER BY "order", "_id""#,
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
+               ORDER BY {}"#,
+                in_list_order("IncidentSeverity")
+            )))
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
 
-        let alert_severities: Vec<(Uuid, String)> = sqlx::query_as(
+        let alert_severities: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id", "name"
                FROM "AlertSeverity"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND NOT "isArchived"
-               ORDER BY "order", "_id""#,
-        )
+               ORDER BY {}"#,
+            in_list_order("AlertSeverity")
+        )))
         .bind(project_id)
         .fetch_all(&self.pool)
         .await

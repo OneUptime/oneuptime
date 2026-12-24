@@ -316,37 +316,22 @@ pub async fn read_project_seed_or(
     project_id: Uuid,
     missing: &str,
 ) -> Result<ProjectSeed, DbError> {
-    let first = |sql: &'static str| async move {
-        sqlx::query_scalar::<_, Uuid>(sql)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(db)
+    let first = |table: &'static str, which: &'static str| async move {
+        sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id" FROM "{table}"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL{which}
+               ORDER BY {} LIMIT 1"#,
+            ou_db_pg::list_order::in_list_order(table)
+        )))
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)
     };
-    let online = first(
-        r#"SELECT "_id" FROM "MonitorStatus"
-           WHERE "projectId" = $1 AND "isOperationalState" = true AND "deletedAt" IS NULL
-           ORDER BY "priority" ASC, "createdAt" ASC LIMIT 1"#,
-    )
-    .await?;
-    let offline = first(
-        r#"SELECT "_id" FROM "MonitorStatus"
-           WHERE "projectId" = $1 AND "isOfflineState" = true AND "deletedAt" IS NULL
-           ORDER BY "priority" ASC, "createdAt" ASC LIMIT 1"#,
-    )
-    .await?;
-    let incident_severity = first(
-        r#"SELECT "_id" FROM "IncidentSeverity"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC LIMIT 1"#,
-    )
-    .await?;
-    let alert_severity = first(
-        r#"SELECT "_id" FROM "AlertSeverity"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC LIMIT 1"#,
-    )
-    .await?;
+    let online = first("MonitorStatus", r#" AND "isOperationalState" = true"#).await?;
+    let offline = first("MonitorStatus", r#" AND "isOfflineState" = true"#).await?;
+    let incident_severity = first("IncidentSeverity", "").await?;
+    let alert_severity = first("AlertSeverity", "").await?;
     match (online, offline, incident_severity, alert_severity) {
         (Some(online), Some(offline), Some(incident), Some(alert)) => Ok(ProjectSeed {
             online_monitor_status_id: online.to_string(),

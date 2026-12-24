@@ -19,6 +19,7 @@ use ou_db_ch::{
     format_clickhouse_datetime64, to_array_text, wire_value_to_f64, ChParamType, ClickHouseClient,
     QuerySettings, Statement, StatementGenerator, TimeoutOverflowMode,
 };
+use ou_db_pg::list_order::{from_end_of_list, in_list_order};
 use ou_schema_ir::find_ch_table;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -254,28 +255,10 @@ impl PgPlatformStore {
                 let (most, least) = if let Some(pair) = extreme_cache.get(&project_uuid) {
                     *pair
                 } else {
-                    let most: Option<Uuid> = sqlx::query_scalar(
-                        r#"SELECT "_id" FROM "AlertSeverity"
-                           WHERE "projectId" = $1
-                             AND "deletedAt" IS NULL
-                             AND COALESCE("isArchived", FALSE) = FALSE
-                           ORDER BY "order" ASC NULLS LAST, "_id" ASC LIMIT 1"#,
-                    )
-                    .bind(project_uuid)
-                    .fetch_optional(self.pool())
-                    .await
-                    .map_err(failed)?;
-                    let least: Option<Uuid> = sqlx::query_scalar(
-                        r#"SELECT "_id" FROM "AlertSeverity"
-                           WHERE "projectId" = $1
-                             AND "deletedAt" IS NULL
-                             AND COALESCE("isArchived", FALSE) = FALSE
-                           ORDER BY "order" DESC NULLS LAST, "_id" DESC LIMIT 1"#,
-                    )
-                    .bind(project_uuid)
-                    .fetch_optional(self.pool())
-                    .await
-                    .map_err(failed)?;
+                    let most = first_severity(self.pool(), project_uuid, in_list_order).await;
+                    let most = most.map_err(failed)?;
+                    let least = first_severity(self.pool(), project_uuid, from_end_of_list).await;
+                    let least = least.map_err(failed)?;
                     extreme_cache.insert(project_uuid, (most, least));
                     (most, least)
                 };
@@ -330,28 +313,12 @@ impl PgPlatformStore {
                 )));
             };
             let alert_severity_id: Option<Uuid> = match rule.alert_severity.trim() {
-                "MostSevere" => sqlx::query_scalar(
-                    r#"SELECT "_id" FROM "AlertSeverity"
-                       WHERE "projectId" = $1
-                         AND "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                       ORDER BY "order" ASC NULLS LAST, "_id" ASC LIMIT 1"#,
-                )
-                .bind(project_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(failed)?,
-                "LeastSevere" => sqlx::query_scalar(
-                    r#"SELECT "_id" FROM "AlertSeverity"
-                       WHERE "projectId" = $1
-                         AND "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                       ORDER BY "order" DESC NULLS LAST, "_id" DESC LIMIT 1"#,
-                )
-                .bind(project_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(failed)?,
+                "MostSevere" => first_severity(&mut *tx, project_id, in_list_order)
+                    .await
+                    .map_err(failed)?,
+                "LeastSevere" => first_severity(&mut *tx, project_id, from_end_of_list)
+                    .await
+                    .map_err(failed)?,
                 other => {
                     if let Some(sev_uuid) = id_of(other) {
                         sqlx::query_scalar(
@@ -572,6 +539,24 @@ pub(crate) async fn measure_live_event_release_check(
         total_request_count: Some(total_count),
         measured_seconds: None,
     })
+}
+
+/// The first of a project's alert severities that are not archived, in `order` of their list: its
+/// most severe one, or from the end of the list its least severe.
+async fn first_severity(
+    executor: impl sqlx::PgExecutor<'_>,
+    project_id: Uuid,
+    order: fn(&str) -> String,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id" FROM "AlertSeverity"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", FALSE) = FALSE
+           ORDER BY {} LIMIT 1"#,
+        order("AlertSeverity")
+    )))
+    .bind(project_id)
+    .fetch_optional(executor)
+    .await
 }
 
 fn map_live_ch_error(project_id: &str, slo_id: &str, err: String) -> PlatformError {
