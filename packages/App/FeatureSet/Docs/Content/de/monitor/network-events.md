@@ -96,7 +96,7 @@ Jedes Ereignis trägt außerdem:
 Jede Sonde lauscht auf Port 5140 auf Syslog, über UDP und über TCP. Über TCP ist eine Nachricht eine Zeile, oder ihr geht ihre Länge voraus, wie RFC 6587 es beschreibt. Die Sonde leitet alle paar Sekunden an OneUptime weiter, was sie hört, und OneUptime ordnet jede Nachricht einem Gerät anhand der Adresse zu, von der sie kam:
 
 1. einem Gerät, das die Sonde abfragt und dessen Hostname diese Adresse ist (oder zu ihr auflöst) oder das sie auf seiner Seite **Einstellungen** unter **Weitere Adressen** führt;
-2. auf Ihrer eigenen (benutzerdefinierten) Sonde jedem Gerät im Projekt mit dieser Adresse oder mit dem Hostnamen, den die Nachricht trägt, wenn genau ein Gerät diesen Namen hat;
+2. auf Ihrer eigenen (benutzerdefinierten) Sonde jedem Gerät im Projekt mit dieser Adresse (nummerieren Standorte ihre Netze gleich, nur einem an einem Standort, an dem die Sonde Geräte abfragt oder Standardsonde ist) oder mit dem Hostnamen, den die Nachricht trägt, wenn genau ein Gerät diesen Namen hat;
 3. andernfalls wird die Nachricht auf Ihrer eigenen Sonde für die Ereignisseite des Netzwerks unter **Sendet Syslog oder SNMP-Traps, noch kein Gerät** aufbewahrt, bis Sie sagen, zu welchem Gerät sie gehört. Eine globale Sonde verwirft sie.
 
 Eine Zeile von einer unbekannten Adresse, die keine Syslog-Priorität hat und kein Ereignis ist, gilt als Rauschen und wird verworfen.
