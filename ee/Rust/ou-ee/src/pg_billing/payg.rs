@@ -7,7 +7,8 @@ use crate::billing::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, Utc};
-use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_cache::CacheBackend;
+use ou_telemetry::forget_billing_answer;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -131,21 +132,10 @@ impl PgPayAsYouGoService {
             .unwrap_or(0)
     }
 
-    /// Invalidates cached pay-as-you-go answers for `project_id` by bumping the generation
-    /// counter and deleting the verdict key (never throws).
+    /// Has every server work out again whether `project_id` may use what is billed by usage
+    /// (never fails).
     pub async fn invalidate(&self, project_id: Uuid) {
-        let Some(cache) = self.cache.as_ref() else {
-            return;
-        };
-        let gen_key = Self::generation_key(project_id);
-        let ttl = Duration::from_secs(ADMISSION_GENERATION_TTL_SECS);
-        if let Some(valkey) = cache.as_valkey() {
-            let _ = valkey.increment_by_with_expiry(&gen_key, 1, ttl).await;
-        } else {
-            let next = self.read_generation(project_id).await.saturating_add(1);
-            let _ = cache.set(&gen_key, next.to_string(), ttl).await;
-        }
-        let _ = cache.delete(&Self::verdict_key(project_id)).await;
+        forget_billing_answer(self.cache.as_deref(), &project_id.to_string()).await;
     }
 
     /// Compare-and-sets `Project.paymentProviderHasPaymentMethod` and
@@ -247,6 +237,8 @@ impl PgPayAsYouGoService {
         Ok(verdict)
     }
 
+    /// `checkPaymentAuthorization`, in the same order as the telemetry's own check
+    /// ([`ou_telemetry::PgBillingProjectAdmission`]), which reads what this one leaves in Valkey.
     async fn compute_verdict(
         &self,
         project_id: Uuid,
@@ -281,7 +273,7 @@ impl PgPayAsYouGoService {
         let Some((
             plan_id,
             customer_id,
-            _sub_status,
+            subscription_status,
             kept_has_pm,
             kept_read_at,
             billing_marketplace,
@@ -291,10 +283,6 @@ impl PgPayAsYouGoService {
         else {
             return Ok(PaygVerdict::None);
         };
-
-        if billing_marketplace.is_some() {
-            return Ok(PaygVerdict::Marketplace);
-        }
 
         if let (Some(rid), Some(_)) = (reseller_id, reseller_plan_id) {
             let redeemed: Option<Uuid> = sqlx::query_scalar(
@@ -313,12 +301,25 @@ impl PgPayAsYouGoService {
             }
         }
 
-        if let Some(pid_str) = plan_id.as_deref().filter(|s| !s.is_empty()) {
-            if let Some(plan) = self.plans.by_id(pid_str) {
-                if !self.plans.is_free_plan(pid_str) && plan.name() != "Free" {
-                    return Ok(PaygVerdict::PaidPlan);
-                }
-            }
+        // The marketplace bills the usage for as long as the purchase is in force, whatever the
+        // project's plan: one that is suspended or ended pays for nothing.
+        if billing_marketplace.is_some_and(|marketplace| !marketplace.is_empty()) {
+            let in_force =
+                subscription_status.is_some_and(|status| is_subscription_status_active(&status));
+            return Ok(if in_force {
+                PaygVerdict::Marketplace
+            } else {
+                PaygVerdict::None
+            });
+        }
+
+        // A plan this server does not sell pays for nothing, whatever card is on file.
+        let plan_id = plan_id.filter(|id| !id.is_empty());
+        let plan = plan_id.as_deref().and_then(|id| self.plans.by_id(id));
+        match plan.map(|plan| plan.name()) {
+            None => return Ok(PaygVerdict::None),
+            Some("Free") => {}
+            Some(_) => return Ok(PaygVerdict::PaidPlan),
         }
 
         if trust_kept_payment_method {

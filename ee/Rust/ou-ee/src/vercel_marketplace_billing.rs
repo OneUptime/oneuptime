@@ -1358,6 +1358,7 @@ mod tests {
     use super::*;
     use crate::cloud_marketplace_adapters::CloudMarketplaceAdapters;
     use crate::marketplace::CloudMarketplaceKind;
+    use crate::plan_change_notices::SubscriptionNotices;
     use ou_cache::redis_semaphore::Semaphore;
     use ou_cache::LocalCacheBackend;
 
@@ -1652,6 +1653,7 @@ mod tests {
                 plans: &plans,
                 semaphore: &semaphore,
                 cache: &cache,
+                notices: &SubscriptionNotices::default(),
             },
             api: &api,
             encryption_secret: "the-secret",
@@ -1668,6 +1670,7 @@ mod tests {
         plans: SubscriptionPlans,
         semaphore: Semaphore,
         cache: LocalCacheBackend,
+        notices: SubscriptionNotices,
         api: VercelMarketplaceApi,
     }
 
@@ -1679,6 +1682,7 @@ mod tests {
                 plans,
                 semaphore,
                 cache: LocalCacheBackend::new(8),
+                notices: SubscriptionNotices::default(),
                 api: VercelMarketplaceApi::new(reqwest::Client::new()),
             }
         }
@@ -1699,6 +1703,7 @@ mod tests {
                     plans: &self.plans,
                     semaphore: &self.semaphore,
                     cache: &self.cache,
+                    notices: &self.notices,
                 },
                 api: &self.api,
                 encryption_secret: "secret",

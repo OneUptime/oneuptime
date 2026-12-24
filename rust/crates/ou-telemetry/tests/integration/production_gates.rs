@@ -19,7 +19,7 @@ use ou_billing::{
     NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, ValkeyCacheBackend};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, WalConfig};
 use ou_jobs::{EnqueueJob, PgJobQueue};
@@ -28,7 +28,7 @@ use ou_telemetry::auth::{
     RpmDecision, HEADER_ONEUPTIME_TOKEN,
 };
 use ou_telemetry::billing_admission::{
-    shared_generation_key, shared_verdict_key, PgBillingProjectAdmission,
+    forget_billing_answer, shared_generation_key, shared_verdict_key, PgBillingProjectAdmission,
 };
 use ou_telemetry::budget_gate::{
     budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day, PgValkeyBudgetGate,
@@ -45,9 +45,13 @@ use ou_telemetry::valkey_gates::{
 };
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY;
+use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::PgPool;
+use std::fmt;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -115,11 +119,21 @@ fn sample_plans() -> SubscriptionPlans {
     ])
 }
 
-#[derive(Debug)]
+/// What happens while the payment provider is being asked.
+type Meanwhile = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 struct MockBillingProvider {
     has_methods: AtomicBool,
     fail_unavailable: AtomicBool,
     calls: AtomicUsize,
+    meanwhile: Mutex<Option<Meanwhile>>,
+}
+
+impl fmt::Debug for MockBillingProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MockBillingProvider")
+            .finish_non_exhaustive()
+    }
 }
 
 impl MockBillingProvider {
@@ -128,6 +142,7 @@ impl MockBillingProvider {
             has_methods: AtomicBool::new(has_methods),
             fail_unavailable: AtomicBool::new(false),
             calls: AtomicUsize::new(0),
+            meanwhile: Mutex::new(None),
         }
     }
 }
@@ -213,7 +228,12 @@ impl BillingProvider for MockBillingProvider {
                 "Stripe API temporarily unavailable".to_string(),
             ));
         }
-        Ok(self.has_methods.load(Ordering::SeqCst))
+        let answer = self.has_methods.load(Ordering::SeqCst);
+        let meanwhile = self.meanwhile.lock().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile.await;
+        }
+        Ok(answer)
     }
     async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
         Err(BillingError::NotEnabled)
@@ -827,7 +847,7 @@ async fn pg_billing_project_admission_enforces_payg_rules() -> TestResult {
 
     // Adding a card and invalidating makes the provider check succeed and cache true in PG + Valkey.
     provider.has_methods.store(true, Ordering::SeqCst);
-    on.invalidate(&free_no_card.to_string()).await;
+    forget_billing_answer(Some(cache.as_ref()), &free_no_card.to_string()).await;
     // Also clear kept payment method readAt so live check runs.
     sqlx::query(
         r#"UPDATE "Project" SET "paymentProviderPaymentMethodReadAt" = NULL WHERE "_id" = $1"#,
@@ -872,7 +892,7 @@ async fn pg_billing_project_admission_enforces_payg_rules() -> TestResult {
     .bind(mkt)
     .execute(&pool)
     .await?;
-    on.invalidate(&mkt.to_string()).await;
+    forget_billing_answer(Some(cache.as_ref()), &mkt.to_string()).await;
     assert!(matches!(
         on.require(&mkt.to_string()).await,
         Err(IngestionKeyError::PaymentRequired(_))
@@ -939,6 +959,115 @@ async fn pg_billing_project_admission_enforces_payg_rules() -> TestResult {
         let _ = cache.delete(&shared_verdict_key(&s)).await;
         let _ = cache.delete(&shared_generation_key(&s)).await;
     }
+    Ok(())
+}
+
+/// A cache nothing reaches.
+struct OutOfReach;
+
+#[async_trait]
+impl CacheBackend for OutOfReach {
+    async fn get(&self, _: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("out of reach".to_string()))
+    }
+    async fn set(&self, _: &str, _: String, _: Duration) -> Result<(), CacheError> {
+        Err(CacheError::Backend("out of reach".to_string()))
+    }
+    async fn delete(&self, _: &str) -> Result<(), CacheError> {
+        Err(CacheError::Backend("out of reach".to_string()))
+    }
+}
+
+/// A marketplace suspends a purchase. Every surface of a server has a gate of its own for the
+/// telemetry it takes in: none of them believes from then on what it answered a moment ago, with
+/// Valkey, without it, and while it is out of reach.
+#[tokio::test]
+async fn every_gate_of_a_server_forgets_a_project_at_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = ou_testkit::or_skip!(valkey_backend().await?);
+    let local: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let caches = [
+        Some(valkey as Arc<dyn CacheBackend>),
+        Some(local),
+        Some(Arc::new(OutOfReach) as Arc<dyn CacheBackend>),
+        None,
+    ];
+    for cache in caches {
+        let project = insert_project(&pool).await?;
+        let status = |status: &'static str| {
+            sqlx::query(
+                r#"UPDATE "Project" SET "billingMarketplace" = 'AWS',
+                       "paymentProviderSubscriptionStatus" = $2 WHERE "_id" = $1"#,
+            )
+            .bind(project)
+            .bind(status)
+            .execute(&pool)
+        };
+        status("active").await?;
+        // None of them asks again on its own: their clock stands still.
+        let clock = ManualClock::new();
+        let gate = || {
+            let (plans, cache) = (sample_plans(), cache.clone());
+            PgBillingProjectAdmission::new(pool.clone(), true, plans, None, cache, clock.clone())
+        };
+        let gates = [gate(), gate()];
+        let project = project.to_string();
+        for gate in &gates {
+            assert!(gate.can_use_pay_as_you_go(&project).await?);
+        }
+        status("unpaid").await?;
+        for gate in &gates {
+            assert!(gate.can_use_pay_as_you_go(&project).await?);
+        }
+        forget_billing_answer(cache.as_deref(), &project.to_uppercase()).await;
+        for gate in &gates {
+            assert!(!gate.can_use_pay_as_you_go(&project).await?);
+        }
+    }
+    Ok(())
+}
+
+/// The card is removed while the payment provider is still being asked for it: the answer from
+/// before is given to who asked, and to nobody after.
+#[tokio::test]
+async fn an_answer_that_changed_while_it_was_worked_out_is_not_remembered() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let project = insert_project(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_free_m',
+               "paymentProviderCustomerId" = 'cus_1' WHERE "_id" = $1"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let provider = Arc::new(MockBillingProvider::new(true));
+    let (webhook_pool, webhook_cache) = (pool.clone(), Arc::clone(&cache));
+    *provider.meanwhile.lock() = Some(Box::pin(async move {
+        // Its webhook keeps what a later read said, and tells every server.
+        let kept = sqlx::query(
+            r#"UPDATE "Project" SET "paymentProviderHasPaymentMethod" = false,
+                   "paymentProviderPaymentMethodReadAt" = NOW() + INTERVAL '1 minute'
+               WHERE "_id" = $1"#,
+        )
+        .bind(project)
+        .execute(&webhook_pool)
+        .await;
+        assert!(kept.is_ok(), "{kept:?}");
+        forget_billing_answer(Some(webhook_cache.as_ref()), &project.to_string()).await;
+    }));
+    let settings = BillingSettings::new(true, "sk_test_mock", "");
+    let gate = PgBillingProjectAdmission::new(
+        pool,
+        true,
+        sample_plans(),
+        Some(Arc::new(BillingService::new(settings, Some(provider)))),
+        Some(cache),
+        ManualClock::new(),
+    );
+    let project = project.to_string();
+    assert!(gate.can_use_pay_as_you_go(&project).await?);
+    assert!(!gate.can_use_pay_as_you_go(&project).await?);
     Ok(())
 }
 
