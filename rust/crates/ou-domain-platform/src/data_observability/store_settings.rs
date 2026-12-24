@@ -40,7 +40,7 @@ use chrono::{DateTime, Utc};
 use ou_database_agent::js::{is_js_uuid, utf16_len};
 use ou_database_agent::work::{database_agent_engine_of_system, is_database_agent_database_name};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
-use ou_db_pg::{DatabaseRequestType, DbError, DeleteBy, InteractionProps, PgService};
+use ou_db_pg::{DbError, DeleteBy, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -243,26 +243,12 @@ impl StoreDesk<'_> {
         InteractionProps::root()
     }
 
-    /// What OneUptime writes of a store itself.
+    /// What OneUptime writes of a store itself, for the caller, who the audit log says changed it.
     async fn write_columns(&self, id: Uuid, data: Map<String, Value>) -> Result<(), DbError> {
+        let store = (id, self.project_id);
         self.service
-            .update_columns_by_id_without_hooks(table("DataStore")?, id, data)
+            .update_columns_as_change_by(table("DataStore")?, store, data, &[], self.props)
             .await?;
-        Ok(())
-    }
-
-    /// Written round the hooks, or as OneUptime, so recorded here: who changed the store, or
-    /// deleted it.
-    async fn record(&self, op: DatabaseRequestType, id: Uuid) -> Result<(), DbError> {
-        self.service
-            .record_in_audit_log(
-                table("DataStore")?,
-                op,
-                &id.to_string(),
-                Some(&self.project_id.to_string()),
-                self.props,
-            )
-            .await;
         Ok(())
     }
 
@@ -736,7 +722,6 @@ impl StoreDesk<'_> {
         }
         own.extend(shared);
         self.write_columns(id, own).await?;
-        self.record(DatabaseRequestType::Update, id).await?;
         // OneUptime's workers read it now; a probe or a Database Agent at its next poll.
         if read_next_by == Some(Collector::OneUptime) && store.is_watched {
             self.collect_now(id).await;
@@ -751,6 +736,9 @@ impl StoreDesk<'_> {
             return Err(not_permitted());
         }
         let store = self.store(id).await?;
+        let stores = table("DataStore")?;
+        let told: &'static [&'static str] = &["isTableHealthEnabled", "tableHealthRemovedAt"];
+        let before = self.service.row_for_audit_log(stores, store.id, told).await;
         // Stopped first, so no collection writes a table back while its tables go.
         let mut stopped = query([
             ("isTableHealthEnabled", json!(false)),
@@ -771,7 +759,9 @@ impl StoreDesk<'_> {
         ] {
             stopped.insert(column.to_string(), Value::Null);
         }
-        self.write_columns(store.id, stopped).await?;
+        self.service
+            .update_columns_by_id_without_hooks(stores, store.id, stopped)
+            .await?;
         // Its tables take their checks, history, lineage and alerts' causes with them.
         for of_the_store in ["DataAsset", "DataAlert", "DataWarehouseJob"] {
             loop {
@@ -788,7 +778,16 @@ impl StoreDesk<'_> {
                 }
             }
         }
-        self.record(DatabaseRequestType::Update, store.id).await
+        self.service
+            .record_change_since(
+                stores,
+                (store.id, self.project_id),
+                before,
+                told,
+                self.props,
+            )
+            .await;
+        Ok(())
     }
 
     /// Deletes the database from OneUptime (`delete`). Data Observability's to delete when Data
@@ -811,11 +810,18 @@ impl StoreDesk<'_> {
             return Ok(());
         }
         // The store is Data Security's record, and this one Data Observability's to delete: so
-        // deleted as OneUptime, and recorded as the caller's.
+        // deleted as OneUptime, and recorded as the caller's, with what it held.
+        let held = self
+            .service
+            .rows_before_delete(stores, &[id], self.props)
+            .await?;
         self.service
             .delete_one_by_id(stores, id, false, &self.root())
             .await?;
-        self.record(DatabaseRequestType::Delete, id).await
+        self.service
+            .record_deletes_in_audit_log(stores, &[id], held, self.props)
+            .await;
+        Ok(())
     }
 
     /// Connects a database: a new store, or the connection of one the project already knows of
@@ -1018,7 +1024,6 @@ impl StoreDesk<'_> {
             data.insert("nextTableHealthCollectionAt".to_string(), Value::Null);
         }
         self.write_columns(id, data).await?;
-        self.record(DatabaseRequestType::Update, id).await?;
         Ok(paths.is_null().then_some(bucket))
     }
 }

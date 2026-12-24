@@ -74,22 +74,6 @@ impl PgService {
         rt.decide_before_delete(table, &rows, props).await
     }
 
-    /// Tells the audit log of a write made round a table's hooks - labels a rule added to a
-    /// record, a page's own change of one (Node's `AuditLogService.recordUpdate` and
-    /// `recordDelete`, which such a write calls itself) - as a write of the record by `props`.
-    /// Like every audit entry, it never fails what it records.
-    pub async fn record_in_audit_log(
-        &self,
-        table: &PgTableDescriptor,
-        op: DatabaseRequestType,
-        record_id: &str,
-        project_id: Option<&str>,
-        props: &InteractionProps,
-    ) {
-        self.emit_audit(table, op, record_id, project_id.map(str::to_string), props)
-            .await;
-    }
-
     /// Each rule a delete switched off or noted, in its audit log: changed by whoever made the
     /// delete, in the rule's own project (`RuleEmptiedLimits.recordInAuditTrail`).
     pub(super) async fn record_rules_switched_off(
@@ -133,26 +117,6 @@ impl PgService {
             )
             .await;
         }
-    }
-
-    /// The audit log's entry of a change to a record written around `update_by` - the labels a
-    /// rule adds to it - by `props`.
-    pub async fn record_update_in_audit_log(
-        &self,
-        table: &PgTableDescriptor,
-        record_id: Uuid,
-        project_id: Uuid,
-        props: &InteractionProps,
-    ) {
-        let (record, project) = (record_id.to_string(), project_id.to_string());
-        self.emit_audit(
-            table,
-            DatabaseRequestType::Update,
-            &record,
-            Some(project),
-            props,
-        )
-        .await;
     }
 
     pub(super) async fn emit_audit(
@@ -869,6 +833,17 @@ impl UpdateDiffSnapshot {
     pub(super) fn tenant_id(&self, table: &PgTableDescriptor) -> Option<String> {
         self.found_row()
             .and_then(|row| PgService::tenant_of_row(table, row))
+    }
+
+    /// A row that was found, and the records its lists held.
+    pub(super) fn of_row(row: PgRow, lists: BTreeMap<String, BTreeSet<Uuid>>) -> Self {
+        Self {
+            state: RowSnapshotState::Found(row),
+            m2m_before: lists
+                .into_iter()
+                .map(|(list, ids)| (list, Some(ids)))
+                .collect(),
+        }
     }
 
     /// The records the row's `list` held, where they could be read.
@@ -1595,20 +1570,7 @@ mod tests {
         )
         .map_err(|e| e.to_string())?;
 
-        // record_in_audit_log, record_update_in_audit_log, record_rules_switched_off
         let p1_uuid = Uuid::parse_str(P1).map_err(|e| e.to_string())?;
-        service
-            .record_in_audit_log(
-                monitor,
-                DatabaseRequestType::Update,
-                &mon_id.to_string(),
-                Some(P1),
-                &root,
-            )
-            .await;
-        service
-            .record_update_in_audit_log(monitor, mon_id, p1_uuid, &root)
-            .await;
         service
             .record_rules_switched_off(
                 &[
@@ -1632,7 +1594,6 @@ mod tests {
                 &root,
             )
             .await;
-        assert!(audit.events().len() >= 3);
         // The rule's switch and its note, from what they were: named, for the note is a column
         // only OneUptime writes. A table that is none is passed over.
         let switched_off = audit.updates();

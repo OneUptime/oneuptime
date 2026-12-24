@@ -1,6 +1,7 @@
 //! MonitorGroupAPI, ProbeAPI, and PacketCaptureAPI handlers.
 
 use super::*;
+use crate::network_parity::iso_from_ms;
 use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::FindBy;
 
@@ -1339,27 +1340,24 @@ pub(super) async fn packet_capture_stop(
         _ => return Err(capture_already_finished()),
     }
     // Refused the same way when it finished between the read and the write.
-    state
+    let asked_at = state
         .store
         .request_packet_capture_stop(&project_id, &capture.id, state.now_ms())
         .await?
         .ok_or_else(capture_already_finished)?;
 
-    // The stop is the capture's update in the project's audit log
-    // (`AuditLogService.recordUpdate` of `stopRequestedAt`).
-    let (actor_type, actor_id) = props.actor_attribution();
-    state
-        .store
-        .record_audit_log(AuditLogEntry {
-            sequence: 0,
-            project_id,
-            action: "PacketCapture.Update".to_string(),
-            item_id: capture.id,
-            actor_type: actor_type.to_string(),
-            actor_id,
-            recorded_at_ms: state.now_ms(),
-        })
-        .await?;
+    // Who stopped it is in the project's audit log, as the capture's update. Another Stop changes
+    // nothing, and is not recorded again.
+    if capture.stop_requested_at_ms.is_none() {
+        let what = ("PacketCapture", "update");
+        let of = (capture.id.as_str(), project_id.as_str());
+        let stopped = AuditLogEntry::made_by(&props, what, of, state.now_ms()).telling(
+            "stopRequestedAt",
+            Value::Null,
+            json!(iso_from_ms(asked_at)),
+        );
+        state.store.record_audit_log(stopped).await?;
+    }
 
     Ok(Json(json!({ "result": "ok" })))
 }
@@ -1415,19 +1413,10 @@ pub(super) async fn packet_capture_download(
     }
 
     // Write audit log entry BEFORE encoding/returning capture bytes!
-    let (actor_type, actor_id) = props.actor_attribution();
-    let _audit_seq = state
-        .store
-        .record_audit_log(AuditLogEntry {
-            sequence: 0,
-            project_id: capture.project_id.clone(),
-            action: "PacketCapture.Download".to_string(),
-            item_id: capture.id.clone(),
-            actor_type: actor_type.to_string(),
-            actor_id,
-            recorded_at_ms: state.now_ms(),
-        })
-        .await?;
+    let what = ("PacketCapture", "download");
+    let of = (capture.id.as_str(), capture.project_id.as_str());
+    let downloaded = AuditLogEntry::made_by(&props, what, of, state.now_ms());
+    state.store.record_audit_log(downloaded).await?;
 
     let file_name = if file.name.trim().is_empty() {
         "packet-capture.pcap".to_string()

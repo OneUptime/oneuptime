@@ -22,7 +22,10 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceChannelNameSource, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
     WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspaceRecord, WorkspaceType,
 };
-use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter,
+    SqlxPgExecutor,
+};
 use ou_domain_incidents::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
     UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
@@ -533,10 +536,12 @@ async fn rule_run_label_owner_privacy_and_sync_passes_pg() -> TestResult {
     register_base_model_hooks(&mut registry, &ModelHookDeps::default())?;
     let deps = IncidentsHookDeps::default().with_postgres(pool.clone());
     register_model_hooks(&mut registry, &deps)?;
+    let audit = Arc::new(RecordingAuditEmitter::default());
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             hooks: registry,
+            audit_emitter: Some(audit.clone()),
             ..PgServiceConfig::default()
         },
     );
@@ -665,6 +670,18 @@ async fn rule_run_label_owner_privacy_and_sync_passes_pg() -> TestResult {
     assert_eq!(lbl_res.resources_updated, 1);
     assert_eq!(lbl_res.items_added, 1);
     assert!(lbl_res.next_cursor.is_none());
+    // The audit log says who pressed the button, and the labels before and after: nothing else.
+    let told = audit.updates();
+    let [told] = told.as_slice() else {
+        return Err(format!("one entry of the labels added: {told:?}").into());
+    };
+    assert_eq!(told.event.table_name, "Incident");
+    assert_eq!(told.event.record_id, inc_id.to_string());
+    assert_eq!(told.event.tenant_id, Some(project_id.to_string()));
+    assert_eq!(told.event.user_id, Some(user_id.to_string()));
+    let labels = json!([{ "_id": label_id.to_string(), "name": "payments" }]);
+    assert_eq!(json!(told.before), json!({ "labels": [] }));
+    assert_eq!(json!(told.after), json!({ "labels": labels }));
 
     let own_rule = Uuid::new_v4();
     sqlx::query(
