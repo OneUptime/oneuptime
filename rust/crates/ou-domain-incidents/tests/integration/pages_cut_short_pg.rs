@@ -122,6 +122,7 @@ impl World {
             record_id: PROJECT,
             state_id: ACKNOWLEDGED,
             previous_state_id: Some(PROJECT),
+            changed_by_user_id: Some(ALICE),
         };
         on_record_state_changed(&self.pool, None, change, self.after(1)).await?;
         Ok(())

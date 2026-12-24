@@ -12,6 +12,7 @@ pub(super) struct TimelineHooks {
     pub(super) project_llm: ou_ai::ProjectLlmRelay,
     pub(super) feeds: RecordFeeds,
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    pub(super) run_starter: RunStarterRelay,
     pub(super) analytics: Arc<dyn MeasurementAndAnalyticsSink>,
     pub(super) form_follow_up_state_changes: FormFollowUpStateChangeRelay,
 }
@@ -293,28 +294,26 @@ impl ModelHooks for TimelineHooks {
                     Record::Incident => TriggeredRecordKind::Incident,
                     Record::Alert => TriggeredRecordKind::Alert,
                 };
-                if let Err(err) = on_record_state_changed(
-                    pool,
-                    Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
-                    RecordStateChange {
-                        kind,
-                        project_id: proj_uuid,
-                        record_id: rec_uuid,
-                        state_id: state_uuid,
-                        previous_state_id: state_before
-                            .as_deref()
-                            .and_then(|id| Uuid::parse_str(id).ok()),
-                    },
-                    Utc::now(),
-                )
-                .await
-                {
-                    tracing::error!(
+                let change = RecordStateChange {
+                    kind,
+                    project_id: proj_uuid,
+                    record_id: rec_uuid,
+                    state_id: state_uuid,
+                    previous_state_id: state_before
+                        .as_deref()
+                        .and_then(|id| Uuid::parse_str(id).ok()),
+                    changed_by_user_id: changed_by(&created, &on_create.create_by.props),
+                };
+                let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                match on_record_state_changed(pool, Some(feed), change, Utc::now()).await {
+                    Ok(true) => self.run_starter.answer_pages(change).await,
+                    Ok(false) => {}
+                    Err(err) => tracing::error!(
                         record_id = %rec_uuid,
                         project_id = %proj_uuid,
                         error = %err,
                         "Failed to update on-call runs on state change"
-                    );
+                    ),
                 }
 
                 match self.record {

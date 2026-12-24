@@ -554,6 +554,20 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
+    /// Whether the record a run pages about is taken, so that there is nothing left to
+    /// escalate (`OnCallPagePassOn.isRecordAcknowledged`): it is resolved or gone, or somebody
+    /// acknowledged it - which does not count for a page that goes on until it is answered
+    /// (`goes_on_until_answered`).
+    async fn is_triggered_record_taken(
+        &self,
+        _project_id: &str,
+        _record_kind: crate::escalation::TriggeredRecordKind,
+        _record_id: &str,
+        _goes_on_until_answered: bool,
+    ) -> Result<bool, DomainError> {
+        Ok(false)
+    }
+
     /// Starts or restarts `OnCallDutyPolicyExecutionLog.acknowledgementTimeoutStartedAt`
     /// when a page is acknowledged and the policy has `acknowledgementTimeoutInMinutes > 0`
     /// (`OnCallAcknowledgementTimeout.onPageAcknowledged`, `#14414` Finding 6).
@@ -1644,6 +1658,17 @@ impl OnCallStore for InMemoryOnCallStore {
         }
         acked.insert(key, (user_id.to_lowercase(), at));
         Ok(true)
+    }
+
+    async fn is_triggered_record_taken(
+        &self,
+        _project_id: &str,
+        record_kind: crate::escalation::TriggeredRecordKind,
+        record_id: &str,
+        goes_on_until_answered: bool,
+    ) -> Result<bool, DomainError> {
+        let key = (record_kind, record_id.to_lowercase());
+        Ok(!goes_on_until_answered && self.acknowledged_records.read().contains_key(&key))
     }
 
     async fn start_ack_timeout_on_page_acknowledged(
