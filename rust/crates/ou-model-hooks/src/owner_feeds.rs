@@ -29,8 +29,8 @@ use async_trait::async_trait;
 use ou_config::each_once;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::{
-    CarryForward, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks,
-    OnCreate, OnDelete, PgHookRegistry, PgRow, PgService,
+    find_column, find_table, CarryForward, DbError, DeleteBy, HookContext, HookRegistryError,
+    InteractionProps, ModelHooks, OnCreate, OnDelete, PgHookRegistry, PgRow, PgService,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use std::sync::Arc;
@@ -867,8 +867,6 @@ pub async fn record_automatic_assignments(
     kind: &'static str,
     ids: &[String],
 ) {
-    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let ids = assignment_ids(&ids);
     if ids.is_empty() {
         return;
     }
@@ -876,31 +874,8 @@ pub async fn record_automatic_assignments(
         (None, _) => Err("the server has no database pool for it".to_string()),
         (Some(_), Err(error)) => Err(error.to_string()),
         (Some(pool), Ok(record_id)) => {
-            let statement = format!(
-                r#"UPDATE "{resource_table}"
-                   SET "automaticAssignments" =
-                     (CASE WHEN jsonb_typeof("automaticAssignments") = 'object'
-                       THEN "automaticAssignments" ELSE '{{}}'::jsonb END)
-                     || jsonb_build_object(
-                       $2::text,
-                       (
-                         SELECT COALESCE(jsonb_agg(DISTINCT assigned.id), '[]'::jsonb)
-                         FROM jsonb_array_elements_text(
-                           (CASE WHEN jsonb_typeof("automaticAssignments" -> $2::text) = 'array'
-                             THEN "automaticAssignments" -> $2::text ELSE '[]'::jsonb END)
-                           || to_jsonb($3::text[])
-                         ) AS assigned(id)
-                       )
-                     )
-                   WHERE "_id" = $1"#
-            );
-            sqlx::query(sqlx::AssertSqlSafe(statement))
-                .bind(record_id)
-                .bind(kind)
-                .bind(&ids)
-                .execute(pool)
+            record_automatic_assignments_in(pool, resource_table, record_id, kind, ids)
                 .await
-                .map(|_| ())
                 .map_err(|error| error.to_string())
         }
     };
@@ -909,6 +884,50 @@ pub async fn record_automatic_assignments(
             "{resource_table}: could not record the automatic {kind} of {record_id}: {error}"
         );
     }
+}
+
+/// [`record_automatic_assignments`] on `executor`, for who attaches `ids` with its own SQL and
+/// records them in the same transaction. A kind that keeps no such list is left as it is: nothing
+/// asks who attached its labels and owners.
+pub async fn record_automatic_assignments_in(
+    executor: impl sqlx::PgExecutor<'_>,
+    resource_table: &'static str,
+    record_id: Uuid,
+    kind: &'static str,
+    ids: &[String],
+) -> Result<(), sqlx::Error> {
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let ids = assignment_ids(&ids);
+    let keeps_them = find_table(resource_table)
+        .is_some_and(|table| find_column(table, "automaticAssignments").is_some());
+    if ids.is_empty() || !keeps_them {
+        return Ok(());
+    }
+    let statement = format!(
+        r#"UPDATE "{resource_table}"
+           SET "automaticAssignments" =
+             (CASE WHEN jsonb_typeof("automaticAssignments") = 'object'
+               THEN "automaticAssignments" ELSE '{{}}'::jsonb END)
+             || jsonb_build_object(
+               $2::text,
+               (
+                 SELECT COALESCE(jsonb_agg(DISTINCT assigned.id), '[]'::jsonb)
+                 FROM jsonb_array_elements_text(
+                   (CASE WHEN jsonb_typeof("automaticAssignments" -> $2::text) = 'array'
+                     THEN "automaticAssignments" -> $2::text ELSE '[]'::jsonb END)
+                   || to_jsonb($3::text[])
+                 ) AS assigned(id)
+               )
+             )
+           WHERE "_id" = $1"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(statement))
+        .bind(record_id)
+        .bind(kind)
+        .bind(&ids)
+        .execute(executor)
+        .await
+        .map(|_| ())
 }
 
 /// `DataSecurityAiProposalKind.SetStoreOwners`: owners OneUptime AI proposes for one store.

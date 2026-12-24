@@ -11,6 +11,7 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     find_table, InteractionProps, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
+use ou_model_hooks::resource_rules::testing;
 use ou_telemetry::discovery::Batch;
 use ou_telemetry::inventory::heartbeat;
 use ou_telemetry::otlp_codec::{AnyValue, KeyValue};
@@ -18,7 +19,7 @@ use ou_telemetry::server_cache;
 use ou_telemetry::service_resolution::{
     PgTelemetryServiceStore, RequestFiling, TelemetryPillar, TelemetryServiceResolver,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -26,6 +27,8 @@ use uuid::Uuid;
 const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
 const MEMBER: &str = "22222222-2222-4222-8222-222222222222";
 const LABEL: &str = "33333333-3333-4333-8333-333333333333";
+/// What the telemetry of a resource says for the label to be put on it.
+const SENDS_THE_LABEL: (&str, &str) = ("oneuptime.label.team", "payments");
 
 /// What a record says of itself: whether it is archived, whether a job archived it, and whether
 /// somebody restored it.
@@ -48,6 +51,12 @@ struct Records<'a> {
 impl Records<'_> {
     /// A member of the project writes `data` to both at once.
     async fn decide(&self, data: Value) -> TestResult {
+        assert_eq!(self.decide_on(json!({}), data).await?, 2, "{}", self.table);
+        Ok(())
+    }
+
+    /// A member of the project writes `data` to those that `which` matches: how many.
+    async fn decide_on(&self, which: Value, data: Value) -> Result<u64, AnyError> {
         let mut member = InteractionProps::for_user(MEMBER, Some(PROJECT));
         let owner = UserTenantAccessPermission {
             permissions: vec![UserPermission::allow("ProjectOwner")],
@@ -57,13 +66,12 @@ impl Records<'_> {
             .user_tenant_access_permission
             .insert(PROJECT.to_string(), owner);
         let data = data.as_object().cloned().ok_or("the columns to write")?;
+        let which = which.as_object().cloned().unwrap_or_default();
         let table = find_table(self.table).ok_or("there is no such table")?;
-        let both = UpdateBy::new(Map::new(), data, member);
-        let changed = service_with_hooks(self.pool)?
-            .update_by(table, both)
-            .await?;
-        assert_eq!(changed, 2, "{}", self.table);
-        Ok(())
+        let written = UpdateBy::new(which, data, member);
+        Ok(service_with_hooks(self.pool)?
+            .update_by(table, written)
+            .await?)
     }
 
     async fn days_pass(&self, days: i32) -> TestResult {
@@ -118,7 +126,7 @@ async fn seed(pool: &PgPool) -> TestResult {
            INSERT INTO "User" ("_id", "version", "name", "email", "slug")
            VALUES ('{MEMBER}', 1, 'Ann', 'ann@example.com', 'ann');
            INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
-           VALUES ('{LABEL}', 1, '{PROJECT}', 'Payments', 'payments', '#000000')"#
+           VALUES ('{LABEL}', 1, '{PROJECT}', 'team:payments', 'team-payments', '#000000')"#
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .execute(pool)
@@ -180,29 +188,34 @@ async fn what_somebody_decides_about_a_database_stands() -> TestResult {
         id_column: "databaseServerId",
         clean_up: "DatabaseServer:CleanupStaleResources",
     };
-    what_somebody_decides_stands(records, async || {
-        // A server of its own each time, which remembers no database.
-        let server = TelemetryServiceResolver::new(
-            Arc::new(PgTelemetryServiceStore::new(pool.clone())),
-            Arc::new(LocalCacheBackend::new(64)),
-        );
-        for address in ["orders-db.example.com", "billing-db.example.com"] {
-            let collector = [
-                ("db.system.name", "postgresql"),
-                ("server.address", address),
-            ]
+    what_somebody_decides_stands(records, async || collectors_report(&pool, &[]).await).await
+}
+
+/// The collectors of two databases send a batch each, which says `more` as well, to a server of
+/// its own each time, which remembers no database.
+async fn collectors_report(pool: &PgPool, more: &[(&str, &str)]) -> TestResult {
+    let server = TelemetryServiceResolver::new(
+        Arc::new(PgTelemetryServiceStore::new(pool.clone())),
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    for address in ["orders-db.example.com", "billing-db.example.com"] {
+        let database = [
+            ("db.system.name", "postgresql"),
+            ("server.address", address),
+        ];
+        let says = database.iter().chain(more);
+        let collector: Vec<KeyValue> = says
             .map(|(key, value)| KeyValue {
                 key: key.to_string(),
                 value: AnyValue::String(value.to_string()),
-            });
-            let batch = Batch::of(TelemetryPillar::Metrics);
-            server
-                .resolve_primary_entity(PROJECT, &collector, &RequestFiling::default(), batch)
-                .await?;
-        }
-        Ok(())
-    })
-    .await
+            })
+            .collect();
+        let batch = Batch::of(TelemetryPillar::Metrics);
+        server
+            .resolve_primary_entity(PROJECT, &collector, &RequestFiling::default(), batch)
+            .await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -235,4 +248,96 @@ async fn what_somebody_decides_about_a_message_queue_stands() -> TestResult {
         Ok(())
     })
     .await
+}
+
+/// No label that a record got by itself keeps it from the archive once it is silent: not one its
+/// telemetry sends (#18709), and not one a rule of the project put on it. A database and a queue
+/// stay when somebody saved the label, also while telemetry goes on sending it. A cloud resource is
+/// archived with its labels, whoever put them there.
+#[tokio::test]
+async fn a_silent_record_is_archived_unless_somebody_saved_its_label() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let kind = |table, id_column, clean_up| Records {
+        pool: &pool,
+        table,
+        id_column,
+        clean_up,
+    };
+    let clouds = kind(
+        "CloudResource",
+        "cloudResourceId",
+        "Cloud:CleanupStaleResources",
+    );
+    let databases = kind(
+        "DatabaseServer",
+        "databaseServerId",
+        "DatabaseServer:CleanupStaleResources",
+    );
+    let queues = kind(
+        "MessageQueue",
+        "messageQueueId",
+        "MessageQueue:CleanupStaleResources",
+    );
+
+    // Two of each, which got the label by themselves.
+    let now = Utc::now();
+    collectors_report(&pool, &[SENDS_THE_LABEL]).await?;
+    for name in ["orders", "billing"] {
+        let bucket = json!({
+            "name": name, "resourceIdentifier": name, "cloudResourceKind": "resource",
+            "lastSeenAt": now,
+        });
+        let bucket = testing::seed(&pool, PROJECT, clouds.table, bucket).await?;
+        testing::link(&pool, (clouds.table, &bucket), "labels", LABEL).await?;
+        let topic = json!({
+            "name": name, "destinationName": name, "queueIdentifier": name,
+            "messagingSystem": "kafka", "discoverySource": "traces", "lastSeenAt": now,
+        });
+        testing::seed(&pool, PROJECT, queues.table, topic).await?;
+    }
+    queues.label_by_rule().await?;
+
+    let kinds = [(clouds, false), (databases, true), (queues, true)];
+    // A kind that a job starts to archive belongs here as well.
+    let archived_by_jobs: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.columns
+         WHERE table_schema = 'public' AND column_name = 'autoArchivedAt' ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        archived_by_jobs,
+        kinds.each_ref().map(|(kind, _)| kind.table)
+    );
+
+    for (records, stays_when_saved) in kinds {
+        let table = records.table;
+        let one = format!(r#"SELECT "_id" FROM "{table}" LIMIT 1"#);
+        let saved: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(one))
+            .fetch_one(&pool)
+            .await?;
+        let label = json!({ "labels": [{ "_id": LABEL }] });
+        let changed = records.decide_on(json!({ "_id": saved }), label).await?;
+        assert_eq!(changed, 1, "{table}");
+        if table == "DatabaseServer" {
+            collectors_report(&pool, &[SENDS_THE_LABEL]).await?;
+        }
+
+        let days_pass = format!(
+            r#"UPDATE "{table}" SET "createdAt" = "createdAt" - interval '8 days',
+                   "lastSeenAt" = "lastSeenAt" - interval '8 days'"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(days_pass))
+            .execute(&pool)
+            .await?;
+        database_cleanup::run(&deps(&pool), records.clean_up).await?;
+        let archived = format!(r#"SELECT "isArchived" FROM "{table}" ORDER BY "_id" = $1"#);
+        let archived: Vec<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(archived))
+            .bind(saved)
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(archived, [true, !stays_when_saved], "{table}");
+    }
+    Ok(())
 }
