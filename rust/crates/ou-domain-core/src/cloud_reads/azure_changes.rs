@@ -111,6 +111,7 @@ pub fn read_azure_activity_event(event: &Value, subscription_id: &str) -> Option
         actor_session: None,
         grants_access: None,
         changes_posture: None,
+        removes_protection: None,
         resources: if resource_id.is_empty() {
             Vec::new()
         } else {

@@ -85,6 +85,11 @@ export interface DataStorePostureFacts {
    * connected accounts, by id: what a response that revokes sharing acts on.
    */
   sharedSnapshotIds?: Array<string> | undefined;
+  /*
+   * All of the store's own manual snapshots, by id: the cloud's activity log
+   * names only the snapshot when one is shared, copied or exported.
+   */
+  snapshotIds?: Array<string> | undefined;
 
   // Encryption.
   encryptedAtRest?: boolean | null | undefined;

@@ -75,7 +75,12 @@ async fn server() -> TestResult<Option<Server>> {
         return Ok(None);
     };
     let found: Option<(TestClickHouseDatabase, ClickHouseClient)> =
-        ou_db_ch::testing::fresh_clickhouse_tables(&["SecurityEventItemV1", "SpanItemV3"]).await?;
+        ou_db_ch::testing::fresh_clickhouse_tables(&[
+            "ChangeEventV1",
+            "SecurityEventItemV1",
+            "SpanItemV3",
+        ])
+        .await?;
     let Some((clickhouse, ch)) = found else {
         return Ok(None);
     };
@@ -208,6 +213,7 @@ impl Server {
         jobs::queue_evaluation(pool, project).await;
         jobs::queue_connection_read(pool, project, CONNECTION, None).await;
         jobs::queue_telemetry_scan(pool, project).await;
+        jobs::queue_store_changes(pool, project).await;
         jobs::queue_issue_grouping(pool, project).await;
         jobs::queue_exposure_assessment(pool, project, CASE, ISSUE).await;
         jobs::queue_ai_evaluation(pool, project, ISSUE).await;

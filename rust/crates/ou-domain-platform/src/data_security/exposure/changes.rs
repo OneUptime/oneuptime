@@ -5,7 +5,9 @@
 //! `Types/Cloud/CloudResourceIndex.ts`, and `readResponseActionOfStoreFeed` of
 //! `Server/Utils/DataSecurity/DataSecurityResponseFeed.ts`, at `9d77202ce4e`). Pure.
 
+use super::snapshots::{is_about_a_snapshot, is_rds_store, SnapshotIndex};
 use super::window::{exposure_change_direction, StoreChange};
+use crate::data_security::posture::{Posture, SNAPSHOT_IDS_FACT};
 use ou_database_agent::js::js_trim;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::Value;
@@ -29,6 +31,8 @@ pub mod attribute {
     pub const CLOUD_REGION: &str = "cloud.region";
     /// What it changed, as the cloud names it.
     pub const CLOUD_RESOURCE_ID: &str = "cloud.resource_id";
+    /// Everything it names, one a line.
+    pub const CLOUD_RESOURCE_IDS: &str = "oneuptime.cloud.resource_ids";
     /// The operation, as the cloud's log names it.
     pub const CLOUD_OPERATION: &str = "oneuptime.cloud.operation";
     /// Who made it.
@@ -37,6 +41,10 @@ pub mod attribute {
     pub const CLOUD_EVENT_ID: &str = "oneuptime.cloud.event_id";
     /// For a change of who may restore a snapshot: whether it named accounts to add.
     pub const CLOUD_GRANTS_ACCESS: &str = "oneuptime.cloud.grants_access";
+    /// For a change of a table: whether it changed how the table is protected.
+    pub const CLOUD_CHANGES_POSTURE: &str = "oneuptime.cloud.changes_posture";
+    /// For a change of a bucket's versioning or access logging: whether it turned it off.
+    pub const CLOUD_REMOVES_PROTECTION: &str = "oneuptime.cloud.removes_protection";
     /// Who in OneUptime made it.
     pub const MADE_BY: &str = "oneuptime.change.made_by";
 }
@@ -65,6 +73,8 @@ pub struct PostureChange {
     pub region: String,
     /// What it changed, as the cloud names it.
     pub provider_resource_id: String,
+    /// Everything it names, as the cloud does: for a snapshot, the database too when the log says.
+    pub resource_ids: Vec<String>,
     /// The Cloud Resource it changed, when the connection holds it.
     pub cloud_resource_id: String,
     /// The log's id for it.
@@ -74,6 +84,9 @@ pub struct PostureChange {
     /// For a change of who may restore a snapshot: whether it named accounts to add, or only
     /// accounts to remove; none when the log did not say.
     pub grants_access: Option<bool>,
+    /// For a change of a bucket's versioning or access logging: whether it turned it off, or on;
+    /// none when the log did not say.
+    pub removes_protection: Option<bool>,
     /// OneUptime made it, in the session it signs in to a connection's role with.
     pub made_by_one_uptime: bool,
 }
@@ -84,6 +97,15 @@ fn read_text<'a>(attributes: Option<&'a serde_json::Map<String, Value>>, key: &s
         .and_then(|attributes| attributes.get(key))
         .and_then(Value::as_str)
         .map_or("", js_trim)
+}
+
+/// An attribute that says yes or no; none for one that does neither.
+fn read_yes_or_no(attributes: Option<&serde_json::Map<String, Value>>, key: &str) -> Option<bool> {
+    match read_text(attributes, key) {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 /// `Number(value)` of a row's time, in milliseconds; none for one that is no number.
@@ -114,11 +136,6 @@ pub fn read_posture_change(row: &Value) -> Option<PostureChange> {
     let time = time_in_ms(row.get("timeInMs"));
     let operation = read_text(attributes, attribute::CLOUD_OPERATION);
     let time = time.filter(|_| !operation.is_empty())?;
-    let grants_access = match read_text(attributes, attribute::CLOUD_GRANTS_ACCESS) {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    };
     Some(PostureChange {
         time,
         operation: operation.to_string(),
@@ -127,6 +144,11 @@ pub fn read_posture_change(row: &Value) -> Option<PostureChange> {
         account_id: read_text(attributes, attribute::CLOUD_ACCOUNT_ID).to_string(),
         region: read_text(attributes, attribute::CLOUD_REGION).to_string(),
         provider_resource_id: read_text(attributes, attribute::CLOUD_RESOURCE_ID).to_string(),
+        resource_ids: read_text(attributes, attribute::CLOUD_RESOURCE_IDS)
+            .lines()
+            .map(|id| js_trim(id).to_string())
+            .filter(|id| !id.is_empty())
+            .collect(),
         cloud_resource_id: if read_text(attributes, attribute::RESOURCE_TYPE) == "CloudResource" {
             read_text(attributes, attribute::RESOURCE_ID).to_string()
         } else {
@@ -134,7 +156,8 @@ pub fn read_posture_change(row: &Value) -> Option<PostureChange> {
         },
         event_id: read_text(attributes, attribute::CLOUD_EVENT_ID).to_string(),
         failed: read_text(attributes, attribute::STATUS) == "failed",
-        grants_access,
+        grants_access: read_yes_or_no(attributes, attribute::CLOUD_GRANTS_ACCESS),
+        removes_protection: read_yes_or_no(attributes, attribute::CLOUD_REMOVES_PROTECTION),
         made_by_one_uptime: read_text(attributes, attribute::MADE_BY)
             == CHANGE_MADE_BY_CLOUD_CONNECTION,
     })
@@ -224,28 +247,80 @@ pub struct StoreForChange {
     pub provider_resource_id: Option<String>,
     /// The cloud account it is in.
     pub cloud_account_number: Option<String>,
+    /// A database's own snapshots, as its posture lists them.
+    pub snapshot_ids: Vec<String>,
+}
+
+/// The snapshots a database's posture lists. One read before all of them were listed names the
+/// ones that are shared.
+pub fn snapshot_ids_of_posture(posture: &Posture) -> Vec<String> {
+    posture
+        .list(SNAPSHOT_IDS_FACT)
+        .or_else(|| posture.list("sharedSnapshotIds"))
+        .unwrap_or_default()
 }
 
 /// Which store a change is about (`DataStoreChangeMatcher`): by the Cloud Resource it changed,
 /// else by what it changed at the provider within its account - whole, or by its last segment, as
 /// the change recorder finds the Cloud Resource itself (CloudTrail names a bucket by its name, the
-/// store by its ARN).
+/// store by its ARN). A change of a database's snapshot is about the database.
 #[derive(Debug, Clone, Default)]
 pub struct StoreChangeMatcher {
-    by_cloud_resource: HashMap<String, String>,
-    by_account: HashMap<String, ResourceIndex>,
+    stores: StoreIndex,
+    /// The stores of RDS alone: a database may have the name of a bucket.
+    rds_stores: StoreIndex,
+    snapshots: SnapshotIndex,
 }
 
 impl StoreChangeMatcher {
     /// A matcher of `stores`.
-    pub fn new(stores: &[StoreForChange]) -> Self {
-        let mut matcher = Self::default();
+    pub fn new<'a>(stores: impl IntoIterator<Item = &'a StoreForChange>) -> Self {
+        let stores: Vec<&StoreForChange> = stores.into_iter().collect();
+        let rds_stores: Vec<&StoreForChange> = stores
+            .iter()
+            .copied()
+            .filter(|store| is_rds_store(store))
+            .collect();
+        Self {
+            snapshots: SnapshotIndex::new(&rds_stores),
+            rds_stores: StoreIndex::new(&rds_stores),
+            stores: StoreIndex::new(&stores),
+        }
+    }
+
+    /// Learns from the changes that made a snapshot whose it is.
+    pub fn learn_snapshots(&mut self, changes: &[PostureChange]) {
+        self.snapshots.learn(changes);
+    }
+
+    /// `match`: the id of the store `change` is about, if one is.
+    pub fn store_of(&self, change: &PostureChange) -> Option<&str> {
+        if is_about_a_snapshot(&change.operation) {
+            self.snapshots.store_of(change)
+        } else if change.operation.starts_with("rds:") {
+            self.rds_stores.store_of(change)
+        } else {
+            self.stores.store_of(change)
+        }
+    }
+}
+
+/// Stores by their Cloud Resource and by their names at the provider.
+#[derive(Debug, Clone, Default)]
+struct StoreIndex {
+    by_cloud_resource: HashMap<String, String>,
+    by_account: HashMap<String, ResourceIndex>,
+}
+
+impl StoreIndex {
+    fn new(stores: &[&StoreForChange]) -> Self {
+        let mut index = Self::default();
         let mut rows_by_account: Vec<(String, Vec<IndexedResource>)> = Vec::new();
         for store in stores.iter().filter(|store| !store.id.is_empty()) {
             if let Some(cloud_resource_id) =
                 store.cloud_resource_id.as_ref().filter(|id| !id.is_empty())
             {
-                matcher
+                index
                     .by_cloud_resource
                     .entry(cloud_resource_id.clone())
                     .or_insert_with(|| store.id.clone());
@@ -271,15 +346,12 @@ impl StoreChangeMatcher {
             }
         }
         for (account, rows) in rows_by_account {
-            matcher
-                .by_account
-                .insert(account, ResourceIndex::new(&rows));
+            index.by_account.insert(account, ResourceIndex::new(&rows));
         }
-        matcher
+        index
     }
 
-    /// `match`: the id of the store `change` is about, if one is.
-    pub fn store_of(&self, change: &PostureChange) -> Option<&str> {
+    fn store_of(&self, change: &PostureChange) -> Option<&str> {
         if !change.cloud_resource_id.is_empty() {
             if let Some(store_id) = self.by_cloud_resource.get(&change.cloud_resource_id) {
                 return Some(store_id);
@@ -411,10 +483,12 @@ mod tests {
                 "oneuptime.cloud.operation": " PutBucketPolicy ",
                 "cloud.account.id": "000000000000",
                 "cloud.resource_id": "arn:aws:s3:::example-store",
+                "oneuptime.cloud.resource_ids": "arn:aws:s3:::example-store\nexample-store",
                 "oneuptime.resource.type": "CloudResource",
                 "oneuptime.resource.id": "r1",
                 "oneuptime.change.status": "failed",
                 "oneuptime.cloud.grants_access": "false",
+                "oneuptime.cloud.removes_protection": "true",
                 "oneuptime.change.made_by": "oneuptime-cloud-connection",
             }),
         ));
@@ -425,9 +499,14 @@ mod tests {
                 operation: "PutBucketPolicy".to_string(),
                 account_id: "000000000000".to_string(),
                 provider_resource_id: "arn:aws:s3:::example-store".to_string(),
+                resource_ids: vec![
+                    "arn:aws:s3:::example-store".to_string(),
+                    "example-store".to_string()
+                ],
                 cloud_resource_id: "r1".to_string(),
                 failed: true,
                 grants_access: Some(false),
+                removes_protection: Some(true),
                 made_by_one_uptime: true,
                 ..PostureChange::default()
             })
@@ -465,6 +544,7 @@ mod tests {
             cloud_resource_id: Some("r1".to_string()),
             provider_resource_id: Some("arn:aws:s3:::example-store".to_string()),
             cloud_account_number: Some(" 000000000000 ".to_string()),
+            snapshot_ids: Vec::new(),
         }
     }
 
@@ -487,6 +567,7 @@ mod tests {
             cloud_resource_id: None,
             provider_resource_id: Some("arn:aws:s3:::example-logs".to_string()),
             cloud_account_number: Some("111111111111".to_string()),
+            ..store()
         };
         let matcher = StoreChangeMatcher::new(&[store(), other]);
         assert_eq!(matcher.store_of(&change("", "", "r1")), Some("s1"));
@@ -536,6 +617,7 @@ mod tests {
                 "//storage.googleapis.com/projects/p/buckets/example-store".to_string(),
             ),
             cloud_account_number: Some("p".to_string()),
+            ..store()
         };
         let matcher = StoreChangeMatcher::new(&[gcp]);
         assert_eq!(

@@ -23,6 +23,10 @@ use uuid::Uuid;
 pub const READ_DUE_CONNECTIONS_JOB: &str = "DataSecurity:ReadDueConnections";
 /// Reads one cloud connection's data stores, posture, and IAM access (`DATA_SECURITY_READ_CONNECTION_JOB`).
 pub const READ_CONNECTION_JOB: &str = "DataSecurity:ReadConnection";
+/// Finds the projects whose cloud's activity log says a store changed.
+pub const RECORD_STORE_CHANGES_JOB: &str = "DataSecurity:RecordStoreChanges";
+/// Writes a project's changes to sensitive stores into Security Events.
+pub const RECORD_PROJECT_STORE_CHANGES_JOB: &str = "DataSecurity:RecordProjectStoreChanges";
 /// Proposes owners for a project's newly discovered data stores.
 pub const PROPOSE_PROJECT_STORE_OWNERS_JOB: &str = "DataSecurity:ProposeProjectStoreOwners";
 /// Payload field naming the AWS accounts a scoped connection read should read (`CONNECTION_READ_ACCOUNT_IDS_KEY`).
@@ -257,6 +261,20 @@ pub async fn queue_propose_project_store_owners(
     )
     .await
 }
+
+/// Has a project's changes to sensitive stores written into Security Events.
+pub async fn queue_store_changes(pool: &PgPool, project_id: Uuid) -> bool {
+    queue(
+        pool,
+        RECORD_PROJECT_STORE_CHANGES_JOB,
+        format!("data-security-store-changes-{project_id}"),
+        json!({ "projectId": project_id.to_string() }),
+        Duration::ZERO,
+        &format!("the store changes of project {project_id}"),
+    )
+    .await
+}
+
 /// `queueDataSecurityTelemetryScan`: scans one project's telemetry for sensitive data.
 pub async fn queue_telemetry_scan(pool: &PgPool, project_id: Uuid) -> bool {
     queue(
