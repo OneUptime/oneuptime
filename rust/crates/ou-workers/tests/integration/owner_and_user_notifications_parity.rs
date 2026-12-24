@@ -29,6 +29,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
+use ou_notifications::mqtt_broker::{AskedForFive, Broker};
 use ou_notifications::voice_sms::TwimlStep;
 use ou_workers::catalog::find_job_spec;
 use ou_workers::cron::WorkerJobContext;
@@ -1356,33 +1357,7 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
 
     let notif_svc = UserNotificationService::new(dispatcher_ok);
     let custom_summary = notif_svc
-        .send_user_notification(&SendUserNotificationRequest {
-            project_id,
-            user_id: owner_id,
-            event_type: EVENT_INCIDENT_STATE_CHANGED.to_owned(),
-            channels: NotificationChannelsScope::All,
-            email_envelope: EmailEnvelope {
-                subject: "Incident Resolved".to_owned(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_owned()),
-                vars: Map::new(),
-                body: None,
-                language: None,
-            },
-            sms_message: "Incident Resolved".to_owned(),
-            call_message: "Incident Resolved".to_owned(),
-            push_title: "Incident Resolved".to_owned(),
-            push_body: "Resolved".to_owned(),
-            push_url: None,
-            whatsapp: None,
-            telegram_html: None,
-            workspace_markdown: None,
-            about: NotificationAbout {
-                project_id: Some(project_id),
-                user_id: Some(owner_id),
-                ..NotificationAbout::default()
-            },
-        })
+        .send_user_notification(&incident_resolved(project_id, owner_id))
         .await?;
     assert_eq!(
         custom_summary.succeeded, 1,
@@ -1505,33 +1480,7 @@ async fn webhooks_kept_encrypted_at_rest_are_posted_to_and_logged_by_their_host_
         })
         .with_enterprise_features(Arc::new(EveryFeature));
     let summary = UserNotificationService::new(dispatcher)
-        .send_user_notification(&SendUserNotificationRequest {
-            project_id,
-            user_id,
-            event_type: EVENT_INCIDENT_STATE_CHANGED.to_owned(),
-            channels: NotificationChannelsScope::All,
-            email_envelope: EmailEnvelope {
-                subject: "Incident Resolved".to_owned(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_owned()),
-                vars: Map::new(),
-                body: None,
-                language: None,
-            },
-            sms_message: "Incident Resolved".to_owned(),
-            call_message: "Incident Resolved".to_owned(),
-            push_title: "Incident Resolved".to_owned(),
-            push_body: "Resolved".to_owned(),
-            push_url: None,
-            whatsapp: None,
-            telegram_html: None,
-            workspace_markdown: None,
-            about: NotificationAbout {
-                project_id: Some(project_id),
-                user_id: Some(user_id),
-                ..NotificationAbout::default()
-            },
-        })
+        .send_user_notification(&incident_resolved(project_id, user_id))
         .await?;
     assert_eq!((summary.succeeded, summary.failed), (3, 1));
 
@@ -1803,6 +1752,38 @@ async fn episode_owners_a_page_reached_are_left_out_and_a_stopped_send_does_not_
     Ok(())
 }
 
+/// Tells `user_id` that an incident was resolved.
+fn incident_resolved(project_id: Uuid, user_id: Uuid) -> SendUserNotificationRequest {
+    let title = "Incident Resolved".to_owned();
+    SendUserNotificationRequest {
+        project_id,
+        user_id,
+        event_type: EVENT_INCIDENT_STATE_CHANGED.to_owned(),
+        channels: NotificationChannelsScope::All,
+        email_envelope: EmailEnvelope {
+            subject: title.clone(),
+            is_subject_literal: true,
+            template_type: Some("SimpleMessage.hbs".to_owned()),
+            vars: Map::new(),
+            body: None,
+            language: None,
+        },
+        sms_message: title.clone(),
+        call_message: title.clone(),
+        push_title: title,
+        push_body: "Resolved".to_owned(),
+        push_url: None,
+        whatsapp: None,
+        telegram_html: None,
+        workspace_markdown: None,
+        about: NotificationAbout {
+            project_id: Some(project_id),
+            user_id: Some(user_id),
+            ..NotificationAbout::default()
+        },
+    }
+}
+
 /// A server whose license covers every Enterprise feature.
 #[derive(Debug)]
 struct EveryFeature;
@@ -1842,6 +1823,18 @@ async fn a_notification_reaches_a_custom_channel_only_while_custom_channels_are_
     .bind(format!("{receiver}/channel"))
     .execute(&pool)
     .await?;
+    let broker = Broker::start(AskedForFive::SpeaksIt).await?;
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel"
+           ("_id", "name", "transport", "secret", "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos",
+            "mqttRetain", "isEnabled", "version")
+           VALUES ($1, 'Pager app', 'mqtt', 'app-secret', $2, 'notices/{{user.id}}', 1, FALSE,
+                   TRUE, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(format!("mqtt://{}", broker.address))
+    .execute(&pool)
+    .await?;
     sqlx::query(
         r#"INSERT INTO "UserNotificationSetting"
            ("_id", "projectId", "userId", "eventType", "alertByEmail", "alertByCustomChannel", "version")
@@ -1853,33 +1846,7 @@ async fn a_notification_reaches_a_custom_channel_only_while_custom_channels_are_
     .bind(EVENT_INCIDENT_STATE_CHANGED)
     .execute(&pool)
     .await?;
-    let request = SendUserNotificationRequest {
-        project_id,
-        user_id,
-        event_type: EVENT_INCIDENT_STATE_CHANGED.to_owned(),
-        channels: NotificationChannelsScope::All,
-        email_envelope: EmailEnvelope {
-            subject: "Incident Resolved".to_owned(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_owned()),
-            vars: Map::new(),
-            body: None,
-            language: None,
-        },
-        sms_message: "Incident Resolved".to_owned(),
-        call_message: "Incident Resolved".to_owned(),
-        push_title: "Incident Resolved".to_owned(),
-        push_body: "Resolved".to_owned(),
-        push_url: None,
-        whatsapp: None,
-        telegram_html: None,
-        workspace_markdown: None,
-        about: NotificationAbout {
-            project_id: Some(project_id),
-            user_id: Some(user_id),
-            ..NotificationAbout::default()
-        },
-    };
+    let request = incident_resolved(project_id, user_id);
     let dispatcher = ChannelDispatcher::new(
         pool.clone(),
         None,
@@ -1899,19 +1866,31 @@ async fn a_notification_reaches_a_custom_channel_only_while_custom_channels_are_
         .await?;
     assert_eq!((summary.succeeded, summary.failed), (0, 0));
     assert!(received.lock().is_empty(), "{:?}", received.lock());
+    assert_eq!(broker.published(0).await, []);
 
-    // A license that covers custom channels: the channel gets the notification.
+    // A license that covers custom channels: each channel gets the notification.
     let summary =
         UserNotificationService::new(dispatcher.with_enterprise_features(Arc::new(EveryFeature)))
             .send_user_notification(&request)
             .await?;
-    assert_eq!((summary.succeeded, summary.failed), (1, 0));
+    assert_eq!((summary.succeeded, summary.failed), (2, 0));
     let posted: Vec<String> = received
         .lock()
         .iter()
         .map(|(path, _)| path.clone())
         .collect();
     assert_eq!(posted, ["/channel"]);
+    // The broker gets it with what the company's app checks it with (#17660).
+    let published = broker.published(1).await;
+    let [notice] = published.as_slice() else {
+        return Err(format!("one notice was to come: {published:?}").into());
+    };
+    assert_eq!(notice.topic, format!("notices/{user_id}"));
+    assert_eq!(
+        notice.user_property("X-OneUptime-Event"),
+        Some("notification")
+    );
+    assert!(notice.is_signed_with("app-secret"), "{notice:?}");
     Ok(())
 }
 
