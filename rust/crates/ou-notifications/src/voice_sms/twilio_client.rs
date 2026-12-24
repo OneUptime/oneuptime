@@ -1,7 +1,7 @@
 //! Twilio webhook signature verification, HTTP client with CA bundle & retries, and phone number lifecycle.
 
 use super::*;
-use crate::messaging_push::NeverReachedRetry;
+use crate::voice_sms::provider_tries::{tried, NoAnswer};
 use aws_lc_rs::hmac;
 use base64::engine::general_purpose::STANDARD;
 use http::StatusCode;
@@ -13,7 +13,7 @@ use reqwest::{redirect, Client, RequestBuilder, Response};
 #[cfg(unix)]
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -106,11 +106,10 @@ pub fn with_twilio_callback_retry_fragment(url: &str) -> String {
 // 3. Twilio SMS & Voice Client
 // ============================================================================
 
-/// When a request to Twilio is sent again (Node
-/// `App/FeatureSet/Notification/Utils/TwilioHttpClient.ts`): when Twilio answered
-/// `429` — it turned the request away before anything was sent — and when the request
-/// never reached Twilio. No other answer, and no request that may have gone out, is
-/// sent again, so no SMS or call goes out twice.
+/// When a request to Twilio is sent again: when Twilio answered `429`, as Node's
+/// `App/FeatureSet/Notification/Utils/TwilioHttpClient.ts` has it, and when it failed itself or was
+/// not reached. No other answer, and no request that may have gone out, is sent again, so no SMS
+/// or call goes out twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TwilioRetryPolicy {
     /// Re-sends after a `429 Too Many Requests` (`TWILIO_MAX_RETRIES_ON_TOO_MANY_REQUESTS`, `5`).
@@ -118,8 +117,8 @@ pub struct TwilioRetryPolicy {
     /// The longest wait before a re-send after a `429` (`TWILIO_MAX_RETRY_DELAY_IN_MS`,
     /// `3s`): twilio-node's full jitter below `min(this, 100ms × 2^n)` before the `n`-th.
     pub max_retry_delay: Duration,
-    /// Re-sends of a request that never reached Twilio (#12947).
-    pub never_reached: NeverReachedRetry,
+    /// Re-sends of a request that never reached Twilio, or that it failed at itself.
+    pub tries: Tries,
 }
 
 impl Default for TwilioRetryPolicy {
@@ -127,7 +126,7 @@ impl Default for TwilioRetryPolicy {
         Self {
             max_retries_on_too_many_requests: 5,
             max_retry_delay: Duration::from_secs(3),
-            never_reached: NeverReachedRetry::default(),
+            tries: Tries::OF_A_MESSAGE,
         }
     }
 }
@@ -180,8 +179,8 @@ impl std::fmt::Debug for TwilioClient {
     }
 }
 
-/// The body of Twilio's 2xx answer; any other answer is its refusal.
-pub(super) async fn twilio_answer(response: Response) -> Result<String, TelephonyError> {
+/// The body of Twilio's 2xx answer to the last of so many `tries`; any other answer is its refusal.
+async fn twilio_answer(response: Response, tries: u32) -> Result<String, TelephonyError> {
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if status.is_success() {
@@ -190,29 +189,42 @@ pub(super) async fn twilio_answer(response: Response) -> Result<String, Telephon
     tracing::warn!(
         status = status.as_u16(),
         code = twilio_error_code(&text),
+        tries,
         "Twilio refused a request"
     );
     Err(TelephonyError::Provider {
         provider: "Twilio".to_owned(),
         status_code: status.as_u16(),
-        message: text,
+        message: if tries > 1 {
+            answer_after_tries(&text, status, tries)
+        } else {
+            text
+        },
     })
 }
 
-/// The `sid` of the message or call Twilio took: empty when its 2xx answer names none,
-/// for a message Twilio took must not be sent again.
-pub(super) async fn created_sid(response: Response) -> Result<String, TelephonyError> {
-    let parsed: Value = serde_json::from_str(&twilio_answer(response).await?).unwrap_or_default();
-    Ok(parsed
+/// Twilio's `answer` to the last of several `tries`, with their number in what it says.
+fn answer_after_tries(answer: &str, status: StatusCode, tries: u32) -> String {
+    let said = refusal_words("Twilio", status.as_u16(), answer);
+    let mut answer: Map<String, Value> = serde_json::from_str(answer).unwrap_or_default();
+    answer.insert("message".to_owned(), tried(&said, tries).into());
+    Value::Object(answer).to_string()
+}
+
+/// The `sid` in Twilio's answer about the message or call it took: empty when it names none, for
+/// a message Twilio took must not be sent again.
+fn created_sid(answer: &str) -> String {
+    let answer: Value = serde_json::from_str(answer).unwrap_or_default();
+    answer
         .get("sid")
         .and_then(Value::as_str)
         .unwrap_or_default()
-        .to_owned())
+        .to_owned()
 }
 
 /// Twilio's 2xx answer as the JSON a number search or purchase reads.
-async fn twilio_json(response: Response) -> Result<Value, TelephonyError> {
-    serde_json::from_str(&twilio_answer(response).await?).map_err(invalid_twilio_json)
+fn twilio_json(answer: &str) -> Result<Value, TelephonyError> {
+    serde_json::from_str(answer).map_err(invalid_twilio_json)
 }
 
 fn invalid_twilio_json(error: serde_json::Error) -> TelephonyError {
@@ -474,45 +486,42 @@ impl TwilioClient {
         )
     }
 
-    /// Sends the request `request` builds — afresh for every try — with the account's
-    /// Basic auth, again as [`TwilioRetryPolicy`] has it.
+    /// Twilio's answer to the request that `request` builds afresh for every try, with the
+    /// account's Basic auth. It is sent again as [`TwilioRetryPolicy`] has it.
     async fn send(
         &self,
         request: &(dyn Fn(&Client) -> RequestBuilder + Sync),
-    ) -> Result<Response, TelephonyError> {
+    ) -> Result<String, TelephonyError> {
         let client = self.http_client()?;
-        let first_tried_at = Instant::now();
-        let mut too_many_requests_retries = 0;
-        let mut never_reached_retries = 0;
+        let began = Instant::now();
+        let mut turned_away = 0;
+        let mut failed = 0;
         loop {
-            let wait = match request(client)
+            let sent = request(client)
                 .basic_auth(&self.account_sid, Some(&self.auth_token))
                 .send()
                 .outside()
-                .await
-            {
-                Ok(response)
-                    if response.status() == StatusCode::TOO_MANY_REQUESTS
-                        && too_many_requests_retries
-                            < self.retry.max_retries_on_too_many_requests =>
-                {
-                    too_many_requests_retries += 1;
-                    self.retry.too_many_requests_wait(too_many_requests_retries)
-                }
-                Ok(response) => return Ok(response),
-                Err(error) => {
-                    let Some(wait) = self.retry.never_reached.wait_after(
-                        &error,
-                        never_reached_retries,
-                        first_tried_at,
-                    ) else {
-                        return Err(request_error("Twilio", error));
-                    };
-                    never_reached_retries += 1;
-                    wait
-                }
+                .await;
+            let tries = turned_away + failed + 1;
+            let is_turned_away = sent
+                .as_ref()
+                .is_ok_and(|response| response.status() == StatusCode::TOO_MANY_REQUESTS);
+            let wait = if is_turned_away {
+                turned_away += 1;
+                (turned_away <= self.retry.max_retries_on_too_many_requests)
+                    .then(|| self.retry.too_many_requests_wait(turned_away))
+            } else {
+                failed += 1;
+                self.retry.tries.wait_after(&sent, failed, began)
             };
-            tokio::time::sleep(wait).await;
+            let Some(wait) = wait else {
+                return match sent {
+                    Ok(response) => twilio_answer(response, tries).await,
+                    Err(error) => Err(request_error("Twilio", NoAnswer { error, tries })),
+                };
+            };
+            drop(sent);
+            tokio::time::sleep(wait).outside().await;
         }
     }
 
@@ -540,7 +549,8 @@ impl TwilioClient {
         }
         form.push(("From", self.from_number.clone()));
         form.push(("Body", fitted));
-        created_sid(self.send(&|client| client.post(&url).form(&form)).await?).await
+        let answer = self.send(&|client| client.post(&url).form(&form)).await?;
+        Ok(created_sid(&answer))
     }
 
     /// Posts a pre-built TwiML payload to Twilio's `Calls.json` endpoint.
@@ -569,7 +579,8 @@ impl TwilioClient {
             form.push(("AsyncAmdStatusCallbackMethod", "POST".to_owned()));
         }
         form.push(("Twiml", twiml));
-        created_sid(self.send(&|client| client.post(&url).form(&form)).await?).await
+        let answer = self.send(&|client| client.post(&url).form(&form)).await?;
+        Ok(created_sid(&answer))
     }
 
     /// Places a Twilio voice call using Node's multi-attempt speech fallback chain
@@ -688,8 +699,7 @@ impl TwilioClient {
             "AvailablePhoneNumbers/{}/Local.json",
             path_segment(&search.country_code.trim().to_ascii_uppercase())
         ));
-        let answer =
-            twilio_json(self.send(&|client| client.get(&url).query(&query)).await?).await?;
+        let answer = twilio_json(&self.send(&|client| client.get(&url).query(&query)).await?)?;
         Ok(listed(&answer, "available_phone_numbers")
             .filter_map(|number| {
                 Some(AvailablePhoneNumber {
@@ -717,7 +727,7 @@ impl TwilioClient {
             ("VoiceUrl", voice_url),
             ("VoiceMethod", "POST"),
         ];
-        let answer = twilio_json(self.send(&|client| client.post(&url).form(&form)).await?).await?;
+        let answer = twilio_json(&self.send(&|client| client.post(&url).form(&form)).await?)?;
         named_number(&answer)
     }
 
@@ -733,7 +743,7 @@ impl TwilioClient {
             path_segment(incoming_number_sid)
         ));
         let form = [("VoiceUrl", voice_url), ("VoiceMethod", "POST")];
-        let answer = twilio_json(self.send(&|client| client.post(&url).form(&form)).await?).await?;
+        let answer = twilio_json(&self.send(&|client| client.post(&url).form(&form)).await?)?;
         named_number(&answer)
     }
 
@@ -742,8 +752,7 @@ impl TwilioClient {
     pub async fn list_owned_numbers(&self) -> Result<Vec<OwnedPhoneNumber>, TelephonyError> {
         let url = self.account_url("IncomingPhoneNumbers.json");
         let query = [("PageSize", MAX_OWNED_NUMBERS.to_string())];
-        let answer =
-            twilio_json(self.send(&|client| client.get(&url).query(&query)).await?).await?;
+        let answer = twilio_json(&self.send(&|client| client.get(&url).query(&query)).await?)?;
         Ok(listed(&answer, "incoming_phone_numbers")
             .filter_map(|number| {
                 Some(OwnedPhoneNumber {
@@ -767,8 +776,7 @@ impl TwilioClient {
             "IncomingPhoneNumbers/{}.json",
             path_segment(incoming_number_sid)
         ));
-        let response = self.send(&|client| client.delete(&url)).await?;
-        match twilio_answer(response).await {
+        match self.send(&|client| client.delete(&url)).await {
             Ok(_) => Ok(true),
             Err(TelephonyError::Provider {
                 status_code,
