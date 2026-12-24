@@ -47,7 +47,8 @@ pub(super) use crate::session_replay_scrub::{
     scrub_replay_events, scrub_replay_tags, ReplayFormFields, ReplayScrubRules,
 };
 pub(super) use crate::wire::{
-    capture_request_id, count_json, gunzip_bounded, header_str, write_ch_rows, WireCodecError,
+    capture_request_id, count_json, gunzip_bounded, header_str, hold_share,
+    json_refusal_with_retry_after, write_ch_rows, WireCodecError, NO_ROOM_RETRY_AFTER_SECONDS,
 };
 pub(super) use axum::body::{Body, Bytes};
 pub(super) use axum::extract::{Path, State};
@@ -383,6 +384,8 @@ pub struct SessionReplayParseOk {
     pub refused_frames: Vec<RefusedSessionReplayFrame>,
     /// Total wire payload bytes across `frames`.
     pub total_payload_bytes: usize,
+    /// What the events of `frames` take once they are read.
+    pub events_bytes: usize,
 }
 
 /// Parse failure from `SessionReplayEnvelopeParser::parse`.
@@ -417,6 +420,7 @@ impl SessionReplayEnvelopeParser {
         let mut refused_frames = Vec::new();
         let mut offset = 0usize;
         let mut total_payload_bytes = 0usize;
+        let mut events_bytes = 0;
         let mut remaining_decompressed_bytes = MAX_SESSION_REPLAY_DECOMPRESSED_REQUEST_BYTES;
 
         while offset < body.len() {
@@ -559,7 +563,8 @@ impl SessionReplayEnvelopeParser {
                 payload_slice,
                 &mut remaining_decompressed_bytes,
             )?;
-            count_replay_events(decompressed_payload.as_deref().unwrap_or(payload_slice))?;
+            events_bytes +=
+                count_replay_events(decompressed_payload.as_deref().unwrap_or(payload_slice))?;
 
             let envelope = build_replay_chunk_envelope(
                 obj,
@@ -596,17 +601,22 @@ impl SessionReplayEnvelopeParser {
             frames,
             refused_frames,
             total_payload_bytes,
+            events_bytes,
         })
     }
 }
 
-/// Refuses a frame whose events take more than is read at once.
-fn count_replay_events(payload: &[u8]) -> Result<(), SessionReplayParseErr> {
-    let counted = count_json(payload, &mut Unpacked::decoded());
-    counted.map(|_| ()).map_err(|_| SessionReplayParseErr {
-        error: SessionReplayEnvelopeError::SnapshotTooLarge,
-        message: "The events of a frame take more than is read at once.".to_string(),
-    })
+/// What the events of a frame take once they are read. One that takes more than is read at once is
+/// refused.
+fn count_replay_events(payload: &[u8]) -> Result<usize, SessionReplayParseErr> {
+    let mut events = Unpacked::decoded();
+    let counted = count_json(payload, &mut events);
+    counted
+        .map(|_| events.bytes())
+        .map_err(|_| SessionReplayParseErr {
+            error: SessionReplayEnvelopeError::SnapshotTooLarge,
+            message: "The events of a frame take more than is read at once.".to_string(),
+        })
 }
 
 fn decode_replay_frame_payload(
@@ -1269,6 +1279,7 @@ pub fn router(state: SessionReplayState) -> Router {
     Router::new()
         .nest("/telemetry", prefixed.clone())
         .merge(prefixed)
+        .layer(axum::middleware::from_fn(hold_share))
         .layer(axum::middleware::from_fn_with_state(
             state.key_store,
             stamp_key_use,
