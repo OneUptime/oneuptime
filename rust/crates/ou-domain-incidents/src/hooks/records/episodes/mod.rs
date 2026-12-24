@@ -6,7 +6,7 @@ use std::collections::HashMap;
 mod timelines;
 
 pub(super) use timelines::{
-    timeline_on_before_delete, timeline_on_delete_success, EpisodeTimelineHooks,
+    timeline_on_before_delete, timeline_on_delete_success, EpisodeTimelineHooks, StateRemoved,
     TimelineDeleteSpec, SCHEDULED_MAINTENANCE_DELETE_SPEC,
 };
 /// The two episode record kinds (`IncidentEpisode`, `AlertEpisode`).

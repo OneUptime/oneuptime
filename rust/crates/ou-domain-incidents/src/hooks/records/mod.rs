@@ -64,7 +64,7 @@ use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_privacy_rules, apply_runbook_rules,
     evaluate_alert_incident_rules, load_state_definitions, on_incident_state_changed_sla,
     recalculate_sla_for_incident, refresh_reminder_schedule, start_sla_for_incident,
-    AlertIncidentRuleResult, ReminderRecordKind, RuleRecordKind,
+    start_sla_if_reopened, AlertIncidentRuleResult, ReminderRecordKind, RuleRecordKind,
 };
 use crate::state::{
     is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
