@@ -616,6 +616,11 @@ async fn database_agents_hand_out_work_and_accept_results_end_to_end() -> TestRe
             .as_ref()
             .is_some_and(|s| s.masked_columns.contains_key("email"))
     }));
+    // The project's limit holds for a table's freshness column too.
+    assert_eq!(
+        bq_plan.freshness_max_bytes_scanned,
+        Some(5 * 1024 * 1024 * 1024)
+    );
     // BigQuery outside first 5 min of hour skips freshness SQL.
     assert_eq!(bq_plan.freshness_reads[0].sql, None);
     // Reset nextRunAt or query agent plan for dropped/refused checks too.

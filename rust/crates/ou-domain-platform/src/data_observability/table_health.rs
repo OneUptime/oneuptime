@@ -269,6 +269,8 @@ pub struct TableHealthCollectOptions {
     pub checks: Vec<PlannedDataCheck>,
     /// The tables whose change time comes from a column of their own.
     pub freshness_reads: Vec<PlannedFreshnessRead>,
+    /// The most bytes one of those reads may scan, where the warehouse bills by them.
+    pub freshness_max_bytes_scanned: Option<u64>,
     /// Leave the checks for the next collection when the database is busy.
     pub wait_when_busy: bool,
     /// How far back to read the query history; 0 reads no lineage.
@@ -936,16 +938,23 @@ fn assemble_raw_tables(
     (assembled, warnings)
 }
 
+fn limits_of(max_bytes_scanned: Option<u64>) -> Option<CheckLimits> {
+    max_bytes_scanned.map(|bytes| CheckLimits {
+        max_bytes_scanned: Some(bytes),
+    })
+}
+
 async fn failing_rows_of_engine(
     session: &mut dyn CatalogSession,
     sample: &PlannedSample,
     values: &[CheckValue],
+    limits: Option<&CheckLimits>,
 ) -> Option<Vec<Map<String, Value>>> {
     if !values.iter().any(|value| value.value > 0.0) {
         return Some(Vec::new());
     }
     session
-        .read_aggregate(&sample.sql, &sample.params, None)
+        .read_aggregate(&sample.sql, &sample.params, limits)
         .await
         .ok()
         .map(|rows| mask_read_rows(&rows, &sample.masked_columns))
@@ -957,9 +966,7 @@ async fn run_engine_check(
     restarts: &mut DataCheckRestarts,
     sanitize: &(dyn Fn(&str) -> String + Sync),
 ) -> DataCheckRunResult {
-    let limits = check.max_bytes_scanned.map(|bytes| CheckLimits {
-        max_bytes_scanned: Some(bytes),
-    });
+    let limits = limits_of(check.max_bytes_scanned);
     let outcome = match session
         .read_aggregate(&check.sql, &check.params, limits.as_ref())
         .await
@@ -985,7 +992,9 @@ async fn run_engine_check(
         Ok((rows, restarted_after)) => {
             let values = read_check_rows(&check.check_type, check.is_segmented, &rows);
             let failing_rows = match &check.sample {
-                Some(sample) => failing_rows_of_engine(session, sample, &values).await,
+                Some(sample) => {
+                    failing_rows_of_engine(session, sample, &values, limits.as_ref()).await
+                }
                 None => None,
             };
             DataCheckRunResult {
@@ -1077,13 +1086,15 @@ async fn collect_in_engine_session(
     }
 
     let mut freshness_ages: Vec<(String, Option<u64>)> = Vec::new();
+    let freshness_limits = limits_of(options.freshness_max_bytes_scanned);
     if !waits {
         for item in &options.freshness_reads {
             let Some(sql) = &item.sql else {
                 freshness_ages.push((item.table_key.clone(), None));
                 continue;
             };
-            match session.read_aggregate(sql, &item.params, None).await {
+            let read = session.read_aggregate(sql, &item.params, freshness_limits.as_ref());
+            match read.await {
                 Ok(rows) => freshness_ages.push((
                     item.table_key.clone(),
                     rows.first()
@@ -1736,6 +1747,7 @@ mod tests {
         lineage_err: bool,
         spend_err: bool,
         agg_calls: AtomicUsize,
+        limits_seen: Vec<(String, Option<u64>)>,
     }
 
     #[async_trait]
@@ -1882,8 +1894,10 @@ mod tests {
             &mut self,
             sql: &str,
             _params: &[String],
-            _limits: Option<&CheckLimits>,
+            limits: Option<&CheckLimits>,
         ) -> Result<Vec<Row>, EngineError> {
+            let limit = limits.and_then(|limits| limits.max_bytes_scanned);
+            self.limits_seen.push((sql.to_string(), limit));
             let n = self.agg_calls.fetch_add(1, Ordering::SeqCst);
             if sql.contains("SAMPLE_ROWS") {
                 return Ok(vec![Row {
@@ -2158,6 +2172,7 @@ mod tests {
             lineage_err: false,
             spend_err: false,
             agg_calls: AtomicUsize::new(0),
+            limits_seen: Vec::new(),
         };
         let mut restarts = DataCheckRestarts::new().without_sleep();
         let retry_ok = run_engine_check(
@@ -2185,6 +2200,9 @@ mod tests {
             .failing_rows
             .as_ref()
             .is_some_and(|r| !r.is_empty()));
+        // The check, its second try and the rows it found failing all keep to its limit.
+        assert_eq!(sess.limits_seen.len(), 3, "{:?}", sess.limits_seen);
+        assert!(sess.limits_seen.iter().all(|(_, l)| *l == Some(1024)));
 
         let zero_check = run_engine_check(
             &mut sess,
@@ -2268,6 +2286,7 @@ mod tests {
                 params: Vec::new(),
             },
         ];
+        opts.freshness_max_bytes_scanned = Some(2048);
         opts.checks = vec![PlannedDataCheck {
             check_id: "c-ok".into(),
             check_type: "Row Count".into(),
@@ -2277,8 +2296,17 @@ mod tests {
             max_bytes_scanned: None,
             sample: None,
         }];
+        sess.limits_seen.clear();
         let snap = collect_in_engine_session(&mut sess, "snowflake", &opts, &sanitize).await;
         assert!(snap.is_ok(), "{snap:?}");
+        assert_eq!(
+            sess.limits_seen,
+            vec![
+                ("SELECT 1".to_string(), None),
+                ("SELECT GOOD_FRESH".to_string(), Some(2048)),
+                ("SELECT BAD_FRESH".to_string(), Some(2048)),
+            ]
+        );
         if let Ok(s) = snap {
             assert_eq!(s.tables.len(), 2);
             assert!(s.tables[0].is_change_time_from_data);
@@ -2296,6 +2324,7 @@ mod tests {
             lineage_err: true,
             spend_err: true,
             agg_calls: AtomicUsize::new(0),
+            limits_seen: Vec::new(),
         };
         opts.wait_when_busy = true;
         let busy_snap =

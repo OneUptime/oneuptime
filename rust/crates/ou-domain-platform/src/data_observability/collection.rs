@@ -1108,6 +1108,7 @@ pub async fn collect_store(
         exclusions,
         checks: plan.planned.clone(),
         freshness_reads: plan.freshness_reads.clone(),
+        freshness_max_bytes_scanned: plan.freshness_max_bytes_scanned,
         wait_when_busy: plan.wait_when_busy,
         query_history_lookback_in_seconds: query_history_lookback_in_seconds(
             last_collected_at,
