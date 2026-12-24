@@ -42,11 +42,9 @@ import {
  * RUNS.
  *
  * The log and trace engines (and session replays, exceptions and AI calls
- * through them: Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule), the
- * lookup of what reads a value a rule would hide
- * (Utils/Telemetry/ScrubRuleFieldReads) and a metric pipeline rule's
- * Matches Pattern filter compile a built-in pattern here, so a rule means
- * the same thing wherever it runs.
+ * through them: Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule) and a
+ * metric pipeline rule's Matches Pattern filter compile a built-in pattern
+ * here, so a rule means the same thing wherever it runs.
  *
  * A rule covers every finding of its data type (Data Security's coverage,
  * DATA_TYPE_OF_SCRUB_PATTERN_TYPE), so where the detectors find more than a

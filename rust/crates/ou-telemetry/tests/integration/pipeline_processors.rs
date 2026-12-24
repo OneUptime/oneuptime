@@ -325,7 +325,7 @@ fn the_severity_remapper_reads_the_attribute_whatever_its_case() {
 }
 
 #[test]
-fn a_remapped_attribute_lets_its_source_go_even_onto_itself() {
+fn a_remapped_attribute_lets_its_source_go_but_not_onto_itself() {
     let remap = |source: &str, target: &str, preserve: bool, override_on_conflict: bool| {
         log_pipeline(vec![LogPipelineProcessor::AttributeRemapper {
             source_key: source.to_string(),
@@ -335,13 +335,11 @@ fn a_remapped_attribute_lets_its_source_go_even_onto_itself() {
         }])
     };
 
-    let mut row = log("x", &[("a", "1")]);
-    LogPipelineService::process_log(&mut row, &remap("a", "a", false, true));
-    assert!(row.attributes.is_empty(), "{:?}", row.attributes);
-
-    let mut row = log("x", &[("a", "1")]);
-    LogPipelineService::process_log(&mut row, &remap("a", "a", true, true));
-    assert_eq!(row.attributes, attributes(&[("a", "1")]));
+    for preserve in [false, true] {
+        let mut row = log("x", &[("a", "1")]);
+        LogPipelineService::process_log(&mut row, &remap("a", "a", preserve, true));
+        assert_eq!(row.attributes, attributes(&[("a", "1")]));
+    }
 
     // Kept when told not to overwrite the target; moved when told to.
     let mut row = log("x", &[("a", "1"), ("b", "2")]);
@@ -749,13 +747,227 @@ fn metric_filters_ask_what_nodes_ask() {
     assert!(!drops(&row, on_attribute("user", C::Never, "")));
 }
 
+/// What `rule` leaves of the attributes `pairs` of a metric; `None` where it drops it.
+fn left_by(rule: MetricPipelineRule, pairs: &[(&str, &str)]) -> Option<BTreeMap<String, String>> {
+    let row = MetricPipelineRuleService::apply_rules(metric("m", pairs), &[rule], || 0.5)?;
+    let mut keys: Vec<&String> = row.attributes.keys().collect();
+    keys.sort();
+    // The keys are written beside the attributes where a rule changed them.
+    assert!(row.attribute_keys.is_empty() || row.attribute_keys.iter().eq(keys));
+    Some(row.attributes)
+}
+
 #[test]
-fn a_metric_attribute_renamed_onto_itself_is_let_go() {
+fn a_metric_attribute_renamed_onto_itself_stays() {
     let mut rename = rule(MetricPipelineRuleType::RenameAttribute, Vec::new());
     rename.rename_from_key = Some("a".to_string());
     rename.rename_to_key = Some("a".to_string());
-    let row = MetricPipelineRuleService::apply_rules(metric("m", &[("a", "1")]), &[rename], || 0.5);
-    assert_eq!(row.map(|row| row.attributes), Some(BTreeMap::new()));
+    let left = left_by(rename, &[("a", "1")]);
+    assert_eq!(left, Some(attributes(&[("a", "1")])));
+}
+
+/// The form asks for "the attribute to act on, such as deployment.environment", which a resource
+/// sends and a data point holds with `resource.` in front.
+#[test]
+fn a_metric_rule_acts_on_an_attribute_that_the_resource_sent() {
+    use MetricFilterConditionType as C;
+    use MetricPipelineRuleType as T;
+    let named = "deployment.environment";
+    let sent = [
+        ("resource.deployment.environment", "production"),
+        ("path", "/pay"),
+    ];
+    let act = |rule_type, key: &str| {
+        let mut rule = rule(rule_type, Vec::new());
+        rule.add_attribute_key = Some(key.to_string());
+        rule.rename_from_key = Some(key.to_string());
+        rule.rename_to_key = Some("env".to_string());
+        rule
+    };
+    for key in [named, "resource.deployment.environment"] {
+        let hidden = [
+            ("resource.deployment.environment", "[REDACTED]"),
+            ("path", "/pay"),
+        ];
+        for (rule_type, left) in [
+            (T::RedactAttribute, attributes(&hidden)),
+            (T::RemoveAttribute, attributes(&[("path", "/pay")])),
+            (
+                T::RenameAttribute,
+                attributes(&[("env", "production"), ("path", "/pay")]),
+            ),
+        ] {
+            assert_eq!(
+                left_by(act(rule_type, key), &sent),
+                Some(left),
+                "{rule_type:?} {key}"
+            );
+        }
+        for (condition, value, holds) in [
+            (C::Equals, "production", true),
+            (C::Equals, "staging", false),
+            (C::IsPresent, "", true),
+            (C::IsNotPresent, "", false),
+            (C::IsEmpty, "", false),
+        ] {
+            let filter = on_attribute(key, condition, value);
+            let kept = left_by(rule(T::Filter, vec![filter.clone()]), &sent);
+            assert_eq!(kept.is_some(), holds, "{condition:?} {value} {key}");
+            assert_eq!(
+                drops(&metric("m", &sent), filter),
+                holds,
+                "{condition:?} {value}"
+            );
+        }
+    }
+
+    // Where the data point has one of that name, a filter and a rename take its own, and what is
+    // hidden is hidden in both. With `resource.` in front the resource's is meant alone.
+    let both = [
+        (named, "staging"),
+        ("resource.deployment.environment", "production"),
+    ];
+    let hidden = "[REDACTED]";
+    for (rule_type, key, left) in [
+        (
+            T::RedactAttribute,
+            named,
+            vec![(named, hidden), ("resource.deployment.environment", hidden)],
+        ),
+        (
+            T::RedactAttribute,
+            "resource.deployment.environment",
+            vec![
+                (named, "staging"),
+                ("resource.deployment.environment", hidden),
+            ],
+        ),
+        (T::RemoveAttribute, named, vec![]),
+        (
+            T::RemoveAttribute,
+            "resource.deployment.environment",
+            vec![(named, "staging")],
+        ),
+        (
+            T::RenameAttribute,
+            named,
+            vec![
+                ("env", "staging"),
+                ("resource.deployment.environment", "production"),
+            ],
+        ),
+        (
+            T::RenameAttribute,
+            "resource.deployment.environment",
+            vec![(named, "staging"), ("env", "production")],
+        ),
+    ] {
+        assert_eq!(
+            left_by(act(rule_type, key), &both),
+            Some(attributes(&left)),
+            "{rule_type:?} {key}"
+        );
+    }
+    assert!(drops(
+        &metric("m", &both),
+        on_attribute(named, C::Equals, "staging")
+    ));
+    assert!(!drops(
+        &metric("m", &both),
+        on_attribute(named, C::Equals, "production")
+    ));
+
+    // Renamed to the name it was sent under, it is the data point's own from then on.
+    let mut rename = act(T::RenameAttribute, named);
+    rename.rename_to_key = Some(named.to_string());
+    assert_eq!(
+        left_by(rename, &sent),
+        Some(attributes(&[(named, "production"), ("path", "/pay")]))
+    );
+}
+
+/// A processor reads its Source Attribute from the resource where the record has none of the name.
+#[test]
+fn a_processor_reads_an_attribute_that_the_resource_sent() {
+    let sent = [("resource.deployment.environment", "production")];
+    let named = || "deployment.environment".to_string();
+    let severity = log_pipeline(vec![LogPipelineProcessor::SeverityRemapper {
+        source_key: named(),
+        mappings: vec![SeverityMapping {
+            match_value: "Production".to_string(),
+            severity_text: "error".to_string(),
+        }],
+    }]);
+    let mut row = log("x", &sent);
+    LogPipelineService::process_log(&mut row, &severity);
+    assert_eq!(row.severity_text, "Error");
+    // Its own is read first.
+    let mut row = log("x", &[sent[0], ("deployment.environment", "staging")]);
+    LogPipelineService::process_log(&mut row, &severity);
+    assert_eq!(row.severity_text, "Information");
+
+    let mappings = |new_name: &str| (named(), "production".to_string(), new_name.to_string());
+    let (source_key, match_value, new_name) = mappings("GET /orders");
+    let mut pipelines = vec![TracePipelineProcessor::SpanNameRemapper {
+        source_key,
+        mappings: vec![SpanNameMapping {
+            match_value,
+            new_name,
+        }],
+    }];
+    let (source_key, match_value, kind) = mappings("SPAN_KIND_SERVER");
+    pipelines.push(TracePipelineProcessor::SpanKindRemapper {
+        source_key,
+        mappings: vec![SpanKindMapping { match_value, kind }],
+    });
+    let (source_key, match_value, message) = mappings("failed");
+    pipelines.push(TracePipelineProcessor::StatusRemapper {
+        source_key,
+        mappings: vec![SpanStatusMapping {
+            match_value,
+            status_code: 2,
+            status_message: Some(message),
+        }],
+    });
+    let mut row = span(Some("GET"), Some("SPAN_KIND_CLIENT"), &sent);
+    TracePipelineService::process_span(&mut row, &trace_pipeline(pipelines), &[]);
+    assert_eq!(row.name.as_deref(), Some("GET /orders"));
+    assert_eq!(row.kind.as_deref(), Some("SPAN_KIND_SERVER"));
+    assert_eq!(
+        (row.status_code, row.status_message.as_deref()),
+        (Some(2), Some("failed"))
+    );
+
+    // A copy is written under the name that was typed, and the source let go is the resource's.
+    for (preserve_source, left) in [
+        (true, vec![sent[0], ("env", "production")]),
+        (false, vec![("env", "production")]),
+    ] {
+        let (source_key, target_key) = (named(), "env".to_string());
+        let mut row = log("x", &sent);
+        LogPipelineService::process_log(
+            &mut row,
+            &log_pipeline(vec![LogPipelineProcessor::AttributeRemapper {
+                source_key: source_key.clone(),
+                target_key: target_key.clone(),
+                preserve_source,
+                override_on_conflict: false,
+            }]),
+        );
+        assert_eq!(row.attributes, attributes(&left));
+        let mut row = span(None, None, &sent);
+        TracePipelineService::process_span(
+            &mut row,
+            &trace_pipeline(vec![TracePipelineProcessor::AttributeRemapper {
+                source_key,
+                target_key,
+                preserve_source,
+                override_on_conflict: false,
+            }]),
+            &[],
+        );
+        assert_eq!(row.attributes, attributes(&left));
+    }
 }
 
 /// A rule that renames `from` to `http.server.request.duration`.

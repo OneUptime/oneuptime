@@ -17,7 +17,7 @@ import {
  * WHETHER A DROP OR SAMPLE FILTER TAKES RECORDS A SAVED QUERY READS (#10436).
  *
  * A scrub rule changes a field, and the readers lookup asks of each field a
- * record reads whether the rule takes it (ScrubRuleFieldReads). A drop
+ * record reads whether the rule takes it. A drop
  * filter takes whole records: a monitor, a dashboard's widget, a saved
  * view, a recording rule or an SLO loses what the filter takes when the
  * two queries can keep the same record. So this asks, of each query a

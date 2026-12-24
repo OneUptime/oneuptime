@@ -185,7 +185,7 @@ Start de collector opnieuw. Elke service waarvan de traces erdoorheen gaan, vers
 
 ## Wat er met metrieken gebeurt als ze binnenkomen
 
-**Metrieken → Instellingen → Pipelineregels** wijzigt metrieken als ze binnenkomen, voordat ze worden opgeslagen. Regels lopen in de volgorde van de lijst, die u wijzigt door te slepen; een regel voor één service loopt vóór de regels voor alle services.
+**Metrieken → Instellingen → Pipelineregels** wijzigt metrieken als ze binnenkomen, voordat ze worden opgeslagen. Regels lopen in de volgorde van de lijst, die u wijzigt door te slepen; een regel voor één service loopt vóór de regels voor alle services. Noem een attribuut zoals het wordt verzonden, ook een attribuut dat de resource verzendt, zoals `deployment.environment`. Met `resource.` ervoor, zoals in `resource.deployment.environment`, wordt alleen dat van de resource bedoeld.
 
 | Regeltype | Wat het doet |
 | --- | --- |

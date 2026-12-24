@@ -32,6 +32,7 @@ flowchart TB
 - **Processorer körs också i ordning**, och var och en ser vad den föregående gav, så en parser måste komma före en processor som läser fälten den plockar ut. En senare pipelines filter ser också vad tidigare pipelines har ändrat.
 - **Bearbetningen sker vid intag.** En ändring i en pipeline påverkar loggar som kommer in efteråt, inom några sekunder; redan lagrade loggar bearbetas inte om.
 - **En processor kastar eller tömmer aldrig en logg.** En rad som en parser inte kan läsa går igenom oförändrad. Använd **Loggar → Inställningar → Drop-filter** för att kasta loggar.
+- **Ange ett attribut som det skickas**, även ett som resursen skickar, till exempel `deployment.environment`. Med `resource.` framför, som i `resource.deployment.environment`, menas bara resursens.
 - **Bara aktiverade pipelines och processorer körs.** Stäng av en på dess sida för att pausa den utan att förlora dess inställningar.
 
 ## Processortyper

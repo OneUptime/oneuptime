@@ -32,6 +32,7 @@ flowchart TB
 - **Anche i processori vengono eseguiti in ordine**, e ciascuno vede ciò che ha prodotto il precedente, quindi un parser deve venire prima di un processore che legge i campi che estrae. Anche il filtro di una pipeline successiva vede ciò che le pipeline precedenti hanno cambiato.
 - **L'elaborazione avviene all'acquisizione.** La modifica di una pipeline riguarda i log che arrivano dopo, entro pochi secondi; i log già memorizzati non vengono rielaborati.
 - **Un processore non scarta né svuota mai un log.** Una riga che un parser non riesce a leggere passa invariata. Per scartare log, usate **Log → Impostazioni → Filtri di scarto**.
+- **Indicate un attributo così come viene inviato**, anche uno inviato dalla risorsa, come `deployment.environment`. Con `resource.` davanti, come in `resource.deployment.environment`, si intende solo quello della risorsa.
 - **Vengono eseguiti solo pipeline e processori abilitati.** Disattivatene uno nella sua pagina per metterlo in pausa senza perderne la configurazione.
 
 ## Tipi di processore

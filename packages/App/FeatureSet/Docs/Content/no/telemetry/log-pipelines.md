@@ -32,6 +32,7 @@ flowchart TB
 - **Prosessorer kjører også i rekkefølge**, og hver ser det den forrige produserte, så en parser må komme før en prosessor som leser feltene den trekker ut. Filteret til en senere pipeline ser også det tidligere pipelines har endret.
 - **Behandlingen skjer ved inntak.** En endring i en pipeline påvirker logger som kommer inn etterpå, innen få sekunder; logger som allerede er lagret, behandles ikke på nytt.
 - **En prosessor forkaster eller tømmer aldri en logg.** En linje som en parser ikke kan lese, går uendret gjennom. Bruk **Logger → Innstillinger → Drop-filtre** for å forkaste logger.
+- **Oppgi et attributt slik det sendes**, også et som ressursen sender, som `deployment.environment`. Med `resource.` foran, som i `resource.deployment.environment`, menes bare ressursens.
 - **Bare aktiverte pipelines og prosessorer kjører.** Slå av en på siden dens for å sette den på pause uten å miste oppsettet.
 
 ## Prosessortyper

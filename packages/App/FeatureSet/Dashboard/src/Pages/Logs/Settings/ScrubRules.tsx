@@ -55,6 +55,7 @@ import NamedSentence from "Common/UI/Components/DeleteConfirmation/NamedSentence
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { RowActionConfirmation } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { translatableTerm } from "Common/Types/Translator";
+import NAMED_ATTRIBUTE_GUIDE from "../../../Components/Telemetry/NamedAttributeGuide";
 import ScrubRuleProofBadge from "../../../Components/Telemetry/ScrubRuleCounts/ScrubRuleProofBadge";
 import ScrubRuleValueCountCell from "../../../Components/Telemetry/ScrubRuleCounts/ScrubRuleValueCountCell";
 import {
@@ -210,6 +211,8 @@ The action is under **More fields**.
 ## Where It Looks
 
 A new rule scrubs both the log's **Body**, its message, and its **Attributes**, such as \`user.email\` or \`client.ip\`. Under **More fields**, pick the body only or the attributes only. A **Sensitive Attribute Keys** rule always scrubs attributes, since it matches their keys.
+
+${NAMED_ATTRIBUTE_GUIDE}
 
 ## Whose Logs
 

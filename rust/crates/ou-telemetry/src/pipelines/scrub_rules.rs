@@ -378,7 +378,8 @@ pub struct CompiledScrubRule {
 /// A rule's keys, compiled once for every attribute a record holds
 /// (`ScrubRuleKeyMatcher`): a key names an attribute exactly, or by a
 /// dotted prefix (`user` names `user.email` and `user[].email`), compared as
-/// [`compared_scrub_rule_key`] compares them.
+/// [`compared_scrub_rule_key`] compares them. It names the record's own
+/// attribute and the one of that name its resource sent.
 #[derive(Debug, Clone, Default)]
 pub struct ScrubRuleKeyMatcher {
     pub(super) keys: Vec<String>,
@@ -392,6 +393,7 @@ impl ScrubRuleKeyMatcher {
             .iter()
             .map(|key| compared_scrub_rule_key(key))
             .filter(|key| !key.is_empty())
+            .flat_map(|key| attribute_keys(&key))
             .collect();
         Self {
             exact: keys.iter().cloned().collect(),

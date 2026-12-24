@@ -47,7 +47,7 @@ pub enum LogPipelineProcessor {
     },
     /// Remaps `severityText` and `severityNumber` from a source attribute.
     SeverityRemapper {
-        /// Source attribute key (or `"severityText"`).
+        /// Source attribute key.
         source_key: String,
         /// Value-to-severity mappings.
         mappings: Vec<SeverityMapping>,
@@ -246,7 +246,7 @@ impl LogPipelineService {
                 mappings,
             } => {
                 // The attribute's value, whatever its case (`applySeverityRemapper`).
-                let Some(source) = log.attributes.get(source_key) else {
+                let Some((_, source)) = attribute_named(&log.attributes, source_key) else {
                     return;
                 };
                 let source = source.to_lowercase();
@@ -348,10 +348,9 @@ fn namespace_of(target_prefix: Option<&str>) -> [&str; 2] {
     }
 }
 
-/// Moves or copies an attribute as Node's remappers do: nothing when the
-/// source is not there or, unless told to overwrite, the target is; the
-/// source let go unless kept, even when it is the target. Nothing either when
-/// there is no room for the target.
+/// Moves an attribute, or copies it where the source is kept: nothing when the source is not there
+/// or has the name already, when the target is there and is not to be overwritten, and when there is
+/// no room for the target.
 fn remap_attribute(
     attributes: &mut BTreeMap<String, String>,
     source_key: &str,
@@ -360,21 +359,21 @@ fn remap_attribute(
     override_on_conflict: bool,
     room: &mut RoomForRules,
 ) {
-    let Some(value) = attributes.get(source_key) else {
+    let Some((held, value)) = attribute_named(attributes, source_key) else {
         return;
     };
-    if !override_on_conflict && attributes.contains_key(target_key) {
+    if held == target_key || (!override_on_conflict && attributes.contains_key(target_key)) {
         return;
     }
     let copied = if preserve_source { value.as_str() } else { "" };
     if !room.take(texts_bytes([target_key, copied])) {
         return;
     }
-    let value = value.clone();
-    attributes.insert(target_key.to_string(), value);
+    let (held, value) = (held.clone(), value.clone());
     if !preserve_source {
-        attributes.remove(source_key);
+        attributes.remove(&held);
     }
+    attributes.insert(target_key.to_string(), value);
 }
 
 /// The words Node reads a severity's text as beside `TRACE`..`FATAL`, their
@@ -683,14 +682,14 @@ impl TracePipelineService {
             } => {
                 // The span's name, or an attribute; nothing without one.
                 let src = if source_key == "name" {
-                    span.name.clone()
+                    span.name.as_ref()
                 } else {
-                    span.attributes.get(source_key).cloned()
+                    attribute_named(&span.attributes, source_key).map(|(_, value)| value)
                 };
                 let Some(src) = src else {
                     return;
                 };
-                let mapping = mappings.iter().find(|m| m.match_value == src);
+                let mapping = mappings.iter().find(|m| m.match_value == *src);
                 if let Some(name) = mapping.and_then(|m| room.copy(&m.new_name)) {
                     span.name = Some(name);
                 }
@@ -699,17 +698,14 @@ impl TracePipelineService {
                 source_key,
                 mappings,
             } => {
-                let Some(src) = span.attributes.get(source_key).cloned() else {
+                let Some((_, src)) = attribute_named(&span.attributes, source_key) else {
                     return;
                 };
-                for m in mappings {
-                    if m.match_value == src {
-                        span.status_code = Some(m.status_code);
-                        let message = m.status_message.as_deref();
-                        if let Some(message) = message.and_then(|message| room.copy(message)) {
-                            span.status_message = Some(message);
-                        }
-                        break;
+                if let Some(mapping) = mappings.iter().find(|m| m.match_value == *src) {
+                    span.status_code = Some(mapping.status_code);
+                    let message = mapping.status_message.as_deref();
+                    if let Some(message) = message.and_then(|message| room.copy(message)) {
+                        span.status_message = Some(message);
                     }
                 }
             }
@@ -719,14 +715,14 @@ impl TracePipelineService {
             } => {
                 // The span's kind, or an attribute; nothing without one.
                 let src = if source_key == "kind" {
-                    span.kind.clone()
+                    span.kind.as_ref()
                 } else {
-                    span.attributes.get(source_key).cloned()
+                    attribute_named(&span.attributes, source_key).map(|(_, value)| value)
                 };
                 let Some(src) = src else {
                     return;
                 };
-                let mapping = mappings.iter().find(|m| m.match_value == src);
+                let mapping = mappings.iter().find(|m| m.match_value == *src);
                 if let Some(kind) = mapping.and_then(|m| room.copy(&m.kind)) {
                     span.kind = Some(kind);
                 }

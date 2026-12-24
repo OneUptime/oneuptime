@@ -185,7 +185,7 @@ Start collectoren på nytt. Hver tjeneste med spor som går gjennom den, sender 
 
 ## Hva som skjer med målinger når de kommer inn
 
-**Målinger → Innstillinger → Pipelineregler** endrer målinger når de kommer inn, før de lagres. Reglene kjører i rekkefølgen i listen, som du endrer ved å dra; en regel for én tjeneste kjører før reglene for alle tjenester.
+**Målinger → Innstillinger → Pipelineregler** endrer målinger når de kommer inn, før de lagres. Reglene kjører i rekkefølgen i listen, som du endrer ved å dra; en regel for én tjeneste kjører før reglene for alle tjenester. Oppgi et attributt slik det sendes, også et som ressursen sender, som `deployment.environment`. Med `resource.` foran, som i `resource.deployment.environment`, menes bare ressursens.
 
 | Regeltype | Hva den gjør |
 | --- | --- |

@@ -32,6 +32,7 @@ flowchart TB
 - **Processors run in order too**, and each one sees what the previous one produced, so a parser has to come before a processor that reads the fields it extracts. A later pipeline's filter also sees what earlier pipelines changed.
 - **Processing happens at ingest.** Changing a pipeline affects the logs that arrive afterwards, within a few seconds; logs already stored are not reprocessed.
 - **A processor never drops or blanks a log.** A line a parser cannot read passes through unchanged. To discard logs, use **Logs → Settings → Drop Filters**.
+- **Name an attribute as it is sent**, also one that the resource sends, such as `deployment.environment`. With `resource.` in front, as in `resource.deployment.environment`, only the resource's is meant.
 - **Only enabled pipelines and processors run.** Turn one off on its page to pause it without losing its setup.
 
 ## Processor Types

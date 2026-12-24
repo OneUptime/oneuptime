@@ -21,6 +21,7 @@ import TracePipelineProcessor from "Common/Models/DatabaseModels/TracePipelinePr
 import FilterQueryBuilder from "../../../Components/FilterQueryBuilder/FilterQueryBuilder";
 import TraceFilterConfig from "../../../Components/FilterQueryBuilder/TraceFilterConfig";
 import TraceProcessorForm from "../../../Components/TracePipeline/TraceProcessorForm";
+import NAMED_ATTRIBUTE_GUIDE from "../../../Components/Telemetry/NamedAttributeGuide";
 import React, {
   Fragment,
   FunctionComponent,
@@ -30,6 +31,8 @@ import React, {
 
 const processorsDocMarkdown: string = `
 Processors are the steps this pipeline runs on every span it matches, in order, each on what the one before it left. Drag a processor to change its place, and turn one off to skip it without deleting it.
+
+${NAMED_ATTRIBUTE_GUIDE}
 
 ## Attribute Remapper
 

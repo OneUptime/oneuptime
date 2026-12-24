@@ -185,7 +185,7 @@ Starta om collectorn. Varje tjänst vars spår passerar genom den skickar då `t
 
 ## Vad som händer med mätvärden när de kommer in
 
-**Mätvärden → Inställningar → Pipelineregler** ändrar mätvärden när de kommer in, innan de lagras. Reglerna körs i listans ordning, som du ändrar genom att dra; en regel för en tjänst körs före reglerna för alla tjänster.
+**Mätvärden → Inställningar → Pipelineregler** ändrar mätvärden när de kommer in, innan de lagras. Reglerna körs i listans ordning, som du ändrar genom att dra; en regel för en tjänst körs före reglerna för alla tjänster. Ange ett attribut som det skickas, även ett som resursen skickar, till exempel `deployment.environment`. Med `resource.` framför, som i `resource.deployment.environment`, menas bara resursens.
 
 | Regeltyp | Vad den gör |
 | --- | --- |

@@ -185,7 +185,7 @@ Reinicie el collector. Cada servicio cuyas trazas pasan por él envía entonces 
 
 ## Qué les pasa a las métricas al llegar
 
-**Métricas → Ajustes → Reglas de canalización** cambia las métricas al llegar, antes de almacenarlas. Las reglas se ejecutan en el orden de la lista, que cambia arrastrándolas; una regla para un servicio se ejecuta antes que las reglas para todos los servicios.
+**Métricas → Ajustes → Reglas de canalización** cambia las métricas al llegar, antes de almacenarlas. Las reglas se ejecutan en el orden de la lista, que cambia arrastrándolas; una regla para un servicio se ejecuta antes que las reglas para todos los servicios. Indique un atributo tal como se envía, también uno que envía el recurso, como `deployment.environment`. Con `resource.` delante, como en `resource.deployment.environment`, se refiere solo al del recurso.
 
 | Tipo de regla | Qué hace |
 | --- | --- |
