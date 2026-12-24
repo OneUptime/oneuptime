@@ -16,8 +16,9 @@ use ou_db_pg::InteractionProps;
 use serde_json::{json, Map};
 use uuid::Uuid;
 
-/// Who a message is from: whoever follows the request, or the signed-in visitor who does not.
-struct MessageAuthor {
+/// Who writes a message or adds somebody: whoever follows the request, or the signed-in visitor
+/// who does not.
+pub(super) struct MessageAuthor {
     follower_id: Option<String>,
     /// The name they gave, if any.
     name: Option<String>,
@@ -25,7 +26,7 @@ struct MessageAuthor {
 }
 
 impl MessageAuthor {
-    fn of(reader: &VerifiedFollowUpReader) -> Self {
+    pub(super) fn of(reader: &VerifiedFollowUpReader) -> Self {
         let follower = reader.follower.as_ref();
         Self {
             follower_id: follower.map(|follower| follower.id.clone()),
@@ -40,7 +41,7 @@ impl MessageAuthor {
     }
 
     /// What the others are shown of them (`getFormFollowUpPersonLabel`).
-    fn label(&self) -> &str {
+    pub(super) fn label(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.email)
     }
 
@@ -157,7 +158,8 @@ pub(super) fn new_follower(
     }
 }
 
-async fn find_detail(
+/// The request of `detail` as it is stored now.
+pub(super) async fn find_detail(
     state: &PlatformDomainState,
     form: &FormRecord,
     detail: &FormFollowUpDetail,
