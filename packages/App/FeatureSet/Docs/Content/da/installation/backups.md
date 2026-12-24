@@ -125,6 +125,8 @@ En nøgle til Amazon S3 eller andet S3-kompatibelt lager skal have `s3:PutObject
 
 Amazon S3 krypterer hver fil, det gemmer, og OneUptime beder om det (SSE-S3) for hver fil, det skriver.
 
+En bucket med Object Lock og en standardopbevaringsperiode virker også: med tilladelserne ovenfor kan OneUptimes nøgle ikke ændre eller fjerne en fil, før den periode er slut, så dine sikkerhedskopier er i sikkerhed selv for en, der overtager denne server. **Behold sikkerhedskopier i (dage)** tager stadig gamle sikkerhedskopier af listen, men i sådan en bucket skjuler det kun deres filer. Amazon S3 beholder dem, og tager betaling for dem, indtil bucketens opbevaringsperiode er slut, og en livscyklusregel for bucketen sletter ikke-aktuelle versioner. Vil du have en sikkerhedskopi tilbage, skal du fjerne sletningsmarkørerne for dens filer i Amazon S3 og derefter vælge **Find sikkerhedskopier**.
+
 ### Cloudflare R2
 
 Angiv din kontos S3 API-adresse som **Endpoint**, `https://<account-id>.r2.cloudflarestorage.com`, fra bucketens indstillinger i R2. Angiv derefter **Bucket** og **Adgangsnøgle-id** og **Hemmelig adgangsnøgle** for et R2 API-token, der må læse og skrive objekter i den. Det koster intet at læse sikkerhedskopier tilbage fra R2.

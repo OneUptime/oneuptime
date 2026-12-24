@@ -125,6 +125,8 @@ Una chiave per Amazon S3 o per un altro storage compatibile con S3 richiede `s3:
 
 Amazon S3 cripta ogni file che memorizza, e OneUptime glielo chiede (SSE-S3) per ogni file che scrive.
 
+Va bene anche un bucket con Object Lock e una conservazione predefinita: con i permessi indicati sopra, la chiave di OneUptime non può modificare né rimuovere un file prima che quella conservazione finisca, quindi i tuoi backup sono al sicuro anche da chi prendesse il controllo di questo server. **Conserva i backup per (giorni)** toglie ancora i vecchi backup dall'elenco, ma in un bucket così ne nasconde soltanto i file. Amazon S3 li tiene, e li fa pagare, finché la conservazione del bucket finisce e una regola del ciclo di vita del bucket elimina le versioni non correnti. Per riavere un backup, rimuovi in Amazon S3 i contrassegni di eliminazione dei suoi file, poi scegli **Trova backup**.
+
 ### Cloudflare R2
 
 Inserisci come **Endpoint** l'indirizzo dell'API S3 del tuo account, `https://<account-id>.r2.cloudflarestorage.com`, dalle impostazioni del bucket in R2. Poi inserisci il **Bucket**, e l'**ID chiave di accesso** e la **Chiave di accesso segreta** di un token API di R2 che possa leggere e scrivere oggetti al suo interno. Rileggere i backup da R2 non costa nulla.

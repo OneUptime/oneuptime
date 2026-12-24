@@ -576,11 +576,20 @@ impl Service {
         match self {
             Self::S3(s3) => {
                 let host = host_of(&s3.address);
-                let is_signed = |name: &str| name.starts_with("x-amz-");
-                let amazon: Vec<(&str, &str)> = ask
+                // A bucket whose files nobody can change (Object Lock) takes a file, or a part of
+                // one, only with a checksum. This is the one that every S3 API knows.
+                let checksum =
+                    (ask.method == Method::PUT).then(|| ou_crypto::md5_base64(&ask.body));
+                let own: Vec<(&str, &str)> = ask
                     .headers
                     .iter()
                     .map(|(name, value)| (*name, value.as_str()))
+                    .chain(checksum.iter().map(|sum| ("content-md5", sum.as_str())))
+                    .collect();
+                let is_signed = |name: &str| name.starts_with("x-amz-") || name == "content-md5";
+                let covered: Vec<(&str, &str)> = own
+                    .iter()
+                    .copied()
                     .filter(|(name, _)| is_signed(name))
                     .collect();
                 let key = S3SigningKey {
@@ -594,21 +603,17 @@ impl Service {
                         path: &path,
                         query: &query,
                         host: &host,
-                        headers: &amazon,
+                        headers: &covered,
                         payload_sha256: &hex::encode(Sha256::digest(&ask.body)),
                     },
                     now,
                 );
-                let own = ask
-                    .headers
-                    .iter()
-                    .map(|(name, value)| (*name, value.as_str()));
                 let signed = signature
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_str()));
                 Ok(Signed {
                     url: at_path(&s3.address, &path, &query),
-                    headers: headers_of(own.chain(signed))?,
+                    headers: headers_of(own.into_iter().chain(signed))?,
                 })
             }
             Self::Azure(azure) => {
@@ -1503,6 +1508,22 @@ mod tests {
         // The bucket itself, for a listing.
         assert_eq!(service.path_of(None), "/");
         assert_eq!(title, "Amazon S3");
+        Ok(())
+    }
+
+    /// A bucket with Object Lock takes nothing without it, neither a file nor a part of one.
+    #[test]
+    fn what_an_s3_api_is_sent_to_keep_carries_a_signed_checksum() -> TestResult {
+        let storage = s3_at("http://minio:9000")?;
+        let write = Ask::new(Method::PUT, Some("f/a"), "write the backup").body(b"abc".as_slice());
+        let signed = storage.service.sign(&write)?;
+        assert_eq!(signed.headers["content-md5"], "kAFQmDzST7DWlj99KOF/cg==");
+        let authorization = signed.headers["authorization"].to_str()?;
+        let covered = "SignedHeaders=content-md5;host;x-amz-content-sha256;x-amz-date,";
+        assert!(authorization.contains(covered), "{authorization}");
+        let read = Ask::new(Method::GET, Some("f/a"), "read the backup");
+        let signed = storage.service.sign(&read)?;
+        assert!(!signed.headers.contains_key("content-md5"));
         Ok(())
     }
 

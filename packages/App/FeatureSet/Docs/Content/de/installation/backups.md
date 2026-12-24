@@ -125,6 +125,8 @@ Ein Schlüssel für Amazon S3 oder einen anderen S3-kompatiblen Speicher braucht
 
 Amazon S3 verschlüsselt jede Datei, die es speichert, und OneUptime verlangt das (SSE-S3) für jede Datei, die es schreibt.
 
+Auch ein Bucket mit Object Lock und einer Standardaufbewahrung funktioniert: Mit den Berechtigungen oben kann der Schlüssel von OneUptime eine Datei vor dem Ende dieser Aufbewahrung weder ändern noch entfernen, Ihre Backups sind also selbst vor jemandem sicher, der diesen Server übernimmt. **Backups aufbewahren (Tage)** nimmt alte Backups weiterhin aus der Liste, blendet ihre Dateien in einem solchen Bucket aber nur aus. Amazon S3 behält und berechnet sie, bis die Aufbewahrung des Buckets vorbei ist und eine Lebenszyklusregel des Buckets nicht aktuelle Versionen löscht. Um ein Backup zurückzuholen, entfernen Sie in Amazon S3 die Löschmarkierungen seiner Dateien und wählen dann **Backups suchen**.
+
 ### Cloudflare R2
 
 Geben Sie als **Endpunkt** die S3-API-Adresse Ihres Kontos ein, `https://<account-id>.r2.cloudflarestorage.com`, aus den Einstellungen des Buckets in R2. Geben Sie dann den **Bucket** ein sowie **Zugriffsschlüssel-ID** und **Geheimer Zugriffsschlüssel** eines R2-API-Tokens, das darin Objekte lesen und schreiben darf. Das Zurücklesen von Backups aus R2 kostet nichts.
