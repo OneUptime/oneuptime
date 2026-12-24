@@ -178,13 +178,13 @@ sipVoiceGateway:
 
 Per Docker Compose, imposta `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` e opzionalmente `SIP_AUTH_USERNAME` e `SIP_PUBLIC_HOST` in `config.env`. Lo stato di registrazione in tempo reale (`disabled`, `registering`, `registered`, `failed`), la scadenza e lo stato degradato sono esposti su `GET /healthz` e `POST /test`, e il gateway invia una deregistrazione pulita con `Expires: 0` allo spegnimento.
 
-### When OneUptime Does Not Answer the Gateway
+### Quando OneUptime non risponde al gateway
 
-While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+Mentre OneUptime si riavvia, per esempio durante un aggiornamento, il gateway glielo richiede per mezzo minuto. Chi chiama sente che deve restare in linea, e viene messo in comunicazione non appena OneUptime risponde.
 
-When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+Se non risponde in quel tempo, chi chiama sente che la chiamata non può essere inoltrata e che deve riprovare più tardi. Il gateway segnala la chiamata non appena OneUptime risponde di nuovo, per un giorno al massimo, e i proprietari della policy vengono avvisati della chiamata persa. Un gateway che viene riavviato a sua volta prima di allora perde la segnalazione: in quel caso solo il suo log nomina la chiamata.
 
-A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+Un gateway che viene fermato non accetta nuove chiamate e lascia proseguire quelle in corso fino a un minuto. Docker Compose e il chart Helm gli danno 90 secondi. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` cambia quel tempo.
 
 ### Media vocali crittografati (SDES-SRTP)
 

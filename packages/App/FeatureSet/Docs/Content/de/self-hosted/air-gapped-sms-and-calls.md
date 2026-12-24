@@ -178,13 +178,13 @@ sipVoiceGateway:
 
 Setzen Sie für Docker Compose `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` sowie optional `SIP_AUTH_USERNAME` und `SIP_PUBLIC_HOST` in `config.env`. Der aktuelle Registrierungsstatus (`disabled`, `registering`, `registered`, `failed`), der Ablaufzeitpunkt und ein beeinträchtigter Zustand werden über `GET /healthz` und `POST /test` gemeldet, und das Gateway sendet beim Herunterfahren eine geordnete Abmeldung mit `Expires: 0`.
 
-### When OneUptime Does Not Answer the Gateway
+### Wenn OneUptime dem Gateway nicht antwortet
 
-While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+Während OneUptime neu startet, etwa bei einem Upgrade, fragt das Gateway eine halbe Minute lang erneut an. Der Anrufer hört, dass er am Apparat bleiben soll, und wird verbunden, sobald OneUptime antwortet.
 
-When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+Antwortet es in dieser Zeit nicht, hört der Anrufer, dass der Anruf nicht verbunden werden kann und dass er es später noch einmal versuchen soll. Das Gateway meldet den Anruf, sobald OneUptime wieder antwortet, bis zu einem Tag lang, und die Besitzer der Richtlinie erfahren von dem verpassten Anruf. Ein Gateway, das vorher selbst neu gestartet wird, verliert die Meldung: Dann nennt nur sein Protokoll den Anruf.
 
-A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+Ein Gateway, das gestoppt wird, nimmt keine neuen Anrufe an und lässt laufende bis zu eine Minute weitergehen. Docker Compose und das Helm-Chart geben ihm 90 Sekunden. In Kubernetes ändert `sipVoiceGateway.terminationGracePeriodSeconds` diese Zeit.
 
 ### Verschlüsselte Sprachmedien (SDES-SRTP)
 
