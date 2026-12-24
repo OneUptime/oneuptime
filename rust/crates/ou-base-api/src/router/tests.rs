@@ -4,6 +4,7 @@ use crate::auth::{
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
     HEADER_MCP_DELEGATION,
 };
+use crate::{MarkdownFile, MarkdownFileLeftOutReason, MarkdownFileReference, MarkdownFiles};
 use axum::body::Body;
 use http::{Method, Request};
 use http_body_util::BodyExt as _;
@@ -68,35 +69,49 @@ fn a_request_s_misc_data_keeps_its_own_keys_and_never_a_hook_s() {
     assert!(request_misc_data_props(&Map::new()).is_empty());
 }
 
+/// Hands out every file whose token begins with `aa`, fails for one that begins with `ee`, and
+/// finds no other. Of the custom fields, `Evidence` is Markdown.
 struct StubMarkdownResolver;
 
 #[async_trait]
 impl MarkdownFilesResolver for StubMarkdownResolver {
-    async fn resolve_tokens(
+    async fn markdown_custom_fields(
         &self,
-        tokens: &[String],
+        _definitions: &'static str,
+        _project_id: Uuid,
+    ) -> Result<Vec<String>, DbError> {
+        Ok(vec!["Evidence".to_string()])
+    }
+
+    async fn hand_out(
+        &self,
+        references: Vec<MarkdownFileReference>,
+        _project_id: Uuid,
         _props: &InteractionProps,
-    ) -> Result<(Vec<MarkdownFileEntry>, Vec<String>), DbError> {
-        let mut found = Vec::new();
-        let mut left = Vec::new();
-        if tokens.iter().any(|t| t.starts_with("ee")) {
-            return Err(DbError::ServiceUnavailable(
-                "The file store is restarting.".into(),
-            ));
-        }
-        for t in tokens {
-            if t.starts_with("aa") {
-                found.push(MarkdownFileEntry {
-                    token: t.clone(),
+    ) -> Result<MarkdownFiles, DbError> {
+        let mut answer = MarkdownFiles::default();
+        for reference in references {
+            if reference.token.starts_with("ee") {
+                return Err(DbError::ServiceUnavailable(
+                    "The file store is restarting.".into(),
+                ));
+            }
+            if reference.token.starts_with("aa") {
+                answer.files.push(MarkdownFile {
                     name: "diagram.png".into(),
-                    content_type: "image/png".into(),
-                    data_base64: "iVBORw0KGgo=".into(),
+                    mime_type: "image/png".into(),
+                    size_in_bytes: 8,
+                    base64: "iVBORw0KGgo=".into(),
+                    content_id: format!("image-{}", reference.token),
+                    urls: reference.urls,
+                    fields: reference.fields,
                 });
             } else {
-                left.push(t.clone());
+                let reason = MarkdownFileLeftOutReason::NotFound;
+                answer.left_out.push(reference.left_out(reason, None));
             }
         }
-        Ok((found, left))
+        Ok(answer)
     }
 }
 
@@ -227,7 +242,7 @@ async fn mounts_all_654_crud_models_and_exercises_every_http_route(
     }
     assert_eq!(summary.total_pg_models, 707);
     assert_eq!(summary.mounted_crud_models, 654);
-    assert_eq!(summary.markdown_files_models, 73);
+    assert_eq!(summary.markdown_files_models, 80);
     assert!(summary.record_ownership_models >= 42);
     assert_eq!(summary.move_in_list_models, 45);
 
@@ -387,8 +402,9 @@ async fn mounts_all_654_crud_models_and_exercises_every_http_route(
     .await?;
     assert_eq!(st, StatusCode::OK);
     let md_json: Value = serde_json::from_slice(&raw)?;
-    assert_eq!(md_json["files"][0]["token"], json!("aa112233"));
-    assert_eq!(md_json["leftOut"], json!(["bb445566"]));
+    assert_eq!(md_json["files"][0]["contentId"], json!("image-aa112233"));
+    let left_out = json!(["/file/image/access-token/bb445566"]);
+    assert_eq!(md_json["leftOut"][0]["urls"], left_out);
 
     // 6. Conditional: POST /api/incident/record-ownership
     exec.seed_row(
@@ -586,13 +602,12 @@ async fn base_api_error_envelopes_validation_hooks_and_default_resolvers(
     let mut hooks: HashMap<&'static str, Arc<dyn PgHooks>> = HashMap::new();
     hooks.insert("Incident", Arc::new(ou_db_pg::NoopPgHooks));
 
-    // Build with BaseApiRouter::build and default NoopMarkdownFilesResolver
     let app = BaseApiRouter::build(BaseApiConfig {
         executor: exec.clone(),
         auth_resolver: auth.clone(),
         service_config: PgServiceConfig::default(),
         hooks,
-        markdown_files_resolver: None,
+        markdown_files_resolver: Some(Arc::new(StubMarkdownResolver)),
         mount_prefix: String::new(),
     });
     let key_hdrs = [("apikey", K1), ("x-request-id", "abcdef12-9999")];
@@ -862,7 +877,7 @@ async fn base_api_error_envelopes_validation_hooks_and_default_resolvers(
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // NoopMarkdownFilesResolver returns extracted tokens in leftOut + readableColumnsOnly on get-item
+    // A picture no file is found for is left out with the reason + readableColumnsOnly on get-item
     let (_, _, created_raw) = send_req(
         &app,
         Method::POST,
@@ -884,10 +899,8 @@ async fn base_api_error_envelopes_validation_hooks_and_default_resolvers(
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&md_raw)?["leftOut"],
-        json!(["deadbeef"])
-    );
+    let answer: Value = serde_json::from_slice(&md_raw)?;
+    assert_eq!(answer["leftOut"][0]["reason"], json!("NotFound"));
     let (st, _, _) = send_req(
         &app,
         Method::POST,
@@ -933,7 +946,6 @@ async fn base_api_error_envelopes_validation_hooks_and_default_resolvers(
     let debug_state = BaseApiState {
         service: Arc::new(PgService::new(exec.clone(), PgServiceConfig::default())),
         auth_resolver: auth.clone(),
-        markdown_resolver: Some(Arc::new(NoopMarkdownFilesResolver)),
         create_gate: None,
     };
     assert!(format!("{debug_state:?}").contains("BaseApiState"));
@@ -1525,8 +1537,17 @@ async fn markdown_files_name_each_file_once_and_pass_on_the_store_failing(
     let mut ids = Vec::new();
     let shown = "![a](/file/image/access-token/aa0001)";
     for data in [
-        // The same file in two of the record's Markdown columns.
-        json!({"title": "t", "description": shown, "rootCause": shown}),
+        // The same file in two of the record's Markdown columns, and two in its custom fields,
+        // of which one is no Markdown.
+        json!({
+            "title": "t",
+            "description": shown,
+            "rootCause": shown,
+            "customFields": {
+                "Evidence": "![b](/file/image/access-token/aa0002)",
+                "Ticket": "/file/image/access-token/aa0003"
+            }
+        }),
         json!({"title": "t", "description": "![e](/file/image/access-token/ee0001)"}),
     ] {
         let (status, created) = post_json(
@@ -1540,7 +1561,7 @@ async fn markdown_files_name_each_file_once_and_pass_on_the_store_failing(
         ids.push(created["_id"].as_str().ok_or("no id")?.to_string());
     }
 
-    let (status, _, raw) = send_req(
+    let (status, headers, raw) = send_req(
         &test_app.app,
         Method::GET,
         &format!("/api/incident/{}/markdown-files", ids[0]),
@@ -1549,10 +1570,37 @@ async fn markdown_files_name_each_file_once_and_pass_on_the_store_failing(
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
-    let files: Value = serde_json::from_slice(&raw)?;
-    assert_eq!(files["files"].as_array().map(Vec::len), Some(1));
-    assert_eq!(files["files"][0]["token"], json!("aa0001"));
-    assert_eq!(files["leftOut"], json!([]));
+    let kept = headers.get(header::CACHE_CONTROL).ok_or("no header")?;
+    assert_eq!(kept, "no-store, no-cache, must-revalidate");
+    let picture = |content_id: &str, url: &str, fields: Value| {
+        json!({
+            "name": "diagram.png",
+            "mimeType": "image/png",
+            "sizeInBytes": 8,
+            "base64": "iVBORw0KGgo=",
+            "contentId": content_id,
+            "urls": [url],
+            "fields": fields
+        })
+    };
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw)?,
+        json!({
+            "files": [
+                picture(
+                    "image-aa0001",
+                    "/file/image/access-token/aa0001",
+                    json!(["description", "rootCause"])
+                ),
+                picture(
+                    "image-aa0002",
+                    "/file/image/access-token/aa0002",
+                    json!(["Evidence"])
+                ),
+            ],
+            "leftOut": []
+        })
+    );
 
     let (status, headers, _) = send_req(
         &test_app.app,

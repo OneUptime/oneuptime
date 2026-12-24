@@ -1,30 +1,39 @@
-//! PostgreSQL-backed [`MarkdownFilesResolver`] reading inline Markdown images
-//! from Node's `"File"` table (`FileService.getProjectImagesByToken` +
-//! `FileService.getProjectFileBytes` + `MarkdownFiles` limits & magic-byte
-//! verification).
+//! The pictures a record's Markdown shows, handed to an API key or a signed-in person through the
+//! record (Node's `MarkdownFiles`, #11256): what `GET|POST /<record>/:id/markdown-files` answers.
 //!
-//! Security and performance invariants (matching `MarkdownFiles.ts` &
-//! `FileContentCheck.ts`):
-//! - Every lookup is strictly scoped to the record's project (`"projectId" = $2`)
-//!   and `"deletedAt" IS NULL`. Without a project ID, every token is left out.
-//! - Only safe raster picture MIME types are handed out — never SVG, HTML, or
-//!   documents — and the file's leading bytes (`substring("file" FROM 1 FOR 64)`)
-//!   must match the declared MIME type's magic bytes before full bytes are read.
-//! - Phase 1 reads only metadata, `octet_length("file")`, and the first 64 bytes
-//!   so oversized, invalid, or cross-tenant blobs are never loaded into memory.
-//! - Phase 2 reads full `"file"` bytes in one query only for the kept files
-//!   within per-file (10 MiB), total (10 MiB), count (20), and lookup (100) caps.
+//! A picture pasted into Markdown is a private file of the record's project. Its address opens it
+//! only for a person signed in to the project, so a program reads it through the record that shows
+//! it. What it is handed is decided in this order:
+//!
+//! 1. The record is read as the caller: one they may not read is not there for them.
+//! 2. Only the Markdown they may read is looked in: the record's Markdown columns, then its
+//!    Markdown custom fields.
+//! 3. Each address that Markdown holds is looked up among the files of the record's own project
+//!    alone: one copied from another project, a deleted file and a made-up address read as no
+//!    file. So does a private file of a project the caller may not open.
+//! 4. A picture is handed out when it holds what its type says, within the limits on one file, on
+//!    the number of files and on their total. Its bytes are read only then: the first query reads
+//!    names, sizes and first bytes. An SVG can carry script, so it is never handed out.
+//!
+//! The rest of what the Markdown shows is listed as left out, with the reason.
 
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use ou_db_pg::{DbError, InteractionProps, PostgresErrorTranslator};
-use sqlx::{PgPool, Row};
+use ou_crypto::sha256_hex;
+use ou_db_pg::{
+    can_show_markdown_files, custom_field_definition_table, extract_uuid, markdown_columns,
+    DbError, InteractionProps, PgService, PostgresErrorTranslator, CUSTOM_FIELDS_COLUMN,
+};
+use ou_schema_ir::PgTableDescriptor;
+use serde::Serialize;
+use serde_json::{Map, Value};
+use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
-use crate::router::{MarkdownFileEntry, MarkdownFilesResolver};
+use crate::js::is_js_whitespace;
 
 /// Maximum size of a single inline image handed out (10 MiB, `MARKDOWN_FILE_MAX_SIZE_IN_BYTES`).
 pub const MARKDOWN_FILE_MAX_SIZE_IN_BYTES: usize = 10 * 1024 * 1024;
@@ -41,22 +50,305 @@ pub const MARKDOWN_FILES_MAX_REFERENCES: usize = 100;
 /// Maximum length of a valid `File.imageAccessToken` (matches column `varchar(100)`).
 const MAX_IMAGE_ACCESS_TOKEN_LEN: usize = 100;
 
-/// Leading bytes inspected in Phase 1 (all raster signatures check <= 12 bytes).
-const HEAD_BYTES_SQL: &str = r#"
-SELECT
-    "_id",
-    "name",
-    "fileType",
-    "imageAccessToken",
-    COALESCE(octet_length("file"), 0)::bigint AS "size",
-    COALESCE(substring("file" FROM 1 FOR 64), ''::bytea) AS "head"
+/// What the address of every picture pasted into Markdown holds before its token.
+const IMAGE_ADDRESS_SEGMENT: &str = "/file/image/access-token/";
+
+/// How many digits of the token's digest an email names the picture by.
+const CONTENT_ID_DIGITS: usize = 24;
+
+/// Why a file the Markdown shows was not handed out (`MarkdownFileLeftOutReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum MarkdownFileLeftOutReason {
+    /// No file of the record's project has this address.
+    NotFound,
+    /// Not a raster picture (an SVG, a PDF), or not what its type says.
+    NotAPicture,
+    /// Larger than [`MARKDOWN_FILE_MAX_SIZE_IN_BYTES`].
+    TooLarge,
+    /// It would take the read past [`MARKDOWN_FILES_MAX_TOTAL_SIZE_IN_BYTES`].
+    OverTotalSize,
+    /// The read already holds [`MARKDOWN_FILES_MAX_COUNT`] files.
+    TooMany,
+}
+
+impl MarkdownFileLeftOutReason {
+    /// The reason in words (`MARKDOWN_FILE_LEFT_OUT_MESSAGES`).
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NotFound => "No file of this project has this address. It may have been deleted, or copied from another project.",
+            Self::NotAPicture => "Only pictures such as PNG, JPEG, GIF and WebP are handed out. An SVG can carry script, so it is left out.",
+            Self::TooLarge => "It is larger than 10\u{a0}MB, the most one file may be.",
+            Self::OverTotalSize => "With the files before it, it would come to more than 10\u{a0}MB, the most one read hands out.",
+            Self::TooMany => "The record shows more than 20 files. Only the first 20 pictures are handed out.",
+        }
+    }
+}
+
+/// One picture a record's Markdown shows, handed out (`MarkdownFile`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownFile {
+    /// As it was uploaded: `screenshot.png`.
+    pub name: String,
+    /// Its type: `image/png`.
+    pub mime_type: String,
+    /// How many bytes it is.
+    pub size_in_bytes: usize,
+    /// Its bytes, in base64.
+    pub base64: String,
+    /// The ID it goes by in an email that shows it inline (`cid:<contentId>`), the same from any
+    /// record. Made from its token, which itself never goes out with the email.
+    pub content_id: String,
+    /// Every address the Markdown shows it by, as written there.
+    pub urls: Vec<String>,
+    /// The fields that show it: a column (`description`) or a custom field's name.
+    pub fields: Vec<String>,
+}
+
+/// One file a record's Markdown shows that was not handed out (`MarkdownFileLeftOut`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MarkdownFileLeftOut {
+    /// As it was uploaded. None when no file of the project has the address.
+    pub name: Option<String>,
+    /// Every address the Markdown shows it by, as written there.
+    pub urls: Vec<String>,
+    /// The fields that show it.
+    pub fields: Vec<String>,
+    /// Why it was left out.
+    pub reason: MarkdownFileLeftOutReason,
+    /// Why, in words.
+    pub message: &'static str,
+}
+
+/// What a read of the files a record's Markdown shows answers (`MarkdownFilesResult`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownFiles {
+    /// The pictures handed out, in the order the record shows them.
+    pub files: Vec<MarkdownFile>,
+    /// The files it shows that were not.
+    pub left_out: Vec<MarkdownFileLeftOut>,
+}
+
+/// A file a record's Markdown shows, before it is looked up (`MarkdownFileReference`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MarkdownFileReference {
+    /// The token that addresses the file.
+    pub token: String,
+    /// Every address the Markdown shows it by, as written there.
+    pub urls: Vec<String>,
+    /// The fields that show it.
+    pub fields: Vec<String>,
+}
+
+impl MarkdownFileReference {
+    /// This file as one left out for `reason`: with its `name`, where the caller may know it.
+    pub fn left_out(
+        self,
+        reason: MarkdownFileLeftOutReason,
+        name: Option<&str>,
+    ) -> MarkdownFileLeftOut {
+        MarkdownFileLeftOut {
+            name: name.map(str::to_string),
+            urls: self.urls,
+            fields: self.fields,
+            reason,
+            message: reason.message(),
+        }
+    }
+}
+
+/// Where the address whose path starts at the end of `before` starts: at its `http://` or
+/// `https://`, unless a space, a quote or a bracket stands between the two.
+fn address_start(before: &str) -> usize {
+    let ends_an_address = |c: char| is_js_whitespace(c) || "\"'<>()[]".contains(c);
+    let run = before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| ends_an_address(*c))
+        .map_or(0, |(at, c)| at + c.len_utf8());
+    ["https://", "http://"]
+        .iter()
+        .filter_map(|scheme| before[run..].find(scheme))
+        .min()
+        .map_or(before.len(), |at| run + at)
+}
+
+/// Every picture's address `markdown` holds, after its token, in the order written
+/// (`readMarkdownImageReferences`): the address as written, whole (`https://host/path/file/...`)
+/// or as a path alone.
+fn image_addresses(markdown: &str) -> Vec<(&str, &str)> {
+    let mut addresses = Vec::new();
+    // Where the address before this one ended, and where to look for the next.
+    let (mut ended, mut from) = (0, 0);
+    while let Some(at) = markdown[from..].find(IMAGE_ADDRESS_SEGMENT) {
+        let segment = from + at;
+        let token = segment + IMAGE_ADDRESS_SEGMENT.len();
+        let is_hex = |byte: &u8| byte.is_ascii_hexdigit();
+        let end = token + markdown[token..].bytes().take_while(is_hex).count();
+        from = end;
+        if end > token {
+            let start = ended + address_start(&markdown[ended..segment]);
+            addresses.push((&markdown[token..end], &markdown[start..end]));
+            ended = end;
+        }
+    }
+    addresses
+}
+
+/// The files `sources` show, each a field and the Markdown it holds: each file once, in the order
+/// the fields show them, naming every address and every field that shows it
+/// (`collectMarkdownFileReferences`).
+fn collect_markdown_file_references<'a>(
+    sources: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<MarkdownFileReference> {
+    let mut references: Vec<MarkdownFileReference> = Vec::new();
+    let mut by_token: HashMap<&str, usize> = HashMap::new();
+    let (mut known_urls, mut known_fields) = (HashSet::new(), HashSet::new());
+    for (field, markdown) in sources {
+        for (token, url) in image_addresses(markdown) {
+            let at = *by_token.entry(token).or_insert(references.len());
+            if at == references.len() {
+                references.push(MarkdownFileReference {
+                    token: token.to_string(),
+                    ..MarkdownFileReference::default()
+                });
+            }
+            let Some(reference) = references.get_mut(at) else {
+                continue;
+            };
+            if known_urls.insert((at, url)) {
+                reference.urls.push(url.to_string());
+            }
+            if known_fields.insert((at, field)) {
+                reference.fields.push(field.to_string());
+            }
+        }
+    }
+    references
+}
+
+/// Reads the files of a project that its records' Markdown shows.
+#[async_trait]
+pub trait MarkdownFilesResolver: Send + Sync {
+    /// The names of the project's Markdown custom fields that the table `definitions` defines, in
+    /// the order they were made. Read as OneUptime: which fields are Markdown is the project's
+    /// setup, not the caller's data.
+    async fn markdown_custom_fields(
+        &self,
+        definitions: &'static str,
+        project_id: Uuid,
+    ) -> Result<Vec<String>, DbError>;
+
+    /// Each file `references` name, looked up among those of the project `project_id`: handed out
+    /// to the caller `props` name, or left out with the reason, in the order given.
+    async fn hand_out(
+        &self,
+        references: Vec<MarkdownFileReference>,
+        project_id: Uuid,
+        props: &InteractionProps,
+    ) -> Result<MarkdownFiles, DbError>;
+}
+
+/// What a record that is not there for the caller is answered with.
+pub(crate) fn record_not_found(table: &PgTableDescriptor) -> DbError {
+    let kind = match table.singular_name {
+        "" => "Record",
+        singular => singular,
+    };
+    DbError::NotFound(format!("{kind} not found."))
+}
+
+/// The files the Markdown of `table`'s record `record_id` shows, as the caller `props` name may
+/// have them (`MarkdownFiles.readRecordFiles`). A record that does not exist, or that they may not
+/// read, is not found; a caller who may not read the table at all is refused as any read of it is.
+pub async fn read_record_files(
+    service: &PgService,
+    files: &dyn MarkdownFilesResolver,
+    table: &'static PgTableDescriptor,
+    record_id: Uuid,
+    props: &InteractionProps,
+) -> Result<MarkdownFiles, DbError> {
+    let not_found = || record_not_found(table);
+    let tenant_column = table
+        .tenant_column
+        .filter(|_| can_show_markdown_files(table))
+        .ok_or_else(not_found)?;
+    let columns = markdown_columns(table);
+    let definitions = custom_field_definition_table(table);
+
+    let selected = |column: &str| (column.to_string(), Value::Bool(true));
+    let shown_in = columns.iter().copied();
+    let shown_in: Map<String, Value> = shown_in
+        .chain(definitions.map(|_| CUSTOM_FIELDS_COLUMN))
+        .map(selected)
+        .collect();
+    let rbac = service.rbac();
+    let mut select = rbac.without_unreadable_columns(table, &shown_in, props);
+    select.extend(["_id", tenant_column].map(selected));
+    let record = service
+        .find_one_by_id(table, record_id, Some(&select), props)
+        .await?
+        .ok_or_else(not_found)?;
+    let project_id = record
+        .get(tenant_column)
+        .and_then(|id| extract_uuid(id).ok())
+        .ok_or_else(not_found)?;
+    // Asked for in one project, a record of another is not there, for a server admin either.
+    let asked_in = props.normalized_tenant_id().filter(|_| !props.is_root);
+    if asked_in.is_some_and(|project| project != project_id.to_string()) {
+        return Err(not_found());
+    }
+
+    let custom_fields = record.get(CUSTOM_FIELDS_COLUMN).and_then(Value::as_object);
+    let field_names = match (definitions, custom_fields) {
+        (Some(definitions), Some(_)) => {
+            files
+                .markdown_custom_fields(definitions, project_id)
+                .await?
+        }
+        _ => Vec::new(),
+    };
+    let in_columns = columns.iter().map(|column| (*column, record.get(*column)));
+    let in_fields = field_names.iter().map(|name| {
+        let held = custom_fields.and_then(|fields| fields.get(name));
+        (name.as_str(), held)
+    });
+    let sources = in_columns
+        .chain(in_fields)
+        .filter_map(|(field, held)| Some((field, held?.as_str()?)));
+    let references = collect_markdown_file_references(sources);
+    if references.is_empty() {
+        return Ok(MarkdownFiles::default());
+    }
+    files.hand_out(references, project_id, props).await
+}
+
+/// The ID the file `token` addresses goes by in an email that shows it inline
+/// (`MarkdownFiles.getContentId`).
+fn content_id(token: &str) -> String {
+    let digest = sha256_hex(token.as_bytes());
+    format!("image-{}", &digest[..CONTENT_ID_DIGITS.min(digest.len())])
+}
+
+/// Whether the caller may see the private files of `project_id` (`RelatedFileAccess.mayRead`):
+/// they hold permissions there, or are OneUptime itself or a server admin.
+fn may_open_project(props: &InteractionProps, project_id: Uuid) -> bool {
+    props.is_root || props.is_master_admin || props.tenant_access(&project_id.to_string()).is_some()
+}
+
+/// What deciding whether to hand a picture out reads of it: its first bytes, never all of them
+/// (every signature below is within the first 12).
+const IMAGE_FACTS_SQL: &str = r#"
+SELECT "imageAccessToken", "_id", "name", "fileType", "isPublic",
+       octet_length("file")::bigint, substring("file" FROM 1 FOR 64)
 FROM "File"
 WHERE "imageAccessToken" = ANY($1::text[])
   AND "projectId" = $2::uuid
   AND "deletedAt" IS NULL
 "#;
 
-/// Phase 2 query fetching full bytes only for validated, within-budget files.
+/// The bytes of the pictures handed out.
 const FILE_BYTES_SQL: &str = r#"
 SELECT "_id", "file"
 FROM "File"
@@ -130,17 +422,18 @@ fn is_heif_brand(head: &[u8], brands: &[&[u8; 4]]) -> bool {
     brands.iter().any(|brand| brand.as_slice() == major)
 }
 
+/// A picture of the project, as [`IMAGE_FACTS_SQL`] reads it.
 #[derive(Debug)]
-struct ProjectImageFacts {
+struct ProjectImage {
     file_id: Uuid,
     name: String,
     file_type: String,
+    is_public: bool,
     size_in_bytes: usize,
     head: Vec<u8>,
 }
 
-/// PostgreSQL-backed [`MarkdownFilesResolver`] reading inline Markdown images
-/// from Node's `"File"` table.
+/// Reads the pictures from the `File` table.
 #[derive(Debug, Clone)]
 pub struct PgMarkdownFilesResolver {
     pool: PgPool,
@@ -178,67 +471,62 @@ impl PgMarkdownFilesResolver {
         self
     }
 
-    async fn fetch_facts(
+    /// The type `image` is handed out as once the read holds `count` files of `total` bytes, or
+    /// why it is left out (`getMarkdownFileLeftOutReason`).
+    fn picture_type(
         &self,
-        tokens: &[String],
-        project_id: Uuid,
-    ) -> Result<HashMap<String, ProjectImageFacts>, DbError> {
-        let mut seen = HashSet::with_capacity(tokens.len());
-        let valid_tokens: Vec<String> = tokens
-            .iter()
-            .filter(|token| is_valid_image_access_token(token) && seen.insert((*token).clone()))
-            .cloned()
-            .collect();
-        if valid_tokens.is_empty() {
-            return Ok(HashMap::new());
+        image: &ProjectImage,
+        count: usize,
+        total: usize,
+    ) -> Result<&'static str, MarkdownFileLeftOutReason> {
+        let mime_type = canonical_raster_image_mime(&image.file_type)
+            .filter(|kind| matches_raster_image_content(kind, &image.head, image.size_in_bytes))
+            .ok_or(MarkdownFileLeftOutReason::NotAPicture)?;
+        if image.size_in_bytes > self.max_file_bytes {
+            return Err(MarkdownFileLeftOutReason::TooLarge);
         }
+        if count >= self.max_count {
+            return Err(MarkdownFileLeftOutReason::TooMany);
+        }
+        if total.saturating_add(image.size_in_bytes) > self.max_total_bytes {
+            return Err(MarkdownFileLeftOutReason::OverTotalSize);
+        }
+        Ok(mime_type)
+    }
 
-        let rows = sqlx::query(HEAD_BYTES_SQL)
-            .bind(&valid_tokens)
+    /// The project's pictures `references` address, by token.
+    async fn images(
+        &self,
+        references: &[MarkdownFileReference],
+        project_id: Uuid,
+    ) -> Result<HashMap<String, ProjectImage>, DbError> {
+        let tokens = references.iter().map(|reference| reference.token.as_str());
+        let tokens: Vec<&str> = tokens.filter(|t| is_valid_image_access_token(t)).collect();
+        type Row = (String, Uuid, String, String, bool, i64, Vec<u8>);
+        let rows: Vec<Row> = sqlx::query_as(IMAGE_FACTS_SQL)
+            .bind(&tokens)
             .bind(project_id)
             .fetch_all(&self.pool)
             .await
             .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("File")))?;
-
-        let mut facts = HashMap::with_capacity(rows.len());
-        for row in rows {
-            let file_id: Uuid = row
-                .try_get("_id")
-                .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("File")))?;
-            let token: Option<String> = row
-                .try_get("imageAccessToken")
-                .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("File")))?;
-            let Some(token) = token else {
-                continue;
-            };
-            let name: String = row
-                .try_get("name")
-                .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("File")))?;
-            let file_type: String = row
-                .try_get("fileType")
-                .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("File")))?;
-            let raw_size: i64 = row
-                .try_get("size")
-                .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("File")))?;
-            let size_in_bytes = usize::try_from(raw_size).unwrap_or(0);
-            let head: Vec<u8> = row
-                .try_get("head")
-                .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("File")))?;
-            facts.insert(
-                token,
-                ProjectImageFacts {
-                    file_id,
-                    name,
-                    file_type,
-                    size_in_bytes,
-                    head,
-                },
-            );
-        }
-        Ok(facts)
+        let images =
+            rows.into_iter()
+                .map(|(token, file_id, name, file_type, is_public, size, head)| {
+                    let image = ProjectImage {
+                        file_id,
+                        name,
+                        file_type,
+                        is_public,
+                        size_in_bytes: usize::try_from(size).unwrap_or(usize::MAX),
+                        head,
+                    };
+                    (token, image)
+                });
+        Ok(images.collect())
     }
 
-    async fn fetch_bytes(
+    /// The bytes of the project's files `file_ids`, by ID.
+    async fn bytes(
         &self,
         file_ids: &[Uuid],
         project_id: Uuid,
@@ -246,111 +534,178 @@ impl PgMarkdownFilesResolver {
         if file_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows = sqlx::query(FILE_BYTES_SQL)
+        let rows: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(FILE_BYTES_SQL)
             .bind(file_ids)
             .bind(project_id)
             .fetch_all(&self.pool)
             .await
             .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("File")))?;
-
-        let mut bytes_by_id = HashMap::with_capacity(rows.len());
-        for row in rows {
-            let id: Uuid = row
-                .try_get("_id")
-                .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("File")))?;
-            let bytes: Option<Vec<u8>> = row
-                .try_get("file")
-                .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some("File")))?;
-            if let Some(bytes) = bytes {
-                bytes_by_id.insert(id, bytes);
-            }
-        }
-        Ok(bytes_by_id)
+        Ok(rows.into_iter().collect())
     }
 }
 
 #[async_trait]
 impl MarkdownFilesResolver for PgMarkdownFilesResolver {
-    async fn resolve_tokens(
+    async fn markdown_custom_fields(
         &self,
-        tokens: &[String],
+        definitions: &'static str,
+        project_id: Uuid,
+    ) -> Result<Vec<String>, DbError> {
+        // The table's name is one of the schema's own.
+        let sql = format!(
+            r#"SELECT "name" FROM "{definitions}"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND "customFieldType" = 'Markdown' AND "name" <> ''
+               ORDER BY "createdAt", "name""#
+        );
+        sqlx::query_scalar(AssertSqlSafe(sql))
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|err| PostgresErrorTranslator::translate_sqlx(&err, Some(definitions)))
+    }
+
+    async fn hand_out(
+        &self,
+        mut references: Vec<MarkdownFileReference>,
+        project_id: Uuid,
         props: &InteractionProps,
-    ) -> Result<(Vec<MarkdownFileEntry>, Vec<String>), DbError> {
-        if tokens.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
-        }
-        let Some(project_id) = props
-            .tenant_id
-            .as_deref()
-            .and_then(|raw| Uuid::parse_str(raw).ok())
-        else {
-            return Ok((Vec::new(), tokens.to_vec()));
-        };
+    ) -> Result<MarkdownFiles, DbError> {
+        // The rest are never looked up.
+        let rest = references.split_off(references.len().min(self.max_references));
+        let images = self.images(&references, project_id).await?;
+        let may_open = may_open_project(props, project_id);
 
-        let (looked_up, overflow) = if tokens.len() > self.max_references {
-            tokens.split_at(self.max_references)
-        } else {
-            (tokens, &[][..])
-        };
-
-        let facts_by_token = self.fetch_facts(looked_up, project_id).await?;
-
-        let mut kept: Vec<(&str, &ProjectImageFacts, &'static str)> = Vec::new();
-        let mut left_out: Vec<String> = Vec::new();
-        let mut total_size: usize = 0;
-
-        for token in looked_up {
-            let Some(facts) = facts_by_token.get(token.as_str()) else {
-                left_out.push(token.clone());
+        let mut answer = MarkdownFiles::default();
+        let mut kept = Vec::new();
+        let mut total: usize = 0;
+        for reference in references {
+            let image = images.get(&reference.token);
+            let Some(image) = image.filter(|image| may_open || image.is_public) else {
+                let left_out = reference.left_out(MarkdownFileLeftOutReason::NotFound, None);
+                answer.left_out.push(left_out);
                 continue;
             };
-            let Some(canonical_mime) = canonical_raster_image_mime(&facts.file_type) else {
-                left_out.push(token.clone());
-                continue;
-            };
-            if !matches_raster_image_content(canonical_mime, &facts.head, facts.size_in_bytes) {
-                left_out.push(token.clone());
-                continue;
+            match self.picture_type(image, kept.len(), total) {
+                Ok(mime_type) => {
+                    total = total.saturating_add(image.size_in_bytes);
+                    kept.push((reference, image, mime_type));
+                }
+                Err(reason) => {
+                    let left_out = reference.left_out(reason, Some(&image.name));
+                    answer.left_out.push(left_out);
+                }
             }
-            if facts.size_in_bytes > self.max_file_bytes
-                || kept.len() >= self.max_count
-                || total_size.saturating_add(facts.size_in_bytes) > self.max_total_bytes
-            {
-                left_out.push(token.clone());
-                continue;
-            }
-            total_size = total_size.saturating_add(facts.size_in_bytes);
-            kept.push((token.as_str(), facts, canonical_mime));
         }
+        let too_many =
+            |rest: MarkdownFileReference| rest.left_out(MarkdownFileLeftOutReason::TooMany, None);
+        answer.left_out.extend(rest.into_iter().map(too_many));
 
-        for token in overflow {
-            left_out.push(token.clone());
-        }
-
-        let kept_ids: Vec<Uuid> = kept.iter().map(|(_, facts, _)| facts.file_id).collect();
-        let bytes_by_id = self.fetch_bytes(&kept_ids, project_id).await?;
-
-        let mut files = Vec::with_capacity(kept.len());
-        for (token, facts, canonical_mime) in kept {
-            let Some(bytes) = bytes_by_id.get(&facts.file_id) else {
-                left_out.push(token.to_string());
+        let file_ids: Vec<Uuid> = kept.iter().map(|(_, image, _)| image.file_id).collect();
+        let mut bytes = self.bytes(&file_ids, project_id).await?;
+        for (reference, image, mime_type) in kept {
+            // Deleted between the two reads.
+            let Some(bytes) = bytes.remove(&image.file_id) else {
+                let left_out = reference.left_out(MarkdownFileLeftOutReason::NotFound, None);
+                answer.left_out.push(left_out);
                 continue;
             };
-            files.push(MarkdownFileEntry {
-                token: token.to_string(),
-                name: facts.name.clone(),
-                content_type: canonical_mime.to_string(),
-                data_base64: BASE64_STD.encode(bytes),
+            answer.files.push(MarkdownFile {
+                name: image.name.clone(),
+                mime_type: mime_type.to_string(),
+                size_in_bytes: bytes.len(),
+                base64: BASE64_STD.encode(&bytes),
+                content_id: content_id(&reference.token),
+                urls: reference.urls,
+                fields: reference.fields,
             });
         }
-
-        Ok((files, left_out))
+        Ok(answer)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What Node's own expression reads in each text (`IMAGE_ADDRESS_REGEX`).
+    #[test]
+    fn an_address_is_read_back_to_where_it_starts() {
+        const ALONE: &str = "/file/image/access-token/ab12";
+        let read = |markdown: &str| {
+            let addresses = image_addresses(markdown);
+            let written = |(token, url): &(&str, &str)| format!("{token} {url}");
+            addresses.iter().map(written).collect::<Vec<_>>()
+        };
+        let whole = |host: &str| format!("https://{host}{ALONE}");
+        assert_eq!(
+            read(&format!(
+                "![a]({}?w=100) and ![b]({ALONE})",
+                whole("example.com/one")
+            )),
+            [
+                format!("ab12 {}", whole("example.com/one")),
+                format!("ab12 {ALONE}")
+            ]
+        );
+        for (markdown, url) in [
+            (format!("http://{}", whole("example.com")), None),
+            (format!("see https://a.example b{ALONE}"), Some(ALONE)),
+            (format!("\"https://a.example\"{ALONE}"), Some(ALONE)),
+            (format!("https:/{ALONE}"), Some(ALONE)),
+            (format!("https://a.example\u{feff}x{ALONE}"), Some(ALONE)),
+            (format!("https://a.example\u{85}x{ALONE}"), None),
+            (
+                format!("https://a.example/file/image/access-token/!{ALONE}"),
+                None,
+            ),
+        ] {
+            let url = url.unwrap_or(&markdown);
+            assert_eq!(read(&markdown), [format!("ab12 {url}")], "{markdown}");
+        }
+        let two = format!("{}{}", whole("a.example"), whole("b.example"));
+        let urls = ["a.example", "b.example"].map(|host| format!("ab12 {}", whole(host)));
+        // The digits of the first end where the second begins.
+        assert_eq!(read(&two), urls);
+        let none =
+            "/file/image/access-token/! /file/image/access-token/ /file/image/access-token/zz";
+        assert_eq!(read(none), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_file_shown_twice_is_one_file_that_names_every_address_and_field() {
+        let whole = "https://example.com/file/image/access-token/ab12";
+        let description =
+            format!("![a]({whole}) ![b](/file/image/access-token/cd34) ![a]({whole})");
+        let sources = [
+            ("description", description.as_str()),
+            ("Evidence", "![a](/file/image/access-token/ab12)"),
+            // Another token: letters count as they are written.
+            ("Notes", "![A](/file/image/access-token/AB12)"),
+        ];
+        let named = |token: &str, urls: &[&str], fields: &[&str]| MarkdownFileReference {
+            token: token.to_string(),
+            urls: urls.iter().map(|url| url.to_string()).collect(),
+            fields: fields.iter().map(|field| field.to_string()).collect(),
+        };
+        assert_eq!(
+            collect_markdown_file_references(sources),
+            [
+                named(
+                    "ab12",
+                    &[whole, "/file/image/access-token/ab12"],
+                    &["description", "Evidence"]
+                ),
+                named("cd34", &["/file/image/access-token/cd34"], &["description"]),
+                named("AB12", &["/file/image/access-token/AB12"], &["Notes"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_email_names_a_picture_without_its_token() {
+        assert_eq!(content_id("cafe0001"), "image-47f78223f4a72055f0547cf5");
+    }
 
     #[test]
     fn validates_hex_image_access_tokens() {

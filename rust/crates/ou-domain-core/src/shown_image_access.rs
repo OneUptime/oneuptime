@@ -10,7 +10,7 @@ use crate::state::{CustomFieldRecordEntry, StoredFileRecord};
 use crate::DomainError;
 use ou_db_pg::{
     find_column, find_table, DbError, InteractionProps, PgService, PgServiceConfig, RbacEngine,
-    SqlxPgExecutor,
+    SqlxPgExecutor, CUSTOM_FIELDS_COLUMN, CUSTOM_FIELD_RECORD_KINDS,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -18,9 +18,6 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// The column every record keeps its custom field values in.
-pub const CUSTOM_FIELDS_COLUMN: &str = "customFields";
 
 /// What every inline image's address holds immediately before its token.
 pub const IMAGE_ADDRESS_SEGMENT: &str = "/file/image/access-token/";
@@ -57,50 +54,11 @@ const MARKDOWN_IN_JSON_COLUMNS: &[(&str, &[&str])] = &[
     ("SecurityPlaybook", &["steps"]),
 ];
 
-/// Each kind of record that holds custom field values (Node's
-/// `CUSTOM_FIELD_RECORD_KINDS`): `(route_name, record_table, definition_table)`.
-pub const CUSTOM_FIELD_RECORD_KINDS_META: [(&str, &str, &str); 14] = [
-    ("incident", "Incident", "IncidentCustomField"),
-    (
-        "incident-template",
-        "IncidentTemplate",
-        "IncidentCustomField",
-    ),
-    ("alert", "Alert", "AlertCustomField"),
-    ("monitor", "Monitor", "MonitorCustomField"),
-    ("monitor-template", "MonitorTemplate", "MonitorCustomField"),
-    (
-        "scheduled-maintenance",
-        "ScheduledMaintenance",
-        "ScheduledMaintenanceCustomField",
-    ),
-    (
-        "scheduled-maintenance-template",
-        "ScheduledMaintenanceTemplate",
-        "ScheduledMaintenanceCustomField",
-    ),
-    ("status-page", "StatusPage", "StatusPageCustomField"),
-    (
-        "on-call-duty-policy",
-        "OnCallDutyPolicy",
-        "OnCallDutyPolicyCustomField",
-    ),
-    ("team", "Team", "TeamCustomField"),
-    ("team-member", "ProjectUserProfile", "TeamMemberCustomField"),
-    (
-        "inventory-item",
-        "InventoryItem",
-        "InventoryItemCustomField",
-    ),
-    ("security-case", "SecurityCase", "SecurityCaseCustomField"),
-    ("service", "Service", "ServiceCustomField"),
-];
-
 /// Looks up custom-field record metadata by URL route name (case-insensitive).
 pub fn find_custom_field_kind_by_route(
     route_name: &str,
 ) -> Option<(&'static str, &'static str, &'static str)> {
-    CUSTOM_FIELD_RECORD_KINDS_META
+    CUSTOM_FIELD_RECORD_KINDS
         .iter()
         .copied()
         .find(|(route, _, _)| route.eq_ignore_ascii_case(route_name.trim()))
@@ -110,7 +68,7 @@ pub fn find_custom_field_kind_by_route(
 pub fn find_custom_field_kind_by_table(
     table_name: &str,
 ) -> Option<(&'static str, &'static str, &'static str)> {
-    CUSTOM_FIELD_RECORD_KINDS_META
+    CUSTOM_FIELD_RECORD_KINDS
         .iter()
         .copied()
         .find(|(_, table, _)| *table == table_name)
@@ -753,7 +711,7 @@ mod tests {
 
     #[test]
     fn all_custom_field_record_kinds_exist_in_schema_ir() {
-        for (route, table_name, def_table) in CUSTOM_FIELD_RECORD_KINDS_META {
+        for (route, table_name, def_table) in CUSTOM_FIELD_RECORD_KINDS {
             assert!(
                 find_table(table_name).is_some(),
                 "missing record table {table_name} for route {route}"
