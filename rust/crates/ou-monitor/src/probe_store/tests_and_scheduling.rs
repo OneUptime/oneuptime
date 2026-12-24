@@ -15,19 +15,20 @@ use crate::probe_step_gate::{
 };
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 impl PgProbeStore {
     /// The steps of each claimed monitor (`attachMonitorStepsToClaimedRows`):
     /// the probe steps it keeps when this release made them, else its stored
-    /// steps, from which the probe steps are made and kept (paced, and only on
-    /// the row version they were read from).
+    /// steps, from which the probe steps are made (paced). With them those that
+    /// were made, for [`Self::keep_steps_made`].
     pub(super) async fn monitor_steps_of(
         &self,
+        claiming: &mut PgConnection,
         claimed: &[ClaimedRow],
-    ) -> Result<HashMap<Uuid, Value>, ProbeStoreError> {
+    ) -> Result<(HashMap<Uuid, Value>, Vec<StepsMade>), ProbeStoreError> {
         let ids: Vec<Uuid> = claimed
             .iter()
             .map(|row| row.monitor_id)
@@ -35,8 +36,9 @@ impl PgProbeStore {
             .into_iter()
             .collect();
         let mut steps = HashMap::new();
+        let mut made: Vec<StepsMade> = Vec::new();
         if ids.is_empty() {
-            return Ok(steps);
+            return Ok((steps, made));
         }
         let ready = r#"(m."probeMonitorSteps" IS NOT NULL AND m."probeMonitorStepsVersion" = $2)"#;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -51,7 +53,7 @@ impl PgProbeStore {
         )))
         .bind(&ids)
         .bind(PROBE_MONITOR_STEPS_VERSION)
-        .fetch_all(&self.pool)
+        .fetch_all(claiming)
         .await?;
 
         let mut to_make: Vec<(Uuid, String, Value, Option<String>)> = Vec::new();
@@ -75,21 +77,25 @@ impl PgProbeStore {
         }
 
         let paced = self.steps_pace.take(to_make.len());
-        let mut to_keep: Vec<(Uuid, String, Value)> = Vec::new();
         for (monitor_id, row_version, stored, monitor_type) in to_make.into_iter().take(paced) {
             if let Some(derived) = derive_probe_monitor_steps(&stored, monitor_type.as_deref()) {
                 steps.insert(monitor_id, derived.clone());
-                to_keep.push((monitor_id, row_version, derived));
+                made.push((monitor_id, row_version, derived));
             }
         }
-        if let Err(err) = self.keep_probe_monitor_steps(&to_keep).await {
+        Ok((steps, made))
+    }
+
+    /// Keeps the probe steps made for claimed monitors. A failure is logged:
+    /// the next claim makes them again.
+    pub(super) async fn keep_steps_made(&self, made: &[StepsMade]) {
+        if let Err(err) = self.keep_probe_monitor_steps(made).await {
             tracing::error!(
                 error = %err,
                 "claimMonitorProbesForProbing: could not keep the probe steps made for {} claimed monitor(s); the next claim of each makes them again.",
-                to_keep.len()
+                made.len()
             );
         }
-        Ok(steps)
     }
 
     /// Keeps the probe steps made for claimed monitors on the row version they
@@ -147,6 +153,7 @@ impl PgProbeStore {
     /// handed them out since.
     pub(super) async fn schedule_new_intervals(
         &self,
+        claiming: &mut PgConnection,
         claimed: &[ClaimedRow],
         now: DateTime<Utc>,
         fallback: DateTime<Utc>,
@@ -200,7 +207,7 @@ impl PgProbeStore {
         .bind(next_ping_ats)
         .bind(now)
         .bind(fallback)
-        .execute(&self.pool)
+        .execute(claiming)
         .await?;
         Ok(())
     }
