@@ -103,6 +103,7 @@ mod slack_connect;
 mod slack_settings;
 mod slo_engine;
 mod slo_evaluation_outputs;
+mod slo_history_pg;
 mod slo_recommended_policy_pg;
 mod slo_sweep_pg;
 mod status_page_address;

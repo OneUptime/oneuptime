@@ -11,6 +11,17 @@ pub(super) const SLO_LATENCY_THRESHOLD_ERROR_MESSAGE: &str =
     "The latency threshold must be a whole number of milliseconds from 1 to 3600000 (one hour).";
 pub(super) const SLO_LATENCY_THRESHOLD_REQUIRED_ERROR_MESSAGE: &str = "A Request Latency SLO needs a latency threshold: the milliseconds within which a request counts as good. Set latencyThresholdInMilliseconds, such as 300.";
 
+/// What the create of a burn rate rule carries when it is one of those every SLO is made with.
+const DEFAULT_RULE_OF_A_NEW_SLO: &str = "isDefaultRuleOfNewSlo";
+
+/// Whether `create_by` makes one of the burn rate rules a new SLO is made with (Node's
+/// `SloFeedUtil.isSeedingDefaultBurnRateRules`): the SLO's feed names those in the line that says
+/// the SLO was created. Only OneUptime itself can say so.
+pub fn is_default_rule_of_a_new_slo(create_by: &CreateBy) -> bool {
+    let is_marked = create_by.misc_data_props.get(DEFAULT_RULE_OF_A_NEW_SLO);
+    create_by.props.is_root && is_marked == Some(&Value::Bool(true))
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct SloCreateCarry {
     pub(super) on_call_duty_policy_ids: Vec<String>,
@@ -543,11 +554,11 @@ impl ModelHooks for ServiceLevelObjectiveHooks {
                 );
             }
 
-            if let Err(err) = ctx
-                .service
-                .create(rule_table, rule_data, &root_props(), Vec::new())
-                .await
-            {
+            let mut create_by = CreateBy::new(rule_data, root_props());
+            create_by
+                .misc_data_props
+                .insert(DEFAULT_RULE_OF_A_NEW_SLO.to_string(), Value::Bool(true));
+            if let Err(err) = ctx.service.create_with(rule_table, create_by).await {
                 tracing::error!(
                     project_id = %project_id,
                     slo_id = %slo_id_str,
