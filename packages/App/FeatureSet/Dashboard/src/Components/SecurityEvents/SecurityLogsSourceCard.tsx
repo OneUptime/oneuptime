@@ -44,6 +44,7 @@ import ErrorSentence, {
 } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import RefusedTelemetryLines from "./RefusedTelemetry/RefusedTelemetryLines";
 import { readSourceRefusedTelemetry } from "./RefusedTelemetry/RefusedTelemetryModel";
+import ThreatsWaitingLine from "./ThreatsWaiting/ThreatsWaitingLine";
 import { getRecentRefusedTelemetry } from "Common/Utils/SecurityEvent/RefusedTelemetry";
 
 export const SECURITY_LOGS_SOURCE_CARD_ID: string = "security-logs-source";
@@ -649,6 +650,8 @@ const SecurityLogsSourceCard: FunctionComponent = (): ReactElement => {
         ) : (
           <></>
         )}
+
+        {isOn ? <ThreatsWaitingLine result={source?.lastScanResult} /> : <></>}
 
         {isOn && source?.id ? (
           <SecurityLogsCaseSeverity
