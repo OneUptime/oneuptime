@@ -9,6 +9,8 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
+use crate::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
+
 /// `MaxLabelsInTitle`: how many labels the inline summary names.
 pub const MAX_LABELS_IN_TITLE: usize = 3;
 
@@ -88,6 +90,41 @@ pub fn display_labels(series_labels: Option<&Map<String, Value>>) -> Vec<Display
     labels
 }
 
+/// `getDisplayLabels(seriesLabels, { context })`: a series' labels and what else is known of it
+/// in one list, the most identifying first. Of one rank, what a person knows the series by comes
+/// before the id it is stored under: a device's name before its install.
+pub fn display_labels_in_context(
+    series_labels: Option<&Map<String, Value>>,
+    context: Option<&Map<String, Value>>,
+) -> Vec<DisplaySeriesLabel> {
+    let known = display_labels(context);
+    let mut labels = known.clone();
+    for mut label in display_labels(series_labels) {
+        let mut namesakes = known.iter().filter(|known| known.name == label.name);
+        if namesakes.clone().any(|known| known.value == label.value) {
+            continue;
+        }
+        // A device's id beside its name: two different values under one word would not be told
+        // apart.
+        if namesakes.next().is_some() {
+            label.name.push_str(" ID");
+        }
+        labels.push(label);
+    }
+    labels.sort_by_key(|label| label_priority(&label.key));
+    labels
+}
+
+/// `findLabelValue`: the value of the first of `keys` that a series has, written as it is or
+/// after `resource.`; "" when it has none of them.
+pub fn find_label_value(series_labels: &Map<String, Value>, keys: &[&str]) -> String {
+    keys.iter()
+        .flat_map(|key| [(*key).to_string(), format!("resource.{key}")])
+        .map(|key| to_display_value(series_labels.get(&key)))
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+}
+
 /// `buildInlineSummary(seriesLabels)`: "Pod: checkout-7d9f-2xk | Namespace: prod", or ""
 /// when the series names nothing.
 pub fn build_inline_summary(series_labels: Option<&Map<String, Value>>) -> String {
@@ -108,6 +145,35 @@ pub fn format_inline_labels(labels: &[DisplaySeriesLabel]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" | ")
+}
+
+/// `formatTitleSuffix`: what names a series at the end of a title, " - Pod: checkout-7d9f-2xk",
+/// or "" when there is nothing to say.
+pub fn format_title_suffix(labels: &[DisplaySeriesLabel]) -> String {
+    let summary = format_inline_labels(labels);
+    if summary.is_empty() {
+        return summary;
+    }
+    format!(" - {summary}")
+}
+
+/// `buildMarkdownBlock`: every label on a line of its own for a description, or "" when there is
+/// none. What they say comes from outside: a name is placed as text and a value as code.
+pub fn markdown_block(labels: &[DisplaySeriesLabel]) -> String {
+    if labels.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<MarkdownText> = labels
+        .iter()
+        .map(|label| {
+            let name = MarkdownArg::Text(&label.name);
+            let value = MarkdownArg::Text(&label.value);
+            FeedMarkdown::template(&["**", ":** `", "`"], &[name, value])
+        })
+        .collect();
+    let lines: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
+    let list = FeedMarkdown::bullet_list(&lines, None);
+    format!("**Affected resource**\n{}", list.as_str())
 }
 
 /// `truncateValue`: a long value's end, after `...` - generated names put what tells them
