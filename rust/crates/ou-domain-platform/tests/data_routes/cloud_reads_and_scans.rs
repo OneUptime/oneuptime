@@ -1150,6 +1150,11 @@ async fn read_connection_aws_azure_gcp_and_content_scans_record_real_rows() -> T
         json!(true)
     );
     assert!(bucket_rows[0]["posture"]["accessLogging"].is_null());
+    // The activity log names only the snapshot when one is shared: the posture says whose it is.
+    let database = platform
+        .read(r#"SELECT "posture" FROM "DataStore" WHERE "name" = 'orders-db'"#)
+        .await?;
+    assert_eq!(database[0]["posture"]["snapshotIds"], json!(["snap-1"]));
 
     let access_rows = platform
         .read(&format!(

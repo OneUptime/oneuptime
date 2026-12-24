@@ -113,6 +113,7 @@ export const ChangeEventAttribute: {
   readonly CloudEventId: string;
   readonly CloudGrantsAccess: string;
   readonly CloudChangesPosture: string;
+  readonly CloudRemovesProtection: string;
   readonly CloudAccountRecordId: string;
   readonly MadeBy: string;
   readonly ApprovedBy: string;
@@ -200,6 +201,12 @@ export const ChangeEventAttribute: {
    * from every other change (#12357).
    */
   CloudChangesPosture: "oneuptime.cloud.changes_posture",
+  /*
+   * For a bucket's versioning or access logging, which one call turns on and
+   * off: "true" when it turned it off, "false" when it turned it on; absent
+   * when the record does not say, and from every other change.
+   */
+  CloudRemovesProtection: "oneuptime.cloud.removes_protection",
   // The CloudAccount row the change belongs to.
   CloudAccountRecordId: "oneuptime.cloud_account.id",
   /*
