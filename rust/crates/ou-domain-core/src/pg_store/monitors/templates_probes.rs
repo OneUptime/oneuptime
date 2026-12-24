@@ -159,6 +159,7 @@ impl PgCoreStore {
             (!change.monitor_template_id.is_empty()).then_some(change.monitor_template_id.as_str()),
         )?;
         let auto_import_rule_id = optional_id(change.auto_import_rule_id.as_deref())?;
+        let network_alert_policy_id = optional_id(change.network_alert_policy_id.as_deref())?;
         let retry_of_change_id = optional_id(change.retry_of_change_id.as_deref())?;
         let settings_json = json!({
             "kind": change.settings.kind.to_ascii_lowercase(),
@@ -203,6 +204,8 @@ impl PgCoreStore {
             .bind(change.completed_at_ms.and_then(at))
             .bind(SYSTEM_ACTOR)
             .bind(change.created_at_ms.and_then(at))
+            .bind(network_alert_policy_id)
+            .bind(change.network_alert_policy_name.clone())
             .execute(&self.pool)
             .await
             .map_err(failed)?;

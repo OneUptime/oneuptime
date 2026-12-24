@@ -5,6 +5,7 @@ mod affected_monitors;
 mod no_probe_can_check;
 mod probe_status;
 mod template_change_auth;
+mod template_change_requests;
 mod template_sync;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,9 @@ pub use no_probe_can_check::{
     checked_again_job, no_probe_can_check_job, NO_PROBE_CAN_CHECK_JOB_NAME,
 };
 pub use probe_status::*;
+pub use template_change_requests::{
+    queue_template_change, stop_template_change, MONITOR_NOT_REACHED_STOPPED,
+};
 pub use template_sync::*;
 
 use crate::catalog::{
@@ -30,7 +34,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use no_probe_can_check::say_whether_a_probe_can_check;
 use ou_db_pg::metadata::find_table;
-use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_jobs::PgJobQueue;
+use ou_model_hooks::monitor_template_change::{
+    stamp_policies_on_template, within_criteria_change, CriteriaReplacedBecause,
+};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -54,6 +61,9 @@ pub(super) const TEMPLATE_CHANGE_MAX_QUEUED_HOURS: i64 = 6;
 pub(super) const MAX_TEMPLATE_CHANGE_RESUMES: i32 = 3;
 /// Why a monitor was not reached when the change failed (`MONITOR_NOT_REACHED_FAILED`).
 pub(super) const MONITOR_NOT_REACHED_FAILED: &str = "The change stopped before it finished.";
+/// Why an alert policy's change leaves a monitor as it is (`MONITOR_NO_LONGER_THE_POLICYS`).
+const MONITOR_NO_LONGER_THE_POLICYS: &str =
+    "Moved to another template or unlinked by someone since, so no longer the policy's.";
 pub(super) const RUN_TEMPLATE_CHANGES_JOB_NAME: &str = "MonitorTemplate:RunTemplateChanges";
 pub(super) const CHECK_PROBE_STATUS_JOB_NAME: &str = "ProbeStatusMonitor:CheckProbeStatus";
 pub(super) const EVENT_PROBE_STATUS_CHANGED_OWNER: &str =
@@ -257,19 +267,9 @@ pub(super) async fn sweep_template_changes(
         }
         // Run it again, under the key a change is queued with, so a change whose job is
         // still queued or running is not queued twice.
-        let mut job = EnqueueJob::new(
-            QueueName::Worker.as_str(),
-            json!({
-                "jobName": RUN_TEMPLATE_CHANGES_JOB_NAME,
-                "data": {
-                    "projectId": project_id.to_string(),
-                    "monitorTemplateChangeId": change_id.to_string(),
-                }
-            }),
-        );
-        job.idempotency_key = Some(format!("monitor-template-change:{change_id}"));
-        match queue.enqueue(&job).await {
-            Ok(_) => picked_up += 1,
+        let (project_id, id) = (project_id.to_string(), change_id.to_string());
+        match queue_template_change(&queue, &project_id, &id).await {
+            Ok(()) => picked_up += 1,
             Err(error) => tracing::error!(
                 error = %error,
                 "Monitor template change: could not queue change {change_id} again; the next sweep tries again."
@@ -368,8 +368,6 @@ pub(super) struct LoadedTemplate {
     pub(super) monitor_steps: Option<Value>,
     pub(super) monitoring_interval: Option<String>,
     pub(super) minimum_probe_agreement: Option<i32>,
-    pub(super) custom_fields: Option<Value>,
-    pub(super) label_ids: Vec<Uuid>,
 }
 
 /// Executes a one-off `MonitorTemplate:RunTemplateChanges` job for a specific change ID
@@ -518,6 +516,14 @@ struct ClaimedTemplateChange {
 }
 
 impl ClaimedTemplateChange {
+    fn has_moved_every_monitor(&self) -> bool {
+        let is_on_it = |line: &&Value| {
+            let outcome = line.get("outcome").and_then(Value::as_str);
+            matches!(outcome, Some("changed" | "unchanged"))
+        };
+        self.lines.iter().filter(is_on_it).count() >= self.target_ids.len()
+    }
+
     async fn fail(
         &mut self,
         pool: &PgPool,
@@ -778,7 +784,7 @@ async fn run_claimed_template_change(
                 run.lines.push(json!({
                     "monitorId": mid,
                     "outcome": "notReached",
-                    "reason": "Stopped before this monitor was reached.",
+                    "reason": MONITOR_NOT_REACHED_STOPPED,
                 }));
             }
             continue;
@@ -802,6 +808,7 @@ async fn run_claimed_template_change(
                 template_name: &effective_template_name,
                 apply_template_settings: run.apply_template_settings,
                 clear_template_settings: run.clear_template_settings,
+                alert_policy_id: run.alert_policy_id,
             },
         )
         .await;
@@ -860,6 +867,21 @@ async fn run_claimed_template_change(
         }
     }
 
+    if let (Some(policy_id), Some(template_id)) = (run.alert_policy_id, run.template_id) {
+        // Every monitor of the policy moved, none left out: its fleet runs the template it names.
+        if run.has_moved_every_monitor() {
+            let stamped = stamp_policies_on_template(
+                &deps.pool,
+                run.project_id,
+                template_id,
+                Some(policy_id),
+            );
+            if let Err(error) = stamped.await {
+                tracing::error!(%policy_id, %error, "could not say that a policy's monitors moved");
+            }
+        }
+    }
+
     persist_template_change_state(
         &deps.pool,
         &TemplateChangePersistState {
@@ -888,7 +910,7 @@ pub(super) async fn load_monitor_template_for_worker(
 ) -> Result<Option<LoadedTemplate>, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT "_id", "templateName", "monitorType", "monitorSteps",
-                  "monitoringInterval", "minimumProbeAgreement", "customFields"
+                  "monitoringInterval", "minimumProbeAgreement"
            FROM "MonitorTemplate"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -901,13 +923,6 @@ pub(super) async fn load_monitor_template_for_worker(
         return Ok(None);
     };
 
-    let label_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "labelId" FROM "MonitorTemplateLabel" WHERE "monitorTemplateId" = $1"#,
-    )
-    .bind(template_id)
-    .fetch_all(pool)
-    .await?;
-
     Ok(Some(LoadedTemplate {
         id: row.try_get("_id")?,
         name: row
@@ -919,8 +934,6 @@ pub(super) async fn load_monitor_template_for_worker(
         monitor_steps: row.try_get("monitorSteps")?,
         monitoring_interval: row.try_get("monitoringInterval")?,
         minimum_probe_agreement: row.try_get("minimumProbeAgreement")?,
-        custom_fields: row.try_get("customFields")?,
-        label_ids,
     }))
 }
 
@@ -932,69 +945,114 @@ struct LoadedMonitorForTemplate {
     monitor_type: String,
     current_template_id: Option<Uuid>,
     current_steps: Option<Value>,
-    current_interval: Option<String>,
-    current_agreement: Option<i32>,
-    current_custom_fields: Option<Value>,
     auto_dev_id: Option<String>,
 }
 
+/// The line of a monitor that was not written, and why.
+fn unwritten(mon: &LoadedMonitorForTemplate, outcome: &str, reason: &str) -> (Value, u64, u64) {
+    let line = json!({
+        "monitorId": mon.monitor_id_str,
+        "monitorName": mon.monitor_name,
+        "outcome": outcome,
+        "reason": reason,
+    });
+    (line, 0, 0)
+}
+
+fn unchanged(mon: &LoadedMonitorForTemplate) -> (Value, u64, u64) {
+    let line = json!({
+        "monitorId": mon.monitor_id_str,
+        "monitorName": mon.monitor_name,
+        "outcome": "unchanged",
+    });
+    (line, 0, 0)
+}
+
+/// Writes one monitor of the change. Its own hooks know what the write is part of: they resolve
+/// what the criteria it loses had opened, which is counted here. A policy's change writes it only
+/// while it is the policy's still.
+async fn write_monitor_of_change(
+    deps: &ExecutorDeps,
+    actor: &TemplateChangeActor,
+    mon: &LoadedMonitorForTemplate,
+    (because, template_name): (CriteriaReplacedBecause, &str),
+    alert_policy_id: Option<Uuid>,
+    patch: Map<String, Value>,
+) -> (Value, u64, u64) {
+    let Some(monitor_table) = find_table("Monitor") else {
+        return unwritten(mon, "failed", "Monitor table missing from schema.");
+    };
+    let mut query = Map::from_iter([("_id".to_string(), json!(mon.monitor_id))]);
+    if let Some(policy_id) = alert_policy_id {
+        query.insert("networkAlertPolicyId".to_string(), json!(policy_id));
+    }
+    let write = deps
+        .service
+        .update_one_by(monitor_table, query, patch, actor.props());
+    let (written, resolved) = within_criteria_change(because, template_name, write).await;
+    match written {
+        Ok(0) => {
+            let reason = if alert_policy_id.is_some() {
+                MONITOR_NO_LONGER_THE_POLICYS
+            } else {
+                MONITOR_UNREACHABLE_MESSAGE
+            };
+            let name = read_monitor_name_as_actor(deps, actor, mon.monitor_id).await;
+            let line = skipped_monitor_line(&mon.monitor_id_str, name, reason);
+            (line, 0, 0)
+        }
+        Ok(_) => {
+            let line = json!({
+                "monitorId": mon.monitor_id_str,
+                "monitorName": mon.monitor_name,
+                "outcome": "changed",
+            });
+            (line, resolved.incidents, resolved.alerts)
+        }
+        Err(err) => {
+            let outcome = if is_db_refusal(&err) {
+                "skipped"
+            } else {
+                "failed"
+            };
+            unwritten(mon, outcome, &err.to_string())
+        }
+    }
+}
+
+/// Links a monitor to a template (`MonitorTemplateService.linkMonitorOnce`). With the template's
+/// settings it takes its steps, its interval and its probe agreement, and nothing else: labels,
+/// custom fields, name, description and owners stay the monitor's own.
 async fn apply_link_template_to_monitor(
     deps: &ExecutorDeps,
     actor: &TemplateChangeActor,
-    project_id: Uuid,
     mon: LoadedMonitorForTemplate,
     template: Option<&LoadedTemplate>,
-    template_name: &str,
     apply_template_settings: bool,
+    alert_policy_id: Option<Uuid>,
 ) -> (Value, u64, u64) {
-    let pool = &deps.pool;
     let Some(tpl) = template else {
-        return (
-            json!({
-                "monitorId": mon.monitor_id_str,
-                "monitorName": mon.monitor_name,
-                "outcome": "failed",
-                "reason": "This monitor template was not found.",
-            }),
-            0,
-            0,
-        );
+        return unwritten(&mon, "failed", "This monitor template was not found.");
     };
     if !tpl.monitor_type.is_empty()
         && !mon.monitor_type.is_empty()
         && !tpl.monitor_type.eq_ignore_ascii_case(&mon.monitor_type)
     {
-        return (
-            json!({
-                "monitorId": mon.monitor_id_str,
-                "monitorName": mon.monitor_name,
-                "outcome": "failed",
-                "reason": format!(
-                    "This monitor's type is {}, and this template's type is {}. Only monitors of the template's type can be linked to it.",
-                    mon.monitor_type, tpl.monitor_type
-                ),
-            }),
-            0,
-            0,
+        let reason = format!(
+            "This monitor's type is {}, and this template's type is {}. Only monitors of the template's type can be linked to it.",
+            mon.monitor_type, tpl.monitor_type
         );
+        return unwritten(&mon, "failed", &reason);
     }
-    if mon.current_template_id == Some(tpl.id) && !apply_template_settings {
-        return (
-            json!({
-                "monitorId": mon.monitor_id_str,
-                "monitorName": mon.monitor_name,
-                "outcome": "unchanged",
-            }),
-            0,
-            0,
-        );
+    let is_linked_already = mon.current_template_id == Some(tpl.id);
+    if is_linked_already && !apply_template_settings {
+        return unchanged(&mon);
     }
 
-    let mut new_steps = mon.current_steps.clone();
-    let mut new_interval = mon.current_interval;
-    let mut new_agreement = mon.current_agreement;
-    let mut new_custom_fields = mon.current_custom_fields.clone();
-
+    let mut patch = Map::new();
+    if !is_linked_already {
+        patch.insert("monitorTemplateId".to_string(), json!(tpl.id));
+    }
     if apply_template_settings {
         if let Some(tpl_steps) = tpl.monitor_steps.as_ref() {
             let effective_type = if !tpl.monitor_type.trim().is_empty() {
@@ -1008,289 +1066,77 @@ async fn apply_link_template_to_monitor(
                 mon.current_steps.as_ref(),
                 mon.auto_dev_id.as_deref(),
             ) {
-                Ok(merged) => new_steps = Some(merged),
-                Err(reason) => {
-                    return (
-                        json!({
-                            "monitorId": mon.monitor_id_str,
-                            "monitorName": mon.monitor_name,
-                            "outcome": "failed",
-                            "reason": reason,
-                        }),
-                        0,
-                        0,
-                    );
-                }
-            }
-        }
-        if let Some(interval) = tpl.monitoring_interval.clone() {
-            new_interval = Some(interval);
-        }
-        if let Some(agree) = tpl.minimum_probe_agreement {
-            new_agreement = Some(agree);
-        }
-        if let Some(overlaid) = worker_overlay_custom_fields(
-            mon.current_custom_fields.as_ref(),
-            tpl.custom_fields.as_ref(),
-        ) {
-            new_custom_fields = Some(overlaid);
-        }
-    }
-
-    let Some(monitor_table) = find_table("Monitor") else {
-        return (
-            json!({
-                "monitorId": mon.monitor_id_str,
-                "monitorName": mon.monitor_name,
-                "outcome": "failed",
-                "reason": "Monitor table missing from schema.",
-            }),
-            0,
-            0,
-        );
-    };
-
-    let mut patch = Map::new();
-    patch.insert(
-        "monitorTemplateId".to_string(),
-        Value::String(tpl.id.to_string()),
-    );
-    if apply_template_settings {
-        if let Some(steps) = new_steps.clone() {
-            patch.insert("monitorSteps".to_string(), steps);
-        }
-        if let Some(interval) = new_interval {
-            patch.insert("monitoringInterval".to_string(), Value::String(interval));
-        }
-        if let Some(agree) = new_agreement {
-            patch.insert("minimumProbeAgreement".to_string(), json!(agree));
-        }
-        if let Some(cf) = new_custom_fields {
-            patch.insert("customFields".to_string(), cf);
-        }
-        if !tpl.label_ids.is_empty() {
-            let label_vals: Vec<Value> = tpl
-                .label_ids
-                .iter()
-                .map(|id| Value::String(id.to_string()))
-                .collect();
-            patch.insert("labels".to_string(), Value::Array(label_vals));
-        }
-    }
-
-    match deps
-        .service
-        .update_one_by_id(monitor_table, mon.monitor_id, patch, None, actor.props())
-        .await
-    {
-        Ok(0) => {
-            return (
-                skipped_monitor_line(
-                    &mon.monitor_id_str,
-                    read_monitor_name_as_actor(deps, actor, mon.monitor_id).await,
-                    MONITOR_UNREACHABLE_MESSAGE,
-                ),
-                0,
-                0,
-            );
-        }
-        Ok(_) => {}
-        Err(err) => {
-            let outcome = if is_db_refusal(&err) {
-                "skipped"
-            } else {
-                "failed"
+                Ok(merged) => patch.insert("monitorSteps".to_string(), merged),
+                Err(reason) => return unwritten(&mon, "failed", &reason),
             };
-            return (
-                json!({
-                    "monitorId": mon.monitor_id_str,
-                    "monitorName": mon.monitor_name,
-                    "outcome": outcome,
-                    "reason": err.to_string(),
-                }),
-                0,
-                0,
-            );
+        }
+        if let Some(interval) = &tpl.monitoring_interval {
+            patch.insert("monitoringInterval".to_string(), json!(interval));
+        }
+        if let Some(agreement) = tpl.minimum_probe_agreement {
+            patch.insert("minimumProbeAgreement".to_string(), json!(agreement));
         }
     }
-
-    let (ri, ra) = if apply_template_settings {
-        resolve_removed_criteria_in_worker(
-            pool,
-            &RemovedCriteriaContext {
-                project_id,
-                monitor_id: mon.monitor_id,
-                monitor_name: &mon.monitor_name,
-                template_name,
-                because: WorkerCriteriaReplacedBecause::LinkedToTemplate,
-                old_steps: mon.current_steps.as_ref(),
-                new_steps: new_steps.as_ref(),
-            },
-        )
-        .await
+    let because = if is_linked_already {
+        CriteriaReplacedBecause::SyncedFromTemplate
     } else {
-        (0, 0)
+        CriteriaReplacedBecause::LinkedToTemplate
     };
-
-    (
-        json!({
-            "monitorId": mon.monitor_id_str,
-            "monitorName": mon.monitor_name,
-            "outcome": "changed",
-        }),
-        ri,
-        ra,
-    )
+    let change = (because, tpl.name.as_str());
+    write_monitor_of_change(deps, actor, &mon, change, alert_policy_id, patch).await
 }
 
 async fn apply_unlink_template_from_monitor(
     deps: &ExecutorDeps,
     actor: &TemplateChangeActor,
-    project_id: Uuid,
     mon: LoadedMonitorForTemplate,
     target_template_id: Option<Uuid>,
     template_name: &str,
     clear_template_settings: bool,
 ) -> (Value, u64, u64) {
-    let pool = &deps.pool;
-    match (target_template_id, mon.current_template_id) {
+    let linked_to = match (target_template_id, mon.current_template_id) {
         (Some(wanted), Some(actual)) if wanted != actual => {
-            return (
-                json!({
-                    "monitorId": mon.monitor_id_str,
-                    "monitorName": mon.monitor_name,
-                    "outcome": "skipped",
-                    "reason": "This monitor is linked to a different template.",
-                }),
-                0,
-                0,
-            );
+            let reason = "This monitor is linked to a different template.";
+            return unwritten(&mon, "skipped", reason);
         }
-        (Some(_), None) | (None, None) => {
-            return (
-                json!({
-                    "monitorId": mon.monitor_id_str,
-                    "monitorName": mon.monitor_name,
-                    "outcome": "unchanged",
-                }),
-                0,
-                0,
-            );
-        }
-        _ => {}
-    }
-
-    let is_clearing =
-        clear_template_settings && worker_has_monitor_criteria(mon.current_steps.as_ref());
-    let new_steps = if is_clearing {
-        mon.current_steps
-            .as_ref()
-            .map(worker_clear_monitor_criteria)
-    } else {
-        mon.current_steps.clone()
+        (_, None) => return unchanged(&mon),
+        (_, Some(actual)) => actual,
     };
 
-    let Some(monitor_table) = find_table("Monitor") else {
-        return (
-            json!({
-                "monitorId": mon.monitor_id_str,
-                "monitorName": mon.monitor_name,
-                "outcome": "failed",
-                "reason": "Monitor table missing from schema.",
-            }),
-            0,
-            0,
-        );
-    };
-
-    let mut patch = Map::new();
-    patch.insert("monitorTemplateId".to_string(), Value::Null);
-    if is_clearing {
-        if let Some(steps) = new_steps.clone() {
-            patch.insert("monitorSteps".to_string(), steps);
+    let mut patch = Map::from_iter([("monitorTemplateId".to_string(), Value::Null)]);
+    let mut effective_name = template_name.to_string();
+    if clear_template_settings {
+        if let Some(steps) = mon.current_steps.as_ref() {
+            if worker_has_monitor_criteria(Some(steps)) {
+                patch.insert(
+                    "monitorSteps".to_string(),
+                    worker_clear_monitor_criteria(steps),
+                );
+                if effective_name.is_empty() {
+                    effective_name = read_template_name(&deps.pool, linked_to).await;
+                }
+            }
         }
     }
+    let change = (
+        CriteriaReplacedBecause::ClearedOnUnlink,
+        effective_name.as_str(),
+    );
+    write_monitor_of_change(deps, actor, &mon, change, None, patch).await
+}
 
-    match deps
-        .service
-        .update_one_by_id(monitor_table, mon.monitor_id, patch, None, actor.props())
-        .await
-    {
-        Ok(0) => {
-            return (
-                skipped_monitor_line(
-                    &mon.monitor_id_str,
-                    read_monitor_name_as_actor(deps, actor, mon.monitor_id).await,
-                    MONITOR_UNREACHABLE_MESSAGE,
-                ),
-                0,
-                0,
-            );
-        }
-        Ok(_) => {}
-        Err(err) => {
-            let outcome = if is_db_refusal(&err) {
-                "skipped"
-            } else {
-                "failed"
-            };
-            return (
-                json!({
-                    "monitorId": mon.monitor_id_str,
-                    "monitorName": mon.monitor_name,
-                    "outcome": outcome,
-                    "reason": err.to_string(),
-                }),
-                0,
-                0,
-            );
-        }
-    }
-
-    let effective_tpl_name = if !template_name.is_empty() {
-        template_name.to_string()
-    } else if let Some(prev_tid) = mon.current_template_id {
-        sqlx::query_scalar::<_, Option<String>>(
-            r#"SELECT "templateName" FROM "MonitorTemplate" WHERE "_id" = $1"#,
-        )
-        .bind(prev_tid)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-        .unwrap_or_default()
-    } else {
-        String::new()
-    };
-
-    let (ri, ra) = if is_clearing {
-        resolve_removed_criteria_in_worker(
-            pool,
-            &RemovedCriteriaContext {
-                project_id,
-                monitor_id: mon.monitor_id,
-                monitor_name: &mon.monitor_name,
-                template_name: &effective_tpl_name,
-                because: WorkerCriteriaReplacedBecause::ClearedOnUnlink,
-                old_steps: mon.current_steps.as_ref(),
-                new_steps: new_steps.as_ref(),
-            },
-        )
-        .await
-    } else {
-        (0, 0)
-    };
-
-    (
-        json!({
-            "monitorId": mon.monitor_id_str,
-            "monitorName": mon.monitor_name,
-            "outcome": "changed",
-        }),
-        ri,
-        ra,
+/// A template's name, for what is said of the records its criteria leave.
+async fn read_template_name(pool: &PgPool, template_id: Uuid) -> String {
+    sqlx::query_scalar::<_, Option<String>>(
+        r#"SELECT "templateName" FROM "MonitorTemplate" WHERE "_id" = $1"#,
     )
+    .bind(template_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .unwrap_or_default()
 }
 
 pub(super) struct TemplateMonitorChangeInput<'a> {
@@ -1302,6 +1148,8 @@ pub(super) struct TemplateMonitorChangeInput<'a> {
     pub(super) template_name: &'a str,
     pub(super) apply_template_settings: bool,
     pub(super) clear_template_settings: bool,
+    /// The alert policy whose monitors the change moves.
+    pub(super) alert_policy_id: Option<Uuid>,
 }
 
 fn skipped_monitor_line(monitor_id: &str, monitor_name: Option<String>, reason: &str) -> Value {
@@ -1350,6 +1198,7 @@ async fn process_single_monitor_in_template_change(
         template_name,
         apply_template_settings,
         clear_template_settings,
+        alert_policy_id,
     } = *input;
     let Ok(monitor_id) = Uuid::parse_str(monitor_id_str) else {
         return (
@@ -1416,8 +1265,7 @@ async fn process_single_monitor_in_template_change(
 
     let mon_row = match sqlx::query(
         r#"SELECT "_id", "name", "monitorType", "monitorTemplateId", "monitorSteps",
-                  "monitoringInterval", "minimumProbeAgreement", "customFields",
-                  "autoProvisionedNetworkDeviceId"
+                  "autoProvisionedNetworkDeviceId", "networkAlertPolicyId"
            FROM "Monitor"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -1468,41 +1316,33 @@ async fn process_single_monitor_in_template_change(
             .try_get::<Option<Value>, _>("monitorSteps")
             .ok()
             .flatten(),
-        current_interval: mon_row
-            .try_get::<Option<String>, _>("monitoringInterval")
-            .ok()
-            .flatten(),
-        current_agreement: mon_row
-            .try_get::<Option<i32>, _>("minimumProbeAgreement")
-            .ok()
-            .flatten(),
-        current_custom_fields: mon_row
-            .try_get::<Option<Value>, _>("customFields")
-            .ok()
-            .flatten(),
         auto_dev_id: mon_row
             .try_get::<Option<Uuid>, _>("autoProvisionedNetworkDeviceId")
             .ok()
             .flatten()
             .map(|u| u.to_string()),
     };
+    if alert_policy_id.is_some() {
+        let owner = mon_row.try_get::<Option<Uuid>, _>("networkAlertPolicyId");
+        if owner.is_ok_and(|owner| owner != alert_policy_id) {
+            return unwritten(&mon, "skipped", MONITOR_NO_LONGER_THE_POLICYS);
+        }
+    }
 
     if kind == "link" {
         apply_link_template_to_monitor(
             deps,
             actor,
-            project_id,
             mon,
             template,
-            template_name,
             apply_template_settings,
+            alert_policy_id,
         )
         .await
     } else {
         apply_unlink_template_from_monitor(
             deps,
             actor,
-            project_id,
             mon,
             target_template_id,
             template_name,

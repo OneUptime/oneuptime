@@ -222,6 +222,12 @@ pub struct MonitorTemplateChangeRecord {
     /// Auto-import rule display name snapshot.
     #[serde(default)]
     pub auto_import_rule_name: Option<String>,
+    /// The alert policy whose monitors the change moves.
+    #[serde(default)]
+    pub network_alert_policy_id: Option<String>,
+    /// The policy's name when the change was made.
+    #[serde(default)]
+    pub network_alert_policy_name: Option<String>,
     /// Prior change UUID when this row is a retry.
     #[serde(default)]
     pub retry_of_change_id: Option<String>,

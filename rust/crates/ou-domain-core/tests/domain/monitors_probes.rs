@@ -1732,7 +1732,8 @@ async fn a_monitors_cloud_resource_suggestions_are_those_stored_on_it() -> TestR
 // MonitorTemplateAPI
 // ============================================================================
 
-/// Syncing a template copies requested fields to reachable linked monitors (`#14075`).
+/// Syncing a template copies what it says of the requested fields to reachable linked monitors
+/// (`#14075`). One that says nothing of them writes no monitor (#17360).
 #[tokio::test]
 async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
     let fx = Fixture::new()?;
@@ -1742,7 +1743,22 @@ async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
+        json!({ "totalLinkedMonitors": 1, "syncedMonitors": 0 })
+    );
+    let every_five_minutes = Some("*/5 * * * *".to_string());
+    fx.store.insert_monitor_template(MonitorTemplateRecord {
+        monitoring_interval: every_five_minutes.clone(),
+        ..template(TEMPLATE, PROJECT, "HTTP", &[MONITOR])
+    });
+    let reply = fx.post(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
         json!({ "totalLinkedMonitors": 1, "syncedMonitors": 1 })
+    );
+    assert_eq!(
+        stored_monitor(&fx, MONITOR).await?.monitoring_interval,
+        every_five_minutes
     );
     assert_eq!(
         stored_template(&fx, TEMPLATE).await?.last_synced_at_ms,

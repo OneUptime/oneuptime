@@ -1,4 +1,6 @@
 use super::*;
+use ou_db_pg::relation_id;
+use ou_model_hooks::monitor_template_change::{running_criteria_change, ResolvedRecords};
 use ou_model_hooks::network_device_status::follow_monitor_status;
 
 /// Builds synced `monitorSteps` for a linked monitor matching `MonitorTemplateService.buildMonitorStepsUpdate`:
@@ -59,59 +61,95 @@ pub fn build_monitor_steps_for_template_sync(
     Ok(merged)
 }
 
-/// Applies the requested `fields` from `template` onto `monitor`, preserving excluded
-/// step fields (`doNotSyncFields`), Network Device bindings, device-provisioned target
-/// addresses/hosts, and overlaying non-blank `customFields` defaults
-/// (`MonitorTemplateService.buildMonitorStepsUpdate` + `MonitorTemplateCustomFieldUtil.applyDefaults`).
+/// What `fields` of `template` write to `monitor`: only what the template says. The step fields that
+/// it keeps out of a sync stay the monitor's, as do its own device or address, and what somebody
+/// typed into a custom field that the template gives no default (`MonitorTemplateService`'s
+/// `buildUpdateData`, `buildMonitorStepsUpdate` and `buildCustomFieldsUpdate`).
+pub fn template_fields_patch(
+    template: &MonitorTemplateRecord,
+    monitor: &MonitorRecord,
+    fields: &[impl AsRef<str>],
+    auto_provisioned_network_device_id: Option<&str>,
+) -> Result<Map<String, Value>, DomainError> {
+    let mut patch = Map::new();
+    for field in fields {
+        let field = field.as_ref();
+        let value = match field {
+            "monitorSteps" => match &template.monitor_steps {
+                Some(steps) => {
+                    let effective_type = if !template.monitor_type.trim().is_empty() {
+                        template.monitor_type.as_str()
+                    } else {
+                        monitor.monitor_type.as_str()
+                    };
+                    Some(build_monitor_steps_for_template_sync(
+                        effective_type,
+                        Some(steps),
+                        monitor.monitor_steps.as_ref(),
+                        auto_provisioned_network_device_id,
+                    )?)
+                }
+                None => None,
+            },
+            "monitoringInterval" => template.monitoring_interval.clone().map(Value::from),
+            "minimumProbeAgreement" => template.minimum_probe_agreement.map(Value::from),
+            "labels" => {
+                (!template.label_ids.is_empty()).then(|| Value::from(template.label_ids.clone()))
+            }
+            "customFields" => {
+                if has_template_custom_field_defaults(template.custom_fields.as_ref()) {
+                    overlay_template_custom_fields(
+                        monitor.custom_fields.as_ref(),
+                        template.custom_fields.as_ref(),
+                    )
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(value) = value {
+            patch.insert(field.to_string(), value);
+        }
+    }
+    Ok(patch)
+}
+
+/// Lays a patch of [`template_fields_patch`], and the template it links, over a record.
+pub fn lay_template_patch_over_monitor(monitor: &mut MonitorRecord, patch: &Map<String, Value>) {
+    for (field, value) in patch {
+        let text = || value.as_str().map(str::to_string);
+        match field.as_str() {
+            "monitorTemplateId" => monitor.monitor_template_id = text(),
+            "monitorSteps" => monitor.monitor_steps = Some(value.clone()),
+            "monitoringInterval" => monitor.monitoring_interval = text(),
+            "minimumProbeAgreement" => {
+                monitor.minimum_probe_agreement = value.as_i64().and_then(|n| n.try_into().ok());
+            }
+            "labels" => {
+                let ids = value.as_array().into_iter().flatten();
+                monitor.label_ids = ids.filter_map(Value::as_str).map(str::to_string).collect();
+            }
+            "customFields" => monitor.custom_fields = Some(value.clone()),
+            _ => {}
+        }
+    }
+}
+
+/// Applies the requested `fields` from `template` onto `monitor` (see [`template_fields_patch`]).
 pub fn apply_template_fields_to_monitor_with_provenance(
     template: &MonitorTemplateRecord,
     monitor: &mut MonitorRecord,
     fields: &[String],
     auto_provisioned_network_device_id: Option<&str>,
 ) -> Result<(), DomainError> {
-    for field in fields {
-        match field.as_str() {
-            "monitorSteps" => {
-                if let Some(steps) = &template.monitor_steps {
-                    let effective_type = if !template.monitor_type.trim().is_empty() {
-                        template.monitor_type.as_str()
-                    } else {
-                        monitor.monitor_type.as_str()
-                    };
-                    monitor.monitor_steps = Some(build_monitor_steps_for_template_sync(
-                        effective_type,
-                        Some(steps),
-                        monitor.monitor_steps.as_ref(),
-                        auto_provisioned_network_device_id,
-                    )?);
-                }
-            }
-            "monitoringInterval" => {
-                if let Some(interval) = &template.monitoring_interval {
-                    monitor.monitoring_interval = Some(interval.clone());
-                }
-            }
-            "minimumProbeAgreement" => {
-                if let Some(agree) = template.minimum_probe_agreement {
-                    monitor.minimum_probe_agreement = Some(agree);
-                }
-            }
-            "labels" => {
-                if !template.label_ids.is_empty() {
-                    monitor.label_ids = template.label_ids.clone();
-                }
-            }
-            "customFields"
-                if has_template_custom_field_defaults(template.custom_fields.as_ref()) =>
-            {
-                monitor.custom_fields = overlay_template_custom_fields(
-                    monitor.custom_fields.as_ref(),
-                    template.custom_fields.as_ref(),
-                );
-            }
-            _ => {}
-        }
-    }
+    let patch = template_fields_patch(
+        template,
+        monitor,
+        fields,
+        auto_provisioned_network_device_id,
+    )?;
+    lay_template_patch_over_monitor(monitor, &patch);
     Ok(())
 }
 
@@ -279,6 +317,14 @@ pub fn serialize_template_change_view(
         "isTemplateDeleted".to_string(),
         Value::Bool(change.is_template_deleted),
     );
+    for (key, value) in [
+        ("networkAlertPolicyId", &change.network_alert_policy_id),
+        ("networkAlertPolicyName", &change.network_alert_policy_name),
+    ] {
+        if let Some(value) = value {
+            out.insert(key.to_string(), Value::String(value.clone()));
+        }
+    }
     if let Some(aid) = &change.auto_import_rule_id {
         out.insert("autoImportRuleId".to_string(), Value::String(aid.clone()));
     }
@@ -534,6 +580,7 @@ pub(super) struct MonitorUpdateSnapshot {
     pub(super) id: Uuid,
     pub(super) project_id: Uuid,
     pub(super) name: String,
+    pub(super) monitor_template_id: Option<Uuid>,
     pub(super) monitor_steps: Option<Value>,
     pub(super) disable_active_monitoring: bool,
     pub(super) is_archived: bool,
@@ -542,6 +589,8 @@ pub(super) struct MonitorUpdateSnapshot {
 pub(super) struct MonitorLifecycleCarry {
     pub(super) before: Vec<MonitorUpdateSnapshot>,
     pub(super) new_steps: Option<Value>,
+    /// The template the write gives the monitors, or takes from them; nothing when it writes none.
+    pub(super) written_template: Option<Option<Uuid>>,
     pub(super) sets_disabled: Option<bool>,
     pub(super) sets_archived: Option<bool>,
 }
@@ -587,6 +636,7 @@ impl ModelHooks for MonitorLifecycleHooks {
             "_id",
             "projectId",
             "name",
+            "monitorTemplateId",
             "monitorSteps",
             "disableActiveMonitoring",
             "isArchived",
@@ -622,6 +672,7 @@ impl ModelHooks for MonitorLifecycleHooks {
                     .and_then(Value::as_str)
                     .unwrap_or("Monitor")
                     .to_string(),
+                monitor_template_id: row.get("monitorTemplateId").and_then(uuid_of),
                 monitor_steps: row.get("monitorSteps").cloned(),
                 disable_active_monitoring: row
                     .get("disableActiveMonitoring")
@@ -641,9 +692,11 @@ impl ModelHooks for MonitorLifecycleHooks {
         let new_steps = touches_steps
             .then(|| update_by.data.get("monitorSteps").cloned())
             .flatten();
+        let written_template = update_by.data.get("monitorTemplateId").map(uuid_of);
         let carry = MonitorLifecycleCarry {
             before,
             new_steps,
+            written_template,
             sets_disabled,
             sets_archived,
         };
@@ -669,6 +722,7 @@ impl ModelHooks for MonitorLifecycleHooks {
             return Ok(());
         };
         let updated_set: HashSet<Uuid> = updated_ids.iter().copied().collect();
+        let mut template_names = HashMap::new();
 
         for snap in carry.before {
             if !updated_set.contains(&snap.id) {
@@ -699,71 +753,90 @@ impl ModelHooks for MonitorLifecycleHooks {
                 continue;
             }
 
-            if let Some(after_steps) = carry.new_steps.as_ref() {
-                let removed_criteria = auto_resolve_templates_of_criteria_removed(
-                    snap.monitor_steps.as_ref(),
-                    Some(after_steps),
-                );
-                if !removed_criteria.is_empty() {
-                    let inc_cause = criteria_replaced_root_cause(
-                        true,
-                        CriteriaReplacedBecause::CriteriaChanged,
-                        &snap.name,
-                        "",
-                        false,
-                    );
-                    let alert_cause = criteria_replaced_root_cause(
-                        false,
-                        CriteriaReplacedBecause::CriteriaChanged,
-                        &snap.name,
-                        "",
-                        false,
-                    );
-                    resolve_monitor_records_with_causes(
-                        pool,
-                        ctx.service,
-                        snap.project_id,
-                        snap.id,
-                        &removed_criteria,
-                        &inc_cause,
-                        &alert_cause,
-                    )
-                    .await;
+            if let Some(after) = carry.new_steps.as_ref() {
+                let before = snap.monitor_steps.as_ref();
+                let of_criteria = auto_resolve_templates_of_criteria_removed(before, Some(after));
+                let of_templates = auto_resolve_templates_of_templates_removed(before, Some(after));
+                if of_criteria.is_empty() && of_templates.is_empty() {
+                    continue;
                 }
-
-                let removed_templates = auto_resolve_templates_of_templates_removed(
-                    snap.monitor_steps.as_ref(),
-                    Some(after_steps),
-                );
-                if !removed_templates.is_empty() {
-                    let inc_cause = criteria_replaced_root_cause(
-                        true,
-                        CriteriaReplacedBecause::CriteriaChanged,
-                        &snap.name,
-                        "",
-                        true,
-                    );
-                    let alert_cause = criteria_replaced_root_cause(
-                        false,
-                        CriteriaReplacedBecause::CriteriaChanged,
-                        &snap.name,
-                        "",
-                        true,
-                    );
-                    resolve_monitor_records_with_causes(
+                let (because, template_name) = reason_of_write(
+                    pool,
+                    snap.monitor_template_id,
+                    carry.written_template,
+                    &mut template_names,
+                )
+                .await;
+                for (templates, is_criteria_kept) in [(of_criteria, false), (of_templates, true)] {
+                    if templates.is_empty() {
+                        continue;
+                    }
+                    let cause = |is_incident| {
+                        criteria_replaced_root_cause(
+                            is_incident,
+                            because,
+                            &snap.name,
+                            &template_name,
+                            is_criteria_kept,
+                        )
+                    };
+                    let resolved = resolve_monitor_records_with_causes(
                         pool,
                         ctx.service,
                         snap.project_id,
                         snap.id,
-                        &removed_templates,
-                        &inc_cause,
-                        &alert_cause,
+                        &templates,
+                        &cause(true),
+                        &cause(false),
                     )
                     .await;
+                    if let Some(change) = running_criteria_change() {
+                        change.count(resolved);
+                    }
                 }
             }
         }
         Ok(())
+    }
+}
+
+fn uuid_of(id: &Value) -> Option<Uuid> {
+    relation_id::read(id).and_then(|id| Uuid::parse_str(&id).ok())
+}
+
+/// Why a write took criteria off a monitor, and the name of the template that its note gives: what
+/// the change of template says that the write belongs to, else what the write says itself
+/// (`MonitorCriteriaReplaced.getReasonOfWrite`).
+async fn reason_of_write(
+    pool: &PgPool,
+    template_before: Option<Uuid>,
+    written_template: Option<Option<Uuid>>,
+    names: &mut HashMap<Uuid, String>,
+) -> (CriteriaReplacedBecause, String) {
+    if let Some(change) = running_criteria_change() {
+        return (change.because, change.template_name.clone());
+    }
+    let (because, template) = match (written_template, template_before) {
+        (Some(Some(linked)), before) if before != Some(linked) => {
+            (CriteriaReplacedBecause::LinkedToTemplate, linked)
+        }
+        (Some(None), Some(unlinked)) => (CriteriaReplacedBecause::ClearedOnUnlink, unlinked),
+        _ => return (CriteriaReplacedBecause::CriteriaChanged, String::new()),
+    };
+    if let Some(name) = names.get(&template) {
+        return (because, name.clone());
+    }
+    let name =
+        sqlx::query_scalar(r#"SELECT "templateName" FROM "MonitorTemplate" WHERE "_id" = $1"#)
+            .bind(template)
+            .fetch_one(pool)
+            .await;
+    match name {
+        Ok(name) => (because, names.entry(template).or_insert(name).clone()),
+        Err(error) => {
+            tracing::warn!(%template, %error, "a monitor's notes do not name its template");
+            (CriteriaReplacedBecause::CriteriaChanged, String::new())
+        }
     }
 }
 
@@ -783,7 +856,7 @@ pub(super) async fn resolve_monitor_records_via_service(
 
 /// Resolves open auto-resolvable incidents and alerts for `monitor_id` matching
 /// `templates`, writing state timeline rows through `service` so downstream
-/// incident/alert hooks (feeds, workflows, realtime, status pages) fire.
+/// incident/alert hooks (feeds, workflows, realtime, status pages) fire. Says how many it resolved.
 pub async fn resolve_monitor_records_with_causes(
     pool: &PgPool,
     service: &PgService,
@@ -792,7 +865,8 @@ pub async fn resolve_monitor_records_with_causes(
     templates: &AutoResolveTemplateIds,
     incident_root_cause: &str,
     alert_root_cause: &str,
-) {
+) -> ResolvedRecords {
+    let mut resolved = ResolvedRecords::default();
     // 1. Resolve matching open incidents.
     if !templates.incidents.is_empty() {
         if let Some((resolved_id, unresolved_ids)) =
@@ -830,16 +904,17 @@ pub async fn resolve_monitor_records_with_causes(
                         data.insert("incidentId".to_string(), json!(inc_id));
                         data.insert("incidentStateId".to_string(), json!(resolved_id));
                         data.insert("rootCause".to_string(), json!(incident_root_cause));
-                        if let Err(err) = service
+                        match service
                             .create_with(table, CreateBy::new(data, InteractionProps::root()))
                             .await
                         {
-                            tracing::warn!(
+                            Ok(_) => resolved.incidents += 1,
+                            Err(err) => tracing::warn!(
                                 monitor_id = %monitor_id,
                                 incident_id = %inc_id,
                                 error = %err,
                                 "failed to auto-resolve incident on monitor update"
-                            );
+                            ),
                         }
                     }
                 }
@@ -881,22 +956,24 @@ pub async fn resolve_monitor_records_with_causes(
                         data.insert("alertId".to_string(), json!(alert_id));
                         data.insert("alertStateId".to_string(), json!(resolved_id));
                         data.insert("rootCause".to_string(), json!(alert_root_cause));
-                        if let Err(err) = service
+                        match service
                             .create_with(table, CreateBy::new(data, InteractionProps::root()))
                             .await
                         {
-                            tracing::warn!(
+                            Ok(_) => resolved.alerts += 1,
+                            Err(err) => tracing::warn!(
                                 monitor_id = %monitor_id,
                                 alert_id = %alert_id,
                                 error = %err,
                                 "failed to auto-resolve alert on monitor update"
-                            );
+                            ),
                         }
                     }
                 }
             }
         }
     }
+    resolved
 }
 
 pub(super) async fn load_project_state_ids(
@@ -1116,6 +1193,8 @@ mod tests {
             is_template_deleted: false,
             auto_import_rule_id: Some("air-1".to_string()),
             auto_import_rule_name: Some("Rule 1".to_string()),
+            network_alert_policy_id: None,
+            network_alert_policy_name: None,
             created_at_ms: Some(1_700_000_000_000),
             started_at_ms: Some(1_700_000_001_000),
             completed_at_ms: Some(1_700_000_002_000),
