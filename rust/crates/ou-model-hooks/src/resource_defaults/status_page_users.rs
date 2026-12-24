@@ -1151,7 +1151,7 @@ impl ModelHooks for PrivateUserHooks {
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
-        mut created: PgRow,
+        created: PgRow,
     ) -> Result<PgRow, DbError> {
         // From here on the invitation may have gone out (`onCreateError`).
         let mut sends_invitation = false;
@@ -1244,13 +1244,10 @@ impl ModelHooks for PrivateUserHooks {
             let mut uq = Map::new();
             uq.insert("_id".to_string(), Value::String(user_id));
             let mut upd = PgRow::new();
-            upd.insert(
-                "resetPasswordToken".to_string(),
-                Value::String(token_hash.clone()),
-            );
+            upd.insert("resetPasswordToken".to_string(), Value::String(token_hash));
             upd.insert(
                 "resetPasswordExpires".to_string(),
-                Value::String(expires_iso.clone()),
+                Value::String(expires_iso),
             );
             if ctx
                 .service
@@ -1261,11 +1258,6 @@ impl ModelHooks for PrivateUserHooks {
                 .await
                 .is_ok()
             {
-                created.insert("resetPasswordToken".to_string(), Value::String(token_hash));
-                created.insert(
-                    "resetPasswordExpires".to_string(),
-                    Value::String(expires_iso),
-                );
                 // The invitation, with the link's token, which only the email ever holds.
                 let email = extract_str(created.get("email"))
                     .or_else(|| extract_str(on_create.create_by.data.get("email")))
