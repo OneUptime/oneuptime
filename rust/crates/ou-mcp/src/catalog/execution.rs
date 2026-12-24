@@ -191,7 +191,7 @@ impl McpToolFailure {
     /// refused, a plan to pay for), and the body the route answers. Node's tools went through
     /// those routes, so their refusals came back as `OneUptimeApiError`s of that answer.
     pub fn of_refusal(error: &ou_db_pg::DbError) -> Self {
-        let answer = error.to_wire_error(ou_wire::ErrorField::Message, None);
+        let answer = error.to_wire_error(ou_wire::ErrorField::Error, None);
         Self::from_api(
             format!("API request failed: {} - {error}", answer.status),
             answer.status,

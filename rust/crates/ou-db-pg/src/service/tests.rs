@@ -3663,6 +3663,31 @@ async fn required_fields_validation_returns_400_naming_missing_column(
         other => return Err(format!("expected BadData, got {other:?}").into()),
     }
 
+    // A field is told by its title, as the form shows it, and of several the form's first.
+    for (table, given, words) in [
+        (
+            "Incident",
+            json!({ "projectId": P1, "title": "Checkout is down", "currentIncidentStateId": U1 }),
+            "incidentSeverityId is required. Fill in Incident Severity ID, then try again.",
+        ),
+        (
+            "Incident",
+            json!({ "projectId": P1 }),
+            "title is required. Fill in Title, then try again.",
+        ),
+        (
+            "IncidentReminderRule",
+            json!({ "projectId": P1, "name": "Every hour" }),
+            "reminderIntervalInMinutes is required. Fill in Reminder Interval (Minutes), then try again.",
+        ),
+    ] {
+        let table = find_pg_table(table).ok_or(table)?;
+        let refused = svc
+            .create(table, row_of(given), &InteractionProps::root(), Vec::new())
+            .await;
+        assert_eq!(refused.err(), Some(DbError::BadData(words.to_owned())));
+    }
+
     // Explicit null on a column with a SQL default is stripped rather than failing.
     let mut monitor_row = row_of(json!({
         "projectId": P1,

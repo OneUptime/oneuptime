@@ -96,7 +96,7 @@ fn id_in(row: &PgRow, column: &str) -> Option<Uuid> {
     row.get(column).and_then(|id| extract_uuid(id).ok())
 }
 use slug_and_errors::{
-    extract_list_entry_id, humanize_column_name, is_js_space, move_of_held_list, random_name,
+    extract_list_entry_id, is_js_space, move_of_held_list, random_name,
     sent_whole_and_by_entry_message,
 };
 
