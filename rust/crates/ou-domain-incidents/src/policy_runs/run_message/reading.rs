@@ -871,7 +871,7 @@ pub(super) async fn read_run(
 /// The rows of `select`, whose one parameter is `id`.
 async fn read_rows<T>(pool: &PgPool, select: &str, id: Uuid) -> Result<Vec<T>, DomainError>
 where
-    T: DeserializeOwned + Send + Unpin,
+    T: DeserializeOwned + Send + Unpin + 'static,
 {
     let rows: Vec<Json<T>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT to_jsonb(r) FROM ({select}) r"

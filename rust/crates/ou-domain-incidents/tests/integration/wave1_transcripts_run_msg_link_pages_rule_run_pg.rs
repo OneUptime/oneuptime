@@ -38,7 +38,6 @@ use ou_model_hooks::monitor_rules::slos::SloMonitors;
 use ou_model_hooks::monitor_rules::status_pages::{MONITORS, MONITOR_GROUPS};
 use ou_model_hooks::DashboardUrl;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
-use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
