@@ -807,41 +807,36 @@ pub(super) fn extract_probe_capabilities_list(val: Option<&Value>) -> Vec<Value>
         .unwrap_or_default()
 }
 
+/// The job of one device's poll, which came in at `received_at`. Every poll has its own, so that
+/// one that cannot be taken in holds up no other. `of_batch` is what the probe says it can do for
+/// all polls of its batch.
+fn network_device_poll_job(
+    probe: &ProbeRecord,
+    received_at: &str,
+    mut report: Value,
+    of_batch: &[Value],
+) -> EnqueueJob {
+    let own = extract_probe_capabilities_list(report.get("probeCapabilities"));
+    let capabilities = if own.is_empty() { of_batch } else { &own };
+    if let Some(report) = report.as_object_mut().filter(|_| !capabilities.is_empty()) {
+        report.insert("probeCapabilities".to_string(), json!(capabilities));
+    }
+    EnqueueJob::new(
+        "probe-network-device-poll",
+        json!({ "probeId": probe.id, "dataReceivedAt": received_at, "payload": report }),
+    )
+}
+
 pub(super) async fn network_device_ingest(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let data_received_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    let (probe, mut data) = state.authorize_json_request(&headers, peer, &body).await?;
-    let probe_capabilities = extract_probe_capabilities_list(data.get("probeCapabilities"));
-    if let Some(obj) = data.as_object_mut() {
-        obj.insert(
-            "dataReceivedAt".to_string(),
-            Value::String(data_received_at.clone()),
-        );
-        if !probe_capabilities.is_empty() {
-            obj.insert(
-                "probeCapabilities".to_string(),
-                Value::Array(probe_capabilities.clone()),
-            );
-        }
-    }
-    let mut job_payload = json!({
-        "probeId": probe.id,
-        "dataReceivedAt": data_received_at,
-        "payload": data,
-    });
-    if !probe_capabilities.is_empty() {
-        if let Some(obj) = job_payload.as_object_mut() {
-            obj.insert(
-                "probeCapabilities".to_string(),
-                Value::Array(probe_capabilities),
-            );
-        }
-    }
-    Ok(enqueue_or_503(&state, "probe-network-device-poll", job_payload).await)
+    let received_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let (probe, report) = state.authorize_json_request(&headers, peer, &body).await?;
+    let job = network_device_poll_job(&probe, &received_at, report, &[]);
+    Ok(enqueue_job_or_503(&state, job).await)
 }
 
 pub(super) async fn network_device_ingest_batch(
@@ -850,51 +845,22 @@ pub(super) async fn network_device_ingest_batch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let data_received_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let received_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    let batch_capabilities = extract_probe_capabilities_list(data.get("probeCapabilities"));
-    let mut items = data
-        .get("responses")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if items.len() > MAX_PROBE_BATCH_ITEMS {
+    let of_batch = extract_probe_capabilities_list(data.get("probeCapabilities"));
+    let reports = data.get("responses").and_then(Value::as_array);
+    let reports = reports.map(Vec::as_slice).unwrap_or_default();
+    if reports.len() > MAX_PROBE_BATCH_ITEMS {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             format!("Batch exceeds {MAX_PROBE_BATCH_ITEMS} items."),
         ));
     }
-    for item in &mut items {
-        if let Some(obj) = item.as_object_mut() {
-            obj.insert(
-                "dataReceivedAt".to_string(),
-                Value::String(data_received_at.clone()),
-            );
-            let item_caps = extract_probe_capabilities_list(obj.get("probeCapabilities"));
-            if !item_caps.is_empty() {
-                obj.insert("probeCapabilities".to_string(), Value::Array(item_caps));
-            } else if !batch_capabilities.is_empty() {
-                obj.insert(
-                    "probeCapabilities".to_string(),
-                    Value::Array(batch_capabilities.clone()),
-                );
-            }
-        }
-    }
-    let mut job_payload = json!({
-        "probeId": probe.id,
-        "dataReceivedAt": data_received_at,
-        "responses": items,
-    });
-    if !batch_capabilities.is_empty() {
-        if let Some(obj) = job_payload.as_object_mut() {
-            obj.insert(
-                "probeCapabilities".to_string(),
-                Value::Array(batch_capabilities),
-            );
-        }
-    }
-    Ok(enqueue_or_503(&state, "probe-network-device-poll-batch", job_payload).await)
+    let jobs: Vec<EnqueueJob> = reports
+        .iter()
+        .map(|report| network_device_poll_job(&probe, &received_at, report.clone(), &of_batch))
+        .collect();
+    Ok(enqueue_batch_or_503(&state, &jobs).await)
 }
 
 pub(super) async fn network_device_diagnostic_list(

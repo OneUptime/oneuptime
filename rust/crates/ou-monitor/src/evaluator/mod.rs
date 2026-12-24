@@ -74,8 +74,9 @@ use crate::probe_secrets::{
 use crate::receiving_coverage::ReceivingCoverage;
 use crate::record_text::MonitorIdentity;
 use crate::records::{
-    criteria_of_steps, AutoResolveTemplates, DependencySuppression, MonitorRecordResources,
-    MonitorRecords, Opening, RecordEvidence, RecordKind, RecordsError, Resolution, Resolving,
+    criteria_of_step, criteria_of_steps, AutoResolveTemplates, DependencySuppression,
+    MonitorRecordResources, MonitorRecords, Opening, RecordEvidence, RecordKind, RecordsError,
+    Resolution, Resolving,
 };
 use crate::retry_hints::has_recovery_condition;
 use crate::stored_check::{with_fewer_series, CheckToKeep};
