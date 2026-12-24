@@ -172,14 +172,15 @@ async fn events_due_to_start_are_moved_to_their_projects_ongoing_state() -> Test
         .bind(deleted)
         .execute(&pool)
         .await?;
-    let moved_already = event(&pool, a, s.scheduled, -60, 60).await?;
+    // Its timeline says that it started, and the event itself does not.
+    let cut_short = event(&pool, a, s.scheduled, -60, 60).await?;
     sqlx::query(
         r#"INSERT INTO "ScheduledMaintenanceStateTimeline"
              (version, "projectId", "scheduledMaintenanceId", "scheduledMaintenanceStateId")
            VALUES (1, $1, $2, $3)"#,
     )
     .bind(a)
-    .bind(moved_already)
+    .bind(cut_short)
     .bind(s.ongoing)
     .execute(&pool)
     .await?;
@@ -203,7 +204,6 @@ async fn events_due_to_start_are_moved_to_their_projects_ongoing_state() -> Test
         (draft, s.draft),
         (not_yet, s.scheduled),
         (deleted, s.scheduled),
-        (moved_already, s.scheduled),
         (b_due, b_scheduled),
     ] {
         assert_eq!(current_state(&pool, left).await?, in_state);
@@ -211,7 +211,9 @@ async fn events_due_to_start_are_moved_to_their_projects_ongoing_state() -> Test
     for untouched in [draft, not_yet, deleted, b_due] {
         assert!(timeline(&pool, untouched).await?.is_empty());
     }
-    assert_eq!(timeline(&pool, moved_already).await?.len(), 1);
+    // It goes on with the line it has.
+    assert_eq!(current_state(&pool, cut_short).await?, s.ongoing);
+    assert_eq!(timeline(&pool, cut_short).await?.len(), 1);
 
     // Every move has the project's resources under maintenance read again everywhere.
     let token = cache

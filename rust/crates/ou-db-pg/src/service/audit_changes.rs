@@ -573,9 +573,9 @@ mod tests {
     use crate::props::WorkflowRunAsAudit;
     use crate::service::{
         CountByGroupExecRequest, CountByGroupResult, CountExecRequest, DeleteExecRequest,
-        FindExecRequest, InMemoryPgExecutor, InsertExecRequest, ListChange, ListChanges,
-        LockListExecRequest, LockedList, PgExecutor, PgServiceConfig, RecordingAuditEmitter,
-        RecordingWorkflowEmitter, UpdateExecRequest,
+        FindExecRequest, InMemoryPgExecutor, InsertExecRequest, InsertExecResult, ListChange,
+        ListChanges, LockListExecRequest, LockedList, PgExecutor, PgServiceConfig,
+        RecordingAuditEmitter, RecordingWorkflowEmitter, UpdateExecRequest,
     };
     use async_trait::async_trait;
     use parking_lot::Mutex;
@@ -631,7 +631,7 @@ mod tests {
             self.rows.count_by_group(req).await
         }
 
-        async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
+        async fn insert(&self, req: &InsertExecRequest) -> Result<InsertExecResult, DbError> {
             self.rows.insert(req).await
         }
 
