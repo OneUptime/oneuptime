@@ -21,6 +21,7 @@ use ou_workers::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1052,6 +1053,61 @@ async fn raw_queue_reclaims_stalled_jobs_and_trims_finished_rows() -> TestResult
     )
     .await?;
 
+    driving.stop(Duration::from_secs(10)).await?;
+    Ok(())
+}
+
+/// The renewal of a job's lease may wait for the very connection the job has (#17591): the job
+/// goes on meanwhile and gives it back, and the renewal comes in time. A job of a queue and one
+/// of a raw queue.
+#[tokio::test]
+async fn a_job_with_the_only_connection_goes_on_while_its_lease_is_renewed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let only_one = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(WITHIN * 2)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await?;
+    let runtime = runtime_on(
+        &only_one,
+        config("worker-a", &[("WORKER_QUEUES", "MonitorIngest")]),
+    );
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let lease = Duration::from_secs(4);
+    let (name, raw_queue) = ("Test:HasTheConnection", "probe-host-collection");
+    let of_the_job = only_one.clone();
+    let handler = FnJobHandler::new(name, move |_ctx| {
+        let pool = of_the_job.clone();
+        async move {
+            let connection = pool.acquire().await;
+            let connection = connection.map_err(|err| HandlerError::Failed(err.to_string()))?;
+            // The renewal comes after half of the lease, and finds no connection.
+            tokio::time::sleep(lease / 2 + Duration::from_millis(300)).await;
+            drop(connection);
+            // Longer than the lease it started with.
+            tokio::time::sleep(lease / 2).await;
+            Ok(())
+        }
+    });
+    runtime
+        .dictionary()
+        .register_handler(name, Some(60_000), handler);
+    runtime.also_work_raw_queue(raw_queue, QueueName::MonitorIngest, name);
+    let settings = DriverSettings {
+        lock_duration: Some(lease),
+        ..quick()
+    };
+    let driving = drive(&runtime, settings);
+    for queue in [QueueName::MonitorIngest.as_str(), raw_queue] {
+        let job = EnqueueJob::new(queue, json!({ "jobName": name, "data": {} }));
+        let id = backend_on(&pool).enqueue(&job).await?.ok_or("queued")?;
+        let what = format!("done, the job of {queue}");
+        eventually(&what, WITHIN, || async {
+            Ok(job_row(&pool, id).await?.0 == "completed")
+        })
+        .await?;
+        assert_eq!(job_row(&pool, id).await?.1, 1, "it ran once");
+    }
     driving.stop(Duration::from_secs(10)).await?;
     Ok(())
 }

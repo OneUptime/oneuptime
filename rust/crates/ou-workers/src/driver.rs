@@ -41,7 +41,7 @@ use crate::cron::CronExpression;
 use crate::execution::{DeadlineReason, JobDeadline, SCHEDULE_CLAIM_TTL_MS};
 use crate::queue_backends::due_run_key;
 use crate::queues::{QueueName, SCHEDULE_CLAIMED_QUEUES};
-use crate::{JobProcessOutcome, WorkerConfig, WorkerError, WorkerRuntime};
+use crate::{WorkerConfig, WorkerError, WorkerRuntime};
 use chrono::{DateTime, Utc};
 use ou_jobs::ClaimedJob;
 use ou_runtime::faults::{caught, essential};
@@ -49,6 +49,7 @@ use ou_runtime::job_places::{JobPlace, JobPlaces};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -797,33 +798,9 @@ impl WorkerRuntime {
         started: Running,
         place: Option<JobPlace>,
     ) {
-        let queue = binding.parent_queue;
-        let job_id = claimed.id;
-        let lease_deadline = JobDeadline::none();
-        let renew_every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
-        let mut renewals = tokio::time::interval_at(Instant::now() + renew_every, renew_every);
-        let job = self.process_claimed_job_with_deadline(
-            queue,
-            claimed,
-            Some(binding.default_job_name),
-            Some(lease_deadline.clone()),
-        );
-        let job = in_place(place, job);
-        tokio::pin!(job);
-        let mut lease_active = true;
-        let ended: Result<JobProcessOutcome, WorkerError> = loop {
-            tokio::select! {
-                ended = &mut job => break ended,
-                _ = renewals.tick(), if lease_active => {
-                    lease_active = self
-                        .renew_lock(queue, job_id, lease, &lease_deadline)
-                        .await;
-                }
-            }
-        };
-        if let Err(err) = ended {
-            say_queue_error(queue, &err);
-        }
+        let default_name = Some(binding.default_job_name);
+        self.run_leased(binding.parent_queue, claimed, default_name, lease, place)
+            .await;
         drop(started);
     }
 
@@ -842,8 +819,8 @@ impl WorkerRuntime {
             .clamp(SHORTEST_LOOK_AGAIN, look_again.max(SHORTEST_LOOK_AGAIN))
     }
 
-    /// Runs a claimed job in its `place`, renewing its lease every half of it until it ends;
-    /// it is `started` among its queue's running jobs until then.
+    /// Runs a claimed job in its `place`; it is `started` among its queue's running jobs until
+    /// it ends.
     async fn run_job(
         self: Arc<Self>,
         queue: QueueName,
@@ -852,34 +829,54 @@ impl WorkerRuntime {
         started: Running,
         place: Option<JobPlace>,
     ) {
+        self.run_leased(queue, claimed, None, lease, place).await;
+        drop(started);
+    }
+
+    /// Runs a claimed job in its `place` until it ends. Its lease is renewed beside it, not
+    /// between its steps: a renewal can wait for the very database connection the job has.
+    async fn run_leased(
+        &self,
+        queue: QueueName,
+        claimed: ClaimedJob,
+        fallback_job_name: Option<&str>,
+        lease: Duration,
+        place: Option<JobPlace>,
+    ) {
         let job_id = claimed.id;
-        let lease_deadline = JobDeadline::none();
-        let renew_every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
-        let mut renewals = tokio::time::interval_at(Instant::now() + renew_every, renew_every);
+        let deadline = JobDeadline::none();
         let job = self.process_claimed_job_with_deadline(
             queue,
             claimed,
-            None,
-            Some(lease_deadline.clone()),
+            fallback_job_name,
+            Some(deadline.clone()),
         );
-        let job = in_place(place, job);
-        tokio::pin!(job);
-        let mut lease_active = true;
-        let ended: Result<JobProcessOutcome, WorkerError> = loop {
-            tokio::select! {
-                ended = &mut job => break ended,
-                _ = renewals.tick(), if lease_active => {
-                    lease_active = self
-                        .renew_lock(queue, job_id, lease, &lease_deadline)
-                        .await;
-                }
-            }
+        let ended = tokio::select! {
+            biased;
+            ended = in_place(place, job) => ended,
+            never = self.keep_lease(queue, job_id, lease, &deadline) => match never {},
         };
-        match ended {
-            Ok(_) => {}
-            Err(err) => say_queue_error(queue, &err),
+        if let Err(err) = ended {
+            say_queue_error(queue, &err);
         }
-        drop(started);
+    }
+
+    /// Renews the lease of `job_id` every half of it until it is lost, which ends `deadline`.
+    async fn keep_lease(
+        &self,
+        queue: QueueName,
+        job_id: i64,
+        lease: Duration,
+        deadline: &JobDeadline,
+    ) -> Infallible {
+        let every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
+        let mut renewals = tokio::time::interval_at(Instant::now() + every, every);
+        loop {
+            renewals.tick().await;
+            if !self.renew_lock(queue, job_id, lease, deadline).await {
+                return std::future::pending().await;
+            }
+        }
     }
 
     /// Renews the row lease for `job_id`. Returns `false` when the lease was
