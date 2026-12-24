@@ -251,7 +251,7 @@ impl ProbeIngestQueueConsumer {
             .bind(error_message)
             .bind(presented_cert)
             .bind(summary)
-            .bind(collected_at)
+            .bind(Utc::now())
             .bind(counts_as_successful)
             .bind(xapi_account_kind)
             .bind(xapi_pool_id)
@@ -284,7 +284,7 @@ impl ProbeIngestQueueConsumer {
             )
             .bind(connection_id)
             .bind(probe_id)
-            .bind(collected_at)
+            .bind(Utc::now())
             .execute(&self.deps.pool)
             .await
             .map_err(db_err)?;
