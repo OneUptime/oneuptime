@@ -564,7 +564,8 @@ pub(super) async fn status_page_badge(
     if badge.is_none() || stored.is_empty() || !is_equal {
         return badge_text(StatusCode::NOT_FOUND, "Status badge not found or disabled");
     }
-    match render_badge(&state, &headers, &status_page_id).await {
+    let project_id = badge.map(|badge| badge.project_id).unwrap_or_default();
+    match render_badge(&state, &headers, &status_page_id, &project_id).await {
         Ok(response) => response,
         Err(_) => badge_text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
     }
@@ -614,15 +615,16 @@ pub(super) fn default_color_for_status_name(name: &str) -> &'static str {
 }
 
 pub(super) async fn render_badge(
-    state: &PlatformDomainState,
+    state: &Arc<PlatformDomainState>,
     request_headers: &HeaderMap,
     status_page_id: &str,
+    project_id: &str,
 ) -> Result<Response, PlatformError> {
     let (status_name, status_color) =
         if state.store.pg_pool().is_some() && id_of(status_page_id).is_some() {
             let page_uuid = id_of(status_page_id)
                 .ok_or_else(|| PlatformError::BadData("Invalid status page ID.".to_string()))?;
-            status_page_content::badge_status(state, page_uuid).await?
+            status_page_content::badge_status(state, page_uuid, project_id).await?
         } else {
             let page = resolve_status_page(state, status_page_id).await?;
             let content = state.store.status_page_content(&page.id).await?;
