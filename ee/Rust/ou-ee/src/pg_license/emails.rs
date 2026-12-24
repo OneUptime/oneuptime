@@ -25,6 +25,7 @@ use ou_app::licensing::{
     EnterpriseLicenseGraceReason, EnterpriseLicenseSnapshot, EnterpriseLicenseStatus,
     EnterpriseLicenseTokenSource, EnterpriseLicenseVerification, EnterpriseLicensing, SeatUsage,
 };
+use ou_auth::request_origin::{EmailReader, RequestOrigin, RequestOriginEmailVars};
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::AuthError;
 use ou_base_api::session_token::is_valid_email;
@@ -102,6 +103,7 @@ impl PgLicenseStore {
                 activity_type,
                 reminder_stage: None,
                 dedup_key: dedup_key.map(str::to_string),
+                asked_by: None,
                 subject,
                 template,
                 vars,
@@ -112,6 +114,51 @@ impl PgLicenseStore {
             now,
         ))
         .await
+    }
+
+    /// Sends `email` a link of their own to the page of each license it is a contact of, as was
+    /// asked for on the license page (Node's `LicenseCustomerEmails.sendPageLink`). An address that
+    /// is no contact is sent nothing. Anybody can ask with any address, so the email says when, and
+    /// from where, it was asked for.
+    pub(super) async fn send_requested_page_links(
+        &self,
+        email: &str,
+        origin: &RequestOrigin,
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        let (mailer, public_url) = self.configured_mailer_and_url();
+        let request =
+            RequestOriginEmailVars::written_for(EmailReader::default(), Some(origin), now);
+        let recipients = license_email_recipients(&[email.to_string()], &[], None);
+        for license in self.find_licenses_for_contact_email(email).await? {
+            let mut vars = license_email_vars(&license);
+            for (name, value) in request.vars() {
+                vars.insert(name.to_string(), serde_json::json!(value));
+            }
+            let home = public_url.trim_end_matches('/');
+            vars.insert("homeUrl".to_string(), serde_json::json!(home));
+            Box::pin(self.send_claimed_license_email(
+                &license,
+                &PreparedLicenseEmail {
+                    activity_type: ACTIVITY_PAGE_LINK_EMAIL,
+                    reminder_stage: None,
+                    dedup_key: None,
+                    asked_by: Some(email.to_string()),
+                    subject: format!(
+                        "Your OneUptime Enterprise license page for {}",
+                        license_company_name(&license)
+                    ),
+                    template: "EnterpriseLicensePageLink.hbs",
+                    vars,
+                },
+                &recipients,
+                mailer.as_deref(),
+                &public_url,
+                now,
+            ))
+            .await?;
+        }
+        Ok(())
     }
 
     /// Claims an email (an `"EnterpriseLicenseActivity"` row; with a dedup key, once), sends each
@@ -130,8 +177,8 @@ impl PgLicenseStore {
         let claimed: Option<Uuid> = sqlx::query_scalar(
             r#"INSERT INTO "EnterpriseLicenseActivity"
                (_id, version, "enterpriseLicenseId", "activityType", "reminderStage",
-                "dedupKey", recipients, "licenseExpiresAt", "deliveryStatus")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)
+                "dedupKey", recipients, "licenseExpiresAt", "deliveryStatus", "actorEmail")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)
                ON CONFLICT ("enterpriseLicenseId", "dedupKey") DO NOTHING
                RETURNING _id"#,
         )
@@ -147,6 +194,7 @@ impl PgLicenseStore {
         } else {
             DELIVERY_SENDING
         })
+        .bind(email.asked_by.as_deref())
         .fetch_optional(&self.pool)
         .await?;
         let Some(activity_id) = claimed else {
@@ -525,6 +573,7 @@ impl PgLicenseStore {
                                 activity_type: ACTIVITY_USER_LIMIT_EMAIL,
                                 reminder_stage: None,
                                 dedup_key: Some(user_limit_dedup_key(now)),
+                                asked_by: None,
                                 subject: format!(
                                     "[Action Required] OneUptime Enterprise license for {} is over its user limit",
                                     license_company_name(license)
@@ -574,6 +623,7 @@ impl PgLicenseStore {
                 activity_type: ACTIVITY_EXPIRY_REMINDER,
                 reminder_stage: Some(stage.as_str().to_string()),
                 dedup_key: Some(reminder_dedup_key(stage, license.expires_at)),
+                asked_by: None,
                 subject: copy.subject,
                 template: "EnterpriseLicenseExpiryReminder.hbs",
                 vars,
@@ -667,6 +717,8 @@ struct PreparedLicenseEmail {
     activity_type: &'static str,
     reminder_stage: Option<String>,
     dedup_key: Option<String>,
+    /// The address of whoever asked for it, where somebody did.
+    asked_by: Option<String>,
     subject: String,
     template: &'static str,
     vars: serde_json::Map<String, serde_json::Value>,
