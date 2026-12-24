@@ -2069,7 +2069,7 @@ async fn sms_call_telegram_and_email_handlers_live_pg_sweep() -> TestResult {
             &app,
             "/telegram/connect",
             &ma_refs,
-            &json!({ "botToken": "123:bad" })
+            &json!({ "botToken": "123456:ABCdefGhIJKlmnoPQRstuVWxyz-0123456789" })
         )
         .await?
         .status,
@@ -2120,7 +2120,7 @@ async fn sms_call_telegram_and_email_handlers_live_pg_sweep() -> TestResult {
             &app,
             "/telegram/connect",
             &ma_refs,
-            &json!({ "botToken": "123456:ABCDEF_valid" })
+            &json!({ "botToken": "123456:ABCdefGhIJKlmnoPQRstuVWxyz-0123456789" })
         )
         .await?
         .status,
@@ -2155,7 +2155,7 @@ async fn sms_call_telegram_and_email_handlers_live_pg_sweep() -> TestResult {
         &app,
         "/telegram/connect",
         &ma_refs,
-        &json!({ "botToken": "123456:ABCDEF_valid" }),
+        &json!({ "botToken": "123456:ABCdefGhIJKlmnoPQRstuVWxyz-0123456789" }),
     )
     .await?;
     assert_eq!(r_reconn.status, StatusCode::OK);
@@ -2183,7 +2183,7 @@ async fn sms_call_telegram_and_email_handlers_live_pg_sweep() -> TestResult {
         request_sessions: Some(
             Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>
         ),
-        telegram_bot_token: Some("999999:FALLBACK_TOK".to_owned()),
+        telegram_bot_token: Some("999999:ABCdefGhIJKlmnoPQRstuVWxyz-0123456789".to_owned()),
         telegram_client: Some(Arc::new(TelegramClient::new(tg_url))),
         data_store: Some(Arc::new(PgNotificationDataStore::new(
             pool.clone(),
