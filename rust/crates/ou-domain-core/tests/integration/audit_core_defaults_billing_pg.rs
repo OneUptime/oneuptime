@@ -4255,7 +4255,46 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{bulk}");
+    assert_eq!(find_group(&bulk, "MonitorWorkflows")?["count"], 1);
+    assert_eq!(find_group(&bulk, "MonitorDashboards")?["count"], 1);
+
+    // As many as Select All loads (#18799): only the last of them is used by anything.
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+               "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident",
+               "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "isArchived",
+               "isOwnerNotifiedOfResourceCreation", "keepMonitoringDuringIncidents", "keepResponseContent")
+           SELECT gen_random_uuid(), 1, $1, 'Selected ' || number, 'selected-' || number, 'Website', $2,
+               false, false, false, false, false, true, false
+           FROM generate_series(1, 9999) AS number"#,
+    )
+    .bind(project_id)
+    .bind(mon_status_id)
+    .execute(&pool)
+    .await?;
+    let mut selected: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "_id"::text FROM "Monitor" WHERE "projectId" = $1 AND "slug" LIKE 'selected-%'"#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    selected.push(mon_id.to_string());
+    let (st, of_selection) = req_json(
+        &app,
+        Method::POST,
+        "/used-by/monitor",
+        &tok,
+        Some(&pid_str),
+        Some(json!({ "recordIds": selected })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{of_selection}");
+    assert_eq!(of_selection["recordCount"], 10_000);
+    assert_eq!(of_selection["groups"], bulk["groups"]);
+    selected.push(Uuid::new_v4().to_string());
+
     for bad in [
+        json!({ "recordIds": selected }),
         json!({}),
         json!({ "recordIds": [] }),
         json!({ "recordIds": [123] }),

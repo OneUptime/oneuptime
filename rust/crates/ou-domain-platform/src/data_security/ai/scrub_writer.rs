@@ -40,7 +40,7 @@ pub const SCRUB_RULE_WRITER_TIMEOUT_IN_MS: u64 = 90_000;
 /// Maximum custom regex length (`MAX_PATTERN_LENGTH`).
 const MAX_PATTERN_LENGTH: usize = 500;
 /// Maximum attribute key length (`MAX_SCRUB_RULE_KEY_LENGTH`).
-const MAX_SCRUB_RULE_KEY_LENGTH: usize = 100;
+const MAX_SCRUB_RULE_KEY_LENGTH: usize = 256;
 
 /// Exact prompt instructions (`SCRUB_RULE_WRITER_INSTRUCTIONS`).
 pub const SCRUB_RULE_WRITER_INSTRUCTIONS: &str = concat!(

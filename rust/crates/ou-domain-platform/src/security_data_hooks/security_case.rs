@@ -71,7 +71,7 @@ const PRIORITY_KEYS: [&str; 2] = ["securityCasePriorityId", "securityCasePriorit
 const ASSIGNEE_KEYS: [&str; 2] = ["assignedToUserId", "assignedToUser"];
 const ASSIGNED_TEAM_KEYS: [&str; 2] = ["assignedToTeamId", "assignedToTeam"];
 const CREATE_STAMPS_KEY: &str = "__ou_security_case_create_stamps";
-const LIMIT_PER_PROJECT: u32 = 200;
+const LIMIT_PER_PROJECT: u32 = 10_000;
 
 /// What a closed case may turn out to be (`SecurityCaseVerdict`), in the order the close dialog
 /// offers them.

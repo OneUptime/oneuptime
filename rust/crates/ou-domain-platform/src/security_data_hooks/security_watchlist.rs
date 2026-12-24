@@ -1,6 +1,6 @@
 //! `SecurityWatchlist` model hooks (`SecurityWatchlistService.ts`): a project's watchlists, each
 //! checked as the form checks it (`getSecurityWatchlistProblem`), its name unique in the project
-//! whatever the case, at most [`WATCHLISTS_PER_PROJECT_MAX`] of them.
+//! whatever the case, at most [`SECURITY_WATCHLISTS_PER_PROJECT_MAX`] of them.
 //!
 //! Rules, Security Events monitors and hunts read a list by its name, so a list one of them reads
 //! keeps it: it is neither renamed nor deleted while one names it, and the refusal says which
@@ -22,8 +22,8 @@ use std::collections::BTreeMap;
 use url::Url;
 use uuid::Uuid;
 
-/// The most watchlists one project keeps (`SECURITY_WATCHLISTS_PER_PROJECT_MAX`).
-pub const WATCHLISTS_PER_PROJECT_MAX: u64 = 200;
+/// The most watchlists one project keeps.
+pub const SECURITY_WATCHLISTS_PER_PROJECT_MAX: u32 = 200;
 /// The longest name (`SECURITY_WATCHLIST_NAME_MAX_LENGTH`).
 const NAME_MAX_LENGTH: usize = 50;
 /// The longest description (`SECURITY_WATCHLIST_DESCRIPTION_MAX_LENGTH`).
@@ -479,7 +479,7 @@ impl SecurityWatchlistHooks {
                 false,
             )
             .await?;
-        if counted.count >= WATCHLISTS_PER_PROJECT_MAX {
+        if counted.count >= u64::from(SECURITY_WATCHLISTS_PER_PROJECT_MAX) {
             return Err(bad_data(messages::TOO_MANY));
         }
         Ok(())
