@@ -643,7 +643,7 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 | 修正因 `outside the targets` 或因代理程式保護了某個目標（`protects`）而被拒絕 | 調整 `ONEUPTIME_AI_WRITE_TARGETS` 或 `ONEUPTIME_AI_PROTECTED_TARGETS`，或把該變更留給人處理。 |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | 代理程式和 OneUptime 執行的版本不同：請執行與您的伺服器相符的代理程式映像檔版本。 |
 | `pipes and redirects are not supported; run one command` | 這是預期行為：指令從不透過 shell 執行。該拒絕會告訴 OneUptime AI 一次執行一個指令。 |
-| `Killed (timeout …)` | 資源沒有及時回應；如果完全沒有輸出，表示代理程式無法存取它——請檢查兩者之間的網路。 |
+| `Killed (timeout …)` | 資源沒有及時回應；如果完全沒有輸出，表示代理程式無法存取它——請檢查兩者之間的網路。變更仍可能被執行：訊息中說明了如何檢查。 |
 | Proxmox、vCenter、Ceph 或資料庫回報缺少某項權限、角色或 cap 的錯誤 | 憑證是不可逾越的上限：授予訊息中指出的內容（請參閱 [憑證與最小權限](#憑證與最小權限)），或把該變更留給人處理。 |
 | XCP-ng 資源池的代理程式什麼都不執行，因為其讀取權杖屬於 Xen Orchestra 管理員（`belongs to a Xen Orchestra administrator`），或屬於其角色允許變更的使用者 | 只給該權杖的使用者一個內建 **Read only** 角色的副本。修正使用 `ONEUPTIME_AI_XO_WRITE_TOKEN`，也就是另一個使用者的權杖。 |
 | XCP-ng 資源池的代理程式無法連線 Xen Orchestra，因為憑證沒有寫明位址（`the certificate names no address`） | Xen Orchestra 使用它為自己產生的憑證，無論是否釘選，任何 TLS 用戶端都無法驗證：請為它設定寫明其位址的憑證（[Xen Orchestra 的憑證](/docs/telemetry/xcp-ng#xen-orchestra-的憑證)），然後再次執行 XCP-ng 代理程式的 `install.sh`。 |

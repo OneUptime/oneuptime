@@ -670,8 +670,13 @@ impl DatabaseExecutor {
             Err(_) => {
                 // The connection is dropped with the run that outlived its budget.
                 drop(connection);
+                let still = if call.tier == ResourceCommandTier::Read {
+                    ""
+                } else {
+                    " It may have been carried out all the same: look with db sessions before running it again."
+                };
                 return never_ran(format!(
-                    "Killed (timeout {}ms): {DATABASE_PROGRAM} produced no output at all, so the {} server did not finish \"{}\" within its time budget: it may be overloaded, or the statement waited on a lock (the connection was dropped).",
+                    "Killed (timeout {}ms): {DATABASE_PROGRAM} produced no output at all, so the {} server did not finish \"{}\" within its time budget: it may be overloaded, or the statement waited on a lock (the connection was dropped).{still}",
                     call.timeout_in_ms, settings.server_name, call.display_command
                 ));
             }

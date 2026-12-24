@@ -146,12 +146,12 @@ curl -s http://127.0.0.1:3877/status     # registered or not, the Host it serves
 | `this agent runs as uid …` | Run the container as root: `user: "0:0"`. |
 | `this agent may not open pid 1's namespaces` / `nsenter could not enter the host's namespaces` | Run it with `privileged: true`, on the system (rootful) Docker or Podman engine. |
 | `systemctl is not installed on this host …, so this host does not seem to run systemd` | This host has no systemd: `systemctl` and `journalctl` cannot work here; the other tools still do. |
-| `HOST_NAME is not set, and the agent could not read this Host's name itself` | The agent could not reach the host, or the host has no hostname: the log line says which. Fix that, or set `HOST_NAME`. |
+| `HOST_NAME is not set, and the agent could not read this host's name itself` | The agent could not reach the host, or the host has no hostname: the log line says which. Fix that, or set `HOST_NAME`. |
 | The agent is registered, but incidents on this host say no AI agent is connected, and an empty Host of the agent's name appeared under **Hosts** | The agent's name is not the collector's `host.name`, so OneUptime created a Host for it. Set `HOST_NAME` to the name shown under **Hosts**, `sudo docker compose up -d`, and delete the empty Host. |
-| `Waiting for this Host's previous AI agent to go offline` | The old container did not sign off (it crashed or was killed), so OneUptime lets the new one in once the old one has sent nothing for 40 seconds; a clean stop lets the new one in at once. If it lasts longer than that, another agent uses the same `HOST_NAME`. |
+| `Waiting for this host's previous AI agent to go offline` | The old container did not sign off (it crashed or was killed), so OneUptime lets the new one in once the old one has sent nothing for 40 seconds; a clean stop lets the new one in at once. If it lasts longer than that, another agent uses the same `HOST_NAME`. |
 | A fix is refused: `… this agent is read-only` | Set `ONEUPTIME_AI_ALLOW_WRITES=true` in `.env` and `sudo docker compose up -d`. |
 | A fix is refused: `outside the targets …` / `… which the Host AI agent protects` | Adjust `ONEUPTIME_AI_WRITE_TARGETS` / `ONEUPTIME_AI_PROTECTED_TARGETS`, or leave that change to a person. The built-in protected targets cannot be removed. |
-| `Killed (timeout …)` | The host did not answer in time (overloaded, or the program blocked — `df` on a hung network mount, a very large journal). The message says which. |
+| `Killed (timeout …)` | The host did not answer in time (overloaded, or the program blocked — `df` on a hung network mount, a very large journal). The message says which. A change that was stopped like this may still be carried out: the message says how to see whether it was. |
 | Port `3877` already in use | Set `PORT` in `.env` and `sudo docker compose up -d`; use that port for `/status` too. |
 
 ## Uninstall

@@ -161,6 +161,39 @@ pub(crate) mod test_support {
             .map_or_else(OptionalWriter::none, OptionalWriter::some)
     }
 
+    /// The code in one column of a table in `agents/{agent}/README.md`: what the README says that
+    /// the agent says. The table's first line begins with `heads`; columns count from 1.
+    pub(crate) fn code_in_readme(
+        agent: &str,
+        heads: &str,
+        column: usize,
+    ) -> io::Result<Vec<String>> {
+        let agents = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../agents");
+        let readme = fs::read_to_string(agents.join(agent).join("README.md"))?;
+        let from_table = readme.lines().skip_while(|line| !line.starts_with(heads));
+        let rows = from_table.skip(2).take_while(|line| line.starts_with('|'));
+        let cells = rows.filter_map(|row| row.split('|').nth(column));
+        // Every other piece between backticks is code.
+        let code = cells.flat_map(|cell| cell.split('`').skip(1).step_by(2));
+        Ok(code.map(str::to_string).collect())
+    }
+
+    /// Whether `said` has all of `quote`, in which "..." and "\u{2026}" stand for anything.
+    pub(crate) fn is_quoted_from(quote: &str, said: &str) -> bool {
+        let quote = quote.replace('\u{2026}', "...");
+        let mut rest = said;
+        quote
+            .split("...")
+            .map(str::trim)
+            .all(|piece| match rest.split_once(piece) {
+                Some((_, after)) => {
+                    rest = after;
+                    true
+                }
+                None => false,
+            })
+    }
+
     /// A fake OTLP logs endpoint answering each request with the next status of `answers`
     /// (200 once they run out), and keeping the JSON body of every request it accepted. It
     /// takes metrics the same way.
