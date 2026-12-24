@@ -1,6 +1,7 @@
-//! Pages that none of their person's notification rules is for (#17006): they go to the methods
-//! the person verified, or nowhere. The run's line, the person's page and the record's feed say
-//! which, and why; the policy's owners and the person are told by email, once in a day.
+//! Pages that none of their person's notification rules is for (#17006), or can send as each goes
+//! through a channel that is switched off (#18293): they go to the methods the person verified, or
+//! nowhere. The run's line, the person's page and the record's feed say which, and why; the
+//! policy's owners and the person are told by email, once in a day.
 
 use crate::on_call_world::{
     run_sql, without_links, Kind, OnCallWorld, Severity, TestResult, ADA, BOB, CAT, DAN, EVE, FAY,
@@ -410,6 +411,266 @@ async fn an_email_about_a_missing_rule_says_who_was_paged_for_what() -> TestResu
                 "{person}: {subject}: {sentence}\n{}",
                 letters[0].html
             );
+        }
+    }
+    Ok(())
+}
+
+/// People whose rules all go through one channel each: its name, the column of a rule that names a
+/// method on it, and the table of these methods with what one has of its own.
+const BY_ONE_CHANNEL: [(Uuid, &str, &str, &str, &str); 5] = [
+    (
+        ADA,
+        "SMS",
+        "userSmsId",
+        r#""UserSMS" ("phone", "verificationCode""#,
+        "'+15555550101', '123456'",
+    ),
+    (
+        BOB,
+        "Call",
+        "userCallId",
+        r#""UserCall" ("phone", "verificationCode""#,
+        "'+15555550102', '123456'",
+    ),
+    (
+        CAT,
+        "WhatsApp",
+        "userWhatsAppId",
+        r#""UserWhatsApp" ("phone", "verificationCode""#,
+        "'+15555550103', '123456'",
+    ),
+    (
+        DAN,
+        "Telegram",
+        "userTelegramId",
+        r#""UserTelegram" ("telegramChatId", "verificationCode""#,
+        "'5555550104', '123456'",
+    ),
+    (
+        FAY,
+        "Push",
+        "userPushId",
+        r#""UserPush" ("deviceToken", "deviceType", "deviceName""#,
+        "'phone-of-fay', 'iOS', 'Phone'",
+    ),
+];
+
+/// The people of [`BY_ONE_CHANNEL`], each with an address they verified too. The project has their
+/// channels switched off, and the server push.
+async fn world_with_channels_off() -> TestResult<Option<OnCallWorld>> {
+    let Some(w) = OnCallWorld::new().await? else {
+        return Ok(None);
+    };
+    for (person, _, column, table, values) in BY_ONE_CHANNEL {
+        run_sql(
+            &w.pool,
+            format!(
+                r#"WITH "method" AS (
+                       INSERT INTO {table}, "version", "projectId", "userId", "isVerified")
+                       VALUES ({values}, 1, '{PROJECT}', '{person}', true) RETURNING "_id"
+                   )
+                   UPDATE "UserNotificationRule" SET "userEmailId" = NULL, "{column}" = "method"."_id"
+                   FROM "method" WHERE "userId" = '{person}'"#
+            ),
+        )
+        .await?;
+    }
+    switch_channels(&w, false).await?;
+    Ok(Some(w))
+}
+
+/// Switches on, or off, SMS, calls, WhatsApp and Telegram in the project and push on the server.
+async fn switch_channels(w: &OnCallWorld, are_on: bool) -> TestResult {
+    let server = Uuid::nil();
+    let is_push_off = !are_on;
+    run_sql(
+        &w.pool,
+        format!(
+            r#"UPDATE "Project" SET "enableSmsNotifications" = {are_on}, "enableCallNotifications" = {are_on},
+                      "enableWhatsAppNotifications" = {are_on}, "enableTelegramNotifications" = {are_on}
+               WHERE "_id" = '{PROJECT}';
+               INSERT INTO "GlobalConfig" ("_id", "version", "disablePushNotifications")
+               VALUES ('{server}', 1, {is_push_off})
+               ON CONFLICT ("_id") DO UPDATE SET "disablePushNotifications" = {is_push_off}"#
+        ),
+    )
+    .await
+}
+
+/// A page none of whose rules can be sent, because each goes through a channel that is switched
+/// off, goes to the person's other methods, and the log names the channel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_whose_rules_go_through_a_channel_that_is_off_goes_to_the_other_methods(
+) -> TestResult {
+    let w = ou_testkit::or_skip!(world_with_channels_off().await?);
+    let everybody = BY_ONE_CHANNEL.map(|(person, ..)| person);
+    let names = ["Ada", "Bob", "Cat", "Dan", "Fay"];
+    let policy = w.policy("Payments", &[(&everybody, 30)]).await?;
+    let of_each = |status: &str, became: &dyn Fn(usize) -> String| {
+        let line = |at: usize| {
+            let channel = BY_ONE_CHANNEL[at].1;
+            let message = format!("Every notification rule for Critical goes through a channel that is switched off ({channel}){}", became(at));
+            [names[at].to_string(), status.to_string(), message]
+        };
+        (0..names.len()).map(line).collect::<Vec<_>>()
+    };
+
+    for kind in [Kind::Incident, Kind::AlertEpisode] {
+        let record = open(&w, kind, policy).await?;
+        let mut notified = w.people_notified(kind, record).await?;
+        notified.sort();
+        assert_eq!(notified, names, "{kind:?}");
+        let by_email = |_: usize| "; notified via fallback (Email).".to_string();
+        assert_eq!(
+            lines(&w, kind, record).await?,
+            of_each("Notification Sent", &by_email),
+            "{kind:?}"
+        );
+        let expected = of_each("Completed", &by_email);
+        assert_eq!(pages(&w, kind, record).await?, expected, "{kind:?}");
+    }
+
+    // The project pages people by their own rules alone.
+    set_fallback(&w, false).await?;
+    let record = open(&w, Kind::Incident, policy).await?;
+    set_fallback(&w, true).await?;
+    let nobody: [&str; 0] = [];
+    assert_eq!(w.people_notified(Kind::Incident, record).await?, nobody);
+    let by_rules_alone = |_: usize| {
+        ", and this project does not fall back on people's verified methods, so this page was not delivered.".to_string()
+    };
+    let expected = of_each("Error", &by_rules_alone);
+    assert_eq!(lines(&w, Kind::Incident, record).await?, expected);
+    assert_eq!(pages(&w, Kind::Incident, record).await?, expected);
+
+    // Switched on again, their rules send it.
+    switch_channels(&w, true).await?;
+    let record = open(&w, Kind::Incident, policy).await?;
+    assert_eq!(w.people_notified(Kind::Incident, record).await?, nobody);
+    let lines_now = lines(&w, Kind::Incident, record).await?;
+    assert_eq!(lines_now.len(), names.len());
+    assert!(
+        lines_now.iter().all(|line| !line[2].contains("fallback")),
+        "{lines_now:?}"
+    );
+    switch_channels(&w, false).await?;
+
+    // Nothing else of theirs is verified.
+    run_sql(
+        &w.pool,
+        format!(r#"UPDATE "UserEmail" SET "isVerified" = false WHERE "projectId" = '{PROJECT}'"#),
+    )
+    .await?;
+    let record = open(&w, Kind::Incident, policy).await?;
+    let full_names: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "name"::text FROM "User" WHERE "_id" = ANY($1) ORDER BY "name""#,
+    )
+    .bind(everybody.to_vec())
+    .fetch_all(&w.pool)
+    .await?;
+    let nothing_else = |at: usize| {
+        format!(", and {} has no verified notification method on a channel that is on, so this page could not be delivered.", full_names[at])
+    };
+    let expected = of_each("Error", &nothing_else);
+    assert_eq!(lines(&w, Kind::Incident, record).await?, expected);
+    assert_eq!(pages(&w, Kind::Incident, record).await?, expected);
+    Ok(())
+}
+
+/// Beside a rule that can send the page, one whose channel is off runs as well, so that the log
+/// says why nothing went out by it. Nothing falls back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rule_whose_channel_is_off_is_logged_beside_one_that_pages() -> TestResult {
+    let w = ou_testkit::or_skip!(world_with_channels_off().await?);
+    let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
+    w.notify(ADA, 0).await?;
+    let record = open(&w, Kind::Incident, policy).await?;
+    assert_eq!(w.people_notified(Kind::Incident, record).await?, ["Ada"]);
+    assert_eq!(
+        lines(&w, Kind::Incident, record).await?,
+        say([["Ada", "Notification Sent", "Alert Sent"]])
+    );
+    let of_each_method: Vec<(bool, String)> = sqlx::query_as(
+        r#"SELECT "userSmsId" IS NOT NULL, "status" FROM "UserOnCallLogTimeline"
+           WHERE "triggeredByIncidentId" = $1 ORDER BY 1"#,
+    )
+    .bind(record)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(
+        of_each_method,
+        [(false, "Sent".to_string()), (true, "Error".to_string())]
+    );
+    Ok(())
+}
+
+/// The emails about such a page name the channel and say who can turn it on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_email_about_a_channel_that_is_off_says_who_turns_it_on() -> TestResult {
+    let w = ou_testkit::or_skip!(world_with_channels_off().await?);
+    let policy = w.policy("Payments", &[(&[DAN, FAY], 30)]).await?;
+    run_sql(
+        &w.pool,
+        format!(
+            r#"INSERT INTO "OnCallDutyPolicyOwnerUser" ("version", "projectId", "onCallDutyPolicyId", "userId")
+               VALUES (1, '{PROJECT}', '{policy}', '{ADA}');
+               UPDATE "UserEmail" SET "isVerified" = false WHERE "userId" = '{FAY}'"#
+        ),
+    )
+    .await?;
+    open(&w, Kind::Incident, policy).await?;
+    let telegram = "This project has Telegram switched off - a Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings &gt; Notifications &gt; Notification Channels.";
+    let push = "No push goes out: push notifications are turned off on this server - a server admin can turn them on in the Admin Dashboard, under Settings &gt; Push Notifications.";
+    let to_do = "Switch that on again, or ask them to add a rule for Critical incident on another channel in User Settings &gt; How to Reach Me, or remove them from the escalation level if they are not meant to be paged for it.";
+    for (person, subject, said) in [
+        (
+            "ada",
+            "On-call fallback used in Acme",
+            &[
+                "Dan Rather (dan@example.com) was paged for a Critical incident in Acme, but has notification rules for it only on a channel that is switched off (Telegram).",
+                "The page was delivered on their verified Email as a fallback, so nobody was dropped this time.",
+                telegram,
+                to_do,
+            ][..],
+        ),
+        (
+            "ada",
+            "A page in Acme reached nobody",
+            &[
+                "Fay Wray (fay@example.com) was paged for a Critical incident in Acme and the page could not be delivered.",
+                "They have notification rules for it only on a channel that is switched off (Push), and no verified notification method on a channel that is on, so this page reached them on no channel at all.",
+                push,
+                to_do,
+            ][..],
+        ),
+        (
+            "dan",
+            "You were paged in Acme on another channel than your rules name",
+            &[
+                "You were paged for a Critical incident in Acme, but you have notification rules for it only on a channel that is switched off (Telegram). We reached you on your verified Email instead.",
+                telegram,
+                "Add a rule on another channel so future pages arrive the way you want them to: ",
+            ][..],
+        ),
+        (
+            "fay",
+            "A page in Acme could not reach you",
+            &[
+                "You were paged for a Critical incident in Acme and we could not deliver it. You have notification rules for it only on a channel that is switched off (Push), and no verified notification method on a channel that is on, so nothing was sent anywhere.",
+                push,
+                "Until you add a verified notification method on another channel, every page like it that is routed to you is lost: ",
+            ][..],
+        ),
+    ] {
+        let address = format!("{person}@example.com");
+        let letters = w.mail.letters();
+        let html = letters
+            .iter()
+            .find(|mail| mail.to == address && mail.subject == subject)
+            .map_or("", |mail| mail.html.as_str());
+        for sentence in said {
+            assert!(html.contains(sentence), "{person}: {subject}: {sentence}\n{html}");
         }
     }
     Ok(())

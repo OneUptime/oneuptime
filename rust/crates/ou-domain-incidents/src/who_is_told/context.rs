@@ -3,6 +3,7 @@
 //! rules - as a resolve for breaks only reads them: no workspace rule or workflow.
 
 use super::model::{channels_switched_off, Channel, Channels, RepeatPolicy};
+use super::people::is_push_turned_off;
 use crate::pg::has_project_default_twilio_account;
 use crate::state::{DomainError, IncidentsDomainState};
 use ou_config::EnvSource;
@@ -46,7 +47,7 @@ pub struct ProjectContext {
     pub project_id: Uuid,
     /// The channels everything goes out by.
     pub channels: Channels,
-    /// The channels the project switched off.
+    /// The channels the project switched off, and push while the server has it off.
     pub channels_off: Vec<Channel>,
     /// Whether a page no rule covers goes to what the fallback picks
     /// (`!disableOnCallNotificationFallback`).
@@ -300,6 +301,7 @@ async fn read_channels(
         has_own_twilio_for_calls: has_own(true).await?,
         balance_in_usd_cents: None,
         is_auto_recharge_on: None,
+        is_push_off: is_push_turned_off(pool).await,
         server_can_send_email: None,
         server_can_send_sms: None,
         server_can_call: None,
@@ -363,9 +365,13 @@ pub async fn read_project_context(
                 );
                 false
             });
+    let mut channels_off = channels_switched_off(&channels);
+    if channels.is_push_off {
+        channels_off.push(Channel::Push);
+    }
     Ok(ProjectContext {
         project_id: project,
-        channels_off: channels_switched_off(&channels),
+        channels_off,
         channels,
         is_fallback_enabled: row.as_ref().and_then(|row| row.disables_fallback) != Some(true),
         incident_severities: read_severities(pool, "IncidentSeverity", project).await?,

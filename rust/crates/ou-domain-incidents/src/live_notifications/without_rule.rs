@@ -1,4 +1,4 @@
-//! A page that none of its person's notification rules is for: what the log says became of it
+//! A page that none of its person's notification rules can send: what the log says became of it
 //! (`OnCallPageLine.ts`), and the emails to those who can change that, the owners of the policy
 //! and the person (`OnCallNotificationAlertingService`).
 
@@ -7,6 +7,7 @@ use super::{
 };
 use crate::on_their_way;
 use crate::paging_feed::text::{STEP_ERROR, STEP_NOTIFICATION_SENT, STEP_SKIPPED};
+use crate::readiness::who_turns_on;
 use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
 use ou_config::escape::escape_html;
 use ou_notifications::email_log::EmailAbout;
@@ -29,20 +30,30 @@ const TOLD_AGAIN_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// answer.
 static TOLD_HERE: LazyLock<LocalCacheBackend> = LazyLock::new(|| LocalCacheBackend::new(10_000));
 
-/// Where a page went that none of its person's rules is for.
+/// Why none of a person's rules can send a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum NoRuleSends {
+    /// None is for it.
+    NoRule,
+    /// Each that is goes through one of these channels, and they are off.
+    ChannelsOff(Vec<&'static str>),
+}
+
+/// Where a page went that none of its person's rules can send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Fallback {
     /// To the methods they verified, on these channels.
     To(Vec<&'static str>),
     /// Nowhere: the project does not fall back on people's methods.
     SwitchedOff,
-    /// Nowhere: they verified no method.
+    /// Nowhere: they verified no method on a channel that is on.
     NoMethod,
 }
 
-/// A page that none of its person's rules is for, or that they chose not to get.
+/// A page that none of its person's rules can send, or that they chose not to get.
 #[derive(Debug, Clone)]
 struct PageWithoutRule {
+    why: NoRuleSends,
     project_id: Uuid,
     user_id: Uuid,
     policy_id: Option<Uuid>,
@@ -56,7 +67,12 @@ struct PageWithoutRule {
 
 impl PageWithoutRule {
     /// A `page` of a record of `severity`, which a rule of `rule_type` would be for.
-    fn new(page: &LoadedPageRow, rule_type: Option<&&str>, severity: Option<String>) -> Self {
+    fn new(
+        page: &LoadedPageRow,
+        why: NoRuleSends,
+        rule_type: Option<&&str>,
+        severity: Option<String>,
+    ) -> Self {
         let kind = PAGE_RULE_TYPES
             .iter()
             .position(|known| rule_type == Some(known));
@@ -67,6 +83,7 @@ impl PageWithoutRule {
             _ => ("incident", ""),
         };
         Self {
+            why,
             project_id: page.project_id,
             user_id: page.user_id,
             policy_id: page.policy_id,
@@ -88,14 +105,43 @@ impl PageWithoutRule {
         )
     }
 
-    /// What the log says of a page that went by the fallback
-    /// (`getOnCallFallbackNotifiedStatusMessage`).
-    fn fallback_message(&self, channels: &[&str]) -> String {
-        format!(
-            "No notification rule configured for {}; notified via fallback ({}).",
-            self.severity,
-            channels.join(", ")
-        )
+    /// What the log says became of it. `person` is named where nothing can reach them.
+    fn message(&self, fallback: &Fallback, person: Option<&str>) -> String {
+        let severity = &self.severity;
+        let person = person.unwrap_or("This responder");
+        let off = match &self.why {
+            NoRuleSends::ChannelsOff(off) => off.join(", "),
+            NoRuleSends::NoRule => {
+                return match fallback {
+                    Fallback::To(channels) => format!(
+                        "No notification rule configured for {severity}; notified via fallback ({}).",
+                        channels.join(", ")
+                    ),
+                    Fallback::SwitchedOff => NO_RULES_MESSAGE.to_string(),
+                    Fallback::NoMethod => format!(
+                        "{person} has no verified notification method, so this page could not be delivered. Ask them to add one in User Settings > Notification Methods."
+                    ),
+                };
+            }
+        };
+        let became = match fallback {
+            Fallback::To(channels) => format!("; notified via fallback ({}).", channels.join(", ")),
+            Fallback::SwitchedOff => ", and this project does not fall back on people's verified methods, so this page was not delivered.".to_string(),
+            Fallback::NoMethod => format!(", and {person} has no verified notification method on a channel that is on, so this page could not be delivered."),
+        };
+        format!("Every notification rule for {severity} goes through a channel that is switched off ({off}){became}")
+    }
+
+    /// Who can turn on the channels that their rules go through, for an email.
+    fn who_turns_them_on(&self) -> Vec<String> {
+        let NoRuleSends::ChannelsOff(off) = &self.why else {
+            return Vec::new();
+        };
+        let sentences = who_turns_on(off);
+        sentences
+            .iter()
+            .map(|sentence| format!("{}.", escape_html(sentence)))
+            .collect()
     }
 
     /// Logs that `whom` could not be told of it.
@@ -110,20 +156,15 @@ impl PageWithoutRule {
     }
 
     fn told_key(&self, whom: &str) -> String {
+        let why = match self.why {
+            NoRuleSends::NoRule => "without-rule",
+            NoRuleSends::ChannelsOff(_) => "channels-off",
+        };
         format!(
-            "on-call-page-without-rule:{whom}:{}:{}:{}",
+            "on-call-page-{why}:{whom}:{}:{}:{}",
             self.project_id, self.user_id, self.noun
         )
     }
-}
-
-/// What the log says of `person`, who has no method to fall back on
-/// (`getOnCallNoVerifiedMethodStatusMessage`).
-fn no_method_message(person: Option<&str>) -> String {
-    format!(
-        "{} has no verified notification method, so this page could not be delivered. Ask them to add one in User Settings > Notification Methods.",
-        person.unwrap_or("This responder")
-    )
 }
 
 impl DispatchChannel {
@@ -167,6 +208,15 @@ fn list(channels: &[&str]) -> String {
     }
 }
 
+/// What somebody has whose rules for a page all go through the channels `off`.
+fn only_channels_off(off: &[&str]) -> String {
+    let are = match off {
+        [_] => "a channel that is switched off",
+        _ => "channels that are switched off",
+    };
+    format!("notification rules for it only on {are} ({})", list(off))
+}
+
 /// The names in it are people's, so each is escaped: the template shows a message as it is.
 fn letter_to_owners(
     page: &PageWithoutRule,
@@ -180,11 +230,26 @@ fn letter_to_owners(
         Some(name) => format!("{} ({})", escape_html(name), escape_html(&paged.email)),
         None => escape_html(&paged.email),
     };
+    let (rules, no_method, to_do) = match &page.why {
+        NoRuleSends::NoRule => (
+            "no notification rule for it".to_string(),
+            " and no verified notification method to fall back on",
+            format!("Ask them to add a rule for {severity} {noun} in"),
+        ),
+        NoRuleSends::ChannelsOff(off) => (
+            only_channels_off(off),
+            ", and no verified notification method on a channel that is on",
+            format!("Switch that on again, or ask them to add a rule for {severity} {noun} on another channel in"),
+        ),
+    };
     let nowhere = "so this page reached them on no channel at all. If they are the only responder on this escalation level, it reached nobody.";
     let (subject, went_out, how) = match fallback {
         Fallback::To(channels) => (
             format!("On-call fallback used in {}", paged.project),
-            ", but has no notification rule configured for it",
+            match page.why {
+                NoRuleSends::NoRule => ", but has no notification rule configured for it".to_string(),
+                NoRuleSends::ChannelsOff(_) => format!(", but has {rules}"),
+            },
             format!(
                 "The page was delivered on their verified {} as a fallback, so nobody was dropped this time.",
                 list(channels)
@@ -192,19 +257,20 @@ fn letter_to_owners(
         ),
         Fallback::SwitchedOff => (
             format!("A page in {} reached nobody", paged.project),
-            " and the page could not be delivered",
-            format!("They have no notification rule for it, and the project has the fallback on people's verified methods switched off, {nowhere}"),
+            " and the page could not be delivered".to_string(),
+            format!("They have {rules}, and the project has the fallback on people's verified methods switched off, {nowhere}"),
         ),
         Fallback::NoMethod => (
             format!("A page in {} reached nobody", paged.project),
-            " and the page could not be delivered",
-            format!("They have no notification rule for it and no verified notification method to fall back on, {nowhere}"),
+            " and the page could not be delivered".to_string(),
+            format!("They have {rules}{no_method}, {nowhere}"),
         ),
     };
     let mut lines = vec![
         format!("{person} was paged for a {severity} {noun} in {project}{went_out}."),
         how,
     ];
+    lines.extend(page.who_turns_them_on());
     if let Some((name, link)) = policy {
         lines.push(format!(
             r#"On-call policy: <a href="{}">{}</a>"#,
@@ -213,7 +279,7 @@ fn letter_to_owners(
         ));
     }
     lines.push(format!(
-        "Ask them to add a rule for {severity} {noun} in User Settings &gt; How to Reach Me, or remove them from the escalation level if they are not meant to be paged for it."
+        "{to_do} User Settings &gt; How to Reach Me, or remove them from the escalation level if they are not meant to be paged for it."
     ));
     Letter {
         subject,
@@ -236,30 +302,47 @@ fn letter_to_person(
     let link = escape_html(rules_link);
     let link = format!(r#"<a href="{link}">{link}</a>"#);
     let could_not_reach_you = format!("A page in {project} could not reach you");
-    let (subject, lines) = match fallback {
-        Fallback::To(channels) => (
+    let safety_net = "That fallback is a safety net, not a setting: it ignores everything you may have configured about how and when you want to be reached.";
+    let (subject, mut lines, to_do) = match (&page.why, fallback) {
+        (NoRuleSends::NoRule, Fallback::To(channels)) => (
             format!("You were paged in {project} without a notification rule"),
             vec![
                 format!("{paged}, but you have no notification rule configured for it. We reached you on your verified {} instead.", list(channels)),
-                "That fallback is a safety net, not a setting: it ignores everything you may have configured about how and when you want to be reached.".to_string(),
-                format!("Set up a rule so future pages arrive the way you want them to: {link}"),
+                safety_net.to_string(),
             ],
+            "Set up a rule so future pages arrive the way you want them to",
         ),
-        Fallback::SwitchedOff => (
+        (NoRuleSends::NoRule, Fallback::SwitchedOff) => (
             could_not_reach_you,
-            vec![
-                format!("{paged} and we could not deliver it. You have no notification rule for it, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere."),
-                format!("Until you add a rule, every page like it that is routed to you is lost: {link}"),
-            ],
+            vec![format!("{paged} and we could not deliver it. You have no notification rule for it, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere.")],
+            "Until you add a rule, every page like it that is routed to you is lost",
         ),
-        Fallback::NoMethod => (
+        (NoRuleSends::NoRule, Fallback::NoMethod) => (
             could_not_reach_you,
+            vec![format!("{paged} and we could not deliver it. You have no notification rule for it and no verified notification method to fall back on, so nothing was sent anywhere.")],
+            "Until you add a verified notification method and a rule, every page routed to you is lost",
+        ),
+        (NoRuleSends::ChannelsOff(off), Fallback::To(channels)) => (
+            format!("You were paged in {project} on another channel than your rules name"),
             vec![
-                format!("{paged} and we could not deliver it. You have no notification rule for it and no verified notification method to fall back on, so nothing was sent anywhere."),
-                format!("Until you add a verified notification method and a rule, every page routed to you is lost: {link}"),
+                format!("{paged}, but you have {}. We reached you on your verified {} instead.", only_channels_off(off), list(channels)),
+                safety_net.to_string(),
             ],
+            "Add a rule on another channel so future pages arrive the way you want them to",
+        ),
+        (NoRuleSends::ChannelsOff(off), Fallback::SwitchedOff) => (
+            could_not_reach_you,
+            vec![format!("{paged} and we could not deliver it. You have {}, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere.", only_channels_off(off))],
+            "Until you add a rule on another channel, every page like it that is routed to you is lost",
+        ),
+        (NoRuleSends::ChannelsOff(off), Fallback::NoMethod) => (
+            could_not_reach_you,
+            vec![format!("{paged} and we could not deliver it. You have {}, and no verified notification method on a channel that is on, so nothing was sent anywhere.", only_channels_off(off))],
+            "Until you add a verified notification method on another channel, every page like it that is routed to you is lost",
         ),
     };
+    lines.extend(page.who_turns_them_on());
+    lines.push(format!("{to_do}: {link}"));
     Letter {
         subject,
         message: lines.join("<br/><br/>"),
@@ -273,7 +356,8 @@ impl LiveNotificationDispatcher {
         page: &LoadedPageRow,
         scope: &RuleScope,
     ) -> Result<(), sqlx::Error> {
-        let message = self.without_rule(page, scope).await.opted_out_message();
+        let page_without_rule = self.without_rule(page, scope, NoRuleSends::NoRule).await;
+        let message = page_without_rule.opted_out_message();
         self.note_page(
             page,
             UserOnCallPageStatus::Completed,
@@ -283,32 +367,25 @@ impl LiveNotificationDispatcher {
         .await
     }
 
-    /// Says in the log where `page` went, which none of its person's rules is for, and tells
+    /// Says in the log where `page` went, which none of its person's rules can send, and tells
     /// those who can change that.
     pub(super) async fn note_fallback(
         &self,
         page: &LoadedPageRow,
         scope: &RuleScope,
+        why: NoRuleSends,
         fallback: Fallback,
     ) -> Result<(), sqlx::Error> {
-        let without_rule = self.without_rule(page, scope).await;
-        let (status, line_status, message) = match &fallback {
-            Fallback::To(channels) => (
-                UserOnCallPageStatus::Completed,
-                STEP_NOTIFICATION_SENT,
-                without_rule.fallback_message(channels),
-            ),
-            Fallback::SwitchedOff => (
-                UserOnCallPageStatus::Error,
-                STEP_ERROR,
-                NO_RULES_MESSAGE.to_string(),
-            ),
-            Fallback::NoMethod => (
-                UserOnCallPageStatus::Error,
-                STEP_ERROR,
-                no_method_message(self.person_named(page.user_id).await.as_deref()),
-            ),
+        let without_rule = self.without_rule(page, scope, why).await;
+        let (status, line_status) = match fallback {
+            Fallback::To(_) => (UserOnCallPageStatus::Completed, STEP_NOTIFICATION_SENT),
+            Fallback::SwitchedOff | Fallback::NoMethod => (UserOnCallPageStatus::Error, STEP_ERROR),
         };
+        let person = match fallback {
+            Fallback::NoMethod => self.person_named(page.user_id).await,
+            Fallback::To(_) | Fallback::SwitchedOff => None,
+        };
+        let message = without_rule.message(&fallback, person.as_deref());
         let noted = self
             .note_page(page, status, &message, (line_status, &message))
             .await;
@@ -324,6 +401,7 @@ impl LiveNotificationDispatcher {
         &self,
         page: &LoadedPageRow,
         (rule_types, is_incident_severity, severity_id): &RuleScope,
+        why: NoRuleSends,
     ) -> PageWithoutRule {
         let sql = if *is_incident_severity {
             r#"SELECT "name" FROM "IncidentSeverity" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
@@ -338,7 +416,7 @@ impl LiveNotificationDispatcher {
                 tracing::warn!(user_on_call_log_id = %page.user_on_call_log_id, %error, "Could not read the severity of a page for what the log says of it");
                 None
             });
-        PageWithoutRule::new(page, rule_types.first(), severity.flatten())
+        PageWithoutRule::new(page, why, rule_types.first(), severity.flatten())
     }
 
     /// The person's name, or their address when they have none.

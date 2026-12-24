@@ -796,6 +796,16 @@ async fn the_people_an_on_call_policy_pages_are_checked_as_readiness_sees_them()
     .bind(no_phone)
     .execute(&project.pool)
     .await?;
+    // The project has SMS off, and this one has only a number for texts.
+    let only_texts = add_person(&project, rule, Some((team, true)), "Tia Texter").await?;
+    exec(
+        &project.pool,
+        r#"INSERT INTO "UserSMS" ("_id", "projectId", "userId", "phone", "isVerified",
+                                 "verificationCode", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, '+15555550101', TRUE, '000000', NOW(), NOW(), 1)"#,
+        &[Uuid::new_v4(), project.id, only_texts],
+    )
+    .await?;
 
     let (code, answer) = project.get("/setup-health").await?;
     assert_eq!(code, StatusCode::OK, "{answer}");
@@ -818,6 +828,12 @@ async fn the_people_an_on_call_policy_pages_are_checked_as_readiness_sees_them()
             "no_verified_method",
             "Max Member has no verified notification method, so pages don't reach them.",
         ),
+        (
+            only_texts,
+            "Tia Texter",
+            "channels_off",
+            "Tia Texter can be reached only by channels that are switched off, so pages don't reach them.",
+        ),
     ] {
         let finding = about_person(&answer, "responder_cannot_be_paged", user)
             .ok_or(format!("{name} can't be paged: {answer}"))?;
@@ -838,7 +854,7 @@ async fn the_people_an_on_call_policy_pages_are_checked_as_readiness_sees_them()
         json!("Pia Phoneless is on call but has no verified phone method, which this project asks everyone on call to have.")
     );
     assert!(about_person(&answer, "responder_cannot_be_paged", no_phone).is_none());
-    assert_eq!(answer["counts"]["pagesWillNotArrive"], json!(3), "{answer}");
+    assert_eq!(answer["counts"]["pagesWillNotArrive"], json!(4), "{answer}");
 
     // Who may not read on-call policies is told nothing of the people on them.
     let resolver = Arc::clone(&project.resolver);

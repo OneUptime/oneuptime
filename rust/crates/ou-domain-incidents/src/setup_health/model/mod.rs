@@ -394,6 +394,8 @@ string_enum! {
         InvitationNotAccepted => "invitation_not_accepted",
         /// No verified method.
         NoVerifiedMethod => "no_verified_method",
+        /// Verified methods on channels alone that are off.
+        ChannelsOff => "channels_off",
         /// Their last pages were not delivered.
         PagesNotDelivered => "pages_not_delivered",
         /// No rule and no fallback.
@@ -472,6 +474,8 @@ string_enum! {
         Sms => "sms",
         /// Phone calls.
         Call => "call",
+        /// Push notifications.
+        Push => "push",
     }
 }
 
@@ -630,11 +634,14 @@ pub fn words_responder_cannot_be_paged(reason: ResponderReason) -> &'static str 
         ResponderReason::NoVerifiedMethod => {
             "{{name}} has no verified notification method, so pages don't reach them."
         }
+        ResponderReason::ChannelsOff => {
+            "{{name}} can be reached only by channels that are switched off, so pages don't reach them."
+        }
         ResponderReason::PagesNotDelivered => {
             "The last pages sent to {{name}} were not delivered, so pages don't reach them."
         }
         ResponderReason::NoRuleNoFallback => {
-            "{{name}} has no on-call rule for some pages an on-call policy sends them, and this project doesn't fall back to verified methods."
+            "{{name}} has no on-call rule that works for some pages an on-call policy sends them, and this project doesn't fall back to verified methods."
         }
         ResponderReason::OptedOut => {
             "{{name}} opted out of some pages an on-call policy sends them."
@@ -662,6 +669,9 @@ pub fn words_server_cannot_send(channel: ServerChannel) -> &'static str {
         ServerChannel::Sms => "This server can't send SMS yet, so SMS pages are not sent.",
         ServerChannel::Call => {
             "This server can't make phone calls yet, so call pages are not sent."
+        }
+        ServerChannel::Push => {
+            "Push notifications are turned off on this server, so push pages are not sent."
         }
     }
 }
@@ -1655,6 +1665,10 @@ mod tests {
                 channel: Some(BreakChannel::Server(WhoIsToldServerChannel::Sms)),
                 ..brk(BreakKind::ServerCannotSend)
             },
+            Break {
+                channel: Some(BreakChannel::Server(WhoIsToldServerChannel::Push)),
+                ..brk(BreakKind::ServerCannotSend)
+            },
         ];
         let facts = facts(vec![chain(breaks, Vec::new())]);
         let found = chain_findings(&facts, &facts.chains[0]);
@@ -1706,6 +1720,12 @@ mod tests {
                     "sms",
                     "project",
                     words_server_cannot_send(ServerChannel::Sms)
+                ),
+                (
+                    Check::ServerCannotSend,
+                    "push",
+                    "project",
+                    "Push notifications are turned off on this server, so push pages are not sent."
                 ),
             ]
         );

@@ -51,6 +51,7 @@ import {
 import useOnCallReadiness, { OnCallReadinessState } from "./useOnCallReadiness";
 import {
   translateTemplate,
+  translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -209,6 +210,10 @@ const statusSortWeight: Record<ReadinessStatusValue, number> = {
   Ready: 2,
 };
 
+// What the severities are listed under: no rule at all, or none that can page the person now (#18293).
+const NO_RULE_FOR: string = translationKey("No rule for");
+const NO_WORKING_RULE_FOR: string = translationKey("No rule that works for");
+
 // How many coverage-gap chips a row prints before it summarises the rest.
 const MAX_GAP_CHIPS: number = 6;
 
@@ -267,10 +272,16 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
   };
 
   const getGapChips: (
+    label: string,
     gaps: Array<ReadinessCoverageCellWire>,
   ) => ReactElement = (
+    label: string,
     gaps: Array<ReadinessCoverageCellWire>,
   ): ReactElement => {
+    if (gaps.length === 0) {
+      return <></>;
+    }
+
     const shown: Array<ReadinessCoverageCellWire> = gaps.slice(
       0,
       MAX_GAP_CHIPS,
@@ -280,7 +291,7 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
     return (
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
         <span className="text-xs text-gray-500">
-          {translator.translateText("No rule for")}
+          {translator.translateText(label)}
         </span>
         {shown.map(
           (cell: ReadinessCoverageCellWire, index: number): ReactElement => {
@@ -461,7 +472,18 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
           <></>
         )}
 
-        {gaps.length > 0 ? getGapChips(gaps) : <></>}
+        {getGapChips(
+          NO_RULE_FOR,
+          gaps.filter((cell: ReadinessCoverageCellWire): boolean => {
+            return !cell.hasUnusableRule;
+          }),
+        )}
+        {getGapChips(
+          NO_WORKING_RULE_FOR,
+          gaps.filter((cell: ReadinessCoverageCellWire): boolean => {
+            return Boolean(cell.hasUnusableRule);
+          }),
+        )}
         {getMethodChips(reachedMethods)}
 
         {user.reachedVia.length > 0 ? (

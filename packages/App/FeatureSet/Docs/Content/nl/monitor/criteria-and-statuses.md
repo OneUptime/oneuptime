@@ -208,7 +208,7 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | Iemand die een beleid oproept, is niet bereikbaar: hij heeft zich afgemeld, heeft geen geverifieerde methode, wordt alleen opgeroepen waar de laatste oproepen niet zijn afgeleverd, of heeft geen regel voor de ernst in een project zonder terugvaloptie. | **Gereedheid openen** |
 | Sms, oproepen, WhatsApp of Telegram staan uit in het project. | **Meldingskanalen openen** |
 | Het project heeft geen tegoed meer voor sms en oproepen (OneUptime Cloud). | **Facturering openen** |
-| De server kan nog geen e-mail, sms of oproepen versturen. | **Admin-dashboard openen**, voor de beheerders van de server |
+| De server kan nog geen e-mail, sms of oproepen versturen, of pushmeldingen staan er uit. | **Admin-dashboard openen**, voor de beheerders van de server |
 
 Een waarschuwing die een incidentregel voor waarschuwingen omzet in een incident dat iemand oproept, is geen onderbreking: dan wordt het beleid van het incident gecontroleerd. Evenmin een incident of waarschuwing waarvoor alleen de episode die de groeperingsregel opent iemand oproept: dan wordt het beleid van de episode gecontroleerd.
 

@@ -1449,6 +1449,51 @@ describe("ResponderReadinessCard", () => {
       ]);
     });
 
+    // Not under "No rule for": the person has rules, on a channel that is off (#18293).
+    test("severities whose rules cannot page are listed apart from those with no rule", async () => {
+      const cell: (name: string, isUnusable: boolean) => JSONObject = (
+        name: string,
+        isUnusable: boolean,
+      ): JSONObject => {
+        return {
+          ...coverageJson({
+            ruleType: NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
+            severityId: name,
+            severityName: name,
+            hasRule: false,
+          }),
+          ...(isUnusable
+            ? { hasUnusableRule: true, channelsOff: ["SMS"] }
+            : {}),
+        };
+      };
+
+      respondWith(
+        summaryJson([
+          {
+            ...PARTIAL_USER,
+            coverage: [cell("Unruled", false), cell("Switched off", true)],
+          },
+        ]),
+      );
+
+      await renderPolicyCard();
+
+      await screen.findByText("Jane Partial");
+
+      const row: HTMLElement = cardRowFor("Jane Partial");
+      const listedUnder: (label: string) => string = (
+        label: string,
+      ): string => {
+        return within(row).getByText(label).parentElement!.textContent || "";
+      };
+
+      expect(listedUnder("No rule for")).toContain("Unruled");
+      expect(listedUnder("No rule for")).not.toContain("Switched off");
+      expect(listedUnder("No rule that works for")).toContain("Switched off");
+      expect(listedUnder("No rule that works for")).not.toContain("Unruled");
+    });
+
     test("the amber row states that its pages still arrive", async () => {
       respondWith(summaryJson([PARTIAL_USER]));
 
@@ -1658,7 +1703,7 @@ describe("ResponderReadinessCard", () => {
           ?.getAttribute("href") || "",
       );
 
-      expect(href).toContain("no notification rule on your account");
+      expect(href).toContain("no working notification rule on your account");
       expect(href).toContain("fallback switched off");
       expect(href).not.toContain("still reach you");
     });
@@ -1748,7 +1793,7 @@ describe("ResponderReadinessCard", () => {
 
       expect(decodeURIComponent(href)).toContain("Hi Jane,");
       expect(decodeURIComponent(href)).toContain(
-        "no notification rule on your account",
+        "no working notification rule on your account",
       );
     });
 
@@ -2014,6 +2059,43 @@ describe("On-call readiness page", () => {
           name: "Muted - notifications intentionally turned off",
         }).length,
       ).toBeGreaterThan(0);
+    });
+
+    // Rules through a channel that is off cover nothing, and "No rule" would be untrue (#18293).
+    test("a severity whose rules cannot page is a gap that says so", async () => {
+      respondWith(
+        summaryJson([
+          {
+            ...PARTIAL_USER,
+            coverage: [
+              {
+                ...(PARTIAL_COVERAGE[0] as JSONObject),
+                hasRule: false,
+                isOptOut: false,
+                hasUnusableRule: true,
+                channelsOff: ["SMS"],
+              },
+            ],
+          },
+        ]),
+      );
+
+      await renderProjectPage();
+
+      await screen.findByText("Jane Partial");
+
+      openCoverage("Jane Partial");
+
+      expect(
+        screen.getAllByRole("img", {
+          name: "No rule that works - pages here fall back to a verified method",
+        }).length,
+      ).toBeGreaterThan(0);
+      expect(
+        screen.queryByRole("img", {
+          name: "No rule - pages here fall back to a verified method",
+        }),
+      ).toBeNull();
     });
 
     /*

@@ -59,6 +59,14 @@ pub enum Standing {
     NotAMember,
 }
 
+/// A method that a rule of somebody's names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleMethod {
+    /// Its channel, by the name that [`ReadinessMethodRecord::method_type`] gives it.
+    pub channel: &'static str,
+    pub method_id: String,
+}
+
 /// What a person's readiness is worked out from.
 #[derive(Debug, Clone, Default)]
 pub struct ReadinessFacts {
@@ -71,6 +79,108 @@ pub struct ReadinessFacts {
     pub undelivered: HashMap<String, Vec<String>>,
     /// Which of their custom channels page everyone, by id.
     pub paging_everyone: HashSet<String>,
+    /// The methods that their rules name, by the type and the severity of the rules. Rules that
+    /// it does not say this of - those of a store in memory, which keeps none - can page them.
+    pub rule_methods: HashMap<(String, String), Vec<RuleMethod>>,
+}
+
+/// Whether a page of one kind and severity goes out by a rule of the person's
+/// (`ReadinessCoverageCell`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Coverage {
+    pub rule_type: String,
+    pub severity_id: Option<String>,
+    pub severity_name: Option<String>,
+    /// Whether a rule of theirs for it can page them now.
+    pub has_rule: bool,
+    /// Whether they chose not to get it.
+    pub is_opt_out: bool,
+    /// Whether they have rules for it and none of them can page them now.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_unusable_rule: bool,
+    /// The channels, now off, that those rules go through.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channels_off: Vec<String>,
+    /// What else those rules go to.
+    #[serde(skip)]
+    gone: BTreeSet<Gone>,
+}
+
+/// What a rule goes to that nothing is sent to any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Gone {
+    Device,
+    CustomChannel,
+    Method,
+}
+
+impl Gone {
+    const ALL: [Self; 3] = [Self::Device, Self::CustomChannel, Self::Method];
+
+    const fn as_said(self) -> &'static str {
+        match self {
+            Self::Device => "a push device that no longer receives notifications",
+            Self::CustomChannel => "a custom channel that was removed or is switched off",
+            Self::Method => "a method that was removed or is not verified",
+        }
+    }
+}
+
+impl Coverage {
+    /// How `cell` is covered: by a rule only while a method that it names can be used. A rule on
+    /// a channel that is off counts for more than an opt-out beside it, as it does for a page.
+    fn of(
+        cell: &ReadinessCoverageCellRecord,
+        facts: &ReadinessFacts,
+        methods: &Methods<'_>,
+    ) -> Self {
+        let severity = cell.severity_id.clone().unwrap_or_default();
+        let named = facts.rule_methods.get(&(cell.rule_type.clone(), severity));
+        let unusable = named.filter(|named| {
+            let is_usable = |method: &RuleMethod| methods.usable.iter().any(|m| is_it(m, method));
+            cell.has_rule && !named.iter().any(is_usable)
+        });
+        let (mut channels_off, mut gone) = (Vec::new(), BTreeSet::new());
+        for method in unusable.into_iter().flatten() {
+            let channel = method.channel.to_string();
+            if methods.verified.iter().any(|m| is_it(m, method)) {
+                if !channels_off.contains(&channel) {
+                    channels_off.push(channel);
+                }
+            } else {
+                gone.insert(match method.channel {
+                    PUSH => Gone::Device,
+                    CUSTOM_CHANNEL => Gone::CustomChannel,
+                    _ => Gone::Method,
+                });
+            }
+        }
+        if unusable.is_some_and(Vec::is_empty) {
+            gone.insert(Gone::Method);
+        }
+        let is_opt_out = cell.is_opt_out && channels_off.is_empty();
+        Self {
+            rule_type: cell.rule_type.clone(),
+            severity_id: cell.severity_id.clone(),
+            severity_name: cell.severity_name.clone(),
+            has_rule: cell.has_rule && unusable.is_none(),
+            is_opt_out,
+            has_unusable_rule: unusable.is_some() && !is_opt_out,
+            channels_off,
+            gone,
+        }
+    }
+
+    /// Whether no rule of theirs would page them, though they did not ask for that.
+    fn is_gap(&self) -> bool {
+        !self.has_rule && !self.is_opt_out
+    }
+}
+
+/// Whether `rule` names `method`.
+fn is_it(method: &ReadinessMethodRecord, rule: &RuleMethod) -> bool {
+    method.method_id == rule.method_id && method.method_type == rule.channel
 }
 
 /// A team that pages a person (`ReadinessTeam`).
@@ -95,7 +205,7 @@ pub struct PersonReadiness {
     pub user_profile_picture_id: Option<String>,
     pub status: Status,
     pub methods: Vec<ReadinessMethodRecord>,
-    pub coverage: Vec<ReadinessCoverageCellRecord>,
+    pub coverage: Vec<Coverage>,
     /// What is missing, each a sentence somebody can act on.
     pub reasons: Vec<String>,
     /// Whether the project asks people on call for a phone method and they have none.
@@ -108,7 +218,7 @@ pub struct PersonReadiness {
 impl PersonReadiness {
     /// Whether a severity could page them that no rule of theirs covers.
     fn has_gaps(&self) -> bool {
-        self.coverage.iter().any(is_uncovered)
+        self.coverage.iter().any(Coverage::is_gap)
     }
 
     /// Whether the last pages to a method of theirs did not arrive.
@@ -183,6 +293,9 @@ pub(crate) const NOT_JOINED: [&str; 2] = [
     "Ask them to accept their invitation, or remove them from this policy's escalation rules, schedules and overrides",
 ];
 
+/// Somebody whose verified methods are all on channels that are off.
+pub(crate) const NONE_IS_USABLE: &str = "No usable notification method - cannot be paged";
+
 /// Somebody without the phone method their project asks for
 /// (`PHONE_METHOD_REQUIRED_READINESS_REASON`).
 const PHONE_REQUIRED: &str = "No verified phone method (SMS, phone call or WhatsApp) - this project asks everyone on call to add one";
@@ -197,7 +310,7 @@ fn who_can_turn_on(channels: usize) -> String {
 }
 
 /// Whether a page can go out on `channel` here (`isChannelEnabled`).
-fn is_channel_on(channel: &str, settings: &ProjectReadinessSettings) -> bool {
+pub(crate) fn is_channel_on(channel: &str, settings: &ProjectReadinessSettings) -> bool {
     match channel {
         "SMS" => settings.enable_sms_notifications,
         "Call" => settings.enable_call_notifications,
@@ -208,8 +321,25 @@ fn is_channel_on(channel: &str, settings: &ProjectReadinessSettings) -> bool {
     }
 }
 
-fn is_uncovered(cell: &ReadinessCoverageCellRecord) -> bool {
-    !cell.has_rule && !cell.is_opt_out
+/// Who can turn on `channels`, which are off, and where: a sentence for the project's and one
+/// for push.
+pub(crate) fn who_turns_on(channels: &[&str]) -> Vec<String> {
+    let of_project: Vec<&str> = channels
+        .iter()
+        .copied()
+        .filter(|channel| ![PUSH, CUSTOM_CHANNEL].contains(channel))
+        .collect();
+    let project = (!of_project.is_empty()).then(|| {
+        format!(
+            "This project has {} switched off - {}",
+            of_project.join(", "),
+            who_can_turn_on(of_project.len())
+        )
+    });
+    let push = channels
+        .contains(&PUSH)
+        .then(|| format!("No push goes out: {PUSH_IS_OFF}"));
+    project.into_iter().chain(push).collect()
 }
 
 /// `names`, each once, in order.
@@ -275,7 +405,7 @@ impl<'a> Methods<'a> {
         );
         let mut reasons = Vec::new();
         let every = if self.undelivered.is_empty() {
-            reasons.push("No usable notification method - cannot be paged".to_string());
+            reasons.push(NONE_IS_USABLE.to_string());
             "Every method they have verified"
         } else {
             reasons.push(deliveries::CANNOT_BE_REACHED.to_string());
@@ -324,12 +454,18 @@ impl<'a> Methods<'a> {
                 never_verified.join(", ")
             ));
         }
-        match self.all.iter().filter(|m| m.method_type == PUSH).count() {
-            0 => {}
-            1 => reasons.push("A push device no longer receives notifications - register it again from the mobile app or browser it belongs to".to_string()),
-            devices => reasons.push(format!("{devices} push devices no longer receive notifications - register them again from the mobile app or browser they belong to")),
-        }
+        reasons.extend(self.devices_to_register());
         reasons
+    }
+
+    /// What to do about the push devices that receive no more.
+    fn devices_to_register(&self) -> Option<String> {
+        let is_gone = |m: &&ReadinessMethodRecord| m.method_type == PUSH && !m.is_verified;
+        match self.all.iter().filter(is_gone).count() {
+            0 => None,
+            1 => Some("A push device no longer receives notifications - register it again from the mobile app or browser it belongs to".to_string()),
+            devices => Some(format!("{devices} push devices no longer receive notifications - register them again from the mobile app or browser they belong to")),
+        }
     }
 
     /// The channels a page no rule covers goes out on (`describeFallbackChannels`).
@@ -353,10 +489,46 @@ impl<'a> Methods<'a> {
     }
 }
 
-/// What pages them no rule covers, and what becomes of those pages: a sentence for each kind of
-/// page.
+/// The names of the severities of `cells`.
+fn severities(cells: &[&Coverage]) -> String {
+    let names = cells.iter().map(|cell| {
+        cell.severity_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("this severity")
+    });
+    distinct(names).join(", ")
+}
+
+/// Where the rules of `cells` go, none of which can page them now.
+fn where_rules_go(cells: &[&Coverage]) -> String {
+    let off = distinct(
+        cells
+            .iter()
+            .flat_map(|cell| cell.channels_off.iter().map(String::as_str)),
+    );
+    let mut places = match off.as_slice() {
+        [] => Vec::new(),
+        [one] => vec![format!("{one}, which is switched off")],
+        [others @ .., last] => vec![format!(
+            "{} or {last}, which are switched off",
+            others.join(", ")
+        )],
+    };
+    places.extend(
+        Gone::ALL
+            .into_iter()
+            .filter(|gone| cells.iter().any(|cell| cell.gone.contains(gone)))
+            .map(|gone| gone.as_said().to_string()),
+    );
+    places.join(", or to ")
+}
+
+/// What pages them no rule of theirs covers and what becomes of those pages, a sentence for each
+/// kind of page, after who can turn on the channels that their rules go through.
 fn uncovered(
     facts: &ReadinessFacts,
+    coverage: &[Coverage],
     methods: &Methods<'_>,
     settings: &ProjectReadinessSettings,
 ) -> Vec<String> {
@@ -368,28 +540,28 @@ fn uncovered(
             channels => format!("pages fall back to {}", channels.join(", ")),
         }
     };
-    PAGED_FOR
-        .iter()
-        .filter_map(|(rule_type, paged_for)| {
-            let cells = facts.profile.coverage.iter();
-            let severities = distinct(
-                cells
-                    .filter(|cell| cell.rule_type == *rule_type && is_uncovered(cell))
-                    .map(|cell| {
-                        let name = cell.severity_name.as_deref().unwrap_or_default();
-                        if name.is_empty() {
-                            "this severity"
-                        } else {
-                            name
-                        }
-                    }),
-            );
-            (!severities.is_empty()).then(|| {
-                let severities = severities.join(", ");
-                format!("No rules for {severities} {paged_for} - {becomes}")
-            })
-        })
-        .collect()
+    let gaps: Vec<&Coverage> = coverage.iter().filter(|cell| cell.is_gap()).collect();
+    let off = gaps.iter().flat_map(|cell| &cell.channels_off);
+    let mut reasons = who_turns_on(&distinct(off.map(String::as_str)));
+    for (rule_type, paged_for) in PAGED_FOR {
+        let of_kind = gaps.iter().filter(|cell| cell.rule_type == rule_type);
+        let (unusable, without): (Vec<&Coverage>, Vec<&Coverage>) =
+            of_kind.partition(|cell| cell.has_unusable_rule);
+        if !without.is_empty() {
+            let severities = severities(&without);
+            reasons.push(format!("No rules for {severities} {paged_for} - {becomes}"));
+        }
+        if !unusable.is_empty() {
+            let (severities, places) = (severities(&unusable), where_rules_go(&unusable));
+            reasons.push(format!(
+                "Every rule for {severities} {paged_for} goes to {places} - {becomes}"
+            ));
+        }
+    }
+    if gaps.iter().any(|cell| cell.gone.contains(&Gone::Device)) {
+        reasons.extend(methods.devices_to_register());
+    }
+    reasons
 }
 
 /// A person's readiness, worked out from `facts` (`buildUserReadiness`).
@@ -401,6 +573,11 @@ pub fn assess(
 ) -> PersonReadiness {
     let profile = &facts.profile;
     let methods = Methods::of(facts, settings);
+    let coverage: Vec<Coverage> = profile
+        .coverage
+        .iter()
+        .map(|cell| Coverage::of(cell, facts, &methods))
+        .collect();
     let is_member = facts.standing == Standing::Member;
     let is_undelivered = |method: &ReadinessMethodRecord| {
         facts.undelivered.contains_key(&method.method_id)
@@ -412,7 +589,7 @@ pub fn assess(
     let reaching = methods.usable.len() - methods.undelivered.len();
     let status = if !is_member || reaching == 0 {
         Status::NotReachable
-    } else if !methods.undelivered.is_empty() || profile.coverage.iter().any(is_uncovered) {
+    } else if !methods.undelivered.is_empty() || coverage.iter().any(Coverage::is_gap) {
         Status::PartiallyReady
     } else {
         Status::Ready
@@ -427,7 +604,7 @@ pub fn assess(
         (Standing::Member, Status::NotReachable) => methods.why_none_is_usable(settings),
         (Standing::Member, _) => {
             let mut reasons = methods.undelivered.clone();
-            reasons.extend(uncovered(facts, &methods, settings));
+            reasons.extend(uncovered(facts, &coverage, &methods, settings));
             reasons
         }
     };
@@ -463,7 +640,7 @@ pub fn assess(
                 ..method.clone()
             })
             .collect(),
-        coverage: profile.coverage.clone(),
+        coverage,
         reasons,
         is_missing_phone_method,
         reached_via,
