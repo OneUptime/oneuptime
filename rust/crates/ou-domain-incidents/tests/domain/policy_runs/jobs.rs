@@ -131,7 +131,8 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
         names,
         [
             "Monitor:GiveBackMonitorsNothingPauses",
-            "Incident:KeepCurrentStateConsistent"
+            "Incident:KeepCurrentStateConsistent",
+            "IncidentSla:TellOwnersOfBreach"
         ]
     );
     expected.extend(names);
