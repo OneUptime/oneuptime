@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
 use tokio::sync::Notify;
 
@@ -305,9 +305,14 @@ pub trait WalFlushObserver: Send + Sync {
 #[async_trait::async_trait]
 pub trait WalHandoff: Send + Sync {
     /// Hands `record` to another replica, naming the writer it comes from (`from`, its
-    /// [`WalBatchWriter::handoff_id`]), so a replica refuses rows it would hand itself: `Ok`
-    /// once that replica holds it on its disk.
-    async fn hand_off(&self, record: &WalRecord, from: &str) -> Result<(), ClickHouseError>;
+    /// [`WalBatchWriter::handoff_id`]), so a replica refuses rows it would hand itself, and how
+    /// long ago it was received (`waited`): `Ok` once that replica holds it on its disk.
+    async fn hand_off(
+        &self,
+        record: &WalRecord,
+        from: &str,
+        waited: Duration,
+    ) -> Result<(), ClickHouseError>;
 }
 
 /// Where telemetry the write-ahead log took, and then could not hand on, is recorded as lost
@@ -317,6 +322,11 @@ pub trait IngestLossSink: Send + Sync {
     /// `batches` batches received from `received_at` on were lost: ClickHouse refused their
     /// rows for good (`storage-refused`).
     fn record_storage_refused(&self, received_at: DateTime<Utc>, batches: usize);
+}
+
+/// How long ago `time` was: not at all, when the clock was set back since.
+fn time_since(time: SystemTime) -> Duration {
+    time.elapsed().unwrap_or_default()
 }
 
 impl std::fmt::Debug for WalBatchWriter {
@@ -540,9 +550,12 @@ impl WalBatchWriter {
         };
         let mut handed = 0usize;
         for segment in self.wal.sealed_segments().await? {
+            let begun = self.wal.segment_begun_at(segment).await;
             let mut left = self.wal.read_sealed_segment(segment).await?.into_iter();
             while let Some(record) = left.next() {
-                if let Err(error) = handoff.hand_off(&record, &self.handoff_id).await {
+                let waited = begun.map(time_since).unwrap_or_default();
+                let taken = handoff.hand_off(&record, &self.handoff_id, waited).await;
+                if let Err(error) = taken {
                     let kept = std::iter::once(record).chain(left).collect();
                     self.wal.rewrite_sealed_segment(segment, kept).await?;
                     self.reconcile_project_pending_bytes();
@@ -554,6 +567,39 @@ impl WalBatchWriter {
         }
         self.reconcile_project_pending_bytes();
         Ok(handed)
+    }
+
+    /// Takes the rows of `table` that another replica hands over, received `waited` ago, into
+    /// this writer's log.
+    pub async fn take_handed_off(
+        &self,
+        table: &str,
+        ndjson: Vec<u8>,
+        rows: usize,
+        waited: Duration,
+    ) -> Result<(), WalWriterError> {
+        self.commit_request_batches(vec![(table.to_string(), ndjson, rows)])
+            .await?;
+        let Some(received) = SystemTime::now().checked_sub(waited) else {
+            return Ok(());
+        };
+        // The log has the rows, so the other replica is not to send them again.
+        if let Err(error) = self.wal.received_since(received).await {
+            tracing::warn!(%error, "rows that another replica handed over count as received just now");
+        }
+        Ok(())
+    }
+
+    /// How long the oldest rows wait that this writer took and ClickHouse has not: those in
+    /// memory and those of the log.
+    pub async fn oldest_waits(&self) -> Result<Option<Duration>, WalWriterError> {
+        let in_memory = {
+            let state = self.state.lock();
+            let with_rows = state.tables.values().filter(|batch| batch.rows > 0);
+            with_rows.map(|batch| batch.created_at.elapsed()).max()
+        };
+        let on_disk = self.wal.holds_since().await?.map(time_since);
+        Ok(in_memory.max(on_disk))
     }
 
     /// Reads the gauges of the Monitor OneUptime page's telemetry ingestion table, as Node's

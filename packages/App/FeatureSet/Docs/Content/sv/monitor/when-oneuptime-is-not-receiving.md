@@ -8,7 +8,7 @@ Varje OneUptime-process som tar emot data registrerar var 30:e sekund att den ta
 
 - Ingen mottagning: ingen process har registrerat något på mer än 90 sekunder. OneUptime var stoppat, startade om, uppgraderades eller nådde inte en av sina databaser.
 - Återanslutning: de första 2 minuterna efter att OneUptime tar emot igen, medan agenter ansluter på nytt och skickar det de har hållit kvar.
-- Ikapphämtning: så länge kön med data som väntar på bearbetning ligger mer än en minut efter, tiden sedan de äldsta data som fortfarande väntar i den.
+- Ikapphämtning: så länge kön med data som väntar på bearbetning ligger mer än en minut efter, tiden sedan de äldsta data som fortfarande väntar i den. För monitorer som läser telemetri räknas data som väntar på att sparas på samma sätt, oavsett vilken server de väntar på.
 
 ```mermaid title="Tid som OneUptime utelämnar"
 flowchart TB
@@ -32,7 +32,8 @@ En omstart som tar mindre än 90 sekunder är inget avbrott: collectors skickar 
 | --- | --- |
 | Server- / VM-monitorer | Filtret **Är online** räknar bara de minuter då OneUptime tog emot: som standard är en server offline efter 3 minuters tystnad som OneUptime kunde ha hört. |
 | Monitorer för inkommande förfrågningar och inkommande e-post | **Mottaget inom (minuter)** och **Inte mottaget inom (minuter)** räknar bara de minuter då OneUptime tog emot. När ett sådant kriterium uppfylls anger orsaken hur många av minuterna som utelämnades. |
-| Värd-, Kubernetes-, Docker-, metrik-, logg- och trace-monitorer och de andra monitorerna som läser telemetri | En kontroll vars fönster innehåller tid utan mottagning väntar tills den tiden har lämnat fönstret, och aldrig längre än 15 minuter efter att den tog slut. Till dess ändras ingenting: ingen statusändring, och ingen incident eller larm öppnas eller löses. Så länge kön ligger efter läser en kontroll fram till där kön är i stället för fram till nu. |
+| Värd-, Kubernetes-, Docker-, metrik-, logg- och trace-monitorer och de andra monitorerna som läser telemetri | En kontroll vars fönster innehåller tid utan mottagning väntar tills den tiden har lämnat fönstret, och aldrig längre än 15 minuter efter att den tog slut. Till dess ändras ingenting: ingen statusändring, och ingen incident eller larm öppnas eller löses. Så länge OneUptime ligger efter läser en kontroll fram till de äldsta data som fortfarande väntar i stället för fram till nu. |
+| Filter med **Utvärdera dessa kriterier över en tidsperiod** | När resultaten av tidigare kontroller har väntat i mer än en minut på att sparas bedöms inte ett sådant filter: det öppnar och löser ingenting. Filter på den senaste kontrollen bedöms som alltid. |
 | Värdar, kluster och resten av inventariet | En resurs blir **Frånkopplad** först när dess tystnadströskel, 15 minuter för de flesta, har passerat medan OneUptime tog emot. |
 | Sonder och AI-agenter | Blir **Frånkopplad** efter 3 minuters tystnad medan OneUptime tog emot. |
 | **Tillgänglighet**-diagram för värdar, Docker- och Podman-värdar och Kubernetes-kluster | Tiden skuggas som **Inte övervakad**, och linjen bryts där i stället för att falla till nere. Uptime-märket utelämnar den tiden; ett intervall med data räknas fortfarande som uppe. |
@@ -60,6 +61,8 @@ env:
 ### Vad som registreras
 
 OneUptime börjar föra den här registreringen när du uppgraderar till en version som har den; tid före det bedöms som alltid. Så länge ingen process registrerar att den tar emot behandlas tiden sedan den senaste registreringen som ett avbrott i högst en timme; därefter räknas tystnad igen, så att en registrering som inte längre skrivs inte länge kan dölja ett avbrott hos dina resurser. När OneUptime startar efter en längre frånvaro börjar timmen med starten, så att de första kontrollerna inte kallar något offline för den tid det självt var borta. Registreringar sparas i 400 dagar. Så länge OneUptime inte kan läsa dem kallar det ingenting tyst eller offline, och serverns logg säger varför.
+
+Data som väntar har en liknande gräns. Kön räknas så länge OneUptime arbetar med den. Telemetri som väntar på att sparas räknas i en timme, och i ytterligare en timme när ClickHouse tar emot den igen. Därefter bedömer monitorer utan det som fortfarande väntar, så att en kö eller databas som har fastnat inte länge kan tysta dem, och serverns logg säger när de inte längre väntar på telemetri.
 
 OneUptime registrerar också telemetri som den tog emot och sedan förlorade, eftersom ClickHouse avvisade den tills OneUptime gav upp. Den tiden utelämnas som resten. Versioner före 18.8.0 höll mottagen telemetri och köade jobb i Valkey, så deras registreringar kan också säga att telemetri väntade där för länge, att Valkey förlorade det den höll, med köerna som hade jobb då, eller att ett projekts scrub-regler inte kunde läsas. OneUptime-hälsa i administratörspanelen visar båda registreringarna för den senaste veckan, varje gång med när den började och slutade, hur länge den varade och varför. Dess lista över det som kräver uppmärksamhet, `npm run doctor` och `diagnose.sh` nämner var och en i ett dygn efteråt, och supportpaketet innehåller den senaste månaden av båda.
 

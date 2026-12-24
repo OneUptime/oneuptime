@@ -458,9 +458,9 @@ async fn a_window_ends_now_at_the_latest() -> TestResult {
     Ok(())
 }
 
-/// Logs that a server has received wait to be stored. A check judges what is stored: its window
-/// ends where the logs that wait begin, once that is more than a minute before the check was due.
-/// How long they have waited by the time a late check runs says nothing about its window.
+/// Logs that a server has received wait to be stored. A check judges what is stored: once logs
+/// have waited for more than a minute, its window ends where those that wait begin (#18654). Logs
+/// that came after the check was due are not of its window.
 ///
 /// The monitor goes offline, and has an incident, when the check runs, whatever the end of its
 /// window.
@@ -477,7 +477,8 @@ async fn a_window_ends_where_the_stored_logs_end() -> TestResult {
     server.log_errors(&errors).await?;
 
     for (waiting_since, window_end) in [
-        (due_at - seconds(30), due_at),
+        (due_at + seconds(30), due_at),
+        (due_at - seconds(30), due_at - seconds(30)),
         (due_at - seconds(90), due_at - seconds(90)),
     ] {
         server.waits_to_be_stored(Some(waiting_since)).await?;

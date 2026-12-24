@@ -206,7 +206,7 @@ backup_dump_left_out() {
 
     for table in ou_jobs ou_job_dead_letters ou_job_list_items ou_cron_leases \
         ou_incoming_request_lists ou_incoming_requests \
-        ou_kept_values ou_kept_members ou_copied_values \
+        ou_kept_values ou_kept_members ou_copied_values ou_waiting_telemetry \
         ou_workflow_schedules; do
         printf -- '--exclude-table-data=public.%s ' "$table"
     done

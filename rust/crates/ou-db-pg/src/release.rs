@@ -204,6 +204,12 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         SqlMigration {
+            timestamp: 1_809_357_750_000,
+            name: "AddWaitingTelemetry".to_string(),
+            sql: include_str!("../migrations/1809357750000-AddWaitingTelemetry.sql").to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
             timestamp: 1_809_357_760_000,
             name: "AddChannelsOffToldToOwners".to_string(),
             sql: include_str!("../migrations/1809357760000-AddChannelsOffToldToOwners.sql")

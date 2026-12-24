@@ -1,6 +1,6 @@
 //! A monitor whose criteria look back over its checks while the store of those checks does not
-//! answer: what a check says on its own still opens its records, and what nobody can judge stays
-//! as it is.
+//! answer, or while the checks wait to be stored (#18654): what a check says on its own still
+//! opens its records, and what nobody can judge stays as it is.
 
 use super::records::{records_on, seed_monitor, seed_project, Node, StandIns, Statuses};
 use async_trait::async_trait;
@@ -14,10 +14,13 @@ use ou_monitor::history::{
     WindowAggregate,
 };
 use ou_monitor::monitor_metrics::MonitorMetricPoint;
+use ou_monitor::receiving_coverage::ReceivingCoverage;
+use ou_workers::waiting_telemetry::{stored, waits_in_a_job};
 use serde_json::{json, Map, Value};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -142,8 +145,25 @@ fn opened_and_resolved(evaluation: &Evaluation) -> [usize; 4] {
     ]
 }
 
+/// Why nobody can tell what the checks of a monitor found.
+#[derive(Debug, Clone, Copy)]
+enum Unread {
+    StoreIsDown,
+    TheyWaitToBeStored,
+}
+
 #[tokio::test]
 async fn a_site_that_goes_down_is_reported_while_the_store_of_its_checks_is_down() -> TestResult {
+    a_site_goes_down_while(Unread::StoreIsDown).await
+}
+
+/// The store answers with what it has, as if the last checks had not been made.
+#[tokio::test]
+async fn a_site_that_goes_down_is_reported_while_its_checks_wait_to_be_stored() -> TestResult {
+    a_site_goes_down_while(Unread::TheyWaitToBeStored).await
+}
+
+async fn a_site_goes_down_while(unread: Unread) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
     let node = Node::load()?;
     seed_project(&pool, &node, node.scenario("offline-opens")?).await?;
@@ -184,7 +204,9 @@ async fn a_site_that_goes_down_is_reported_while_the_store_of_its_checks_is_down
         records_on(&pool, &StandIns::new(&pool), &EnvSource::new())?,
         Arc::new(LocalCacheBackend::new(100)),
     )
-    .with_series_reader(store.clone());
+    .with_series_reader(store.clone())
+    .with_receiving_coverage(ReceivingCoverage::new(pool.clone()).without_cache());
+    let left = "what a worker that stopped left";
     let started = Utc::now();
     let check = |minute: i64, is_online: bool, response_time: u32| {
         let mut check = node.scenario("offline-opens")?["check"].clone();
@@ -201,7 +223,12 @@ async fn a_site_that_goes_down_is_reported_while_the_store_of_its_checks_is_down
     assert_eq!(evaluation.status_changed_to, Some(offline.to_string()));
 
     // Nobody can tell whether the site is slow still: its records and the status stay.
-    store.is_down.store(true, Ordering::SeqCst);
+    match unread {
+        Unread::StoreIsDown => store.is_down.store(true, Ordering::SeqCst),
+        Unread::TheyWaitToBeStored => {
+            waits_in_a_job(&pool, left, StdDuration::from_secs(90)).await?;
+        }
+    }
     let (fast_check, at) = check(1, true, 20)?;
     let evaluation = evaluator.evaluate_probe_response(&fast_check, at).await?;
     assert_eq!(evaluation.criteria_met_id, None);
@@ -215,8 +242,11 @@ async fn a_site_that_goes_down_is_reported_while_the_store_of_its_checks_is_down
     assert_eq!(opened_and_resolved(&evaluation), [1, 1, 0, 0]);
     assert_eq!(evaluation.status_changed_to, None);
 
-    // The store is back, and says that the site is fast.
-    store.is_down.store(false, Ordering::SeqCst);
+    // The store has them all again, and says that the site is fast.
+    match unread {
+        Unread::StoreIsDown => store.is_down.store(false, Ordering::SeqCst),
+        Unread::TheyWaitToBeStored => stored(&pool, &[left.to_string()]).await?,
+    }
     let (fast_check, at) = check(3, true, 20)?;
     let evaluation = evaluator.evaluate_probe_response(&fast_check, at).await?;
     assert_eq!(opened_and_resolved(&evaluation), [0, 0, 2, 2]);

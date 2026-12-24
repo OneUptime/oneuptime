@@ -1511,7 +1511,7 @@ async fn issue_14208_receiving_coverage_ledgers_backlog_and_sweeps() -> TestResu
     .execute(&pool)
     .await?;
 
-    let oldest = oldest_waiting_ingest_job(&pool, now).await?;
+    let oldest = oldest_waiting_ingest_job(&pool, now, now).await?;
     assert_eq!(oldest.map(to_millisecond), Some(backlog_since));
 
     let backlog_gaps = coverage
