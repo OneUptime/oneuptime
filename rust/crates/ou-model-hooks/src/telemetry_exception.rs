@@ -2,7 +2,8 @@
 //!
 //! - Hides merged and former-fingerprint exceptions on reads and counts unless the query
 //!   explicitly filters by `_id`, `id`, `mergedIntoTelemetryExceptionId`, or
-//!   `formerFingerprintOfTelemetryExceptionId`.
+//!   `formerFingerprintOfTelemetryExceptionId`. One that names fingerprints also finds the
+//!   exceptions that rows with them were merged into.
 //! - Stamps `markedAsResolvedAt`/`markedAsResolvedByUserId` and
 //!   `markedAsArchivedAt`/`markedAsArchivedByUserId` in `on_update_permitted` when `isResolved`
 //!   or `isArchived` change.
@@ -18,11 +19,12 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
-    CarryForward, CountBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks,
-    OnDelete, OnFind, OnUpdate, PgRow, UpdateBy,
+    CarryForward, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks, OnDelete,
+    OnFind, OnUpdate, PgRow, UpdateBy,
 };
 use ou_schema_ir::find_pg_table;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -108,6 +110,102 @@ fn apply_hide_merged(query: &mut Map<String, Value>) {
             "formerFingerprintOfTelemetryExceptionId".to_string(),
             json!({ "_type": "IsNull" }),
         );
+    }
+}
+
+/// The fingerprints `query` names exceptions by.
+fn named_fingerprints(query: &Map<String, Value>) -> Vec<String> {
+    let named = match query.get("fingerprint") {
+        Some(Value::Object(operator))
+            if matches!(
+                operator.get("_type").and_then(Value::as_str),
+                Some("Includes" | "EqualTo")
+            ) =>
+        {
+            operator.get("value")
+        }
+        named => named,
+    };
+    let named = match named {
+        Some(Value::Array(several)) => several.as_slice(),
+        Some(one) => std::slice::from_ref(one),
+        None => &[],
+    };
+    named
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|fingerprint| !fingerprint.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The fingerprints of the exceptions that rows with `fingerprints` were merged into, a row that
+/// keeps an exception's former fingerprint included: in `project_id`, or in each row's own
+/// project when the read is of several.
+async fn fingerprints_merged_into(
+    pool: &PgPool,
+    project_id: Option<Uuid>,
+    fingerprints: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT DISTINCT kept."fingerprint"
+           FROM "TelemetryException" merged
+           JOIN "TelemetryException" kept
+             ON kept."_id" = merged."mergedIntoTelemetryExceptionId"
+            AND kept."projectId" = merged."projectId"
+            AND kept."deletedAt" IS NULL
+           WHERE merged."fingerprint" = ANY($1)
+             AND merged."mergedIntoTelemetryExceptionId" IS NOT NULL
+             AND merged."deletedAt" IS NULL
+             AND ($2::uuid IS NULL OR merged."projectId" = $2)
+             AND kept."fingerprint" <> ''"#,
+    )
+    .bind(fingerprints)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Lets a read that names fingerprints also find the exceptions that rows with them were merged
+/// into (Node's `withMergedFingerprintAliases`). The occurrences of a merged exception keep its
+/// fingerprint, so a list looked up by the occurrences that match a filter would otherwise find
+/// the merged row alone, which every list leaves out. Read as what the data means: who may see
+/// the exceptions is decided after, as for every read. When it cannot be read, the list is
+/// answered as asked.
+async fn find_what_these_were_merged_into(
+    ctx: HookContext<'_>,
+    query: &mut Map<String, Value>,
+    props: &InteractionProps,
+) {
+    let mut fingerprints = named_fingerprints(query);
+    if fingerprints.is_empty() || !should_hide_merged(query) {
+        return;
+    }
+    let Some(pool) = ctx.service.primary_pool() else {
+        return;
+    };
+    let project_id = query
+        .get("projectId")
+        .and_then(Value::as_str)
+        .or(props.tenant_id.as_deref())
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        .filter(|_| !props.is_multi_tenant_request);
+    match fingerprints_merged_into(pool, project_id, &fingerprints).await {
+        Ok(merged_into) => {
+            for fingerprint in merged_into {
+                if !fingerprints.contains(&fingerprint) {
+                    fingerprints.push(fingerprint);
+                }
+            }
+            query.insert(
+                "fingerprint".to_string(),
+                json!({ "_type": "Includes", "value": fingerprints }),
+            );
+        }
+        Err(error) => tracing::error!(
+            %error,
+            "Could not read the merged exceptions of a list by fingerprints; it is read without them"
+        ),
     }
 }
 
@@ -212,22 +310,15 @@ async fn insert_activity(ctx: HookContext<'_>, draft: ExceptionActivityDraft<'_>
 
 #[async_trait]
 impl ModelHooks for TelemetryExceptionHooks {
+    /// A count, and a count by group, counts what this finds.
     async fn on_before_find(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut find_by: FindBy,
     ) -> Result<OnFind, DbError> {
+        find_what_these_were_merged_into(ctx, &mut find_by.query, &find_by.props).await;
         apply_hide_merged(&mut find_by.query);
         Ok(OnFind::new(find_by))
-    }
-
-    async fn on_before_count(
-        &self,
-        _ctx: HookContext<'_>,
-        mut count_by: CountBy,
-    ) -> Result<CountBy, DbError> {
-        apply_hide_merged(&mut count_by.query);
-        Ok(count_by)
     }
 
     async fn on_before_update(
