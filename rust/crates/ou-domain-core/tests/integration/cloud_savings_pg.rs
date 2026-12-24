@@ -1582,6 +1582,94 @@ async fn stops_the_release_before_left_standing_are_started_again() -> TestResul
     Ok(())
 }
 
+/// What a schedule stopped before it was switched off is started when its working hours begin,
+/// however many others are switched off for good, with nothing to start or not in their hours yet
+/// (#17629).
+#[tokio::test]
+async fn others_that_are_switched_off_keep_no_machine_stopped() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, connection, account) = aws_world(pool).await?;
+    let instance = "i-0ddddddddddddddd1";
+    let resource = w
+        .resource(
+            "dev-api",
+            "aws",
+            "AWS::EC2::Instance",
+            AWS_ACCOUNT,
+            "us-east-1",
+            instance,
+            json!({"env": "dev"}),
+        )
+        .await?;
+    let mut mornings = ["2026-12-17T08:01:00Z", "2026-12-18T08:01:00Z"].into_iter();
+    for (start_time, stop_time, first_id) in [("08:00", "19:00", 1), ("20:00", "06:00", 1_001)] {
+        // Older than the one that has a machine to start, with lower ids and more of them than
+        // a run used to read.
+        sqlx::query(
+            r#"INSERT INTO "CloudOffHoursSchedule" ("_id", "version", "projectId", "name",
+                   "isEnabled", "tagKey", "tagValue", "timezone", "startTime", "stopTime")
+               SELECT ('00000000-0000-0000-0000-' || LPAD(n::text, 12, '0'))::uuid, 1, $1,
+                      'Left off', FALSE, 'Schedule', 'others', 'UTC', $2, $3
+               FROM generate_series($4::int, $4::int + 200) n"#,
+        )
+        .bind(w.project_id)
+        .bind(start_time)
+        .bind(stop_time)
+        .bind(first_id)
+        .execute(&w.pool)
+        .await?;
+        let schedule = w.schedule(false, None).await?;
+        w.fake
+            .ec2
+            .lock()
+            .insert(instance.to_string(), "stopped".to_string());
+        let target = json!({"provider": "aws", "type": "Instance", "id": instance,
+                            "location": "us-east-1", "account": AWS_ACCOUNT});
+        let stop = w
+            .standing_stop(
+                Some(schedule),
+                account,
+                connection,
+                resource,
+                "aws",
+                instance,
+                target,
+                "2026-12-16T19:00:00Z",
+            )
+            .await?;
+        // Each of the others with hours at night has a stop of its own that waits for them.
+        sqlx::query(
+            r#"INSERT INTO "CloudSavingsAction" ("version", "projectId", "cloudAccountId",
+                   "cloudConnectionId", "cloudResourceId", "cloudOffHoursScheduleId", "provider",
+                   "kind", "status", "origin", "environment", "resourceId", "resourceName",
+                   "undo", "monthlySavings", "currency", "target", "progress", "undoProgress",
+                   "appliedAt", "updatedAt")
+               SELECT 1, a."projectId", a."cloudAccountId", a."cloudConnectionId",
+                      a."cloudResourceId", s."_id", a."provider", a."kind", a."status",
+                      a."origin", a."environment", a."resourceId", a."resourceName", a."undo",
+                      a."monthlySavings", a."currency", a."target", a."progress",
+                      a."undoProgress", a."appliedAt", a."updatedAt" - interval '1 hour'
+               FROM "CloudSavingsAction" a, "CloudOffHoursSchedule" s
+               WHERE a."_id" = $1 AND s."startTime" = '20:00'"#,
+        )
+        .bind(stop)
+        .execute(&w.pool)
+        .await?;
+
+        let morning = at(mornings.next().ok_or("a morning")?);
+        w.engine.run_all_schedules(morning, None).await?;
+        assert_eq!(w.action_state(stop).await?.0, "Ended");
+        assert_eq!(
+            w.fake.ec2.lock().get(instance).map(String::as_str),
+            Some("running")
+        );
+    }
+    let waiting = r#"SELECT COUNT(*) FROM "CloudSavingsAction" WHERE "status" = 'Applied'"#;
+    let waiting: i64 = sqlx::query_scalar(waiting).fetch_one(&w.pool).await?;
+    assert_eq!(waiting, 201, "the others wait for their hours");
+    Ok(())
+}
+
 /// A stop that cannot be started again stays stopped, says why, and its owners are emailed:
 /// once a day, however often the schedule tries.
 #[tokio::test]

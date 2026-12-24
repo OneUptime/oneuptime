@@ -129,7 +129,6 @@ fn the_email_is_the_one_node_makes() -> TestResult {
                 created_at: given("at").ok_or("a time")?.parse()?,
             });
         }
-        items.sort_by_key(|item| item.created_at);
         let mut email = from_project(one["project"].as_str().ok_or("a project")?, &items);
         assert_eq!(email.subject, one["subject"]);
         assert_eq!(email.vars.remove("rows").as_ref(), Some(&one["rows"]));
