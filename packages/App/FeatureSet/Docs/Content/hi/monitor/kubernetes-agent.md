@@ -490,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details क्लस्टर के लिए एक लॉग टेलर काफ़ी नहीं है (api मोड)
-नेमस्पेस को कई रिलीज़ में बाँटें, हर एक को उसके अपने नेमस्पेस नियमों के साथ इंस्टॉल करके:
+लॉग टेलर की संख्या बढ़ाएँ। वे पॉड आपस में बाँट लेते हैं, इसलिए हर पॉड के लॉग उनमें से एक ही पढ़ता और भेजता है:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-`logs.api.replicas` बढ़ाने से टेलर जुड़ते हैं, पर हर एक हर अनुमत नेमस्पेस पढ़ता है, इसलिए दोहराव से बचने के लिए आपको फिर भी नेमस्पेस बाँटने होंगे।
+एक लॉग टेलर कुछ हज़ार कंटेनर पढ़ता है। संख्या इसी सेटिंग से बदलें, `kubectl scale` से नहीं: हर टेलर अपना अलग Deployment है, और एक Deployment के सभी पॉड वही लॉग पढ़ते हैं।
 :::
 
 ## अगले कदम
