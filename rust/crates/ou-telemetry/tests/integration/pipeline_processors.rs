@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use ou_telemetry::otlp_codec::{LogItemV3, MetricItemV3, ScalarEntityKeys, SpanItemV3};
 use ou_telemetry::pipelines::{
     log_severity_number_from_text, normalize_log_severity, normalize_target_prefix,
-    parse_key_value_pairs, resolve_key_value_parser_options, LogPipeline, LogPipelineProcessor,
-    LogPipelineService, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
-    MetricPipelineRule, MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter,
-    SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping, TracePipeline,
+    parse_key_value_pairs, resolve_key_value_parser_options, CategoryRule, DropFilterAction,
+    DropFilterRule, LogDropFilterService, LogPipeline, LogPipelineProcessor, LogPipelineService,
+    MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType, MetricPipelineRule,
+    MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter, SeverityMapping,
+    SpanKindMapping, SpanNameMapping, SpanStatusMapping, TraceDropFilterService, TracePipeline,
     TracePipelineProcessor, TracePipelineService,
 };
 use serde_json::Value;
@@ -534,6 +535,79 @@ fn trace_remappers_leave_a_span_without_their_source_alone() {
         &[],
     );
     assert!(row.attributes.is_empty());
+}
+
+/// A category without conditions, the last of a list, takes what none before it took: of a span as
+/// of a log.
+#[test]
+fn a_category_without_conditions_takes_what_no_other_took() {
+    for without in ["", "  "] {
+        let categories = |field: &str| {
+            [
+                ("Payments", format!("{field} LIKE '%pay%'")),
+                ("Everything else", without.to_string()),
+                ("Never reached", format!("{field} LIKE '%'")),
+            ]
+            .map(|(name, filter_query)| CategoryRule {
+                name: name.to_string(),
+                filter_query,
+            })
+            .to_vec()
+        };
+        let of_spans = trace_pipeline(vec![TracePipelineProcessor::CategoryProcessor {
+            target_key: "area".to_string(),
+            categories: categories("name"),
+        }]);
+        let of_logs = log_pipeline(vec![LogPipelineProcessor::CategoryProcessor {
+            target_key: "area".to_string(),
+            categories: categories("body"),
+        }]);
+        for (text, area) in [
+            ("POST /pay", "Payments"),
+            ("GET /cart", "Everything else"),
+            ("GET /help", "Everything else"),
+        ] {
+            let mut row = span(Some(text), None, &[]);
+            TracePipelineService::process_span(&mut row, &of_spans, &[]);
+            assert_eq!(row.attributes["area"], area, "the span {text}");
+            let mut row = log(text, &[]);
+            LogPipelineService::process_log(&mut row, &of_logs);
+            assert_eq!(row.attributes["area"], area, "the log {text}");
+        }
+    }
+}
+
+/// A drop filter without conditions drops nothing, whatever it does with what it matches.
+#[test]
+fn a_drop_filter_without_conditions_drops_nothing() {
+    let filters = |filter_query: &str| {
+        [DropFilterAction::Drop, DropFilterAction::Sample].map(|action| DropFilterRule {
+            id: "f-1".to_string(),
+            name: "Health checks".to_string(),
+            filter_query: filter_query.to_string(),
+            action,
+            sample_percentage: Some(1.0),
+            sort_order: 1,
+        })
+    };
+    for (query, of_logs, drops) in [
+        ("", "", false),
+        ("  ", "  ", false),
+        ("name = 'GET /health'", "body = 'GET /health'", true),
+    ] {
+        for filter in filters(query) {
+            let row = span(Some("GET /health"), None, &[]);
+            let filter = TraceDropFilterService::compile(vec![filter]);
+            let dropped = TraceDropFilterService::dropping_filter(&row, &filter, || 0.5);
+            assert_eq!(dropped.is_some(), drops, "a span, {query:?}");
+        }
+        for filter in filters(of_logs) {
+            let row = log("GET /health", &[]);
+            let filter = LogDropFilterService::compile(vec![filter], false);
+            let dropped = LogDropFilterService::dropping_filter(&row, &filter, || 0.5);
+            assert_eq!(dropped.is_some(), drops, "a log, {of_logs:?}");
+        }
+    }
 }
 
 fn rule(rule_type: MetricPipelineRuleType, filters: Vec<MetricRuleFilter>) -> MetricPipelineRule {

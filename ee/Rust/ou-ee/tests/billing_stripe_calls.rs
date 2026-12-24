@@ -814,16 +814,10 @@ async fn a_usage_record_stripe_may_have_counted_is_said_to_be_unknown() -> TestR
     let mock = MockStripe::default();
     let stripe = provider(&mock).await?;
     let plan_item = json!([{"id": "si_logs", "price": {"id": "price_logs"}}]);
-    mock.on(
-        "GET /subscriptions/sub_m",
-        vec![
-            metered(plan_item.clone()),
-            metered(plan_item.clone()),
-            metered(plan_item),
-        ],
-    );
+    mock.on("GET /subscriptions/sub_m", always(5, metered(plan_item)));
     // stripe-node sends a write three times on a 5xx or a 409, so each of the
-    // first two calls ends on its third refusal; a 400 is never sent again.
+    // first two calls ends on its third refusal; a 400 and a 429 are never
+    // sent again.
     let mut answers = always(3, refusal(500, "api_error", None, "boom"));
     answers.extend(always(
         3,
@@ -835,6 +829,9 @@ async fn a_usage_record_stripe_may_have_counted_is_said_to_be_unknown() -> TestR
         None,
         "Quantity too large",
     ));
+    let too_many = refusal(429, "rate_limit_error", None, "Too many requests");
+    let boom = refusal(500, "api_error", None, "boom");
+    answers.extend([too_many.clone(), boom, too_many]);
     mock.on("POST /subscription_items/si_logs/usage_records", answers);
     let check = Check::default();
     let keyed = MeteredUsageWriteOptions {
@@ -868,14 +865,36 @@ async fn a_usage_record_stripe_may_have_counted_is_said_to_be_unknown() -> TestR
                 MeteredUsageWriteOptions::new(&check)
             )
             .await,
-        Err(stripe_refused(400, "Quantity too large"))
+        Err(BillingError::UsageWriteRefused {
+            status: 400,
+            message: "Quantity too large".into()
+        })
     );
+    // Stripe looks at its limits before it looks at the key: the answer is no
+    // refusal of the record, and does not say what became of an earlier try.
+    let keyed = MeteredUsageWriteOptions {
+        idempotency_key: Some("report-9"),
+        ..MeteredUsageWriteOptions::new(&check)
+    };
+    let plan = logs_plan();
+    let write = || stripe.add_or_update_metered_pricing("sub_m", &plan, 5, keyed);
+    assert_eq!(
+        write().await,
+        Err(BillingError::StripeApi {
+            status: 429,
+            message: "Too many requests".into()
+        })
+    );
+    assert!(matches!(
+        write().await,
+        Err(BillingError::UsageWriteOutcomeUnknown(message)) if message.ends_with("Too many requests")
+    ));
     let writes = mock
         .routes()
         .iter()
         .filter(|route| route.as_str() == "POST /subscription_items/si_logs/usage_records")
         .count();
-    assert_eq!(writes, 3 + 3 + 1);
+    assert_eq!(writes, 3 + 3 + 1 + 1 + 2);
     Ok(())
 }
 

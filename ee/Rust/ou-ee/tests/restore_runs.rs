@@ -21,11 +21,14 @@ use backups::{
 use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
 use fred::interfaces::KeysInterface;
+use ou_db_pg::password_file::follow_password_file;
 use ou_ee::backup_postgres::{suffixed_database_name, PostgresDatabases};
 use ou_ee::postgres_tools::{restore_dump, verify_dump, PostgresToolEnvironment};
 use ou_ee::restore_runner::{clear_cached_permissions, RestoreState};
+use ou_testkit::{or_skip, TestPgRole};
 use postgres_tools::{database_of, PostgresTools};
 use serde_json::{json, Value};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::path::Path;
 use std::time::Duration;
@@ -205,6 +208,55 @@ async fn a_restore_puts_the_backups_data_in_place_and_a_backup_is_taken_first() 
     );
     assert_eq!(acme.run(backup.id).await?.status, "succeeded");
     Ok(())
+}
+
+/// A backup and a restore that start after PostgreSQL's password was rotated in its file
+/// (#17484): OneUptime's own connections and the tools log in with the new one.
+#[tokio::test]
+async fn a_backup_and_a_restore_log_in_with_the_password_the_file_holds_by_then() -> TestResult {
+    let role = or_skip!(TestPgRole::create("the-first-password").await?);
+    let (db, _) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_backup_db, backup_pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("password");
+    std::fs::write(&file, "the-first-password")?;
+    let options: PgConnectOptions = db.url().parse()?;
+    let options = options.username(role.name()).password("the-first-password");
+    let pool = PgPoolOptions::new().connect_with(options).await?;
+    let acme = Installation::new_with(
+        &pool,
+        &[("DATABASE_PASSWORD_FILE", &file.to_string_lossy())],
+    )
+    .await?;
+    follow_password_file(acme.env(), vec![pool.clone()], |_| ());
+    acme.set_up_backups(false).await?;
+
+    role.rotate("the-second-password").await?;
+    std::fs::write(&file, "the-second-password")?;
+    let logged_in = async {
+        while projects(&pool).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), logged_in).await?;
+
+    let backup = acme.back_up(false).await?;
+    assert_eq!(backup.status, "succeeded", "{backup:?}");
+    let held = data_of_a_backup(backup_pool, &["Shop"], None, "").await?;
+    acme.tools.every_dump_holds(&held);
+    let id = acme
+        .queue("restore", false, Some(backup.id), Some(json!({})))
+        .await?;
+    acme.run_next().await?;
+    let run = acme.run(id).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    assert_eq!(projects(&pool).await?, vec!["Shop"]);
+    // pg_dump's, then pg_restore's.
+    assert_eq!(
+        acme.tools.passwords()?,
+        "the-second-password\nthe-second-password\n"
+    );
+    drop_kept(&pool).await
 }
 
 #[tokio::test]

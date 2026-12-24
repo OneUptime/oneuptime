@@ -16,6 +16,7 @@
 
 use crate::error::SandboxError;
 use crate::host::HostRuntime;
+use crate::js::regexp::MatchGroups;
 use crate::js::regexp_case;
 use crate::js::regexp_linear::{self, LinearRegex};
 use std::collections::HashMap;
@@ -131,7 +132,7 @@ pub struct BacktrackRegex {
 pub struct BacktrackMatch {
     pub byte_start: usize,
     pub byte_end: usize,
-    pub groups: Vec<Option<(usize, usize)>>,
+    pub groups: MatchGroups,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1554,6 +1555,11 @@ impl BacktrackRegex {
         regexp_linear::repeats_nothing(&self.root)
     }
 
+    /// Whether the pattern repeats a part with a group in it.
+    pub(super) fn repeats_a_group(&self) -> bool {
+        regexp_linear::repeats_a_group(&self.root)
+    }
+
     /// The pattern as `regexp_linear` runs it, compiled when it is first asked for; none for one
     /// that cannot be run so.
     pub(super) fn linear(&self) -> Option<&LinearRegex> {
@@ -1563,7 +1569,7 @@ impl BacktrackRegex {
             dot_all: self.dot_all,
         };
         self.linear
-            .get_or_init(|| LinearRegex::compile(&self.root, flags, self.unicode))
+            .get_or_init(|| LinearRegex::compile(&self.root, self.group_count, flags, self.unicode))
             .as_ref()
     }
 

@@ -45,10 +45,10 @@ use ou_domain_incidents::monitor_pause::{
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::rules::{
     draft_rule_subject, evaluate_alert_incident_rules, find_matching_reminder_rule,
-    load_rule_subject, matches_pattern, matches_rule, on_incident_state_changed_sla,
-    recalculate_sla_for_incident, refresh_open_records_for_reminder_rule,
-    refresh_reminder_schedule, start_sla_for_incident, AlertIncidentRuleResult, DraftRuleRecord,
-    LegacyRuleFilter, MonitorRuleInfo, ReminderRecordKind, RuleRecordKind, RuleSubject,
+    load_rule_subject, matches_rule, on_incident_state_changed_sla, recalculate_sla_for_incident,
+    refresh_open_records_for_reminder_rule, refresh_reminder_schedule, start_sla_for_incident,
+    AlertIncidentRuleResult, DraftRuleRecord, LegacyRuleFilter, MonitorRuleInfo,
+    ReminderRecordKind, RuleRecordKind, RuleSubject,
 };
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiDraftProvider, DraftKind, DraftRequest, EpisodeKind,
@@ -397,9 +397,6 @@ async fn wave5_rules_criteria_alert_incident_and_sla_reminders_pg() -> TestResul
         podman_host_ids: Vec::new(),
         service_ids: Vec::new(),
     };
-    assert!(matches_pattern(&pool, "Checkout 502", "502").await?);
-    assert!(!matches_pattern(&pool, "Checkout 200", "502").await?);
-
     let structured_filter = LegacyRuleFilter {
         criteria: Some(json!({
             "filterCondition": "All",
@@ -422,7 +419,7 @@ async fn wave5_rules_criteria_alert_incident_and_sla_reminders_pg() -> TestResul
         })),
         ..LegacyRuleFilter::default()
     };
-    assert!(matches_rule(&pool, &structured_filter, &subject).await?);
+    assert!(matches_rule(&structured_filter, &subject));
     let legacy_filter = LegacyRuleFilter {
         severity_ids: HashSet::from([env.inc_sev1]),
         label_ids: HashSet::from([env.label_id]),
@@ -437,7 +434,7 @@ async fn wave5_rules_criteria_alert_incident_and_sla_reminders_pg() -> TestResul
         monitor_description_pattern: Some("endpoint".to_string()),
         criteria: None,
     };
-    assert!(matches_rule(&pool, &legacy_filter, &subject).await?);
+    assert!(matches_rule(&legacy_filter, &subject));
     let draft = draft_rule_subject(
         &pool,
         DraftRuleRecord {
@@ -1831,7 +1828,8 @@ async fn wave5_monitor_pause_precedence_and_alert_flapping_grouping_pg() -> Test
         .bind(env.inc_resolved)
         .execute(&pool)
         .await?;
-    release_monitors_on_incident_resolve(&service, &pool, env.project_id, inc_down, now).await?;
+    release_monitors_on_incident_resolve(&service, &pool, env.project_id, inc_down, now, None)
+        .await?;
     sync_monitors(&service, &pool, env.project_id, &[env.monitor_id]).await?;
 
     // Resolve inc_deg -> monitor returns to Operational & unpaused!
@@ -1840,7 +1838,8 @@ async fn wave5_monitor_pause_precedence_and_alert_flapping_grouping_pg() -> Test
         .bind(env.inc_resolved)
         .execute(&pool)
         .await?;
-    release_monitors_on_incident_resolve(&service, &pool, env.project_id, inc_deg, now).await?;
+    release_monitors_on_incident_resolve(&service, &pool, env.project_id, inc_deg, now, None)
+        .await?;
     give_monitors_back(
         &service,
         &pool,

@@ -657,13 +657,7 @@ fn approval_inbox_parts(
     context: &Context<'_>,
     shared: &SharedWiring,
 ) -> crate::approval_inbox::ApprovalInboxParts {
-    let runbook_store = Arc::new(
-        ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
-            .with_encryption_secrets(
-                crate::keys::encryption_secret(context.env),
-                context.env.previous_encryption_secret(),
-            ),
-    );
+    let runbook_store = runbook_store(context.env, context.datastores);
     let runbook = PgRunbookServerState::with_store(
         Arc::clone(&runbook_store),
         Arc::new(DefaultWorkerStepExecutor::default()),

@@ -38,6 +38,7 @@ use ou_db_ch::{
     ClickHouseConfig, ClusterTarget,
 };
 use ou_db_pg::baseline::{decide, decide_with_bridge, inspect_database, pending_bridge_migrations};
+use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_db_pg::{
     applied_rust_migrations, apply_pending_bridge_migrations, plan_schema_migrations,
     run_schema_migrations_then, run_schema_migrations_with, rust_schema_migrations,
@@ -230,6 +231,7 @@ async fn run_migrate_with(
                 )
             }
         })?;
+    follow_password_file(env, vec![pool.clone()], PasswordFileNews::log);
     check_postgres(&config.postgres).await?;
     let recorder = RunRecorder::begin_job(&version);
     let run = Run {
@@ -951,6 +953,7 @@ pub(crate) async fn wait_for_schema_readiness(
             config.postgres.connect_timeout_ms.clamp(1_000, 10_000),
         ))
         .connect_lazy_with(postgres_options(&config.postgres));
+    follow_password_file(env, vec![pool.clone()], PasswordFileNews::log);
     let outcome = wait_for_schema_readiness_with(
         &pool,
         baseline,
@@ -1088,6 +1091,7 @@ pub(crate) async fn run_startup_migrations_at_boot(env: &EnvSource) -> Result<St
         .map_err(|err| {
             format!("could not connect to PostgreSQL to run the startup migrations: {err}")
         })?;
+    follow_password_file(env, vec![pool.clone()], PasswordFileNews::log);
     let report = match connect_valkey(env).await {
         Ok(valkey) => {
             let setup_token = known_setup_token(&pool, env, &setup, true).await;
@@ -2560,10 +2564,11 @@ mod tests {
             report["dataMigrations"]["ran"],
             json!(DATA_MIGRATIONS_RUN_BY_THIS_RELEASE)
         );
+        // The insert had been copied as it came: ClickHouse merges a session's rows later.
         let copied = ch
             .server()
             .execute(&format!(
-                "SELECT sessionId FROM `{database}`.RumProductAnalyticsSessionV1"
+                "SELECT DISTINCT sessionId FROM `{database}`.RumProductAnalyticsSessionV1"
             ))
             .await?;
         assert_eq!(copied.trim(), "session");

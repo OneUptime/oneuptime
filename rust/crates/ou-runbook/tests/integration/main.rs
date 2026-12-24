@@ -37,6 +37,7 @@ mod http_step_failures_tests;
 mod js_step_inherited_descriptors_tests;
 mod kubectl_guard_tests;
 mod kubectl_policy_parity_tests;
+mod own_changes_pg_tests;
 mod pg_queue_dispatcher_tests;
 mod pg_stores_and_code_fix;
 mod private_record_runs_pg_tests;

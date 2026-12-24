@@ -14,7 +14,8 @@
 //!   probe - make nobody an owner.
 
 use crate::create_scope::create_scope;
-use crate::hooks::{DeleteBy, FindBy};
+use crate::heap_future::boxed;
+use crate::hooks::{CreateBy, DeleteBy, FindBy};
 use crate::metadata::{find_table, OwnerTableEntry, OwnerTableRegistry};
 use crate::props::{DbError, InteractionProps};
 use crate::relation_id;
@@ -22,6 +23,16 @@ use crate::service::{PgRow, PgService};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{Map, Value};
 use uuid::Uuid;
+
+/// What marks the owner row that names the creator of a new record, among what its create carries.
+const NAMES_CREATOR: &str = "namesCreatorOfNewRecord";
+
+/// Whether an owner row is the one that makes the creator of a new record its owner: a part of the
+/// record's create, where any other row is a change of its owners.
+pub fn names_creator_of_new_record(create_by: &CreateBy) -> bool {
+    create_by.props.is_root
+        && create_by.misc_data_props.get(NAMES_CREATOR) == Some(&Value::Bool(true))
+}
 
 /// Whether what this caller creates names them its owner (Node's
 /// `OwnedScopePermission.isCreatorMadeOwner`): a person - not OneUptime, a server admin, or a
@@ -219,14 +230,13 @@ impl PgService {
         );
         row.insert("userId".to_string(), Value::String(owner.user_id));
         row.insert("projectId".to_string(), Value::String(owner.project_id));
-        self.create(
-            owner.owner_table,
-            row,
-            &InteractionProps::root(),
-            Vec::new(),
-        )
-        .await
-        .map(|_| ())
+        let mut create_by = CreateBy::new(row, InteractionProps::root());
+        create_by
+            .misc_data_props
+            .insert(NAMES_CREATOR.to_string(), Value::Bool(true));
+        boxed(|| self.create_with(owner.owner_table, create_by))
+            .await
+            .map(|_| ())
     }
 
     /// Whether the creator of the record owns it now, read as OneUptime (Node's

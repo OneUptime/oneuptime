@@ -10,7 +10,6 @@ use axum::extract::{Query, State};
 use axum::routing::get;
 use axum::Router;
 use parking_lot::Mutex;
-use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgPool};
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
@@ -28,7 +27,7 @@ pub struct PostgresTools {
 
 #[derive(Debug, Clone)]
 struct Restores {
-    server: Arc<PgConnectOptions>,
+    server: PgPool,
     /// The database whose copy a restore makes.
     holds: Arc<Mutex<Option<String>>>,
     /// The databases restored into.
@@ -43,13 +42,8 @@ async fn fill(
     restores.into.lock().push(database.clone());
     let holds = restores.holds.lock().clone();
     let filled = async {
-        let mut connection = restores
-            .server
-            .as_ref()
-            .clone()
-            .database("postgres")
-            .connect()
-            .await?;
+        let server = restores.server.connect_options().as_ref().clone();
+        let mut connection = server.database("postgres").connect().await?;
         // The database it restores into is empty: a copy takes its place.
         for statement in [
             format!("DROP DATABASE \"{database}\" WITH (FORCE)"),
@@ -75,7 +69,7 @@ impl PostgresTools {
     /// `seconds`.
     pub async fn new(pool: &PgPool, seconds: f32) -> Result<Self, Box<dyn std::error::Error>> {
         let restores = Restores {
-            server: pool.connect_options(),
+            server: pool.clone(),
             holds: Arc::default(),
             into: Arc::default(),
         };
@@ -94,6 +88,7 @@ impl PostgresTools {
             &format!(
                 r#"
 [ "$1" = "--version" ] && echo "pg_dump (PostgreSQL) 18.1" && exit 0
+echo "$PGPASSWORD" >> "$(dirname "$0")/passwords"
 sleep {seconds}
 printf '{DUMP}'
 "#
@@ -120,6 +115,7 @@ if [ "$1" = "--list" ]; then
   echo "1; 1259 16384 TABLE public Project postgres"
   exit 0
 fi
+echo "$PGPASSWORD" >> "$(dirname "$0")/passwords"
 database="${{1#--dbname=}}"
 dump="${{@: -1}}"
 validate_archive "$dump"
@@ -157,6 +153,11 @@ esac
     /// The databases restored into.
     pub fn restored_into(&self) -> Vec<String> {
         self.restores.into.lock().clone()
+    }
+
+    /// The password each dump and each restore was given, a line each.
+    pub fn passwords(&self) -> std::io::Result<String> {
+        std::fs::read_to_string(self.dir.path().join("passwords"))
     }
 }
 

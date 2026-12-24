@@ -6,11 +6,17 @@
 //! the JavaScript regular expressions they are (`ou_model_hooks::linear_pattern`): both read a
 //! text in time that grows with it alone, even a 16 MiB single-line log payload.
 
+mod grok;
+mod grok_patterns;
+mod llm_prices;
 mod log_trace_pipelines;
 mod metric_llm;
 mod scrub_rules;
 mod scrub_services;
 
+pub(crate) use grok::compiled_grok_cached;
+pub use grok::{compile_grok_pattern, compile_grok_pattern_checked, CompiledGrok};
+pub use llm_prices::*;
 pub use log_trace_pipelines::*;
 pub use metric_llm::*;
 pub use scrub_rules::*;

@@ -512,8 +512,11 @@ fn build_hook_relays(env: &EnvSource, datastores: &Datastores, bus: &RealtimeBus
         MessageLimitConfig::from_env(env),
         ClientIpResolver::from_env(env),
     ));
-    let metrics_behind =
-        MetricsBehind::new(datastores.postgres.clone(), datastores.clickhouse.clone());
+    let metrics_behind = MetricsBehind::new(
+        datastores.postgres.clone(),
+        datastores.clickhouse.clone(),
+        datastores.cache.clone(),
+    );
     HookRelays {
         ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
         oneuptime_hosts: (

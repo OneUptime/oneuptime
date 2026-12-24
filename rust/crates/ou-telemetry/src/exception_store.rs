@@ -1083,6 +1083,51 @@ struct SurvivorTarget {
     survivor_fingerprint: String,
 }
 
+/// The merges of a project, as an occurrence is counted by them: the fingerprint and the entity of
+/// the merged exception, then the entity and the fingerprint of the one it belongs to. A merge
+/// with an exception that has no fingerprint, which the API makes when it is sent none, is left
+/// out: no occurrence is of it.
+const MERGED_EXCEPTIONS_SQL: &str = r#"SELECT m."fingerprint",
+          m."primaryEntityId"::text,
+          s."primaryEntityId"::text,
+          s."fingerprint"
+   FROM "TelemetryException" m
+   JOIN "TelemetryException" s
+     ON s."_id" = m."mergedIntoTelemetryExceptionId"
+    AND s."deletedAt" IS NULL
+   WHERE m."projectId" = $1::uuid
+     AND m."mergedIntoTelemetryExceptionId" IS NOT NULL
+     AND m."deletedAt" IS NULL
+     AND m."fingerprint" <> ''
+     AND s."fingerprint" <> ''"#;
+
+type MergedException = (String, String, String, String);
+
+/// The merges of a project: every one, or of a project with more than are read with each batch,
+/// those of the batch's `fingerprints`.
+async fn read_merged_exceptions(
+    pool: &PgPool,
+    project_id: &str,
+    fingerprints: &HashSet<String>,
+) -> Result<Vec<MergedException>, sqlx::Error> {
+    let sql = format!("{MERGED_EXCEPTIONS_SQL} LIMIT $2");
+    let all: Vec<MergedException> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(MAX_MERGED_ROWS_PER_PROJECT)
+        .fetch_all(pool)
+        .await?;
+    if (all.len() as i64) < MAX_MERGED_ROWS_PER_PROJECT {
+        return Ok(all);
+    }
+    let fingerprints: Vec<&str> = fingerprints.iter().map(String::as_str).collect();
+    let sql = format!(r#"{MERGED_EXCEPTIONS_SQL} AND m."fingerprint" = ANY($2::text[])"#);
+    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(&fingerprints)
+        .fetch_all(pool)
+        .await
+}
+
 async fn expand_with_merged_survivors(
     pool: &PgPool,
     payloads: &[TelemetryExceptionPayload],
@@ -1100,61 +1145,18 @@ async fn expand_with_merged_survivors(
     let mut merged_map: HashMap<(String, String, String), SurvivorTarget> = HashMap::new();
 
     for (project_id, fp_set) in &fps_by_project {
-        let rows: Result<Vec<(String, String, String, String)>, sqlx::Error> = sqlx::query_as(
-            r#"SELECT m."fingerprint",
-                      m."primaryEntityId"::text,
-                      s."primaryEntityId"::text,
-                      s."fingerprint"
-               FROM "TelemetryException" m
-               JOIN "TelemetryException" s
-                 ON s."_id" = m."mergedIntoTelemetryExceptionId"
-                AND s."deletedAt" IS NULL
-               WHERE m."projectId" = $1::uuid
-                 AND m."mergedIntoTelemetryExceptionId" IS NOT NULL
-                 AND m."deletedAt" IS NULL
-               LIMIT $2"#,
-        )
-        .bind(project_id)
-        .bind(MAX_MERGED_ROWS_PER_PROJECT)
-        .fetch_all(pool)
-        .await;
-
-        let effective_rows = match rows {
-            Ok(list) if (list.len() as i64) >= MAX_MERGED_ROWS_PER_PROJECT => {
-                // Project has > 5000 merged exceptions: narrow query to incoming fingerprints.
-                let fp_vec: Vec<String> = fp_set.iter().cloned().collect();
-                sqlx::query_as::<_, (String, String, String, String)>(
-                    r#"SELECT m."fingerprint",
-                              m."primaryEntityId"::text,
-                              s."primaryEntityId"::text,
-                              s."fingerprint"
-                       FROM "TelemetryException" m
-                       JOIN "TelemetryException" s
-                         ON s."_id" = m."mergedIntoTelemetryExceptionId"
-                        AND s."deletedAt" IS NULL
-                       WHERE m."projectId" = $1::uuid
-                         AND m."mergedIntoTelemetryExceptionId" IS NOT NULL
-                         AND m."fingerprint" = ANY($2::text[])
-                         AND m."deletedAt" IS NULL"#,
-                )
-                .bind(project_id)
-                .bind(&fp_vec)
-                .fetch_all(pool)
-                .await
-                .unwrap_or_default()
-            }
-            Ok(list) => list,
-            Err(err) => {
+        let merges = read_merged_exceptions(pool, project_id, fp_set)
+            .await
+            .unwrap_or_else(|err| {
                 tracing::warn!(
                     project_id,
                     error = %err,
-                    "Failed to resolve merged TelemetryException survivors"
+                    "The merged exceptions of the project could not be read: this batch counts for the exceptions it holds, not for those they were merged into"
                 );
                 Vec::new()
-            }
-        };
+            });
 
-        for (fp, primary_entity_id, survivor_entity_id, survivor_fp) in effective_rows {
+        for (fp, primary_entity_id, survivor_entity_id, survivor_fp) in merges {
             merged_map.insert(
                 (
                     project_id.to_ascii_lowercase(),

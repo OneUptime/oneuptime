@@ -8,8 +8,9 @@
 //! `OU_TEST_REQUIRE_SERVICES=1`.
 
 use crate::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
-use crate::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
+use crate::{ClickHouseClient, ClickHouseConfig, ClickHouseError, LocalDiskWal, WalConfig};
 use ou_testkit::{TestClickHouseDatabase, TestkitError};
+use std::fs::File;
 
 /// The cluster every OneUptime ClickHouse runs (`Clickhouse/config.d/cluster.xml`).
 pub const TEST_CLUSTER: &str = "oneuptime";
@@ -32,6 +33,15 @@ pub fn client_for(db: &TestClickHouseDatabase) -> Result<ClickHouseClient, Click
     config.username = db.server().username.clone();
     config.password = db.server().password.clone();
     ClickHouseClient::new(config)
+}
+
+/// A write-ahead log on a disk of the test's own making, a slow one or one that fails: `sync`
+/// makes what was written to a file survive a crash.
+pub fn wal_synced_with(
+    config: WalConfig,
+    sync: impl Fn(&File) -> std::io::Result<()> + Send + Sync + 'static,
+) -> Result<LocalDiskWal, ClickHouseError> {
+    LocalDiskWal::open_with_sync(config, Box::new(sync))
 }
 
 /// A database of the test's own holding the embedded baseline; `None` to skip.

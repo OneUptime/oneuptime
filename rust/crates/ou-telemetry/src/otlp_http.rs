@@ -19,6 +19,7 @@ pub(super) use crate::auth::{
     TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
 };
 pub(super) use crate::batch_meter::BatchMeter;
+pub(super) use crate::change_detection::Sighting;
 pub(super) use crate::container_stats_percent_unit::stored_unit;
 pub(super) use crate::correlation::{
     extract_resource_entity_keys, key_for_database_endpoint, key_for_database_server_row,
@@ -61,7 +62,7 @@ pub(super) use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
     decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
     format_retention_date, log_record_to_row, metric_to_rows, profile_to_rows, span_to_row,
-    CodecError, InstrumentationScope, OtlpLogRecord, OtlpLogsRequest, OtlpMetricData,
+    CodecError, InstrumentationScope, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetricData,
     OtlpMetricsRequest, OtlpProfilesRequest, OtlpResource, OtlpTracesRequest, ResourceMetrics,
     RowMaterializeContext, TABLE_CHANGE_EVENT_V1, TABLE_EXCEPTION_V3, TABLE_LOG_V3,
     TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3,
@@ -98,7 +99,8 @@ pub(super) use axum::Router;
 pub(super) use chrono::{DateTime, Utc};
 pub(super) use http_body_util::BodyExt as _;
 pub(super) use ou_db_ch::change_events::{
-    build_change_event_db_row, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+    build_change_event_db_row, ChangeEventEntityRef, ParsedChangeEventEntry,
+    DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
 };
 pub(super) use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 pub(super) use ou_runtime::ingest_metrics::{

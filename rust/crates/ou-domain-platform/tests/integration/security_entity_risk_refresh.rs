@@ -4,9 +4,11 @@
 //! Entity Criticality list weighing each entity by its most specific entry, and a risk that rises
 //! past the project's threshold opening a case about the entity.
 
+use crate::common::stored_jobs::StoredJobs;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::security_data_hooks::security_entity_criticality::SECURITY_ENTITY_RISK_RECOMPUTE_JOB;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_entity_risk::recorder::{EntityRisk, RiskFinding};
 use ou_domain_platform::security_entity_risk::score::Observation;
@@ -19,6 +21,10 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn risk(pool: &PgPool) -> TestResult<EntityRisk> {
+    Ok(EntityRisk::new(deps(pool)?))
+}
+
+fn deps(pool: &PgPool) -> TestResult<ExecutorDeps> {
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(
         &mut hooks,
@@ -32,11 +38,11 @@ fn risk(pool: &PgPool) -> TestResult<EntityRisk> {
             ..PgServiceConfig::default()
         },
     ));
-    Ok(EntityRisk::new(ExecutorDeps::new(
+    Ok(ExecutorDeps::new(
         pool.clone(),
         service,
         Arc::new(LocalCacheBackend::new(1024)),
-    )))
+    ))
 }
 
 fn iso(at: DateTime<Utc>) -> String {
@@ -286,6 +292,50 @@ async fn the_criticality_list_weighs_an_entity_and_a_rise_opens_a_case() -> Test
     .fetch_one(&pool)
     .await?;
     assert_eq!(detections, 1);
+    Ok(())
+}
+
+/// From an entry saved in the Entity Criticality list to the scores, through the queue (#17444).
+#[tokio::test]
+async fn an_entry_of_the_criticality_list_changes_the_scores() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = deps(&pool)?;
+    let worker = StoredJobs::new(&deps).await?;
+    let project = seed_project(&pool, false, 100).await?;
+    let recent = Utc::now() - Duration::hours(1);
+    let id = seed_risk(
+        &pool,
+        project,
+        ("Host", "db-1.corp"),
+        50,
+        json!([contribution("rule:db", 50, recent, recent)]),
+        json!([]),
+        Some(recent + Duration::days(7)),
+        Some(recent),
+    )
+    .await?;
+
+    let entry = json!({ "projectId": project, "value": "db-1.corp", "criticality": "Extreme" });
+    deps.service
+        .create(
+            ou_db_pg::metadata::find_table("SecurityEntityCriticality").ok_or("no such table")?,
+            entry.as_object().cloned().unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(
+        worker.run(SECURITY_ENTITY_RISK_RECOMPUTE_JOB).await?,
+        [Ok(format!(
+            "Worked out the risk of 1 entities of project {project} again"
+        ))]
+    );
+    let row = row_of(&pool, id).await?.ok_or("row gone")?;
+    assert_eq!(row.try_get::<i32, _>("riskScore")?, 100);
+    assert_eq!(
+        row.try_get::<Option<String>, _>("criticality")?.as_deref(),
+        Some("Extreme")
+    );
     Ok(())
 }
 

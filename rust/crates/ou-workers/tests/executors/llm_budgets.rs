@@ -6,6 +6,10 @@
 use crate::fixtures::{deps, run_job, run_job_failing, TestResult};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
+use ou_telemetry::otlp_codec::{
+    span_to_row, AnyValue, KeyValue, OtlpSpan, RowMaterializeContext, ScalarEntityKeys,
+};
+use ou_telemetry::pipelines::LlmModelPriceService;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::executors::llm_budgets::{
     utc_day_start, LLM_BUDGET_ID_ATTRIBUTE, LLM_BUDGET_MODEL_ATTRIBUTE, LLM_BUDGET_NAME_ATTRIBUTE,
@@ -14,6 +18,7 @@ use ou_workers::executors::llm_budgets::{
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 async fn seed_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
@@ -598,6 +603,95 @@ async fn each_budget_counts_its_scope_s_calls_once_and_its_metrics_as_a_counter_
             ),
         ]
     );
+    Ok(())
+}
+
+/// The provider a call is filed under as it arrives.
+fn provider_on_arrival(reported: &str, address: &str) -> String {
+    let attributes = [
+        ("gen_ai.system", reported),
+        ("server.address", address),
+        ("gen_ai.request.model", "gpt-5"),
+    ]
+    .map(|(key, value)| KeyValue {
+        key: key.to_string(),
+        value: AnyValue::String(value.to_string()),
+    });
+    let span = OtlpSpan {
+        attributes: attributes.to_vec(),
+        ..OtlpSpan::default()
+    };
+    let context = RowMaterializeContext {
+        project_id: String::new(),
+        primary_entity_id: String::new(),
+        primary_entity_type: "Service".to_string(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        resource_stamps: BTreeMap::new(),
+        retention_days: 15,
+        now: Utc::now(),
+    };
+    let mut row = span_to_row(&span, None, None, &context);
+    LlmModelPriceService::enrich_span(&mut row, &[]);
+    row.llm_system.unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_budget_counts_the_calls_that_went_to_its_provider() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let (deps, _cache) = deps(&pool, Vec::new());
+    let deps = deps.with_clickhouse(clickhouse.clone());
+    let project = seed_project(&pool).await?;
+    let chat = seed_service(&pool, project, "chat").await?;
+    let now = Utc::now();
+    let today = utc_day_start(now) + (now - utc_day_start(now)) / 2;
+
+    let calls: Vec<Value> = [
+        ("openai", "x.cognitiveservices.azure.com", 1.0),
+        ("openai", "api.openai.com", 2.0),
+        ("anthropic", "x.services.ai.azure.com", 4.0),
+        ("MyGateway", "gateway.example.com", 8.0),
+    ]
+    .into_iter()
+    .map(|(reported, address, cost)| {
+        call(Call {
+            project_id: project,
+            service_id: chat,
+            trace: address,
+            span: address,
+            parent: None,
+            kind: "answer",
+            system: &provider_on_arrival(reported, address),
+            model: "gpt-5",
+            cost,
+            start: today,
+            end: today,
+        })
+    })
+    .collect();
+    insert(&clickhouse, "SpanItemV3", &calls).await?;
+
+    let mut budgets = Vec::new();
+    for (provider, spend) in [
+        ("azure.ai.openai", 1.0),
+        ("openai", 2.0),
+        ("anthropic", 4.0),
+        ("MyGateway", 8.0),
+    ] {
+        let seed = BudgetSeed {
+            name: provider,
+            daily: 50.0,
+            llm_system: Some(provider),
+            ..BudgetSeed::default()
+        };
+        budgets.push((provider, seed_budget(&pool, project, seed).await?, spend));
+    }
+    run_job(&deps, LLM_COST_BUDGETS_JOB_NAME, JobDeadline::none()).await?;
+    for (provider, budget, expected) in budgets {
+        let (spend, _) = stamp(&pool, budget).await?;
+        assert!(close(spend, expected), "{provider}: {spend:?}");
+    }
     Ok(())
 }
 

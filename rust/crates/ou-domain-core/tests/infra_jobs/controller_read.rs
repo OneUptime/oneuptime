@@ -206,6 +206,11 @@ async fn a_read_stores_the_traffic_the_devices_and_the_clients_meraki_tells_of()
     let (_ch_db, clickhouse) = ou_testkit::or_skip!(traffic_store().await?);
     let site = site(&db).await?;
     let (meraki, origin) = serve(false).await?;
+    // Somebody asked for the switch to be read again.
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "refreshRequestedAt" = now() WHERE "_id" = $1"#)
+        .bind(site.switch)
+        .execute(&pool)
+        .await?;
     let env = EnvSource::default();
     let now = Utc::now();
     let reader = ControllerReader {
@@ -273,6 +278,22 @@ async fn a_read_stores_the_traffic_the_devices_and_the_clients_meraki_tells_of()
     assert_eq!(reading["values"]["serialNumber"], SWITCH);
     assert_eq!(reading["values"]["productType"], "switch");
     assert_eq!(reading["values"]["networkName"], "HQ");
+
+    // The switch's item in the inventory says it at once, the appliance's with the next copy of
+    // every record.
+    let items: Vec<(Option<Uuid>, Value)> = sqlx::query_as(
+        r#"SELECT "resourceId", "descriptiveAttributes" FROM "InventoryItem" WHERE "projectId" = $1"#,
+    )
+    .bind(site.project)
+    .fetch_all(&pool)
+    .await?;
+    let [(item_of, says)] = items.as_slice() else {
+        return Err(format!("one device was asked about: {items:?}").into());
+    };
+    assert_eq!(*item_of, Some(site.switch));
+    assert_eq!(says["device.model.name"], "MS120-8");
+    assert_eq!(says["device.firmware.version"], "switch-15-21");
+    assert_eq!(says["device.location"], "1 Main Street");
 
     // The printer plugged into the switch, on the list with the port it is on.
     let endpoint = sqlx::query(

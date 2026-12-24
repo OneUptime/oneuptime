@@ -522,7 +522,7 @@ pub(super) async fn requeue_lost_scheduled_runbooks(
             now - waits_since > ChronoDuration::hours(RUNBOOK_LOST_RUN_MAX_WAIT_HOURS);
         if requeue_count >= RUNBOOK_LOST_RUN_MAX_REQUEUES || has_waited_too_long {
             let reason = lost_run_failure_reason(requeue_count);
-            handled += fail_lost_run(&deps.pool, execution_id, &reason, now).await?;
+            handled += fail_lost_run(deps, execution_id, &reason, now).await?;
             continue;
         }
         // Counted before it is queued, and only while it is as it was read: a run that somebody
@@ -574,7 +574,7 @@ fn lost_run_failure_reason(requeue_count: i32) -> String {
 
 /// Fails a run nothing took up, unless it has moved on since; answers how many it failed.
 async fn fail_lost_run(
-    pool: &sqlx::PgPool,
+    deps: &ExecutorDeps,
     execution_id: Uuid,
     reason: &str,
     now: DateTime<Utc>,
@@ -591,13 +591,21 @@ async fn fail_lost_run(
     .bind(execution_id)
     .bind(now)
     .bind(reason)
-    .execute(pool)
+    .execute(&deps.pool)
     .await
     .map_err(failed)?;
     if failed_run.rows_affected() > 0 {
+        record_ended_run(deps, execution_id);
         tracing::warn!(%execution_id, reason, "a runbook's run whose job was lost has failed");
     }
     Ok(failed_run.rows_affected())
+}
+
+/// Has the run, which a job here ended, recorded as a change.
+fn record_ended_run(deps: &ExecutorDeps, execution_id: Uuid) {
+    if let Some(changes) = deps.own_changes() {
+        changes.runbook_run_ended(execution_id);
+    }
 }
 
 pub(super) fn fail_running_step_executions(
@@ -711,6 +719,7 @@ pub(super) async fn timeout_stuck_runbook_executions(
 
         if upd.rows_affected() > 0 {
             failed_execs = failed_execs.saturating_add(upd.rows_affected());
+            record_ended_run(deps, exec_id);
             if let Err(err) = sqlx::query(
                 r#"UPDATE "RunnerJob"
                    SET "status" = 'Cancelled',

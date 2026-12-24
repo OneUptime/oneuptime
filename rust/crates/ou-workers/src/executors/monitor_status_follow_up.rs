@@ -73,6 +73,11 @@ pub const FOLLOWED_UP_TOGETHER: &str = "followedUpTogether";
 /// (`recordMonitoringSwitch` with a root cause).
 pub const MARKS_MONITORING: &str = "marksMonitoring";
 
+/// What the state event that resolves an incident says beside it when a monitor's own check
+/// resolves it and decides that monitor's status: the monitor's id. The incident lets go of the
+/// monitor, and leaves its status as the check decides it.
+pub const STATUS_DECIDED_BY_CHECK_OF: &str = "statusDecidedByCheckOf";
+
 /// What a status event equal to the one before it is refused with.
 pub const MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE: &str =
     "Monitor Status cannot be same as previous status.";

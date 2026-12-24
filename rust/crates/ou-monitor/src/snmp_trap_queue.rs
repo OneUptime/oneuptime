@@ -351,6 +351,9 @@ impl WaitingSnmpTraps {
                 tracing::error!(
                     "{words} could not be judged by monitor {monitor_id} in {failures} tries; giving up on it: {error}"
                 );
+                self.evaluator
+                    .give_up_check(Some(monitor_id), &error.to_string())
+                    .await;
                 continue;
             }
             tracing::warn!(

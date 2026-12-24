@@ -1,9 +1,7 @@
 //! Every job of the crate's, as the server puts them on its executors.
 
 use crate::common::{deps, TestResult};
-use ou_telemetry_jobs::entity_jobs::{
-    COMPUTE_SERVICE_DEPENDENCIES_JOB, PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
-};
+use ou_telemetry_jobs::entity_jobs::{COMPUTE_SERVICE_DEPENDENCIES_JOB, PRUNE_STALE_ENTITIES_JOB};
 use ou_telemetry_jobs::liveness_sweeps::{
     CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB,
     MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB,
@@ -40,7 +38,6 @@ async fn every_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResu
         PUBLISH_SESSION_REPLAY_BUDGET_METRICS,
         PUBLISH_TELEMETRY_USAGE_METRICS,
         RUM_CLEANUP_JOB,
-        SYNC_INVENTORY_ENTITIES_JOB,
     ]
     .into_iter()
     .collect();

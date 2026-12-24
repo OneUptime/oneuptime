@@ -1,6 +1,7 @@
-//! `JsRegExp::match_ranges`: every match of a pattern in a text, as V8's `replace` finds them with
-//! the `g` flag, in time that grows with the text alone - with look-aheads and look-behinds too,
-//! which the backtracking engine reads in steps it runs out of.
+//! `JsRegExp::match_ranges` and `first_match`: every match of a pattern in a text, as V8's
+//! `replace` finds them with the `g` flag, and what the groups of the first one captured, in time
+//! that grows with the text alone - with look-aheads and look-behinds too, which the backtracking
+//! engine reads in steps it runs out of.
 
 use ou_sandbox::js::regexp::JsRegExp;
 use std::time::{Duration, Instant};
@@ -83,6 +84,84 @@ fn the_match_is_the_one_a_backtracking_engine_takes() {
             "/{pattern}/{flags}"
         );
     }
+}
+
+/// What each group of the first match captured, the whole match first.
+fn captured<'t>(pattern: &str, text: &'t str) -> Result<Option<Vec<Option<&'t str>>>, String> {
+    JsRegExp::compile(pattern, "")
+        .and_then(|regex| regex.first_match(text))
+        .map(|groups| {
+            groups.map(|groups| {
+                groups
+                    .iter()
+                    .map(|group| group.map(|(start, end)| &text[start..end]))
+                    .collect()
+            })
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn the_groups_of_the_first_match_captured_what_they_do_in_v8() {
+    let some = |texts: &[&'static str]| texts.iter().map(|text| Some(*text)).collect::<Vec<_>>();
+    for (pattern, text, expected) in [
+        (r"(a+?)(a*)", "aaa", some(&["aaa", "a", "aa"])),
+        (r"(é)(\w)", "caféx", some(&["éx", "é", "x"])),
+        // With a look-around, and with one that refers back, which no linear machine runs.
+        (
+            r"(?<=user=)(\w+)",
+            "login user=alice ok",
+            some(&["alice", "alice"]),
+        ),
+        (
+            r"(?=a)(a|ab)(c|bcd)(d*)",
+            "xabcd",
+            some(&["abcd", "a", "bcd", ""]),
+        ),
+        (r"(\w)(?!\1)x?", "aab", some(&["a", "a"])),
+        // A group that took no part.
+        (r"(a)|b", "b", vec![Some("b"), None]),
+        (
+            r"(?:(\d+)-)?(\d+)",
+            "a 34",
+            vec![Some("34"), None, Some("34")],
+        ),
+        // A repetition forgets what the group captured in the one before.
+        (r"(?:(a)|b)*", "ab", vec![Some("ab"), None]),
+        (r"(?:(a)|(b))+", "ab", vec![Some("ab"), None, Some("b")]),
+        (r"(?:(a){2}|b){2,3}?c", "aabc", vec![Some("aabc"), None]),
+        (
+            r"(?:([a-z]*)|(\d))+",
+            "ab1",
+            vec![Some("ab1"), None, Some("1")],
+        ),
+        (
+            r"(z)((a+)?(b+)?(c))*",
+            "zaacbbbcac",
+            vec![
+                Some("zaacbbbcac"),
+                Some("z"),
+                Some("ac"),
+                Some("a"),
+                None,
+                Some("c"),
+            ],
+        ),
+    ] {
+        assert_eq!(captured(pattern, text), Ok(Some(expected)), "/{pattern}/");
+    }
+    assert_eq!(captured(r"x(y)?", "ab"), Ok(None));
+    assert_eq!(captured(r"(?=b)(x)?", "ab"), Ok(Some(vec![Some(""), None])));
+}
+
+#[test]
+fn a_group_is_found_by_its_name() -> TestResult {
+    for pattern in [r"(\w)(?<second>\w)", r"(?=a)(\w)(?<second>\w)"] {
+        let regex = JsRegExp::compile(pattern, "")?;
+        assert_eq!(regex.group_named("second"), Some(2), "/{pattern}/");
+        assert_eq!(regex.group_named("first"), None, "/{pattern}/");
+    }
+    Ok(())
 }
 
 #[test]

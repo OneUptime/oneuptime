@@ -11,7 +11,8 @@
 //!
 //! A project made to wait half way, and a pass Valkey lost, are reported again from the start.
 //! Nothing is billed twice for it: a day that was staged is found staged, and usage that was
-//! charged is claimed.
+//! charged is claimed. Usage a run claimed and nobody knows was charged is seen to first
+//! (`unanswered_reports`).
 
 use super::telemetry_usage::TelemetryReport;
 use super::*;
@@ -19,7 +20,7 @@ use futures::stream::{self, StreamExt};
 use ou_cache::redis_semaphore::HeldLock;
 use ou_workers::execution::JobDeadline;
 use sqlx::AssertSqlSafe;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 /// The plans a project's usage is reported on, in this order (`METERED_PLANS_IN_REPORT_ORDER`).
@@ -69,6 +70,8 @@ pub(super) struct ReportRun<'a> {
     since: Instant,
     /// Usage rows charged so far.
     pub(super) rows_charged: AtomicU64,
+    /// Whether the run leaves a report the payment provider never answered.
+    leaves_unanswered: AtomicBool,
 }
 
 impl ReportRun<'_> {
@@ -84,8 +87,18 @@ impl ReportRun<'_> {
     }
 
     /// Whether the run may start another project.
-    fn may_start_project(&self) -> bool {
+    pub(super) fn may_start_project(&self) -> bool {
         !self.must_stop() && self.since.elapsed() < self.tuning.run_budget
+    }
+
+    /// How many projects are reported at once.
+    pub(super) fn concurrency(&self) -> usize {
+        self.tuning.concurrency.max(1)
+    }
+
+    /// Remembers that a report the payment provider never answered is left to the next run.
+    pub(super) fn leave_unanswered(&self) {
+        self.leaves_unanswered.store(true, Ordering::Relaxed);
     }
 }
 
@@ -261,6 +274,7 @@ impl PgBillingStore {
             started_at: now,
             since: Instant::now(),
             rows_charged: AtomicU64::new(0),
+            leaves_unanswered: AtomicBool::new(false),
         };
         let reported = self.carry_pass_on(&run, start_pass_when_done).await;
         // One that could not be given back lapses on its own.
@@ -285,11 +299,16 @@ impl PgBillingStore {
         };
         let mut pass = match kept {
             Some(pass) if pass.completed_at.is_none() => pass,
-            Some(done)
+            Some(mut done)
                 if !start_pass_when_done
                     && pass_day(run.started_at) <= pass_day(done.started_at) =>
             {
                 set_billing_metered_report_pass_projects_left(0);
+                if done.has_unanswered_reports {
+                    self.send_unanswered_reports(run).await;
+                    done.has_unanswered_reports = run.leaves_unanswered.load(Ordering::Relaxed);
+                    save_pass(run.cache, &done).await;
+                }
                 return Ok(());
             }
             _ => {
@@ -298,6 +317,7 @@ impl PgBillingStore {
                     after_project_id: None,
                     completed_at: None,
                     projects_reported: 0,
+                    has_unanswered_reports: false,
                 };
                 count_billing_metered_report_pass_started();
                 save_pass(run.cache, &pass).await;
@@ -305,7 +325,9 @@ impl PgBillingStore {
             }
         };
 
+        self.send_unanswered_reports(run).await;
         let worked = self.report_pages(run, &mut pass).await;
+        pass.has_unanswered_reports = run.leaves_unanswered.load(Ordering::Relaxed);
         let is_done = matches!(worked, Ok(true));
         if is_done {
             let done_at = run.now();
@@ -402,7 +424,7 @@ impl PgBillingStore {
         let reports = stream::iter(visits)
             .take_while(|_| std::future::ready(run.may_start_project()))
             .map(|id| async move { (id, self.report_project(run, id).await) })
-            .buffer_unordered(run.tuning.concurrency.max(1));
+            .buffer_unordered(run.concurrency());
         let mut reports = std::pin::pin!(reports);
         loop {
             while let Some((project_id, rest)) = ahead.split_first() {

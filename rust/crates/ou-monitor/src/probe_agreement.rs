@@ -414,7 +414,8 @@ impl AssignedProbeRow {
     }
 }
 
-/// Reads all `"MonitorProbe"` rows for `monitor_id` joined with `"Probe"`.
+/// Reads all `"MonitorProbe"` rows for `monitor_id` joined with `"Probe"`, the probe added last
+/// first: when as many probes say one thing as another, the one read first decides.
 pub async fn read_assigned_probes(
     pool: &PgPool,
     monitor_id: Uuid,
@@ -430,7 +431,7 @@ pub async fn read_assigned_probes(
            WHERE mp."monitorId" = $1
              AND mp."deletedAt" IS NULL
              AND mp."probeId" IS NOT NULL
-           ORDER BY mp."createdAt" ASC, mp."_id" ASC"#,
+           ORDER BY mp."createdAt" DESC, mp."_id""#,
     )
     .bind(monitor_id)
     .fetch_all(pool)

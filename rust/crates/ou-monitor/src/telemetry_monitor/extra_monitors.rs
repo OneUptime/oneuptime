@@ -20,7 +20,7 @@ use crate::infra_scoping::{
     MAX_LLM_LOOKBACK_SECONDS,
 };
 use crate::ingest_jobs::{IngestError, IngestJob};
-use crate::monitor_keys::{MonitorKeyColumn, MonitorKeys, PresentedKey};
+use crate::monitor_keys::{MonitorKeyColumn, MonitorKeys, MonitorOfKey, PresentedKey};
 use crate::probe_behind::ProbeBehind;
 use crate::probe_store::{ACTIVE_SUBSCRIPTION_STATUSES, CONNECTED};
 use crate::records::{criteria_of_steps, steps_of_row};
@@ -148,6 +148,12 @@ enum WorkflowEmailPlanOutcome {
 // Server Monitor & Incoming Email Ingest Jobs + CheckOnlineStatus + Probe Status
 // ============================================================================
 
+/// What a report says under `name`, when it says anything.
+fn text_in<'a>(data: &'a Value, name: &str) -> Option<&'a str> {
+    let text = data.get(name)?.as_str()?.trim();
+    Some(text).filter(|text| !text.is_empty())
+}
+
 /// Processes queued Server monitor agent reports on `MonitorIngest`.
 ///
 /// Unwraps both single-wrapped (`{ secretKey, serverMonitorResponse: { ... } }`)
@@ -166,6 +172,14 @@ impl ServerMonitorIngestJob {
     pub fn new(evaluator: PgMonitorEvaluator, keys: MonitorKeys) -> Self {
         Self { evaluator, keys }
     }
+
+    /// The monitor whose key a report came with.
+    async fn monitor_of(&self, data: &Value) -> Result<Option<MonitorOfKey>, sqlx::Error> {
+        let key = text_in(data, "secretKey").unwrap_or_default();
+        self.keys
+            .find_monitor(MonitorKeyColumn::ServerMonitor, key, monitor_type::SERVER)
+            .await
+    }
 }
 
 #[async_trait]
@@ -175,19 +189,10 @@ impl IngestJob for ServerMonitorIngestJob {
     }
 
     async fn apply(&self, data: &Value) -> Result<Option<Evaluation>, IngestError> {
-        let secret_key = data
-            .get("secretKey")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let secret_key = text_in(data, "secretKey")
             .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
         let found = self
-            .keys
-            .find_monitor(
-                MonitorKeyColumn::ServerMonitor,
-                secret_key,
-                monitor_type::SERVER,
-            )
+            .monitor_of(data)
             .await
             .map_err(|e| IngestError::Retry(e.to_string()))?
             .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
@@ -242,6 +247,12 @@ impl IngestJob for ServerMonitorIngestJob {
         )
         .await;
         settle(eval_res)
+    }
+
+    async fn give_up(&self, data: &Value, error: &str) {
+        let found = self.monitor_of(data).await.ok().flatten();
+        let monitor_id = found.map(|found| found.monitor_id);
+        self.evaluator.give_up_check(monitor_id, error).await;
     }
 }
 
@@ -521,6 +532,21 @@ impl IncomingEmailIngestJob {
         });
         self
     }
+
+    /// The monitor an email was sent to: at an address of its own, or at the one with its key.
+    async fn monitor_of(&self, data: &Value) -> Result<Option<MonitorOfKey>, sqlx::Error> {
+        if let Some(custom_part) = text_in(data, "customLocalPart") {
+            return self
+                .keys
+                .find_incoming_email_monitor_by_custom_local_part(custom_part)
+                .await;
+        }
+        let key = text_in(data, "secretKey").unwrap_or_default();
+        let column = MonitorKeyColumn::IncomingEmail;
+        self.keys
+            .find_monitor(column, key, monitor_type::INCOMING_EMAIL)
+            .await
+    }
 }
 
 #[async_trait]
@@ -531,47 +557,15 @@ impl IngestJob for IncomingEmailIngestJob {
 
     async fn apply(&self, data: &Value) -> Result<Option<Evaluation>, IngestError> {
         // 1. Workflow incoming-email trigger (`workflow-<uuid>@...`, `#14425` Finding 8).
-        if let Some(workflow_secret_key) = data
-            .get("workflowSecretKey")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(workflow_secret_key) = text_in(data, "workflowSecretKey") {
             self.deliver_workflow_email(workflow_secret_key, data)
                 .await?;
             return Ok(None);
         }
 
-        // 2. Custom local-part incoming-email monitor (`<custom>@...`, `#14425` Finding 8).
-        let custom_local_part = data
-            .get("customLocalPart")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let secret_key = data
-            .get("secretKey")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
+        // 2. A monitor's email.
         let retry = |error: sqlx::Error| IngestError::Retry(error.to_string());
-        let found = match (custom_local_part, secret_key) {
-            (Some(name), _) => self
-                .keys
-                .find_incoming_email_monitor_by_custom_local_part(name)
-                .await
-                .map_err(retry)?,
-            (None, Some(key)) => self
-                .keys
-                .find_monitor(
-                    MonitorKeyColumn::IncomingEmail,
-                    key,
-                    monitor_type::INCOMING_EMAIL,
-                )
-                .await
-                .map_err(retry)?,
-            (None, None) => None,
-        };
+        let found = self.monitor_of(data).await.map_err(retry)?;
         let found =
             found.ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
         let address = self
@@ -579,7 +573,8 @@ impl IngestJob for IncomingEmailIngestJob {
             .incoming_email_address(found.monitor_id)
             .await
             .map_err(retry)?;
-        let presented_key = secret_key.filter(|_| custom_local_part.is_none());
+        let is_at_custom_address = text_in(data, "customLocalPart").is_some();
+        let presented_key = text_in(data, "secretKey").filter(|_| !is_at_custom_address);
         if presented_key.is_some() && address.custom_name.is_some() {
             tracing::debug!(
                 monitor_id = %found.monitor_id,
@@ -615,6 +610,16 @@ impl IngestJob for IncomingEmailIngestJob {
         )
         .await;
         settle(evaluated)
+    }
+
+    async fn give_up(&self, data: &Value, error: &str) {
+        // An email that starts a workflow is no check.
+        if text_in(data, "workflowSecretKey").is_some() {
+            return;
+        }
+        let found = self.monitor_of(data).await.ok().flatten();
+        let monitor_id = found.map(|found| found.monitor_id);
+        self.evaluator.give_up_check(monitor_id, error).await;
     }
 }
 

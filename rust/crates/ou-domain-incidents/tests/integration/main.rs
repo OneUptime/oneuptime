@@ -2,6 +2,7 @@
 
 mod ai_drafts_pg;
 mod ai_outcomes_pg;
+mod alert_owner_rules_pg;
 mod audit4_regressions_pg;
 mod audit5_regressions_pg;
 mod audit_p1_oncall_16126_pg;
@@ -27,6 +28,7 @@ mod joined_people_pages_pg;
 mod live_stores_and_providers_pg;
 mod monitor_holds_pg;
 mod monitor_record_resources_pg;
+mod monitor_status_of_checks_pg;
 mod notification_methods_pg;
 mod on_call_timing_metrics_pg;
 mod on_call_world;
@@ -44,6 +46,7 @@ mod reaction_notes_pg;
 mod readiness_pg;
 mod record_access_and_owner_rule_preview_pg;
 mod record_channels_hooks_pg;
+mod rule_patterns_pg;
 mod schedule_and_escalation;
 mod schedule_handoff_pg;
 mod schedule_layer_changes_pg;

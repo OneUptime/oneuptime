@@ -30,7 +30,10 @@ enum CompiledMatcher {
         named_groups: Vec<(String, usize)>,
         /// The pattern as `regexp_linear` runs it, when it repeats a part that can match nothing:
         /// JavaScript then tries the part's other choices, and `regex` stops there.
-        repeats_nothing: Option<Box<BacktrackRegex>>,
+        repeats_nothing: Option<Arc<BacktrackRegex>>,
+        /// The same for what the groups captured, and when a group is repeated too: JavaScript
+        /// forgets it at each repetition, and `regex` keeps it.
+        repeats_groups: Option<Arc<BacktrackRegex>>,
     },
     Backtrack(Box<BacktrackRegex>),
 }
@@ -71,6 +74,10 @@ impl fmt::Debug for JsRegExp {
         write!(f, "/{}/{}", self.source, self.flags)
     }
 }
+
+/// Where a match and each of the pattern's groups is in a text, in bytes: the whole match first,
+/// none for a group that took no part in it.
+pub type MatchGroups = Vec<Option<(usize, usize)>>;
 
 /// Outcome of a single regular expression match.
 #[derive(Debug, Clone)]
@@ -426,6 +433,48 @@ impl JsRegExp {
         Ok(ranges)
     }
 
+    /// The first match in `text` and what its groups captured, as `exec` finds them, but for a
+    /// group inside a look-ahead or a look-behind, of which nothing is told.
+    ///
+    /// Like [`Self::match_ranges`] in time that grows with the text alone.
+    pub fn first_match(&self, text: &str) -> Result<Option<MatchGroups>, SandboxError> {
+        let parsed = match self.matcher.as_ref() {
+            CompiledMatcher::Automata {
+                repeats_groups: Some(parsed),
+                ..
+            } => parsed.as_ref(),
+            CompiledMatcher::Automata { regex, .. } => {
+                let mut captures = regex.create_captures();
+                regex.captures(text, &mut captures);
+                return Ok(captures.is_match().then(|| {
+                    captures
+                        .iter()
+                        .map(|group| group.map(|span| (span.start, span.end)))
+                        .collect()
+                }));
+            }
+            CompiledMatcher::Backtrack(parsed) => parsed.as_ref(),
+        };
+        if let Some(linear) = parsed.linear() {
+            return linear.first_match(text);
+        }
+        let mut budget = BacktrackBudget::default();
+        let found = parsed.match_at_budgeted(text, None, 0, false, None, &mut budget)?;
+        Ok(found.map(|found| found.groups))
+    }
+
+    /// The place in [`Self::first_match`] of the group called `name`.
+    pub fn group_named(&self, name: &str) -> Option<usize> {
+        let named_groups = match self.matcher.as_ref() {
+            CompiledMatcher::Automata { named_groups, .. } => named_groups,
+            CompiledMatcher::Backtrack(parsed) => &parsed.named_groups,
+        };
+        named_groups
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, place)| *place)
+    }
+
     /// Finds every non-overlapping match in `text` (used by `match(/.../g)`,
     /// `matchAll`, `replace(/.../g, ...)`, `replaceAll`, and `split`).
     pub fn find_all(&self, text: &str) -> Vec<RegExpMatch> {
@@ -730,15 +779,18 @@ fn compile_matcher(
                     named_groups.push((name.to_string(), idx));
                 }
             }
-            let repeats_nothing =
-                BacktrackRegex::compile(pattern, ignore_case, multiline, dot_all, unicode)
-                    .ok()
-                    .filter(BacktrackRegex::repeats_nothing)
-                    .map(Box::new);
+            let parsed = BacktrackRegex::compile(pattern, ignore_case, multiline, dot_all, unicode)
+                .ok()
+                .map(Arc::new);
+            let repeats_nothing = parsed.clone().filter(|parsed| parsed.repeats_nothing());
+            let repeats_groups = repeats_nothing
+                .clone()
+                .or_else(|| parsed.filter(|parsed| parsed.repeats_a_group()));
             Ok(CompiledMatcher::Automata {
                 regex,
                 named_groups,
                 repeats_nothing,
+                repeats_groups,
             })
         }
         Err(err) => {

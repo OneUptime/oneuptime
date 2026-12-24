@@ -896,3 +896,121 @@ async fn live_multi_project_mixed_scope_and_column_denials_match_node() -> TestR
 
     Ok(())
 }
+
+/// ClickHouse keeps a JSON column as text, and every read answers it as JSON, to a person and to a
+/// key: of a row Node wrote, of one this server writes, and of one it wrote when it stored a span
+/// event's time without its zone, which is read as UTC.
+#[tokio::test]
+async fn json_columns_are_answered_as_json() -> TestResult {
+    let Some((_ch_db, client)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    let events = |time: &str| {
+        json!([{
+            "name": "exception", "time": time, "timeUnixNano": "1798034576200000000",
+            "attributes": { "i": "1" }
+        }])
+    };
+    let links = json!([{ "traceId": "bb", "spanId": "22", "attributes": { "l": "1" } }]);
+    let log_body = json!({ "responseStatusCode": 200, "isOnline": true });
+    let row = |id: &str, columns: Value| {
+        let mut row = json!({
+            "_id": id, "projectId": TEST_TENANT_ID, "createdAt": "2026-12-23 14:02:57",
+            "retentionDate": "2099-01-01 00:00:00"
+        });
+        if let (Some(row), Value::Object(columns)) = (row.as_object_mut(), columns) {
+            row.extend(columns);
+        }
+        row
+    };
+    let span = |id: &str, events: &Value, links: &Value| {
+        let columns = json!({
+            "primaryEntityId": SERVICE_1, "primaryEntityType": "Service", "traceId": "aa",
+            "spanId": id, "name": "pay", "startTime": "2026-12-23 14:02:56.000000",
+            "events": events.to_string(), "links": links.to_string()
+        });
+        row(id, columns)
+    };
+    let in_utc = events("2026-12-23T14:02:56.200Z");
+    let spans = [
+        span("1-now", &in_utc, &links),
+        span("2-before", &events("2026-12-23 14:02:56.200000"), &links),
+        span("3-none", &json!([]), &json!([])),
+    ];
+    let log = row(
+        "check",
+        json!({
+            "monitorId": Uuid::new_v4(), "time": "2026-12-23 14:02:56.000000",
+            "logBody": log_body.to_string()
+        }),
+    );
+    client
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+    client
+        .insert_json_each_row_bytes("MonitorLogV4", ndjson(&[log]).as_bytes())
+        .await?;
+
+    let resolver = resolver();
+    let key = Uuid::new_v4().to_string();
+    resolver.add_project_api_key(
+        key.parse()?,
+        TEST_TENANT_ID,
+        Uuid::new_v4().to_string(),
+        "Reports",
+        access(vec![grant("ProjectOwner", &[])]),
+        true,
+    );
+    let bearer = member_session(&resolver, vec![grant("ProjectOwner", &[])])?;
+    let callers = Arc::new(AuthenticatedCallers::new(
+        resolver,
+        Arc::new(PgResourceScopeStore::new(no_database()?)),
+    ));
+    let router = analytics_router(Arc::new(AnalyticsApiState::new(client, callers)));
+
+    let person = [
+        ("authorization", bearer.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+    let program = [("apikey", key.as_str())];
+    let id = |id: &str| json!({ "_type": "ObjectID", "value": id });
+    for (caller, headers) in [("a person", &person[..]), ("a key", &program[..])] {
+        for (table, select, rows) in [
+            (
+                "SpanItemV3",
+                json!({ "events": true, "links": true }),
+                vec![
+                    json!({ "_id": id("1-now"), "events": in_utc, "links": links }),
+                    json!({ "_id": id("2-before"), "events": in_utc, "links": links }),
+                    json!({ "_id": id("3-none"), "events": [], "links": [] }),
+                ],
+            ),
+            (
+                "MonitorLogV4",
+                json!({ "logBody": true }),
+                vec![json!({ "_id": id("check"), "logBody": log_body })],
+            ),
+        ] {
+            let path = path_of(table)?;
+            let ask = json!({ "query": {}, "select": select, "sort": { "_id": "ASC" } });
+            let list = format!("{path}/get-list");
+            let (status, body) =
+                send_json(&router, Method::POST, &list, headers, Some(ask)).await?;
+            assert_eq!(status, StatusCode::OK, "{caller}, {table}: {body}");
+            let answer: Value = serde_json::from_str(&body)?;
+            assert_eq!(answer["data"], json!(rows), "{caller}, {table}");
+
+            for expected in &rows {
+                let id = expected["_id"]["value"].as_str().ok_or("no id")?;
+                let item = format!("{path}/{id}/get-item");
+                let ask = json!({ "select": select });
+                let (status, body) =
+                    send_json(&router, Method::POST, &item, headers, Some(ask)).await?;
+                assert_eq!(status, StatusCode::OK, "{caller}, {table}, {id}: {body}");
+                let answer: Value = serde_json::from_str(&body)?;
+                assert_eq!(&answer, expected, "{caller}, {table}, {id}");
+            }
+        }
+    }
+    Ok(())
+}

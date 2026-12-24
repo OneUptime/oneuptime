@@ -38,6 +38,49 @@ pub(super) const RESPONSE_TOOL_CALLS_KEYS: &[&str] = &["ai.response.toolCalls"];
 /// The tool a tool run ran.
 pub(crate) const TOOL_NAME_KEYS: &[&str] = &["gen_ai.tool.name", "tool.name", "ai.toolCall.name"];
 
+/// The attributes that name the person who made a call, by id: the employee, never the customer
+/// of the app that calls the model, so `gen_ai.user`, `llm.user` and LiteLLM's `end_user` are not
+/// among them.
+pub(crate) const USER_ID_KEYS: &[&str] = &[
+    "user.id",
+    "enduser.id",
+    "litellm.metadata.user_api_key_user_id",
+    "metadata.user_api_key_user_id",
+    "traceloop.association.properties.user_id",
+    "langfuse.user.id",
+    "user.account_uuid",
+    "user.account_id",
+    "cursor.user.id",
+];
+
+/// The attributes that name them by e-mail address.
+pub(crate) const USER_EMAIL_KEYS: &[&str] = &[
+    "user.email",
+    "litellm.metadata.user_api_key_user_email",
+    "metadata.user_api_key_user_email",
+    "traceloop.association.properties.user_email",
+    "enduser.email",
+];
+
+/// The attributes that name the team, or the cost centre, a call is charged to.
+pub(crate) const TEAM_KEYS: &[&str] = &[
+    "team.id",
+    "team",
+    "cost_center",
+    "department",
+    "litellm.metadata.user_api_key_team_id",
+    "litellm.team.id",
+    "metadata.user_api_key_team_id",
+    "cursor.team.id",
+];
+
+/// What a team is called, for a call that carries none of [`TEAM_KEYS`].
+pub(crate) const TEAM_NAME_KEYS: &[&str] = &[
+    "team.name",
+    "litellm.metadata.user_api_key_team_alias",
+    "metadata.user_api_key_team_alias",
+];
+
 /// Which call of the model asked for a tool run.
 pub(super) const TOOL_CALL_ID_KEYS: &[&str] = &["gen_ai.tool.call.id", "ai.toolCall.id"];
 

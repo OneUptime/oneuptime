@@ -73,6 +73,15 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         SqlMigration {
+            timestamp: 1_809_355_300_000,
+            name: "JudgeWhatRealTimeDetectionRulesMissed".to_string(),
+            sql: include_str!(
+                "../migrations/1809355300000-JudgeWhatRealTimeDetectionRulesMissed.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
             timestamp: 1_809_356_000_000,
             name: "ChatAccountsAndWebhooksGetTheirRules".to_string(),
             sql: include_str!(

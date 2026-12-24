@@ -26,8 +26,8 @@ use ou_monitor::evidence_redaction::{
     hide_secret_values, redact_for_persistence, strip_agent_credentials, to_stored_check,
 };
 use ou_monitor::grouping::{
-    collect_recoveries, decide_for_matched_criteria, is_grouping_configured, normalize_json_path,
-    request_body_object, steps_configure_grouping, GroupingDecision,
+    collect_recoveries, decide_for_matched_criteria, is_grouping_configured, request_body_object,
+    steps_configure_grouping, GroupingDecision,
 };
 use ou_monitor::heartbeat_state::{
     HeartbeatArrivalKind, HeartbeatEvaluation, HeartbeatKind, HeartbeatWrite, MonitorHeartbeatState,
@@ -264,38 +264,24 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
     .is_none());
 
     // --- grouping ---
-    assert!(normalize_json_path("").is_none());
-    assert!(normalize_json_path("requestBody").is_none());
-    assert!(normalize_json_path("requestHeaders.x").is_none());
-    assert!(normalize_json_path("incomingRequest.x").is_none());
-    assert_eq!(
-        normalize_json_path("requestBody[*].id").as_deref(),
-        Some("[*].id")
-    );
-    assert_eq!(
-        normalize_json_path("$.requestBody.alerts[*].name").as_deref(),
-        Some("alerts[*].name")
-    );
     assert!(request_body_object(&json!({ "requestBody": r#"{"a":1}"# })).is_some());
     assert!(request_body_object(&json!({ "requestBody": 42 })).is_none());
 
     let grp_crit = obj(json!({
         "id": "c-grp",
         "incidentGrouping": {
-            "groupByJSONPath": "alerts[*].name",
-            "recoveryPath": "alerts[*].status",
-            "recoveryValue": "resolved",
-            "recoveryFilterType": "Equal To",
+            "groupByJSONPath": "requestBody.alerts[*].name",
+            "resolvedWhenJSONPath": "requestBody.alerts[*].status",
+            "resolvedWhenValue": "resolved",
             "maxKeysPerPayload": 10
         }
     }));
     let grp_root_crit = obj(json!({
         "id": "c-grp-root",
         "incidentGrouping": {
-            "groupByJSONPath": "alerts[*].name",
-            "recoveryPath": "status",
-            "recoveryValue": "resolved",
-            "recoveryFilterType": "Equal To"
+            "groupByJSONPath": "requestBody.alerts[*].name",
+            "resolvedWhenJSONPath": "requestBody.status",
+            "resolvedWhenValue": "resolved"
         }
     }));
     assert!(is_grouping_configured(&grp_crit));
@@ -356,30 +342,6 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
         Some("c-grp-root"),
     );
     assert_eq!(whole_rec.whole_monitor_criteria_ids, vec!["c-grp-root"]);
-    // Exercise all recoveryFilterType branches
-    for ft in [
-        "Is Empty",
-        "Is Not Empty",
-        "Not Equal To",
-        "Contains",
-        "Not Contains",
-        "Truthy",
-    ] {
-        let c = obj(json!({
-            "id": "c-ft",
-            "incidentGrouping": {
-                "groupByJSONPath": "svc['name']",
-                "recoveryPath": "status",
-                "recoveryValue": "ok",
-                "recoveryFilterType": ft
-            }
-        }));
-        let _ = decide_for_matched_criteria(
-            &json!({ "requestBody": { "svc": { "name": "api" }, "status": "ok" } }),
-            &c,
-            false,
-        );
-    }
 
     // --- heartbeat_state (in-memory & cache-backed) ---
     let m1 = Uuid::new_v4();
