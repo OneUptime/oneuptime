@@ -22,14 +22,21 @@ use fake_marketplace::{FakeMarketplace, Seen};
 use http_body_util::BodyExt;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
+use ou_app::enterprise::{EnterpriseContext, EnterpriseModule};
 use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer};
+use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
+use ou_base_api::{
+    authenticate_request, AuthRequestInput, PgAuthResolver, PgAuthSettings, SubscriptionPlan,
+    HEADER_PROJECT_ID,
+};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::LocalCacheBackend;
-use ou_config::EnvSource;
+use ou_config::{AppConfig, AppRole, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{
-    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
-    SqlxPgExecutor,
+    find_table, DbError, DeleteBy, InteractionProps, PermissionRefresher, PgHookRegistry,
+    PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_core::billing_projects::ProjectBillingHooks;
 use ou_ee::billing_hooks::{
@@ -42,6 +49,7 @@ use ou_ee::marketplace::sign_vercel_webhook_payload as sign_vercel_webhook;
 use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use ou_ee::pg_billing::subscription_plans_from_env;
 use ou_ee::pg_license::PgLicenseStore;
+use ou_ee::server::OneUptimeEnterprise;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::vercel_marketplace_api::VercelMarketplaceApi;
 use ou_ee::vercel_marketplace_billing::start_of_next_month;
@@ -50,11 +58,12 @@ use ou_ee::vercel_marketplace_provider::{
 };
 use ou_ee::vercel_marketplace_sign_in::build_vercel_sign_in_router;
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
+use ou_jobs::PgJobQueue;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -228,9 +237,9 @@ impl Cloud {
         let env = EnvSource::from_pairs(settings.iter().copied());
         let mut datastores = Datastores::connect(&env, std::time::Duration::ZERO).await?;
         datastores.postgres = pool.clone();
-        let records = AppDatabase::new(&env, &datastores)?.service();
+        let database = AppDatabase::new(&env, &datastores)?;
         let semaphore = Arc::new(Semaphore::in_process());
-        Self::built(pool, settings, semaphore, None, Some(records)).await
+        Self::built(pool, settings, semaphore, None, Some(database)).await
     }
 
     async fn built(
@@ -238,7 +247,7 @@ impl Cloud {
         settings: &[(&'static str, &'static str)],
         semaphore: Arc<Semaphore>,
         vercel_api: Option<String>,
-        records: Option<Arc<PgService>>,
+        database: Option<AppDatabase>,
     ) -> Fallible<Self> {
         ou_testkit::trace_everything();
         let env = EnvSource::from_pairs(settings.iter().copied());
@@ -255,8 +264,8 @@ impl Cloud {
             Arc::new(LocalCacheBackend::new(64)),
         )
         .with_vercel_at(&keys, &vercel_at);
-        let provider = match records {
-            Some(records) => provider.with_records(records),
+        let provider = match database {
+            Some(database) => provider.with_records(database.service(), database.permissions()),
             None => provider,
         };
         assert!(!format!("{provider:?}").contains(CLIENT_SECRET));
@@ -1722,61 +1731,336 @@ async fn an_unpaid_invoice_suspends_a_teams_projects_until_it_is_paid() -> TestR
     Ok(())
 }
 
+/// OneUptime Cloud's own server on the database: what answers Vercel there, the records every
+/// request reads and writes, and what keeps people's permissions between requests.
+struct Server {
+    router: Router,
+    records: Arc<PgService>,
+    resolver: Arc<PgAuthResolver>,
+    signing_key: TokenSigningKey,
+}
+
+impl Server {
+    async fn on(pool: &PgPool) -> Fallible<Self> {
+        let env = EnvSource::from_pairs(settings());
+        let config = AppConfig::from_env(&env, Some(AppRole::All), None)?;
+        let mut datastores = Datastores::connect(&env, Duration::ZERO).await?;
+        datastores.postgres = pool.clone();
+        let module: Arc<dyn EnterpriseModule> = Arc::new(OneUptimeEnterprise::default());
+        let database = AppDatabase::with_enterprise(&env, &datastores, Some(&module))?;
+        let signing_key = TokenSigningKey::from_encryption_secret(Some(SECRET));
+        let plans = settings().into_iter();
+        let auth = PgAuthSettings {
+            encryption_secret: Some(SECRET.to_string()),
+            billing_enabled: true,
+            subscription_plans: SubscriptionPlan::from_env(
+                plans.map(|(name, value)| (name.to_string(), value.to_string())),
+            ),
+            ..PgAuthSettings::default()
+        };
+        let key = signing_key.active_key().to_string();
+        let resolver = Arc::new(
+            PgAuthResolver::with_signing_key(pool.clone(), auth, key)
+                .with_shared_cache(Arc::new(LocalCacheBackend::new(1_000))),
+        );
+        let refresher: Arc<dyn PermissionRefresher> = resolver.clone();
+        assert!(database.permissions().relay_to(refresher));
+        let context = EnterpriseContext {
+            config: &config,
+            env: &env,
+            datastores: &datastores,
+            signing_key: &signing_key,
+            database: &database,
+            auth: Some(&resolver),
+            identity: None,
+        };
+        let routers = module.routers(&context);
+        let mut for_vercel = routers
+            .into_iter()
+            .filter(|router| router.name.contains("purchase and vercel"));
+        let router = for_vercel.next().ok_or("nothing answers Vercel")?.router?;
+        Ok(Self {
+            router,
+            records: database.service(),
+            resolver,
+            signing_key,
+        })
+    }
+
+    /// Whether the server answers `person`, signed in, when they ask what monitors `project` has.
+    async fn answers(&self, person: Uuid, project: &Value) -> Fallible<bool> {
+        let session = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "UserSession" (_id, version, "userId", "refreshToken",
+                   "refreshTokenExpiresAt", "isRevoked")
+               VALUES ($1, 1, $2, $1::text, NOW() + INTERVAL '1 day', false)"#,
+        )
+        .bind(session)
+        .bind(person)
+        .execute(self.records.primary_pool().ok_or("a database")?)
+        .await?;
+        let token = sign_session_token(
+            self.signing_key.active_key(),
+            &SessionTokenFields {
+                user_id: person.to_string(),
+                email: "someone@acme.test".to_string(),
+                name: "Someone".to_string(),
+                timezone: None,
+                is_master_admin: false,
+                is_global_login: true,
+                session_id: session.to_string(),
+                signed_in_at_ms: None,
+                last_active_at_ms: None,
+            },
+            Utc::now().timestamp() - 1,
+            900,
+        );
+        let mut input = AuthRequestInput::default();
+        let bearer = format!("Bearer {token}").parse()?;
+        input.headers.insert(header::AUTHORIZATION, bearer);
+        let project = project.as_str().ok_or("a project")?.parse()?;
+        input.headers.insert(HEADER_PROJECT_ID, project);
+        let props = authenticate_request(self.resolver.as_ref(), &input).await?;
+        let monitors = find_table("Monitor").ok_or("the table of monitors")?;
+        let asked = self.records.find_by(
+            monitors,
+            serde_json::Map::new(),
+            None,
+            None,
+            0,
+            10,
+            &props,
+            false,
+        );
+        match asked.await {
+            Ok(_) => Ok(true),
+            Err(DbError::NotAuthorized(_)) => Ok(false),
+            Err(err) => Err(err.into()),
+        }
+    }
+}
+
+/// Where a person of a project is named: on call, as an owner, in an incident, in an MCP client
+/// they connected, and in how they are told of it.
+const NAMED_IN: [&str; 9] = [
+    "OnCallDutyPolicyScheduleLayerUser",
+    "OnCallDutyPolicyEscalationRuleUser",
+    "MonitorOwnerUser",
+    "IncidentOwnerUser",
+    "IncidentMember",
+    "McpOAuthGrant",
+    "UserSMS",
+    "UserNotificationRule",
+    "WorkspaceUserAuthToken",
+];
+
+/// Puts a row into `table` holding `given`, and anything in every other column that must hold
+/// something. What it names need not exist (`conn` checks no foreign key).
+async fn put(conn: &mut PgConnection, table: &str, given: Value) -> Fallible<Uuid> {
+    let required: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT column_name::text, data_type::text FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = $1 AND is_nullable = 'NO'"#,
+    )
+    .bind(table)
+    .fetch_all(&mut *conn)
+    .await?;
+    assert!(!required.is_empty(), "there is no table {table}");
+    let id = Uuid::new_v4();
+    let mut row = serde_json::Map::new();
+    for (column, data_type) in required {
+        let anything = match data_type.as_str() {
+            "uuid" => json!(Uuid::new_v4()),
+            "boolean" => json!(false),
+            "integer" | "smallint" => json!(1),
+            "timestamp with time zone" => json!(Utc::now()),
+            "jsonb" => json!({}),
+            _ => json!(id.simple().to_string()[..8]),
+        };
+        row.insert(column, anything);
+    }
+    row.insert("_id".to_string(), json!(id));
+    row.extend(given.as_object().cloned().unwrap_or_default());
+    let sql = format!(
+        r#"INSERT INTO "{table}" SELECT * FROM jsonb_populate_record(NULL::"{table}", $1)"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(Value::Object(row))
+        .execute(conn)
+        .await
+        .map_err(|err| format!("{table}: {err}"))?;
+    Ok(id)
+}
+
+/// The tables of [`NAMED_IN`] that name `person` in `project`.
+async fn named_in(pool: &PgPool, person: Uuid, project: &Value) -> Fallible<Vec<&'static str>> {
+    let mut found = Vec::new();
+    for table in NAMED_IN {
+        let sql = format!(
+            r#"SELECT EXISTS (SELECT 1 FROM "{table}" WHERE "userId" = $1
+                   AND "projectId" = $2::uuid AND "deletedAt" IS NULL)"#
+        );
+        let is_named: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(person)
+            .bind(project.as_str())
+            .fetch_one(pool)
+            .await?;
+        if is_named {
+            found.push(table);
+        }
+    }
+    Ok(found)
+}
+
+/// Somebody who leaves the Vercel team is out of its projects from their next request on, as
+/// somebody taken out of one in the Dashboard is: on call nowhere, owning nothing, with their
+/// MCP clients and phone gone, and the project's seats counted again. A project whose last owner
+/// they are keeps them. One that could not let them go has Vercel tell it again. Neither keeps
+/// them in the others.
 #[tokio::test]
-async fn someone_who_leaves_the_team_leaves_its_projects_unless_nobody_else_owns_them() -> TestResult
+async fn someone_who_leaves_the_team_is_out_of_its_projects_from_their_next_request() -> TestResult
 {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let cloud = Cloud::new(&pool).await?;
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let server = Server::on(&pool).await?;
+    let mut cloud = Cloud::new(&pool).await?;
     cloud.install().await?;
-    let shop = cloud.add("Shop", "").await?;
-    let project = cloud.purchase(&shop).await?["projectId"].clone();
-    let mut grace = adas();
-    grace["user_email"] = json!("grace@acme.test");
-    let path = format!("installations/{INSTALLATION}/resources");
-    let body = json!({ "name": "Blog", "productId": "iap_oneuptime", "billingPlanId": "free" });
-    cloud.call(&grace, Method::POST, &path, body).await?;
-    // Grace is a member of Ada's project, and Ada an owner of it alone.
-    sqlx::query(
-        r#"INSERT INTO "TeamMember" (version, "teamId", "projectId", "userId")
-           SELECT 1, t._id, t."projectId", u._id FROM "Team" t, "User" u
-           WHERE t."projectId"::text = $1 AND t.name = 'Members'"#,
-    )
-    .bind(project.as_str())
-    .execute(&pool)
-    .await?;
-    let teams = |email: &'static str| {
-        sqlx::query_scalar::<_, String>(
-            r#"SELECT t.name FROM "TeamMember" m JOIN "Team" t ON t._id = m."teamId"
-               JOIN "User" u ON u._id = m."userId"
-               WHERE u.email = $1 AND m."projectId"::text = $2 AND m."deletedAt" IS NULL
-               ORDER BY t.name"#,
-        )
-        .bind(email)
-        .bind(project.as_str().unwrap_or_default().to_string())
-        .fetch_all(&pool)
+
+    // Ada alone owns Shop. Grace owns Blog and Docs, and Ada owns Blog beside her.
+    let (ada, grace) = ("ada@acme.test", "grace@acme.test");
+    let mut projects = Vec::new();
+    for (name, owner) in [("Shop", ada), ("Blog", grace), ("Docs", grace)] {
+        let path = format!("installations/{INSTALLATION}/resources");
+        let body = json!({ "name": name, "productId": "iap_oneuptime", "billingPlanId": "growth",
+            "metadata": { "createStatusPage": false }, "key": format!("key-{name}") });
+        let adds = with(adas(), "user_email", json!(owner));
+        let (status, resource) = cloud.call(&adds, Method::POST, &path, body).await?;
+        assert_eq!(status, StatusCode::OK, "{resource}");
+        projects.push(cloud.purchase(&resource).await?["projectId"].clone());
+    }
+    let [shop, blog, docs] = projects.as_slice() else {
+        return Err("three projects".into());
     };
+    let person = |email: &'static str| {
+        sqlx::query_scalar::<_, Uuid>(r#"SELECT _id FROM "User" WHERE email = $1"#)
+            .bind(email)
+            .fetch_one(&pool)
+    };
+    let (adas_id, graces_id) = (person(ada).await?, person(grace).await?);
+    for (project, team, joins) in [
+        (shop, "Members", graces_id),
+        (blog, "Owners", adas_id),
+        (docs, "Members", adas_id),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" (version, "teamId", "projectId", "userId",
+                   "hasAcceptedInvitation")
+               SELECT 1, _id, "projectId", $3, true FROM "Team"
+               WHERE "projectId"::text = $1 AND name = $2"#,
+        )
+        .bind(project.as_str())
+        .bind(team)
+        .bind(joins)
+        .execute(&pool)
+        .await?;
+    }
+    // Both are on call in Shop, own a monitor and an open incident, and more.
+    let mut conn = pool.acquire().await?;
+    sqlx::query("SET session_replication_role = replica")
+        .execute(&mut *conn)
+        .await?;
+    let open = json!({ "projectId": shop, "order": 1, "isResolvedState": false });
+    let state = put(&mut conn, "IncidentState", open).await?;
+    let incident = json!({ "projectId": shop, "currentIncidentStateId": state });
+    let incident = put(&mut conn, "Incident", incident).await?;
+    for person in [adas_id, graces_id] {
+        for table in NAMED_IN {
+            let mut row = json!({ "projectId": shop, "userId": person });
+            if table.starts_with("Incident") {
+                row["incidentId"] = json!(incident);
+            }
+            put(&mut conn, table, row).await?;
+        }
+    }
+    sqlx::query("SET session_replication_role = origin")
+        .execute(&mut *conn)
+        .await?;
+    drop(conn);
+    // Each opens each project: what they may do there is kept for their next request.
+    for person in [adas_id, graces_id] {
+        for project in [shop, blog, docs] {
+            assert!(server.answers(person, project).await?);
+        }
+        assert_eq!(named_in(&pool, person, shop).await?, NAMED_IN);
+    }
+
+    cloud.router = server.router.clone();
     let left =
         |email: &str| json!({ "installationId": INSTALLATION, "role": "NONE", "userEmail": email });
-    for (payload, adas_teams, graces_teams) in [
-        (
-            json!({ "installationId": INSTALLATION, "role": "MEMBER", "userEmail": "grace@acme.test" }),
-            vec!["Members", "Owners"],
-            vec!["Members"],
-        ),
-        (
-            left("not an address"),
-            vec!["Members", "Owners"],
-            vec!["Members"],
-        ),
-        (left("Grace@acme.test"), vec!["Members", "Owners"], vec![]),
-        (left("ada@acme.test"), vec!["Owners"], vec![]),
-    ] {
-        let status = cloud.webhook("marketplace.member.changed", payload).await?;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(teams("ada@acme.test").await?, adas_teams);
-        assert_eq!(teams("grace@acme.test").await?, graces_teams);
+    let mut still_there = left(ada);
+    still_there["role"] = json!("MEMBER");
+    for changes_nothing in [still_there, left("not an address"), left("bo@acme.test")] {
+        let told = cloud.webhook("marketplace.member.changed", changes_nothing);
+        assert_eq!(told.await?, StatusCode::OK);
+        assert!(server.answers(adas_id, blog).await?);
+    }
+    let seat_counts = || {
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT payload->'data'->>'projectId' FROM ou_jobs
+               WHERE payload->>'jobName' = 'TeamMember:SyncSubscriptionSeats' ORDER BY id"#,
+        )
+        .fetch_all(&pool)
+    };
+    assert!(seat_counts().await?.is_empty());
+
+    // Ada leaves while the database refuses to take her out of Blog: she is out of Docs all the
+    // same, stays in Shop as its last owner, and Vercel is asked to tell it again.
+    cloud
+        .change(
+            r#"CREATE FUNCTION refused() RETURNS trigger AS $$
+               BEGIN RAISE EXCEPTION 'refused'; END $$ LANGUAGE plpgsql"#,
+        )
+        .await?;
+    let blog_id = blog.as_str().ok_or("a project")?;
+    let of_blog = format!(
+        r#"CREATE TRIGGER refused BEFORE UPDATE OR DELETE ON "TeamMember" FOR EACH ROW
+           WHEN (OLD."projectId" = '{blog_id}') EXECUTE FUNCTION refused()"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(of_blog))
+        .execute(&pool)
+        .await?;
+    let told = cloud.webhook("marketplace.member.changed", left("Ada@acme.test"));
+    assert_eq!(told.await?, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(server.answers(adas_id, shop).await?);
+    assert!(server.answers(adas_id, blog).await?);
+    assert!(!server.answers(adas_id, docs).await?);
+    assert_eq!(seat_counts().await?, [docs.as_str().unwrap_or_default()]);
+    cloud
+        .change(r#"DROP TRIGGER refused ON "TeamMember""#)
+        .await?;
+    let told = cloud.webhook("marketplace.member.changed", left(ada));
+    assert_eq!(told.await?, StatusCode::OK);
+    assert!(!server.answers(adas_id, blog).await?);
+    assert!(server.answers(adas_id, shop).await?);
+    assert_eq!(named_in(&pool, adas_id, shop).await?, NAMED_IN);
+
+    // Grace leaves: she is out of Shop, with all that was hers there, and stays in the two she
+    // is the last owner of.
+    let told = cloud.webhook("marketplace.member.changed", left(grace));
+    assert_eq!(told.await?, StatusCode::OK);
+    assert!(!server.answers(graces_id, shop).await?);
+    assert!(named_in(&pool, graces_id, shop).await?.is_empty());
+    assert!(server.answers(graces_id, blog).await?);
+    assert!(server.answers(graces_id, docs).await?);
+    let of = |email: &str, team: &str| (email.to_string(), team.to_string(), true);
+    let everybody = |email: &str| vec![of(email, "Members"), of(email, "Owners")];
+    assert_eq!(cloud.members_of(shop).await?, everybody(ada));
+    assert_eq!(cloud.members_of(blog).await?, everybody(grace));
+    assert_eq!(cloud.members_of(docs).await?, everybody(grace));
+    let counted = seat_counts().await?;
+    for project in [shop, blog, docs] {
+        assert!(counted.iter().any(|id| project == id), "{counted:?}");
     }
     Ok(())
 }
@@ -2819,8 +3103,8 @@ async fn a_monitor_is_made_only_where_the_server_and_the_project_can_have_it() -
 struct Rebuilt(parking_lot::Mutex<Vec<String>>);
 
 #[async_trait::async_trait]
-impl ou_db_pg::PermissionRefresher for Rebuilt {
-    async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), ou_db_pg::DbError> {
+impl PermissionRefresher for Rebuilt {
+    async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), DbError> {
         self.0.lock().push(user_id.to_string());
         Ok(())
     }
@@ -2829,7 +3113,7 @@ impl ou_db_pg::PermissionRefresher for Rebuilt {
         &self,
         _user_id: &str,
         _project_id: &str,
-    ) -> Result<(), ou_db_pg::DbError> {
+    ) -> Result<(), DbError> {
         Ok(())
     }
 
@@ -2955,7 +3239,7 @@ async fn opening_a_resource_from_vercel_signs_the_person_in_to_its_project() -> 
     let rebuilt = Arc::new(Rebuilt::default());
     assert!(identity
         .permissions
-        .relay_to(Arc::clone(&rebuilt) as Arc<dyn ou_db_pg::PermissionRefresher>));
+        .relay_to(Arc::clone(&rebuilt) as Arc<dyn PermissionRefresher>));
     let sign_in = build_vercel_sign_in_router(Arc::clone(&cloud.provider), Some(identity));
     cloud.asked();
 
