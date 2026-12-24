@@ -7,11 +7,11 @@
 //! compares (`PromQLMonitorExpression`).
 //!
 //! What is checked is what [`crate::promql_loki`] runs: its parser, and the
-//! functions its evaluator has. Node's engine knew more functions; a query
-//! that names one this server does not run is refused here in the words
-//! Node's parser refused an unknown function with.
+//! functions its evaluator has, which are listed here.
 
-use self::PromValueType::{InstantVector as VECTOR, RangeVector as MATRIX, Scalar as SCALAR};
+use self::PromValueType::{
+    InstantVector as VECTOR, RangeVector as MATRIX, Scalar as SCALAR, String as TEXT,
+};
 use crate::promql_loki::{parse_promql, BinaryOp, PromAggOp, PromExpr};
 
 /// What a PromQL expression evaluates to (`PromQLValueType`).
@@ -38,60 +38,6 @@ impl PromValueType {
         }
     }
 }
-
-/// The functions [`crate::promql_loki`]'s evaluator runs, in the order
-/// JavaScript's `sort()` puts them: what a model converting a query is told
-/// it may use.
-pub const PROMQL_FUNCTION_NAMES: &[&str] = &[
-    "abs",
-    "absent",
-    "absent_over_time",
-    "avg_over_time",
-    "ceil",
-    "changes",
-    "clamp",
-    "clamp_max",
-    "clamp_min",
-    "count_over_time",
-    "day_of_month",
-    "day_of_week",
-    "delta",
-    "deriv",
-    "exp",
-    "floor",
-    "histogram_quantile",
-    "hour",
-    "idelta",
-    "increase",
-    "irate",
-    "label_join",
-    "label_replace",
-    "last_over_time",
-    "ln",
-    "log10",
-    "log2",
-    "max_over_time",
-    "min_over_time",
-    "minute",
-    "month",
-    "predict_linear",
-    "quantile_over_time",
-    "rate",
-    "resets",
-    "round",
-    "scalar",
-    "sgn",
-    "sort",
-    "sort_desc",
-    "sqrt",
-    "stddev_over_time",
-    "stdvar_over_time",
-    "sum_over_time",
-    "time",
-    "timestamp",
-    "vector",
-    "year",
-];
 
 /// Node's `PROMQL_NATIVE_HISTOGRAM_FUNCTIONS`: functions over native
 /// histograms, which OneUptime does not store.
@@ -129,51 +75,124 @@ const fn signature(
     }
 }
 
-/// The signature of a function [`PROMQL_FUNCTION_NAMES`] lists, as Node's
-/// `PROMQL_FUNCTIONS` gives it; none for a function this server does not run.
+/// A value for each series, of one value each.
+const OF_VECTOR: PromFunctionSignature = signature(&[VECTOR], 0, VECTOR);
+/// A value for each series, of a window of values each.
+const OF_RANGE: PromFunctionSignature = signature(&[MATRIX], 0, VECTOR);
+/// A part of the time that each value is, or of the time that is asked about.
+const OF_TIME: PromFunctionSignature = signature(&[VECTOR], 1, VECTOR);
+
+/// The functions [`crate::promql_loki`]'s evaluator runs, in the order
+/// JavaScript's `sort()` puts them, with the signature Node's
+/// `PROMQL_FUNCTIONS` gives each. The evaluator runs none that is not here.
+const PROMQL_FUNCTIONS: &[(&str, PromFunctionSignature)] = &[
+    ("abs", OF_VECTOR),
+    ("absent", OF_VECTOR),
+    ("absent_over_time", OF_RANGE),
+    ("acos", OF_VECTOR),
+    ("acosh", OF_VECTOR),
+    ("asin", OF_VECTOR),
+    ("asinh", OF_VECTOR),
+    ("atan", OF_VECTOR),
+    ("atanh", OF_VECTOR),
+    ("avg_over_time", OF_RANGE),
+    ("ceil", OF_VECTOR),
+    ("changes", OF_RANGE),
+    ("clamp", signature(&[VECTOR, SCALAR, SCALAR], 0, VECTOR)),
+    ("clamp_max", signature(&[VECTOR, SCALAR], 0, VECTOR)),
+    ("clamp_min", signature(&[VECTOR, SCALAR], 0, VECTOR)),
+    ("cos", OF_VECTOR),
+    ("cosh", OF_VECTOR),
+    ("count_over_time", OF_RANGE),
+    ("day_of_month", OF_TIME),
+    ("day_of_week", OF_TIME),
+    ("day_of_year", OF_TIME),
+    ("days_in_month", OF_TIME),
+    ("deg", OF_VECTOR),
+    ("delta", OF_RANGE),
+    ("deriv", OF_RANGE),
+    (
+        "double_exponential_smoothing",
+        signature(&[MATRIX, SCALAR, SCALAR], 0, VECTOR),
+    ),
+    ("exp", OF_VECTOR),
+    ("floor", OF_VECTOR),
+    (
+        "histogram_quantile",
+        signature(&[SCALAR, VECTOR], 0, VECTOR),
+    ),
+    (
+        "holt_winters",
+        signature(&[MATRIX, SCALAR, SCALAR], 0, VECTOR),
+    ),
+    ("hour", OF_TIME),
+    ("idelta", OF_RANGE),
+    ("increase", OF_RANGE),
+    ("irate", OF_RANGE),
+    (
+        "label_join",
+        signature(&[VECTOR, TEXT, TEXT, TEXT], -1, VECTOR),
+    ),
+    (
+        "label_replace",
+        signature(&[VECTOR, TEXT, TEXT, TEXT, TEXT], 0, VECTOR),
+    ),
+    ("last_over_time", OF_RANGE),
+    ("ln", OF_VECTOR),
+    ("log10", OF_VECTOR),
+    ("log2", OF_VECTOR),
+    ("mad_over_time", OF_RANGE),
+    ("max_over_time", OF_RANGE),
+    ("min_over_time", OF_RANGE),
+    ("minute", OF_TIME),
+    ("month", OF_TIME),
+    ("pi", signature(&[], 0, SCALAR)),
+    ("predict_linear", signature(&[MATRIX, SCALAR], 0, VECTOR)),
+    ("present_over_time", OF_RANGE),
+    (
+        "quantile_over_time",
+        signature(&[SCALAR, MATRIX], 0, VECTOR),
+    ),
+    ("rad", OF_VECTOR),
+    ("rate", OF_RANGE),
+    ("resets", OF_RANGE),
+    ("round", signature(&[VECTOR, SCALAR], 1, VECTOR)),
+    ("scalar", signature(&[VECTOR], 0, SCALAR)),
+    ("sgn", OF_VECTOR),
+    ("sin", OF_VECTOR),
+    ("sinh", OF_VECTOR),
+    ("sort", OF_VECTOR),
+    ("sort_by_label", signature(&[VECTOR, TEXT], -1, VECTOR)),
+    ("sort_by_label_desc", signature(&[VECTOR, TEXT], -1, VECTOR)),
+    ("sort_desc", OF_VECTOR),
+    ("sqrt", OF_VECTOR),
+    ("stddev_over_time", OF_RANGE),
+    ("stdvar_over_time", OF_RANGE),
+    ("sum_over_time", OF_RANGE),
+    ("tan", OF_VECTOR),
+    ("tanh", OF_VECTOR),
+    ("time", signature(&[], 0, SCALAR)),
+    ("timestamp", OF_VECTOR),
+    ("vector", signature(&[SCALAR], 0, VECTOR)),
+    ("year", OF_TIME),
+];
+
+/// The names of [`PROMQL_FUNCTIONS`]: what a model converting a query is told
+/// it may use.
+pub const PROMQL_FUNCTION_NAMES: &[&str] = &{
+    let mut names = [""; PROMQL_FUNCTIONS.len()];
+    let mut place = 0;
+    while place < names.len() {
+        names[place] = PROMQL_FUNCTIONS[place].0;
+        place += 1;
+    }
+    names
+};
+
+/// The signature of a function; none for one this server does not run.
 pub fn promql_function(name: &str) -> Option<PromFunctionSignature> {
-    Some(match name {
-        "rate" | "irate" | "increase" | "delta" | "idelta" | "deriv" | "changes" | "resets"
-        | "avg_over_time" | "sum_over_time" | "min_over_time" | "max_over_time"
-        | "count_over_time" | "stddev_over_time" | "stdvar_over_time" | "last_over_time"
-        | "absent_over_time" => signature(&[MATRIX], 0, VECTOR),
-        "quantile_over_time" => signature(&[SCALAR, MATRIX], 0, VECTOR),
-        "predict_linear" => signature(&[MATRIX, SCALAR], 0, VECTOR),
-        "histogram_quantile" => signature(&[SCALAR, VECTOR], 0, VECTOR),
-        "abs" | "ceil" | "floor" | "sqrt" | "exp" | "ln" | "log2" | "log10" | "sgn" | "absent"
-        | "timestamp" | "sort" | "sort_desc" => signature(&[VECTOR], 0, VECTOR),
-        "round" => signature(&[VECTOR, SCALAR], 1, VECTOR),
-        "clamp" => signature(&[VECTOR, SCALAR, SCALAR], 0, VECTOR),
-        "clamp_max" | "clamp_min" => signature(&[VECTOR, SCALAR], 0, VECTOR),
-        "time" => signature(&[], 0, SCALAR),
-        "year" | "month" | "day_of_month" | "day_of_week" | "hour" | "minute" => {
-            signature(&[VECTOR], 1, VECTOR)
-        }
-        "label_join" => signature(
-            &[
-                VECTOR,
-                PromValueType::String,
-                PromValueType::String,
-                PromValueType::String,
-            ],
-            -1,
-            VECTOR,
-        ),
-        "label_replace" => signature(
-            &[
-                VECTOR,
-                PromValueType::String,
-                PromValueType::String,
-                PromValueType::String,
-                PromValueType::String,
-            ],
-            0,
-            VECTOR,
-        ),
-        "vector" => signature(&[SCALAR], 0, VECTOR),
-        "scalar" => signature(&[VECTOR], 0, SCALAR),
-        _ => return None,
-    })
+    let place = PROMQL_FUNCTIONS.binary_search_by_key(&name, |(known, _)| *known);
+    Some(PROMQL_FUNCTIONS[place.ok()?].1)
 }
 
 /// What Grafana's interval macros stand for (`GrafanaIntervalValues`).
