@@ -61,6 +61,7 @@ flowchart TB
 
 - **訊號傳輸：** 基於 UDP、TCP 或 TLS 的 RFC 3261 SIP，支援 RFC 2617 MD5 與 RFC 7616 SHA-256 Digest 驗證。
 - **媒體：** RFC 3550 8 kHz G.711 PCMU（`PT 0`）與 PCMA（`PT 8`）RTP 串流。
+- **響鈴時間：** 被呼叫者的電話會響鈴 30 秒。如果這段時間內無人接聽，閘道會停止響鈴，並告知 OneUptime 無人應答。
 - **互動式 DTMF：** 同時擷取 RFC 4733 `telephone-event` 封包與帶內 Goertzel 音訊按鍵音，並支援即時播放插話（`1` 確認、`2` 升級、`3` 解決）。
 - **離線語音合成：** 若 `/voices` 掛載了本地 Piper ONNX 神經語音模型則優先使用，否則自動回退至內建的 eSpeak-NG 多語言合成。
 - **驗證：** 所有 `/call`、`/test`、動作連結與通話狀態 webhook 要求均使用 HMAC-SHA256（`X-OneUptime-Signature`）簽署。

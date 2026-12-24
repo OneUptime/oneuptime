@@ -11,6 +11,7 @@ mod lossy_udp;
 mod node_vectors;
 mod oneuptime_away;
 mod registrar;
+mod ring_time;
 mod security_and_hardening;
 mod srtp;
 mod stopping;
