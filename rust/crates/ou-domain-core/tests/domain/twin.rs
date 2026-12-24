@@ -844,6 +844,9 @@ async fn seed_global_config(
         cfg.backup_script_last_run.clone(),
     );
     let telegram_bot = cfg.telegram_bot_username.clone();
+    // What is wrong with the settings is read out of them: SendGrid is chosen, and lacks its key.
+    let problem = cfg.email_set_up_problem.as_deref().unwrap_or_default();
+    let without_its_key = problem.starts_with("SendGrid:").then_some("Sendgrid");
     store.set_global_config(cfg).await?;
 
     // How the Slack and Microsoft Teams apps fare, the last backup run, and
@@ -880,7 +883,7 @@ async fn seed_global_config(
     } else {
         sqlx::query(
             r#"UPDATE "GlobalConfig" SET
-                 "emailServerType" = NULL,
+                 "emailServerType" = $2,
                  "smtpHost" = NULL,
                  "smtpPort" = NULL,
                  "smtpFromEmail" = NULL,
@@ -893,6 +896,7 @@ async fn seed_global_config(
                WHERE "_id" = $1"#,
         )
         .bind(Uuid::nil())
+        .bind(without_its_key)
         .execute(store.pool())
         .await
         .map_err(sql)?;

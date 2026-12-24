@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use ou_auth::set_up_problems::set_up_problem_words;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::DeliveryProvider;
 use serde_json::{json, Map, Value};
@@ -109,7 +110,8 @@ impl ServerTestSendAnswer {
         }
     }
 
-    /// As the Admin Dashboard reads it.
+    /// As the Admin Dashboard reads it: what the settings are missing in words too, where it has
+    /// words for it.
     pub fn to_json(&self) -> Value {
         let message = self.message.as_deref();
         let mut answer = json!({
@@ -119,6 +121,10 @@ impl ServerTestSendAnswer {
             "sentThrough": self.sent_through,
             "message": message.map(|message| clip_text(message, MAX_REASON_LENGTH)),
         });
+        let missing = message.filter(|_| self.result == ServerTestSendResult::NotSetUp);
+        if let Some(words) = missing.and_then(set_up_problem_words) {
+            answer["messageWords"] = words;
+        }
         if self.is_delivered {
             answer["isDelivered"] = Value::Bool(true);
         }
