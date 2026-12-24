@@ -1,7 +1,7 @@
 //! What a column's type and marks mean to those who describe the column: the API's description and
 //! the tools of the MCP server.
 
-use crate::PgColumnDescriptor;
+use crate::{ChColumnDescriptor, PgColumnDescriptor};
 
 /// Query operator groups allowed per column logical type.
 ///
@@ -242,6 +242,17 @@ impl PgColumnDescriptor {
                         | "Description"
                         | "Object ID"
                 )
+            )
+    }
+}
+
+impl ChColumnDescriptor {
+    /// Whether a sort may name the column: it holds one value, not a list or a map.
+    pub fn is_sortable(&self) -> bool {
+        !self.column_type.starts_with("Array")
+            && !matches!(
+                self.column_type,
+                "JSON" | "JSON Array" | "Map(String, String)"
             )
     }
 }

@@ -564,7 +564,7 @@ async fn a_list_tool_answers_every_role_that_reads_its_table() -> TestResult {
             };
             asked += 1;
             if let Err(refusal) = backend
-                .execute_tool(&catalog, tool, &serde_json::Map::new(), &caller)
+                .execute_tool(tool, &serde_json::Map::new(), &caller)
                 .await
             {
                 refused.push(format!("{} as {role}: {refusal}", tool.name));
