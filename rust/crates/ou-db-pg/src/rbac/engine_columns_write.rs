@@ -990,13 +990,7 @@ impl RbacEngine {
 
         if props.is_root {
             data = raw_data.clone();
-            // Node's stampTenantOnCreate: a create made in a project lands in that project,
-            // whatever the payload said. A project, whose tenant column is its own id, is a new
-            // tenant: the request's project is not its id.
-            let tenant_column = table.tenant_column.filter(|&tc| tc != "_id");
-            if let (Some(tc), Some(tid)) = (tenant_column, props.normalized_tenant_id()) {
-                data.insert(tc.to_string(), Value::String(tid));
-            }
+            stamp_tenant_on_create(table, &mut data, props);
             return Ok(RbacCreateResult {
                 data,
                 fields_left_out,
@@ -1024,7 +1018,7 @@ impl RbacEngine {
 
         if !props.is_master_admin {
             self.check_table_permission(table, props, DatabaseRequestType::Create, &held)?;
-            Self::check_create_in_member_project(table, props, &held)?;
+            Self::check_create_in_member_project(table, raw_data, props, &held)?;
         }
 
         // Strip retired columns & server-owned/computed columns into fields_left_out on Create!
@@ -1104,36 +1098,25 @@ impl RbacEngine {
             Self::keep_create_to_current_user(table, props, &held, &mut data)?;
         }
 
-        // Pin tenant column (never trust caller-supplied cross-tenant projectId)
-        if let Some(tc) = table.tenant_column {
-            if tc != "_id" {
-                if let Some(ref tid) = tenant_id {
-                    let tid_uuid = validate_uuid(tid)?;
-                    if let Some(supplied) = data.get(tc) {
-                        if let Ok(req_uuid) = extract_uuid(supplied) {
-                            if req_uuid != tid_uuid && !props.is_master_admin {
-                                return Err(self.deny(
-                                    props,
-                                    "Cannot create a record in a different project than the authenticated tenant."
-                                        .to_string(),
-                                ));
-                            }
-                        }
-                    }
-                    data.insert(tc.to_string(), Value::String(tid_uuid.to_string()));
-                } else if !props.is_master_admin
-                    && !table.allow_user_query_without_tenant
-                    && !table.create_permissions().contains(&"Public")
-                {
-                    return Err(self.deny(
-                        props,
-                        format!(
-                            "A tenant/project ID is required to create {}.",
-                            table.singular_name
-                        ),
-                    ));
-                }
+        match (project_column(table), &tenant_id) {
+            (Some(_), Some(tenant_id)) => {
+                validate_uuid(tenant_id)?;
+                stamp_tenant_on_create(table, &mut data, props);
             }
+            (Some(_), None)
+                if !props.is_master_admin
+                    && !table.allow_user_query_without_tenant
+                    && !table.create_permissions().contains(&"Public") =>
+            {
+                return Err(self.deny(
+                    props,
+                    format!(
+                        "A tenant/project ID is required to create {}.",
+                        table.singular_name
+                    ),
+                ));
+            }
+            _ => {}
         }
 
         Ok(RbacCreateResult {
@@ -1191,20 +1174,21 @@ impl RbacEngine {
     ///
     /// `CurrentUser` is granted to every signed-in person, whatever project their request
     /// names. Where it is all that lets a caller create - a person's own notification methods,
-    /// rules, settings and shift reminders - the request must name a project, and the caller
-    /// must have been let into it: an accepted invitation, its sign-in rules met. A caller who
-    /// holds a role in the table's create list holds it as a member already.
+    /// rules, settings and shift reminders - the request must name a project, the row no other
+    /// one, and the caller must have been let into it: an accepted invitation, its sign-in rules
+    /// met. A caller who holds a role in the table's create list holds it as a member already,
+    /// and the project their row names gives way to the request's (`stamp_tenant_on_create`).
     pub(super) fn check_create_in_member_project(
         table: &PgTableDescriptor,
+        data: &Map<String, Value>,
         props: &InteractionProps,
         held: &HeldPermissions,
     ) -> Result<(), DbError> {
-        let is_of_a_project = table.tenant_column.is_some_and(|column| column != "_id");
-        if !is_of_a_project
-            || !Self::is_granted_only_as_current_user(table, DatabaseRequestType::Create, held)
-        {
+        let Some(project_column) = project_column(table).filter(|_| {
+            Self::is_granted_only_as_current_user(table, DatabaseRequestType::Create, held)
+        }) else {
             return Ok(());
-        }
+        };
         if props.user_id.is_none() {
             return Err(DbError::NotAuthorized(format!(
                 "A user session is required to create {}.",
@@ -1214,6 +1198,10 @@ impl RbacEngine {
         let Some(project) = props.normalized_tenant_id() else {
             return Err(DbError::BadData(PROJECT_REQUIRED_MESSAGE.to_string()));
         };
+        let named = data.get(project_column).and_then(relation_id::read);
+        if named.is_some_and(|named| !named.trim().eq_ignore_ascii_case(&project)) {
+            return Err(DbError::BadData(PROJECT_MISMATCH_MESSAGE.to_string()));
+        }
         let is_member = props
             .tenant_access(&project)
             .is_some_and(|access| !access.is_sso_sign_in_awaited);

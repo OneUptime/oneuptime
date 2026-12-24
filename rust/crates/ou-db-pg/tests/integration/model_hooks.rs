@@ -1555,6 +1555,49 @@ async fn an_update_of_a_table_with_no_hooks_is_checked_as_a_hooked_one() -> Test
     Ok(())
 }
 
+/// Hooks that put another project on each record they are asked about.
+struct ElsewhereHooks;
+
+#[async_trait]
+impl ModelHooks for ElsewhereHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        create_by.data.insert("projectId".to_string(), json!(P2));
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+/// A record made in a project is saved in that project, whatever project the request or a hook
+/// named (#17043). Made in none, it is saved in the one that was named.
+#[tokio::test]
+async fn a_record_is_saved_in_the_project_it_is_made_in() -> TestResult {
+    let monitor = table("Monitor")?;
+    let mut registry = PgHookRegistry::new();
+    registry.register("Monitor", Arc::new(ElsewhereHooks))?;
+    let hooked = PgServiceConfig {
+        hooks: registry,
+        ..PgServiceConfig::default()
+    };
+    for config in [hooked, PgServiceConfig::default()] {
+        let service = PgService::new(Arc::new(InMemoryPgExecutor::new()), config);
+        let mut in_project = InteractionProps::root();
+        in_project.tenant_id = Some(P1.to_string());
+        for (name, props, project) in [
+            ("By a person", owner(), P1),
+            ("By OneUptime", in_project, P1),
+            ("In no project", InteractionProps::root(), P2),
+        ] {
+            let sent = row(json!({ "name": name, "projectId": P2 }));
+            let created = service.create(monitor, sent, &props, vec![]).await?;
+            assert_eq!(created.record["projectId"], json!(project), "{name}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn hooks_that_override_nothing_change_nothing() -> TestResult {
     let monitor = table("Monitor")?;

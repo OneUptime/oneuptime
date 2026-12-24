@@ -333,6 +333,8 @@ impl PgService {
         let on_create = match hooks.zip(checked) {
             Some((hooks, checked)) => {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
+                let CreateBy { data, props, .. } = &mut on_create.create_by;
+                stamp_tenant_on_create(table, data, props);
                 // What a hook set, too, for everything that reads the write from here on.
                 make_switches_booleans(table, &mut on_create.create_by.data);
                 refuse_server_only_columns_sent(table, &server_only_sent, &on_create.create_by)?;
