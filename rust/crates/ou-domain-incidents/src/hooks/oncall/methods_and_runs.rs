@@ -1643,6 +1643,25 @@ mod tests {
             webhook_check("https://mattermost.internal/hooks/abc", &named, None).await,
             Ok("https://mattermost.internal/hooks/abc".to_string())
         );
+        // A range they name holds for an address in it and for a host that resolves into it.
+        let range = SsrfPolicy {
+            allowlist: AllowlistEntry::parse("10.20.0.0/16").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let in_range = "http://10.20.30.40/hook";
+        for (address, resolved, answer) in [
+            (in_range, None, Ok(in_range)),
+            (address, Some(&["10.20.30.40"][..]), Ok(address)),
+            ("http://10.21.0.1/hook", None, Err(PRIVATE)),
+            (address, Some(&["10.21.0.1"][..]), Err(RESOLVES_PRIVATE)),
+        ] {
+            let answer = answer.map(str::to_string).map_err(str::to_string);
+            assert_eq!(
+                webhook_check(address, &range, resolved).await,
+                answer,
+                "{address}"
+            );
+        }
     }
 
     #[tokio::test]
