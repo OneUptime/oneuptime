@@ -1,11 +1,15 @@
 //! Which cloud account a Cloud AI agent connects, and with which key, against a real PostgreSQL
 //! (Node's `ResourceAiAgentService.resolveCloudAccountId` and `takeCloudAiAgentKey`); and that
 //! the agents of every other kind keep to the same two rules: where an agent runs decides what
-//! it serves, and a cloud account's key connects nothing but that account.
+//! it serves, and a cloud account's key connects nothing but that account. And what is kept of
+//! the key an agent registered with, and what a feed says of a new one.
 
 use super::in_cluster_runner_registration_pg_tests::{Project, Server};
 use axum::http::StatusCode;
 use chrono::{Duration, Utc};
+use ou_config::EnvSource;
+use ou_model_hooks::feed::user_link;
+use ou_model_hooks::DashboardUrl;
 use ou_runbook::sha256_hex;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -162,6 +166,58 @@ impl Scene {
         .bind(account)
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    /// An ingestion key of `project` that PostgreSQL holds: its id, and the key itself.
+    async fn ingestion_key(&self, project: Uuid, name: &str) -> TestResult<(Uuid, String)> {
+        let key = Uuid::new_v4().to_string();
+        let id = sqlx::query_scalar(
+            r#"INSERT INTO "TelemetryIngestionKey"
+                 ("_id", version, "projectId", name, "secretKey", "keyType", "isEnabled")
+               VALUES ($1, 1, $2, $3, $4, 'Server', true) RETURNING "_id""#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(name)
+        .bind(&key)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((id, key))
+    }
+
+    /// The agent of the account signs off, and registers with `key`: the ingestion key its row
+    /// keeps, and what the account's feed says of its keys.
+    async fn connects_with(
+        &self,
+        account: Uuid,
+        key: &str,
+    ) -> TestResult<(Option<Uuid>, Vec<(String, String)>)> {
+        sqlx::query(
+            r#"UPDATE "ResourceAiAgent" SET "connectionStatus" = 'disconnected'
+               WHERE "resourceId" = $1"#,
+        )
+        .bind(account)
+        .execute(&self.pool)
+        .await?;
+        let runs_in: String =
+            sqlx::query_scalar(r#"SELECT "accountId" FROM "CloudAccount" WHERE "_id" = $1"#)
+                .bind(account)
+                .fetch_one(&self.pool)
+                .await?;
+        let (status, answer) = self
+            .registers(&CLOUDS[0], &runs_in, Some(key), json!({}))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let came_with = sqlx::query_scalar(
+            r#"SELECT "registeredWithIngestionKeyId" FROM "ResourceAiAgent"
+               WHERE "resourceId" = $1"#,
+        )
+        .bind(account)
+        .fetch_one(&self.pool)
+        .await?;
+        let mut feed = self.kept(account).await?.feed;
+        feed.retain(|(says, _)| says.contains("🔑"));
+        Ok((came_with, feed))
     }
 }
 
@@ -489,6 +545,124 @@ async fn an_accounts_key_registers_its_agent_thirty_times_a_minute_at_most() -> 
     let answered = (StatusCode::FORBIDDEN, false);
     assert!(others.iter().all(|one| *one == answered), "{others:?}");
     assert_eq!(*last, (StatusCode::TOO_MANY_REQUESTS, true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_accounts_feed_says_when_its_agent_connects_with_a_new_key_and_who_made_it() -> TestResult
+{
+    let scene = ou_testkit::or_skip!(Scene::new().await?);
+    let project = scene.project.id;
+    let maya = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", version, name, slug, email)
+           VALUES ($1, 1, 'Maya Chen', 'maya-chen', 'maya@example.com')"#,
+    )
+    .bind(maya)
+    .execute(&scene.pool)
+    .await?;
+    let dashboard = DashboardUrl::from_env(&EnvSource::from_process_env()?);
+    let link = user_link(&dashboard, &project.to_string(), &maya.to_string());
+    let made_by_maya = |key: &str| {
+        let mut key = made(key, 1);
+        key["madeByUserId"] = json!(maya);
+        key
+    };
+    let [first, second, third] = CLOUDS[0].ids;
+    let of_its_own = format!("🔑 The Cloud AI agent now connects with a key of its own, made by **[Maya Chen]({link})**, which connects this agent and nothing else. The project's telemetry ingestion key no longer connects it.");
+    let left_behind = "**Ingestion key it connected with before**: Agents\n\nThat key still sends telemetry for the whole project. If nothing else uses it, delete it under Project Settings → Telemetry & APM → Ingestion Keys.";
+
+    // An agent set up before these keys moves to one of its own.
+    let account = scene.account(&CLOUDS[0], first, Value::Null).await?;
+    let (id, ingestion_key) = scene.ingestion_key(project, "Agents").await?;
+    let connected = scene.connects_with(account, &ingestion_key).await?;
+    assert_eq!(connected, (Some(id), vec![]));
+    let own = ['1', '2', '3'].map(|digit| key(account, digit));
+    let mut keys = json!({ "pending": [made_by_maya(&own[0])], "isOwnKeyRequired": false });
+    scene.sets_keys(account, keys.clone()).await?;
+    let mut told = vec![(of_its_own.clone(), left_behind.to_string())];
+    let connected = scene.connects_with(account, &own[0]).await?;
+    assert_eq!(connected, (None, told.clone()));
+    // The same key again is no news, and each newer one is.
+    let connected = scene.connects_with(account, &own[0]).await?;
+    assert_eq!(connected, (None, told.clone()));
+    keys = scene.kept(account).await?.keys;
+    keys["pending"] = json!([made(&own[1], 1)]);
+    scene.sets_keys(account, keys).await?;
+    told.push(("🔑 The Cloud AI agent connected with a new key. The key it connected with before no longer works.".to_string(), String::new()));
+    let connected = scene.connects_with(account, &own[1]).await?;
+    assert_eq!(connected, (None, told.clone()));
+    keys = reset();
+    keys["pending"] = json!([made_by_maya(&own[2])]);
+    scene.sets_keys(account, keys).await?;
+    told.push((format!("🔑 The Cloud AI agent connected with a new key, made by **[Maya Chen]({link})**. The key it connected with before no longer works."), String::new()));
+    let connected = scene.connects_with(account, &own[2]).await?;
+    assert_eq!(connected, (None, told));
+
+    // One that was reset first, and whose ingestion key was deleted since.
+    let account = scene.account(&CLOUDS[0], second, Value::Null).await?;
+    scene.connects_with(account, &ingestion_key).await?;
+    sqlx::query(r#"DELETE FROM "TelemetryIngestionKey" WHERE "_id" = $1"#)
+        .bind(id)
+        .execute(&scene.pool)
+        .await?;
+    let own = key(account, '1');
+    keys = reset();
+    keys["pending"] = json!([made_by_maya(&own)]);
+    scene.sets_keys(account, keys).await?;
+    let connected = scene.connects_with(account, &own).await?;
+    assert_eq!(connected, (None, vec![(of_its_own, String::new())]));
+
+    // An account's first agent only says that it connected.
+    let account = scene.account(&CLOUDS[0], third, Value::Null).await?;
+    let own = key(account, '1');
+    scene.sets_keys(account, only_made(&own)).await?;
+    let connected = scene.connects_with(account, &own).await?;
+    assert_eq!(connected, (None, vec![]));
+    let feed = scene.kept(account).await?.feed;
+    assert!(
+        feed[0].0.starts_with("🤖 The Cloud AI agent connected"),
+        "{feed:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_keeps_the_ingestion_key_it_registered_with_last() -> TestResult {
+    let scene = ou_testkit::or_skip!(Scene::new().await?);
+    let id = scene.project.id;
+    let (one, its_key) = scene.ingestion_key(id, "One").await?;
+    let (other, others_key) = scene.ingestion_key(id, "Other").await?;
+    for (uri, agents) in [
+        ("/kubernetes-ai-agent-ingest/register", "KubernetesAiAgent"),
+        (REGISTER, "ResourceAiAgent"),
+    ] {
+        let mut body = json!({
+            "clusterName": "prod_1",
+            "resourceType": "Host",
+            "resourceIdentifier": "prod_1",
+        });
+        for (key, wanted) in [
+            (&its_key, Some(one)),
+            (&others_key, Some(other)),
+            // One that PostgreSQL does not hold.
+            (&scene.project.key, None),
+        ] {
+            let project = Project {
+                id,
+                key: key.clone(),
+            };
+            let (status, _, answer) = scene.server.post(uri, &project, &body).await?;
+            assert_eq!(status, StatusCode::OK, "{agents}: {answer}");
+            body["previousAgentKey"] = answer["agentKey"].clone();
+            let kept: Vec<Option<Uuid>> = sqlx::query_scalar(AssertSqlSafe(format!(
+                r#"SELECT "registeredWithIngestionKeyId" FROM "{agents}""#
+            )))
+            .fetch_all(&scene.pool)
+            .await?;
+            assert_eq!(kept, [wanted], "{agents}");
+        }
+    }
     Ok(())
 }
 

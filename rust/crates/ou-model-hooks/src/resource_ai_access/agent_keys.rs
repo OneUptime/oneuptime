@@ -35,8 +35,13 @@ pub struct AccountAgentKeys {
 pub enum Connected {
     /// Nothing: it came with the agent's key.
     WithTheSameKey,
-    /// It came with a pending key, which is the agent's from now on: the keys to keep.
-    WithANewKey(AccountAgentKeys),
+    /// It came with a pending key, which is the agent's from now on.
+    WithANewKey {
+        /// The keys to keep.
+        keys: AccountAgentKeys,
+        /// Who made it, when that is known.
+        made_by_user_id: Option<String>,
+    },
 }
 
 impl AccountAgentKeys {
@@ -100,6 +105,11 @@ impl AccountAgentKeys {
         keys
     }
 
+    /// Whether the account's agent has a key of its own.
+    pub fn has_agent_key(&self) -> bool {
+        self.current.is_some()
+    }
+
     /// Whether the project's ingestion key no longer connects an agent of the account.
     pub fn is_own_key_required(&self) -> bool {
         self.is_own_key_required
@@ -115,13 +125,17 @@ impl AccountAgentKeys {
         let working = || self.pending.iter().filter(|key| is_still_pending(key, now));
         let mut current = working().find(is_it)?.clone();
         current["firstUsedAt"] = json!(iso(now));
-        Some(Connected::WithANewKey(Self {
-            current: Some(current),
-            // Another admin's command may be on its way.
-            pending: working().filter(|key| !is_it(key)).cloned().collect(),
-            is_own_key_required: true,
-            revoked_at: None,
-        }))
+        let made_by = current.get("madeByUserId").and_then(Value::as_str);
+        Some(Connected::WithANewKey {
+            made_by_user_id: made_by.map(str::to_string),
+            keys: Self {
+                current: Some(current),
+                // Another admin's command may be on its way.
+                pending: working().filter(|key| !is_it(key)).cloned().collect(),
+                is_own_key_required: true,
+                revoked_at: None,
+            },
+        })
     }
 
     /// The keys as the account keeps them.
@@ -184,10 +198,16 @@ mod tests {
         let keys = AccountAgentKeys::with_new(None, "first", Some(" 5B1F "), at(0));
         assert_eq!(keys.pending[0]["madeByUserId"], "5b1f");
         assert!(!keys.is_own_key_required(), "no agent connected with it");
-        let Some(Connected::WithANewKey(keys)) = keys.connect("first", at(1)) else {
+        assert!(!keys.has_agent_key());
+        let Some(Connected::WithANewKey {
+            keys,
+            made_by_user_id,
+        }) = keys.connect("first", at(1))
+        else {
             return Err("the first key does not connect".into());
         };
-        assert!(keys.is_own_key_required());
+        assert_eq!(made_by_user_id.as_deref(), Some("5b1f"));
+        assert!(keys.is_own_key_required() && keys.has_agent_key());
         assert_eq!(
             keys.connect("first", at(900)),
             Some(Connected::WithTheSameKey)
@@ -197,7 +217,11 @@ mod tests {
         let keys = AccountAgentKeys::with_new(Some(keys), "second", None, at(1));
         let keys = AccountAgentKeys::with_new(Some(keys), "third", None, at(2));
         assert_eq!(hashes(&keys), (Some("first"), vec!["third", "second"]));
-        let Some(Connected::WithANewKey(keys)) = keys.connect("second", at(3)) else {
+        let Some(Connected::WithANewKey {
+            keys,
+            made_by_user_id: None,
+        }) = keys.connect("second", at(3))
+        else {
             return Err("the second key does not connect".into());
         };
         assert_eq!(hashes(&keys), (Some("second"), vec!["third"]));
@@ -238,7 +262,7 @@ mod tests {
         let keys = AccountAgentKeys::with_new(Some(revoked), "new", None, at(6));
         assert!(keys.is_own_key_required());
         assert_eq!(keys.to_stored()["revokedAt"], iso(at(5)));
-        let Some(Connected::WithANewKey(keys)) = keys.connect("new", at(7)) else {
+        let Some(Connected::WithANewKey { keys, .. }) = keys.connect("new", at(7)) else {
             return Err("the new key does not connect".into());
         };
         assert_eq!(keys.to_stored().get("revokedAt"), None);
