@@ -1176,6 +1176,25 @@ mod tests {
     }
 
     #[test]
+    fn the_pattern_of_label_replace_has_a_hundred_groups_at_most(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut series = raw_series("m", "a", &[(0, 1.0)]);
+        series.labels.insert("path".to_string(), "x".repeat(100));
+        let series = SeriesBySelector::named([("m".to_string(), vec![series])].into());
+        let asked = |groups: usize| {
+            let pattern = "(x?)".repeat(groups);
+            let query =
+                format!(r#"label_replace(m, "instance", "last $100", "path", "{pattern}")"#);
+            values_at(&query, &series, (START_MS, START_MS), START_MS)
+        };
+        assert_eq!(asked(100)?, [("last x".to_string(), 1.0)]);
+        let refused = asked(101).map_err(|error| error.to_string());
+        let expected = "the regular expression in label_replace() has more than 100 groups";
+        assert!(refused.is_err_and(|told| told.contains(expected)));
+        Ok(())
+    }
+
+    #[test]
     fn the_labels_a_query_makes_have_a_limit() -> Result<(), Box<dyn std::error::Error>> {
         let of = |name: &str, instance: usize, path: String, points: i64| {
             let each_minute = (0..points).map(|minute| (minute * 60, minute as f64));

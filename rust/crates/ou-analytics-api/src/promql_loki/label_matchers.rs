@@ -1,7 +1,9 @@
 //! What a selector's label matchers keep, read as Prometheus reads them: a pattern has to match a
 //! whole value, and a label that is not there is an empty one.
 
-use regex_automata::meta::Regex;
+use regex_automata::meta::{self, Regex};
+use regex_automata::nfa::thompson::WhichCaptures;
+use regex_automata::util::syntax;
 
 use super::metric_names::{to_promql_label_name, LabelMap, METRIC_NAME_LABEL};
 use super::{LabelMatcher, MatchOp, VectorSelector};
@@ -19,15 +21,19 @@ pub fn anchor_promql_regex(pattern: &str) -> String {
     format!("^(?:{pattern})$")
 }
 
-fn compile_pattern(pattern: &str, max_bytes: usize) -> Option<Regex> {
+/// Compiles `pattern` to match whole texts, within `max_bytes`. While a text is matched it takes more
+/// memory for each of the `groups` it keeps, which `max_bytes` does not count: only a pattern with
+/// few groups may keep them.
+fn compile_pattern(pattern: &str, max_bytes: usize, groups: WhichCaptures) -> Option<Regex> {
     Regex::builder()
         .syntax(
-            regex_automata::util::syntax::Config::new()
+            syntax::Config::new()
                 .dot_matches_new_line(true)
                 .nest_limit(64),
         )
         .configure(
-            regex_automata::meta::Config::new()
+            meta::Config::new()
+                .which_captures(groups)
                 .nfa_size_limit(Some(max_bytes))
                 .dfa_size_limit(Some(PATTERN_BYTES)),
         )
@@ -36,14 +42,16 @@ fn compile_pattern(pattern: &str, max_bytes: usize) -> Option<Regex> {
 }
 
 /// Compiles a size-bounded, full-string anchored PromQL/LogQL regular expression
-/// (`^(?:<pattern>)$` with dot-matches-newline, matching Prometheus/RE2 semantics).
+/// (`^(?:<pattern>)$` with dot-matches-newline, matching Prometheus/RE2 semantics) that keeps its
+/// groups. Count them before a text is matched with it.
 pub(in crate::promql_loki) fn compile_anchored_prom_regex(pattern: &str) -> Option<Regex> {
-    compile_pattern(pattern, PATTERN_BYTES)
+    compile_pattern(pattern, PATTERN_BYTES, WhichCaptures::All)
 }
 
 /// Full-string anchored PromQL/LogQL regex matcher backed by bounded `regex-automata`.
 pub(in crate::promql_loki) fn simple_regex_full_match(pattern: &str, text: &str) -> bool {
-    compile_anchored_prom_regex(pattern).is_some_and(|re| re.is_match(text))
+    compile_pattern(pattern, PATTERN_BYTES, WhichCaptures::Implicit)
+        .is_some_and(|re| re.is_match(text))
 }
 
 /// A matcher with its pattern compiled, to be asked about any number of values.
@@ -62,7 +70,8 @@ impl CompiledMatcher {
         let pattern = match matcher.op {
             MatchOp::Eq | MatchOp::Neq => None,
             MatchOp::RegexEq | MatchOp::RegexNeq => {
-                Some(compile_pattern(&matcher.value, max_bytes).ok_or_else(|| {
+                let pattern = compile_pattern(&matcher.value, max_bytes, WhichCaptures::Implicit);
+                Some(pattern.ok_or_else(|| {
                     format!(
                         "\"{}\" is not a regular expression the label \"{}\" can be matched with.",
                         matcher.value, matcher.name
@@ -169,6 +178,7 @@ impl SelectorTest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use regex_automata::Input;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -312,6 +322,23 @@ mod tests {
             .map(|label| matcher(&format!("l{label}"), MatchOp::RegexEq, "(a{100}){100}"))
             .collect();
         assert!(SelectorTest::of(&selector(None, &many)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_matcher_takes_no_memory_for_the_groups_of_its_pattern() -> TestResult {
+        // It has too many states, and the value is too long, for the engines that never keep them.
+        let pattern = format!("{}a{{80000}}|b+", "(a)".repeat(100));
+        let written = matcher("job", MatchOp::RegexEq, &pattern);
+        let compiled = CompiledMatcher::of(&written, SELECTOR_PATTERN_BYTES)?;
+        let pattern = compiled.pattern.ok_or("a matcher without its pattern")?;
+        let mut memory = pattern.create_cache();
+        let value = "b".repeat(200);
+        assert!(pattern
+            .search_half_with(&mut memory, &Input::new(&value))
+            .is_some());
+        let taken = memory.memory_usage();
+        assert!(taken < SELECTOR_PATTERN_BYTES, "{taken} bytes");
         Ok(())
     }
 }
