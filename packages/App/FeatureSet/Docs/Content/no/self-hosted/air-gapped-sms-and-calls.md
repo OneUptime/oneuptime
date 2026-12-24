@@ -60,7 +60,7 @@ For sykehus, produksjonsgulv og forsyningsanlegg som driver lokale personsøkert
 Den frittstående **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) gjør enhver lokal SIP-PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) til en fullstendig interaktiv taleleverandør for OneUptime helt uten sky-TTS eller CPaaS-kall:
 
 - **Signalering:** RFC 3261 SIP over UDP, TCP eller TLS med RFC 2617 MD5- og RFC 7616 SHA-256 Digest-autentisering.
-- **Medier:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) og PCMA (`PT 8`) RTP-strømming.
+- **Medier:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) og PCMA (`PT 8`) RTP-strømming. Gatewayen snakker bare G.711, så PBX-en din må tilby ett av de to formatene. Den avviser et anrop uten dem, og loggen nevner formatene som ble tilbudt.
 - **Ringetid:** Telefonen til den som varsles, ringer i 30 sekunder. Når ingen tar anropet i løpet av den tiden, stopper gatewayen ringingen og melder til OneUptime at ingen svarte.
 - **Interaktiv DTMF:** Fanger opp både RFC 4733 `telephone-event`-pakker og in-band Goertzel-lydtoner med umiddelbar avbrytelse av avspilling (`1` Bekreft, `2` Eskaler, `3` Løs).
 - **Offline talesyntese:** Bruker lokale nevrale Piper ONNX-stemmemodeller montert på `/voices` når de er til stede, og faller automatisk tilbake på innebygd flerspråklig eSpeak-NG-syntese.
