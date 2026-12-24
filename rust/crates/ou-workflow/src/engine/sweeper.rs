@@ -1,6 +1,7 @@
 //! `Workflow:TimeoutJobs` cursor-paginated stuck/zombie sweeper.
 
 use crate::engine::{BoxFuture, WorkflowStore};
+use crate::run_queue::run_log_time;
 use crate::types::{WorkflowError, WorkflowStatus, DEFAULT_WORKFLOW_TIMEOUT_MS};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -135,6 +136,7 @@ impl TimeoutJobsSweeper {
         log_line: &str,
         now: DateTime<Utc>,
     ) -> Result<usize, WorkflowError> {
+        let log_line = format!("{}: {log_line}", run_log_time(now));
         let mut count = 0usize;
         let mut cursor: Option<String> = None;
         let page_size = self.batch_size.max(1);
@@ -150,7 +152,7 @@ impl TimeoutJobsSweeper {
             let last_id = ids.last().cloned();
             for id in ids {
                 if store
-                    .mark_timed_out_atomic(&id, status, log_line, clear_resume_state, now)
+                    .mark_timed_out_atomic(&id, status, &log_line, clear_resume_state, now)
                     .await?
                 {
                     count += 1;
