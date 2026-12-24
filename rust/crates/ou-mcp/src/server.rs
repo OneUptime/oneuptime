@@ -43,7 +43,8 @@ use ou_security::{
     DEFAULT_REQUEST_BODY_BYTES,
 };
 use ou_wire::{
-    build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
+    build_error_response, is_valid_request_id, read_whole_numbers, ErrorField, ExceptionCode,
+    HEADER_REQUEST_ID,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -452,15 +453,17 @@ fn ceiling_of(limit: RequestBodyLimit, passed: JsonElementLimit) -> usize {
 
 /// The JSON in a body, read as Node's `express.json` reads it (strict): an empty body is `{}`,
 /// and a body whose top level is neither an object nor an array is refused like one that does
-/// not parse.
+/// not parse. A whole number is one however it is written: an assistant's `10.0` is 10.
 pub fn parse_json_body(body: &[u8]) -> Result<Value, BodyRefusal> {
     if body.is_empty() {
         return Ok(Value::Object(Map::new()));
     }
-    serde_json::from_slice::<Value>(body)
+    let mut value = serde_json::from_slice::<Value>(body)
         .ok()
         .filter(|v| v.is_object() || v.is_array())
-        .ok_or(BodyRefusal::InvalidJson)
+        .ok_or(BodyRefusal::InvalidJson)?;
+    read_whole_numbers(&mut value);
+    Ok(value)
 }
 
 fn is_initialize_body(body: &Value) -> bool {

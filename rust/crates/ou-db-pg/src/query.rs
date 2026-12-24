@@ -2811,16 +2811,16 @@ mod tests {
             ]
         );
         let mut b = ParamBinder::new();
-        let refused = |name: &str, kind: &str| {
-            bad::<String>(&format!("Invalid {kind} value for column '{name}'."))
-        };
         assert_eq!(
             bind_column_value(integer, &json!(true), &mut b),
-            refused(integer.name, "integer")
+            bad(&format!("{} must be a whole number.", integer.name))
         );
         assert_eq!(
             bind_column_value(decimal, &json!(true), &mut b),
-            refused(decimal.name, "numeric")
+            bad(&format!(
+                "Invalid numeric value for column '{}'.",
+                decimal.name
+            ))
         );
         Ok(())
     }

@@ -2,8 +2,9 @@
 //! the request id (`RequestId`), CORS (`CorsMiddleware`), the headers every
 //! answer carries (`setDefaultHeaders`: `X-Content-Type-Options`, and HSTS
 //! on an HTTPS installation's own address), `no-store` by default under
-//! `/api` (`NoStoreByDefault`), and the request body limit; and behind every
-//! route, the answer to a request none of them takes (`addDefaultRoutes`).
+//! `/api` (`NoStoreByDefault`), the request body limit, and the whole numbers of
+//! a program's body; and behind every route, the answer to a request none of
+//! them takes (`addDefaultRoutes`).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -30,6 +31,8 @@ use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 use self::PathSeg::{Lit, Param};
+
+mod whole_numbers;
 
 /// What `/api` answers carry when their route says nothing of caching
 /// (Node's `NO_STORE_BY_DEFAULT_HEADERS`).
@@ -130,6 +133,7 @@ pub fn is_never_pinned(hostname: &str) -> bool {
 /// metrics right after CORS, so a body refused as too large is counted too.
 pub fn wrap(router: Router, settings: &HttpSettings) -> Router {
     let settings = Arc::new(settings.clone());
+    let router = whole_numbers::are_read_by(router);
     let inner = router
         .layer(middleware::from_fn_with_state(
             Arc::clone(&settings),
