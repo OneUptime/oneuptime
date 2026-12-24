@@ -399,7 +399,6 @@ pub fn move_approvals_before_their_steps(steps: &[RunbookStep]) -> Vec<RunbookSt
                 script: String::new(),
                 payload: json!({ "description": APPROVAL_AFTER_LAST_STEP_DESCRIPTION }),
                 runner_id: None,
-                secret_variable_names: Vec::new(),
                 claim_timeout_ms: None,
                 timeout_in_ms: DEFAULT_STEP_TIMEOUT_MS,
                 continue_on_error: false,
@@ -457,8 +456,6 @@ pub struct RunbookStep {
     pub payload: Value,
     /// Target Runner ID (optional; `None` allows Global Runner for `JavaScript`).
     pub runner_id: Option<Uuid>,
-    /// Secret variable names referenced by this step (resolved ephemerally at claim time only).
-    pub secret_variable_names: Vec<String>,
     /// Optional claim timeout override (clamped to `1s..=1h`).
     pub claim_timeout_ms: Option<u64>,
     /// Step execution timeout in milliseconds.
@@ -550,12 +547,6 @@ impl Serialize for RunbookStep {
         if let Some(claim_timeout_ms) = self.claim_timeout_ms {
             config.remove("claimTimeoutMs");
             config.insert("claimTimeoutInMs".to_string(), json!(claim_timeout_ms));
-        }
-        if !self.secret_variable_names.is_empty() {
-            config.insert(
-                "secretVariableNames".to_string(),
-                json!(self.secret_variable_names),
-            );
         }
 
         if self.continue_on_error {
@@ -678,18 +669,6 @@ impl RunbookStep {
                     .and_then(parse_step_opt_runner_uuid)
             });
 
-        let secret_variable_names = obj
-            .get("secretVariableNames")
-            .or_else(|| config_obj.and_then(|c| c.get("secretVariableNames")))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-
         let claim_timeout_ms = obj
             .get("claimTimeoutMs")
             .and_then(parse_step_opt_u64)
@@ -730,7 +709,6 @@ impl RunbookStep {
             script,
             payload: Value::Object(payload_map),
             runner_id,
-            secret_variable_names,
             claim_timeout_ms,
             timeout_in_ms,
             continue_on_error,
@@ -989,28 +967,6 @@ pub struct StartRunbookRequest {
     pub triggered_by_user_id: Option<Uuid>,
 }
 
-/// Result of resolving ephemeral secrets at job claim time.
-#[derive(Clone, PartialEq, Eq)]
-pub struct ResolvedJobSecrets {
-    /// Script with `{{variables.<name>}}` substituted (only for `Runbook` origin on non-k8s runners).
-    pub script: String,
-    /// Payload with string values substituted.
-    pub payload: Value,
-    /// Raw resolved secret values (sent to Runner for redaction and held by Server for double-redaction).
-    pub secret_values: Vec<String>,
-}
-
-/// Resolved scripts, payloads, and secret values contain plaintext secrets and are never printed.
-impl std::fmt::Debug for ResolvedJobSecrets {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ResolvedJobSecrets")
-            .field("script_len", &self.script.len())
-            .field("has_payload", &!self.payload.is_null())
-            .field("secret_count", &self.secret_values.len())
-            .finish_non_exhaustive()
-    }
-}
-
 /// Summary returned by each recovery sweeper cron.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1110,8 +1066,6 @@ pub struct RunbookExecutionEngine {
     jobs: RwLock<HashMap<Uuid, RunnerJob>>,
     /// Project-scoped linked record ownership registry (`record_id -> project_id`) for incident/alert/maintenance verification.
     linked_record_projects: RwLock<HashMap<Uuid, Uuid>>,
-    /// Project-scoped secret variables (`(project_id, var_name) -> plaintext value`).
-    project_secrets: RwLock<HashMap<(Uuid, String), String>>,
     /// Stored `RunbookVariable` records (`variable_id -> record`) with scope & per-Runner ACLs.
     runbook_variables: RwLock<HashMap<Uuid, RunbookVariableRecord>>,
     /// Tells the audit log who starts a run, moves one along or cancels one. None where nobody set
@@ -1134,14 +1088,13 @@ pub struct RunbookExecutionEngine {
     pub worker_executor: Arc<dyn WorkerStepExecutor>,
 }
 
-/// Project secrets and secret-bearing state are summarized by counts only, never printed.
+/// Secret-bearing state is summarized by counts only, never printed.
 impl std::fmt::Debug for RunbookExecutionEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunbookExecutionEngine")
             .field("runbook_count", &self.runbooks.read().len())
             .field("execution_count", &self.executions.read().len())
             .field("job_count", &self.jobs.read().len())
-            .field("project_secret_count", &self.project_secrets.read().len())
             .field(
                 "runbook_variable_count",
                 &self.runbook_variables.read().len(),

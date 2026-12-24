@@ -3,6 +3,7 @@
 //! claim-time variable resolution & refusals, SSH / kubeconfig credential
 //! construction, encryption/decryption rotation, and output double-redaction.
 
+use super::private_record_runs_pg_tests::row;
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -28,6 +29,7 @@ use ou_runbook::{
     KUBECONFIG_CREDENTIAL_TYPE, REMOVED_CREDENTIAL_COMMAND_REFUSAL, SSH_CREDENTIAL_TYPE,
 };
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -238,7 +240,6 @@ fn prepare_job_variables_builds_ssh_and_kubeconfig_credentials_and_refuses_viola
             "script": "systemctl status postgres",
             "hostKey": pub_line,
         }),
-        secret_variable_names: Vec::new(),
         inputs: json!({}),
         trigger: None,
         timeout_in_ms: 30_000,
@@ -394,7 +395,6 @@ async fn a_step_whose_variables_come_to_too_much_is_not_run() -> TestResult {
             status: RunnerJobStatus::Claimed,
             script: named(times),
             payload: json!({}),
-            secret_variable_names: Vec::new(),
             inputs: json!({}),
             trigger: None,
             timeout_in_ms: 30_000,
@@ -528,7 +528,6 @@ async fn claim_next_job_fills_variables_builds_credentials_and_refuses_acl_viola
             "script": "echo restarting {{global.variables.HOST}}",
         }),
         runner_id: Some(allowed_runner),
-        secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 30_000,
         continue_on_error: false,
@@ -636,7 +635,6 @@ async fn claim_next_job_fills_variables_builds_credentials_and_refuses_acl_viola
             status: RunnerJobStatus::Pending,
             script: "return '{{global.variables.PRIVATE_TOKEN}}';".to_string(),
             payload: json!({}),
-            secret_variable_names: Vec::new(),
             inputs: json!({}),
             trigger: None,
             timeout_in_ms: 30_000,
@@ -689,7 +687,6 @@ async fn claim_next_job_fills_variables_builds_credentials_and_refuses_acl_viola
             status: RunnerJobStatus::Pending,
             script: String::new(),
             payload: json!({ "credentialId": Uuid::new_v4().to_string(), "script": "uptime" }),
-            secret_variable_names: Vec::new(),
             inputs: json!({}),
             trigger: None,
             timeout_in_ms: 30_000,
@@ -865,7 +862,6 @@ async fn live_pg_runbook_variable_store_encryption_rotation_and_claim_credential
             "kubeconfig": "{{global.variables.PROD_KUBECONFIG}}",
             "script": "kubectl get pods --token={{global.variables.ROTATED_TOKEN}}",
         }),
-        secret_variable_names: Vec::new(),
         inputs: json!({}),
         trigger: Some("Manual".to_string()),
         timeout_in_ms: 30_000,
@@ -1181,7 +1177,6 @@ async fn a_projects_own_runners_use_its_workflow_variables() -> TestResult {
         status: RunnerJobStatus::Pending,
         script: script.to_string(),
         payload: json!({ "script": script }),
-        secret_variable_names: Vec::new(),
         inputs: json!({}),
         trigger: Some("Manual".to_string()),
         timeout_in_ms: 30_000,
@@ -1204,5 +1199,217 @@ async fn a_projects_own_runners_use_its_workflow_variables() -> TestResult {
         store.load_secret_values_for_job(&job).await?,
         [password, token]
     );
+    Ok(())
+}
+
+/// A project that had runbook secrets before there were runbook variables. The old table still
+/// holds each as it was on the day of the upgrade, `<name> before`; its variable is what holds
+/// now, `<name> now`.
+struct UpgradedProject {
+    _database: ou_testkit::TestPgDatabase,
+    pool: PgPool,
+    store: Arc<PgRunbookStore>,
+    engine: Arc<RunbookExecutionEngine>,
+    router: Router,
+    id: Uuid,
+    own_runner: Uuid,
+    global_runner: Uuid,
+}
+
+impl UpgradedProject {
+    async fn new() -> Result<Option<Self>, Box<dyn std::error::Error>> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let encryption_secret = concat!("upgraded-", "project-", "secret");
+        let store =
+            Arc::new(PgRunbookStore::new(pool.clone()).with_encryption_secret(encryption_secret));
+        let server = PgRunbookServerState::with_store(
+            Arc::clone(&store),
+            Arc::new(DefaultWorkerStepExecutor::default()),
+            ServerSecurityConfig::default(),
+            None,
+            None,
+            "upgraded-project-test:",
+            Arc::new(ou_cache::LocalCacheBackend::new(64)),
+        );
+        let project = json!({ "name": "Acme", "slug": "acme", "useGlobalRunners": true });
+        let id = row(&pool, "Project", project).await?;
+        let [own_runner, another_runner, global_runner] = [(); 3].map(|()| Uuid::new_v4());
+        for runner in [own_runner, another_runner, global_runner] {
+            let is_global_runner = runner == global_runner;
+            store
+                .upsert_runner(&RegisteredRunner {
+                    id: runner,
+                    project_id: (!is_global_runner).then_some(id),
+                    key: format!("key-of-{runner}"),
+                    is_global_runner,
+                    is_kubernetes_agent: false,
+                    cluster_identifier: None,
+                    capabilities: RunnerCapabilitySet {
+                        can_run_runbooks: true,
+                        can_run_code_fix_tasks: false,
+                        can_run_ai_commands: false,
+                    },
+                    version: Some("18.8.0".to_string()),
+                    host_info: json!({}),
+                    takes_code_fixes: None,
+                    connection_status: RunnerConnectionStatus::Connected,
+                    last_alive: Some(Utc::now()),
+                    diagnostic_log_lines: Vec::new(),
+                })
+                .await?;
+        }
+        for (name, runner_ids, is_available_to_global_runners) in [
+            ("REPLACED", vec![own_runner], false),
+            ("DELETED", vec![own_runner], false),
+            ("OF_ANOTHER", vec![another_runner], false),
+            ("FOR_GLOBAL", Vec::new(), true),
+        ] {
+            let before = json!({
+                "projectId": id, "name": name, "isAvailableToGlobalRunners": false,
+                "secretValue": encrypt(&format!("{name} before"), encryption_secret),
+            });
+            row(&pool, "RunbookSecret", before).await?;
+            store
+                .upsert_runbook_variable(&RunbookVariableRecord {
+                    id: Uuid::new_v4(),
+                    project_id: id,
+                    runbook_id: None,
+                    name: name.to_string(),
+                    is_secret: true,
+                    value: None,
+                    secret_value: Some(format!("{name} now")),
+                    is_available_to_global_runners,
+                    allow_all_project_runners: false,
+                    runner_ids,
+                })
+                .await?;
+        }
+        sqlx::query(r#"UPDATE "RunbookVariable" SET "deletedAt" = NOW() WHERE "name" = 'DELETED'"#)
+            .execute(&pool)
+            .await?;
+        Ok(Some(Self {
+            _database: database,
+            engine: server.engine(),
+            router: server.router(),
+            pool,
+            store,
+            id,
+            own_runner,
+            global_runner,
+        }))
+    }
+
+    /// Runs a runbook of one step, saved with `config` for `runner`, which then asks for a job:
+    /// the job it is handed, and why the step failed if it did.
+    async fn run_on(
+        &self,
+        runner: Uuid,
+        mut config: Value,
+    ) -> Result<(Value, Option<String>), Box<dyn std::error::Error>> {
+        config["agentId"] = json!(runner);
+        let step_type = match runner == self.global_runner {
+            true => "JavaScript",
+            false => "Bash",
+        };
+        let runbook = json!({
+            "projectId": self.id, "name": "Rotate", "slug": Uuid::new_v4(), "isEnabled": true,
+            "steps": [
+                { "id": "use", "title": "Use", "type": step_type, "order": 1, "config": config },
+            ],
+        });
+        let runbook_id = row(&self.pool, "Runbook", runbook).await?;
+        let runbook = self.store.get_runbook(runbook_id).await?;
+        self.engine.upsert_runbook(runbook.ok_or("no runbook")?);
+        let request = StartRunbookRequest {
+            runbook_id,
+            project_id: self.id,
+            trigger_type: RunbookTriggerType::Manual,
+            trigger_details: None,
+            inputs_body: None,
+            raw_body_len: None,
+            incident_id: None,
+            alert_id: None,
+            scheduled_maintenance_id: None,
+            triggered_by_user_id: None,
+        };
+        let run = self.engine.start_execution(request, Utc::now()).await?.id;
+        self.engine.run_execution(run, Utc::now()).await?;
+        let ask = json!({ "agentId": runner, "agentKey": format!("key-of-{runner}") });
+        let (status, answer) =
+            post_json(&self.router, "/runner-ingest/claim-next-job", &[], ask).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let run = self.engine.run_execution(run, Utc::now()).await?;
+        let failed_with = run.step_executions[0].error_message.clone();
+        Ok((answer["job"].clone(), failed_with))
+    }
+}
+
+/// Runbook secrets became secret runbook variables. A step that names one, in the old spelling
+/// too, gets what the variable is now, on a Runner that the variable is for.
+#[tokio::test]
+async fn an_old_runbook_secret_is_what_its_variable_is_now() -> TestResult {
+    let Some(project) = UpgradedProject::new().await? else {
+        return Ok(());
+    };
+    let (own, global) = (project.own_runner, project.global_runner);
+    for (runner, name, refused_with) in [
+        (own, "REPLACED", None),
+        (own, "DELETED", Some("there is no global variable named")),
+        (
+            own,
+            "OF_ANOTHER",
+            Some("this Runner may not use the secret"),
+        ),
+        (global, "FOR_GLOBAL", None),
+        // The project's own Runner had it a moment ago.
+        (
+            global,
+            "REPLACED",
+            Some("global Runners may not use the secret"),
+        ),
+    ] {
+        for spelling in ["global.variables", "runbookSecrets"] {
+            let script = format!("use {{{{{spelling}.{name}}}}}");
+            let (job, failed_with) = project.run_on(runner, json!({ "script": script })).await?;
+            let Some(refusal) = refused_with else {
+                let value = format!("{name} now");
+                assert_eq!(job["script"], json!(format!("use {value}")), "{script}");
+                assert_eq!(job["secretValues"], json!([value]), "{script}");
+                assert_eq!(failed_with, None, "{script}");
+                continue;
+            };
+            assert_eq!(job, Value::Null, "{script}");
+            let failed_with = failed_with.ok_or("the step did not fail")?;
+            assert!(
+                failed_with.contains(&format!("{refusal} \"{name}\"")),
+                "{script}: {failed_with}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Braces that name no variable stay in a step as it was saved, whatever else is saved with it.
+/// No secret comes along: not to the project's own Runner, and not to a global one after it.
+#[tokio::test]
+async fn a_step_gets_a_secret_only_by_naming_its_variable() -> TestResult {
+    let Some(project) = UpgradedProject::new().await? else {
+        return Ok(());
+    };
+    let names = ["REPLACED", "DELETED", "OF_ANOTHER", "FOR_GLOBAL"];
+    let script = names
+        .map(|name| format!("use {{{{variables.{name}}}}}"))
+        .join("; ");
+    for runner in [project.own_runner, project.global_runner] {
+        let config = json!({ "script": script, "secretVariableNames": names });
+        let (job, failed_with) = project.run_on(runner, config).await?;
+        assert_eq!(job["script"], json!(script));
+        assert_eq!(job["secretValues"], json!([]));
+        assert!(!job.to_string().contains(" before"), "{job}");
+        assert_eq!(failed_with, None);
+    }
     Ok(())
 }

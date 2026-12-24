@@ -60,17 +60,17 @@ impl RunbookExecutionEngine {
     }
 
     /// Atomically claims the next eligible `Pending` `RunnerJob` (`FOR UPDATE SKIP LOCKED`
-    /// semantics) for a Runner, setting a 30s lease (`JOB_LEASE_MS`), checking
-    /// `AiCommandKillSwitch`, and resolving ephemeral runbook secrets ONLY at claim time.
+    /// semantics) for a Runner, setting a 30s lease (`JOB_LEASE_MS`) and checking
+    /// `AiCommandKillSwitch`. The job names its variables as its step does: the claim route
+    /// fills them in, once each variable's own Runners were asked (`prepare_job_variables`).
     pub fn claim_next_runner_job(
         &self,
         runner_id: Uuid,
         is_global_runner: bool,
-        is_kubernetes_agent: bool,
         allowed_origins: &[RunnerJobOrigin],
         allowed_step_types: &[RunbookStepType],
         now: DateTime<Utc>,
-    ) -> Option<(RunnerJob, ResolvedJobSecrets)> {
+    ) -> Option<RunnerJob> {
         let mut guard = self.jobs.write();
 
         // Pick oldest Pending job matching targeting, origin and step type.
@@ -110,10 +110,7 @@ impl RunbookExecutionEngine {
             job.claimed_at = Some(now);
             job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
             self.job_claimers.write().insert(job.job_id, runner_id);
-
-            let resolved = self.resolve_secrets_for_claim(job, is_kubernetes_agent);
-            job.resolved_secret_values = resolved.secret_values.clone();
-            return Some((job.clone(), resolved));
+            return Some(job.clone());
         }
 
         None
@@ -197,57 +194,6 @@ impl RunbookExecutionEngine {
             AI_COMMANDS_OFF_CLAIM_MESSAGE.to_string(),
         ));
         true
-    }
-
-    /// Resolves ephemeral runbook secrets ONLY at claim time.
-    ///
-    /// CRITICAL SECURITY INVARIANT:
-    /// - NEVER resolves project secrets for `AiRemediation` or `AiInvestigation` origin jobs.
-    /// - NEVER resolves project secrets for `is_kubernetes_agent == true` runners.
-    pub fn resolve_secrets_for_claim(
-        &self,
-        job: &RunnerJob,
-        is_kubernetes_agent: bool,
-    ) -> ResolvedJobSecrets {
-        if job.origin.is_ai_origin() || is_kubernetes_agent || job.secret_variable_names.is_empty()
-        {
-            return ResolvedJobSecrets {
-                script: job.script.clone(),
-                payload: job.payload.clone(),
-                secret_values: Vec::new(),
-            };
-        }
-
-        // Not yet Node's (RunbookJobVariables): its variables are written
-        // `{{global.variables.X}}` / `{{local.variables.X}}`, and a step that
-        // names one it may not have is failed at claim, not handed over
-        // with the placeholder left in.
-        let secrets_map = self.project_secrets.read();
-        let mut resolved_pairs: Vec<(String, String)> = Vec::new();
-        for name in &job.secret_variable_names {
-            if let Some(val) = secrets_map.get(&(job.project_id, name.clone())) {
-                resolved_pairs.push((name.clone(), val.clone()));
-            }
-        }
-        drop(secrets_map);
-
-        let mut script = job.script.clone();
-        let mut payload = job.payload.clone();
-        let mut secret_values = Vec::new();
-        for (name, val) in resolved_pairs {
-            let needle = format!("{{{{variables.{name}}}}}");
-            script = script.replace(&needle, &val);
-            substitute_json_strings(&mut payload, &needle, &val);
-            if !val.is_empty() {
-                secret_values.push(val);
-            }
-        }
-
-        ResolvedJobSecrets {
-            script,
-            payload,
-            secret_values,
-        }
     }
 
     /// Renews a claimed/running job's 30s lease.
@@ -673,27 +619,6 @@ pub(super) fn failure_reason(exec: &RunbookExecution) -> Option<String> {
                 state.error_message.as_deref().unwrap_or("unknown error")
             ))
         })
-}
-
-pub(super) fn substitute_json_strings(val: &mut Value, needle: &str, replacement: &str) {
-    match val {
-        Value::String(s) => {
-            if s.contains(needle) {
-                *s = s.replace(needle, replacement);
-            }
-        }
-        Value::Array(arr) => {
-            for item in arr {
-                substitute_json_strings(item, needle, replacement);
-            }
-        }
-        Value::Object(map) => {
-            for v in map.values_mut() {
-                substitute_json_strings(v, needle, replacement);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
 }
 
 /// Node's `RunnerJobService.toStorableText`: a NUL a Runner reports (a

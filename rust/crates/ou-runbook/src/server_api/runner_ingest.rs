@@ -4,8 +4,7 @@ use super::*;
 use crate::agent_identity::kept_version;
 use crate::ai_output::ResourceCommand;
 use crate::engine::{
-    ResolvedJobSecrets, RunnerConnectionStatus, AI_COMMANDS_OFF_CLAIM_MESSAGE,
-    AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE,
+    RunnerConnectionStatus, AI_COMMANDS_OFF_CLAIM_MESSAGE, AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE,
 };
 use crate::governance::{
     redact_secret_values, RunbookStepType, RunnerJob, RunnerJobOrigin, RunnerJobResult,
@@ -801,31 +800,6 @@ pub(super) async fn fail_claimed_job(
         .await;
 }
 
-/// Loads `"RunbookSecret"` values from PostgreSQL into `engine` before resolving secrets
-/// for a `Runbook`-origin job on a non-Kubernetes-agent Runner.
-pub(super) async fn hydrate_job_secrets_from_pg(
-    state: &RunbookServerState,
-    job: &RunnerJob,
-    is_global_runner: bool,
-    is_kubernetes_agent: bool,
-) -> ResolvedJobSecrets {
-    if !job.origin.is_ai_origin() && !is_kubernetes_agent && !job.secret_variable_names.is_empty() {
-        if let Some(ref store) = state.pg_store {
-            if let Ok(secrets) = store
-                .load_project_secrets(job.project_id, &job.secret_variable_names, is_global_runner)
-                .await
-            {
-                for (name, val) in secrets {
-                    state.engine.set_project_secret(job.project_id, name, val);
-                }
-            }
-        }
-    }
-    state
-        .engine
-        .resolve_secrets_for_claim(job, is_kubernetes_agent)
-}
-
 /// Reads `waitSeconds` from a `claim-next-job` request body, floored and clamped to
 /// `0..=MAX_AGENT_CLAIM_WAIT_SECONDS` (`AgentClaimLongPoll.readWaitSeconds`).
 pub(super) fn read_claim_wait_seconds(body: &Value) -> u64 {
@@ -865,77 +839,67 @@ async fn poll_next_runner_job(
     allowed_origins: &[RunnerJobOrigin],
     allowed_step_types: &[RunbookStepType],
     wait_seconds: u64,
-) -> Result<Option<(RunnerJob, ResolvedJobSecrets)>, Response> {
+) -> Result<Option<RunnerJob>, Response> {
     let waited = wait_seconds > 0;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_seconds);
     loop {
         let now = Utc::now();
-        let attempt: Option<(RunnerJob, ResolvedJobSecrets)> =
-            if let Some(ref store) = state.pg_store {
-                let mut selected = None;
-                for _ in 0..8 {
-                    match store
-                        .claim_next_runner_job(
-                            runner.id,
-                            runner.project_id,
-                            runner.is_global_runner,
-                            allowed_origins,
-                            allowed_step_types,
-                            now,
-                        )
-                        .await
-                    {
-                        Ok(Some(mut job)) => {
-                            let refusal = state.ai_command_claim_refusal(&job, runner.id).await?;
-                            if let Some(refusal) = refusal {
-                                fail_claimed_job(
-                                    state,
-                                    &job,
-                                    runner.id,
-                                    &runner.key,
-                                    refusal.to_string(),
-                                    now,
-                                )
-                                .await;
-                                continue;
-                            }
-                            let resolved = hydrate_job_secrets_from_pg(
+        let attempt: Option<RunnerJob> = if let Some(ref store) = state.pg_store {
+            let mut selected = None;
+            for _ in 0..8 {
+                match store
+                    .claim_next_runner_job(
+                        runner.id,
+                        runner.project_id,
+                        runner.is_global_runner,
+                        allowed_origins,
+                        allowed_step_types,
+                        now,
+                    )
+                    .await
+                {
+                    Ok(Some(job)) => {
+                        let refusal = state.ai_command_claim_refusal(&job, runner.id).await?;
+                        if let Some(refusal) = refusal {
+                            fail_claimed_job(
                                 state,
                                 &job,
-                                runner.is_global_runner,
-                                runner.is_kubernetes_agent,
+                                runner.id,
+                                &runner.key,
+                                refusal.to_string(),
+                                now,
                             )
                             .await;
-                            job.resolved_secret_values = resolved.secret_values.clone();
-                            state.engine.keep_claimed_job(job.clone(), now);
-                            selected = Some((job, resolved));
-                            break;
+                            continue;
                         }
-                        Ok(None) => break,
-                        Err(err) => {
-                            tracing::error!(
-                                runner_id = %runner.id,
-                                error = %err,
-                                "failed to claim next runner job from PostgreSQL"
-                            );
-                            return Err(json_error(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                "Failed to claim next runner job.",
-                            ));
-                        }
+                        state.engine.keep_claimed_job(job.clone(), now);
+                        selected = Some(job);
+                        break;
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::error!(
+                            runner_id = %runner.id,
+                            error = %err,
+                            "failed to claim next runner job from PostgreSQL"
+                        );
+                        return Err(json_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to claim next runner job.",
+                        ));
                     }
                 }
-                selected
-            } else {
-                state.engine.claim_next_runner_job(
-                    runner.id,
-                    runner.is_global_runner,
-                    runner.is_kubernetes_agent,
-                    allowed_origins,
-                    allowed_step_types,
-                    now,
-                )
-            };
+            }
+            selected
+        } else {
+            state.engine.claim_next_runner_job(
+                runner.id,
+                runner.is_global_runner,
+                allowed_origins,
+                allowed_step_types,
+                now,
+            )
+        };
 
         if attempt.is_some() {
             return Ok(attempt);
@@ -1013,11 +977,7 @@ async fn prepare_claimed_job_variables(
         }
     };
 
-    let mut job_for_prep = job.clone();
-    job_for_prep.script = prepared.script.clone();
-    job_for_prep.payload = prepared.payload.clone();
-
-    match prepare_job_variables(&job_for_prep, job.project_id, runbook_id, access, &records) {
+    match prepare_job_variables(job, job.project_id, runbook_id, access, &records) {
         PreparedJobVariables::Refused { refusal } => {
             fail_claimed_job(state, job, runner.id, &runner.key, refusal, Utc::now()).await;
             Err((StatusCode::OK, Json(json!({ "job": null }))).into_response())
@@ -1152,7 +1112,7 @@ pub(super) async fn handle_runner_claim_next_job(
         Err(resp) => return resp,
     };
 
-    let Some((job, resolved)) = claimed else {
+    let Some(job) = claimed else {
         return empty_claim_response(waited);
     };
 
@@ -1190,10 +1150,10 @@ pub(super) async fn handle_runner_claim_next_job(
     }
 
     let mut prepared = PreparedClaimPayload {
-        script: resolved.script,
-        payload: resolved.payload,
+        script: job.script.clone(),
+        payload: job.payload.clone(),
         credential: None,
-        secret_values: resolved.secret_values,
+        secret_values: Vec::new(),
     };
     if let Err(resp) = prepare_claimed_job_variables(&state, &runner, &job, &mut prepared).await {
         return resp;

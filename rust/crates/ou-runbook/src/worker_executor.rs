@@ -173,7 +173,6 @@ mod tests {
                 script: String::new(),
                 payload: json!({}),
                 runner_id: None,
-                secret_variable_names: Vec::new(),
                 claim_timeout_ms: Some(5_000),
                 timeout_in_ms: 10_000,
                 continue_on_error: false,
