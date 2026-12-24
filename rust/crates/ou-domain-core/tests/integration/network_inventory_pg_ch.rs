@@ -1234,8 +1234,16 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
         format!("/{root_site_id}/")
     );
 
+    let floor: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkSiteType" ("_id", "version", "projectId", "name", "slug")
+           VALUES (gen_random_uuid(), 1, $1, 'Floor', 'floor') RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
     let mut child_data = serde_json::Map::new();
     child_data.insert("projectId".into(), json!(project_id));
+    child_data.insert("networkSiteTypeId".into(), json!(floor));
     child_data.insert("name".into(), json!("DC1 Floor 1"));
     child_data.insert("slug".into(), json!(format!("dc1-{}", Uuid::new_v4())));
     child_data.insert("parentSiteId".into(), json!(root_site_id));
