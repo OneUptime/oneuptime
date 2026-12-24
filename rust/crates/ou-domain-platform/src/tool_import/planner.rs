@@ -10,6 +10,7 @@
 use super::monitors::{
     is_probed, monitor_match_key, monitor_problem, to_monitoring_interval, MonitorProblem,
 };
+use super::policy_waits::{note_first_wait, noted_first_wait, StepWaits};
 use super::schedule_rules::{
     existing_part, group_rotations_into_schedules, group_source_id_key, is_group_source_id_of,
     parts_with_rotations, planned_parts, resolve_imported_timezone, SchedulePart,
@@ -17,9 +18,9 @@ use super::schedule_rules::{
 use super::types::{
     item_key, note, note_with, ImportedIncidentCustomField, ImportedIncidentRole,
     ImportedIncidentRoleKind, ImportedIncidentState, ImportedIncidentStateKind, ImportedMonitor,
-    ImportedPerson, ImportedPolicy, ImportedSchedule, ImportedService, ImportedStatusPage,
-    ImportedStatusPageSubscriber, ImportedTeam, NoteCode, NoteValue, ToolImportAction,
-    ToolImportInviteTeam, ToolImportItemSummary, ToolImportNote, ToolImportPlan,
+    ImportedPerson, ImportedPolicy, ImportedPolicyLevel, ImportedSchedule, ImportedService,
+    ImportedStatusPage, ImportedStatusPageSubscriber, ImportedTeam, NoteCode, NoteValue,
+    ToolImportAction, ToolImportInviteTeam, ToolImportItemSummary, ToolImportNote, ToolImportPlan,
     ToolImportPlanItem, ToolImportResourceKind as Kind, ToolImportSnapshot, TOOL_IMPORT_MAX_ITEMS,
 };
 use serde_json::Value;
@@ -337,8 +338,9 @@ impl PlanBuilder<'_> {
                 }
             }
             Kind::OnCallPolicy => {
+                let coming = self.keys_that_come_over();
                 for policy in &snapshot.policies {
-                    self.plan_policy(policy);
+                    self.plan_policy(policy, &coming);
                 }
             }
             Kind::Monitor => self.plan_monitors(&snapshot.monitors),
@@ -1099,7 +1101,17 @@ impl PlanBuilder<'_> {
         )
     }
 
-    fn plan_policy(&mut self, policy: &ImportedPolicy) {
+    /// The keys of the items planned so far that are not left out.
+    fn keys_that_come_over(&self) -> HashSet<String> {
+        self.items
+            .iter()
+            .filter(|item| item.action != ToolImportAction::Skip)
+            .map(|item| item.key.clone())
+            .collect()
+    }
+
+    /// `coming`: the keys of the people, teams and schedules that come over.
+    fn plan_policy(&mut self, policy: &ImportedPolicy, coming: &HashSet<String>) {
         let mut notes = policy.notes.clone();
         let names_nobody = policy.levels.iter().all(|level| {
             level.person_source_ids.is_empty()
@@ -1138,27 +1150,22 @@ impl PlanBuilder<'_> {
         if self.access.is_limited_to_one_level_per_policy && policy.levels.len() > 1 {
             notes.push(note(NoteCode::PolicyFreePlanOneLevel));
         }
-        let mut references = Vec::new();
-        for level in &policy.levels {
-            references.extend(
-                level
-                    .person_source_ids
-                    .iter()
-                    .map(|id| item_key(Kind::Person, id)),
-            );
-            references.extend(
-                level
-                    .team_source_ids
-                    .iter()
-                    .map(|id| item_key(Kind::Team, id)),
-            );
-            references.extend(
-                level
-                    .schedule_source_ids
-                    .iter()
-                    .map(|id| item_key(Kind::OnCallSchedule, id)),
-            );
+        let targets: Vec<Vec<String>> = policy.levels.iter().map(target_keys).collect();
+        let steps: Vec<(f64, bool)> = policy
+            .levels
+            .iter()
+            .zip(&targets)
+            .map(|(level, keys)| {
+                let pages_somebody = keys.iter().any(|key| coming.contains(key));
+                (level.escalate_after_minutes, pages_somebody)
+            })
+            .collect();
+        if steps.iter().any(|(_, pages_somebody)| *pages_somebody) {
+            let waits = StepWaits::new(&steps, policy.repeat_times > 0);
+            let minutes = noted_first_wait(&notes) + waits.before_first;
+            note_first_wait(&mut notes, minutes);
         }
+        let mut references: Vec<String> = targets.into_iter().flatten().collect();
         references.extend(
             policy
                 .owner_team_source_ids
@@ -1291,13 +1298,23 @@ impl PlanBuilder<'_> {
     }
 }
 
+/// The keys of the items a level pages.
+fn target_keys(level: &ImportedPolicyLevel) -> Vec<String> {
+    let people = level.person_source_ids.iter();
+    let teams = level.team_source_ids.iter();
+    let schedules = level.schedule_source_ids.iter();
+    (people.map(|id| item_key(Kind::Person, id)))
+        .chain(teams.map(|id| item_key(Kind::Team, id)))
+        .chain(schedules.map(|id| item_key(Kind::OnCallSchedule, id)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tool_import::types::{
-        ImportedIncidentSeverity, ImportedPolicyLevel, ImportedRestriction, ImportedRotation,
-        ImportedStatusPageGroup, ImportedStatusPageResource, ImportedWeeklyWindow,
-        ToolImportSource,
+        ImportedIncidentSeverity, ImportedRestriction, ImportedRotation, ImportedStatusPageGroup,
+        ImportedStatusPageResource, ImportedWeeklyWindow, ToolImportSource,
     };
     use std::collections::BTreeMap;
 
@@ -2471,5 +2488,45 @@ mod tests {
             said(&[&["r-weekend"]], &state),
             vec![also_pages("Weekend", "Platform")]
         );
+    }
+
+    #[test]
+    fn a_policy_says_how_long_its_first_page_waits_in_the_tool() {
+        let mut state = ProjectState::default();
+        state
+            .member_user_ids_by_email
+            .insert("ann@example.com".into(), "user-ann".into());
+        let said = |first_wait: f64, steps: &[(f64, &[&str])]| {
+            let mut snapshot = snapshot();
+            let policy = &mut snapshot.policies[0];
+            note_first_wait(&mut policy.notes, first_wait);
+            policy.levels = steps
+                .iter()
+                .map(|(minutes, people)| ImportedPolicyLevel {
+                    escalate_after_minutes: *minutes,
+                    person_source_ids: people.iter().map(|id| (*id).to_string()).collect(),
+                    team_source_ids: Vec::new(),
+                    schedule_source_ids: Vec::new(),
+                    rotation_keys_by_schedule: BTreeMap::new(),
+                })
+                .collect();
+            let plan = build_plan(&snapshot, &state, &Access::default());
+            found(&plan, Kind::OnCallPolicy, "p1").notes.clone()
+        };
+        let waits = |minutes: f64| {
+            let minutes = [("minutes", NoteValue::from(minutes))];
+            vec![note_with(NoteCode::PolicyFirstStepWaits, minutes)]
+        };
+        assert_eq!(said(0.0, &[(5.0, &["u1"]), (10.0, &[])]), Vec::new());
+        // Nobody is on the first step, and the person of the second has no address.
+        assert_eq!(
+            said(0.0, &[(5.0, &[]), (10.0, &["u2"]), (3.0, &["u1"])]),
+            waits(15.0)
+        );
+        // Beside what the tool waits before its first step.
+        assert_eq!(said(2.0, &[(5.0, &[]), (3.0, &["u1"])]), waits(7.0));
+        assert_eq!(said(2.0, &[(3.0, &["u1"])]), waits(2.0));
+        // With nobody to page there is no first page.
+        assert_eq!(said(0.0, &[(5.0, &["u2"]), (3.0, &["u2"])]), Vec::new());
     }
 }
