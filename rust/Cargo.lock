@@ -2986,6 +2986,7 @@ version = "18.8.0"
 dependencies = [
  "ou-cli",
  "ou-config",
+ "ou-runtime",
  "tokio",
 ]
 
@@ -3264,6 +3265,7 @@ dependencies = [
  "ou-mcp",
  "ou-model-hooks",
  "ou-runbook",
+ "ou-runtime",
  "ou-testkit",
  "parking_lot",
  "regex-automata",

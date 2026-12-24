@@ -1011,6 +1011,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_database_with_an_authority_of_its_own_is_reached() -> Result<(), TestError> {
+        ou_runtime::choose_tls_cryptography();
         let ca = TestCa::new("Database CA")?;
         let tls = ca.server_config(&["127.0.0.1"])?;
         let database = TlsDatabase::start(DatabaseProtocol::Postgres, tls).await?;

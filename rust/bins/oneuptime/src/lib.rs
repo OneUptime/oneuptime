@@ -19,7 +19,7 @@ use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
 use ou_runtime::requests::AtWork;
 use ou_runtime::{
-    init_tracing_on, open_files, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
+    init_tracing_on, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
     ShutdownController, ShutdownSignal, StartupGate,
 };
 use std::ffi::OsString;
@@ -1454,8 +1454,7 @@ where
 /// environment) the server decides its edition.
 #[tokio::main]
 pub async fn run(enterprise: Enterprise) -> ExitCode {
-    faults::stop_on_panic();
-    open_files::raise_limit();
+    ou_runtime::start_program();
     if let Some(code) = ops::run_ops_command(std::env::args_os().collect()).await {
         return ExitCode::from(code);
     }

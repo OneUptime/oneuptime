@@ -64,8 +64,8 @@ pub fn fault_counts() -> FaultCounts {
 }
 
 /// Makes a panic anywhere in this process end it at once, by `SIGABRT`, once its message is
-/// written to standard error: the first thing a program that runs on does. Its supervisor
-/// starts it again. A server then calls [`keep_running`].
+/// written to standard error: the first thing a program does ([`crate::start_program`]). Its
+/// supervisor starts it again. A server then calls [`keep_running`].
 pub fn stop_on_panic() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {

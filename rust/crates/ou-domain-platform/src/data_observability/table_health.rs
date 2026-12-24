@@ -1504,6 +1504,7 @@ mod tests {
     #[tokio::test]
     async fn a_connection_that_checks_the_authority_alone_reads_the_database(
     ) -> Result<(), TestError> {
+        ou_runtime::choose_tls_cryptography();
         let ca = TestCa::new("Database CA")?;
         let trusted = ca.pem_file()?;
         let mut approved = ApprovedHosts::default();

@@ -37,6 +37,7 @@ async fn errors_of(engine: &str, url: &str) -> Result<Vec<String>, TestError> {
 #[tokio::test]
 async fn a_connection_that_checks_the_authority_alone_reads_the_database() -> Result<(), TestError>
 {
+    ou_runtime::choose_tls_cryptography();
     let ca = TestCa::new("Database CA")?;
     let (trusted, another) = (ca.pem_file()?, TestCa::new("Another CA")?.pem_file()?);
     for (engine, scheme, protocol, mode) in [
