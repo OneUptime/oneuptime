@@ -974,7 +974,7 @@ pub async fn post_remediation_feed_with_feeds(
 
     let db = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     let record = WorkspaceRecord::new(project_id.to_string(), event_type, record_id.to_string());
     let mut entry = RecordEntry::new(feed_event, markdown.to_string())

@@ -220,7 +220,7 @@ async fn find_budget(
         .ok_or_else(|| DomainError::Internal("CloudBudget missing from Schema-IR".to_string()))?;
     let store = PgService::new(
         Arc::new(SqlxPgExecutor::new(state.pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     let mut query = Map::new();
     query.insert("_id".to_string(), json!(budget_id));

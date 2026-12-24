@@ -1221,7 +1221,7 @@ impl NewResourceRules {
             Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)),
             ou_db_pg::PgServiceConfig {
                 hooks,
-                ..ou_db_pg::PgServiceConfig::default()
+                ..ou_db_pg::PgServiceConfig::without_key()
             },
         );
         Self::new(Arc::new(service), dashboard_url)

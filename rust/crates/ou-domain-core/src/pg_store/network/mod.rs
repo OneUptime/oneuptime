@@ -780,7 +780,7 @@ impl NetworkInventoryStore for PgCoreStore {
         let enriched = enrich_props_for_project(self.pool(), props, project_id).await?;
         let pg_service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool().clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let mut query = Map::new();
         query.insert("_id".to_string(), Value::String(cid.to_string()));
@@ -1087,7 +1087,7 @@ impl NetworkInventoryStore for PgCoreStore {
         let enriched = enrich_props_for_project(self.pool(), props, project_id).await?;
         let pg_service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool().clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let mut query = Map::new();
         query.insert("_id".to_string(), Value::String(rid.to_string()));

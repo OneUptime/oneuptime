@@ -104,7 +104,8 @@ pub type PgRow = Map<String, Value>;
 /// Configuration for `PgService`.
 #[derive(Clone)]
 pub struct PgServiceConfig {
-    /// Active encryption secret (`ENCRYPTION_SECRET`) for encrypted/hashed columns.
+    /// Active encryption secret (`ENCRYPTION_SECRET`) for encrypted/hashed columns. Empty where
+    /// the service has none ([`Self::without_key`]).
     pub encryption_secret: String,
     /// Optional previous encryption secret during key rotation.
     pub previous_encryption_secret: Option<String>,
@@ -137,10 +138,25 @@ impl std::fmt::Debug for PgServiceConfig {
     }
 }
 
+/// For tests: their key opens nothing a server stored. A service of the server's own starts from
+/// [`PgServiceConfig::without_key`].
+#[cfg(any(test, feature = "testkit"))]
 impl Default for PgServiceConfig {
     fn default() -> Self {
         Self {
             encryption_secret: "oneuptime-test-encryption-secret-key".to_string(),
+            ..Self::without_key()
+        }
+    }
+}
+
+impl PgServiceConfig {
+    /// A service with no hooks, no emitters and no key, for the tables and columns that are kept
+    /// as they are written. A column that is kept encrypted or hashed is refused: whoever reads
+    /// or writes one names the server's `encryption_secret`.
+    pub fn without_key() -> Self {
+        Self {
+            encryption_secret: String::new(),
             previous_encryption_secret: None,
             rbac: RbacEngine::new(),
             replica_router: Arc::new(ReadReplicaRouter::new(false)),
@@ -584,6 +600,19 @@ impl PgService {
         self.hooks.get(table_name).map(AsRef::as_ref)
     }
 
+    /// The key `column` of `table` is kept encrypted or hashed with. A service without one
+    /// ([`PgServiceConfig::without_key`]) would keep what nobody can read again, and hand its
+    /// reader the cipher for the value: it is refused instead.
+    fn key_of(&self, table: &PgTableDescriptor, column: &str) -> Result<&str, DbError> {
+        match self.config.encryption_secret.as_str() {
+            "" => Err(database_error(format!(
+                "{}.{column} is kept encrypted or hashed, and this service has no key.",
+                table.table_name
+            ))),
+            key => Ok(key),
+        }
+    }
+
     fn protect_write_columns(
         &self,
         table: &PgTableDescriptor,
@@ -642,7 +671,7 @@ impl PgService {
                 let stored = encrypt_json(
                     &val,
                     encrypted_fields(table.table_name, col.name),
-                    &self.config.encryption_secret,
+                    self.key_of(table, col.name)?,
                 );
                 row.insert(col.name.to_string(), stored);
                 continue;
@@ -686,14 +715,14 @@ impl PgService {
                     if normalized.is_empty() {
                         row.insert(hash_col.to_string(), Value::Null);
                     } else {
-                        let hash = legacy_hash_bare(&normalized, &self.config.encryption_secret);
+                        let hash = legacy_hash_bare(&normalized, self.key_of(table, col.name)?);
                         row.insert(hash_col.to_string(), Value::String(hash));
                     }
                 }
             }
 
             if col.encrypted && !raw_str.starts_with(ENCRYPTED_VALUE_PREFIX) {
-                let cipher = encrypt(raw_str, &self.config.encryption_secret);
+                let cipher = encrypt(raw_str, self.key_of(table, col.name)?);
                 row.insert(col.name.to_string(), Value::String(cipher));
             } else if col.hashed && !raw_str.starts_with("scrypt$") {
                 // Hashed with the column's own salt column, as Node's `hashSaltColumn` names it
@@ -708,14 +737,30 @@ impl PgService {
                         .map(ToString::to_string)
                         .unwrap_or_else(generate_password_salt);
                     row.insert(salt_column, Value::String(salt.clone()));
-                    hash_password(raw_str, &salt, &self.config.encryption_secret)
+                    hash_password(raw_str, &salt, self.key_of(table, col.name)?)
                         .map_err(database_error)?
                 } else {
-                    legacy_hash_bare(raw_str, &self.config.encryption_secret)
+                    legacy_hash_bare(raw_str, self.key_of(table, col.name)?)
                 };
                 row.insert(col.name.to_string(), Value::String(hashed));
             }
         }
+        Ok(())
+    }
+
+    /// Decrypts `row` for whoever reads it. Refused where the key is missing.
+    fn decrypt_for_reader(
+        &self,
+        table: &PgTableDescriptor,
+        row: &mut PgRow,
+    ) -> Result<(), DbError> {
+        let is_set = |value: &Value| !value.is_null() && value.as_str() != Some("");
+        for column in table.columns().iter().filter(|column| column.encrypted) {
+            if row.get(column.name).is_some_and(is_set) {
+                self.key_of(table, column.name)?;
+            }
+        }
+        self.decrypt_row(table, row);
         Ok(())
     }
 

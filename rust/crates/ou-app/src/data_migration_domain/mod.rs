@@ -96,7 +96,7 @@ impl AppDomainDataMigrationRunner {
                 encryption_secret: encryption_secret.clone(),
                 previous_encryption_secret: previous_encryption_secret.clone(),
                 hooks,
-                ..PgServiceConfig::default()
+                ..PgServiceConfig::without_key()
             },
         ));
 

@@ -74,7 +74,7 @@ fn no_runs() -> DbError {
 impl LinkedRecords {
     pub(crate) fn new(pool: PgPool) -> Self {
         let executor = Arc::new(SqlxPgExecutor::new(pool, None));
-        Self(PgService::new(executor, PgServiceConfig::default()))
+        Self(PgService::new(executor, PgServiceConfig::without_key()))
     }
 
     /// Refuses a run of `project` linked to a record `props` may not read, or to a private one

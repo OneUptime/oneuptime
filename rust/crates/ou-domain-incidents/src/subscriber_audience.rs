@@ -351,7 +351,7 @@ fn reader_pg_service(state: &IncidentsDomainState, pool: &PgPool) -> Arc<PgServi
     }
     let config = PgServiceConfig {
         encryption_secret: state.encryption_secret.clone(),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

@@ -453,7 +453,7 @@ pub async fn post_report_to_covered_alerts_with_feeds(
 
     let db = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
 
     for alert_id in eligible_ids {

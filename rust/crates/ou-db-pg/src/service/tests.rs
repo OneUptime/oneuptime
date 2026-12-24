@@ -3766,6 +3766,60 @@ async fn a_json_column_keeps_its_secrets_encrypted_and_its_shape_readable(
     Ok(())
 }
 
+/// A service made without the server's key writes and reads what is kept as it was written, and
+/// is refused what is kept encrypted or hashed: what it kept nobody could read again, and its
+/// reader would take the cipher for the value.
+#[tokio::test]
+async fn a_service_without_a_key_is_refused_what_is_kept_encrypted_or_hashed(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let root = InteractionProps::root();
+    let server = PgService::new(
+        exec.clone(),
+        PgServiceConfig {
+            encryption_secret: "the-key-of-this-server".to_string(),
+            ..PgServiceConfig::without_key()
+        },
+    );
+    let keyless = PgService::new(exec.clone(), PgServiceConfig::without_key());
+    let refusal = |column: &str| {
+        DbError::Database(format!(
+            "{column} is kept encrypted or hashed, and this service has no key."
+        ))
+    };
+
+    let secrets = find_pg_table("MonitorSecret").ok_or("MonitorSecret")?;
+    let secret = json!({ "projectId": P1, "name": "DB_PASS", "secretValue": "made-up" });
+    let kept = keyless
+        .create(secrets, row_of(secret.clone()), &root, Vec::new())
+        .await;
+    assert_eq!(kept.err(), Some(refusal("MonitorSecret.secretValue")));
+    let pages = find_pg_table("StatusPage").ok_or("StatusPage")?;
+    let page = json!({ "projectId": P1, "name": "Status", "masterPassword": "made-up" });
+    let kept = keyless.create(pages, row_of(page), &root, Vec::new()).await;
+    assert_eq!(kept.err(), Some(refusal("StatusPage.masterPassword")));
+    assert!(exec.all_rows("MonitorSecret").is_empty() && exec.all_rows("StatusPage").is_empty());
+
+    let kept = server
+        .create(secrets, row_of(secret), &root, Vec::new())
+        .await?;
+    let id = validate_uuid(kept.record["_id"].as_str().ok_or("_id")?)?;
+    let told = keyless.find_one_by_id(secrets, id, None, &root).await;
+    assert_eq!(told.err(), Some(refusal("MonitorSecret.secretValue")));
+    let named = row_of(json!({ "name": true }));
+    let told = keyless
+        .find_one_by_id(secrets, id, Some(&named), &root)
+        .await?
+        .ok_or("the secret's name")?;
+    assert_eq!(told["name"], "DB_PASS");
+    let told = server
+        .find_one_by_id(secrets, id, None, &root)
+        .await?
+        .ok_or("the secret")?;
+    assert_eq!(told["secretValue"], "made-up");
+    Ok(())
+}
+
 #[tokio::test]
 async fn empty_string_secret_update_preserves_existing_secret_and_hash(
 ) -> Result<(), Box<dyn std::error::Error>> {

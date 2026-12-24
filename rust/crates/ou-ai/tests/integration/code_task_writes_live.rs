@@ -148,6 +148,17 @@ async fn seed(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
+/// The records as the server reads and writes them: with its own key.
+fn records(pool: &PgPool) -> Arc<PgService> {
+    Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
 /// The harness, its Code routes' state as `adjust` leaves it.
 async fn harness_with(
     adjust: impl FnOnce(CodeTaskApiState, Arc<PgService>, PgPool) -> CodeTaskApiState,
@@ -156,10 +167,7 @@ async fn harness_with(
         return Ok(None);
     };
     seed(&pool).await?;
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
+    let service = records(&pool);
     let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
     let usage = AiUsage::new(
         store.clone(),
@@ -218,7 +226,8 @@ async fn harness_with(
         pool.clone(),
     ));
     let pipelines = Arc::new(
-        PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(ENCRYPTION_SECRET, None),
+        PgAiPipelinesStore::with_service(pool.clone(), records(&pool))
+            .with_encryption_keys(ENCRYPTION_SECRET, None),
     );
     let provider = LLMProviderConfig {
         llm_type: LlmType::OpenAI,
@@ -830,6 +839,52 @@ impl Harness {
             .map(|task| task.id))
     }
 
+    /// Connects the repository acme/shop of the `provider` at `host` with an access token, as
+    /// Code's Repositories does, and has [`RUNNER`] work in it: its id.
+    async fn connect_shop(
+        &self,
+        provider: &str,
+        host: &str,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let (connection, repository) = (Uuid::new_v4(), Uuid::new_v4());
+        records(&self.pool)
+            .create(
+                ou_db_pg::metadata::find_table("CodeRepositoryConnection").ok_or("no table")?,
+                json!({
+                    "_id": connection.to_string(),
+                    "projectId": PROJ,
+                    "provider": provider,
+                    "hostUrl": host,
+                    "accountLogin": "oneuptime-bot",
+                    "credentials": json!({ "token": code_host_token(), "username": "oneuptime-bot" }).to_string(),
+                    "isReachableFromServer": true,
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+                   "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName",
+                   "codeRepositoryConnectionId", "repositoryUrl", "gitLabProjectId", "runnerId")
+               VALUES ($1, 1, $2::uuid, 'shop', $3, $4, 'acme', 'shop', 'main', $5, $6, $7, $8::uuid)"#,
+        )
+        .bind(repository)
+        .bind(PROJ)
+        .bind(format!("shop-{repository}"))
+        .bind(provider)
+        .bind(connection)
+        .bind(format!("{host}/acme/shop"))
+        .bind((provider == "GitLab").then_some("101"))
+        .bind(RUNNER)
+        .execute(&self.pool)
+        .await?;
+        Ok(repository)
+    }
+
     async fn set_status(&self, run_id: &str, status: &str) -> TestResult {
         sqlx::query(r#"UPDATE "AIRun" SET "status" = $2 WHERE "_id" = $1::uuid"#)
             .bind(run_id)
@@ -957,6 +1012,32 @@ async fn asking_ai_queues_a_numbered_task_the_repositorys_runner_takes() -> Test
     let row = h.run(&second).await?;
     assert_eq!(row.try_get::<Option<i32>, _>("taskNumber")?, Some(2));
     assert_eq!(json_at(&row, "carriedIncidentIds"), Value::Null);
+    Ok(())
+}
+
+/// A task asked in a repository that is connected with an access token - on GitLab, on Forgejo or
+/// at a plain Git address - is told to its Runner: the token is kept encrypted with this server's
+/// key, and read with it.
+#[tokio::test]
+async fn a_task_on_a_repository_connected_with_a_token_is_told_to_its_runner() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    for provider in ["GitLab", "Forgejo", "Git"] {
+        let host = format!("https://{}.example.com", provider.to_lowercase());
+        let repository = h.connect_shop(provider, &host).await?.to_string();
+        let message = "Make total return zero for an empty cart";
+        let task = h.create(&repository, message).await?;
+        assert_eq!(h.claim().await?, Some(task.clone()), "{provider}");
+
+        let (status, brief) = h.brief(&task).await?;
+        assert_eq!(status, StatusCode::OK, "{provider}: {brief}");
+        assert_eq!(brief["taskId"], json!(task), "{provider}");
+        assert_eq!(brief["request"]["message"], json!(message), "{provider}");
+        let told = &brief["repository"];
+        assert_eq!(told["_id"], json!(repository), "{provider}");
+        assert_eq!(told["repositoryHostedAt"], json!(provider));
+        assert_eq!(told["repositoryUrl"], json!(format!("{host}/acme/shop")));
+        assert_eq!(told["mainBranchName"], json!("main"), "{provider}");
+    }
     Ok(())
 }
 
@@ -4413,11 +4494,6 @@ async fn a_small_regressed_fix_on_gitlab_or_forgejo_is_reverted_through_its_api_
             .with_dashboard_url("https://oneuptime.example/dashboard"))
         .await?
     );
-    let service = PgService::new(
-        Arc::new(SqlxPgExecutor::new(h.pool.clone(), None)),
-        PgServiceConfig::default(),
-    );
-    let table = ou_db_pg::metadata::find_table("CodeRepositoryConnection").ok_or("no table")?;
     for (provider, pull_request, before_content) in [
         (
             "GitLab",
@@ -4430,42 +4506,7 @@ async fn a_small_regressed_fix_on_gitlab_or_forgejo_is_reverted_through_its_api_
             "const total = cart.sum();\n",
         ),
     ] {
-        let (connection, repository) = (Uuid::new_v4(), Uuid::new_v4());
-        service
-            .create(
-                table,
-                json!({
-                    "_id": connection.to_string(),
-                    "projectId": PROJ,
-                    "provider": provider,
-                    "hostUrl": base,
-                    "accountLogin": "oneuptime-bot",
-                    "credentials": json!({ "token": code_host_token(), "username": "oneuptime-bot" }).to_string(),
-                    "isReachableFromServer": true,
-                })
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-                &InteractionProps::root(),
-                Vec::new(),
-            )
-            .await?;
-        sqlx::query(
-            r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
-                   "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName",
-                   "codeRepositoryConnectionId", "repositoryUrl", "gitLabProjectId", "runnerId")
-               VALUES ($1, 1, $2::uuid, 'shop', $3, $4, 'acme', 'shop', 'main', $5, $6, $7, $8::uuid)"#,
-        )
-        .bind(repository)
-        .bind(PROJ)
-        .bind(format!("shop-{repository}"))
-        .bind(provider)
-        .bind(connection)
-        .bind(format!("{base}/acme/shop"))
-        .bind((provider == "GitLab").then_some("101"))
-        .bind(RUNNER)
-        .execute(&h.pool)
-        .await?;
+        let repository = h.connect_shop(provider, &base).await?;
         let (term_url, mark) = if provider == "GitLab" {
             (format!("{base}/acme/shop/-/merge_requests"), "!")
         } else {

@@ -237,7 +237,7 @@ impl MonitorStore for PgCoreStore {
         };
         let enriched = enrich_props_for_project(&self.pool, props, project_id).await?;
         let executor = Arc::new(SqlxPgExecutor::new(self.pool.clone(), None));
-        let service = PgService::new(executor, PgServiceConfig::default());
+        let service = PgService::new(executor, PgServiceConfig::without_key());
         let mut query = Map::new();
         query.insert("projectId".to_string(), Value::String(pid.to_string()));
         query.insert("monitorId".to_string(), Value::String(mid.to_string()));

@@ -171,7 +171,7 @@ pub(crate) fn build_hook_mail_service(
 ) -> Arc<MailService> {
     let pg_cfg = PgServiceConfig {
         encryption_secret: encryption_secret.to_string(),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     let pg_service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

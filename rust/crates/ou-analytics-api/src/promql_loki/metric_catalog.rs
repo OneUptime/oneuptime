@@ -127,7 +127,7 @@ pub(in crate::promql_loki) async fn listed_metrics(
         .ok_or_else(|| PromEvalError::Internal("MetricType missing from Schema-IR".to_string()))?;
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     let mut query = serde_json::Map::new();
     query.insert("projectId".to_string(), json!(project_id));
