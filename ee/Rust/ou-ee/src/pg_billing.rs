@@ -1,6 +1,6 @@
 //! PostgreSQL-backed Enterprise Billing store, `/api/billing/*` & custom billing POST routes,
 //! `EnterpriseBillingProvider`, `PgPayAsYouGoService`, `PgNotificationRechargeService`, and
-//! all 7 billing reconciliation/reporting jobs over `Project`, `BillingInvoice`,
+//! all 8 billing reconciliation/reporting jobs over `Project`, `BillingInvoice`,
 //! `BillingPaymentMethod`, `PromoCode`, `TeamMember`, `Monitor`, `MonitorProbe`, and
 //! `TelemetryUsageBilling`.
 
@@ -10,12 +10,14 @@ use ou_config::EnvSource;
 use parking_lot::Mutex as ParkingMutex;
 use std::time::{Duration, Instant};
 
+mod balance_recharges;
 mod mailer_and_provider;
 mod payg;
 mod routes;
 mod store_core;
 mod store_metered;
 mod subscriptions_to_end;
+pub use balance_recharges::SETTLE_BALANCE_RECHARGES_JOB;
 pub use mailer_and_provider::*;
 pub use payg::*;
 pub use routes::*;

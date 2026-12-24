@@ -325,9 +325,9 @@ fn billing_to_db_error(err: BillingError) -> DbError {
         BillingError::NotEnabled => DbError::BadData(ou_billing::BILLING_NOT_ENABLED.to_string()),
         BillingError::BadData(msg) | BillingError::InvalidInput(msg) => DbError::BadData(msg),
         BillingError::PaymentRequired(msg) => DbError::PaymentRequired(msg),
-        BillingError::ServiceUnavailable(msg) | BillingError::UsageWriteOutcomeUnknown(msg) => {
-            DbError::ServiceUnavailable(msg)
-        }
+        BillingError::ServiceUnavailable(msg)
+        | BillingError::UsageWriteOutcomeUnknown(msg)
+        | BillingError::PaymentOutcomeUnknown(msg) => DbError::ServiceUnavailable(msg),
         other => DbError::Database(other.to_string()),
     }
 }

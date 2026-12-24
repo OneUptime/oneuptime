@@ -73,7 +73,7 @@ pub struct InvoiceEmailOptions<'a> {
     pub project_id: Option<&'a str>,
 }
 
-/// Which prepaid balance a cloud marketplace recharge tops up (Node's `ProjectBalanceType`).
+/// Which prepaid balance a recharge tops up (Node's `ProjectBalanceType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MarketplaceBalanceType {
     /// AI credit balance (`"AI"`).

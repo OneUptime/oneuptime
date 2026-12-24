@@ -37,10 +37,11 @@ mod catalog_data;
 pub const CORE_JOB_COUNT: usize = 353;
 
 /// Exact count of scheduled Enterprise-owned job names (`ENTERPRISE_OWNED_JOB_NAMES`).
-pub const ENTERPRISE_SCHEDULED_JOB_COUNT: usize = 19;
+pub const ENTERPRISE_SCHEDULED_JOB_COUNT: usize = 20;
 
-/// Exact 19 scheduled Enterprise-owned job names (`App/Utils/EnterpriseLoader.ts`).
-pub const ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES: [&str; 19] = [
+/// Exact 20 scheduled Enterprise-owned job names (`App/Utils/EnterpriseLoader.ts`, and what
+/// settles the balance recharges, which Node had not).
+pub const ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES: [&str; 20] = [
     "AuditLog:EndSessionsThatRanOut",
     "AuditLogExport:ExportAuditLogs",
     "Backup:RunBackups",
@@ -59,6 +60,7 @@ pub const ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES: [&str; 19] = [
     "PaymentProvider:CheckSubscriptionStatus",
     "PaymentProvider:PopulatePlanNameInProject",
     "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue",
+    "PaymentProvider:SettleBalanceRecharges",
     "PaymentProvider:UpdateTeamMembersIfNull",
 ];
 

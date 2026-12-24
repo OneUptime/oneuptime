@@ -42,6 +42,7 @@ use ou_ai::store::{
     ProjectBillingDetails,
 };
 use ou_ai::usage::AiUsage;
+use ou_billing::BalanceRecharged;
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend, ValkeyCacheBackend,
 };
@@ -111,11 +112,14 @@ impl AiCreditCharger for ScriptedCharger {
         ))
     }
 
-    async fn charge_customer(&self, _charge: &CustomerCharge) -> Result<(), ChargeError> {
+    async fn charge_customer(
+        &self,
+        _charge: &CustomerCharge,
+    ) -> Result<BalanceRecharged, ChargeError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match self.behavior.lock().clone() {
             ChargerBehavior::RefuseCard(msg) => Err(ChargeError::Refused(msg)),
-            _ => Ok(()),
+            _ => Ok(BalanceRecharged::Charged),
         }
     }
 }

@@ -41,11 +41,12 @@ use ou_ai::{ProjectLlm, ProjectLlmRelay};
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
-    BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription, Invoice,
-    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
-    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer,
-    PaymentIntentState, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
-    SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
+    BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, BillingService,
+    BillingSettings, BillingSubscription, Invoice, InvoiceCharge, InvoiceEmailOptions,
+    InvoicePaymentResult, MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredSubscription,
+    MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription,
+    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans,
+    SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, LockWhileAwayToo};
@@ -430,6 +431,17 @@ impl BillingProvider for BillingProviderRelay {
         self.provider()?
             .generate_invoice_and_charge_customer_with_email(charge, email)
             .await
+    }
+
+    async fn recharge_balance(
+        &self,
+        recharge: BalanceRecharge<'_>,
+    ) -> Result<BalanceRecharged, BillingError> {
+        self.provider()?.recharge_balance(recharge).await
+    }
+
+    async fn settle_balance_recharges(&self) -> Result<u64, BillingError> {
+        self.provider()?.settle_balance_recharges().await
     }
 
     async fn record_marketplace_balance_recharge(

@@ -67,6 +67,7 @@ pub mod session_length;
 pub mod session_length_change;
 mod stripe_api;
 mod stripe_calls;
+mod stripe_prepaid;
 pub mod team_compliance;
 pub mod vercel_marketplace_api;
 pub mod vercel_marketplace_billing;

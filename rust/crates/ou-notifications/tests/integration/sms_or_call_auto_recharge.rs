@@ -23,11 +23,11 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::Router;
 use ou_billing::{
-    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
-    InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType,
-    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
-    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionStatus, SubscriptionStatusPage,
+    BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, BillingSubscription, Invoice,
+    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
+    MarketplaceBalanceType, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease,
@@ -100,6 +100,10 @@ struct FakePayments {
     tries: Mutex<Vec<Charged>>,
     charged: Mutex<Vec<Charged>>,
     marketplace: Mutex<Vec<MarketplaceTopUp>>,
+    /// What it answers when it keeps what it charged for, and so credits the balance itself.
+    keeps_records: Mutex<Option<Result<BalanceRecharged, BillingError>>>,
+    /// Of each recharge it was asked for, whether it fills a low balance up.
+    fills_low_balance: Mutex<Vec<bool>>,
 }
 
 impl Default for FakePayments {
@@ -111,6 +115,8 @@ impl Default for FakePayments {
             tries: Mutex::new(Vec::new()),
             charged: Mutex::new(Vec::new()),
             marketplace: Mutex::new(Vec::new()),
+            keeps_records: Mutex::new(None),
+            fills_low_balance: Mutex::new(Vec::new()),
         }
     }
 }
@@ -268,6 +274,21 @@ impl BillingProvider for FakePayments {
         }
         self.charged.lock().push(charged);
         Ok(())
+    }
+    async fn recharge_balance(
+        &self,
+        recharge: BalanceRecharge<'_>,
+    ) -> Result<BalanceRecharged, BillingError> {
+        assert_eq!(recharge.balance, MarketplaceBalanceType::SmsOrCall);
+        self.fills_low_balance
+            .lock()
+            .push(recharge.fills_low_balance);
+        if let Some(answer) = self.keeps_records.lock().clone() {
+            return answer;
+        }
+        self.generate_invoice_and_charge_customer_with_email(recharge.charge, Some(recharge.email))
+            .await
+            .map(|()| BalanceRecharged::Charged)
     }
     async fn record_marketplace_balance_recharge(
         &self,
@@ -1081,6 +1102,78 @@ async fn saving_auto_recharge_recharges_a_low_balance_once_and_at_once() -> Test
         "{:?}",
         world.owner_emails()
     );
+    Ok(())
+}
+
+/// A payment provider that keeps what it charged for credits the balance itself (#18233): nothing
+/// is added a second time, and the owners and the operator read the balance it answers. It is
+/// told which recharge is an amount that somebody chose.
+#[tokio::test]
+async fn a_balance_the_payment_provider_credited_is_not_credited_again() -> TestResult {
+    let Some(world) = World::start(500, Billed::OnItsCard).await? else {
+        return Ok(());
+    };
+    let credited = BalanceRecharged::Credited {
+        amount_in_cents: 2000,
+        balance_in_cents: 2550,
+    };
+    *world.payments.keeps_records.lock() = Some(Ok(credited));
+
+    assert_eq!(world.recharge(20.0).await?, 2550);
+    assert_eq!(world.save(AutoRechargeChange::default()).await?, 2550);
+
+    assert_eq!(
+        world.balance().await?,
+        500,
+        "it is the provider's to credit"
+    );
+    assert_eq!(*world.payments.fills_low_balance.lock(), vec![false, true]);
+    let emails = world.owner_emails_sent(1).await;
+    assert_eq!(emails.len(), 1, "{emails:?}");
+    assert!(
+        emails[0].1.contains("Your current balance is 25.5"),
+        "{}",
+        emails[0].1
+    );
+    let texts = world.operator_slack_texts(2).await?;
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(
+        texts.iter().all(|text| text.contains("$25.50")),
+        "{texts:?}"
+    );
+    Ok(())
+}
+
+/// A charge whose answer did not come is not said to have failed (#18233): whoever asked reads
+/// what is known. Auto Recharge waits before it charges again, and the owners, who have nothing
+/// to put right, are told nothing.
+#[tokio::test]
+async fn a_charge_whose_answer_did_not_come_is_not_said_to_have_failed() -> TestResult {
+    let Some(world) = World::start(0, Billed::OnItsCard).await? else {
+        return Ok(());
+    };
+    let words = "It is not known yet whether this payment went through.";
+    let not_known = BillingError::PaymentOutcomeUnknown(words.to_string());
+    *world.payments.keeps_records.lock() = Some(Err(not_known));
+    let told = Err(DbError::ServiceUnavailable(words.to_string()));
+    assert_eq!(world.recharge(20.0).await, told);
+    assert_eq!(world.save(AutoRechargeChange::default()).await, told);
+    assert_eq!(world.failure_remembered().await?, None);
+
+    for _ in 0..2 {
+        world.sms().await?;
+    }
+    assert_eq!(world.sent(), 0);
+    assert!(world.failure_remembered().await?.is_some());
+    // By hand, as it was saved, and by the first of the two messages.
+    assert_eq!(world.payments.fills_low_balance.lock().len(), 3);
+    assert!(
+        world.owner_emails().is_empty(),
+        "{:?}",
+        world.owner_emails()
+    );
+    assert!(!world.owner_notice_flags().await?.1);
+    assert_eq!(world.balance().await?, 0);
     Ok(())
 }
 

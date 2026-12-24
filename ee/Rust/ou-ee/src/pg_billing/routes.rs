@@ -1,5 +1,6 @@
 //! Notification/AI balance recharge service and PostgreSQL-backed `/api/billing/*` HTTP router.
 
+use super::balance_recharges::BalanceRecharges;
 use super::store_core::pg_billing_err;
 use super::*;
 use crate::billing::{
@@ -904,6 +905,19 @@ async fn pg_billing_webhook(
     };
 
     let obj = &event.data["object"];
+    // First of all what was paid for is added to its balance. It is added once, so Stripe may
+    // send the event again when something fails here or after it.
+    if event.event_type == "invoice.paid" {
+        let recharges = BalanceRecharges::new(state.store.pool.clone(), state.cache.clone());
+        if let Err(err) = recharges.credit_paid_invoice(obj).await {
+            tracing::error!(
+                "What event {} says was paid is not added to its balance yet: {err}",
+                event.id
+            );
+            count_billing_webhook(&event.event_type, BillingWebhookOutcome::Error);
+            return unexplained(&headers);
+        }
+    }
     let webhook_customer_id = obj["customer"]
         .as_str()
         .or_else(|| event.data["previous_attributes"]["customer"].as_str());
