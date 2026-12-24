@@ -6,7 +6,7 @@ use crate::state::{
 };
 use chrono::{Duration, TimeZone, Utc};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn all_access() -> AiActivityAccess {
     AiActivityAccess {
@@ -14,6 +14,7 @@ fn all_access() -> AiActivityAccess {
         can_read_alerts: true,
         can_read_fixes: true,
         can_read_commands: true,
+        can_read_command_text: true,
         can_read_pages: true,
         can_read_pull_requests: true,
         can_read_models: true,
@@ -400,6 +401,14 @@ fn build_logs_response_covers_all_kinds_hiding_filtering_tie_breaks_and_paginati
     };
     let hidden_resp = build_logs_response("incident", &all_logs, &subjects, limited, None, None);
     assert_eq!(hidden_resp["hiddenKinds"], json!(["Fix", "Command"]));
+    // Whoever may read that a command ran, and not what it ran, is told that commands are hidden.
+    let without_text = AiActivityAccess {
+        can_read_command_text: false,
+        ..all_access()
+    };
+    let without = build_logs_response("incident", &all_logs, &subjects, without_text, None, None);
+    assert_eq!(without["hiddenKinds"], json!(["Command"]));
+    assert_eq!(without["entries"].as_array().map(Vec::len), Some(3));
     let req_kinds = vec!["Investigation".to_string()];
     let inv_only = build_logs_response(
         "incident",
@@ -739,6 +748,7 @@ fn build_insights_response_exercises_every_aggregation_hotspot_trend_and_insight
         ("svc-2".to_string(), "Worker Service".to_string()),
     ]);
 
+    let readable_failed = HashSet::from(["cmd-1".to_string()]);
     let resp = build_insights_response(
         "incident",
         now,
@@ -749,6 +759,7 @@ fn build_insights_response_exercises_every_aggregation_hotspot_trend_and_insight
         &service_names,
         &extras,
         all_access(),
+        &readable_failed,
         Some("READER-1"),
     );
 
@@ -816,13 +827,42 @@ fn build_insights_response_exercises_every_aggregation_hotspot_trend_and_insight
         &service_names,
         &extras,
         restricted,
+        &HashSet::new(),
         None,
     );
     assert_eq!(hidden["fixesHidden"], true);
     assert_eq!(hidden["monitors"], json!([]));
     assert_eq!(hidden["services"], json!([]));
     assert_eq!(hidden["preventiveInsights"], json!([]));
+    // Every command is counted; how many failed counts only those the caller may read.
+    assert_eq!(hidden["totals"]["commands"], 2);
+    assert_eq!(hidden["totals"]["failedCommands"], 0);
     assert!(hidden.get("failedCommandList").is_none());
+
+    // That a command failed, and why, without what it ran.
+    let without_text = AiActivityAccess {
+        can_read_command_text: false,
+        ..all_access()
+    };
+    let without = build_insights_response(
+        "incident",
+        now,
+        &window_subjects,
+        &logs,
+        &subjects_by_key,
+        &monitor_names,
+        &service_names,
+        &extras,
+        without_text,
+        &readable_failed,
+        None,
+    );
+    let mut expected = resp["failedCommandList"][0].clone();
+    assert!(expected["command"].is_string(), "{expected}");
+    if let Some(command) = expected.as_object_mut() {
+        command.remove("command");
+    }
+    assert_eq!(without["failedCommandList"], json!([expected]));
 }
 
 #[test]

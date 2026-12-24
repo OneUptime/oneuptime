@@ -1985,6 +1985,102 @@ async fn r3_t2_06_ai_access_wire_contracts_real_runner_jobs_and_rate_limits_pg()
     Ok(())
 }
 
+/// The commands that failed on a cluster and on a cloud account, as AI > Insights lists them: a
+/// Viewer reads that each failed and why, and what it ran only those who may read that of a
+/// Runner job.
+#[tokio::test]
+async fn the_insights_tell_what_a_command_ran_to_those_who_may_read_it_pg() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let project_id = seed_project(&pool, "Commands Co").await?;
+    let h = build_harness(pool.clone(), project_id).await?;
+    let label = seed_label(&pool, project_id, "Shop").await?;
+    let (cluster, _) =
+        seed_k8s_cluster_with_agent(&pool, project_id, "shop", "shop", label, true).await?;
+    let (_, account, ..) = seed_aws_org_and_accounts(&pool, project_id, label, label).await?;
+    // One keeps what it ran in its payload, the other in its script.
+    let ran = ["kubectl get pods -n shop", "systemctl restart checkout"];
+    for (cluster_id, account_id) in [(Some(cluster), None), (None, Some(account))] {
+        for (payload, script) in [
+            (Some(json!({ "displayCommand": ran[0] })), "exit 1"),
+            (None, ran[1]),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob"
+                   ("_id", "version", "projectId", "kubernetesClusterId", "resourceId",
+                    "resourceType", "origin", "stepId", "stepType", "status", "script",
+                    "timeoutInMs", "claimDeadlineAt", "runsOnGlobalRunner", "exitCode",
+                    "errorMessage", "payload", "completedAt")
+                   VALUES ($1, 1, $2, $3, $4, CASE WHEN $4::uuid IS NULL THEN NULL ELSE 'AwsAccount' END,
+                           'AiInvestigation', 'command', 'Bash', 'Failed', $5, 30000, now(), false,
+                           1, 'Not allowed', $6, now())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(cluster_id)
+            .bind(account_id)
+            .bind(script)
+            .bind(payload)
+            .execute(&pool)
+            .await?;
+        }
+    }
+
+    let roles: [(&str, &[&str], &[&str]); 3] = [
+        ("viewer", &["Viewer"], &[]),
+        ("member", &["ProjectMember"], &ran),
+        (
+            "runbooks",
+            &[
+                "ReadKubernetesCluster",
+                "ReadCloudResource",
+                "ReadRunbookExecution",
+            ],
+            &ran,
+        ),
+    ];
+    for (name, role, reads) in roles {
+        let user = seed_user(&pool, &format!("{name}@example.com"), name).await?;
+        let role = role
+            .iter()
+            .map(|permission| UserPermission::allow(*permission));
+        let jwt = register_user(&h.resolver, project_id, user, role.collect())?;
+        for (path, about) in [
+            (
+                "/kubernetes-cluster/ai-access/insights",
+                json!({ "clusterId": cluster }),
+            ),
+            (
+                "/resource-ai-access/insights",
+                json!({ "resourceType": "AwsAccount", "resourceId": account }),
+            ),
+        ] {
+            let (status, body) = post_user(&h.app, path, &jwt, project_id, about).await?;
+            assert_eq!(status, StatusCode::OK, "{name} {path}: {body}");
+            assert_eq!(body["totals"]["failedCommands"], 2, "{name} {path}: {body}");
+            let failed = body["failedCommandList"].as_array().ok_or("no list")?;
+            assert_eq!(failed.len(), 2, "{name} {path}: {body}");
+            for command in failed {
+                assert_eq!(command["exitCode"], 1, "{name} {path}: {body}");
+                assert_eq!(
+                    command["errorMessage"], "Not allowed",
+                    "{name} {path}: {body}"
+                );
+                assert_eq!(
+                    command["origin"], "AiInvestigation",
+                    "{name} {path}: {body}"
+                );
+            }
+            let mut told: Vec<&str> = failed
+                .iter()
+                .filter_map(|command| command["command"].as_str())
+                .collect();
+            told.sort_unstable();
+            assert_eq!(told, reads, "{name} {path}: {body}");
+        }
+    }
+    Ok(())
+}
+
 /// `#16549` (`R3-T2-07`): `POST /network-site-assignment-rule/{id}/run` and
 /// `POST /network-device-label-rule/{id}/run` honor JSONB `criteria`, `isEnabled`,
 /// `reassignDevicesAlreadyInASite`, `sysName`/`dnsName`, priority/`createdAt` tie-breaks,
