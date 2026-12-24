@@ -108,6 +108,7 @@ async fn a_discovery_scan_of_a_server_of_release_18_runs_and_is_reported() -> Te
     let coordinator = coordinator(&server.probe().await?)?;
 
     assert_eq!(coordinator.poll_discovery_scans_once(1_000).await?, 1);
+    coordinator.wait_for_discovery_scans().await;
 
     let report = server.report("probe/discovery-scan/result")?;
     assert_eq!(report["scanId"], id);
