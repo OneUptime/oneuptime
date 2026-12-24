@@ -2,22 +2,23 @@
 
 use futures::future::join_all;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
-use ou_markdown::{cut_to_length, fit_text_to_length, FeedMarkdown, MarkdownArg};
+use ou_markdown::{cut_to_length, FeedMarkdown, MarkdownArg};
 use serde_json::json;
 
 use super::about::{unreadable, PageSubject};
 use super::answer::{paged, Shown};
 use super::form::MAX_NEW_ALERT_MESSAGE_LENGTH;
-use super::people::workspace_name;
 use super::ChatPages;
 use crate::chat_answers::ChatAnswer;
 use crate::chat_members::ChatRefusal;
+use crate::chat_reader::one_line;
 use crate::on_call_pages::{
     OnCallPages, PageAbout, PageError, PageRecord, PageRecordKind, PageRequest, PageResult,
     PageTargets, MAX_PAGE_MESSAGE_LENGTH,
 };
 use crate::record_channels::live::{self, NewKept};
 use crate::record_channels::record::dashboard_link;
+use crate::workspace_refusal::workspace_display_name;
 
 /// The longest title an alert holds.
 const MAX_TITLE_LENGTH: usize = 500;
@@ -42,12 +43,6 @@ pub(crate) struct ChatPage<'a> {
     pub(crate) as_observers: bool,
     /// Where its progress is shown.
     pub(crate) place: Option<PagePlace<'a>>,
-}
-
-/// A text on one line, cut to `max` characters.
-fn one_line(text: &str, max: usize) -> String {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    fit_text_to_length(&words.join(" "), max, "…")
 }
 
 /// What they are told of a page that failed for a reason that is not theirs.
@@ -77,11 +72,11 @@ impl ChatPages<'_> {
             }
         };
         let request = PageRequest {
-            project_id: self.member.project_id,
+            project_id: self.reader.member.project_id,
             targets: page.targets,
             about,
             as_observers: page.as_observers,
-            props: self.member.props.clone(),
+            props: self.reader.member.props.clone(),
         };
         let pages = self.on_call.get().ok_or_else(not_sent)?.as_ref();
         let result = pages.page(request).await.map_err(|error| match error {
@@ -98,13 +93,16 @@ impl ChatPages<'_> {
         if shown == Shown::Here && result.started_policies.is_empty() {
             return Ok(None);
         }
-        let link = self.base_url.map(|base| dashboard_link(base, &record));
+        let link = self
+            .reader
+            .base_url
+            .map(|base| dashboard_link(base, &record));
         Ok(Some(paged(
             &result,
             link.as_deref(),
             &quoted,
             shown,
-            self.product_name,
+            self.reader.product_name,
         )))
     }
 
@@ -114,8 +112,8 @@ impl ChatPages<'_> {
     async fn new_alert(&self, title: &str, message: &str) -> Result<PageAbout, ChatRefusal> {
         let name: Option<(Option<String>, Option<String>)> =
             sqlx::query_as(r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1"#)
-                .bind(self.member.user_id)
-                .fetch_optional(self.pool)
+                .bind(self.reader.member.user_id)
+                .fetch_optional(self.reader.pool)
                 .await
                 .map_err(|error| unreadable(&error))?;
         let name = name
@@ -123,7 +121,7 @@ impl ChatPages<'_> {
             .flat_map(|(name, email)| [name, email])
             .flatten()
             .find(|text| !text.trim().is_empty());
-        let chat = workspace_name(self.workspace);
+        let chat = workspace_display_name(self.workspace);
         let root_cause = match &name {
             Some(name) => FeedMarkdown::template(
                 &["Created by **", &format!("** from {chat} to page people.")],
@@ -146,7 +144,7 @@ impl ChatPages<'_> {
             PageRecordKind::Alert => WorkspaceEventType::Alert,
         };
         WorkspaceRecord::new(
-            self.member.project_id.to_string(),
+            self.reader.member.project_id.to_string(),
             event_type,
             record.id.to_string(),
         )
@@ -173,8 +171,8 @@ impl ChatPages<'_> {
             return Shown::NotHere;
         };
         let key = live::on_call_run_key(run_id);
-        let project_id = self.member.project_id;
-        match live::find(self.pool, project_id, &key, Some(place.channel_id)).await {
+        let project_id = self.reader.member.project_id;
+        match live::find(self.reader.pool, project_id, &key, Some(place.channel_id)).await {
             Ok(kept) if !kept.is_empty() => Shown::Here,
             Ok(_) => Shown::NotHere,
             Err(error) => {
@@ -192,13 +190,13 @@ impl ChatPages<'_> {
         let Some(key) = live::page_request_key(record) else {
             return Ok(());
         };
-        let project_id = self.member.project_id;
-        let kept = live::find(self.pool, project_id, &key, Some(place.channel_id)).await?;
+        let project_id = self.reader.member.project_id;
+        let kept = live::find(self.reader.pool, project_id, &key, Some(place.channel_id)).await?;
         if !kept.is_empty() {
             return Ok(());
         }
         live::insert(
-            self.pool,
+            self.reader.pool,
             NewKept {
                 project_id,
                 key: &key,
@@ -210,7 +208,7 @@ impl ChatPages<'_> {
                 // A place, and no message.
                 message_id: "",
                 content_hash: "",
-                data: &json!({ "pagedByUserId": self.member.user_id }),
+                data: &json!({ "pagedByUserId": self.reader.member.user_id }),
             },
         )
         .await
