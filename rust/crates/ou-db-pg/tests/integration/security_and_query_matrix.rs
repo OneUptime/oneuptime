@@ -4053,13 +4053,14 @@ fn rbac_create_permission_edges() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(Value::Object(new_project.data), json!({"name": "New"}));
     let upload = create(file, &owner, json!({"name": "a.txt"}), &[])?;
     assert_eq!(Value::Object(upload.data), json!({"name": "a.txt"}));
-    let unknown = create(incident, &owner, json!({"nowhere": 1}), &[])
-        .err()
-        .ok_or("refused")?;
+    // A field no incident has is left out, as Node left it out. It is not among those the answer
+    // names, which are fields only OneUptime writes.
+    let unknown = create(incident, &owner, json!({"title": "t", "nowhere": 1}), &[])?;
     assert_eq!(
-        unknown,
-        DbError::BadData("Unknown column 'nowhere' on Incident.".to_string())
+        Value::Object(unknown.data),
+        json!({"title": "t", "projectId": P1})
     );
+    assert!(unknown.fields_left_out.is_empty());
     Ok(())
 }
 
