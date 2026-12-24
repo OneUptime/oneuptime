@@ -425,7 +425,7 @@ pub(super) async fn test_page_person(
         trigger_title: String::new(),
         status: OnCallDutyPolicyStatus::Started,
         status_message: TEST_PAGE_PAGING_STARTED.to_string(),
-        last_executed_escalation_rule_order: 1,
+        last_executed_escalation_rule_order: 0,
         last_executed_escalation_rule_id: None,
         last_escalation_rule_executed_at: Some(now),
         execute_next_escalation_rule_in_minutes: 0,

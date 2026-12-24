@@ -239,11 +239,18 @@ impl RunRow {
         )
     }
 
+    /// The place of the level it is on, also of one that was deleted since. 0 without its level
+    /// is a run that has begun none, as an older version of this server wrote it.
+    fn level_order(&self) -> Option<i64> {
+        self.last_executed_escalation_rule_order
+            .filter(|order| *order != 0 || self.last_executed_escalation_rule_id.is_some())
+    }
+
     /// Whether it pages already. A policy's run does once a level is under way, and a direct page
     /// once it went through everybody it names: its message then says at once what came of it.
     fn has_started(&self) -> bool {
         self.last_executed_escalation_rule_id.is_some()
-            || self.last_executed_escalation_rule_order.is_some()
+            || self.level_order().is_some()
             || (self.is_direct_page() && self.status == RUN_EXECUTING)
     }
 
@@ -721,7 +728,7 @@ impl RunRows {
         let current = run
             .last_executed_escalation_rule_id
             .and_then(|level_id| levels.place_of(level_id));
-        let next = match (current, run.last_executed_escalation_rule_order) {
+        let next = match (current, run.level_order()) {
             (Some(current), _) => Some(current + 1),
             // Its level was deleted while it paged: the first one at its place or after it.
             (None, Some(order)) => self.levels.iter().position(|level| level.order >= order),
@@ -751,7 +758,7 @@ impl RunRows {
             .execute_next_escalation_rule_in_minutes
             .or_else(|| self.levels.get(current?)?.escalate_after_in_minutes)
             .unwrap_or(0);
-        let level = match (current, run.last_executed_escalation_rule_order) {
+        let level = match (current, run.level_order()) {
             (Some(current), _) => levels.label(current),
             (None, Some(order)) => Some(self.deleted_level(order)),
             (None, None) => None,

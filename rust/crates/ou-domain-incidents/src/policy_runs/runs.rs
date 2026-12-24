@@ -351,7 +351,8 @@ pub async fn keep_page_again_start_if_missing(
         .map_err(pg_err("on_call_runs"))?;
     let starting = matches!(status.as_deref(), Some("Scheduled" | "Started"));
     // A run that started a level has its rule, or its place, recorded (`hasOnCallRunStartedALevel`).
-    if !starting || rule.is_some() || place.is_some() {
+    // An older version of this server wrote 0 for one that had not.
+    if !starting || rule.is_some() || place.is_some_and(|place| place != 0) {
         return Ok(false);
     }
     let id = run_id.to_string();
