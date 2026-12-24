@@ -8,7 +8,7 @@ use super::metric_names::METRIC_NAME_LABEL;
 // ============================================================================
 
 /// Label matching operator (`=`, `!=`, `=~`, `!~`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchOp {
     /// `=`
     Eq,
@@ -21,7 +21,7 @@ pub enum MatchOp {
 }
 
 /// One `{label <op> "value"}` matcher shared by PromQL and LogQL.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LabelMatcher {
     /// Label name (e.g. `__name__`, `service`, `job`).
     pub name: String,
@@ -32,7 +32,7 @@ pub struct LabelMatcher {
 }
 
 /// PromQL vector selector (`metric{k="v"}`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VectorSelector {
     /// Optional bare metric name (also represented as `__name__="metric"`).
     pub metric_name: Option<String>,

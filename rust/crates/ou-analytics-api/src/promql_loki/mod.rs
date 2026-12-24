@@ -3,6 +3,7 @@
 //! evaluators, answer cache, and Axum HTTP routers (`PrometheusAPI.ts`, `LokiAPI.ts`).
 
 mod answer_cache;
+mod answers;
 mod evaluator;
 mod label_matchers;
 mod label_origins;
@@ -26,6 +27,7 @@ pub use label_origins::{LabelOrigins, SeriesAttributes};
 pub use loki::*;
 use matcher_sql::append_label_op_sql;
 pub(crate) use metric_catalog::StoredMetricsCache;
+use metric_names::METRIC_NAME_LABEL;
 pub use metric_names::{
     attributes_to_promql_labels, to_promql_label_name, to_promql_metric_name, LabelMap,
 };
