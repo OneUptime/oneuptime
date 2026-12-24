@@ -59,6 +59,98 @@ fn a_migration_in_sql_is_judged_as_the_npm_script_judges_it() -> TestResult {
     Ok(())
 }
 
+/// The major version of this release.
+fn major() -> Result<u64, std::num::ParseIntError> {
+    env!("CARGO_PKG_VERSION_MAJOR").parse()
+}
+
+/// Why the release before cannot run on the database that the migration `source` leaves. Every
+/// release of the major version before ours may be updated straight to this one, so it is asked
+/// for the first of them.
+fn breaks_the_release_before(source: &str) -> Result<Option<String>, std::num::ParseIntError> {
+    Ok(why_it_breaks(source, &format!("{}.0.0", major()? - 1)))
+}
+
+/// During an update, and after a rollback, the release before runs on the database that the
+/// migrations of this one leave (#18343).
+#[test]
+fn no_migration_takes_away_what_the_release_before_uses() -> TestResult {
+    let (mut read, mut refused) = (0, Vec::new());
+    for file in fs::read_dir(repository().join(OWN_MIGRATIONS_FOLDER))? {
+        let file = file?;
+        let why = breaks_the_release_before(&fs::read_to_string(file.path())?)?;
+        refused.extend(why.map(|why| format!("{}: {why}", file.file_name().to_string_lossy())));
+        read += 1;
+    }
+    assert!(read > 50, "only {read} migrations were found");
+    assert!(
+        refused.is_empty(),
+        "the release before cannot run on the database that these leave: {refused:#?}. Keep what \
+         it uses, and let a later major version drop it. What no release has used since {}.0.0 \
+         may go when the file says so: -- contract: unused since X.Y.Z. Docs/migrations/README.md, \
+         \"The release before keeps working\", says what to do for each kind of change.",
+        major()? - 1
+    );
+    Ok(())
+}
+
+#[test]
+fn what_the_release_before_uses_goes_only_with_a_marker_that_is_old_enough() -> TestResult {
+    let (before, ours) = (major()? - 1, major()?);
+    let drops = r#"ALTER TABLE "Monitor" DROP COLUMN "color";"#;
+    let marked = |since: String| format!("-- contract: unused since {since}\n{drops}");
+    let is_older = |since: String| {
+        let why = "it drops what OneUptime has not used since";
+        Some(format!("{why} {since}, and {before}.0.0 is older"))
+    };
+    let says = |why: &str| Some(why.to_string());
+    let cases = [
+        (
+            r#"ALTER TABLE "Monitor" ADD "color" text;"#.to_string(),
+            None,
+        ),
+        (
+            drops.to_string(),
+            says(r#"it drops the column "color" of "Monitor""#),
+        ),
+        (
+            r#"DROP TABLE "Monitor";"#.to_string(),
+            says(r#"it drops the table "Monitor""#),
+        ),
+        (
+            r#"ALTER TABLE "Monitor" RENAME COLUMN "color" TO "shade";"#.to_string(),
+            says(r#"it renames the column "color" of "Monitor" to "shade""#),
+        ),
+        (
+            r#"ALTER TABLE "Monitor" RENAME TO "Check";"#.to_string(),
+            says(r#"it renames the table "Monitor" to "Check""#),
+        ),
+        (
+            r#"ALTER TABLE "Monitor" ALTER COLUMN "order" TYPE bigint;"#.to_string(),
+            says(r#"it changes the type of the column "order" of "Monitor" to bigint"#),
+        ),
+        (marked(format!("{}.7.0", before - 1)), None),
+        (marked(format!("{before}.0.0")), None),
+        (
+            marked(format!("{before}.0.1")),
+            is_older(format!("{before}.0.1")),
+        ),
+        (
+            marked(format!("{ours}.0.0")),
+            is_older(format!("{ours}.0.0")),
+        ),
+        // No release is named.
+        (
+            format!("-- contract: unused since {before}.0\n{drops}"),
+            says(r#"it drops the column "color" of "Monitor""#),
+        ),
+    ];
+    for (source, why) in cases {
+        assert_eq!(breaks_the_release_before(&source)?, why, "{source}");
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct Breaking {
     file: String,
