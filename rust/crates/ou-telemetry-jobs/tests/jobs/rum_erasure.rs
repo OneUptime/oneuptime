@@ -19,13 +19,7 @@ use ou_cache::testing::each_server_cache;
 use ou_cache::{CacheBackend, CacheError, CacheScript, CacheStructures, ScriptAnswer};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
-use ou_notifications::email_settings::{
-    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
-};
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::test_mail::TestMail;
 use ou_telemetry::exception::extract_exceptions_from_span;
 use ou_telemetry::otlp_codec::{
     decode_traces_json, span_to_row, RowMaterializeContext, ScalarEntityKeys,
@@ -35,13 +29,15 @@ use ou_telemetry_jobs::rum::erasure::{
 };
 use ou_telemetry_jobs::rum::tombstone::{erased_sessions_key, erasure_user_keys_key};
 use ou_telemetry_jobs::rum::user_keys::build_user_key_with;
+use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::session_replay_session_blob_prefix;
+use ou_workers::testing::run_owed_notices;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use uuid::Uuid;
 
 const RETENTION_DATE: &str = "2099-01-01 00:00:00";
@@ -60,69 +56,21 @@ const ERASURE_TABLES: &[&str] = &[
     "RumProductAnalyticsUserV1",
 ];
 
-#[derive(Debug, Default)]
-struct Mailbox {
-    sent: Mutex<Vec<EmailMessage>>,
-}
-
-#[derive(Debug)]
-struct ToMailbox(Arc<Mailbox>);
-
-#[async_trait]
-impl MailTransport for ToMailbox {
-    fn provider_name(&self) -> &'static str {
-        "Mailbox"
-    }
-
-    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        if let Ok(mut sent) = self.0.sent.lock() {
-            sent.push(message.clone());
-        }
-        Ok(Some(format!("msg-{}", Uuid::new_v4().simple())))
-    }
-}
-
-#[async_trait]
-impl MailTransports for ToMailbox {
-    async fn transport(
-        &self,
-        _server: &EmailServer,
-        _timeout: Option<std::time::Duration>,
-    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
-        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
-    }
-
-    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
-        Box::new(ToMailbox(Arc::clone(&self.0)))
-    }
-}
-
 /// Valkey where the tests have one, and the server's own cache where they do not.
 async fn server_cache() -> Result<Arc<dyn CacheBackend>, AnyError> {
     Ok(each_server_cache().await?.pop().ok_or("no cache")?)
 }
 
-/// The worker's stores: PostgreSQL, ClickHouse, the server's cache, a mailbox
+/// The worker's stores: PostgreSQL, ClickHouse, the server's cache, a mail server
 /// for what the owners are told, and the secrets user keys are made with.
 fn erasure_deps(
     pool: &PgPool,
     ch: &ClickHouseClient,
     cache: &Arc<dyn CacheBackend>,
-    mailbox: &Arc<Mailbox>,
+    mail: &TestMail,
 ) -> ExecutorDeps {
     let base = stores_on(pool, Arc::clone(cache));
-    let mail = Arc::new(MailService::new(
-        Arc::new(PgEmailStore::new(Arc::clone(&base.service))),
-        Arc::new(ToMailbox(Arc::clone(mailbox))),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings {
-            branding: None,
-            is_billing_enabled: false,
-            server_support_email: None,
-            year: None,
-        },
-        "https://app.example.com/admin".to_owned(),
-    ));
+    let mail = mail.service(Arc::clone(&base.service));
     base.with_clickhouse(ch.clone())
         .with_env(EnvSource::from_pairs([
             ("ENCRYPTION_SECRET", SECRET),
@@ -266,27 +214,6 @@ async fn seed_project(pool: &PgPool) -> Result<Uuid, AnyError> {
     Ok(id)
 }
 
-/// The instance's email server: SMTP, which the mailbox stands in for.
-async fn configure_email_server(pool: &PgPool) -> TestResult {
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
-           VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#,
-    )
-    .bind(Uuid::nil())
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"UPDATE "GlobalConfig"
-           SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local', "smtpPort" = 587,
-               "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime'
-           WHERE "_id" = $1"#,
-    )
-    .bind(Uuid::nil())
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 /// A project owner, by their team's Project Owner permission.
 async fn seed_owner(pool: &PgPool, project: Uuid, email: &str) -> TestResult {
     let user = Uuid::new_v4();
@@ -390,8 +317,7 @@ async fn each_request_type_erases_what_it_names_and_keeps_every_other_session() 
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(ERASURE_TABLES).await?);
     let cache = server_cache().await?;
-    let mailbox = Arc::new(Mailbox::default());
-    let deps = erasure_deps(&pool, &ch, &cache, &mailbox);
+    let deps = erasure_deps(&pool, &ch, &cache, &TestMail::default());
     let job = ProcessSessionErasureRequests::new(deps);
 
     let project = seed_project(&pool).await?;
@@ -712,9 +638,11 @@ async fn a_failing_request_is_retried_then_failed_and_its_owners_told() -> TestR
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(&["RumSessionV1"]).await?);
     let cache = server_cache().await?;
-    let mailbox = Arc::new(Mailbox::default());
-    let job = ProcessSessionErasureRequests::new(erasure_deps(&pool, &ch, &cache, &mailbox));
-    configure_email_server(&pool).await?;
+    let mail = TestMail::default();
+    let deps = erasure_deps(&pool, &ch, &cache, &mail);
+    let mut notices = DomainExecutorRegistry::ported_only();
+    ou_workers::register_executors(&mut notices, &deps);
+    let job = ProcessSessionErasureRequests::new(deps);
     let project = seed_project(&pool).await?;
     seed_owner(&pool, project, "owner@example.com").await?;
     // A date range with no end cannot be looked up.
@@ -741,11 +669,8 @@ async fn a_failing_request_is_retried_then_failed_and_its_owners_told() -> TestR
             )
         );
     }
-    assert!(mailbox
-        .sent
-        .lock()
-        .map(|sent| sent.is_empty())
-        .unwrap_or(false));
+    assert!(run_owed_notices(&notices, &pool).await?.is_empty());
+    assert!(mail.taken().is_empty());
 
     run_job(&job, PROCESS_SESSION_ERASURE_REQUESTS, JobDeadline::none()).await??;
     let (status, attempts, _, _, _, _) = request_state(&pool, request).await?;
@@ -753,18 +678,13 @@ async fn a_failing_request_is_retried_then_failed_and_its_owners_told() -> TestR
         (status.as_str(), attempts),
         ("Failed", MAX_ERASURE_ATTEMPTS)
     );
-    let sent: Vec<EmailMessage> = mailbox
-        .sent
-        .lock()
-        .map(|sent| sent.clone())
-        .unwrap_or_default();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    let told = format!("{:?}", sent[0]);
-    assert!(told.contains("owner@example.com"), "{told}");
-    assert!(
-        told.contains("A session replay erasure request could not be completed"),
-        "{told}"
-    );
+    // The mail server is away when its owners are to be told: the next run tells them.
+    mail.refuse(1);
+    assert_eq!(run_owed_notices(&notices, &pool).await?.len(), 1);
+    assert!(run_owed_notices(&notices, &pool).await?.is_empty());
+    let subject = "A session replay erasure request could not be completed";
+    let told = ("owner@example.com".to_string(), subject.to_string());
+    assert_eq!(mail.taken(), [told]);
 
     // A Failed request is never taken again.
     let again = run_job(&job, PROCESS_SESSION_ERASURE_REQUESTS, JobDeadline::none()).await??;

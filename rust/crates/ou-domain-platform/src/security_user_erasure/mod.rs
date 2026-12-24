@@ -37,7 +37,6 @@ pub mod rederive;
 pub mod threat_stamps;
 pub mod unnaming;
 
-use crate::security_blocklist_feed_health::send_email_to_project_owners;
 use crate::security_data_hooks::security_record_hooks::{
     compute_scrub_hash_token, get_erasure_spellings,
 };
@@ -55,6 +54,7 @@ use ou_crypto::{decrypt_with_rotation, encrypt};
 use ou_db_ch::{ClickHouseClient, ClickHouseError, QuerySettings, TimeoutOverflowMode};
 use ou_security::log_parsers::scrubbed::is_current_scrub_hash_token;
 use ou_workers::execution::JobDeadline;
+use ou_workers::owed_notices::{Notice as _, ProjectOwnersEmail};
 use ou_workers::ExecutorDeps;
 use progress::{
     get_events_unnamed, iso_millis, parse_time_ms, read_erasure_progress,
@@ -1731,7 +1731,26 @@ async fn record_failure(
         return;
     }
 
-    let marked = sqlx::query(
+    if let Err(err) = record_final_failure(&deps.pool, request, attempts, reason, now).await {
+        tracing::error!(
+            request_id = %request.id,
+            error = %err,
+            "SecurityUserErasure: could not record Failed status"
+        );
+    }
+}
+
+/// The request failed for good: written on it with what its project's owners are owed, who are to
+/// see to it.
+async fn record_final_failure(
+    pool: &PgPool,
+    request: &OpenErasureRequest,
+    attempts: i32,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query(
         r#"UPDATE "SecurityUserErasureRequest"
            SET "status" = 'Failed',
                "completedAt" = $4,
@@ -1745,35 +1764,24 @@ async fn record_failure(
     )
     .bind(request.id)
     .bind(attempts)
-    .bind(&truncated)
+    .bind(truncate_failure_reason(reason))
     .bind(now)
-    .execute(&deps.pool)
-    .await;
-
-    if let Err(err) = marked {
-        tracing::error!(
-            request_id = %request.id,
-            error = %err,
-            "SecurityUserErasure: could not record Failed status"
-        );
-        return;
-    }
-
-    let body = format!(
+    .execute(&mut *transaction)
+    .await?;
+    let html = format!(
         "An erasure request in Security Events (id {}) failed {} times and has been marked as failed. Last error: {}. \
          The user vault still refuses the person's tokens, so it never names them again, but some of what named them may remain. \
          Review it under Security Events > Settings > Erasure Requests, and file the request again to retry: erasure requests carry a compliance deadline.",
         request.id, MAX_ERASURE_ATTEMPTS, reason
     );
-    let mail = deps.effective_mail_service();
-    send_email_to_project_owners(
-        &deps.service,
-        &mail,
-        request.project_id,
-        "A Security Events erasure request could not be completed",
-        &body,
-    )
-    .await;
+    let email = ProjectOwnersEmail {
+        project_id: request.project_id,
+        subject: "A Security Events erasure request could not be completed".to_string(),
+        html,
+    };
+    let name = format!("security-user-erasure:{}", request.id);
+    email.owed(name).write_on(&mut transaction).await?;
+    transaction.commit().await
 }
 
 #[cfg(test)]

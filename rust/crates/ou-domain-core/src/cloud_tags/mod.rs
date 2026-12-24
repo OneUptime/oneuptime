@@ -10,7 +10,7 @@
 //! - [`hosts`]: which host a cloud VM is, for the environment it reports.
 //! - [`suggestions`]: what each resource lacks, with what to put there.
 //! - [`creators`]: who created a resource, from its account's change log.
-//! - [`notifier`]: the people told, their emails, and the alerts.
+//! - [`notifier`]: the people told, their emails, and the alerts, by a job of their own.
 //! - [`coverage`]: `POST /cloud-required-tag/coverage`'s read, and the daily count.
 //! - [`watcher`]: `Cloud:WatchCloudTags`, every 15 minutes.
 //! - [`routes`]: the coverage route.
@@ -31,12 +31,14 @@ pub mod suggestions;
 pub mod watcher;
 
 use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::owed_notices::register_notice;
 use ou_workers::ExecutorDeps;
 
 /// The issue the cloud tags' port is tracked by.
 pub const ISSUE: &str = "#14468";
 
-/// Puts the cloud tags' job on the worker's executors, reading and writing through `deps`.
+/// Puts the cloud tags' jobs on the worker's executors, reading and writing through `deps`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     watcher::register_executors(registry, deps);
+    register_notice::<notifier::NewResources>(registry, deps);
 }

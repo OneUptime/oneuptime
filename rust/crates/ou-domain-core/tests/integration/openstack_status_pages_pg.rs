@@ -22,7 +22,9 @@ use ou_db_pg::{
 use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps, ProjectBillingConfig};
 use ou_domain_core::infra_jobs::openstack_notices_send::OPENSTACK_SEND_NOTICES_JOB;
 use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
-use ou_domain_core::openstack_notice_writer::{prepare_for_incident, IncidentOnAPart};
+use ou_domain_core::openstack_notice_writer::{
+    prepare_for_incident, register_notice_hooks, IncidentOnAPart,
+};
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_jobs::PgJobQueue;
@@ -32,6 +34,7 @@ use ou_testkit::{or_skip, TestPgDatabase};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::testing::run_owed_notices;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -109,6 +112,7 @@ pub(super) fn every_hook(pool: &PgPool, secret: &str) -> Result<PgHookRegistry, 
         ..CoreHookDeps::default()
     };
     register_model_hooks_with_deps(&mut hooks, deps)?;
+    register_notice_hooks(&mut hooks)?;
     let locks = Arc::new(LocalCacheBackend::new(64));
     register_monitor_status_hooks(&mut hooks, locks, DashboardUrl::default())?;
     Ok(hooks)
@@ -1172,6 +1176,7 @@ async fn a_failure_on_a_host_turns_its_row_on_a_project_s_page() -> TestResult {
         ExecutorDeps::new(cloud.pool.clone(), Arc::clone(&cloud.service), cache).with_env(env);
     let mut jobs = DomainExecutorRegistry::ported_only();
     ou_domain_core::register_executors(&mut jobs, &deps);
+    assert!(run_owed_notices(&jobs, &cloud.pool).await?.is_empty());
     let job = find_job_spec(OPENSTACK_SEND_NOTICES_JOB, false).ok_or("no such job")?;
     let run = WorkerJobContext::new(job.name, job.queue, json!({}), JobDeadline::none());
     jobs.resolve(job)

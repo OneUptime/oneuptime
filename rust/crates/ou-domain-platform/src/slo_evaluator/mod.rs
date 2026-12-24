@@ -55,8 +55,7 @@ use crate::slo_metrics::{
     save_slo_metrics, status_metric_value, SloMetricSubject, SloMetricValues,
 };
 use crate::slo_notifications::{
-    post_slo_status_change, send_slo_status_change_notification, DeploymentGateTransition,
-    SloStatusChangeNotice,
+    slo_status_message, DeploymentGateTransition, SloStatusChangeNotice,
 };
 use crate::slo_request_filter::parse_slo_request_filter;
 use crate::slo_templates::SloTemplateContext;
@@ -68,6 +67,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use futures::stream::{self, StreamExt};
 use ou_config::EnvSource;
+use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_markdown::MarkdownText;
 use ou_model_hooks::DashboardUrl;
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
@@ -76,6 +76,7 @@ use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -786,15 +787,6 @@ async fn persist_and_notify_slo_evaluation(
         let entered_at = active_tier_uuid.map(|_| iso(now));
         state.push(("currentErrorBudgetPolicyTierEnteredAt", json!(entered_at)));
     }
-    // The workflows that wait for the status, and the pages open on the SLO, hear of what this
-    // write changes. The evaluation's other writes are bookkeeping, and nobody is told of them.
-    (deps.service)
-        .write_columns("ServiceLevelObjective", slo_id, state)
-        .await
-        .map_err(|err| format!("Failed to update ServiceLevelObjective {slo_id}: {err}"))?;
-
-    // 6. What changed, after the write that committed it: the StatusChanged item, the
-    //    policy's change on the feed and in the channels, and the status in the channels.
     let status_measurement = SloFeedStatusMeasurement {
         sli_percentage: measurement.sli_percentage,
         target_percentage: slo.target_percentage,
@@ -805,6 +797,58 @@ async fn persist_and_notify_slo_evaluation(
         current_burn_rate_window_in_minutes: SLO_CURRENT_BURN_RATE_WINDOW_MINUTES as f64,
         at_risk_threshold_percentage: slo.at_risk_threshold,
     };
+    let mut status_message = slo_status_message(
+        deps,
+        project_id,
+        slo_id,
+        Some(slo.stored_status.as_str()),
+        outcome.new_status,
+        now,
+        |from| {
+            slo_feed_chat_markdown(&status_changed_feed_parts(
+                slo_link,
+                from,
+                outcome.new_status,
+                Some(&status_measurement),
+                None,
+            ))
+        },
+    )
+    .await;
+
+    // What people are to be told of the status is owed with it, so that none of it is lost: the
+    // channels, and the owners on a move into At Risk or Budget Exhausted.
+    let mut owed: Vec<Arc<dyn WritesWithRecord>> = Vec::new();
+    if outcome.status_changed {
+        if let Some(message) = status_message.take() {
+            owed.push(Arc::new(message));
+        }
+    }
+    if outcome.should_notify_owners {
+        let notice = SloStatusChangeNotice {
+            project_id,
+            slo_id,
+            slo_name: slo.name.clone(),
+            new_status: outcome.new_status.to_string(),
+            sli_percentage: measurement.sli_percentage,
+            target_percentage: slo.target_percentage,
+            error_budget_remaining_percentage: measurement.budget_remaining_pct,
+            error_budget_remaining_seconds: outcome.budget_remaining_seconds,
+            request_budget: outcome.request_budget.clone(),
+            slo_view_link: crate::slo_feed::slo_link(dashboard_url, project_id, slo_id),
+        };
+        owed.push(Arc::new(notice.owed_at(now)));
+    }
+    // The workflows that wait for the status, and the pages open on the SLO, hear of what this
+    // write changes. The evaluation's other writes are bookkeeping, and nobody is told of them.
+    (deps.service)
+        .write_columns_with("ServiceLevelObjective", slo_id, state, owed)
+        .await
+        .map_err(|err| format!("Failed to update ServiceLevelObjective {slo_id}: {err}"))?;
+
+    // 6. What changed, after the write that committed it: the StatusChanged item, the policy's
+    //    change on the feed and in the channels, and a status that was held back for the
+    //    channels.
     if outcome.status_changed {
         let parts = status_changed_feed_parts(
             slo_link,
@@ -846,24 +890,16 @@ async fn persist_and_notify_slo_evaluation(
         request_budget: outcome.request_budget.as_ref(),
     };
     post_policy_change(deps, project_id, slo_id, slo_link, &policy, now).await;
-    post_slo_status_change(
-        deps,
-        project_id,
-        slo_id,
-        Some(slo.stored_status.as_str()),
-        outcome.new_status,
-        now,
-        |from| {
-            slo_feed_chat_markdown(&status_changed_feed_parts(
-                slo_link,
-                from,
-                outcome.new_status,
-                Some(&status_measurement),
-                None,
-            ))
-        },
-    )
-    .await;
+    if let Some(message) = status_message {
+        // The next evaluation finds it still to be said.
+        if let Err(err) = message.write_down(&deps.pool).await {
+            tracing::error!(
+                slo_id = %slo_id,
+                project_id = %project_id,
+                "Slo:EvaluateSlos - Could not have the status of SLO {slo_id} posted: {err}"
+            );
+        }
+    }
 
     // 7. History snapshot and `oneuptime.slo.*` metrics (non-fatal on ClickHouse failure).
     write_slo_history_snapshot(deps, project_id, slo_id, measurement, now).await;
@@ -882,50 +918,7 @@ async fn persist_and_notify_slo_evaluation(
             "Slo:EvaluateSlos - Error writing SLO metrics for SLO {slo_id}: {err}"
         );
     }
-
-    // 8. Notify owners on move into At Risk or Budget Exhausted.
-    if outcome.should_notify_owners {
-        let link = crate::slo_feed::slo_link(dashboard_url, project_id, slo_id);
-        let notified = send_slo_status_change_notification(
-            deps,
-            &SloStatusChangeNotice {
-                project_id,
-                slo_id,
-                slo_name: &slo.name,
-                new_status: outcome.new_status,
-                sli_percentage: measurement.sli_percentage,
-                target_percentage: slo.target_percentage,
-                error_budget_remaining_percentage: measurement.budget_remaining_pct,
-                error_budget_remaining_seconds: outcome.budget_remaining_seconds,
-                request_budget: outcome.request_budget.as_ref(),
-                slo_view_link: &link,
-            },
-        )
-        .await;
-        if notified {
-            stamp_status_notification(&deps.pool, slo_id, now).await?;
-        }
-    }
     Ok(())
-}
-
-/// Notes that the owners of an SLO were told of its status now: how long they are left alone while
-/// it goes back and forth counts from here.
-async fn stamp_status_notification(
-    pool: &PgPool,
-    slo_id: Uuid,
-    now: DateTime<Utc>,
-) -> Result<(), String> {
-    sqlx::query(
-        r#"UPDATE "ServiceLevelObjective" SET "statusChangeNotificationSentAt" = $2
-           WHERE "_id" = $1"#,
-    )
-    .bind(slo_id)
-    .bind(now)
-    .execute(pool)
-    .await
-    .map(|_| ())
-    .map_err(|err| format!("Failed to stamp the status notification of SLO {slo_id}: {err}"))
 }
 
 async fn evaluate_slo_rules_and_tiers(

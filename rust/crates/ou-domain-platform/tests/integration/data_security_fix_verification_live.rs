@@ -25,9 +25,10 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_domain_platform::data_security::checks::SENSITIVE_DATA_IN_TELEMETRY;
-use ou_domain_platform::data_security::fix_not_applied_notice::FixNoticeEmailSender;
+use ou_domain_platform::data_security::fix_not_applied_notice::{FixNotApplied, NotAppliedIssue};
 use ou_domain_platform::data_security::fix_verification::telemetry_leak_watch;
 use ou_domain_platform::data_security::fix_verification::LiveDataSecurityFixVerifier;
+use ou_domain_platform::data_security::issue_resolutions::ResolutionFix;
 use ou_domain_platform::data_security::jobs::EVALUATE_PROJECT_JOB;
 use ou_domain_platform::data_security::kinds::{kind, provider, telemetry_store_key};
 use ou_domain_platform::data_security::linked_fixes::{
@@ -39,9 +40,13 @@ use ou_domain_platform::security_case_pull_request_follower::{
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::DashboardUrl;
-use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
+use ou_notifications::test_mail::TestMail;
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, DomainJobExecutor};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::owed_notices::Notice as _;
+use ou_workers::testing::run_owed_notices;
+use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -51,47 +56,6 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 type HostAnswer = Result<LinkedPullRequestState, LinkedPullRequestReadProblem>;
 
 const FIX_SHA: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SentEmail {
-    to_email: String,
-    subject: String,
-    html_message: String,
-    project_id: Uuid,
-    user_id: Uuid,
-}
-
-#[derive(Debug, Default)]
-struct RecordingEmailSender {
-    sent: Mutex<Vec<SentEmail>>,
-}
-
-impl RecordingEmailSender {
-    fn take_sent(&self) -> Vec<SentEmail> {
-        std::mem::take(&mut *self.sent.lock())
-    }
-}
-
-#[async_trait]
-impl FixNoticeEmailSender for RecordingEmailSender {
-    async fn send_fix_notice_email(
-        &self,
-        to_email: &str,
-        subject: &str,
-        html_message: &str,
-        project_id: Uuid,
-        user_id: Uuid,
-    ) -> Result<(), String> {
-        self.sent.lock().push(SentEmail {
-            to_email: to_email.to_string(),
-            subject: subject.to_string(),
-            html_message: html_message.to_string(),
-            project_id,
-            user_id,
-        });
-        Ok(())
-    }
-}
 
 #[derive(Debug, Default)]
 struct FakeHosts {
@@ -544,10 +508,7 @@ async fn telemetry_leak_fix_covered_by_scrub_rule_is_verified_and_hourly_rewatch
     .await?;
 
     let service = build_plain_service(&pool);
-    let ds_verifier = Arc::new(LiveDataSecurityFixVerifier::new(
-        pool.clone(),
-        dashboard_url(),
-    ));
+    let ds_verifier = Arc::new(LiveDataSecurityFixVerifier::new(pool.clone()));
     let verifier = FixProductionVerifier::new(pool.clone(), service, ch.clone())
         .with_cache(Arc::new(LocalCacheBackend::new(64)))
         .with_data_security(ds_verifier);
@@ -967,10 +928,7 @@ async fn telemetry_leak_uncovered_place_detects_regression_and_thin_traffic_is_u
     .await?;
 
     let service = build_plain_service(&pool);
-    let ds_verifier = Arc::new(LiveDataSecurityFixVerifier::new(
-        pool.clone(),
-        dashboard_url(),
-    ));
+    let ds_verifier = Arc::new(LiveDataSecurityFixVerifier::new(pool.clone()));
     let verifier = FixProductionVerifier::new(pool.clone(), service, ch.clone())
         .with_data_security(ds_verifier);
 
@@ -1233,12 +1191,17 @@ async fn store_configuration_fix_queues_read_verifies_and_emails_when_not_applie
     .execute(&pool)
     .await?;
 
-    let emails = Arc::new(RecordingEmailSender::default());
+    let mail = TestMail::default();
     let service = build_plain_service(&pool);
-    let ds_verifier = Arc::new(
-        LiveDataSecurityFixVerifier::new(pool.clone(), dashboard_url())
-            .with_email_sender(Arc::clone(&emails) as Arc<dyn FixNoticeEmailSender>),
-    );
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(100)),
+    )
+    .with_mail_service(mail.service(Arc::clone(&service)));
+    let mut jobs = DomainExecutorRegistry::ported_only();
+    ou_domain_platform::register_executors(&mut jobs, &deps);
+    let ds_verifier = Arc::new(LiveDataSecurityFixVerifier::new(pool.clone()));
     let verifier = FixProductionVerifier::new(pool.clone(), service, ch.clone())
         .with_data_security(ds_verifier);
 
@@ -1278,25 +1241,34 @@ async fn store_configuration_fix_queues_read_verifies_and_emails_when_not_applie
         "expected FixShipped on issue_a: {events_a:?}"
     );
 
-    let sent1 = emails.take_sent();
-    let mut recipients: Vec<String> = sent1.iter().map(|e| e.to_email.clone()).collect();
-    recipients.sort();
-    assert_eq!(
-        recipients,
-        vec!["author@acme.io".to_string(), "owner@acme.io".to_string()],
-        "expected email to both owner and author: {sent1:?}"
-    );
+    // The owner's address refuses the email: the author has theirs, and the issue does not say yet
+    // who was told.
+    mail.refuse_address("owner@acme.io");
+    assert_eq!(run_owed_notices(&jobs, &pool).await?.len(), 1);
+    let subject = "Data Security: pull request #52 merged, but its change was not applied";
+    let author = ("author@acme.io".to_string(), subject.to_string());
+    assert_eq!(mail.taken(), std::slice::from_ref(&author));
+    let not_applied = |events: Vec<(String, String)>| {
+        let lines = events
+            .into_iter()
+            .filter(|(kind, _)| kind == "FixNotApplied");
+        lines.map(|(_, line)| line).collect::<Vec<_>>()
+    };
+    assert!(not_applied(issue_feed_events(&pool, issue_b).await?).is_empty());
+
+    // The next run tells the owner, and nobody twice.
+    mail.take_every_address();
+    assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+    let owner = ("owner@acme.io".to_string(), subject.to_string());
+    assert_eq!(mail.taken(), [author, owner]);
+    let bodies = mail.bodies();
     assert!(
-        sent1
-            .iter()
-            .all(|e| e.html_message.contains("analytics-exports")),
-        "expected store name in email HTML: {sent1:?}"
+        bodies.iter().all(|body| body.contains("analytics-exports")),
+        "expected store name in email HTML: {bodies:?}"
     );
-    let events_b = issue_feed_events(&pool, issue_b).await?;
-    assert!(
-        events_b.iter().any(|(kind, _)| kind == "FixNotApplied"),
-        "expected FixNotApplied on issue_b: {events_b:?}"
-    );
+    let lines = not_applied(issue_feed_events(&pool, issue_b).await?);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("2 people were emailed"), "{lines:?}");
     let store_events_b = store_feed_events(&pool, bucket_b).await?;
     assert!(
         store_events_b
@@ -1346,11 +1318,49 @@ async fn store_configuration_fix_queues_read_verifies_and_emails_when_not_applie
         .unwrap_or(Value::Null);
     assert_eq!(details_a["fix"]["number"], json!(51));
 
-    let sent2 = emails.take_sent();
-    assert!(
-        sent2.is_empty(),
-        "expected no duplicate not-applied email on round 2: {sent2:?}"
+    assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+    assert_eq!(
+        mail.taken().len(),
+        2,
+        "expected no duplicate not-applied email on round 2"
     );
+
+    // A change that was applied by the time somebody could be told is told to nobody.
+    sqlx::query(
+        r#"UPDATE "DataSecurityIssue"
+           SET "status" = 'Resolved', "resolution" = 'CheckPassed', "resolvedAt" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(issue_b)
+    .bind(now)
+    .execute(&pool)
+    .await?;
+    let late = FixNotApplied {
+        project_id,
+        fix: ResolutionFix {
+            pull_request_id: pr_b.to_string(),
+            task_id: None,
+            number: Some(52),
+            url: None,
+            repository: None,
+            merged_at: None,
+            version: None,
+            commit_sha: None,
+            deployed_at: None,
+        },
+        merged_at: merged_old,
+        issues: vec![NotAppliedIssue {
+            issue_id: issue_b,
+            data_store_id: bucket_b,
+            check_id: "public-read".to_string(),
+        }],
+        author_user_id: Some(author_id),
+    };
+    late.owed("fix-not-applied:late").write_down(&pool).await?;
+    assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+    assert_eq!(mail.taken().len(), 2);
+    let lines = not_applied(issue_feed_events(&pool, issue_b).await?);
+    assert_eq!(lines.len(), 1, "{lines:?}");
     Ok(())
 }
 
@@ -1393,7 +1403,7 @@ async fn data_security_linked_pull_request_hook_and_follower_follow_merge_close_
         },
     ));
     let ds_verifier = Arc::new(
-        LiveDataSecurityFixVerifier::new(pool.clone(), dashboard_url())
+        LiveDataSecurityFixVerifier::new(pool.clone())
             .with_realtime(Arc::clone(&realtime) as Arc<dyn RealtimeEventEmitter>),
     );
     let fix_verifier = Arc::new(

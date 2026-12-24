@@ -12,7 +12,8 @@
 //!    member of the project that caller is. A finding waits up to 45 minutes for it - CloudTrail
 //!    delivers a call minutes after it is made - then is told without.
 //! 4. Telling people: its creator and owners, else the project's owners, in one email an hour
-//!    (or one a resource), and an alert per account when the project asks for one.
+//!    (or one a resource), and an alert per account when the project asks for one. The run writes
+//!    down who is owed what ([`super::notifier`]), and a job of its own tells them.
 //! 5. Once a UTC day, each account's resources counted (`CloudTagCoverageDay`): coverage by
 //!    resource's trend.
 //!
@@ -21,15 +22,12 @@
 
 use super::coverage::{count_resources, read_rules, AccountKey};
 use super::creators::{find_create_call, find_member, log_ids, read_create_calls};
-use super::notifier::{email, raise_alerts, recipients, tags_link, Notice};
-use super::rules::{read_tags, rules_for_account, Rule};
-use super::suggestions::{
-    find_missing, read_missing_list, subjects_by_ids, Subject, SUBJECT_COLUMNS,
-};
+use super::notifier::{untold_findings, NewResources};
+use super::rules::{rules_for_account, Rule};
+use super::suggestions::{find_missing, subjects_by_ids, Subject, SUBJECT_COLUMNS};
 use super::ISSUE;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
-use ou_code_host::declared_code::managed_as_code;
 use ou_db_ch::parse_datetime_str;
 use ou_model_hooks::js;
 use ou_model_hooks::required_tags::normalize_cloud_tag_key;
@@ -179,10 +177,8 @@ pub struct WatchResult {
     pub resolved: u64,
     /// Creators found.
     pub creators_found: u64,
-    /// Emails sent.
-    pub emails_sent: u64,
-    /// Alerts raised.
-    pub alerts_raised: u64,
+    /// Findings of which people are told now.
+    pub to_tell: u64,
     /// Accounts counted.
     pub days_counted: u64,
 }
@@ -192,8 +188,7 @@ impl std::ops::AddAssign for WatchResult {
         self.found += other.found;
         self.resolved += other.resolved;
         self.creators_found += other.creators_found;
-        self.emails_sent += other.emails_sent;
-        self.alerts_raised += other.alerts_raised;
+        self.to_tell += other.to_tell;
         self.days_counted += other.days_counted;
     }
 }
@@ -730,151 +725,37 @@ impl ProjectRun<'_> {
         Ok(creators_found)
     }
 
-    /// The on-call policies a project's alert pages.
-    async fn read_policies(&self, setting_id: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
-        sqlx::query_scalar(
-            r#"SELECT j."onCallDutyPolicyId" FROM "CloudTagSettingOnCallDutyPolicy" j
-               JOIN "OnCallDutyPolicy" p ON p."_id" = j."onCallDutyPolicyId" AND p."deletedAt" IS NULL
-               WHERE j."cloudTagSettingId" = $1
-               ORDER BY j."onCallDutyPolicyId""#,
-        )
-        .bind(setting_id)
-        .fetch_all(self.pool())
-        .await
-    }
-
-    /// Step 4: telling people of the findings due - by email, once an hour or one a
-    /// resource, and by an alert per account when the project asks.
-    async fn tell(
-        &self,
-        setting: &Setting,
-        state: &mut WatchState,
-    ) -> Result<(u64, u64), WatchError> {
-        let email_each_resource = setting.email_each_resource;
+    /// Step 4: writes down that people are owed the findings due - by email, once an hour or one a
+    /// resource, and by an alert per account when the project asks. How many those are.
+    async fn tell(&self, setting: &Setting, state: &mut WatchState) -> Result<u64, WatchError> {
+        let is_one_each = setting.email_each_resource;
         // Everything new goes out once an hour, unless each resource goes alone.
-        if !email_each_resource && !is_digest_due(state.last_digest_at.as_deref(), self.now) {
-            return Ok((0, 0));
+        if !is_one_each && !is_digest_due(state.last_digest_at.as_deref(), self.now) {
+            return Ok(0);
         }
-        let open = sqlx::query(
-            r#"SELECT f."_id", f."cloudResourceId", f."cloudAccountId", f."missingTags", f."creatorActor",
-                      f."creatorUserId", f."foundAt", r."_id" AS "resourceId", r."name", r."cloudProvider",
-                      r."cloudResourceType", r."providerResourceId", r."cloudTags"
-               FROM "CloudTagFinding" f
-               LEFT JOIN "CloudResource" r ON r."_id" = f."cloudResourceId" AND r."deletedAt" IS NULL
-               WHERE f."projectId" = $1 AND f."resolvedAt" IS NULL AND f."notifiedAt" IS NULL
-                 AND f."deletedAt" IS NULL
-               ORDER BY f."foundAt" ASC, f."_id" ASC
-               LIMIT $2"#,
-        )
-        .bind(self.project_id)
-        .bind(self.page_size)
-        .fetch_all(self.pool())
-        .await?;
-        let mut notices: Vec<Notice> = Vec::new();
-        for row in &open {
-            if row.try_get::<Option<Uuid>, _>("resourceId")?.is_none() {
-                continue;
-            }
-            let found_at: DateTime<Utc> = row.try_get("foundAt")?;
-            let creator_actor: Option<String> = row.try_get("creatorActor")?;
-            if !is_finding_due(creator_actor.as_deref(), found_at, self.now) {
-                continue;
-            }
-            let account_row_id: Option<Uuid> = row.try_get("cloudAccountId")?;
-            let account_name = account_row_id
-                .and_then(|id| {
-                    self.accounts
-                        .iter()
-                        .find(|account| account.key.row_id == id.to_string())
-                })
-                .map(|account| {
-                    js::trim(if account.name.is_empty() {
-                        &account.key.account_id
-                    } else {
-                        &account.name
-                    })
-                    .to_string()
-                })
-                .unwrap_or_default();
-            let name = row
-                .try_get::<Option<String>, _>("name")?
-                .unwrap_or_default();
-            let provider_resource_id = row
-                .try_get::<Option<String>, _>("providerResourceId")?
-                .unwrap_or_default();
-            let missing: Option<Value> = row.try_get("missingTags")?;
-            let tags: Option<Value> = row.try_get("cloudTags")?;
-            notices.push(Notice {
-                finding_id: row.try_get("_id")?,
-                resource_id: row.try_get("cloudResourceId")?,
-                resource_name: js::trim(if name.is_empty() {
-                    &provider_resource_id
-                } else {
-                    &name
-                })
-                .to_string(),
-                provider: row
-                    .try_get::<Option<String>, _>("cloudProvider")?
-                    .unwrap_or_default(),
-                resource_type: row
-                    .try_get::<Option<String>, _>("cloudResourceType")?
-                    .unwrap_or_default(),
-                account_row_id,
-                account_name,
-                creator_actor: creator_actor.filter(|actor| !actor.is_empty()),
-                creator_user_id: row.try_get("creatorUserId")?,
-                missing: read_missing_list(missing.as_ref()),
-                declared_code: managed_as_code(read_tags(tags.as_ref())),
-            });
+        let untold = untold_findings(self.pool(), self.project_id, self.page_size).await?;
+        let findings: Vec<Uuid> = untold
+            .iter()
+            .filter(|untold| {
+                is_finding_due(untold.creator_actor.as_deref(), untold.found_at, self.now)
+            })
+            .map(|untold| untold.id)
+            .collect();
+        if findings.is_empty() {
+            return Ok(0);
         }
-        if notices.is_empty() {
-            return Ok((0, 0));
-        }
-        let mut emails = 0;
-        let mut alerts = 0;
-        if setting.notify_people {
-            let told = recipients(self.pool(), self.project_id, &notices).await?;
-            let link = tags_link(
-                &format!("{}/dashboard", self.deps.public_base_url()),
-                self.project_id,
-            );
-            emails = email(
-                &self.deps.effective_mail_service(),
-                self.project_id,
-                &told,
-                email_each_resource,
-                &self.rules,
-                Some(link.as_str()),
-            )
-            .await;
-        }
-        if setting.raise_alert {
-            let policies = self.read_policies(setting.id).await?;
-            alerts = raise_alerts(
-                self.deps,
-                self.project_id,
-                &notices,
-                setting.alert_severity_id,
-                &policies,
-                self.now,
-            )
-            .await;
-        }
-        // Told, or nobody to tell: never told again.
-        let due: Vec<Uuid> = notices.iter().map(|notice| notice.finding_id).collect();
-        sqlx::query(
-            r#"UPDATE "CloudTagFinding" SET "notifiedAt" = $3, "updatedAt" = now()
-               WHERE "projectId" = $1 AND "_id" = ANY($2)"#,
-        )
-        .bind(self.project_id)
-        .bind(&due)
-        .bind(self.now)
-        .execute(self.pool())
-        .await?;
-        if !email_each_resource {
+        let to_tell = findings.len() as u64;
+        let owed = NewResources {
+            project_id: self.project_id,
+            findings,
+            is_one_each,
+            at: self.now,
+        };
+        owed.write_down(self.pool()).await?;
+        if !is_one_each {
             state.last_digest_at = Some(iso(self.now));
         }
-        Ok((emails, alerts))
+        Ok(to_tell)
     }
 
     /// Step 5: once a UTC day, each account's resources counted - those listed, those carrying
@@ -1037,9 +918,7 @@ pub async fn run_for_project(
     result.found = run.find_new_resources(&state, watched_since).await?;
     result.resolved = run.read_open_findings_again().await?;
     result.creators_found = run.find_creators().await?;
-    let (emails, alerts) = run.tell(&setting, &mut state).await?;
-    result.emails_sent = emails;
-    result.alerts_raised = alerts;
+    result.to_tell = run.tell(&setting, &mut state).await?;
     result.days_counted = run.count_day(&mut state).await?;
     sqlx::query(
         r#"UPDATE "CloudTagSetting" SET "watchState" = $2, "updatedAt" = now() WHERE "_id" = $1"#,
@@ -1112,13 +991,12 @@ pub async fn run_all(
 pub fn run_result(report: &RunReport) -> Result<JobExecutionResult, HandlerError> {
     let done = report.done;
     let summary = format!(
-        "Watched {} project(s) with required tags: {} new finding(s), {} closed, {} creator(s) found, {} email(s) sent, {} alert(s) raised, {} account(s) counted; {} project(s) left for the next run.",
+        "Watched {} project(s) with required tags: {} new finding(s), {} closed, {} creator(s) found, {} to tell people of, {} account(s) counted; {} project(s) left for the next run.",
         report.projects,
         done.found,
         done.resolved,
         done.creators_found,
-        done.emails_sent,
-        done.alerts_raised,
+        done.to_tell,
         done.days_counted,
         report.left_for_later
     );

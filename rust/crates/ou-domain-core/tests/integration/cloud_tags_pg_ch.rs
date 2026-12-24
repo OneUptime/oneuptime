@@ -6,7 +6,8 @@
 //! may read the project's cloud resources are emailed (once an hour), an alert is raised where
 //! the project asks; a finding whose resource was tagged meanwhile is closed, untold; one whose
 //! creator is not known is told after it waited, to the project's owners when nobody owns it;
-//! and each account's resources are counted once a day.
+//! an alert that could not be raised is raised by the next run, and only then does the resource
+//! count as told; and each account's resources are counted once a day.
 //!
 //! `POST /cloud-required-tag/coverage` answers what Cloud > Tags reads, as the caller may read
 //! the accounts and the resources. Each test checks what was written, sent and answered.
@@ -40,6 +41,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
+use ou_workers::testing::run_owed_notices;
 use ou_workers::{ExecutorDeps, WorkerRuntime};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -456,6 +458,14 @@ async fn run_job(
     Ok(result)
 }
 
+/// Tells people what the job wrote down that they are owed: what failed.
+async fn tell(deps: &ExecutorDeps) -> Result<Vec<String>, AnyError> {
+    let (_stub, mut registry) = WorkerRuntime::default_in_memory_executors();
+    ou_workers::register_executors(&mut registry, deps);
+    ou_domain_core::register_executors(&mut registry, deps);
+    Ok(run_owed_notices(&registry, &deps.pool).await?)
+}
+
 /// A finding as the watcher wrote it.
 #[derive(Debug)]
 struct Finding {
@@ -715,6 +725,28 @@ async fn new_resources_without_their_tags_are_found_told_closed_and_counted() ->
         .await?
         .map_err(|e| format!("first run: {e}"))?;
     assert_eq!(ran.records_processed, 1, "{}", ran.summary);
+    assert!(
+        ran.summary.contains("1 to tell people of"),
+        "{}",
+        ran.summary
+    );
+
+    // The alert cannot be raised at first: the emails do not wait for it, and the VM does not
+    // count as told before the next run raised it.
+    for (from, to, failures) in [
+        ("AlertSeverity", "AlertSeverityAway", 1),
+        ("AlertSeverityAway", "AlertSeverity", 0),
+    ] {
+        assert!(!finding_of(&findings(&pool, project).await?, web)?.notified);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"ALTER TABLE "{from}" RENAME TO "{to}""#
+        )))
+        .execute(&pool)
+        .await?;
+        let failed = tell(&deps).await?;
+        assert_eq!(failed.len(), failures, "{failed:?}");
+        assert_eq!(outbox.count(), 2, "{:?}", outbox.0.lock());
+    }
 
     // The VM and the database lack tags; the tagged VM and the old bucket are no findings.
     let found = findings(&pool, project).await?;
@@ -844,6 +876,7 @@ async fn new_resources_without_their_tags_are_found_told_closed_and_counted() ->
         .await?
         .map_err(|e| format!("second run: {e}"))?;
     assert_eq!(ran.records_processed, 1, "{}", ran.summary);
+    assert!(tell(&deps).await?.is_empty());
     let found = findings(&pool, project).await?;
     assert_eq!(found.len(), 3, "{found:?}");
     let database = finding_of(&found, db)?;
@@ -873,6 +906,7 @@ async fn new_resources_without_their_tags_are_found_told_closed_and_counted() ->
         .await?
         .map_err(|e| format!("third run: {e}"))?;
     assert_eq!(ran.records_processed, 1, "{}", ran.summary);
+    assert!(tell(&deps).await?.is_empty());
     let [email] = outbox
         .to("olivia@example.com")
         .try_into()

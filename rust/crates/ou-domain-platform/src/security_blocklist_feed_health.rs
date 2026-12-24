@@ -7,20 +7,21 @@
 //! confirmation lasts (ten minutes). Until it reads the feed again its blocks are not enforced
 //! there.
 //!
-//! The project's owners are told once each time it stops, by email, in one compare-and-set on
-//! the feed (`stoppedReadingToldAt`), so two servers never both tell them. The next fetch clears
-//! it, so a firewall that stops again is reported again. A feed whose secret was revoked was
-//! stopped on purpose, and is not reported.
+//! The project's owners are told once each time it stops, by email: one compare-and-set on the
+//! feed (`stoppedReadingToldAt`), so that two servers never both tell them, is written with what
+//! they are owed ([`StoppedReading`]). The next fetch clears it, so a firewall that stops again
+//! is reported again. A feed whose secret was revoked was stopped on purpose, and is not reported.
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::project_people::owners;
-use ou_db_pg::PgService;
 use ou_markdown::safe_html_escape;
 use ou_model_hooks::DashboardUrl;
-use ou_notifications::email_log::EmailAbout;
-use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
-use serde_json::{json, Map};
+use ou_workers::catalog::JobDomain;
+use ou_workers::cron::HandlerError;
+use ou_workers::executors::support::failed;
+use ou_workers::owed_notices::{Notice, Telling};
+use ou_workers::ExecutorDeps;
+use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -204,7 +205,7 @@ pub fn html(
 pub struct FeedHealthSummary {
     /// The feeds looked at.
     pub checked: u64,
-    /// The feeds whose owners were told now.
+    /// The feeds whose owners are told now.
     pub told: u64,
 }
 
@@ -223,13 +224,7 @@ struct Feed {
 
 /// One pass over every feed a firewall has fetched; one feed's failure is logged, and the next
 /// is checked all the same (`checkFeeds`).
-pub async fn check_feeds(
-    pool: &PgPool,
-    service: &PgService,
-    mail: &MailService,
-    dashboard: &DashboardUrl,
-    now: DateTime<Utc>,
-) -> Result<FeedHealthSummary, String> {
+pub async fn check_feeds(pool: &PgPool, now: DateTime<Utc>) -> Result<FeedHealthSummary, String> {
     let rows = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "firewall", "secretHint", "lastFetchedAt",
                   "usualFetchIntervalInSeconds"::bigint AS "usualFetchIntervalInSeconds",
@@ -277,7 +272,7 @@ pub async fn check_feeds(
             stopped_reading_told_at: at("stoppedReadingToldAt"),
         };
         summary.checked += 1;
-        match check_feed(pool, service, mail, dashboard, &feed, now).await {
+        match check_feed(pool, &feed, now).await {
             Ok(true) => summary.told += 1,
             Ok(false) => {}
             Err(error) => tracing::error!(
@@ -291,15 +286,8 @@ pub async fn check_feeds(
 }
 
 /// One feed: its usual interval, kept when it moved, and whether its owners are to be told it
-/// stopped. Answers whether they were told now (`checkFeed`).
-async fn check_feed(
-    pool: &PgPool,
-    service: &PgService,
-    mail: &MailService,
-    dashboard: &DashboardUrl,
-    feed: &Feed,
-    now: DateTime<Utc>,
-) -> Result<bool, String> {
+/// stopped. Answers whether they are told now (`checkFeed`).
+async fn check_feed(pool: &PgPool, feed: &Feed, now: DateTime<Utc>) -> Result<bool, String> {
     let Some(last_fetched_at) = feed.last_fetched_at else {
         return Ok(false);
     };
@@ -344,85 +332,96 @@ async fn check_feed(
     ) {
         return Ok(false);
     }
-    // One server tells them: the one whose claim lands.
-    let claimed = sqlx::query(
-        r#"UPDATE "SecurityBlocklistFeed"
-           SET "stoppedReadingToldAt" = $2, "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "stoppedReadingToldAt" IS NULL
-             AND "lastFetchedAt" IS NOT DISTINCT FROM $3"#,
-    )
-    .bind(feed.id)
-    .bind(now)
-    .bind(last_fetched_at)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("The feed could not be claimed: {e}"))?;
-    if claimed.rows_affected() == 0 {
-        return Ok(false);
-    }
-    let link = feed_link(dashboard, feed.project_id, feed.id);
-    send_email_to_project_owners(
-        service,
-        mail,
-        feed.project_id,
-        &subject(&feed.name),
-        &html(&feed.name, last_fetched_at, usual_ms, now, Some(&link)),
-    )
-    .await;
-    Ok(true)
+    let notice = StoppedReading {
+        feed_id: feed.id,
+        project_id: feed.project_id,
+        told_at: now,
+    };
+    notice
+        .note(pool, last_fetched_at)
+        .await
+        .map_err(|e| format!("The feed could not be noted as told of: {e}"))
 }
 
-/// Emails each of the project's owners `message`, as HTML in the `SimpleMessage` email; one
-/// owner's failure is logged and nobody else's (`ProjectService.sendEmailToProjectOwners`).
-pub async fn send_email_to_project_owners(
-    service: &PgService,
-    mail: &MailService,
+/// What a project's owners are owed of a feed that its firewall stopped reading, until each of
+/// them has the email.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoppedReading {
+    feed_id: Uuid,
     project_id: Uuid,
-    subject: &str,
-    message: &str,
-) {
-    let people = match owners(service, project_id).await {
-        Ok(people) => people,
-        Err(error) => {
-            tracing::error!(%project_id, error = %error, "The project's owners could not be read");
-            return;
+    /// The feed's `stoppedReadingToldAt`, which its next fetch clears.
+    told_at: DateTime<Utc>,
+}
+
+impl StoppedReading {
+    /// Notes on the feed, last fetched at `last_fetched_at`, that its owners are told, with what
+    /// they are owed. False when another server did, or the firewall fetched it since.
+    async fn note(
+        &self,
+        pool: &PgPool,
+        last_fetched_at: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        let mut transaction = pool.begin().await?;
+        let noted = sqlx::query(
+            r#"UPDATE "SecurityBlocklistFeed"
+               SET "stoppedReadingToldAt" = $2, "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "stoppedReadingToldAt" IS NULL
+                 AND "lastFetchedAt" IS NOT DISTINCT FROM $3"#,
+        )
+        .bind(self.feed_id)
+        .bind(self.told_at)
+        .bind(last_fetched_at)
+        .execute(&mut *transaction)
+        .await?;
+        if noted.rows_affected() == 0 {
+            return Ok(false);
         }
-    };
-    for owner in people {
-        let Some(address) = owner
-            .email
-            .as_deref()
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-        else {
-            continue;
+        let since = self.told_at.timestamp_millis();
+        let owed = self.owed(format!("blocklist-feed:{}:{since}", self.feed_id));
+        owed.write_on(&mut transaction).await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+}
+
+#[async_trait]
+impl Notice for StoppedReading {
+    const JOB: &'static str = "SecurityBlocklist:TellOwnersOfFeed";
+    const DOMAIN: JobDomain = JobDomain::SecurityBlocklist;
+
+    /// Emails the project's owners, unless the firewall reads the feed again or its secret was
+    /// revoked.
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let feed: Option<(Option<String>, DateTime<Utc>, Option<i64>)> = sqlx::query_as(
+            r#"SELECT "name", "lastFetchedAt", "usualFetchIntervalInSeconds"::bigint
+               FROM "SecurityBlocklistFeed"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL AND "stoppedReadingToldAt" = $2
+                 AND "secretHint" <> '' AND "lastFetchedAt" IS NOT NULL"#,
+        )
+        .bind(self.feed_id)
+        .bind(self.told_at)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let Some((name, last_fetched_at, usual_seconds)) = feed else {
+            return Ok(());
         };
-        let mut vars = Map::new();
-        vars.insert("subject".into(), json!(subject));
-        vars.insert("message".into(), json!(message));
-        let email = OutgoingEmail {
-            to_email: address.to_string(),
-            envelope: EmailEnvelope {
-                subject: subject.to_string(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                body: None,
-                language: None,
-            },
-            ..OutgoingEmail::default()
-        };
-        let options = EmailSendOptions {
-            project_id: Some(project_id.to_string()),
-            about: EmailAbout {
-                user_id: Some(owner.id.to_string()),
-                ..EmailAbout::default()
-            },
-            ..EmailSendOptions::default()
-        };
-        if let Err(error) = mail.send(&email, &options).await {
-            tracing::error!(%project_id, user_id = %owner.id, error = %error, "An owner email could not be sent");
-        }
+        let name = name.unwrap_or_default();
+        let link = feed_link(
+            &DashboardUrl::from_env(&deps.env),
+            self.project_id,
+            self.feed_id,
+        );
+        let usual_ms = usual_seconds.map(|seconds| seconds * 1000);
+        let message = html(&name, last_fetched_at, usual_ms, Utc::now(), Some(&link));
+        telling
+            .email_project_owners(self.project_id, &subject(&name), &message)
+            .await
     }
 }
 
