@@ -18,6 +18,7 @@
 //! - [`snmp_trap`]: the standard SNMP traps (linkDown, linkUp, coldStart, warmStart) as events.
 //! - [`rmon_alarm`]: the traps of a switch's own thresholds, and the counters they are about.
 //! - [`syslog`]: a syslog message's own format read, and the event it is named.
+//! - [`vendor_health_template`]: which OIDs and tables tell of the health of a maker's device.
 
 pub mod attribute;
 pub mod device_vendor;
@@ -28,6 +29,7 @@ pub mod rmon_alarm;
 pub mod snmp_trap;
 pub mod syslog;
 pub mod text;
+pub mod vendor_health_template;
 
 pub use attribute::{
     NetworkEventAttribute, MAX_NETWORK_EVENT_MESSAGE_LENGTH, MAX_NETWORK_EVENT_SUBJECT_LENGTH,
