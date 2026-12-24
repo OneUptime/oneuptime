@@ -79,7 +79,7 @@ Inom en minut eller två visar flödets rad **Senast hämtad**, och **Sammanfatt
 | **Incidentallvar** | Som **Larmallvar**, för incidenter. |
 | **Skriv Detection Finding vid matchning** | På som standard: varje träff skriver ett fynd i händelseflödet. |
 
-Ett flödes tokens, nycklar och lösenord krypteras och visas aldrig igen efter att du har sparat dem. För att ändra dem väljer du **Uppdatera inloggningsuppgifter** i flödets rad och sedan **Bearer-token**, **Användarnamn och lösenord** eller **Ingen inloggning**, som rensar det sparade: ditt val ersätter flödets inloggning, så att spara en token rensar ett sparat lösenord, och tvärtom. En lista erbjuder ingen token. För ett CrowdSec-flöde frågar **Uppdatera inloggningsuppgifter** bara efter en ny **Bouncer-API-nyckel**, och flödets nästa hämtning läser alla beslut igen.
+Ett flödes tokens, nycklar och lösenord krypteras och visas aldrig igen efter att du har sparat dem. För att ändra dem väljer du **Uppdatera inloggningsuppgifter** i flödets rad och sedan **Bearer-token**, **Användarnamn och lösenord** eller **Ingen inloggning**, som rensar det sparade: ditt val ersätter flödets inloggning, så att spara en token rensar ett sparat lösenord, och tvärtom. En lista erbjuder ingen token. För ett CrowdSec-flöde frågar **Uppdatera inloggningsuppgifter** bara efter en ny **Bouncer-API-nyckel**, och flödets nästa hämtning läser alla beslut igen. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras adressen måste den anges igen.
 
 ### Så hämtas ett flöde
 

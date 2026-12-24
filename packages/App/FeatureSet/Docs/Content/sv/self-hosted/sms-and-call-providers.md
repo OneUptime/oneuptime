@@ -69,7 +69,7 @@ Använd **Skicka test-SMS** och **Ring testsamtal** på sidan för att bekräfta
 
 ### Åsidosättningar per projekt
 
-Projekt kan använda egna uppgifter för SMS- eller röstleverantörer utan att påverka andra projekt på samma server. Öppna **Projektinställningar > Aviseringar > Aviseringskanaler**, lägg till en leverantörskonfiguration och ställ in **Använd för** på **Endast SMS**, **Endast samtal** eller **Samtal och SMS**.
+Projekt kan använda egna uppgifter för SMS- eller röstleverantörer utan att påverka andra projekt på samma server. Öppna **Projektinställningar > Aviseringar > Aviseringskanaler**, lägg till en leverantörskonfiguration och ställ in **Använd för** på **Endast SMS**, **Endast samtal** eller **Samtal och SMS**. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras adressen måste den anges igen.
 
 ## Åsidosättningar via miljövariabler och Helm
 

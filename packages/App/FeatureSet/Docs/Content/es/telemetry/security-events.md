@@ -253,7 +253,7 @@ Se guarda como un evento informativo, `oneuptime-probe-traffic`, que nombra la s
 
 ### Conectar un producto de seguridad
 
-**Conexiones** consulta un producto de seguridad por ti e importa sus registros nuevos como eventos de seguridad. Una conexión guarda los ajustes del producto y una credencial cifrada; un worker la consulta con el intervalo que definas y omite los registros que ya importó.
+**Conexiones** consulta un producto de seguridad por ti e importa sus registros nuevos como eventos de seguridad. Una conexión guarda los ajustes del producto y una credencial cifrada; un worker la consulta con el intervalo que definas y omite los registros que ya importó. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar el servidor, la región o el inquilino, se vuelve a pedir.
 
 | Producto | Importa | Guía de configuración |
 | --- | --- | --- |

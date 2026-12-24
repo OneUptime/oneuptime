@@ -1869,6 +1869,8 @@ describe("an OAuth 2.0 variable", () => {
 
     expect(stepOf).toEqual({
       oauthTokenUrl: "provider",
+      // Under the token URL: asked for only at another one.
+      oauthClientSecret: "provider",
       oauthClientId: "credentials",
       oauthScope: "advanced",
       oauthAdditionalParameters: "advanced",
@@ -1883,7 +1885,7 @@ describe("an OAuth 2.0 variable", () => {
     expect(detail(DETAILS_CARD).formSteps).toBeUndefined();
   });
 
-  test("its settings form is exactly the readable settings", async () => {
+  test("its settings form is the readable settings, and the client secret for another token URL", async () => {
     await renderLoaded(oauthVariable());
 
     expect(detailFormFieldNames(OAUTH_SETTINGS_CARD)).toEqual([
@@ -1892,19 +1894,15 @@ describe("an OAuth 2.0 variable", () => {
       "oauthScope",
       "oauthAdditionalParameters",
       "oauthClientAuthenticationMethod",
+      "oauthClientSecret",
     ]);
   });
 
-  /*
-   * The secret and refresh token are write-only (their own modal replaces
-   * them), and the grant and the type are fixed once saved.
-   */
-  test("its settings form never carries a credential, the grant or the type", async () => {
+  // The grant and the type are fixed once saved, and a token is never typed in.
+  test("its settings form never carries a token, the grant or the type", async () => {
     await renderLoaded(oauthVariable());
 
     for (const column of [
-      "oauthClientSecret",
-      "oauthRefreshToken",
       "oauthAccessToken",
       "oauthGrantType",
       "variableType",

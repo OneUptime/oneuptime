@@ -53,7 +53,7 @@ Click **Write a test file** or **Send a test entry**. Storage gets the file `one
 Click **Next**, name the export, and click **Start exporting**. The first entries arrive within a few minutes.
 :::
 
-The export's row shows how it is doing: **Exporting**, **Failing**, **Paused**, **Waiting for entries** or **Starting**. **Send a test** sends a test with the saved settings, and **Edit** changes them: a credential you leave empty keeps the one saved.
+The export's row shows how it is doing: **Exporting**, **Failing**, **Paused**, **Waiting for entries** or **Starting**. **Send a test** sends a test with the saved settings, and **Edit** changes them: a credential you leave empty keeps the one saved. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ## Destinations
 

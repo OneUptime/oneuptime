@@ -105,7 +105,7 @@ Den verkliga följden av dåliga data är instrumentpanelen som någon öppnar. 
 
 Hightouch och Census är verktyg för reverse ETL: en synkronisering som kopierar en tabell till ett CRM är beroende av den tabellen som en instrumentpanel är, så den läses på samma sätt och nämns på tabellens larm.
 
-Bara instrumentpanelernas namn och länkar, tabellerna de frågar mot och, för Power BI, vem som öppnar dem och hur deras uppdateringar gick, läses: aldrig deras data.
+Bara instrumentpanelernas namn och länkar, tabellerna de frågar mot och, för Power BI, vem som öppnar dem och hur deras uppdateringar gick, läses: aldrig deras data. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras adressen måste den anges igen.
 
 ### Visningar och uppdateringar i Power BI
 

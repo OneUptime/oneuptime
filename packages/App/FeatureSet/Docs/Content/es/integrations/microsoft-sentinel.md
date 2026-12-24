@@ -174,7 +174,7 @@ Registra una aplicación y dale un secreto de cliente, como en [Registrar una ap
 
 ### Añadir el destino
 
-Abre **Productos → Eventos de seguridad → Conexiones**. En **Enviar a tu SIEM**, haz clic en **Añadir destino**, elige Microsoft Sentinel en **SIEM** y haz clic en **Siguiente**. Rellena el **ID de directorio (tenant)**, el **ID de aplicación (cliente)** y el **Secreto del cliente**, el **Endpoint de ingesta de registros** desde la página **Overview** del punto de conexión de recopilación de datos (o de la regla), y el **ID inmutable de la regla de recopilación de datos** desde la **JSON View** de la regla. **Flujo** es opcional: si queda vacío, es `Custom-OneUptimeSecurityEvents_CL`.
+Abre **Productos → Eventos de seguridad → Conexiones**. En **Enviar a tu SIEM**, haz clic en **Añadir destino**, elige Microsoft Sentinel en **SIEM** y haz clic en **Siguiente**. Rellena el **ID de directorio (tenant)**, el **ID de aplicación (cliente)** y el **Secreto del cliente**, el **Endpoint de ingesta de registros** desde la página **Overview** del punto de conexión de recopilación de datos (o de la regla), y el **ID inmutable de la regla de recopilación de datos** desde la **JSON View** de la regla. **Flujo** es opcional: si queda vacío, es `Custom-OneUptimeSecurityEvents_CL`. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ### Enviar un evento de prueba y empezar a enviar
 

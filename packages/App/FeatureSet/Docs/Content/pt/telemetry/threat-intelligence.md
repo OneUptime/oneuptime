@@ -79,7 +79,7 @@ Em um ou dois minutos, a linha do feed mostra **Última consulta**, e **Resumo d
 | **Severidade do incidente** | Como **Severidade do alerta**, para incidentes. |
 | **Gravar Detection Finding ao corresponder** | Ativado por padrão: cada correspondência grava um achado no fluxo de eventos. |
 
-Os tokens, as chaves e as senhas de um feed são criptografados e nunca mais são exibidos depois de salvos. Para trocá-los, escolha **Atualizar credenciais** na linha do feed e depois **Token bearer**, **Usuário e senha** ou **Sem login**, que apaga o que está salvo: a sua escolha substitui o login do feed, então salvar um token apaga uma senha salva, e vice-versa. Uma lista não oferece token. Em um feed do CrowdSec, **Atualizar credenciais** pede só uma nova **Chave de API do bouncer**, e a próxima consulta dele lê todas as decisões de novo.
+Os tokens, as chaves e as senhas de um feed são criptografados e nunca mais são exibidos depois de salvos. Para trocá-los, escolha **Atualizar credenciais** na linha do feed e depois **Token bearer**, **Usuário e senha** ou **Sem login**, que apaga o que está salvo: a sua escolha substitui o login do feed, então salvar um token apaga uma senha salva, e vice-versa. Uma lista não oferece token. Em um feed do CrowdSec, **Atualizar credenciais** pede só uma nova **Chave de API do bouncer**, e a próxima consulta dele lê todas as decisões de novo. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o endereço faz com que ela seja pedida novamente.
 
 ### Como um feed é consultado
 

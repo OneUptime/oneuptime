@@ -79,7 +79,7 @@ I løpet av et minutt eller to viser feedens rad **Sist hentet**, og **Sammendra
 | **Hendelsesalvor** | Som **Varselsalvor**, for hendelser (incidents). |
 | **Skriv Detection Finding ved treff** | På som standard: hvert treff skriver et funn inn i hendelsesstrømmen. |
 
-En feeds tokener, nøkler og passord krypteres og vises aldri igjen etter at du har lagret dem. For å endre dem velger du **Oppdater påloggingsinformasjon** i feedens rad og deretter **Bearer-token**, **Brukernavn og passord** eller **Ingen pålogging**, som fjerner det lagrede: valget ditt erstatter feedens pålogging, så å lagre et token fjerner et lagret passord, og omvendt. En liste tilbyr ikke token. For en CrowdSec-feed ber **Oppdater påloggingsinformasjon** bare om en ny **Bouncer-API-nøkkel**, og feedens neste henting leser alle beslutninger på nytt.
+En feeds tokener, nøkler og passord krypteres og vises aldri igjen etter at du har lagret dem. For å endre dem velger du **Oppdater påloggingsinformasjon** i feedens rad og deretter **Bearer-token**, **Brukernavn og passord** eller **Ingen pålogging**, som fjerner det lagrede: valget ditt erstatter feedens pålogging, så å lagre et token fjerner et lagret passord, og omvendt. En liste tilbyr ikke token. For en CrowdSec-feed ber **Oppdater påloggingsinformasjon** bare om en ny **Bouncer-API-nøkkel**, og feedens neste henting leser alle beslutninger på nytt. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres adressen, må den oppgis på nytt.
 
 ### Slik hentes en feed
 

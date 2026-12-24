@@ -69,7 +69,7 @@ Under **Autentisering** anger du ett **Användarnamn** och ett **Lösenord** ell
 Klicka på **Skapa Datakälla** och sedan på **Testa** på dess rad. OneUptime ansluter med uppgifterna som du angav, och talar om ifall det fungerade eller vad som gick fel.
 :::
 
-För att ändra en datakälla senare öppnar du den från listan. **Redigera** på **Data Source Details** ändrar allt utom dess hemligheter; **Uppdatera inloggningsuppgifter** ersätter lösenordet, token eller rubrikerna, och lämnar fälten som du lämnar tomma som de var; **Testa** kontrollerar den igen.
+För att ändra en datakälla senare öppnar du den från listan. **Redigera** på **Data Source Details** ändrar allt utom dess hemligheter; **Uppdatera inloggningsuppgifter** ersätter lösenordet, token eller rubrikerna, och lämnar fälten som du lämnar tomma som de var; **Testa** kontrollerar den igen. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras typen, URL:en eller databasens värd eller port måste den anges igen.
 
 ## Använd den i en widget
 

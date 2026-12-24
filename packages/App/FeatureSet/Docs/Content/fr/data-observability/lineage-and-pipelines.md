@@ -105,7 +105,7 @@ Le véritable impact de données erronées, c'est le tableau de bord que quelqu'
 
 Hightouch et Census sont des outils d'ETL inversé : une synchronisation qui copie une table dans un CRM dépend de cette table comme un tableau de bord, elle est donc lue de la même façon et nommée sur les alertes de la table.
 
-Seuls les noms et liens des tableaux de bord, les tables qu'ils interrogent et, pour Power BI, qui les ouvre et comment leurs actualisations se sont passées sont lus : jamais leurs données.
+Seuls les noms et liens des tableaux de bord, les tables qu'ils interrogent et, pour Power BI, qui les ouvre et comment leurs actualisations se sont passées sont lus : jamais leurs données. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ### Vues et actualisations dans Power BI
 

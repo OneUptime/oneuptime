@@ -154,7 +154,7 @@ Kibana で **Stack Management → API keys** を開き、**Create API key** を�
 
 ### 送信先を追加する
 
-**製品 → セキュリティイベント → 接続** を開きます。**SIEM に送信** で **送信先を追加** をクリックし、**SIEM** で Elastic Security を選んで **次へ** をクリックします。**Elasticsearch の URL** には Kibana ではなくデプロイメントの Elasticsearch エンドポイントを入力し、キーを **API キー** に貼り付けます。**データストリーム** は任意です。空のままにすると、ドキュメントは `logs-oneuptime.security-default` に送られ、Elasticsearch が最初の書き込みで作成します。
+**製品 → セキュリティイベント → 接続** を開きます。**SIEM に送信** で **送信先を追加** をクリックし、**SIEM** で Elastic Security を選んで **次へ** をクリックします。**Elasticsearch の URL** には Kibana ではなくデプロイメントの Elasticsearch エンドポイントを入力し、キーを **API キー** に貼り付けます。**データストリーム** は任意です。空のままにすると、ドキュメントは `logs-oneuptime.security-default` に送られ、Elasticsearch が最初の書き込みで作成します。保存された認証情報は、入力されたときのアドレスにのみ送信されます。アドレスを変更すると、もう一度入力を求められます。
 
 ### テストイベントを送信して送信を開始する
 

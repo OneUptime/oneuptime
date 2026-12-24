@@ -681,13 +681,14 @@ describe("Security events connections page content", () => {
       "fieldType: secretFieldTypeFor(field)",
     );
     expect(connectionFormSource).toMatch(JSON_FIELD_TYPE_PATTERN);
-    // Stored secrets are never read back, so editing never requires them.
-    expect(connectionFormSource).toContain(
-      "required: isEditing ? false : field.required",
+    /*
+     * Stored secrets are never read back: editing keeps one that is left
+     * blank, and asks for it again where it would go to another address.
+     */
+    expect(connectionFormSource).toMatch(
+      /required: false,\s+placeholder: translationKey\("Unchanged"\),/,
     );
-    expect(connectionFormSource).toContain(
-      '{ placeholder: translationKey("Unchanged") }',
-    );
+    expect(connectionFormSource).toContain("credentialOnEdit<JSONObject>({");
   });
 
   test("Alerts are fixed while Detections controls the persisted scope", () => {

@@ -248,7 +248,7 @@ Maak in Google Cloud een serviceaccount aan in het project waaraan uw SecOps-ins
 
 ### De bestemming toevoegen
 
-Open **Producten → Beveiligingsgebeurtenissen → Verbindingen**. Klik onder **Naar uw SIEM sturen** op **Bestemming toevoegen**, kies Google SecOps onder **SIEM** en klik op **Volgende**. Kies de **Regio**, vul de **Resourcenaam van de instantie** in zoals bij de connector hierboven en plak de sleutel in **JSON van het serviceaccount**.
+Open **Producten → Beveiligingsgebeurtenissen → Verbindingen**. Klik onder **Naar uw SIEM sturen** op **Bestemming toevoegen**, kies Google SecOps onder **SIEM** en klik op **Volgende**. Kies de **Regio**, vul de **Resourcenaam van de instantie** in zoals bij de connector hierboven en plak de sleutel in **JSON van het serviceaccount**. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ### Een testgebeurtenis versturen
 

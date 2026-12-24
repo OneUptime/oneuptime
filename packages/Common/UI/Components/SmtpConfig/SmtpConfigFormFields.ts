@@ -31,6 +31,7 @@ import FormFieldSchemaType from "../Forms/Types/FormFieldSchemaType";
 import { FormStep } from "../Forms/Types/FormStep";
 import type { ReactElement } from "react";
 import FormValues from "../Forms/Types/FormValues";
+import { askAgainAtAnotherAddress } from "../Forms/Utils/SavedCredentialField";
 import {
   getAdvancedFormSection,
   normalizeFormValue,
@@ -1773,6 +1774,8 @@ export const getProjectSmtpConfigFormFields: (
       showIf: (values: FormValues<ProjectSmtpConfig>): boolean => {
         return showsSmtpPassword(values, columns);
       },
+      drawWriteOnlyOnEdit:
+        askAgainAtAnotherAddress<ProjectSmtpConfig>("ProjectSMTPConfig"),
     },
     {
       field: { secure: true },
@@ -1831,6 +1834,8 @@ export const getProjectSmtpConfigFormFields: (
       description:
         "Your OAuth app's client secret. For Google (JWT Bearer), the whole private_key from the service account's JSON file.",
       disableSpellCheck: true,
+      drawWriteOnlyOnEdit:
+        askAgainAtAnotherAddress<ProjectSmtpConfig>("ProjectSMTPConfig"),
     },
     {
       field: { tokenUrl: true },
