@@ -56,6 +56,7 @@ mod state_list_hooks;
 mod status_page_lists;
 mod status_page_reports;
 mod status_page_subscribers;
+mod subscriber_contacts;
 mod support;
 mod told_at_the_old_address;
 mod unique_names_on_rename;

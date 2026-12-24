@@ -131,6 +131,7 @@ mod status_page_uptime_figures;
 mod status_page_uptime_pg;
 mod status_pages_maintenance_forms;
 mod subscriber_confirmation_links_pg;
+mod subscriber_contacts_pg;
 mod subscriber_language_and_templates;
 mod teams_app_package;
 mod teams_connect;
