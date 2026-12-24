@@ -1,6 +1,6 @@
 //! The words docs search forgives (Node's `FeatureSet/Docs/Utils/DocsSearchWords.ts`, issue
 //! #6822), as the docs reader ([`super::ai_reader`]) reads them for Ask AI's and the MCP
-//! server's `search_docs`:
+//! server's `search_docs`, and the docs' search box ([`super::search`]):
 //!
 //! - a reader's word for what the docs call otherwise: "pager" finds the on-call pages,
 //!   "outage" the incident pages, "2fa" two-factor authentication ([`docs_search_synonyms`]);
@@ -8,7 +8,8 @@
 //!   [`within_edit_distance`], [`DocsVocabulary::near`]);
 //! - the start of a word: "kube" finds "kubernetes" ([`DocsVocabulary::starting_with`]);
 //! - a word a question is phrased with, not about: "Wie überwache ich meine Website?" looks
-//!   for "überwache" and "Website" ([`docs_search_question_words`]);
+//!   for "überwache" and "Website" ([`docs_search_question_words`]), and is a question by the
+//!   words it asks with ([`is_docs_search_asking_word`]);
 //! - a word's endings, per language: "nettstedet" is "nettsted", "сайта" is "сайт",
 //!   "웹사이트를" is "웹사이트" ([`docs_word_endings`]);
 //! - a compound the question's words make: "övervaka" and "webbplats" are
@@ -338,6 +339,32 @@ pub fn docs_search_question_phrases(language: &str) -> &'static [String] {
     QUESTION_PHRASES_BY_LANGUAGE
         .get(language)
         .map_or(&[], Vec::as_slice)
+}
+
+static ASKING_WORDS_BY_LANGUAGE: LazyLock<HashMap<&'static str, HashSet<String>>> =
+    LazyLock::new(|| {
+        data::ASKING_WORDS
+            .iter()
+            .map(|(language, words)| {
+                let folded = words.iter().map(|word| fold_docs_search_word(word));
+                (*language, folded.collect())
+            })
+            .collect()
+    });
+
+/// Whether `word`, as typed, makes what was typed a question of `language`
+/// (`isDocsSearchAskingWord`, #8334): "how", "what", "my". Written without spaces, wherever it
+/// stands in it: "如何监控我的网站" holds "如何".
+pub fn is_docs_search_asking_word(word: &str, language: &str) -> bool {
+    let Some(asking) = ASKING_WORDS_BY_LANGUAGE.get(language) else {
+        return false;
+    };
+    let folded = fold_docs_search_word(word);
+    asking.contains(&folded)
+        || (has_unspaced_script(&folded)
+            && asking
+                .iter()
+                .any(|phrase| has_unspaced_script(phrase) && folded.contains(phrase.as_str())))
 }
 
 // ============================================================================

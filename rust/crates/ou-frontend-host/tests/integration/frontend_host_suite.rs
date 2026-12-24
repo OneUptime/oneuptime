@@ -9,9 +9,8 @@ use ou_frontend_host::api_reference::{
     ApiReferenceEngine,
 };
 use ou_frontend_host::docs::{
-    damerau_levenshtein, read_bounded_report_body, scrub_search_query_pii, DocsContentStore,
-    DocsEngine, DocsNavGroup, DocsNavLink, DocsPlaceholderContext, DocsScreenManifest,
-    SUPPORTED_DOCS_LANGUAGES,
+    read_bounded_report_body, scrub_search_query_pii, DocsContentStore, DocsEngine, DocsNavGroup,
+    DocsNavLink, DocsPlaceholderContext, DocsScreenManifest, SUPPORTED_DOCS_LANGUAGES,
 };
 use ou_frontend_host::ingress::EdgeRateLimiter;
 use ou_frontend_host::spa::{
@@ -198,7 +197,6 @@ async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling(
 #[tokio::test]
 async fn docs_engine_17_locales_search_pii_scrub_and_api_reference_router() -> TestResult {
     assert_eq!(SUPPORTED_DOCS_LANGUAGES.len(), 17);
-    assert_eq!(damerau_levenshtein("incidnet", "incident"), 1);
     let scrubbed = scrub_search_query_pii("contact alice@acme.com from 203.0.113.42");
     assert!(!scrubbed.contains("alice@acme.com"));
     assert!(!scrubbed.contains("203.0.113.42"));
@@ -262,8 +260,7 @@ async fn docs_engine_17_locales_search_pii_scrub_and_api_reference_router() -> T
     assert!(de_html.contains("Welcome to OneUptime monitoring and incident management."));
 
     // Search index, llms.txt, llms-full.txt, sitemap, outline, glossary
-    let idx = docs.search_index_for("en");
-    let ans = idx.search("incidnet", "en", Some(5));
+    let ans = docs.search("incidnet", "en", Some(5)).await?;
     assert!(!ans.results.is_empty());
     assert!(docs.get_llms_txt().await.contains("Getting Started"));
     assert!(docs
@@ -271,7 +268,7 @@ async fn docs_engine_17_locales_search_pii_scrub_and_api_reference_router() -> T
         .await
         .contains("incident management"));
     assert!(docs.generate_sitemap_xml().contains("<urlset"));
-    assert!(!docs.search_outline_for("en").is_empty());
+    assert!(!docs.search_outline_for("en").await?.is_empty());
     let _ = docs.glossary_for("en");
 
     // Docs HTTP router
