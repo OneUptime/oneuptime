@@ -23,6 +23,21 @@ pub const DATA_OBSERVABILITY_KINDS: [&str; 12] = [
     "Microsoft Dataverse",
 ];
 
+/// The object stores whose watched paths Data Observability follows (`OBJECT_STORE_KINDS`).
+pub const OBJECT_STORE_KINDS: [&str; 3] = [
+    "AWS S3 Bucket",
+    "Google Cloud Storage Bucket",
+    "Azure Storage Account",
+];
+
+/// The stores OneUptime declares by itself for a project's security (`DECLARED_DATA_STORE_KINDS`).
+pub const DECLARED_DATA_STORE_KINDS: [&str; 4] = [
+    "Security Events",
+    "Network Flows",
+    "Security Address Vault",
+    "Security User Vault",
+];
+
 /// `getCollectorEngineOfKind`: the engine a store of `kind` is read with,
 /// none for a kind Data Observability does not collect.
 pub fn collector_engine_of_kind(kind: Option<&str>) -> Option<&'static str> {

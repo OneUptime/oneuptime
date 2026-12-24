@@ -20,9 +20,9 @@ use crate::DomainError;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
+use ou_db_pg::product_usage::{read_product_usage, ProductUsage};
 use ou_db_pg::Slug;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -704,39 +704,11 @@ impl ProjectStore for PgCoreStore {
     async fn get_project_product_usage(
         &self,
         project_id: &str,
-    ) -> Result<HashMap<String, bool>, DomainError> {
-        let Some(pid) = id_of(project_id) else {
-            return Ok(HashMap::new());
+    ) -> Result<ProductUsage, DomainError> {
+        let Some(id) = id_of(project_id) else {
+            return Ok(ProductUsage::new());
         };
-        // Single lightweight UNION query checking record presence for core product tables.
-        let checks: &[(&str, &str)] = &[
-            ("monitors", "Monitor"),
-            ("incidents", "Incident"),
-            ("alerts", "Alert"),
-            ("on-call", "OnCallDutyPolicy"),
-            ("status-pages", "StatusPage"),
-            ("scheduled-maintenance", "ScheduledMaintenance"),
-            ("slos", "ServiceLevelObjective"),
-            ("code", "CodeRepository"),
-            ("services", "Service"),
-            ("dashboards", "Dashboard"),
-            ("workflows", "Workflow"),
-            ("runbooks", "Runbook"),
-            ("forms", "Form"),
-        ];
-        let mut parts = Vec::with_capacity(checks.len());
-        for (key, table) in checks {
-            parts.push(format!(
-                r#"SELECT '{key}'::text AS k WHERE EXISTS (SELECT 1 FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT 1)"#
-            ));
-        }
-        let sql = parts.join(" UNION ALL ");
-        let used: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(pid)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
-        Ok(used.into_iter().map(|k| (k, true)).collect())
+        read_product_usage(&self.pool, id).await.map_err(failed)
     }
 
     async fn list_user_projects_wire(
