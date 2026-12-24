@@ -4848,6 +4848,7 @@ dependencies = [
  "ou-domain-core",
  "ou-http-kit",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
