@@ -1,8 +1,11 @@
 //! Reports of macOS, FreeBSD and OpenBSD, made from what such machines answered. The answers are in
 //! `tests/fixtures/host`; each file says where they come from.
 
-use super::mac_bsd::{disk_usage_of, run_plainly, MacBsdHost};
+use super::mac_bsd::{
+    disk_usage_of, run_command, run_plainly, CommandOutput, MacBsdHost, HELD_COMMANDS,
+};
 use super::mac_bsd_parsers::*;
+use super::shared::{network_metrics, ProblemLog};
 use super::*;
 use crate::test_support::LogCapture;
 use std::collections::VecDeque;
@@ -839,13 +842,13 @@ fn what_cannot_be_read_is_left_out_and_the_log_says_so_once() -> TestResult {
 
 #[test]
 fn a_problem_is_logged_when_it_begins_changes_and_ends() {
-    let host = mac();
+    let problems = ProblemLog::default();
     let problem = |text: &str| Some(text.to_string());
-    assert!(host.note("the usage of a disk", problem("/Volumes/share: no answer")));
-    assert!(!host.note("the usage of a disk", problem("/Volumes/share: no answer")));
-    assert!(host.note("the usage of a disk", problem("/Volumes/other: no answer")));
-    assert!(host.note("the usage of a disk", None));
-    assert!(!host.note("the usage of a disk", None));
+    assert!(problems.note("the usage of a disk", problem("/Volumes/share: no answer")));
+    assert!(!problems.note("the usage of a disk", problem("/Volumes/share: no answer")));
+    assert!(problems.note("the usage of a disk", problem("/Volumes/other: no answer")));
+    assert!(problems.note("the usage of a disk", None));
+    assert!(!problems.note("the usage of a disk", None));
 }
 
 #[test]
@@ -978,7 +981,7 @@ lo0   16384 <Link#3>      lo0                    500     0     0      50000     
 ",
         &mut interfaces,
     );
-    let network = network_metrics(&interfaces);
+    let network = network_metrics(network_interfaces(&interfaces));
     assert_eq!(
         network.interfaces,
         [NetworkInterfaceMetrics {
@@ -1107,6 +1110,19 @@ fn a_watched_process_is_found_by_its_name_in_letters_of_any_alphabet() {
             .collect::<Vec<_>>(),
         [1, 3]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_does_not_end_is_stopped_at_its_time_limit() {
+    let started = Instant::now();
+    let limit = Duration::from_millis(150);
+    let output = run_plainly(System::FreeBsd, "/bin/sh", &["-c", "exec sleep 10"], limit);
+    assert_eq!(
+        output.failure.as_deref(),
+        Some("/bin/sh timed out after 0s")
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
 }
 
 #[cfg(unix)]
