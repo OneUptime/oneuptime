@@ -6,6 +6,7 @@
 //! replaced keeps and posts nothing when it ends.
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_ai::llm_connections::error::redact;
 use ou_ai::AI_DISABLED_MESSAGE;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_model_hooks::incident_feed::IncidentFeedEventType;
@@ -287,9 +288,10 @@ fn now_text() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Why a reading failed, as a call keeps it (`getErrorMessage`).
+/// Why a reading failed, as a call keeps it (`getErrorMessage`): no key or password that its
+/// provider's answer holds is kept.
 fn status_message(error: &DomainError) -> String {
-    let message = error.to_string();
+    let message = redact(&error.to_string(), &[]);
     if message.trim().is_empty() {
         return "OneUptime AI could not read the transcript.".to_string();
     }
