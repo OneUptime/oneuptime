@@ -5,9 +5,12 @@
 //! older server wrote into an entry in clear. An entry says where a large setting or a long text
 //! was changed (#17388), and is called by whom or what it is about (#17004).
 
+#[path = "support/audit_queue.rs"]
+mod audit_queue;
 #[path = "support/clickhouse.rs"]
 mod clickhouse;
 
+use audit_queue::store_queued_entries;
 use axum::extract::State;
 use axum::routing::post;
 use axum::Router;
@@ -132,6 +135,7 @@ impl Audited {
 
     /// The changes every entry holds, as it is stored: each with its action.
     async fn stored(&self) -> Result<Vec<Value>, Problem> {
+        store_queued_entries(&self.pool, &self.clickhouse).await?;
         let sql = format!("SELECT action, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id");
         let rows: Vec<Value> = self.clickhouse.query_json_rows(&sql).await?;
         let entries = rows.iter().map(|row| {
@@ -150,6 +154,7 @@ impl Audited {
     /// Exports every entry there is as records of this version, and answers what the webhook was
     /// sent of them.
     async fn exported_as(&self, version: i32) -> Result<Vec<Value>, Problem> {
+        store_queued_entries(&self.pool, &self.clickhouse).await?;
         self.received.lock().clear();
         sqlx::query(r#"DELETE FROM "AuditLogExport""#)
             .execute(&self.pool)

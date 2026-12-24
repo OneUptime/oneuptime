@@ -4,10 +4,13 @@
 //! that keeps failing emails its people after thirty minutes, and again a day before the entries
 //! it has not sent start to be deleted.
 
+#[path = "support/audit_queue.rs"]
+mod audit_queue;
 #[path = "support/clickhouse.rs"]
 mod clickhouse;
 
 use async_trait::async_trait;
+use audit_queue::store_queued_entries;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
@@ -1350,6 +1353,7 @@ async fn what_a_workflow_ran_as_is_recorded_and_exported() -> TestResult {
         ..workflow_event.clone()
     };
     assert!(recorder.record_event(&user_event, now).await?);
+    store_queued_entries(&pool, &ch).await?;
 
     // Capture raw JSON bodies delivered to a local v3 webhook export destination.
     let captured: Arc<Mutex<Vec<String>>> = Arc::default();
