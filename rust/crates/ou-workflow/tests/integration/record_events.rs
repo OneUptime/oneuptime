@@ -318,6 +318,7 @@ fn assert_queued(job: &Job, log: &RunLog, values: &Value) -> TestResult {
             "workflowId": log.workflow_id,
             "callChain": [],
             "runOnlyComponentId": null,
+            "isResume": false,
         })
     );
     Ok(())

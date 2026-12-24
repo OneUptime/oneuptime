@@ -1196,6 +1196,7 @@ pub(super) async fn trigger_workflows_for_monitor_status_change(
                     "workflowId": workflow_id.to_string(),
                     "callChain": [],
                     "runOnlyComponentId": Value::Null,
+                    "isResume": false,
                 },
             }),
         );
