@@ -17,49 +17,21 @@ mod scan;
 mod small;
 mod words;
 
+use ou_config::js_json;
 use ou_data_classifier::js::JsString;
-use ou_data_classifier::json::JsonValue;
-use serde_json::{Number, Value};
+use serde_json::Value;
 use std::path::PathBuf;
 
 /// A fixture's JSON, its marks taken out.
-///
-/// Read as `JSON.parse` reads it, since serde_json's own reading of a number of seventeen digits
-/// can land one unit in the last place away from the one Node wrote (it is exact only with its
-/// `float_roundtrip` feature, which the workspace does not turn on).
 fn fixture(name: &str) -> Value {
     let folder = std::env::var_os("OU_DATA_CLASSIFIER_FIXTURES").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"),
         PathBuf::from,
     );
     let text = std::fs::read_to_string(folder.join(name)).unwrap_or_default();
-    let read = JsonValue::parse(JsString::from(text.replace('¦', "").as_str()).as_js());
-    let fixture = read.as_ref().map_or(Value::Null, as_serde);
+    let fixture: Value = js_json::from_str(&text.replace('¦', "")).unwrap_or_default();
     assert!(!fixture.is_null(), "{name} is read");
     fixture
-}
-
-/// A value read as JavaScript reads it, as serde_json holds it: a whole number below 2^53 as an
-/// integer, as serde_json reads one, and every other number as the double Node wrote.
-fn as_serde(value: &JsonValue) -> Value {
-    const LARGEST_EXACT: f64 = 9_007_199_254_740_992.0;
-    match value {
-        JsonValue::Null => Value::Null,
-        JsonValue::Bool(value) => Value::Bool(*value),
-        JsonValue::Number(number) if number.fract() == 0.0 && number.abs() < LARGEST_EXACT => {
-            // Exact: a whole number this small converts without loss.
-            Value::from(*number as i64)
-        }
-        JsonValue::Number(number) => Number::from_f64(*number).map_or(Value::Null, Value::Number),
-        JsonValue::String(text) => Value::String(text.to_string()),
-        JsonValue::Array(items) => Value::Array(items.iter().map(as_serde).collect()),
-        JsonValue::Object(entries) => Value::Object(
-            entries
-                .iter()
-                .map(|(key, value)| (key.to_string(), as_serde(value)))
-                .collect(),
-        ),
-    }
 }
 
 fn list(value: &Value) -> &[Value] {
