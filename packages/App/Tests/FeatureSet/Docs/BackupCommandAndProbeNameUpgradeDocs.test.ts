@@ -130,8 +130,10 @@ describe("the upgrade guide on the changes of 18.8.0", () => {
           return line.startsWith("- **");
         });
 
-      expect(items).toHaveLength(6);
+      expect(items).toHaveLength(7);
       expect(items[5]).toContain("`telemetry-wal`");
+      // Last, the settings that only PostgreSQL holds now (#18722).
+      expect(items[6]).not.toContain("`telemetry-wal`");
     },
   );
 
