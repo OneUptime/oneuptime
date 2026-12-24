@@ -3366,7 +3366,6 @@ dependencies = [
  "ou-http-kit",
  "ou-ingest",
  "ou-jobs",
- "ou-markdown",
  "ou-mcp",
  "ou-model-hooks",
  "ou-monitor",

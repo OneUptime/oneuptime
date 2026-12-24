@@ -580,7 +580,13 @@ async fn a_stop_waits_for_the_pages_on_their_way(
         let pool = PgPoolOptions::new()
             .acquire_timeout(gives_up_after)
             .connect_lazy(&database)?;
-        Ok(RunMessageRefresher::new(pool, RunMessageConfig::default()))
+        let config = RunMessageConfig {
+            messaging: Some(Arc::new(
+                ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging,
+            )),
+            ..RunMessageConfig::default()
+        };
+        Ok(RunMessageRefresher::new(pool, config))
     };
     run_messages(Duration::from_millis(300))?.refresh(uuid::Uuid::new_v4());
     assert_eq!(on_their_way::left(), 1);

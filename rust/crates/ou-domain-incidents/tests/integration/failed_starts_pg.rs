@@ -5,7 +5,9 @@
 use crate::on_call_world::{
     signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, PROJECT,
 };
-use ou_domain_incidents::escalation::{DirectPageAbout, DirectPageRequest, DirectPageTargets};
+use ou_domain_incidents::escalation::{
+    DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets,
+};
 use ou_domain_incidents::on_their_way;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
@@ -396,6 +398,7 @@ async fn a_direct_page_whose_start_fails_goes_out_with_the_next_job() -> TestRes
                 team_ids: Vec::new(),
                 schedule_ids: Vec::new(),
             },
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: false,
         })

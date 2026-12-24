@@ -8,9 +8,10 @@
 //! through the page routes, a provider's report, and the stuck-notification job.
 
 use async_trait::async_trait;
-use axum::body::Body;
-use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
-use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
+use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::{
@@ -22,10 +23,11 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
-    WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
-    WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType,
+    ChannelMembersNotAdded, OnCallRunReader, PlaybookApproval, WorkspaceAccount,
+    WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceEventType,
+    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany, WorkspaceMessaging,
+    WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+    WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{
     find_table, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate,
@@ -38,9 +40,9 @@ use ou_domain_incidents::custom_channel_actions::{
     CUSTOM_CHANNEL_NOT_A_CHANNEL_PAGE_MESSAGE,
 };
 use ou_domain_incidents::escalation::{
-    DirectPageAbout, DirectPageNotPaged, DirectPageNotPagedReason, DirectPageRequest,
-    DirectPageRun, DirectPageTargets, DirectPageWorkflow, EscalationEngine, StartExecutionRequest,
-    TriggeredRecordKind,
+    DirectPageAbout, DirectPageAsk, DirectPageNotPaged, DirectPageNotPagedReason,
+    DirectPageRequest, DirectPageRun, DirectPageTargets, DirectPageWorkflow, EscalationEngine,
+    StartExecutionRequest, TriggeredRecordKind,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
@@ -89,6 +91,8 @@ use ou_notifications::router::call_keypad::{
     PgCallKeypadHandler,
 };
 use ou_notifications::router::{NotificationDataStore, PgNotificationDataStore};
+use ou_notifications::slack::SlackClient;
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -96,6 +100,7 @@ use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
+use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -194,6 +199,8 @@ struct World {
     store: Arc<dyn OnCallStore>,
     /// The live dispatcher, which the person-page job sends through.
     live: Arc<LiveNotificationDispatcher>,
+    /// The project's chats: none until a test connects one.
+    workspaces: WorkspaceMessagingRelay,
     dispatcher: Arc<dyn NotificationDispatcher>,
     undelivered_levels: UndeliveredLevelsRelay,
     state: Arc<IncidentsDomainState>,
@@ -287,12 +294,14 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
     let cache = Arc::new(LocalCacheBackend::new(500));
     let mut hooks = PgHookRegistry::new();
     let undelivered_levels = UndeliveredLevelsRelay::default();
+    let workspaces = WorkspaceMessagingRelay::default();
     register_model_hooks(
         &mut hooks,
         &IncidentsHookDeps::new(false)
             .with_postgres(pool.clone())
             .with_dashboard_url(dashboard.clone())
             .with_undelivered_levels(undelivered_levels.clone())
+            .with_workspace_messaging(workspaces.clone())
             .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>),
     )?;
     let service = Arc::new(PgService::new(
@@ -303,7 +312,8 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         },
     ));
     let feed = PagingFeed::new(pool.clone(), Arc::clone(&service), dashboard)
-        .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>);
+        .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>)
+        .with_workspace_messaging(Arc::new(workspaces.clone()) as Arc<dyn WorkspaceMessaging>);
     let (mail, transports) = mail_service(&service);
     let live = Arc::new(
         LiveNotificationDispatcher::new(
@@ -399,6 +409,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         engine,
         store,
         live,
+        workspaces,
         dispatcher,
         undelivered_levels,
         state: Arc::clone(&state),
@@ -1563,6 +1574,7 @@ impl World {
                 },
                 title: "API Outage".to_string(),
                 targets,
+                asked: DirectPageAsk::default(),
                 workflow: Some(DirectPageWorkflow {
                     id: WORKFLOW.to_string(),
                     name: "Escalate outages".to_string(),
@@ -1860,6 +1872,7 @@ async fn a_page_that_could_not_be_written_is_reported_and_its_run_says_why() -> 
             },
             title: "Gone".to_string(),
             targets: users(&[GRACE]),
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: false,
         })
@@ -1934,7 +1947,10 @@ impl World {
     /// worker runs it, sharing the World's cache so `OnCallRunStartedFeedPending` markers flow
     /// between writers and the worker just as they do over Valkey in production.
     async fn tick_runs(&self, now: DateTime<Utc>) -> Result<PendingRunsExecuted, DomainError> {
-        let run_messages = RunMessageConfig::default();
+        let run_messages = RunMessageConfig {
+            messaging: Some(Arc::new(self.workspaces.clone()) as Arc<dyn WorkspaceMessaging>),
+            dashboard_url: DashboardUrl::new(true, HOST),
+        };
         let done = execute_pending_runs(
             ExecutePendingDeps {
                 pool: &self.pool,
@@ -3153,10 +3169,14 @@ impl WorkspaceMessaging for RecordingOnCallMessaging {
     async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {}
     async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
 
-    fn refresh_on_call_policy_run_message(&self, execution_log_id: &str) {
-        self.refreshed_runs
-            .lock()
-            .push(execution_log_id.to_string());
+    async fn draw_on_call_run(
+        &self,
+        _project_id: &str,
+        run_id: &str,
+        _reader: &dyn OnCallRunReader,
+    ) -> Result<(), String> {
+        self.refreshed_runs.lock().push(run_id.to_string());
+        Ok(())
     }
 
     async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
@@ -3168,7 +3188,7 @@ impl WorkspaceMessaging for RecordingOnCallMessaging {
 
 /// On-call policy run hooks and `PagingFeed` write their `IncidentFeed` rows via `RecordFeeds`
 /// (feed-only, avoiding per-step channel spam) AND refresh the single live workspace run message
-/// (`WorkspaceMessaging::refresh_on_call_policy_run_message`) across creation, status updates
+/// (`WorkspaceMessaging::draw_on_call_run`) across creation, status updates
 /// (including non-feed-news transitions like `Executing`), and step writes.
 #[tokio::test]
 async fn on_call_run_hooks_and_paging_feed_refresh_workspace_run_message_without_spam() -> TestResult
@@ -3235,6 +3255,7 @@ async fn on_call_run_hooks_and_paging_feed_refresh_workspace_run_message_without
         .to_string();
     let run_id = Uuid::parse_str(&run_id_str)?;
 
+    on_their_way::finish().await;
     assert_eq!(
         messaging.refreshed_runs.lock().as_slice(),
         std::slice::from_ref(&run_id_str),
@@ -3259,6 +3280,7 @@ async fn on_call_run_hooks_and_paging_feed_refresh_workspace_run_message_without
             &InteractionProps::root(),
         )
         .await?;
+    on_their_way::finish().await;
     assert_eq!(
         messaging.refreshed_runs.lock().as_slice(),
         std::slice::from_ref(&run_id_str),
@@ -3282,6 +3304,7 @@ async fn on_call_run_hooks_and_paging_feed_refresh_workspace_run_message_without
             &InteractionProps::root(),
         )
         .await?;
+    on_their_way::finish().await;
     assert_eq!(
         messaging.refreshed_runs.lock().as_slice(),
         std::slice::from_ref(&run_id_str)
@@ -3299,6 +3322,7 @@ async fn on_call_run_hooks_and_paging_feed_refresh_workspace_run_message_without
         },
     )
     .await;
+    on_their_way::finish().await;
     assert_eq!(
         messaging.refreshed_runs.lock().as_slice(),
         std::slice::from_ref(&run_id_str)
@@ -3318,5 +3342,220 @@ async fn on_call_run_hooks_and_paging_feed_refresh_workspace_run_message_without
         "expected started + completed + paged-again rows: {feed_rows:?}"
     );
     assert!(messaging.posted.lock().is_empty());
+    Ok(())
+}
+
+// ------------------------------------------- the message that follows a run in the chats
+
+/// What a fake Slack was asked: the methods of its API, each with what it was sent.
+type SlackCalls = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// Answers as Slack does for a workspace whose one channel is `ops`.
+async fn slack(State(calls): State<SlackCalls>, uri: Uri, body: Bytes) -> Json<Value> {
+    let method = uri.path().trim_start_matches("/api/").to_string();
+    let mut calls = calls.lock();
+    calls.push((
+        method.clone(),
+        serde_json::from_slice(&body).unwrap_or_default(),
+    ));
+    Json(match method.as_str() {
+        "conversations.list" => {
+            json!({ "ok": true, "channels": [{ "id": "C_OPS", "name": "ops" }] })
+        }
+        "chat.postMessage" => {
+            json!({ "ok": true, "channel": "C_OPS", "ts": format!("{}.1", calls.len()) })
+        }
+        _ => json!({ "ok": true }),
+    })
+}
+
+/// What was sent to `method` since the last look, in order.
+fn take(calls: &SlackCalls, method: &str) -> Vec<Value> {
+    let mut calls = calls.lock();
+    let (taken, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *calls)
+        .into_iter()
+        .partition(|(asked, _)| asked == method);
+    *calls = rest;
+    taken.into_iter().map(|(_, body)| body).collect()
+}
+
+/// A Slack message's words, with every moment in them as `TIME`.
+fn words(message: &Value) -> String {
+    let mut words = String::new();
+    for block in message["blocks"].as_array().into_iter().flatten() {
+        words.push_str(block["text"]["text"].as_str().unwrap_or_default());
+    }
+    while let Some(start) = words.find("<!date^") {
+        let end = words[start..]
+            .find('>')
+            .map_or(words.len(), |end| start + end + 1);
+        words.replace_range(start..end, "TIME");
+    }
+    words
+}
+
+impl World {
+    /// Connects the project to a fake Slack, whose channel `ops` is told of its incidents, each
+    /// in a thread of its own.
+    async fn connect_slack(&self) -> Result<SlackCalls, Box<dyn std::error::Error>> {
+        let calls = SlackCalls::default();
+        let app = Router::new().fallback(slack).with_state(Arc::clone(&calls));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let api = format!("http://{}/api", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let connection = json!({
+            "projectId": PROJ, "workspaceType": "Slack", "authToken": "xoxb",
+            "workspaceProjectId": "T_ACME", "miscData": { "botUserId": "U_BOT" },
+        });
+        self.service
+            .create(
+                find_table("WorkspaceProjectAuthToken").ok_or("no such table")?,
+                connection.as_object().cloned().unwrap_or_default(),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceNotificationRule" ("_id", "version", "projectId", "name",
+                   "eventType", "workspaceType", "notificationRule")
+               VALUES (gen_random_uuid(), 1, $1::uuid, 'Operations', 'Incident', 'Slack', $2)"#,
+        )
+        .bind(PROJ)
+        .bind(json!({
+            "shouldPostToExistingChannel": true, "existingChannelNames": "ops",
+            "shouldPostUpdatesInThread": true, "shouldBroadcastKeyUpdatesInChannel": true,
+        }))
+        .execute(&self.pool)
+        .await?;
+        let engine = LiveWorkspaceMessaging::new(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+            format!("https://{HOST}"),
+        )
+        .with_slack_client(SlackClient::new(api, false));
+        self.workspaces
+            .fill(Arc::new(engine) as Arc<dyn WorkspaceMessaging>);
+        Ok(calls)
+    }
+
+    /// Posts what says that the incident was created: the message its thread hangs on.
+    async fn announce_incident(&self) -> Option<String> {
+        let record = WorkspaceRecord::new(PROJ, WorkspaceEventType::Incident, INC_1);
+        let mut message = WorkspaceMessage::new(record, "Incident INC-1 created");
+        message.announces_record = true;
+        message.update_kinds = Some(vec![WorkspaceUpdateKind::Created]);
+        let posted = self.workspaces.post_message(&message).await;
+        posted.first().map(|posted| posted.message_id.clone())
+    }
+}
+
+/// #17047: the incident's channel hears of its run in one message, in the incident's thread: the
+/// policy and the incident with their links, the level and until when it waits, and who was
+/// paged how. It is edited as the run goes on, and a new message says that nobody acknowledged.
+#[tokio::test]
+async fn a_run_is_told_level_by_level_until_nobody_is_left_to_page() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let slack = w.connect_slack().await?;
+    let thread = w.announce_incident().await.ok_or("not announced")?;
+    take(&slack, "chat.postMessage");
+    let dashboard = format!("https://{HOST}/dashboard/{PROJ}");
+    let policy = format!("*<{dashboard}/on-call-duty/policies/{POLICY}|Payments>*");
+    let incident = format!("*<{dashboard}/incidents/{INC_1}|Incident INC-1>*");
+
+    let run = w.start().await?;
+    let every_step =
+        format!("<{dashboard}/on-call-duty/execution-logs/{run}|See every step in OneUptime>");
+    let posted = take(&slack, "chat.postMessage");
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0]["channel"], "C_OPS");
+    assert_eq!(posted[0]["thread_ts"], thread.as_str());
+    assert_eq!(posted[0]["text"], "Payments is paging for Incident INC-1");
+    // The pages that go out behind the message may have edited it already.
+    let edited = take(&slack, "chat.update");
+    assert_eq!(
+        words(edited.last().unwrap_or(&posted[0])),
+        format!(
+            "📟 {policy} is paging for {incident}\n\n\
+             *Level 1 of 2*: if nobody acknowledges by TIME, Level 2 of 2 is next.\n\n\
+             • *Ada Lovelace*: paged once · by email\n\n{every_step}"
+        )
+    );
+
+    // Nobody acknowledged for half an hour.
+    let now = Utc::now();
+    w.tick_runs(now + Duration::minutes(31)).await?;
+    let edited = take(&slack, "chat.update");
+    assert_eq!(
+        words(edited.last().ok_or("not edited")?),
+        format!(
+            "📟 {policy} is paging for {incident}\n\n\
+             *DBA leads (Level 2 of 2)*: if nobody acknowledges by TIME, paging stops.\n\n\
+             • *Ada Lovelace*: paged once · by email\n\
+             • *Grace Hopper*: paged once · by email\n\n{every_step}"
+        )
+    );
+    assert_eq!(take(&slack, "chat.postMessage"), Vec::<Value>::new());
+
+    // Nor for the next one: somebody has to take it, and whoever is in the channel reads so.
+    for minutes in [62, 93] {
+        w.tick_runs(now + Duration::minutes(minutes)).await?;
+    }
+    let edited = take(&slack, "chat.update");
+    assert_eq!(
+        words(edited.last().ok_or("not edited")?),
+        format!(
+            "⚠️ {policy} went through every escalation rule for {incident} and nobody \
+             acknowledged\n\n\
+             • *Ada Lovelace*: paged once · by email\n\
+             • *Grace Hopper*: paged once · by email\n\n{every_step}"
+        )
+    );
+    let alarms = take(&slack, "chat.postMessage");
+    assert_eq!(alarms.len(), 1, "{alarms:?}");
+    assert_eq!(alarms[0]["thread_ts"], thread.as_str());
+    assert_eq!(alarms[0]["reply_broadcast"], true);
+    assert_eq!(
+        words(&alarms[0]),
+        format!(
+            "⚠️ Nobody has acknowledged {incident}. {policy} paged Ada Lovelace and Grace \
+             Hopper, went through every escalation rule and has stopped paging. Someone needs to \
+             take it."
+        )
+    );
+    Ok(())
+}
+
+/// #17047: once somebody the run paged acknowledges, its message says who.
+#[tokio::test]
+async fn a_run_s_message_says_who_acknowledged() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let slack = w.connect_slack().await?;
+    w.announce_incident().await.ok_or("not announced")?;
+    // Ada's rules email her again after ten minutes, so her page stays open until she answers.
+    w.email_again_after(ADA, 10).await?;
+    w.start().await?;
+    take(&slack, "chat.postMessage");
+    take(&slack, "chat.update");
+
+    let (status, body) = w
+        .post_as_ada(
+            &format!("/on-call-page/acknowledge/incident/{INC_1}"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let edited = take(&slack, "chat.update");
+    let told = words(edited.last().ok_or("not edited")?);
+    let dashboard = format!("https://{HOST}/dashboard/{PROJ}");
+    assert!(
+        told.starts_with(&format!(
+            "✅ *Ada Lovelace* acknowledged *<{dashboard}/incidents/{INC_1}|Incident INC-1>*, so \
+             *<{dashboard}/on-call-duty/policies/{POLICY}|Payments>* stopped paging\n\n\
+             • *Ada Lovelace*: acknowledged · paged once · by email\n\n"
+        )),
+        "{told}"
+    );
     Ok(())
 }
