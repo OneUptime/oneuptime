@@ -19,7 +19,7 @@ use ou_notifications::credentials_checks::{
 };
 use ou_notifications::email_service::MailService;
 use ou_notifications::email_settings::ServerEmailSettingsRead;
-use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
+use ou_notifications::push_receipts::{read_due_expo_push_receipts, ExpoPushReceiptQueue};
 use ou_notifications::router::stores::PgNotificationDataStore;
 use ou_notifications::sending_health::ServerSendingChannel as HealthChannel;
 use ou_notifications::telegram_polling::run_telegram_polling;
@@ -1662,14 +1662,13 @@ pub async fn check_expo_push_receipts(
     }
     let expo_access_token = deps.env.get_non_empty("EXPO_ACCESS_TOKEN");
     let default_relay_url = deps.env.get_non_empty("PUSH_NOTIFICATION_RELAY_URL");
-    let summary = process_pending_expo_push_receipts(
+    let summary = read_due_expo_push_receipts(
         &deps.pool,
-        Some(&deps.service),
-        &deps.cache,
+        &deps.service,
+        &ExpoPushReceiptQueue::new(Arc::clone(&deps.cache)),
         expo_access_token.as_deref(),
         default_relay_url.as_deref(),
         Utc::now(),
-        EXPO_RECEIPT_MIN_AGE_MS,
     )
     .await
     .map_err(HandlerError::Failed)?;

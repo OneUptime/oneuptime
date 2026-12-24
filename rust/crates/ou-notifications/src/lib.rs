@@ -45,6 +45,7 @@ pub mod project_messaging;
 #[cfg(any(test, feature = "testkit"))]
 pub mod provider_webhooks;
 pub mod public_note_approval;
+pub mod push_receipts;
 pub mod push_support;
 pub(crate) mod record_channels;
 pub use record_channels::notification_text::notification_line;

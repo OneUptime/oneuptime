@@ -14,9 +14,10 @@ use ou_notifications::project_messaging::{
     check_project_channel_gate_with_notice, deduct_project_messaging_balance, ChannelGateOutcome,
     PaidMessagingChannel,
 };
+use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushReceipt};
 use ou_notifications::push_support::{
-    deactivate_gone_push_device, enqueue_pending_expo_push_receipts, push_failure_reason,
-    push_provider, send_push_to_device, DevicePushMessage, PendingExpoPushReceipt,
+    deactivate_gone_push_device, push_failure_reason, push_provider, send_push_to_device,
+    DevicePushMessage,
 };
 use ou_notifications::sending_health::{
     record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
@@ -254,25 +255,18 @@ impl ChannelDispatcher {
         }
 
         // Enqueue Expo/Relay ticket for async receipt polling (`#14453` Findings 3 & 5).
-        if sent {
-            if let (Some(cache), Some(ticket_id)) = (&self.cache, provider_id.as_deref()) {
-                let pending = PendingExpoPushReceipt {
-                    ticket_id: ticket_id.to_owned(),
-                    device_token: device_token.clone(),
-                    push_log_id: wrote_push_log.then(|| push_log_id.to_string()),
-                    user_on_call_log_timeline_id: about
-                        .user_on_call_log_timeline_id
-                        .map(|id| id.to_string()),
-                    project_id: about.project_id.map(|id| id.to_string()),
-                    user_id: about.user_id.map(|id| id.to_string()),
-                    sent_at_ms: Utc::now().timestamp_millis(),
-                    via_relay: dispatch.via_relay,
-                    relay_url: dispatch
-                        .via_relay
-                        .then(|| self.expo_push_client.send_url.clone()),
-                };
-                let _ = enqueue_pending_expo_push_receipts(cache, &[pending]).await;
-            }
+        let receipt = PendingExpoPushReceipt::of(
+            &dispatch,
+            &self.expo_push_client,
+            &device_token,
+            Utc::now(),
+        );
+        if let (Some(cache), Some(mut receipt)) = (&self.cache, receipt) {
+            receipt.push_log_id = wrote_push_log.then_some(push_log_id);
+            receipt.user_on_call_log_timeline_id = about.user_on_call_log_timeline_id;
+            receipt.project_id = about.project_id;
+            let queue = ExpoPushReceiptQueue::new(Arc::clone(cache));
+            queue.add(&[receipt]).await;
         }
         if let Some(outcome) = dispatch.server_outcome() {
             let _ = record_server_sending_outcome(&self.pool, &outcome).await;
