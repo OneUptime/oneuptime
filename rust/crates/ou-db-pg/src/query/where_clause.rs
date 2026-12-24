@@ -3,6 +3,7 @@
 use super::json_columns::{compile_json_keys, keys_asked};
 use super::no_such_field::filter_refusal;
 use super::*;
+use crate::id_values::invalid_id_in_query;
 use crate::labelled_references::LabelJoin;
 use crate::metadata::{
     find_column, find_link_table_relation, find_relation, join_table_columns, target_table_of,
@@ -12,7 +13,7 @@ use crate::props::{DbError, InteractionProps};
 use crate::typed_columns::compared_as_stored;
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use ou_wire::ObjectType;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -832,7 +833,7 @@ fn compile_held_relation_filter(
             ))
         }
         Value::String(_) => {
-            let id = extract_uuid(val)?;
+            let id = related_id(rel.property_name, val)?;
             let sub = binder.next_alias("m2m");
             let p = binder.push(SqlParam::Uuid(id));
             Ok(format!(
@@ -840,7 +841,7 @@ fn compile_held_relation_filter(
             ))
         }
         Value::Array(items) => {
-            let ids = parse_uuid_list(items)?;
+            let ids = related_ids(rel.property_name, items)?;
             if ids.is_empty() {
                 return Ok("FALSE".to_string());
             }
@@ -854,7 +855,7 @@ fn compile_held_relation_filter(
             if let Some(tag) = map.get("_type").and_then(Value::as_str) {
                 match ObjectType::parse(tag) {
                     Some(ObjectType::ObjectID) => {
-                        let id = extract_uuid(val)?;
+                        let id = related_id(rel.property_name, val)?;
                         let sub = binder.next_alias("m2m");
                         let p = binder.push(SqlParam::Uuid(id));
                         return Ok(format!(
@@ -877,7 +878,7 @@ fn compile_held_relation_filter(
                         let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
                             DbError::BadData("Includes requires an array value.".to_string())
                         })?;
-                        let ids = parse_uuid_list(arr)?;
+                        let ids = related_ids(rel.property_name, arr)?;
                         if ids.is_empty() {
                             return Ok("FALSE".to_string());
                         }
@@ -891,7 +892,7 @@ fn compile_held_relation_filter(
                         let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
                             DbError::BadData("IncludesNone requires an array value.".to_string())
                         })?;
-                        let ids = parse_uuid_list(arr)?;
+                        let ids = related_ids(rel.property_name, arr)?;
                         if ids.is_empty() {
                             return Ok("TRUE".to_string());
                         }
@@ -905,7 +906,7 @@ fn compile_held_relation_filter(
                         let arr = map.get("value").and_then(Value::as_array).ok_or_else(|| {
                             DbError::BadData("IncludesAll requires an array value.".to_string())
                         })?;
-                        let ids = parse_uuid_list(arr)?;
+                        let ids = related_ids(rel.property_name, arr)?;
                         if ids.is_empty() {
                             return Ok("TRUE".to_string());
                         }
@@ -928,7 +929,7 @@ fn compile_held_relation_filter(
                         for group in groups {
                             let ids = group
                                 .iter()
-                                .map(|id| validate_uuid(id))
+                                .map(|id| related_id(rel.property_name, &json!(id)))
                                 .collect::<Result<Vec<_>, _>>()?;
                             if ids.is_empty() {
                                 group_sql.push("FALSE".to_string());
@@ -1030,7 +1031,7 @@ pub(super) fn compile_owned_by(
     let my_teams = map.get("myTeams").and_then(Value::as_bool).unwrap_or(false);
 
     let mut user_ids = match map.get("userIds") {
-        Some(Value::Array(arr)) => parse_uuid_list(arr)?,
+        Some(Value::Array(arr)) => parse_uuid_list(&format!("{OWNED_BY_QUERY_KEY}.userIds"), arr)?,
         Some(_) => {
             return Err(DbError::BadData(
                 "OwnedBy.userIds must be an array of UUIDs.".to_string(),
@@ -1039,7 +1040,7 @@ pub(super) fn compile_owned_by(
         None => Vec::new(),
     };
     let mut team_ids = match map.get("teamIds") {
-        Some(Value::Array(arr)) => parse_uuid_list(arr)?,
+        Some(Value::Array(arr)) => parse_uuid_list(&format!("{OWNED_BY_QUERY_KEY}.teamIds"), arr)?,
         Some(_) => {
             return Err(DbError::BadData(
                 "OwnedBy.teamIds must be an array of UUIDs.".to_string(),
@@ -1149,7 +1150,7 @@ fn compile_linked_to(
                 "LinkedTo.relations.{rel_name} must be an array of UUIDs."
             ))
         })?;
-        let ids = parse_uuid_list(arr)?;
+        let ids = parse_uuid_list(&format!("{LINKED_TO_QUERY_KEY}.{rel_name}"), arr)?;
         if ids.is_empty() {
             continue;
         }
@@ -1266,6 +1267,10 @@ fn compile_scalar_expr_filter(
     if val.is_null() {
         return Ok(format!("{col_ref} IS NULL"));
     }
+    // An empty ID is no record's.
+    if col.sql_type == "uuid" && val.as_str() == Some("") {
+        return Ok("FALSE".to_string());
+    }
 
     if let Some(map) = val.as_object() {
         if let Some(tag) = map.get("_type").and_then(Value::as_str) {
@@ -1278,7 +1283,7 @@ fn compile_scalar_expr_filter(
                         if inner.is_null() {
                             return Ok(format!("{col_ref} IS NULL"));
                         }
-                        let p = bind_column_value(col, inner, binder)?;
+                        let p = bind_compared_value(col, inner, binder)?;
                         return Ok(format!("{col_ref} = {p}"));
                     }
                     ObjectType::EqualToOrNull => {
@@ -1286,7 +1291,7 @@ fn compile_scalar_expr_filter(
                         if inner.is_null() {
                             return Ok(format!("{col_ref} IS NULL"));
                         }
-                        let p = bind_column_value(col, inner, binder)?;
+                        let p = bind_compared_value(col, inner, binder)?;
                         return Ok(format!("({col_ref} = {p} OR {col_ref} IS NULL)"));
                     }
                     ObjectType::NotEqual => {
@@ -1294,16 +1299,16 @@ fn compile_scalar_expr_filter(
                         if inner.is_null() {
                             return Ok(format!("{col_ref} IS NOT NULL"));
                         }
-                        let p = bind_column_value(col, inner, binder)?;
+                        let p = bind_compared_value(col, inner, binder)?;
                         return Ok(format!("{col_ref} <> {p}"));
                     }
                     ObjectType::NotEqualOrNull => {
                         let inner = map.get("value").unwrap_or(&Value::Null);
-                        let p = bind_column_value(col, inner, binder)?;
+                        let p = bind_compared_value(col, inner, binder)?;
                         return Ok(format!("({col_ref} <> {p} OR {col_ref} IS NULL)"));
                     }
                     ObjectType::GreaterThan => {
-                        let p = bind_column_value(
+                        let p = bind_compared_value(
                             col,
                             map.get("value").unwrap_or(&Value::Null),
                             binder,
@@ -1311,7 +1316,7 @@ fn compile_scalar_expr_filter(
                         return Ok(format!("{col_ref} > {p}"));
                     }
                     ObjectType::GreaterThanOrEqual => {
-                        let p = bind_column_value(
+                        let p = bind_compared_value(
                             col,
                             map.get("value").unwrap_or(&Value::Null),
                             binder,
@@ -1319,7 +1324,7 @@ fn compile_scalar_expr_filter(
                         return Ok(format!("{col_ref} >= {p}"));
                     }
                     ObjectType::GreaterThanOrNull => {
-                        let p = bind_column_value(
+                        let p = bind_compared_value(
                             col,
                             map.get("value").unwrap_or(&Value::Null),
                             binder,
@@ -1327,7 +1332,7 @@ fn compile_scalar_expr_filter(
                         return Ok(format!("({col_ref} > {p} OR {col_ref} IS NULL)"));
                     }
                     ObjectType::LessThan => {
-                        let p = bind_column_value(
+                        let p = bind_compared_value(
                             col,
                             map.get("value").unwrap_or(&Value::Null),
                             binder,
@@ -1335,7 +1340,7 @@ fn compile_scalar_expr_filter(
                         return Ok(format!("{col_ref} < {p}"));
                     }
                     ObjectType::LessThanOrEqual => {
-                        let p = bind_column_value(
+                        let p = bind_compared_value(
                             col,
                             map.get("value").unwrap_or(&Value::Null),
                             binder,
@@ -1343,7 +1348,7 @@ fn compile_scalar_expr_filter(
                         return Ok(format!("{col_ref} <= {p}"));
                     }
                     ObjectType::LessThanOrNull => {
-                        let p = bind_column_value(
+                        let p = bind_compared_value(
                             col,
                             map.get("value").unwrap_or(&Value::Null),
                             binder,
@@ -1361,8 +1366,8 @@ fn compile_scalar_expr_filter(
                             .get("includesEnd")
                             .and_then(Value::as_bool)
                             .unwrap_or(true);
-                        let p_start = bind_column_value(col, start, binder)?;
-                        let p_end = bind_column_value(col, end, binder)?;
+                        let p_start = bind_compared_value(col, start, binder)?;
+                        let p_end = bind_compared_value(col, end, binder)?;
                         let end_op = if includes_end { "<=" } else { "<" };
                         return Ok(format!(
                             "({col_ref} >= {p_start} AND {col_ref} {end_op} {p_end})"
@@ -1452,7 +1457,7 @@ fn compile_scalar_expr_filter(
                         }
                         let mut parts = Vec::with_capacity(arr.len());
                         for item in arr {
-                            let p = bind_column_value(col, item, binder)?;
+                            let p = bind_compared_value(col, item, binder)?;
                             parts.push(format!("{col_ref} = {p}"));
                         }
                         return Ok(format!("({})", parts.join(" AND ")));
@@ -1488,7 +1493,7 @@ fn compile_scalar_expr_filter(
         return Ok(format!("{col_ref} = ANY({values})"));
     }
 
-    let p = bind_column_value(col, val, binder)?;
+    let p = bind_compared_value(col, val, binder)?;
     Ok(format!("{col_ref} = {p}"))
 }
 
@@ -1572,10 +1577,20 @@ const MAX_ANY_OF_GROUPS_IDS: usize = 10_000;
 /// The longest text one of its ids may be.
 const MAX_ANY_OF_GROUP_ID_LENGTH: usize = 256;
 
-pub(super) fn parse_uuid_list(items: &[Value]) -> Result<Vec<Uuid>, DbError> {
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        out.push(extract_uuid(item)?);
-    }
-    Ok(out)
+/// The IDs a filter compares `column` with.
+pub(super) fn parse_uuid_list(column: &str, items: &[Value]) -> Result<Vec<Uuid>, DbError> {
+    let id_of = |item| extract_uuid(item).map_err(|_| invalid_id_in_query(column, item));
+    items.iter().map(id_of).collect()
+}
+
+/// The ID of a related record a filter through `relation` names: by its ID, or as itself.
+fn related_id(relation: &str, record: &Value) -> Result<Uuid, DbError> {
+    let id = record.get("_id").filter(|id| !id.is_null());
+    let id = id.unwrap_or(record);
+    extract_uuid(id).map_err(|_| invalid_id_in_query(relation, id))
+}
+
+fn related_ids(relation: &str, records: &[Value]) -> Result<Vec<Uuid>, DbError> {
+    let id_of = |record| related_id(relation, record);
+    records.iter().map(id_of).collect()
 }

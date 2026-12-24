@@ -7,6 +7,7 @@ use crate::empty_values::read_empty_lists;
 use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::{CreateBy, FailedStatement, HookContext, ModelHooks, OnCreate, UpdateBy};
+use crate::id_values::refuse_values_that_are_no_id;
 use crate::metadata::{
     find_column, is_server_owned_on_create, list_order_spec, operational_wildcard_for,
 };
@@ -284,6 +285,7 @@ impl PgService {
                 .rbac
                 .check_create_permission(table, &raw_data, &props, fields_left_out)?;
         refuse_values_no_switch_stores(table, &raw_data)?;
+        refuse_values_that_are_no_id(table, &raw_data)?;
         let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
         let hooks = hooks.filter(|_| !props.ignore_hooks);
         let mut data = rbac_res.data;
@@ -775,6 +777,7 @@ impl PgService {
                 .rbac
                 .check_create_permission(table, &data, props, fields_left_out)?;
         refuse_values_no_switch_stores(table, &data)?;
+        refuse_values_that_are_no_id(table, &data)?;
         let server_only_sent = server_only_columns_sent(table, &checked.data, props);
         let mut create_by = CreateBy {
             data: checked.data,

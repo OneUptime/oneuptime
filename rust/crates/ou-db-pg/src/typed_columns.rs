@@ -8,6 +8,7 @@
 //! words for a value they cannot use. A filter is compared with what a write of the same text
 //! stores ([`compared_as_stored`]).
 
+use crate::id_values::is_blank_id;
 use crate::metadata::{find_column, keeps_its_value_when_sent_empty};
 use crate::props::DbError;
 use crate::query::unwrap_typed_wire_scalar;
@@ -202,9 +203,9 @@ pub(crate) fn read_typed_values(
 }
 
 /// Makes every typed column of a write what it stores (Node's `toDatabase`), or refuses the write.
-/// An empty text is no value, and so is an address of nothing but `https://`, which is what an
-/// empty one is completed to. In an update of a secret it stays empty, which leaves the secret as
-/// it is.
+/// An empty text is no value, an ID too, and so is an address of nothing but `https://`, which is
+/// what an empty one is completed to. In an update of a secret it stays empty, which leaves the
+/// secret as it is.
 pub(crate) fn store_typed_values(
     table: &PgTableDescriptor,
     data: &mut Map<String, Value>,
@@ -214,13 +215,17 @@ pub(crate) fn store_typed_values(
         let Some(column) = find_column(table, name) else {
             continue;
         };
-        let Some(kind) = kind_of(table.table_name, column) else {
-            continue;
-        };
         let nothing = if is_update && keeps_its_value_when_sent_empty(column) {
             Value::String(String::new())
         } else {
             Value::Null
+        };
+        if column.sql_type == "uuid" && !value.is_null() && is_blank_id(value) {
+            *value = nothing;
+            continue;
+        }
+        let Some(kind) = kind_of(table.table_name, column) else {
+            continue;
         };
         let stored_value = |stored: String| {
             if kind == Kind::Url && stored == "https://" {
@@ -410,6 +415,19 @@ mod tests {
             }
         }
         assert!(links >= 28, "{links}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_id_is_stored_as_nothing() -> TestResult {
+        let table = find_table("Incident").ok_or("Incident")?;
+        for sent in [json!(""), json!({ "_type": "ObjectID", "value": "" })] {
+            for is_update in [false, true] {
+                let mut data = Map::from_iter([("incidentSeverityId".to_string(), sent.clone())]);
+                store_typed_values(table, &mut data, is_update)?;
+                assert_eq!(data["incidentSeverityId"], Value::Null, "{sent}");
+            }
+        }
         Ok(())
     }
 
