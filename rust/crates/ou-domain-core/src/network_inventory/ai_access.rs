@@ -25,8 +25,10 @@ use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LockLease;
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_db_pg::DatabaseRequestType;
 use ou_model_hooks::resource_ai_access::agent_keys::AccountAgentKeys;
+use ou_model_hooks::resource_ai_access::last_command::{self, CommandPlace, EndedCommand};
+use ou_model_hooks::resource_ai_access::AiResourceType;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -158,7 +160,27 @@ struct TestCommandOutcome {
     exit_code: Option<i32>,
     output: String,
     error_message: Option<String>,
-    access_error: Option<String>,
+}
+
+/// How the job of a test's command ended.
+struct EndedTest {
+    /// `Succeeded`, `Failed`, `TimedOut` or `Cancelled`.
+    status: String,
+    exit_code: Option<i32>,
+    output: String,
+    error_message: String,
+}
+
+impl EndedTest {
+    /// One that was given up on: nothing came back of it.
+    fn timed_out(error_message: &str) -> Self {
+        Self {
+            status: "TimedOut".to_string(),
+            exit_code: None,
+            output: String::new(),
+            error_message: error_message.to_string(),
+        }
+    }
 }
 
 /// The cluster a kubectl test is for.
@@ -199,8 +221,24 @@ enum EnqueueTarget {
     },
 }
 
+impl EnqueueTarget {
+    /// Where its commands run; none for a kind of resource that has no AI agent page.
+    fn place(&self) -> Option<CommandPlace> {
+        match self {
+            Self::K8sAiAgent { cluster, .. } | Self::K8sLegacyRunner { cluster, .. } => {
+                Some(CommandPlace::Cluster(cluster.id))
+            }
+            Self::ResourceAiAgent {
+                kind, resource_id, ..
+            } => AiResourceType::from_name(kind.as_str())
+                .map(|kind| CommandPlace::Resource(kind, *resource_id)),
+        }
+    }
+}
+
 /// Enqueues a real `RunnerJob` row, wakes the target agent, polls until terminal completion (or
-/// claim/execution timeout), and returns the structured command outcome.
+/// claim/execution timeout), records what it says of the access on the AI agent page, and returns
+/// the structured command outcome.
 async fn enqueue_and_wait_test_job(
     state: &CoreDomainState,
     pool: &PgPool,
@@ -316,7 +354,7 @@ async fn enqueue_and_wait_test_job(
         );
     let mut poll_ms = ACCESS_TEST_POLL_INITIAL_MS;
 
-    loop {
+    let ended = loop {
         let row = sqlx::query(
             r#"SELECT "status", "exitCode", "output", "errorMessage", "claimedAt"
                FROM "RunnerJob"
@@ -336,7 +374,6 @@ async fn enqueue_and_wait_test_job(
                 exit_code: None,
                 output: String::new(),
                 error_message: Some("The test job was removed before it finished.".to_string()),
-                access_error: Some("The test job was removed before it finished.".to_string()),
             });
         };
 
@@ -354,67 +391,48 @@ async fn enqueue_and_wait_test_job(
             .filter(|s| !s.trim().is_empty());
         let claimed_at: Option<DateTime<Utc>> = row.try_get("claimedAt").ok().flatten();
 
-        match status.as_str() {
-            "Completed" | "Succeeded" => {
-                return Ok(TestCommandOutcome {
-                    command: command.to_string(),
-                    succeeded: true,
-                    exit_code: exit_code.or(Some(0)),
-                    output: truncate_output(&output),
-                    error_message: None,
-                    access_error: None,
-                });
-            }
-            "Failed" | "TimedOut" | "Cancelled" => {
-                let err_text = error_message.clone().unwrap_or_else(|| {
-                    if status == "TimedOut" {
-                        "The AI agent did not complete the command in time.".to_string()
-                    } else if let Some(code) = exit_code {
-                        format!("Command exited with status {code}.")
-                    } else {
-                        "The AI agent reported that the command failed.".to_string()
-                    }
-                });
-                return Ok(TestCommandOutcome {
-                    command: command.to_string(),
-                    succeeded: false,
-                    exit_code,
-                    output: truncate_output(&output),
-                    error_message: Some(err_text.clone()),
-                    access_error: Some(err_text),
-                });
-            }
-            _ => {}
+        let has_succeeded = matches!(status.as_str(), "Completed" | "Succeeded");
+        if has_succeeded || matches!(status.as_str(), "Failed" | "TimedOut" | "Cancelled") {
+            let error_message = error_message.unwrap_or_else(|| {
+                if status == "TimedOut" {
+                    "The AI agent did not complete the command in time.".to_string()
+                } else if let Some(code) = exit_code {
+                    format!("Command exited with status {code}.")
+                } else {
+                    "The AI agent reported that the command failed.".to_string()
+                }
+            });
+            break EndedTest {
+                status: if has_succeeded {
+                    "Succeeded".to_string()
+                } else {
+                    status
+                },
+                exit_code,
+                output,
+                error_message,
+            };
         }
 
         let now = Utc::now();
         if status == "Pending" && now >= claim_deadline {
-            let msg = "The AI agent did not pick up the test command in time. Nothing was run."
-                .to_string();
+            let msg = "The AI agent did not pick up the test command in time. Nothing was run.";
             let _ = sqlx::query(
                 r#"UPDATE "RunnerJob"
                    SET "status" = 'TimedOut', "errorMessage" = $2, "completedAt" = now(), "updatedAt" = now()
                    WHERE "_id" = $1 AND "status" = 'Pending'"#,
             )
             .bind(job_id)
-            .bind(&msg)
+            .bind(msg)
             .execute(pool)
             .await;
-            return Ok(TestCommandOutcome {
-                command: command.to_string(),
-                succeeded: false,
-                exit_code: None,
-                output: String::new(),
-                error_message: Some(msg.clone()),
-                access_error: Some(msg),
-            });
+            break EndedTest::timed_out(msg);
         }
         if now >= hard_deadline {
             let msg = if claimed_at.is_some() {
                 "The AI agent claimed the test command but did not report a result in time; what the command did is unknown."
-                    .to_string()
             } else {
-                "The AI agent did not complete the test command in time.".to_string()
+                "The AI agent did not complete the test command in time."
             };
             let _ = sqlx::query(
                 r#"UPDATE "RunnerJob"
@@ -422,22 +440,35 @@ async fn enqueue_and_wait_test_job(
                    WHERE "_id" = $1 AND "status" NOT IN ('Completed', 'Succeeded', 'Failed', 'TimedOut', 'Cancelled')"#,
             )
             .bind(job_id)
-            .bind(&msg)
+            .bind(msg)
             .execute(pool)
             .await;
-            return Ok(TestCommandOutcome {
-                command: command.to_string(),
-                succeeded: false,
-                exit_code: None,
-                output: String::new(),
-                error_message: Some(msg.clone()),
-                access_error: Some(msg),
-            });
+            break EndedTest::timed_out(msg);
         }
 
         tokio::time::sleep(StdDuration::from_millis(poll_ms)).await;
         poll_ms = (poll_ms * 2).min(ACCESS_TEST_POLL_MAX_MS);
+    };
+
+    if let Some(place) = target.place() {
+        let (program, _) = split_command_argv(command);
+        let said = EndedCommand {
+            status: &ended.status,
+            exit_code: ended.exit_code,
+            output: &ended.output,
+            error_message: &ended.error_message,
+            program: &program,
+        };
+        last_command::record(pool, project_id, place, &said, &ended.error_message).await;
     }
+    let succeeded = ended.status == "Succeeded";
+    Ok(TestCommandOutcome {
+        command: command.to_string(),
+        succeeded,
+        exit_code: ended.exit_code.or(succeeded.then_some(0)),
+        output: truncate_output(&ended.output),
+        error_message: (!succeeded).then_some(ended.error_message),
+    })
 }
 
 async fn check_k8s_test_rate_limits(
@@ -613,119 +644,6 @@ async fn check_user_test_rate_limit(
         )));
     }
     Ok(())
-}
-
-fn sql_mark_verified(table: &str) -> Option<&'static str> {
-    match table {
-        "KubernetesCluster" => Some(
-            r#"UPDATE "KubernetesCluster" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "DockerHost" => Some(
-            r#"UPDATE "DockerHost" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "PodmanHost" => Some(
-            r#"UPDATE "PodmanHost" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "DockerSwarmCluster" => Some(
-            r#"UPDATE "DockerSwarmCluster" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "ProxmoxCluster" => Some(
-            r#"UPDATE "ProxmoxCluster" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "VMwareVCenter" => Some(
-            r#"UPDATE "VMwareVCenter" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "CephCluster" => Some(
-            r#"UPDATE "CephCluster" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "DatabaseServer" => Some(
-            r#"UPDATE "DatabaseServer" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "Host" => Some(
-            r#"UPDATE "Host" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "CloudAccount" => Some(
-            r#"UPDATE "CloudAccount" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "OpenStackCloud" => Some(
-            r#"UPDATE "OpenStackCloud" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "XcpNgPool" => Some(
-            r#"UPDATE "XcpNgPool" SET "aiAccessLastVerifiedAt" = now(), "aiAccessLastError" = NULL, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        _ => None,
-    }
-}
-
-fn sql_mark_access_error(table: &str) -> Option<&'static str> {
-    match table {
-        "KubernetesCluster" => Some(
-            r#"UPDATE "KubernetesCluster" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "DockerHost" => Some(
-            r#"UPDATE "DockerHost" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "PodmanHost" => Some(
-            r#"UPDATE "PodmanHost" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "DockerSwarmCluster" => Some(
-            r#"UPDATE "DockerSwarmCluster" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "ProxmoxCluster" => Some(
-            r#"UPDATE "ProxmoxCluster" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "VMwareVCenter" => Some(
-            r#"UPDATE "VMwareVCenter" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "CephCluster" => Some(
-            r#"UPDATE "CephCluster" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "DatabaseServer" => Some(
-            r#"UPDATE "DatabaseServer" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "Host" => Some(
-            r#"UPDATE "Host" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "CloudAccount" => Some(
-            r#"UPDATE "CloudAccount" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "OpenStackCloud" => Some(
-            r#"UPDATE "OpenStackCloud" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "XcpNgPool" => Some(
-            r#"UPDATE "XcpNgPool" SET "aiAccessLastError" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        _ => None,
-    }
-}
-
-async fn record_access_verification(
-    pool: &PgPool,
-    table: &str,
-    project_id: Uuid,
-    record_id: Uuid,
-    succeeded: bool,
-    access_error: Option<&str>,
-) {
-    if succeeded {
-        if let Some(sql) = sql_mark_verified(table) {
-            let _ = sqlx::query(sql)
-                .bind(record_id)
-                .bind(project_id)
-                .execute(pool)
-                .await;
-        }
-    } else if let Some(err) = access_error {
-        if let Some(sql) = sql_mark_access_error(table) {
-            let clipped: String = err.chars().take(500).collect();
-            let _ = sqlx::query(sql)
-                .bind(record_id)
-                .bind(project_id)
-                .bind(clipped)
-                .execute(pool)
-                .await;
-        }
-    }
 }
 
 /// `POST /kubernetes-cluster/ai-access/status`
@@ -919,7 +837,6 @@ async fn run_k8s_access_test_reserved(
 
     let mut results = Vec::with_capacity(K8S_TEST_COMMANDS.len());
     let mut all_succeeded = true;
-    let mut last_access_error: Option<String> = None;
 
     for (idx, cmd) in K8S_TEST_COMMANDS.iter().enumerate() {
         let step_id = format!("{K8S_TEST_STEP_PREFIX}{}-{user_id}", idx + 1);
@@ -951,9 +868,6 @@ async fn run_k8s_access_test_reserved(
         };
 
         all_succeeded = all_succeeded && cmd_outcome.succeeded;
-        if cmd_outcome.access_error.is_some() {
-            last_access_error = cmd_outcome.access_error.clone();
-        }
         results.push(json!({
             "command": cmd_outcome.command,
             "succeeded": cmd_outcome.succeeded,
@@ -965,16 +879,6 @@ async fn run_k8s_access_test_reserved(
             break;
         }
     }
-
-    record_access_verification(
-        pool,
-        "KubernetesCluster",
-        project_id,
-        cluster_id,
-        all_succeeded,
-        last_access_error.as_deref(),
-    )
-    .await;
 
     let refreshed =
         build_k8s_ai_access_status_pg(pool, project_id, cluster_id, state.config.billing_enabled)
@@ -1315,7 +1219,6 @@ async fn run_resource_access_test_reserved(
     let is_cloud = kind.is_cloud_account();
     let mut results = Vec::with_capacity(commands.len());
     let mut all_succeeded = true;
-    let mut last_access_error: Option<String> = None;
     let mut write_path_problem: Option<String> = None;
 
     for (idx, cmd) in commands.iter().enumerate() {
@@ -1352,9 +1255,6 @@ async fn run_resource_access_test_reserved(
         };
 
         all_succeeded = all_succeeded && cmd_outcome.succeeded;
-        if cmd_outcome.access_error.is_some() {
-            last_access_error = cmd_outcome.access_error.clone();
-        }
 
         let cleaned_output = if is_cloud {
             let (problem, stripped) = parse_cloud_write_path_output(&cmd_outcome.output);
@@ -1377,16 +1277,6 @@ async fn run_resource_access_test_reserved(
             break;
         }
     }
-
-    record_access_verification(
-        pool,
-        kind.table_name(),
-        project_id,
-        resource_id,
-        all_succeeded,
-        last_access_error.as_deref(),
-    )
-    .await;
 
     let refreshed = build_resource_ai_access_status_pg(
         pool,

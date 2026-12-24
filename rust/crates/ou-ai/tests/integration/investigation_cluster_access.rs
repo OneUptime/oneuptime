@@ -184,16 +184,6 @@ impl Shop {
         .fetch_all(&self.pool)
         .await?)
     }
-
-    /// The commands that were handed to a cluster's agent so far.
-    async fn commands(&self) -> TestResult<i64> {
-        Ok(
-            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunnerJob" WHERE "projectId" = $1"#)
-                .bind(self.project)
-                .fetch_one(&self.pool)
-                .await?,
-        )
-    }
 }
 
 /// The clusters' agents: each command that is asked for is run, and prints one pod.
@@ -372,28 +362,35 @@ async fn a_command_keeps_to_the_time_limit_of_its_own_kind_of_investigation() ->
     let shop = Shop::over(pool).await?;
     let _agents = Agents::of(&shop.pool);
     let cluster = shop.cluster("prod-us", true).await?;
-    // Two minutes are too few for an agent to take a command and to run it.
+    // Of one minute, an agent gets less time to take a command than it has otherwise.
     shop.run_sql(format!(
-        r#"UPDATE "Project" SET "incidentAiInvestigationTimeLimitInMinutes" = 2, "alertAiInvestigationTimeLimitInMinutes" = 15 WHERE "_id" = '{}';"#,
+        r#"UPDATE "Project" SET "incidentAiInvestigationTimeLimitInMinutes" = 1, "alertAiInvestigationTimeLimitInMinutes" = 15 WHERE "_id" = '{}';"#,
         shop.project
     ))
     .await?;
-    for (kind, ran) in [(Kind::Incident, 0), (Kind::Alert, 1)] {
+    for (kind, limit_ms) in [(Kind::Incident, 60_000), (Kind::Alert, 15 * 60_000)] {
         let record = shop.record(kind).await?;
         shop.link(kind, record, cluster).await?;
         let script = vec![kubectl(cluster, "kubectl get pods"), Reply::Report];
-        let (_, asked) = shop.investigate(kind, record, &[], script).await?;
-        assert_eq!(shop.commands().await?, ran, "{kind:?}");
-        let answers: Vec<&str> = asked
-            .iter()
-            .flat_map(|request| &request.messages)
-            .filter(|message| message.role == MessageRole::Tool)
-            .map(|message| message.content.as_str())
-            .collect();
-        let is_refused = answers.iter().any(|answer| {
-            answer.contains("Not enough time is left before this investigation's time limit")
-        });
-        assert_eq!(is_refused, ran == 0, "{kind:?}: {answers:?}");
+        let (run, _) = shop.investigate(kind, record, &[], script).await?;
+        let (to_take_ms, to_run_ms): (i64, i32) = sqlx::query_as(
+            r#"SELECT (EXTRACT(EPOCH FROM "claimDeadlineAt" - "createdAt") * 1000)::bigint, "timeoutInMs"
+               FROM "RunnerJob" WHERE "aiRunId" = $1"#,
+        )
+        .bind(run)
+        .fetch_one(&shop.pool)
+        .await?;
+        assert_eq!(to_run_ms, 30_000, "{kind:?}");
+        let has_whole_minute = kind == Kind::Alert;
+        assert_eq!(
+            to_take_ms == 60_000,
+            has_whole_minute,
+            "{kind:?}: {to_take_ms}"
+        );
+        assert!(
+            to_take_ms + i64::from(to_run_ms) < limit_ms,
+            "{kind:?}: {to_take_ms}"
+        );
     }
     Ok(())
 }

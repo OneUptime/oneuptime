@@ -1,15 +1,16 @@
 //! Agent command, cloud live read, mutation, and setup action handlers on [`PgClickHouseToolExecutor`].
 
 use super::*;
-use crate::agent_command::{self, AgentKind};
+use crate::agent_command::{NoEvidence, Place, ReadCommand};
 use crate::agentic::ToolExecutionOutcome;
 use crate::command_switches;
 use crate::evidence_for_viewer::resource_table;
+use crate::judged_command::JudgedCommand;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -85,7 +86,7 @@ pub(super) fn row_str<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
 impl PgClickHouseToolExecutor {
     pub(super) async fn tool_list_command_targets(&self) -> Result<ToolExecutionOutcome, String> {
         if let Some(reach) = &self.command_reach {
-            let (targets, count) = reach.targets();
+            let (targets, count) = reach.targets(&self.run_shared);
             return Ok(json_outcome(targets, count));
         }
         let alive_cutoff = Utc::now() - ChronoDuration::minutes(5);
@@ -200,13 +201,19 @@ impl PgClickHouseToolExecutor {
                     .is_none_or(|allowed| allowed.contains(&cid))
             })
             .map(|r| {
-                json!({
+                let id = r.try_get::<Uuid, _>("clusterId").unwrap_or_default();
+                let name = r.try_get::<Option<String>, _>("name").ok().flatten();
+                let mut target = json!({
                     "kind": "Kubectl",
-                    "clusterId": r.try_get::<Uuid, _>("clusterId").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
+                    "clusterId": id.to_string(),
+                    "name": name,
                     "agentId": r.try_get::<Uuid, _>("agentId").map(|u| u.to_string()).unwrap_or_default(),
                     "agentVersion": r.try_get::<Option<String>, _>("agentVersion").ok().flatten(),
-                })
+                });
+                if self.run_shared.waited_in_vain_ms(id).is_some() {
+                    target["access"] = json!(Place::cluster(id, name).unreachable_note());
+                }
+                target
             })
             .collect();
         let infra: Vec<Value> = res_rows
@@ -224,13 +231,26 @@ impl PgClickHouseToolExecutor {
                     .is_none_or(|allowed| allowed.contains(&(rt, rid)))
             })
             .map(|r| {
-                json!({
+                let id = r.try_get::<Uuid, _>("resourceId").unwrap_or_default();
+                let resource_type = r.try_get::<Option<String>, _>("resourceType").ok().flatten();
+                let mut target = json!({
                     "kind": "ResourceCommand",
-                    "resourceType": r.try_get::<Option<String>, _>("resourceType").ok().flatten(),
-                    "resourceId": r.try_get::<Uuid, _>("resourceId").map(|u| u.to_string()).unwrap_or_default(),
+                    "resourceType": resource_type,
+                    "resourceId": id.to_string(),
                     "resourceIdentifier": r.try_get::<Option<String>, _>("resourceIdentifier").ok().flatten(),
                     "agentId": r.try_get::<Uuid, _>("agentId").map(|u| u.to_string()).unwrap_or_default(),
-                })
+                });
+                let kind = resource_type
+                    .as_deref()
+                    .and_then(ou_resource_policy::AiResourceType::parse);
+                if let Some(kind) = kind {
+                    target["programs"] = json!(kind.info().programs);
+                    if self.run_shared.waited_in_vain_ms(id).is_some() {
+                        let place = Place::resource(kind, id, None);
+                        target["access"] = json!(place.unreachable_note());
+                    }
+                }
+                target
             })
             .collect();
         let runner_list: Vec<Value> = runners
@@ -273,10 +293,8 @@ impl PgClickHouseToolExecutor {
         let Some(command) = arg_str(args, "command") else {
             return Err("command is required.".to_string());
         };
-        let mut timeout_in_ms = args.get("timeoutInMs").and_then(Value::as_i64);
         if let Some(reach) = &self.command_reach {
             reach.check_cluster(cluster_id)?;
-            timeout_in_ms = reach.time_for_command(timeout_in_ms, Utc::now())?;
         } else if let Some((service, props)) = &self.viewer_resource_access {
             let readable = self
                 .viewer_filter_readable_ids(service, props, "KubernetesCluster", &[cluster_id])
@@ -287,164 +305,177 @@ impl PgClickHouseToolExecutor {
                 );
             }
         }
-        let enqueued = enqueue_kubectl_job(
-            &self.pool,
-            EnqueueKubectlJobRequest {
-                project_id: self.caller.project_id,
-                cluster_id,
-                command: command.to_string(),
-                origin: "AiInvestigation".to_string(),
-                ai_run_id: self.caller.ai_run_id,
-                suggestion_id: None,
-                timeout_in_ms,
-                allow_writes: false,
-            },
-        )
-        .await?;
-        agent_command::finished(&self.pool, &enqueued, AgentKind::Kubernetes, command).await
+        let name = self.name_in("KubernetesCluster", cluster_id).await?;
+        let name = name.ok_or("clusterId is not one of the clusters OneUptime AI may inspect. Use list_command_targets.")?;
+        let place = Place::cluster(cluster_id, name);
+        let ran = match place.judge(command) {
+            Ok(judged) => self.run_there(&place, command, args, &judged).await,
+            Err(refused) => Err(refused),
+        };
+        Ok(ran.unwrap_or_else(ToolExecutionOutcome::from))
     }
 
     pub(super) async fn tool_run_infrastructure_command(
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
+        const NOT_THERE: &str =
+            "Infrastructure resource not found or you do not have access to it.";
         let Some(resource_id) = arg_uuid(args, "resourceId") else {
             return Err("resourceId (UUID) is required.".to_string());
         };
         let Some(command) = arg_str(args, "command") else {
             return Err("command is required.".to_string());
         };
-        let mut resource_type = arg_str(args, "resourceType").unwrap_or("").to_string();
-        if let Some(reach) = &self.command_reach {
-            resource_type = reach.type_of_resource(resource_id)?.to_string();
-        } else if let Some((service, props)) = &self.viewer_resource_access {
-            let table = ai_resource_type_table(&resource_type).ok_or_else(|| {
-                "Infrastructure resource not found or you do not have access to it.".to_string()
-            })?;
+        let kind = match (&self.command_reach, arg_str(args, "resourceType")) {
+            // It is of the type it is of, whatever the model said.
+            (Some(reach), _) => {
+                ou_resource_policy::AiResourceType::parse(reach.type_of_resource(resource_id)?)
+            }
+            (None, Some(kind)) => ou_resource_policy::AiResourceType::parse(kind),
+            (None, None) => self.kind_its_agent_serves(resource_id).await?,
+        };
+        let Some((kind, table)) =
+            kind.and_then(|kind| Some((kind, ai_resource_type_table(kind.info().wire_name)?)))
+        else {
+            return Err(NOT_THERE.to_string());
+        };
+        if let Some((service, props)) = &self.viewer_resource_access {
             let readable = self
                 .viewer_filter_readable_ids(service, props, table, &[resource_id])
                 .await?;
             if !readable.contains(&resource_id) {
-                return Err(
-                    "Infrastructure resource not found or you do not have access to it."
-                        .to_string(),
-                );
+                return Err(NOT_THERE.to_string());
             }
         }
-        // A cloud account's reads run here, on the server, through its read-only connection.
-        if let Some(cloud) =
-            ou_resource_policy::AiResourceType::parse(&resource_type).filter(|kind| kind.is_cloud())
-        {
-            if crate::cloud_live_read::is_cloud_server_read(cloud, command) {
-                return self.tool_cloud_live_read(cloud, resource_id, command).await;
+        let name = self.name_in(table, resource_id).await?;
+        let place = Place::resource(kind, resource_id, name.ok_or(NOT_THERE)?);
+        let ran = match place.judge(command) {
+            // A cloud account's reads run here, on the server, through its read-only connection.
+            Ok(_) if crate::cloud_live_read::is_cloud_server_read(kind, command) => {
+                self.cloud_live_read(kind, resource_id, &place, command)
+                    .await
             }
-        }
-        let mut timeout_in_ms = args.get("timeoutInMs").and_then(Value::as_i64);
-        if let Some(reach) = &self.command_reach {
-            timeout_in_ms = reach.time_for_command(timeout_in_ms, Utc::now())?;
-        }
-        let enqueued = enqueue_resource_command_job(
-            &self.pool,
-            EnqueueResourceCommandJobRequest {
-                project_id: self.caller.project_id,
-                resource_type,
-                resource_id,
-                command: command.to_string(),
-                origin: "AiInvestigation".to_string(),
-                ai_run_id: self.caller.ai_run_id,
-                suggestion_id: None,
-                timeout_in_ms,
-                allow_writes: false,
-            },
-        )
-        .await?;
-        agent_command::finished(&self.pool, &enqueued, AgentKind::Resource, command).await
+            Ok(judged) => self.run_there(&place, command, args, &judged).await,
+            Err(refused) => Err(refused),
+        };
+        Ok(ran.unwrap_or_else(ToolExecutionOutcome::from))
     }
 
-    /// One live read of a cloud account, run on the server through its read-only connection
-    /// (Node's `runCloudLiveRead`): counted against the run's quota like any command, its answer
-    /// framed as the cloud's data.
-    pub(super) async fn tool_cloud_live_read(
+    /// Has the agent of `place` run `command`, which `judged` reads.
+    async fn run_there(
         &self,
-        resource_type: ou_resource_policy::AiResourceType,
-        cloud_account_id: Uuid,
+        place: &Place,
         command: &str,
-    ) -> Result<ToolExecutionOutcome, String> {
+        args: &Value,
+        judged: &JudgedCommand,
+    ) -> Result<ToolExecutionOutcome, NoEvidence> {
+        let command = ReadCommand {
+            pool: &self.pool,
+            run: &self.run_shared,
+            project_id: self.caller.project_id,
+            ai_run_id: self.caller.ai_run_id,
+            place,
+            command,
+            // A model may write a whole number as 30000.0.
+            timeout_ms: args
+                .get("timeoutInMs")
+                .and_then(Value::as_f64)
+                .map(|ms| ms as i64),
+        };
+        command.run(judged).await
+    }
+
+    /// The name of the row `id` of `table` in the project, which may have none; none when the
+    /// project has no such row.
+    async fn name_in(
+        &self,
+        table: &'static str,
+        id: Uuid,
+    ) -> Result<Option<Option<String>>, String> {
+        sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"SELECT "name" FROM "{table}" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
+        )))
+        .bind(id)
+        .bind(self.caller.project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| format!("failed to read where the command runs: {e}"))
+    }
+
+    /// The kind of the resource `id`, as its AI agent says it; none without an agent.
+    async fn kind_its_agent_serves(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<ou_resource_policy::AiResourceType>, String> {
+        let kind: Option<String> = sqlx::query_scalar(
+            r#"SELECT "resourceType" FROM "ResourceAiAgent"
+               WHERE "projectId" = $1 AND "resourceId" = $2 AND "deletedAt" IS NULL
+               ORDER BY ("connectionStatus" = 'connected') DESC, "lastAliveAt" DESC NULLS LAST
+               LIMIT 1"#,
+        )
+        .bind(self.caller.project_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| format!("failed to look up Resource AI agent: {e}"))?;
+        Ok(kind
+            .as_deref()
+            .and_then(ou_resource_policy::AiResourceType::parse))
+    }
+
+    /// One live read of the cloud account `place`, run on the server through its read-only
+    /// connection (Node's `runCloudLiveRead`), its answer framed as the cloud's data.
+    async fn cloud_live_read(
+        &self,
+        kind: ou_resource_policy::AiResourceType,
+        cloud_account_id: Uuid,
+        place: &Place,
+        command: &str,
+    ) -> Result<ToolExecutionOutcome, NoEvidence> {
         let project_id = self.caller.project_id;
-        let live_reads = self.live_reads.load(std::sync::atomic::Ordering::SeqCst);
-        assert_project_ai_enabled_and_quota_counting(
-            &self.pool,
-            project_id,
-            self.caller.ai_run_id,
-            live_reads,
-        )
-        .await?;
-        let switch = command_switches::needed(
-            &self.pool,
-            project_id,
-            "AiInvestigation",
-            self.caller.ai_run_id,
-        )
-        .await?;
+        let refused = |reason: String| place.no_live_read(Some(&reason));
+        assert_project_ai_enabled(&self.pool, project_id)
+            .await
+            .map_err(refused)?;
+        let run = self.caller.ai_run_id;
+        let switch = command_switches::needed(&self.pool, project_id, INVESTIGATION_ORIGIN, run)
+            .await
+            .map_err(refused)?;
+        let wire_name = kind.info().wire_name;
         command_switches::check_resource(
             &self.pool,
             project_id,
-            resource_type.info().wire_name,
+            wire_name,
             cloud_account_id,
             switch,
         )
-        .await?;
-        let name: Option<String> = sqlx::query_scalar(
-            r#"SELECT "name" FROM "CloudAccount" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(cloud_account_id)
-        .bind(project_id)
-        .fetch_optional(&self.pool)
         .await
-        .map_err(|e| format!("failed to read the cloud account: {e}"))?
-        .flatten();
-        let label = format!(
-            "{} \"{}\"",
-            resource_type.info().sentence_name,
-            name.unwrap_or_else(|| cloud_account_id.to_string())
-        );
-        let Some(reader) = self
-            .cloud_live_reader
-            .clone()
-            .or_else(crate::cloud_live_read::installed_cloud_live_reader)
+        .map_err(refused)?;
+        let reader = self.cloud_live_reader.clone();
+        let Some(reader) = reader.or_else(crate::cloud_live_read::installed_cloud_live_reader)
         else {
-            return Err(crate::cloud_live_read::live_read_failure(
-                &label,
-                Some("this server does not read cloud accounts live"),
+            return Err(refused(
+                "this server does not read cloud accounts live".to_string(),
             ));
         };
-        self.live_reads
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let outcome = reader
+        let read = reader
             .read(crate::cloud_live_read::CloudLiveReadRequest {
                 project_id,
-                resource_type,
+                resource_type: kind,
                 cloud_account_id,
                 command: command.to_string(),
             })
             .await;
-        if !outcome.ok {
-            return Err(crate::cloud_live_read::live_read_failure(
-                &label,
-                outcome.error_message.as_deref(),
-            ));
-        }
-        Ok(ToolExecutionOutcome {
-            success: true,
-            text: crate::cloud_live_read::live_read_text(
-                &label,
-                &outcome.display_command,
-                &outcome.output,
-            ),
-            row_count: Some(1),
-            error_message: None,
-            details: None,
-        })
+        place.live_read(&self.run_shared, read)
+    }
+
+    /// Reads on in a long output the model was shown the first page of (Node's
+    /// `ToolOutputPager.buildReadTool`).
+    pub(super) fn tool_read_tool_output(&self, args: &Value) -> ToolExecutionOutcome {
+        let nothing = Map::new();
+        self.run_shared
+            .read_output(args.as_object().unwrap_or(&nothing))
     }
 
     // --- PG Write Helpers & Tools ---

@@ -238,6 +238,8 @@ pub(super) async fn execute_command_plan(
         additional_instructions,
         ai_context_rules,
         run_tools,
+        reach: prepared.toolkit.reach(),
+        run_shared: Arc::clone(prepared.toolkit.run_shared()),
         mcp,
         mcp_call_tool: None,
         preferred_provider,

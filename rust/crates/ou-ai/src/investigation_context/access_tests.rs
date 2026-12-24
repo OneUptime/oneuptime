@@ -2,6 +2,7 @@ use super::*;
 use crate::auto_remediation::resource_type::AiResourceType;
 use crate::auto_remediation::target_access::{ClusterExecutorSummary, GapBlocks};
 use crate::command_reach::CommandReach;
+use crate::run_shared::RunShared;
 use serde::Deserialize;
 
 type Tested = Result<(), Box<dyn std::error::Error>>;
@@ -214,7 +215,12 @@ fn a_run_is_offered_only_the_commands_it_can_give() -> Tested {
         }
         let named = case.clusters.iter().chain(&case.resources);
         let ready = named.filter(|target| target.is_ready).count();
-        assert_eq!(reach.targets().1, ready, "{}", case.name);
+        assert_eq!(
+            reach.targets(&RunShared::default()).1,
+            ready,
+            "{}",
+            case.name
+        );
     }
     let nothing = CommandReach::default();
     assert!(nothing.tools().is_empty());

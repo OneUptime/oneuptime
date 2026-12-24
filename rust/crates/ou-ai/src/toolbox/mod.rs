@@ -1,4 +1,4 @@
-//! Complete OneUptime AI Toolbox (106 catalog tools + 7 run-only tools = 113 tools)
+//! Complete OneUptime AI Toolbox (106 catalog tools + 8 run-only tools = 114 tools)
 //! backed by live PostgreSQL queries/mutations, ClickHouse readonly HTTP queries, and
 //! PostgreSQL `RunnerJob` dispatch for Kubernetes (`run_kubectl`) and Infrastructure
 //! (`run_infrastructure_command`) AI agents (`#14463` Findings 3 & 4).
@@ -35,11 +35,8 @@ use std::time::Duration;
 /// Per-tool execution timeout matching Node `Toolbox/Index.ts` (45 seconds).
 pub const TOOL_EXECUTION_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// Default claim deadline window for enqueued AI `RunnerJob` rows (2 minutes, matching Node).
-pub const AI_RUNNER_JOB_CLAIM_DEADLINE_SECS: i64 = 120;
-
-/// Default command timeout in milliseconds for AI agent commands (60 seconds).
-pub const DEFAULT_AI_COMMAND_TIMEOUT_MS: i64 = 60_000;
+/// Default command timeout in milliseconds for AI agent commands (30 seconds).
+pub const DEFAULT_AI_COMMAND_TIMEOUT_MS: i64 = 30_000;
 
 /// Maximum command timeout in milliseconds for AI agent commands (120 seconds).
 pub const MAX_AI_COMMAND_TIMEOUT_MS: i64 = 120_000;
@@ -158,10 +155,11 @@ pub const ALL_AI_WRITE_TOOL_NAMES: &[&str] = &[
     "add_monitors_to_status_page",
 ];
 
-/// All 7 run-only tools wired per `AIRun` (investigations, remediation rounds, and MCP).
+/// All 8 run-only tools wired per `AIRun` (investigations, remediation rounds, and MCP).
 pub const RUN_ONLY_AI_TOOL_NAMES: &[&str] = &[
     "run_kubectl",
     "run_infrastructure_command",
+    "read_tool_output",
     "roll_back_change",
     "list_command_targets",
     "list_mcp_tools",

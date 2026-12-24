@@ -2,7 +2,7 @@
 //! 1. Real tool-backed AI investigations, `subjectType`/`subjectId`, create-path triggers, never empty `Completed`.
 //! 2. "Approve & Run" requires `suggestionId`, verifies fingerprint & two-approver policy, runs fixes.
 //! 3. `RunnerJob` dispatch for `run_kubectl`, `run_infrastructure_command`, approved `CommandPlan`, and `test_resource_ai_access`.
-//! 4. Full 106-tool + 7 run-only (113 total) registry with real PG + ClickHouse data.
+//! 4. Full 106-tool + 8 run-only (114 total) registry with real PG + ClickHouse data.
 //! 5. Auto-Remediation rule engine including zero-LLM `FullAuto` runbooks & hourly circuit breaker.
 //! 6. `/ai-first-responder/page-now` releasing holds with `'Page now pressed'`.
 //! 7. Adaptive autonomy policy (`>= 5` settled runs, `< 60%` verified, 24h cooldown).
@@ -150,15 +150,15 @@ async fn post_json(
 }
 
 #[test]
-fn full_113_tool_registry_parity() {
+fn full_114_tool_registry_parity() {
     assert_eq!(ALL_AI_READ_TOOL_NAMES.len(), 66);
     assert_eq!(ALL_AI_WRITE_TOOL_NAMES.len(), 40);
-    assert_eq!(RUN_ONLY_AI_TOOL_NAMES.len(), 7);
+    assert_eq!(RUN_ONLY_AI_TOOL_NAMES.len(), 8);
     let all = build_all_tool_metadata();
-    assert_eq!(all.len(), 113);
+    assert_eq!(all.len(), 114);
     assert_eq!(build_full_toolbox_definitions(false, false).len(), 66);
     assert_eq!(build_full_toolbox_definitions(true, false).len(), 106);
-    assert_eq!(build_full_toolbox_definitions(true, true).len(), 113);
+    assert_eq!(build_full_toolbox_definitions(true, true).len(), 114);
 
     // Every tool has a unique name and non-empty description.
     let mut names = std::collections::HashSet::new();

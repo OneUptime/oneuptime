@@ -265,7 +265,14 @@ fn covers_all_not_started_reason_codes_sources_and_branded_report_variants() {
     );
 
     // build_branded_report: 0 tools vs 3 tool kinds (telemetry + kubectl + infrastructure) + stop note + model.
-    let empty_report = build_branded_report("Nothing found.", None, &[], 0, None);
+    let empty_report = build_branded_report(
+        "Nothing found.",
+        None,
+        &[],
+        0,
+        InfrastructureCalls::default(),
+        None,
+    );
     assert!(empty_report.contains("read-only, 0 queries run across your own telemetry"));
 
     let citations = vec![
@@ -293,6 +300,11 @@ fn covers_all_not_started_reason_codes_sources_and_branded_report_variants() {
         Some("Stopped after hitting step limit."),
         &citations,
         4,
+        InfrastructureCalls {
+            clusters: 1,
+            others: 1,
+            lists: 0,
+        },
         Some("gpt-4o"),
     );
     assert!(full_report.contains("Stopped after hitting step limit."));
@@ -335,7 +347,14 @@ fn a_covered_alert_is_told_whose_investigation_it_joined() {
 
 #[test]
 fn a_report_s_lead_stands_between_its_heading_and_the_analysis() {
-    let report = build_branded_report("The disk is full.", None, &[], 0, None);
+    let report = build_branded_report(
+        "The disk is full.",
+        None,
+        &[],
+        0,
+        InfrastructureCalls::default(),
+        None,
+    );
     let told = with_lead(&report, &FeedMarkdown::as_markdown("**Covered** by it."));
     assert!(
         told.starts_with(
@@ -368,9 +387,20 @@ fn citation(id: &str, tool_name: &str, row_count: u64, label: &str) -> ReportCit
     }
 }
 
-/// The last line of a report of `citations` made with `calls`.
-fn counted(citations: &[ReportCitation], calls: u64) -> String {
-    let report = build_branded_report("The pod is pending [C1].", None, citations, calls, None);
+/// The last line of a report of `citations` made with `calls`, `on_infrastructure` among them.
+fn counted(
+    citations: &[ReportCitation],
+    calls: u64,
+    on_infrastructure: InfrastructureCalls,
+) -> String {
+    let report = build_branded_report(
+        "The pod is pending [C1].",
+        None,
+        citations,
+        calls,
+        on_infrastructure,
+        None,
+    );
     let last = report.lines().last().unwrap_or_default();
     let counted =
         last.trim_start_matches("*Investigated automatically by OneUptime AI — read-only, ");
@@ -392,7 +422,12 @@ fn a_report_describes_commands_by_what_became_of_them_and_counts_them_apart() {
             "What OneUptime AI may inspect",
         ),
     ];
-    let report = build_branded_report("Pending [C1].", None, &mixed, 5, None);
+    let of_mixed = InfrastructureCalls {
+        clusters: 2,
+        others: 0,
+        lists: 1,
+    };
+    let report = build_branded_report("Pending [C1].", None, &mixed, 5, of_mixed, None);
     for line in [
         "- **[C1]** Max(latency) — 5 row(s)",
         "- **[C2]** kubectl get pods — succeeded",
@@ -402,24 +437,195 @@ fn a_report_describes_commands_by_what_became_of_them_and_counts_them_apart() {
         assert!(report.lines().any(|written| written == line), "{report}");
     }
     assert_eq!(
-        counted(&mixed, 5),
+        counted(&mixed, 5, of_mixed),
         "2 queries run across your own telemetry and 2 kubectl commands run on your Kubernetes clusters"
     );
 
     // A report of telemetry alone reads as it did, and one of commands alone names no query.
     let telemetry = [citation("C1", "search_logs", 3, "Logs")];
     assert_eq!(
-        counted(&telemetry, 1),
+        counted(&telemetry, 1, InfrastructureCalls::default()),
         "1 query run across your own telemetry"
     );
     let command = [citation("C1", "run_kubectl", 4, "kubectl get pods")];
+    let of_command = InfrastructureCalls {
+        clusters: 1,
+        ..InfrastructureCalls::default()
+    };
     assert_eq!(
-        counted(&command, 1),
+        counted(&command, 1, of_command),
         "1 kubectl command run on your Kubernetes clusters"
     );
     let listing = [citation("C1", "list_command_targets", 1, "Targets")];
+    let of_listing = InfrastructureCalls {
+        lists: 1,
+        ..InfrastructureCalls::default()
+    };
     assert_eq!(
-        counted(&listing, 1),
+        counted(&listing, 1, of_listing),
         "no telemetry queries, kubectl commands or infrastructure commands run"
+    );
+}
+
+/// The report of a run that made `calls` calls, `clusters`, `others` and `lists` of them on its
+/// infrastructure.
+fn report_of(
+    citations: &[ReportCitation],
+    calls: u64,
+    (clusters, others, lists): (u64, u64, u64),
+) -> String {
+    build_branded_report(
+        "**Summary** — x.",
+        None,
+        citations,
+        calls,
+        InfrastructureCalls {
+            clusters,
+            others,
+            lists,
+        },
+        Some("gpt-4.1-mini"),
+    )
+}
+
+#[test]
+fn the_evidence_says_what_came_of_each_command_never_its_rows() {
+    let citations = [
+        citation("C1", "query_metrics", 5, "Max(restarts)"),
+        citation(
+            "C2",
+            "run_infrastructure_command",
+            1,
+            "`docker ps -a` on Docker host \"web-1\"",
+        ),
+        citation(
+            "C3",
+            "run_infrastructure_command",
+            0,
+            "`docker logs --tail 200 web` on Docker host \"web-1\"",
+        ),
+        citation("C4", "list_command_targets", 2, "What commands can run on"),
+        citation(
+            "C5",
+            "run_kubectl",
+            1,
+            "kubectl get pods -A on cluster \"prod\"",
+        ),
+        citation(
+            "C6",
+            "run_kubectl",
+            0,
+            "kubectl get pod web on cluster \"prod\"",
+        ),
+    ];
+    let report = report_of(&citations, 7, (2, 3, 1));
+    assert!(
+        report.contains(
+            "**Evidence checked**\n\
+             - **[C1]** Max(restarts) — 5 row(s)\n\
+             - **[C2]** `docker ps -a` on Docker host \"web-1\" — succeeded\n\
+             - **[C3]** `docker logs --tail 200 web` on Docker host \"web-1\" — command returned an error\n\
+             - **[C4]** What commands can run on — 2 resource(s)\n\
+             - **[C5]** kubectl get pods -A on cluster \"prod\" — succeeded\n\
+             - **[C6]** kubectl get pod web on cluster \"prod\" — kubectl returned an error\n"
+        ),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_report_counts_the_commands_that_ran_apart_from_the_queries() {
+    let query = citation("C1", "search_logs", 3, "Logs");
+    let kubectl = citation("C2", "run_kubectl", 1, "kubectl get pods");
+    let uptime = citation(
+        "C3",
+        "run_infrastructure_command",
+        1,
+        "`uptime` on host \"db\"",
+    );
+    let failed = citation(
+        "C4",
+        "run_infrastructure_command",
+        0,
+        "`df -h` on host \"db\"",
+    );
+    let listed = citation("C5", "list_command_targets", 1, "What commands can run on");
+    let all = [query.clone(), kubectl.clone(), uptime.clone()];
+    for (citations, calls, on_infrastructure, counts) in [
+        // A command that could not run is a call, and neither a query nor one that ran.
+        (
+            &[query.clone(), uptime.clone(), failed.clone(), listed.clone()][..],
+            6,
+            (0, 4, 1),
+            "1 query run across your own telemetry and 2 infrastructure commands run on your infrastructure",
+        ),
+        (
+            &all[..],
+            4,
+            (1, 1, 0),
+            "2 queries run across your own telemetry, 1 kubectl command run on your Kubernetes clusters and 1 infrastructure command run on your infrastructure",
+        ),
+        (
+            &all[2..],
+            1,
+            (0, 1, 0),
+            "1 infrastructure command run on your infrastructure",
+        ),
+        (
+            &all[1..2],
+            3,
+            (3, 0, 0),
+            "1 kubectl command run on your Kubernetes clusters",
+        ),
+        (
+            &[],
+            2,
+            (2, 0, 0),
+            "no telemetry queries or kubectl commands run",
+        ),
+        (
+            &[],
+            2,
+            (0, 2, 0),
+            "no telemetry queries or infrastructure commands run",
+        ),
+        // What it may look at is of either kind.
+        (
+            &[listed][..],
+            3,
+            (0, 2, 1),
+            "no telemetry queries, kubectl commands or infrastructure commands run",
+        ),
+        (
+            &[],
+            3,
+            (1, 2, 0),
+            "no telemetry queries, kubectl commands or infrastructure commands run",
+        ),
+        // One that asked nothing of the infrastructure reads as it always did.
+        (
+            &all[..1],
+            1,
+            (0, 0, 0),
+            "1 query run across your own telemetry",
+        ),
+        (
+            &[],
+            0,
+            (0, 0, 0),
+            "0 queries run across your own telemetry",
+        ),
+    ] {
+        let report = report_of(citations, calls, on_infrastructure);
+        let last_line = format!(
+            "\n\n---\n*Investigated automatically by OneUptime AI — read-only, {counts} using gpt-4.1-mini. This is an AI-generated first pass; verify before acting.*"
+        );
+        assert!(report.ends_with(&last_line), "{counts}\n{report}");
+    }
+    let of_no_model =
+        build_branded_report("x", None, &all, 3, InfrastructureCalls::default(), None);
+    assert!(
+        of_no_model.contains("run on your infrastructure. This is an AI-generated first pass"),
+        "{of_no_model}"
     );
 }

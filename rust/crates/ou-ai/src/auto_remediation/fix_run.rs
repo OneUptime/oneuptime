@@ -31,6 +31,7 @@ use crate::agentic::{
 use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::{build_run_system_prompt, RunActs};
+use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::{McpRunToolkit, CALL_MCP_TOOL, LIST_MCP_TOOLS};
 use crate::investigation::{Attempt, QueuedRunServices, RunTaken, ATTEMPT_SUPERSEDED};
 use crate::investigation_engine::{
@@ -43,6 +44,7 @@ use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::omit_embedded_data;
 use crate::report_text::with_ai_context;
 use crate::run_readers::RunReaders;
+use crate::run_shared::{offer_reader, RunShared};
 
 use super::suggestion::Subject;
 
@@ -73,6 +75,10 @@ pub(crate) struct FixRun {
     pub(crate) ai_context_rules: Vec<AiContextRule>,
     /// Its own tools.
     pub(crate) run_tools: Vec<Arc<dyn RunTool>>,
+    /// The infrastructure it fixes, for its commands to look at.
+    pub(crate) reach: CommandReach,
+    /// What its tools share.
+    pub(crate) run_shared: Arc<RunShared>,
     /// The project's MCP servers it may read - and, for a fix through them, change through.
     pub(crate) mcp: Option<McpRunToolkit>,
     /// For a fix through MCP servers: `call_mcp_tool` as it is offered there, any tool of the
@@ -128,6 +134,8 @@ async fn prepare_fix_step_request(
         additional_instructions,
         ai_context_rules,
         run_tools,
+        reach,
+        run_shared,
         mcp,
         mcp_call_tool,
         preferred_provider,
@@ -181,20 +189,23 @@ async fn prepare_fix_step_request(
         .iter()
         .map(|tool| tool.definition().name)
         .collect();
-    let mut offered = offered_tools(services.clickhouse.is_some());
-    offered.retain(|name| !run_tool_names.contains(name));
+    let mut prompt_offered = offered_tools(services.clickhouse.is_some());
+    prompt_offered.extend(reach.tools().into_iter().map(str::to_string));
     if mcp.is_some() {
-        offered.push(LIST_MCP_TOOLS.to_string());
+        prompt_offered.push(LIST_MCP_TOOLS.to_string());
         if mcp_call_tool.is_none() {
-            offered.push(CALL_MCP_TOOL.to_string());
+            prompt_offered.push(CALL_MCP_TOOL.to_string());
         }
     }
-    let mut prompt_offered = offered.clone();
     for name in &run_tool_names {
         if !prompt_offered.contains(name) {
             prompt_offered.push(name.clone());
         }
     }
+    offer_reader(&mut prompt_offered);
+    // Its own tools are not the toolbox's.
+    let mut offered = prompt_offered.clone();
+    offered.retain(|name| !run_tool_names.contains(name));
     let mut system = format!(
         "{}\n\n{}",
         build_run_system_prompt(Utc::now(), &prompt_offered, RunActs::WithItsOwnTools),
@@ -206,8 +217,10 @@ async fn prepare_fix_step_request(
     }
     let system = with_ai_context(ai_context.as_ref(), system);
     let readers = readers.with_code_repositories(code_repositories);
-    let tools =
-        Arc::new(EngineTools::new(Arc::clone(activity), &readers, mcp).with_run_tools(run_tools));
+    let tools = Arc::new(
+        EngineTools::new(Arc::clone(activity), &readers, reach, run_shared, mcp)
+            .with_run_tools(run_tools),
+    );
 
     let mut context = ProjectLlmCallContext::new(project_id, feature);
     match subject {
@@ -332,7 +345,8 @@ where
             answer.trim(),
             result.stop_note.as_deref(),
             &citations,
-            tools.calls_to_count(result.tool_call_count),
+            result.tool_call_count,
+            tools.on_infrastructure(),
             Some(result.model_name.as_str()),
         )
     });

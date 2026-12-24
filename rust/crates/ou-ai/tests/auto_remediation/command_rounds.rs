@@ -30,6 +30,9 @@ pub(crate) struct FakeAgent {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// What the agent prints of a long log at its end, behind the first page of it.
+pub(crate) const LOG_ENDS_WITH: &str = "\n[stderr]\nerror: the rest of this log is gone";
+
 impl Drop for FakeAgent {
     fn drop(&mut self) {
         self.task.abort();
@@ -81,6 +84,7 @@ impl FakeAgent {
 
                     let should_fail =
                         fail_if_contains.is_some_and(|needle| script.contains(needle));
+                    let long = format!("{}{LOG_ENDS_WITH}", "GET /checkout 200\n".repeat(3_000));
                     let (status, exit_code, output, error_msg) = if should_fail {
                         (
                             "Failed",
@@ -96,6 +100,8 @@ impl FakeAgent {
                             r#"{"kind":"Deployment","metadata":{"name":"api","namespace":"shop"},"spec":{"replicas":2}}"#,
                             None,
                         )
+                    } else if script.starts_with("kubectl logs ") {
+                        ("Failed", 1i32, long.as_str(), Some("Exit code 1"))
                     } else if script.starts_with("cloud ") {
                         // A cloud account's agent says first what the change replaced.
                         (
