@@ -22,8 +22,8 @@ use crate::state::{CoreDomainState, UserRecord};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_mail::{
-    mask_email_address, AccountSecurityEvent, AccountSecurityMail, EmailAddressChanger,
-    PRODUCT_NAME,
+    mask_email_address, AccountSecurityEvent, AccountSecurityMail, BackupCodeUse,
+    EmailAddressChanger, PRODUCT_NAME,
 };
 use ou_auth::default_notification_settings::seed_default_notification_settings_for_user_all_projects;
 use ou_auth::request_origin::{EmailReader, RequestOrigin, RequestOriginEmailVars};
@@ -220,16 +220,47 @@ pub(crate) fn tell_owner(
         return;
     }
     let now = DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
+    let language = user.language.clone();
+    let language = language.filter(|_| event.is_in_readers_language());
+    let reader = EmailReader {
+        language: language.as_deref(),
+        ..user.email_reader()
+    };
     let mail = AccountSecurityMail {
         to: user.email.clone(),
         event,
-        origin: RequestOriginEmailVars::written_for(user.email_reader(), origin, now),
-        language: None,
+        origin: RequestOriginEmailVars::written_for(reader, origin, now),
+        language,
     };
     let mailer = Arc::clone(&state.account_mailer);
     state
         .after_answer
         .run(async move { mailer.send_security(mail).await });
+}
+
+/// Tells `user` that one of their backup codes confirmed it was them, from `origin`, and how many
+/// are left, once the request is answered (`TwoFactorBackupCodeNotification.notifyCodeUsed`).
+pub(crate) fn tell_owner_of_backup_code_used(
+    state: &Arc<CoreDomainState>,
+    user: &UserRecord,
+    origin: &RequestOrigin,
+) {
+    let (state, user, origin) = (Arc::clone(state), user.clone(), origin.clone());
+    let after_answer = state.after_answer.clone();
+    after_answer.run(async move {
+        match state.store.get_user(&user.id).await {
+            Ok(left) => {
+                let event = AccountSecurityEvent::BackupCodeUsed {
+                    remaining: left.map_or(0, |user| user.backup_code_hashes.len()),
+                    used_for: BackupCodeUse::ConfirmItsYou,
+                };
+                tell_owner(&state, &user, event, Some(&origin));
+            }
+            Err(error) => {
+                tracing::error!(user_id = %user.id, %error, "Backup codes could not be counted, so their owner was not told that one was used.");
+            }
+        }
+    });
 }
 
 /// Where an account's emails link to, and what sends them.

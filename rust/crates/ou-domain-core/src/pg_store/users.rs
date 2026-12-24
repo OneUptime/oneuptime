@@ -115,7 +115,7 @@ pub(crate) const ROUTINE_EMAIL_EVENT_TYPES: [&str; 33] = [
 ];
 
 const SELECT_USERS: &str = r#"SELECT u."_id", u."email", u."name", u."timezone",
-    u."clockFormat", u."companyName",
+    u."clockFormat", u."language", u."companyName",
     u."isMasterAdmin", u."isEmailVerified", u."password", u."passwordSalt", u."isPasswordGenerated",
     u."enableTwoFactorAuth", u."webauthnRegistrationChallenge", u."resetPasswordToken",
     u."resetPasswordExpires", u."magicLinkToken", u."magicLinkExpires",
@@ -129,6 +129,7 @@ fn user_from(row: &PgRow) -> Result<(Uuid, UserRecord), sqlx::Error> {
     let mut user = UserRecord::new(id.to_string(), text(row, "email")?, text(row, "name")?);
     user.timezone = row.try_get("timezone")?;
     user.clock_format = row.try_get("clockFormat")?;
+    user.language = row.try_get("language")?;
     user.company_name = row.try_get("companyName")?;
     user.is_master_admin = flag(row, "isMasterAdmin")?;
     user.is_email_verified = flag(row, "isEmailVerified")?;
