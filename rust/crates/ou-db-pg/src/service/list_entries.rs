@@ -81,15 +81,16 @@ impl PgService {
         let Some(row) = held.row else {
             return Ok(writes);
         };
-        for (
-            list,
-            ListChange {
+        for (list, change) in changes {
+            let held = row.get(&list).and_then(entry_ids);
+            let mut entries = held.ok_or_else(|| {
+                let record = table.singular_name;
+                DbError::Database(format!("The {list} of the {record} could not be read."))
+            })?;
+            let ListChange {
                 mut add,
                 mut remove,
-            },
-        ) in changes
-        {
-            let mut entries = row.get(&list).and_then(entry_ids).unwrap_or_default();
+            } = change;
             add.retain(|id| !entries.contains(id));
             remove.retain(|id| entries.contains(id));
             entries.retain(|id| !remove.contains(id));
