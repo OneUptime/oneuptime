@@ -800,7 +800,7 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
     let models = Arc::new(InMemoryBaseModelStore::default());
     let project_id = Uuid::new_v4().to_string();
     let tpl_id = Uuid::new_v4().to_string();
-    let mon_id = Uuid::new_v4().to_string();
+    let host_id = Uuid::new_v4().to_string();
     let user_id = Uuid::new_v4().to_string();
     let team_id = Uuid::new_v4().to_string();
     let inc_id = Uuid::new_v4().to_string();
@@ -819,10 +819,10 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
         false,
     );
     models.seed_record(
-        "Monitor",
+        "Host",
         &project_id,
-        &mon_id,
-        json_map(json!({ "_id": mon_id, "projectId": project_id, "name": "Checkout API" })),
+        &host_id,
+        json_map(json!({ "_id": host_id, "projectId": project_id, "name": "checkout-1" })),
         false,
     );
     models.seed_record(
@@ -856,7 +856,7 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
                     "incident-create-one",
                     json!({
                         "incidentTemplateId": tpl_id,
-                        "affectedResources": [mon_id],
+                        "affectedResources": [host_id],
                         "ownerUsers": [user_id],
                         "ownerTeams": [team_id]
                     }),
@@ -909,6 +909,10 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
     assert_eq!(
         created_step.return_values["model"]["createdIncidentTemplateId"],
         json!(tpl_id)
+    );
+    assert_eq!(
+        created_step.return_values["model"]["hosts"],
+        json!([{ "_id": host_id }])
     );
 
     // Check Update One merged customFields (#4469): `ownerNote` preserved, `jiraKey` updated, `clearMe` set to null!
