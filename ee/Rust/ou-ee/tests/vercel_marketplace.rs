@@ -7,6 +7,7 @@
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
 
+use async_trait::async_trait;
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -27,8 +28,8 @@ use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{
-    authenticate_request, AuthRequestInput, PgAuthResolver, PgAuthSettings, SubscriptionPlan,
-    HEADER_PROJECT_ID,
+    authenticate_request, AuthRequestInput, AuthResolver, PgAuthResolver, PgAuthSettings,
+    SubscriptionPlan, HEADER_PROJECT_ID,
 };
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::LocalCacheBackend;
@@ -36,12 +37,16 @@ use ou_config::{AppConfig, AppRole, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{
     find_table, DbError, DeleteBy, InteractionProps, PermissionRefresher, PgHookRegistry,
-    PgService, PgServiceConfig, SqlxPgExecutor,
+    PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
 };
 use ou_domain_core::billing_projects::ProjectBillingHooks;
+use ou_domain_core::saas_analytics::{
+    ProductAnalyticsClient, ProductAnalyticsConfig, SaasAnalytics,
+};
+use ou_ee::billing::BillingMailer;
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
-    MarketplacePlanChanges, VercelHookAccess,
+    MarketplacePlanChanges, PlanChangeNoticeSettings, VercelHookAccess,
 };
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
@@ -49,7 +54,7 @@ use ou_ee::marketplace::sign_vercel_webhook_payload as sign_vercel_webhook;
 use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use ou_ee::pg_billing::subscription_plans_from_env;
 use ou_ee::pg_license::PgLicenseStore;
-use ou_ee::plan_change_notices::{OperatorSlack, SubscriptionNotices};
+use ou_ee::plan_change_notices::{OperatorSlack, RememberedPlans, SubscriptionNotices};
 use ou_ee::server::OneUptimeEnterprise;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::vercel_marketplace_api::VercelMarketplaceApi;
@@ -64,7 +69,8 @@ use ou_notifications::slack::SlackClient;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
-use serde_json::{json, Value};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -194,10 +200,58 @@ fn settings() -> Vec<(&'static str, &'static str)> {
             "Growth,price_growth_monthly,price_growth_yearly,22,264,2,14",
         ),
         (
+            "SUBSCRIPTION_PLAN_SCALE",
+            "Scale,price_scale_monthly,price_scale_yearly,99,1188,3,14",
+        ),
+        (
             "SUBSCRIPTION_PLAN_ENTERPRISE",
             "Enterprise,price_enterprise_monthly,price_enterprise_yearly,-1,-1,4,14",
         ),
     ]
+}
+
+/// The emails that would be sent: to whom, and their subject.
+#[derive(Debug, Default)]
+struct Mailbox(Mutex<Vec<(String, String)>>);
+
+#[async_trait]
+impl BillingMailer for Mailbox {
+    async fn send_template(
+        &self,
+        recipient: &str,
+        subject: &str,
+        _template: &str,
+        _vars: Map<String, Value>,
+        _project_id: Option<Uuid>,
+    ) -> Result<(), String> {
+        let sent = (recipient.to_string(), subject.to_string());
+        self.0.lock().push(sent);
+        Ok(())
+    }
+}
+
+/// What a server with `settings` checks requests with.
+fn access_checks(pool: &PgPool, settings: &[(&str, &str)]) -> PgAuthResolver {
+    let settings = settings.iter();
+    let plans = SubscriptionPlan::from_env(
+        settings.map(|(name, value)| (name.to_string(), value.to_string())),
+    );
+    let auth = PgAuthSettings {
+        encryption_secret: Some(SECRET.to_string()),
+        billing_enabled: true,
+        subscription_plans: plans,
+        ..PgAuthSettings::default()
+    };
+    let key = TokenSigningKey::from_encryption_secret(Some(SECRET));
+    PgAuthResolver::with_signing_key(pool.clone(), auth, key.active_key().to_string())
+}
+
+/// The plan `checks` hold a project's next request to, and whether they refuse it as unpaid.
+async fn standing(checks: &PgAuthResolver, project: &Value) -> Fallible<(PlanType, bool)> {
+    let project = project.as_str().ok_or("a project")?;
+    let project = checks.get_project(project).await?.ok_or("the project")?;
+    let plan = project.current_plan.ok_or("a plan")?;
+    Ok((plan, project.is_subscription_unpaid))
 }
 
 struct Cloud {
@@ -205,6 +259,10 @@ struct Cloud {
     vercel: FakeMarketplace,
     /// The channel where the people who run the server read of subscriptions.
     slack: FakeMarketplace,
+    /// Where the product's analytics go.
+    analytics: FakeMarketplace,
+    mailbox: Arc<Mailbox>,
+    access: Arc<PgAuthResolver>,
     signer: Signer,
     router: Router,
     provider: Arc<VercelProvider>,
@@ -262,13 +320,34 @@ impl Cloud {
         let vercel = FakeMarketplace::default();
         let vercel_at = vercel_api.unwrap_or(vercel.serve().await?);
         let slack = FakeMarketplace::default();
+        let access = Arc::new(access_checks(pool, settings));
+        let plans = RememberedPlans::default();
+        plans.kept_by(access.clone());
         let notices = SubscriptionNotices {
             cache: None,
             operator_slack: Some(OperatorSlack {
                 webhook: slack.serve().await?,
                 client: SlackClient::new("https://slack.test/api", false),
             }),
+            plans,
         };
+        let plan_changes = BillingHookRuntimeCell::new(BillingHookRuntime {
+            is_billing_enabled: true,
+            pool: Some(pool.clone()),
+            plans: subscription_plans_from_env(&env),
+            notices: notices.clone(),
+            ..BillingHookRuntime::default()
+        });
+        let mailbox = Arc::new(Mailbox::default());
+        plan_changes.set_plan_change_notices(PlanChangeNoticeSettings {
+            mailer: Some(mailbox.clone()),
+            dashboard_url: "https://oneuptime.com/dashboard".to_string(),
+        });
+        let analytics = FakeMarketplace::default();
+        let product_analytics = ProductAnalyticsClient::new(ProductAnalyticsConfig {
+            api_key: Some("phc_key".to_string()),
+            host: Some(analytics.serve().await?),
+        });
         let provider = VercelProvider::from_env(
             pool.clone(),
             &env,
@@ -276,7 +355,14 @@ impl Cloud {
             Arc::new(LocalCacheBackend::new(64)),
         )
         .with_vercel_at(&keys, &vercel_at)
-        .telling(notices);
+        .telling(notices)
+        .telling_plan_changes(
+            Arc::new(MarketplacePlanChanges::new(Arc::new(plan_changes))),
+            Arc::new(SaasAnalytics {
+                product_analytics,
+                ..SaasAnalytics::default()
+            }),
+        );
         let provider = match database {
             Some(database) => provider.with_records(database.service(), database.permissions()),
             None => provider,
@@ -308,6 +394,9 @@ impl Cloud {
             pool: pool.clone(),
             vercel,
             slack,
+            analytics,
+            mailbox,
+            access,
             signer,
             router: build_vercel_marketplace_router(Arc::clone(&provider)),
             provider,
@@ -762,7 +851,7 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
     let plans = listed["plans"].as_array().ok_or("plans")?;
     // Cheapest first, without the one priced by agreement.
     let ids: Vec<&Value> = plans.iter().map(|plan| &plan["id"]).collect();
-    assert_eq!(ids, ["free", "growth"]);
+    assert_eq!(ids, ["free", "growth", "scale"]);
     assert_eq!(plans[0]["cost"], json!("Usage only"));
     assert_eq!(plans[0]["details"][0]["value"], json!("No per-user price"));
     assert_eq!(plans[0]["details"].as_array().map(Vec::len), Some(4));
@@ -1665,23 +1754,23 @@ async fn projects_left_behind_by_ended_resources_go_with_the_next_run() -> TestR
     Ok(())
 }
 
+/// A team that does not pay an invoice has its projects suspended until it does, and a server goes
+/// by that from a project's next request, though it remembers each for a minute (#17594).
 #[tokio::test]
 async fn an_unpaid_invoice_suspends_a_teams_projects_until_it_is_paid() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let cloud = Cloud::new(&pool).await?;
+    let mut cloud = Cloud::new(&pool).await?;
     cloud.install().await?;
     let shop = cloud.add("Shop", "").await?;
     let of_the_team =
         json!({ "installationId": INSTALLATION, "invoiceId": "inv_1", "amount": "7.00" });
     let told = format!("/v1/installations/{INSTALLATION}/events");
-    let project = format!(
-        "_id = '{}'",
-        cloud.purchase(&shop).await?["projectId"]
-            .as_str()
-            .ok_or("a project")?
-    );
+    let project_id = cloud.purchase(&shop).await?["projectId"].clone();
+    let project = format!("_id = '{}'", project_id.as_str().ok_or("a project")?);
+    let paid_for = (PlanType::Growth, false);
+    assert_eq!(standing(&cloud.access, &project_id).await?, paid_for);
     for (event, status, on_vercel, billing) in [
         (
             "marketplace.invoice.overdue",
@@ -1708,6 +1797,8 @@ async fn an_unpaid_invoice_suspends_a_teams_projects_until_it_is_paid() -> TestR
         assert_eq!(cloud.purchase(&shop).await?["status"], json!(status));
         let row = cloud.row("Project", &project).await?;
         assert_eq!(row["paymentProviderSubscriptionStatus"], json!(billing));
+        let now = (PlanType::Growth, billing == "unpaid");
+        assert_eq!(standing(&cloud.access, &project_id).await?, now, "{event}");
         let path = format!(
             "installations/{INSTALLATION}/resources/{}",
             shop["id"].as_str().unwrap_or_default()
@@ -1730,6 +1821,22 @@ async fn an_unpaid_invoice_suspends_a_teams_projects_until_it_is_paid() -> TestR
         .webhook("marketplace.invoice.paid", of_the_team.clone())
         .await?;
     assert_eq!(cloud.purchase(&shop).await?["status"], json!("Active"));
+    // OneUptime Cloud's own server, put together as it is there, goes by it too.
+    let server = Server::on(&pool).await?;
+    let stand_in = std::mem::replace(&mut cloud.router, server.router.clone());
+    for (event, is_unpaid) in [
+        ("marketplace.invoice.overdue", true),
+        ("marketplace.invoice.paid", false),
+    ] {
+        let resolver = &server.resolver;
+        let before = (PlanType::Growth, !is_unpaid);
+        assert_eq!(standing(resolver, &project_id).await?, before, "{event}");
+        let delivered = cloud.webhook(event, of_the_team.clone()).await?;
+        assert_eq!(delivered, StatusCode::OK);
+        let now = (PlanType::Growth, is_unpaid);
+        assert_eq!(standing(resolver, &project_id).await?, now, "{event}");
+    }
+    cloud.router = stand_in;
 
     // Anything else is acknowledged.
     for (event, payload) in [
@@ -1769,18 +1876,8 @@ impl Server {
         let module: Arc<dyn EnterpriseModule> = Arc::new(OneUptimeEnterprise::default());
         let database = AppDatabase::with_enterprise(&env, &datastores, Some(&module))?;
         let signing_key = TokenSigningKey::from_encryption_secret(Some(SECRET));
-        let plans = settings().into_iter();
-        let auth = PgAuthSettings {
-            encryption_secret: Some(SECRET.to_string()),
-            billing_enabled: true,
-            subscription_plans: SubscriptionPlan::from_env(
-                plans.map(|(name, value)| (name.to_string(), value.to_string())),
-            ),
-            ..PgAuthSettings::default()
-        };
-        let key = signing_key.active_key().to_string();
         let resolver = Arc::new(
-            PgAuthResolver::with_signing_key(pool.clone(), auth, key)
+            access_checks(pool, &settings())
                 .with_shared_cache(Arc::new(LocalCacheBackend::new(1_000))),
         );
         let refresher: Arc<dyn PermissionRefresher> = resolver.clone();

@@ -22,6 +22,8 @@
 mod fake_valkey;
 #[path = "support/identity.rs"]
 mod identity;
+#[path = "support/put_off_check.rs"]
+mod put_off_check;
 #[allow(dead_code)]
 #[path = "support/stripe.rs"]
 mod stripe;
@@ -79,6 +81,7 @@ use ou_ee::billing_hooks::{
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
 use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::pg_license::PgLicenseStore;
+use ou_ee::plan_change_notices::SubscriptionNotices;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::enterprise_job_catalog;
 use ou_ee::workers::{EnterpriseJobContext, EnterpriseJobExecutor};
@@ -89,6 +92,7 @@ use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use parking_lot::Mutex;
+use put_off_check::{PutOffChecks, SERVED_AGAIN};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
@@ -1423,33 +1427,7 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
     .await?;
     set_seats(&pool, project_id, Some(1)).await?;
     let mon_status_id = insert_monitor_status(&pool, project_id).await?;
-    let monitor_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Monitor" (_id, version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
-           VALUES ($1, 1, $2, 'M1', 'm1-hooks', 'API', $3)"#,
-    )
-    .bind(monitor_id)
-    .bind(project_id)
-    .bind(mon_status_id)
-    .execute(&pool)
-    .await?;
-    let probe_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "Probe" (_id, version, key, name, slug, "probeVersion") VALUES ($1, 1, 'pk1', 'P1', 'p1-hooks', '1.0.0')"#)
-        .bind(probe_id)
-        .execute(&pool)
-        .await?;
-    let future_ping = Utc::now() + ChronoDuration::hours(2);
-    sqlx::query(
-        r#"INSERT INTO "MonitorProbe" (_id, version, "projectId", "monitorId", "probeId", "nextPingAt")
-           VALUES ($1, 1, $2, $3, $4, $5)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(monitor_id)
-    .bind(probe_id)
-    .bind(future_ping)
-    .execute(&pool)
-    .await?;
+    let checks = PutOffChecks::of(&pool, project_id).await?;
 
     let mock = MockStripe::default();
     mock.on(
@@ -1566,6 +1544,10 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         cache: Some(Arc::clone(&cache)),
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
+        notices: SubscriptionNotices {
+            cache: Some(Arc::clone(&cache)),
+            ..SubscriptionNotices::default()
+        },
         ..BillingHookRuntime::default()
     }));
     assert!(format!("{:?}", runtime_cell.get()).contains("BillingHookRuntime"));
@@ -1717,12 +1699,11 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
     assert_eq!(plan_st.as_deref(), Some("active"));
     assert_eq!(met_st.as_deref(), Some("active"));
 
-    let resumed_ping: chrono::DateTime<Utc> =
-        sqlx::query_scalar(r#"SELECT "nextPingAt" FROM "MonitorProbe" WHERE "projectId" = $1"#)
-            .bind(project_id)
-            .fetch_one(&pool)
-            .await?;
-    assert!(resumed_ping < future_ping);
+    // The project is served again: its probe has the check that was put off to do now.
+    assert_eq!(
+        checks.due_and_told(&pool, cache.as_ref()).await?,
+        SERVED_AGAIN
+    );
 
     // Second read within 5m hits Valkey cache without hitting Stripe!
     let calls_before_cached = mock.calls().len();
@@ -3796,9 +3777,8 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         .await
         .is_err());
 
-    // 4. ProjectsServedAgain empty input, keep_invoices duplicate + unchanged + all diffs,
+    // 4. keep_invoices duplicate + unchanged + all diffs,
     //    refresh_subscription_status edge cases (missing project, marketplace, missing cust, no sub IDs, unpaid invoice, closed pool).
-    assert!(store.read_served_projects(&[]).await?.is_empty());
     let p_inv = insert_project(
         &pool,
         "InvDiff",

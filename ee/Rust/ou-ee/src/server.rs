@@ -88,7 +88,7 @@ use crate::pg_scim::{
     build_pg_scim_api_router, build_pg_scim_identity_router, register_scim_model_hooks,
     PgScimApiState, PgScimStore,
 };
-use crate::plan_change_notices::SubscriptionNotices;
+use crate::plan_change_notices::{RememberedPlans, SubscriptionNotices};
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
 use crate::session_length_change::register_session_length_hooks;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
@@ -376,6 +376,8 @@ pub struct OneUptimeEnterprise {
     audit_recorder_cell: Arc<PgAuditRecorderCell>,
     /// Runtime cell shared with registered billing `ModelHooks`.
     billing_hook_runtime: Arc<BillingHookRuntimeCell>,
+    /// The plans this server remembers, for whoever changes one.
+    remembered_plans: RememberedPlans,
     /// Marketing conversion sink cell shared with `EnterpriseLicense` `ModelHooks` (`#14478`).
     license_marketing: Arc<LicenseMarketingSinkCell>,
     /// Active `ENCRYPTION_SECRET` cell shared with registered SCIM bearer-token `ModelHooks`.
@@ -538,6 +540,18 @@ impl OneUptimeEnterprise {
         (current, previous)
     }
 
+    /// Who hears here that a project's subscription changed.
+    fn subscription_notices(
+        &self,
+        env: &EnvSource,
+        datastores: &Datastores,
+    ) -> SubscriptionNotices {
+        SubscriptionNotices {
+            plans: self.remembered_plans.clone(),
+            ..SubscriptionNotices::from_env(env, Some(datastores.cache_backend()))
+        }
+    }
+
     fn update_billing_hook_runtime(
         &self,
         env: &EnvSource,
@@ -565,7 +579,7 @@ impl OneUptimeEnterprise {
             marketplace_adapters: Arc::new(CloudMarketplaceAdapters::from_settings(
                 &CloudMarketplaceSettings::from_env(env),
             )),
-            notices: subscription_notices(env, datastores),
+            notices: self.subscription_notices(env, datastores),
             // A Vercel resource whose project is deleted is deleted on Vercel with its
             // installation's token, as Node did whenever billing is on.
             vercel: Some(Arc::new(VercelHookAccess {
@@ -669,7 +683,9 @@ impl EnterpriseModule for OneUptimeEnterprise {
             context.database.service(),
             Some(context.database.enterprise_features()),
         );
-        let auth = resolve_ee_auth(context);
+        let auth = resolve_auth(context);
+        self.remembered_plans.kept_by(Arc::clone(&auth));
+        let auth = EeAuth::new(auth);
         let (license_store, license_provider) =
             self.license_parts_for(context.datastores, Some(context.env));
         let governance_store = self.governance_store_for(context.datastores);
@@ -726,7 +742,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
             store: Arc::clone(governance_store),
         });
 
-        let notices = subscription_notices(context.env, context.datastores);
+        let notices = self.subscription_notices(context.env, context.datastores);
         let mut marketplace = PgCloudMarketplaceState::from_env(
             PgMarketplaceStore::new(context.datastores.postgres.clone()).telling(notices.clone()),
             context.env,
@@ -999,7 +1015,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
             .with_clickhouse(datastores.clickhouse.clone())
             .with_semaphore(semaphore)
             .with_billing_mailer(Some(mailer))
-            .telling(subscription_notices(env, datastores))
+            .telling(self.subscription_notices(env, datastores))
             .with_dashboard_url(dashboard_url),
         );
         register_enterprise_worker_jobs(executors, job_ctx);
@@ -1009,17 +1025,14 @@ impl EnterpriseModule for OneUptimeEnterprise {
     }
 }
 
-fn resolve_ee_auth(context: &EnterpriseContext<'_>) -> EeAuth {
+fn resolve_auth(context: &EnterpriseContext<'_>) -> Arc<dyn AuthResolver> {
     match context.auth {
-        Some(auth) => EeAuth::new(Arc::clone(auth) as Arc<dyn AuthResolver>),
-        None => {
-            let resolver = PgAuthResolver::with_signing_key(
-                context.datastores.postgres.clone(),
-                PgAuthSettings::default(),
-                context.signing_key.active_key().to_string(),
-            );
-            EeAuth::new(Arc::new(resolver))
-        }
+        Some(auth) => Arc::clone(auth) as Arc<dyn AuthResolver>,
+        None => Arc::new(PgAuthResolver::with_signing_key(
+            context.datastores.postgres.clone(),
+            PgAuthSettings::default(),
+            context.signing_key.active_key().to_string(),
+        )),
     }
 }
 
@@ -1035,11 +1048,6 @@ fn vercel_provider(context: &EnterpriseContext<'_>) -> VercelProvider {
         datastores.cache_backend(),
     )
     .with_records(context.database.service(), context.database.permissions())
-}
-
-/// Who hears here that a project's subscription changed.
-fn subscription_notices(env: &EnvSource, datastores: &Datastores) -> SubscriptionNotices {
-    SubscriptionNotices::from_env(env, Some(datastores.cache_backend()))
 }
 
 fn public_url_from_env(env: &EnvSource) -> String {

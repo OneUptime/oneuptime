@@ -9,6 +9,8 @@
 //! (`MarketplacePurchaseClaim.complete`, `MarketplacePurchases.linkToProject`,
 //! `ProjectService.moveBillingToMarketplace`).
 
+#[path = "support/access_checks.rs"]
+mod access_checks;
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
 #[path = "support/google_service_account.rs"]
@@ -17,10 +19,13 @@ mod google_service_account;
 mod identity;
 #[path = "support/logged.rs"]
 mod logged;
+#[path = "support/put_off_check.rs"]
+mod put_off_check;
 #[path = "support/stripe.rs"]
 #[allow(dead_code)]
 mod stripe;
 
+use access_checks::AccessChecks;
 use async_trait::async_trait;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::RsaKeyPair;
@@ -34,6 +39,7 @@ use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use logged::Logged;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_ee::billing::StripeBillingProvider;
 use ou_ee::cloud_marketplace_adapters::{
@@ -53,6 +59,7 @@ use ou_ee::marketplace_api::{
 use ou_ee::plan_change_notices::{OperatorSlack, SubscriptionNotices};
 use ou_notifications::slack::SlackClient;
 use ou_testkit::TestPgDatabase;
+use put_off_check::{PutOffChecks, SERVED_AGAIN};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::sync::Arc;
@@ -85,6 +92,8 @@ struct World {
     app: Router,
     ids: Identities,
     fakes: Fakes,
+    cache: Arc<dyn CacheBackend>,
+    access: AccessChecks,
     buyer_id: Uuid,
     buyer: Header,
     project_id: Uuid,
@@ -104,12 +113,15 @@ async fn spawn_with(
     };
     let ids = Identities::new();
     let fakes = Fakes::default();
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let (access, plans) = AccessChecks::over(&pool);
     let store = PgMarketplaceStore::new(pool.clone()).telling(SubscriptionNotices {
-        cache: None,
+        cache: Some(Arc::clone(&cache)),
         operator_slack: Some(OperatorSlack {
             webhook: fakes.slack.serve().await?,
             client: SlackClient::new("https://slack.test/api", false),
         }),
+        plans,
     });
     let buyer_id = Uuid::new_v4();
     sqlx::query(
@@ -209,6 +221,8 @@ async fn spawn_with(
             app,
             ids,
             fakes,
+            cache,
+            access,
             buyer_id,
             buyer,
             project_id,
@@ -1017,7 +1031,9 @@ async fn a_purchase_is_refused_before_anything_is_activated_or_linked() -> TestR
 /// An AWS purchase whose agreement is active moves the buyer's project over even when Stripe
 /// will not end its card subscriptions, or cannot be asked: the marketplace bills it from now,
 /// and what is left of the card is logged for follow-up. The people who run the server read of
-/// the move, with the project's plan and status (#17389).
+/// the move, with the project's plan and status (#17389). Nobody had paid for the project any
+/// more: from here on its requests are answered, and the check its probe put off is due (#17594,
+/// #17597).
 #[tokio::test]
 async fn an_aws_purchase_moves_its_project_over_whatever_stripe_answers() -> TestResult {
     let Some((_db, world)) = spawn_with(|state| state.stripe = None).await? else {
@@ -1042,10 +1058,22 @@ async fn an_aws_purchase_moves_its_project_over_whatever_stripe_answers() -> Tes
         200,
         json!({ "agreementId": "agmt-1", "status": "ACTIVE", "proposalSummary": { "offerId": "offer-1" } }),
     );
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'unpaid',
+               "paymentProviderMeteredSubscriptionStatus" = 'unpaid' WHERE _id = $1"#,
+    )
+    .bind(world.project_id)
+    .execute(&world.pool)
+    .await?;
+    let checks = PutOffChecks::of(&world.pool, world.project_id).await?;
+    assert!(world.access.are_unpaid(world.project_id).await?);
     let (status, answer) = world
         .complete(claim, json!({ "projectId": world.project_id.to_string() }))
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!world.access.are_unpaid(world.project_id).await?);
+    let due_and_told = checks.due_and_told(&world.pool, world.cache.as_ref());
+    assert_eq!(due_and_told.await?, SERVED_AGAIN);
     let linked = world
         .purchase("AWS", "arn:aws:license-manager::111122223333:license:l-1")
         .await?;
