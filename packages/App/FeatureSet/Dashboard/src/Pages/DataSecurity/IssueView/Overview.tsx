@@ -1028,6 +1028,7 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
               check={check}
               kind={store?.kind}
               storeName={storeName}
+              providerResourceId={store?.providerResourceId}
               region={store?.region}
             />
           ) : (

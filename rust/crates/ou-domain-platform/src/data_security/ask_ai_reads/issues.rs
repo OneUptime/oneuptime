@@ -65,7 +65,13 @@ const ONE_ISSUE_COLUMNS: [&str; 9] = [
 ];
 
 /// What one issue says of its store that not everybody who may read the issue may read.
-const STORE_FACTS: [&str; 4] = ["region", "sensitivity", "sensitivityOverride", "exposure"];
+const STORE_FACTS: [&str; 5] = [
+    "region",
+    "sensitivity",
+    "sensitivityOverride",
+    "exposure",
+    "providerResourceId",
+];
 
 pub(super) async fn query_data_security_issues(
     reads: Reads<'_>,

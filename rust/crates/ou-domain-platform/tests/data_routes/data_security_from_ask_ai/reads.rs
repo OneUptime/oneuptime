@@ -619,6 +619,22 @@ async fn the_issues_are_told_by_where_they_stand_and_one_with_its_fix() -> TestR
         );
     }
 
+    // People may call a store something else than its cloud does: the fix names the cloud's.
+    platform
+        .run(&[&format!(
+            r#"UPDATE "DataStore" SET "providerResourceId" = 'arn:aws:s3:::acme-cards-7f3a'
+               WHERE "_id" = '{CARDS}'"#
+        )])
+        .await?;
+    let told = viewer
+        .told(tool, json!({ "dataSecurityIssueId": PUBLIC_CARDS }))
+        .await?;
+    assert!(
+        told.contains("fixCli=aws s3api put-public-access-block --bucket acme-cards-7f3a "),
+        "{told}"
+    );
+    assert_eq!(fields(&told, "store"), ["card-exports"], "{told}");
+
     // Who may read issues and not stores reads the issue, and is told what is left out: never
     // that the store is Public.
     let issues_alone = Asker::holding(&platform, &[("ReadDataSecurityIssue", &[])]).await?;

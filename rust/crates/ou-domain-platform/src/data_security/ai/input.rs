@@ -26,7 +26,7 @@ use super::strict_answer::to_one_line;
 use crate::data_observability::data_type_catalog::DATA_TYPE_CATALOG;
 use crate::data_observability::js::js_string;
 use crate::data_security::checks::check_of;
-use crate::data_security::kinds::{kind_info, TELEMETRY_KINDS};
+use crate::data_security::kinds::{kind_info, name_in_cloud, TELEMETRY_KINDS};
 use chrono::{DateTime, Utc};
 use ou_ai::llm::LLMMessage;
 use ou_ai::{RedactionOptions, ToolResultSerializer};
@@ -288,6 +288,17 @@ pub struct StoreRecord {
     pub estimated_records: Option<f64>,
     /// About how many objects.
     pub object_count: Option<f64>,
+}
+
+impl StoreRecord {
+    /// What the commands of a fix call it: its name in its cloud, else the one it is shown under.
+    pub(crate) fn name_in_commands(&self) -> Option<&str> {
+        self.kind
+            .as_deref()
+            .zip(self.provider_resource_id.as_deref())
+            .and_then(|(kind, id)| name_in_cloud(kind, id))
+            .or(self.name.as_deref())
+    }
 }
 
 /// An issue, as the analysis may read it (`AiIssueRecord`).

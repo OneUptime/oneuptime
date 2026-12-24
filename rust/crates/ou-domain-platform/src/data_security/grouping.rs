@@ -656,7 +656,7 @@ fn refine_pattern(names: &[&str], pattern: &str, word: &str) -> String {
 pub struct GroupStore {
     /// Its id.
     pub id: String,
-    /// Its name.
+    /// What its source calls it: what made it named it, and people may call it something else.
     pub name: String,
     /// Its kind.
     pub kind: Option<String>,

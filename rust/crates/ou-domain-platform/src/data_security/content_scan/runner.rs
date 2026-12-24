@@ -3,7 +3,7 @@
 
 use super::super::data_type_proving::get_shadow_detectors_for_store;
 use super::super::jobs::{queue_evaluation, queue_store_scan};
-use super::super::kinds::{kind, kind_info, provider};
+use super::super::kinds::{kind, kind_info, name_in_cloud, provider};
 use super::bigquery::{parse_bigquery_target, sample_bigquery_dataset};
 use super::claim::{claim_due_stores, is_scannable_by_workers, STORES_CLAIMED_PER_RUN};
 use super::findings::{record_content_scan, record_failed_scan, ScanOf, FAILED, SKIPPED};
@@ -32,6 +32,10 @@ use uuid::Uuid;
 
 /// What a store with no way to read it is recorded as.
 const NO_WAY_IN: &str = "Content scanning needs the connection's content permission, or a connection string for a store you run.";
+
+/// What a cloud's store with no id there is recorded as.
+const NO_CLOUD_ID: &str =
+    "OneUptime does not know this store's id in its cloud, so its content cannot be scanned.";
 
 /// What a scan reaches.
 #[derive(Debug, Clone, Copy)]
@@ -84,7 +88,6 @@ pub async fn queue_due_scans(pool: &PgPool, now: DateTime<Utc>) -> Result<u64, s
 }
 
 struct Store {
-    name: String,
     kind: String,
     region: String,
     cloud_account_number: String,
@@ -105,7 +108,7 @@ async fn read_store(
     id: Uuid,
 ) -> Result<Option<Store>, sqlx::Error> {
     let row = sqlx::query(
-        r#"SELECT s."name", s."kind", s."region", s."cloudAccountNumber", s."providerResourceId",
+        r#"SELECT s."kind", s."region", s."cloudAccountNumber", s."providerResourceId",
                   s."connectionString", s."scanExclusions", s."contentScanState",
                   s."cloudConnectionId", c."provider" AS "connProvider",
                   c."config" AS "connConfig", c."secrets" AS "connSecrets",
@@ -123,9 +126,6 @@ async fn read_store(
         let exclusions: Option<Value> = row.try_get("scanExclusions")?;
         let state: Option<Value> = row.try_get("contentScanState")?;
         Ok(Store {
-            name: row
-                .try_get::<Option<String>, _>("name")?
-                .unwrap_or_default(),
             kind: row.try_get("kind")?,
             region: row
                 .try_get::<Option<String>, _>("region")?
@@ -272,6 +272,10 @@ async fn sample_store(
     if !store.has_cloud_content {
         return not(SKIPPED, NO_WAY_IN.to_string(), true);
     }
+    // By its id: people may call the store something else.
+    let Some(name) = name_in_cloud(&store.kind, &store.provider_resource_id) else {
+        return not(SKIPPED, NO_CLOUD_ID.to_string(), true);
+    };
     let Some(clouds) = ctx.clouds.cloned() else {
         return not(FAILED, NO_CLOUDS_ON_THIS_SERVER.to_string(), false);
     };
@@ -299,7 +303,7 @@ async fn sample_store(
             let reader = match AwsS3ObjectStoreReader::new(
                 clouds,
                 settings,
-                &store.name,
+                name,
                 region,
                 &store.cloud_account_number,
             ) {
@@ -316,7 +320,7 @@ async fn sample_store(
             Sampled::Read(Box::new(result))
         }
         kind::GCP_STORAGE_BUCKET => {
-            let reader = match GcsObjectStoreReader::new(clouds, settings, &store.name) {
+            let reader = match GcsObjectStoreReader::new(clouds, settings, name) {
                 Ok(reader) => reader,
                 Err(err) => return not(FAILED, err, false),
             };
@@ -330,8 +334,7 @@ async fn sample_store(
             Sampled::Read(Box::new(result))
         }
         kind::AZURE_STORAGE_ACCOUNT => {
-            let containers = match list_azure_blob_containers(&clouds, &settings, &store.name).await
-            {
+            let containers = match list_azure_blob_containers(&clouds, &settings, name).await {
                 Ok(containers) => containers,
                 Err(err) => return not(FAILED, err, false),
             };
@@ -344,7 +347,7 @@ async fn sample_store(
                     let reader = AzureBlobObjectStoreReader::new(
                         clouds.clone(),
                         settings.clone(),
-                        &store.name,
+                        name,
                         container,
                     )?;
                     Ok(Box::new(reader) as Box<dyn ObjectStoreReader>)
@@ -360,7 +363,7 @@ async fn sample_store(
             let (gcp_project, dataset_id) = parse_bigquery_target(
                 Some(&store.provider_resource_id),
                 Some(&store.cloud_account_number),
-                &store.name,
+                name,
             );
             match sample_bigquery_dataset(
                 &clouds,

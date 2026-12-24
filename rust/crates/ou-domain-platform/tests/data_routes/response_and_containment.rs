@@ -441,6 +441,7 @@ async fn respond_aws_actions_execute_idempotently_write_feeds_and_queue_scoped_r
     let bucket_id = Uuid::new_v4();
     let rds_id = Uuid::new_v4();
     let ddb_id = Uuid::new_v4();
+    let snapshot_id = Uuid::new_v4();
     let pub_design_id = Uuid::new_v4();
     let issue_public_id = Uuid::new_v4();
     let issue_other_id = Uuid::new_v4();
@@ -474,13 +475,16 @@ async fn respond_aws_actions_execute_idempotently_write_feeds_and_queue_scoped_r
                 r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider",
                                             "providerResourceId", "cloudAccountNumber", "region", "cloudConnectionId",
                                             "posture", "isPublicByDesign")
-                   VALUES ('{bucket_id}', 1, '{{project}}', 'customer-exports', 'aws:s3:b1', 'AWS S3 Bucket', 'aws',
+                   VALUES ('{bucket_id}', 1, '{{project}}', 'Exports of the shop', 'aws:s3:b1', 'AWS S3 Bucket', 'aws',
                            'arn:aws:s3:::customer-exports', '111122223333', 'us-east-1', '{conn_id}', '{{}}'::jsonb, false),
                           ('{rds_id}', 1, '{{project}}', 'orders-db', 'aws:rds:r1', 'AWS RDS Instance', 'aws',
                            'arn:aws:rds:us-east-1:111122223333:db:orders-db', '111122223333', 'us-east-1', '{conn_id}',
                            '{{"sharedSnapshotIds":["snap-orders-1"]}}'::jsonb, false),
-                          ('{ddb_id}', 1, '{{project}}', 'sessions', 'aws:ddb:t1', 'AWS DynamoDB Table', 'aws',
+                          ('{ddb_id}', 1, '{{project}}', 'Who is signed in', 'aws:ddb:t1', 'AWS DynamoDB Table', 'aws',
                            'arn:aws:dynamodb:us-east-1:111122223333:table/sessions', '111122223333', 'us-east-1', '{conn_id}',
+                           '{{}}'::jsonb, false),
+                          ('{snapshot_id}', 1, '{{project}}', 'Copy of Monday', 'aws:rds:s1', 'AWS RDS Snapshot', 'aws',
+                           'arn:aws:rds:us-east-1:111122223333:snapshot:orders-monday', '111122223333', 'us-east-1', '{conn_id}',
                            '{{}}'::jsonb, false),
                           ('{pub_design_id}', 1, '{{project}}', 'public-assets', 'aws:s3:b2', 'AWS S3 Bucket', 'aws',
                            'arn:aws:s3:::public-assets', '111122223333', 'us-east-1', '{conn_id}', '{{}}'::jsonb, true)"#
@@ -623,6 +627,35 @@ async fn respond_aws_actions_execute_idempotently_write_feeds_and_queue_scoped_r
         .await?;
     assert_eq!(status, StatusCode::OK, "{ans}");
     assert_eq!(ans["changed"], json!(true));
+
+    // People call these stores something else: AWS is asked for each by its id there.
+    let (status, ans) = platform
+        .post_api(
+            &member,
+            &format!("/data-store/{snapshot_id}/respond"),
+            json!({ "action": "Revoke sharing" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    let calls = match mock_state.lock() {
+        Ok(g) => g.calls.clone(),
+        Err(p) => p.into_inner().calls.clone(),
+    };
+    for (service, named) in [("s3/", "customer-exports"), ("dynamodb/", "sessions")] {
+        let asked: Vec<String> = calls
+            .iter()
+            .filter(|(_, path, _, _)| path.starts_with(service))
+            .map(|(_, path, _, body)| format!("{path} {body}"))
+            .collect();
+        assert!(!asked.is_empty(), "{calls:?}");
+        assert!(asked.iter().all(|call| call.contains(named)), "{asked:?}");
+    }
+    assert!(
+        calls
+            .iter()
+            .any(|(_, _, _, body)| body.contains("DBSnapshotIdentifier=orders-monday")),
+        "{calls:?}"
+    );
 
     // 6. PublicByDesign refusal
     let (status, ans) = platform

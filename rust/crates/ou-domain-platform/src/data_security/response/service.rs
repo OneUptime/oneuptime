@@ -23,7 +23,7 @@ use crate::data_security::feed::{
     write_issue_line, IssueLine, DATA_STORE_FEED, GRAY_500, GREEN_500,
 };
 use crate::data_security::jobs::{get_store_read_account_ids, queue_connection_read};
-use crate::data_security::kinds::kind;
+use crate::data_security::kinds::{kind, name_in_cloud};
 use crate::data_security::resolution::resolved;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::{DbError, PgService};
@@ -34,6 +34,8 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+const NOT_FROM_A_CLOUD_MESSAGE: &str =
+    "This store was not found through a cloud connection, so Data Security cannot change it.";
 const PUBLIC_BY_DESIGN_MESSAGE: &str = "This store is marked public by design, so its public access is left as it is. Turn that off in the store's Settings first if it should not be public.";
 const MAX_ISSUES_OF_A_STORE: i64 = 100;
 
@@ -177,6 +179,14 @@ struct StoreTarget {
     posture: Value,
 }
 
+impl StoreTarget {
+    /// What the store is called in its cloud, by its id there: people may call it something else.
+    fn name_in_cloud(&self) -> Result<&str, DbError> {
+        name_in_cloud(&self.kind, &self.provider_resource_id)
+            .ok_or_else(|| DbError::BadData(NOT_FROM_A_CLOUD_MESSAGE.to_string()))
+    }
+}
+
 struct ResponseTarget {
     store: StoreTarget,
     settings: ConnectionSettings,
@@ -235,10 +245,7 @@ async fn read_target(
         .try_get::<Option<Uuid>, _>("cloudConnectionId")
         .map_err(db)?
     else {
-        return Err(DbError::BadData(
-            "This store was not found through a cloud connection, so Data Security cannot change it."
-                .to_string(),
-        ));
+        return Err(DbError::BadData(NOT_FROM_A_CLOUD_MESSAGE.to_string()));
     };
 
     let conn_row = sqlx::query(
@@ -353,7 +360,7 @@ async fn perform(
                 block_s3_bucket_public_access(
                     clouds,
                     &target.settings,
-                    &store.name,
+                    store.name_in_cloud()?,
                     region,
                     account,
                 )
@@ -367,14 +374,18 @@ async fn perform(
                 )
                 .await
             }
-            _ => block_gcs_bucket_public_access(clouds, &target.settings, &store.name).await,
+            _ => {
+                block_gcs_bucket_public_access(clouds, &target.settings, store.name_in_cloud()?)
+                    .await
+            }
         },
         ResponseAction::RevokeSharing => revoke_sharing(pool, clouds, project_id, target).await,
         ResponseAction::TurnOnVersioning => {
+            let bucket = store.name_in_cloud()?;
             if store.kind == kind::GCP_STORAGE_BUCKET {
-                turn_on_gcs_bucket_versioning(clouds, &target.settings, &store.name).await
+                turn_on_gcs_bucket_versioning(clouds, &target.settings, bucket).await
             } else {
-                turn_on_s3_bucket_versioning(clouds, &target.settings, &store.name, region, account)
+                turn_on_s3_bucket_versioning(clouds, &target.settings, bucket, region, account)
                     .await
             }
         }
@@ -383,11 +394,11 @@ async fn perform(
                 .await
         }
         ResponseAction::TurnOffObjectAcls => {
-            enforce_s3_bucket_ownership(clouds, &target.settings, &store.name, region, account)
-                .await
+            let bucket = store.name_in_cloud()?;
+            enforce_s3_bucket_ownership(clouds, &target.settings, bucket, region, account).await
         }
         ResponseAction::TurnOnUniformAccess => {
-            turn_on_gcs_uniform_access(clouds, &target.settings, &store.name).await
+            turn_on_gcs_uniform_access(clouds, &target.settings, store.name_in_cloud()?).await
         }
         ResponseAction::RequireSecureTransfer => {
             require_azure_secure_transfer(clouds, &target.settings, &store.provider_resource_id)
@@ -397,7 +408,7 @@ async fn perform(
             turn_on_dynamodb_point_in_time_recovery(
                 clouds,
                 &target.settings,
-                &store.name,
+                store.name_in_cloud()?,
                 region,
                 (!account.is_empty()).then_some(account),
             )
@@ -416,7 +427,7 @@ async fn revoke_sharing(
     let connected = connected_accounts(pool, project_id, "aws").await?;
     let snapshots: Vec<(String, bool)> = if store.kind == kind::AWS_RDS_SNAPSHOT {
         vec![(
-            store.name.clone(),
+            store.name_in_cloud()?.to_string(),
             store.provider_resource_id.contains(":cluster-snapshot:"),
         )]
     } else {

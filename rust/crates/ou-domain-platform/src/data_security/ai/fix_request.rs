@@ -77,7 +77,7 @@ pub(crate) fn issue_facts(
         .and(store.kind.as_deref())
         .and_then(|kind| remediation_key(&issue.check_id, kind));
     let name = customer_text(
-        store.name.as_deref(),
+        store.name_in_commands(),
         MAX_ISSUE_VALUE_LENGTH,
         "store.name",
         marks,
@@ -400,6 +400,32 @@ mod tests {
             Some(&Data::texts(&["Email address"]))
         );
         assert!(request.text_that_reads_like_instructions.is_empty());
+    }
+
+    #[test]
+    fn a_command_names_a_bucket_as_its_cloud_does_whatever_people_call_it() {
+        let named = StoreRecord {
+            name: Some("Customer invoices".to_string()),
+            provider_resource_id: Some("arn:aws:s3:::acme-prod-7f3a".to_string()),
+            ..bucket()
+        };
+        let request = data_security_fix_request(
+            &public_read(),
+            &named,
+            &[],
+            &DataTypeNamer::without_custom_types(),
+        );
+        let fix = request.data.get("issue").and_then(|issue| issue.get("fix"));
+        let fix = fix.map(pretty_json).unwrap_or_default();
+        assert!(fix.contains("--bucket acme-prod-7f3a "), "{fix}");
+        assert!(!fix.contains("Customer invoices"), "{fix}");
+        let store = request.data.get("store");
+        assert_eq!(
+            store
+                .and_then(|store| store.get("name"))
+                .and_then(Data::as_text),
+            Some("Customer invoices")
+        );
     }
 
     #[test]
