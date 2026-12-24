@@ -293,7 +293,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Average read latency of each volume in microseconds. Group by volume_id, which holds the volume's name, to find the slow volume.",
     ),
-    metricName: "powerstore_metricVolume_avg_read_latency",
+    metricName: "powerstore_metricvolume_avg_read_latency",
     category: "Volumes",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -307,7 +307,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Average write latency of each volume in microseconds.",
     ),
-    metricName: "powerstore_metricVolume_avg_write_latency",
+    metricName: "powerstore_metricvolume_avg_write_latency",
     category: "Volumes",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -319,7 +319,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     id: "powerstore-volume-read-iops",
     friendlyName: translationKey("Volume Read IOPS"),
     description: translationKey("Read operations per second of each volume."),
-    metricName: "powerstore_metricVolume_avg_read_iops",
+    metricName: "powerstore_metricvolume_avg_read_iops",
     category: "Volumes",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -331,7 +331,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     id: "powerstore-volume-write-iops",
     friendlyName: translationKey("Volume Write IOPS"),
     description: translationKey("Write operations per second of each volume."),
-    metricName: "powerstore_metricVolume_avg_write_iops",
+    metricName: "powerstore_metricvolume_avg_write_iops",
     category: "Volumes",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -343,7 +343,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     id: "powerstore-volume-read-bandwidth",
     friendlyName: translationKey("Volume Read Bandwidth"),
     description: translationKey("Bytes read per second from each volume."),
-    metricName: "powerstore_metricVolume_avg_read_bandwidth",
+    metricName: "powerstore_metricvolume_avg_read_bandwidth",
     category: "Volumes",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -355,7 +355,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     id: "powerstore-volume-write-bandwidth",
     friendlyName: translationKey("Volume Write Bandwidth"),
     description: translationKey("Bytes written per second to each volume."),
-    metricName: "powerstore_metricVolume_avg_write_bandwidth",
+    metricName: "powerstore_metricvolume_avg_write_bandwidth",
     category: "Volumes",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -399,7 +399,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Average read latency across each volume group's volumes, in microseconds. Group by volume_group_id, which holds the group's name.",
     ),
-    metricName: "powerstore_metricVg_avg_read_latency",
+    metricName: "powerstore_metricvg_avg_read_latency",
     category: "Volumes",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -413,7 +413,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Average write latency across each volume group's volumes, in microseconds.",
     ),
-    metricName: "powerstore_metricVg_avg_write_latency",
+    metricName: "powerstore_metricvg_avg_write_latency",
     category: "Volumes",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -427,7 +427,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Read and write operations per second across each volume group's volumes.",
     ),
-    metricName: "powerstore_metricVg_avg_total_iops",
+    metricName: "powerstore_metricvg_avg_total_iops",
     category: "Volumes",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -456,7 +456,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "1 while a drive is Healthy, 0 when it has failed, been removed or is not ready. Group by name to fire one incident per drive.",
     ),
-    metricName: "powerstore_hardware_Drive_state",
+    metricName: "powerstore_hardware_drive_state",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Min,
@@ -482,7 +482,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "1 while a node's fan module is Healthy, 0 when it has failed or been removed.",
     ),
-    metricName: "powerstore_hardware_Fan_state",
+    metricName: "powerstore_hardware_fan_state",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Min,
@@ -495,7 +495,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "1 while a node's power supply is Healthy, 0 when it has failed, lost input power or been disconnected.",
     ),
-    metricName: "powerstore_hardware_Power_Supply_state",
+    metricName: "powerstore_hardware_power_supply_state",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Min,
@@ -508,7 +508,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "1 while a node's battery backup module is Healthy, 0 when it has faulted or been disconnected.",
     ),
-    metricName: "powerstore_hardware_Battery_state",
+    metricName: "powerstore_hardware_battery_state",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Min,
@@ -551,7 +551,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Average latency of a read through each Fibre Channel port, in microseconds.",
     ),
-    metricName: "powerstore_metricFcPort_avg_read_latency",
+    metricName: "powerstore_metricfcport_avg_read_latency",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -565,7 +565,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Average latency of a write through each Fibre Channel port, in microseconds.",
     ),
-    metricName: "powerstore_metricFcPort_avg_write_latency",
+    metricName: "powerstore_metricfcport_avg_write_latency",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -579,7 +579,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Read and write operations per second through each Fibre Channel port.",
     ),
-    metricName: "powerstore_metricFcPort_avg_total_iops",
+    metricName: "powerstore_metricfcport_avg_total_iops",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -593,7 +593,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Bytes read and written per second through each Fibre Channel port.",
     ),
-    metricName: "powerstore_metricFcPort_avg_total_bandwidth",
+    metricName: "powerstore_metricfcport_avg_total_bandwidth",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -607,7 +607,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Frames with an invalid CRC received per second on each Fibre Channel port. Sustained errors usually mean a bad cable, optic or switch port.",
     ),
-    metricName: "powerstore_metricFcPort_avg_invalid_crc_count_ps",
+    metricName: "powerstore_metricfcport_avg_invalid_crc_count_ps",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -621,7 +621,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Link failures per second on each Fibre Channel port. Any is worth a look at the port's cable, optic and switch.",
     ),
-    metricName: "powerstore_metricFcPort_avg_link_failure_count_ps",
+    metricName: "powerstore_metricfcport_avg_link_failure_count_ps",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -635,7 +635,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Bytes received per second on each Ethernet port.",
     ),
-    metricName: "powerstore_metricEthPort_avg_bytes_rx_ps",
+    metricName: "powerstore_metricethport_avg_bytes_rx_ps",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -649,7 +649,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Bytes transmitted per second on each Ethernet port.",
     ),
-    metricName: "powerstore_metricEthPort_avg_bytes_tx_ps",
+    metricName: "powerstore_metricethport_avg_bytes_tx_ps",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -663,7 +663,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Packets received with a CRC error per second on each Ethernet port. Sustained errors usually mean a bad cable, optic or switch port.",
     ),
-    metricName: "powerstore_metricEthPort_avg_pkt_rx_crc_error_ps",
+    metricName: "powerstore_metricethport_avg_pkt_rx_crc_error_ps",
     category: "Hardware",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -709,7 +709,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Average latency of a read served by each NAS server, in microseconds. Group by nas_id, which holds the server's name.",
     ),
-    metricName: "powerstore_metricNas_avg_read_latency",
+    metricName: "powerstore_metricnas_avg_read_latency",
     category: "File Systems",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -723,7 +723,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Average latency of a write served by each NAS server, in microseconds.",
     ),
-    metricName: "powerstore_metricNas_avg_write_latency",
+    metricName: "powerstore_metricnas_avg_write_latency",
     category: "File Systems",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -737,7 +737,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Read and write operations per second served by each NAS server.",
     ),
-    metricName: "powerstore_metricNas_avg_total_iops",
+    metricName: "powerstore_metricnas_avg_total_iops",
     category: "File Systems",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -792,7 +792,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Average latency of a read from each file system, in microseconds. Group by name.",
     ),
-    metricName: "powerstore_metricFilesystem_avg_read_latency",
+    metricName: "powerstore_metricfilesystem_avg_read_latency",
     category: "File Systems",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -805,7 +805,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Average latency of a write to each file system, in microseconds.",
     ),
-    metricName: "powerstore_metricFilesystem_avg_write_latency",
+    metricName: "powerstore_metricfilesystem_avg_write_latency",
     category: "File Systems",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -818,7 +818,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Read operations per second of each file system.",
     ),
-    metricName: "powerstore_metricFilesystem_avg_read_iops",
+    metricName: "powerstore_metricfilesystem_avg_read_iops",
     category: "File Systems",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,
@@ -831,7 +831,7 @@ const POWERSTORE_METRICS: Array<StorageArrayMetricDefinition> = [
     description: translationKey(
       "Write operations per second of each file system.",
     ),
-    metricName: "powerstore_metricFilesystem_avg_write_iops",
+    metricName: "powerstore_metricfilesystem_avg_write_iops",
     category: "File Systems",
     storageSystems: PS,
     defaultAggregation: MetricsAggregationType.Max,

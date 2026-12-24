@@ -256,7 +256,7 @@ describe("StorageSystemUtil.fromMetricName", () => {
     ["purefb_buckets_object_count", StorageSystem.PureStorageFlashBlade],
     ["powerstore_cluster", StorageSystem.DellPowerStore],
     ["powerstore_volume_logical_used", StorageSystem.DellPowerStore],
-    ["powerstore_metricFcPort_avg_read_iops", StorageSystem.DellPowerStore],
+    ["powerstore_metricfcport_avg_read_iops", StorageSystem.DellPowerStore],
     ["netapp_volume_size_used", StorageSystem.NetAppOntap],
     ["netapp_metadata_component_status", StorageSystem.NetAppOntap],
     ["hpewsapi_array_info", StorageSystem.Hpe3par],

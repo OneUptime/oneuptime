@@ -185,11 +185,11 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | Capacity Above 90% | Ёмкость | Критический | `powerstore_cap_physical_used_percent`, Max по `appliance_id`, последние 15 минут | > 90 — специализированное устройство близко к отказу в записи; восстанавливается при ≤ 81 |
 | High Read Latency | Производительность | Предупреждение | `powerstore_perf_avg_read_latency`, Avg по `appliance_id`, последние 15 минут | > 5000 µs (5 ms); восстанавливается при ≤ 4500 |
 | High Write Latency | Производительность | Предупреждение | `powerstore_perf_avg_write_latency`, Avg по `appliance_id`, последние 15 минут | > 5000 µs (5 ms); восстанавливается при ≤ 4500 |
-| Drive Failed | Оборудование | Критический | `powerstore_hardware_Drive_state`, Min по `name`, последние 10 минут | < 1 — накопитель отказал или извлечён; восстанавливается при ≥ 1 |
+| Drive Failed | Оборудование | Критический | `powerstore_hardware_drive_state`, Min по `name`, последние 10 минут | < 1 — накопитель отказал или извлечён; восстанавливается при ≥ 1 |
 | Node Unhealthy | Оборудование | Критический | `powerstore_hardware_node_state`, Min по `name`, последние 10 минут | < 1 — узел не в состоянии Healthy; восстанавливается при ≥ 1 |
-| Power Supply Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_Power_Supply_state`, Min по `name`, последние 10 минут | < 1 — блок питания отказал или потерял питание; восстанавливается при ≥ 1 |
-| Fan Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_Fan_state`, Min по `name`, последние 10 минут | < 1 — вентилятор отказал; восстанавливается при ≥ 1 |
-| Battery Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_Battery_state`, Min по `name`, последние 10 минут | < 1 — в модуле резервного питания от батареи неисправность; восстанавливается при ≥ 1 |
+| Power Supply Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_power_supply_state`, Min по `name`, последние 10 минут | < 1 — блок питания отказал или потерял питание; восстанавливается при ≥ 1 |
+| Fan Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_fan_state`, Min по `name`, последние 10 минут | < 1 — вентилятор отказал; восстанавливается при ≥ 1 |
+| Battery Unhealthy | Оборудование | Предупреждение | `powerstore_hardware_battery_state`, Min по `name`, последние 10 минут | < 1 — в модуле резервного питания от батареи неисправность; восстанавливается при ≥ 1 |
 | Drive Wearing Out | Оборудование | Предупреждение | `powerstore_wear_metrics_by_drive`, Min по `name`, последние 15 минут | < 10 — у накопителя осталось меньше 10 % ресурса; восстанавливается при ≥ 11 |
 | NAS Server Not Started | Файловые системы | Предупреждение | `powerstore_nas_server_operational_status`, Max по `name`, последние 10 минут | < 1 — NAS-сервер остановлен или работает в состоянии деградации; восстанавливается при ≥ 1 |
 | Volume Not Ready | Состояние системы хранения | Предупреждение | `powerstore_volume_state`, Max по `name`, последние 15 минут | < 1 — том в состоянии offline; восстанавливается при ≥ 1 |
@@ -511,17 +511,17 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | `powerstore_volume_state` | — | PowerStore | `count` | 1, пока том Ready, 0, пока он Initializing, Offline или удаляется. Сгруппируйте по name, чтобы найти том, до которого не могут достучаться хосты. |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | Размер каждого тома, каким его видят хосты, в байтах. |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | Данные, записанные хостами в каждый том, в байтах, до дедупликации и сжатия. |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения каждого тома в микросекундах. Сгруппируйте по volume_id, где хранится имя тома, чтобы найти медленный том. |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи каждого тома в микросекундах. |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | Операции чтения в секунду каждого тома. |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | Операции записи в секунду каждого тома. |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Байты, прочитанные за секунду с каждого тома. |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Байты, записанные за секунду в каждый том. |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения каждого тома в микросекундах. Сгруппируйте по volume_id, где хранится имя тома, чтобы найти медленный том. |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи каждого тома в микросекундах. |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | Операции чтения в секунду каждого тома. |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | Операции записи в секунду каждого тома. |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | Байты, прочитанные за секунду с каждого тома. |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | Байты, записанные за секунду в каждый том. |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | Ёмкость, выделенная томам каждой группы томов, в байтах. Сгруппируйте по name. |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | Данные, записанные хостами в тома каждой группы томов, в байтах, до дедупликации и сжатия. |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения по томам каждой группы томов, в микросекундах. Сгруппируйте по volume_group_id, где хранится имя группы. |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи по томам каждой группы томов, в микросекундах. |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду по томам каждой группы томов. |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения по томам каждой группы томов, в микросекундах. Сгруппируйте по volume_group_id, где хранится имя группы. |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи по томам каждой группы томов, в микросекундах. |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду по томам каждой группы томов. |
 | `netapp_svm_new_status` | — | ONTAP | — | 1, пока SVM работает, — группируйте по `svm` |
 | `netapp_svm_labels` | `state=stopped`, `type=data` | ONTAP | — | Одна серия на каждую остановленную SVM данных |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | Доля занятого пространства каждого тома, как сообщает `volume show`, — группируйте по `volume` и `svm` |
@@ -624,22 +624,22 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | Ошибок в секунду на каждом интерфейсе Ethernet и Fibre Channel — постоянные ошибки обычно означают плохой кабель, оптику или порт коммутатора |
 | `purefb_hardware_health` | — | FlashBlade | — | Состояние каждого аппаратного компонента (блейды, модули фабрики, блоки питания, вентиляторы, ...): 1 = исправен, 2 = не используется, 0 = неисправен. Берите минимум по `name` |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 1, пока узел специализированного устройства Healthy, 0 в любом другом состоянии, которое называет его метка state (Failed, Disconnected, Initializing...). Сгруппируйте по name и appliance_id. |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 1, пока накопитель Healthy, 0, когда он отказал, извлечён или не готов. Сгруппируйте по name, чтобы открывать по инциденту на накопитель. |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 1, пока накопитель Healthy, 0, когда он отказал, извлечён или не готов. Сгруппируйте по name, чтобы открывать по инциденту на накопитель. |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | Доля оставшегося ресурса записи каждого накопителя, в процентах. Накопитель около 0 близок к концу срока службы: запланируйте его замену. |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 1, пока модуль вентиляторов узла Healthy, 0, когда он отказал или извлечён. |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 1, пока блок питания узла Healthy, 0, когда он отказал, потерял входное питание или отключён. |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 1, пока модуль резервного питания от батареи узла Healthy, 0, когда в нём неисправность или он отключён. |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 1, пока модуль вентиляторов узла Healthy, 0, когда он отказал или извлечён. |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 1, пока блок питания узла Healthy, 0, когда он отказал, потерял входное питание или отключён. |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 1, пока модуль резервного питания от батареи узла Healthy, 0, когда в нём неисправность или он отключён. |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 1, пока связь на порту Fibre Channel установлена, 0, пока её нет, а у порта без подключённого кабеля её нет всегда. Сгруппируйте по fc_port_id, где хранится имя порта. |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 1, пока связь на порту Ethernet установлена, 0, пока её нет. Сгруппируйте по eth_port_id, где хранится имя порта. |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения через каждый порт Fibre Channel, в микросекундах. |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи через каждый порт Fibre Channel, в микросекундах. |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду через каждый порт Fibre Channel. |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Байты, прочитанные и записанные за секунду через каждый порт Fibre Channel. |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Кадры с неверной CRC, полученные за секунду на каждом порту Fibre Channel. Устойчивые ошибки обычно означают плохой кабель, оптику или порт коммутатора. |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Сбои связи за секунду на каждом порту Fibre Channel. Любой из них — повод проверить кабель, оптику и коммутатор порта. |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Байты, полученные за секунду на каждом порту Ethernet. |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Байты, переданные за секунду на каждом порту Ethernet. |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Пакеты с ошибкой CRC, полученные за секунду на каждом порту Ethernet. Устойчивые ошибки обычно означают плохой кабель, оптику или порт коммутатора. |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения через каждый порт Fibre Channel, в микросекундах. |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи через каждый порт Fibre Channel, в микросекундах. |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду через каждый порт Fibre Channel. |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | Байты, прочитанные и записанные за секунду через каждый порт Fibre Channel. |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | Кадры с неверной CRC, полученные за секунду на каждом порту Fibre Channel. Устойчивые ошибки обычно означают плохой кабель, оптику или порт коммутатора. |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | Сбои связи за секунду на каждом порту Fibre Channel. Любой из них — повод проверить кабель, оптику и коммутатор порта. |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | Байты, полученные за секунду на каждом порту Ethernet. |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | Байты, переданные за секунду на каждом порту Ethernet. |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | Пакеты с ошибкой CRC, полученные за секунду на каждом порту Ethernet. Устойчивые ошибки обычно означают плохой кабель, оптику или порт коммутатора. |
 | `netapp_node_new_status` | — | ONTAP | — | 1, пока ONTAP сообщает, что узел исправен, — группируйте по `node` |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | Насколько загружены процессоры каждого узла |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | Отказавшие вентиляторы каждого узла |
@@ -707,16 +707,16 @@ OneUptime поставляет 122 шаблона — 12 для FlashArray, 8 д
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | Физическое место, которое занимает каждая файловая система |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | Доля выделенного размера каждой файловой системы, которая ещё свободна, от 0 до 1 — около 0 файловая система вот-вот исчерпает свою квоту |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | 1, пока NAS-сервер в состоянии Started, 0, пока он Stopped, Starting, Stopping, переключён на резервный узел или Degraded (работает без своего резервного узла). Сгруппируйте по name. |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения, обслуживаемого каждым NAS-сервером, в микросекундах. Сгруппируйте по nas_id, где хранится имя сервера. |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи, обслуживаемой каждым NAS-сервером, в микросекундах. |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду, обслуживаемые каждым NAS-сервером. |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения, обслуживаемого каждым NAS-сервером, в микросекундах. Сгруппируйте по nas_id, где хранится имя сервера. |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи, обслуживаемой каждым NAS-сервером, в микросекундах. |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | Операции чтения и записи в секунду, обслуживаемые каждым NAS-сервером. |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | Доля используемого размера каждой файловой системы, в процентах: логически использованное, делённое на выделенный размер. Сгруппируйте по name. |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | Размер каждой файловой системы, каким его видят клиенты, в байтах. |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | Данные, записанные клиентами в каждую файловую систему, в байтах. |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения из каждой файловой системы, в микросекундах. Сгруппируйте по name. |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи в каждую файловую систему, в микросекундах. |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Операции чтения в секунду каждой файловой системы. |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Операции записи в секунду каждой файловой системы. |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | Средняя задержка чтения из каждой файловой системы, в микросекундах. Сгруппируйте по name. |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | Средняя задержка записи в каждую файловую систему, в микросекундах. |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | Операции чтения в секунду каждой файловой системы. |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | Операции записи в секунду каждой файловой системы. |
 
 ### Бакеты
 

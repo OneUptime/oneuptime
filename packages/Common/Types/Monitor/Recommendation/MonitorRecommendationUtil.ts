@@ -21,6 +21,7 @@ import {
   XCP_NG_POOL_ID_LOG_ATTRIBUTE,
 } from "../AlertScopeAttributes";
 import { ManagedDeviceCheckInAttribute } from "../../DeviceManagement/ManagedDeviceCheckIn";
+import getStoredMetricName from "../../../Utils/Metrics/StoredMetricName";
 
 // The query filters that name the one resource a metric step watches.
 const ATTRIBUTE_SCOPES: ReadonlyArray<string> = [
@@ -900,8 +901,9 @@ export default class MonitorRecommendationUtil {
       "metricName"
     ] as unknown;
 
+    // One metric, in whatever case a monitor made earlier names it.
     if (typeof metricName === "string" && metricName) {
-      return metricName;
+      return getStoredMetricName(metricName);
     }
 
     return undefined;
