@@ -101,6 +101,11 @@ impl ProviderSettings {
         }
     }
 
+    /// The settings and the secrets, each as one text that is another when any of them is.
+    pub(crate) fn as_texts(&self) -> [String; 2] {
+        [&self.settings, &self.secrets].map(|saved| Value::Object(saved.clone()).to_string())
+    }
+
     /// Every secret, each of which no text that is shown or logged may hold.
     pub(crate) fn secret_values(&self) -> impl Iterator<Item = &str> {
         self.secrets.values().filter_map(Value::as_str)

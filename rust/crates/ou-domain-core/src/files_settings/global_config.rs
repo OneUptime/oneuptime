@@ -1,3 +1,5 @@
+use ou_notifications::sending_entry::recipient_refusals;
+
 use super::*;
 
 // ============================================================================
@@ -152,6 +154,11 @@ pub(super) fn build_server_channel_status(
     }
     if is_failing && failure.is_credentials_refused {
         status.insert("isCredentialsRefused".to_string(), json!(true));
+    }
+    // Those a provider refused, or did not reach, while every other message goes out (#12941).
+    let refusals = entry.map(recipient_refusals).unwrap_or_default();
+    if is_set_up && !refusals.is_empty() {
+        status.insert("recipientRefusals".to_string(), json!(refusals));
     }
     Value::Object(status)
 }
