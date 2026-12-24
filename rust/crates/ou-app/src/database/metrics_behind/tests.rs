@@ -2,6 +2,7 @@ use super::super::analytics_sink::{
     INCIDENT_COUNT, INCIDENT_SEVERITY_CHANGE, INCIDENT_TIME_IN_STATE, INCIDENT_TTR,
 };
 use super::*;
+use crate::written_behind::{register_executors, WrittenBehind};
 use ou_cache::CacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ChParamType, ClickHouseConfig, ClickHouseError, QuerySettings, Statement};
@@ -15,6 +16,9 @@ use ou_telemetry::metric_catalog::{
     fence_key, METRIC_TYPE_CATALOG_GENERATION_NAMESPACE, METRIC_TYPE_FENCE_NAMESPACE,
 };
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -27,6 +31,8 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 struct Gate {
     url: String,
     is_open: watch::Sender<bool>,
+    /// Whether nothing is there to connect to.
+    is_gone: watch::Sender<bool>,
     serving: tokio::task::JoinHandle<()>,
 }
 
@@ -43,14 +49,20 @@ impl Gate {
         let url = format!("http://{}", listener.local_addr()?);
         let is_open = watch::Sender::new(true);
         let opened = is_open.subscribe();
+        let is_gone = watch::Sender::new(false);
+        let gone = is_gone.subscribe();
         let serving = tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
+                if *gone.borrow() {
+                    continue;
+                }
                 tokio::spawn(pass_on(client, server.clone(), opened.clone()));
             }
         });
         Ok(Self {
             url,
             is_open,
+            is_gone,
             serving,
         })
     }
@@ -120,6 +132,8 @@ struct Setup {
     _analytics: TestClickHouseDatabase,
     /// Straight to ClickHouse.
     clickhouse: ClickHouseClient,
+    /// To ClickHouse through the gate.
+    through_gate: ClickHouseClient,
     valkey: Option<Arc<ValkeyCacheBackend>>,
     gate: Gate,
     metrics: MetricsBehind,
@@ -135,8 +149,8 @@ async fn set_up(request_timeout: Duration) -> TestResult<Option<Setup>> {
     let Some((database, pool)) = fresh_pool().await? else {
         return Ok(None);
     };
-    let Some((analytics, clickhouse)) = fresh_clickhouse_tables(&["MutableMetricItem"]).await?
-    else {
+    let tables = ["MutableMetricItem", "MonitorLogV4"];
+    let Some((analytics, clickhouse)) = fresh_clickhouse_tables(&tables).await? else {
         return Ok(None);
     };
     let gate = Gate::to(&analytics.server().base_url).await?;
@@ -149,8 +163,8 @@ async fn set_up(request_timeout: Duration) -> TestResult<Option<Setup>> {
         Some(url) => Some(Arc::new(ValkeyCacheBackend::connect(&url).await?)),
         None => None,
     };
-    let behind_gate = ClickHouseClient::new(config)?;
-    let metrics = MetricsBehind::new(pool.clone(), behind_gate, valkey.clone());
+    let through_gate = ClickHouseClient::new(config)?;
+    let metrics = MetricsBehind::new(pool.clone(), through_gate.clone(), valkey.clone());
 
     let [project, created, resolved, minor, major] = std::array::from_fn(|_| Uuid::new_v4());
     sqlx::query(
@@ -209,6 +223,7 @@ async fn set_up(request_timeout: Duration) -> TestResult<Option<Setup>> {
         pool,
         _database: database,
         clickhouse,
+        through_gate,
         _analytics: analytics,
         valkey,
         gate,
@@ -477,6 +492,72 @@ async fn a_change_of_any_measured_record_is_seen() -> TestResult {
     assert_eq!(metrics.stands_at(record).await?, opened);
     setup.resolve(incident).await?;
     assert_ne!(metrics.stands_at(record).await?, opened);
+    Ok(())
+}
+
+/// #17336: what ClickHouse had not taken when the server had to end was lost: the log rows of
+/// the last checks, and what the reports count of an incident of that time. Another server
+/// writes it once ClickHouse answers, each row once.
+#[tokio::test]
+async fn what_clickhouse_has_not_when_the_server_ends_is_written_by_another() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(60)).await?);
+    let stopping = WrittenBehind {
+        clickhouse: setup.through_gate.clone().writing_behind(),
+        metrics: Some(setup.metrics.clone()),
+        postgres: setup.pool.clone(),
+    };
+    setup.gate.is_gone.send_replace(true);
+    for check in 0..100 {
+        let row = json!({ "projectId": "p", "monitorId": check.to_string(), "logBody": "{}" });
+        let rows = serde_json::to_vec(&row)?;
+        stopping
+            .clickhouse
+            .insert_behind("MonitorLogV4", rows)
+            .await?;
+    }
+    let incident = setup.open_incident().await?;
+    setup.resolve(incident).await?;
+    let (budget, reserve) = (Duration::from_millis(300), Duration::from_secs(10));
+    stopping.finish(budget, reserve).await;
+
+    let jobs: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT "payload" FROM ou_jobs WHERE "payload"->>'jobName' LIKE 'Telemetry:Write%' ORDER BY "id""#,
+    )
+    .fetch_all(&setup.pool)
+    .await?;
+    assert_eq!(
+        jobs.len(),
+        2,
+        "one for the metrics, one for the rows: {jobs:?}"
+    );
+    let through_gate = setup.through_gate.clone();
+    let metrics = MetricsBehind::new(setup.pool.clone(), through_gate, setup.valkey.clone());
+    metrics.set_service(&setup.service);
+    let mut running = DomainExecutorRegistry::ported_only();
+    register_executors(&mut running, setup.through_gate.clone(), Some(metrics));
+    let run = async |job: &Value| {
+        let name = job["jobName"].as_str().unwrap_or_default();
+        let mut known = running.extra_jobs().iter().copied();
+        let spec = known.find(|spec| spec.name == name).ok_or("no such job")?;
+        let ctx = WorkerJobContext::new(name, spec.queue, job.clone(), JobDeadline::new(None));
+        running.resolve(spec).execute(spec, &ctx).await?;
+        TestResult::Ok(())
+    };
+    for job in &jobs {
+        let waits = run(job).await.err().ok_or("it did not wait")?;
+        let waits = waits.to_string();
+        assert_eq!(waits, "job waits for its turn: ClickHouse does not answer");
+    }
+
+    setup.gate.is_gone.send_replace(false);
+    for job in &jobs {
+        run(job).await?;
+    }
+    let logs = "SELECT count(), uniqExact(monitorId) FROM MonitorLogV4";
+    let logs = setup.clickhouse.execute(logs).await?;
+    assert_eq!(logs.trim(), "100\t100");
+    assert_eq!(setup.points(incident, INCIDENT_COUNT).await?, 1);
+    assert_eq!(setup.points(incident, INCIDENT_TTR).await?, 1);
     Ok(())
 }
 

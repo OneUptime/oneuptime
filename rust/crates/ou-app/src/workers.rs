@@ -813,6 +813,11 @@ pub(crate) async fn start_with(
         composition.datastores.clickhouse.clone(),
         server_products.clone(),
     );
+    crate::written_behind::register_executors(
+        &mut executors,
+        composition.datastores.clickhouse.clone(),
+        composition.database.metrics_behind(),
+    );
     crate::enterprise::register_worker_jobs(
         composition.edition.module(),
         &mut executors,

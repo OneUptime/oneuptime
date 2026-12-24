@@ -28,6 +28,7 @@ mod metrics_behind;
 
 pub use hooks::*;
 pub use metrics_behind::MetricsBehind;
+pub(crate) use metrics_behind::Work;
 
 use std::collections::HashSet;
 use std::sync::Arc;

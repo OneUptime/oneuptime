@@ -12,12 +12,13 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::PgService;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 /// Which record type a measurement recomputation or built-in analytics metric event is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MeasuredRecordKind {
     /// `Incident` / `IncidentMeasurementValue` / `oneuptime.incident.*`
     Incident,
@@ -39,7 +40,7 @@ impl MeasuredRecordKind {
 }
 
 /// One-off `Incident` milestone metric written to ClickHouse `MutableMetricItem`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IncidentAnalyticsMilestone {
     /// `Incident.rootCause` transitioned from empty to non-empty
     /// (`oneuptime.incident.time-to-root-cause-posted`).
