@@ -27,7 +27,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -235,7 +235,7 @@ async fn a_forms_follower_is_emailed_their_own_link() -> TestResult {
     let follower = Uuid::new_v4().to_string();
     before
         .store
-        .upsert_follow_up(FormFollowUpRecord {
+        .create_follow_up(FormFollowUpRecord {
             record_id: incident.to_string(),
             record_type: "Incident".to_string(),
             form_id: form.to_string(),
@@ -244,7 +244,6 @@ async fn a_forms_follower_is_emailed_their_own_link() -> TestResult {
             answers: json!([]),
             replies: Vec::new(),
             followers: BTreeMap::from([(follower, "ann@acme.test".to_string())]),
-            stopped_emails: HashSet::new(),
         })
         .await?;
     let stored: String =

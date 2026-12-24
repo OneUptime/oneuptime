@@ -38,16 +38,16 @@ const NOT_A_FILE: &str =
 const FILE_ALLOWANCE: u64 = 1000;
 
 /// A form of a project of its own, whose submissions create incidents and can be followed.
-struct TestForm {
-    router: Router,
-    pool: PgPool,
-    project_id: Uuid,
+pub(crate) struct TestForm {
+    pub(crate) router: Router,
+    pub(crate) pool: PgPool,
+    pub(crate) project_id: Uuid,
     form_id: Uuid,
     share_key: Uuid,
     _database: TestPgDatabase,
 }
 
-async fn start_form(scanner: MalwareScanner) -> TestResult<Option<TestForm>> {
+pub(crate) async fn start_form(scanner: MalwareScanner) -> TestResult<Option<TestForm>> {
     let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -145,7 +145,7 @@ async fn start_form(scanner: MalwareScanner) -> TestResult<Option<TestForm>> {
     }))
 }
 
-fn no_scanner() -> MalwareScanner {
+pub(crate) fn no_scanner() -> MalwareScanner {
     MalwareScanner::new("", 0)
 }
 
@@ -153,12 +153,12 @@ fn file(name: &str, file_type: &str, bytes: &[u8]) -> Value {
     json!({ "name": name, "fileType": file_type, "data": STANDARD.encode(bytes) })
 }
 
-fn text_file(name: &str, text: &str) -> Value {
+pub(crate) fn text_file(name: &str, text: &str) -> Value {
     file(name, "text/plain", text.as_bytes())
 }
 
 impl TestForm {
-    async fn post(&self, route: &str, body: &Value) -> TestResult<HttpResponse> {
+    pub(crate) async fn post(&self, route: &str, body: &Value) -> TestResult<HttpResponse> {
         send_json(
             &self.router,
             Method::POST,
@@ -179,7 +179,7 @@ impl TestForm {
     }
 
     /// Submits the form with `logs`, and answers the link its submitter follows the request by.
-    async fn follow(&self, logs: Value) -> TestResult<String> {
+    pub(crate) async fn follow(&self, logs: Value) -> TestResult<String> {
         let submitted = self.submit(logs).await?;
         assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.text()?);
         Ok(submitted.json()?["followUp"]["credential"]

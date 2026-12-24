@@ -22,6 +22,7 @@ mod detection_rules_pg_ch;
 mod drop_filter_impact;
 mod external_calendar_read_now;
 mod file_response;
+mod form_conversations_pg;
 mod form_text_is_harmless_pg;
 mod form_ways_in;
 mod form_workflows_pg;
