@@ -226,7 +226,7 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 OneUptime 프로젝트에서는 선택기를 뺀 식을 지켜보는 [메트릭 모니터](/docs/monitor/metrics-monitor)를 만들고, 비교 부분은 **알릴 조건**으로 옮기세요.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+OneUptime 프로젝트에는 `pod` 레이블이 없습니다. 식이 이 레이블로 그룹화하는 곳에는 대신 `resource_k8s_pod_name`을, Kubernetes 밖에서는 `resource_host_name`을 쓰세요. 그러면 프로세스마다 자체 경고를 받습니다.
 
 ### OneUptimeCriticalJobFailing
 

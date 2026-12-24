@@ -226,7 +226,7 @@ Sju larm som de flesta installationer vill ha, med de tröskelvärden som Helm-c
 
 I ett OneUptime-projekt skapar du en [metrikmonitor](/docs/monitor/metrics-monitor) som bevakar uttrycket, utan selektorn och med jämförelsen flyttad till **När det ska larmas**.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+Ett OneUptime-projekt har ingen etikett `pod`. Där ett uttryck grupperar efter den skriver du `resource_k8s_pod_name` i stället, eller `resource_host_name` utanför Kubernetes, och varje process får ett eget larm.
 
 ### OneUptimeCriticalJobFailing
 
