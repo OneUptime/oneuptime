@@ -130,8 +130,24 @@ pub(crate) fn hash_of(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
+/// The key of the places somebody paged about an incident or an alert from
+/// (`forOnCallPageRequest`); none for the other kinds.
+pub(crate) fn page_request_key(record: &WorkspaceRecord) -> Option<String> {
+    match record.event_type {
+        WorkspaceEventType::Incident | WorkspaceEventType::Alert => {
+            key_of("OnCallPageRequest", record)
+        }
+        _ => None,
+    }
+}
+
+/// The key of the message that follows an on-call run (`forOnCallPolicyRun`).
+pub(crate) fn on_call_run_key(run_id: Uuid) -> String {
+    format!("OnCallPolicyRun:{run_id}")
+}
+
 /// The strings of a list, each once.
-fn strings(json: Option<&Value>) -> Vec<String> {
+pub(crate) fn strings(json: Option<&Value>) -> Vec<String> {
     let mut strings: Vec<String> = Vec::new();
     for text in json.and_then(Value::as_array).into_iter().flatten() {
         if let Some(text) = text.as_str().filter(|text| !text.trim().is_empty()) {
@@ -150,7 +166,7 @@ pub(crate) struct Kept {
     pub(crate) workspace_type: WorkspaceType,
     pub(crate) is_chat: bool,
     pub(crate) channel_id: String,
-    team_id: Option<String>,
+    pub(crate) team_id: Option<String>,
     message_id: String,
     content_hash: String,
     /// What it remembers (`WorkspaceLiveMessageData`).
@@ -207,26 +223,6 @@ pub(crate) async fn find(
     .bind(project_id)
     .bind(key)
     .bind(channel_id)
-    .fetch_all(pool)
-    .await?;
-    read(&rows)
-}
-
-/// The messages kept under keys that start with `prefix`, the oldest first.
-async fn find_starting_with(
-    pool: &PgPool,
-    project_id: Uuid,
-    prefix: &str,
-) -> Result<Vec<Kept>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "workspaceType", "destinationType", "channelId", "teamId", "messageId",
-                  "contentHash", "messageData"
-           FROM "WorkspaceLiveMessage"
-           WHERE "projectId" = $1 AND starts_with("messageKey", $2) AND "deletedAt" IS NULL
-           ORDER BY "createdAt", "_id""#,
-    )
-    .bind(project_id)
-    .bind(prefix)
     .fetch_all(pool)
     .await?;
     read(&rows)
@@ -325,6 +321,11 @@ pub(crate) async fn save(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Saves what a kept message remembers.
+pub(crate) async fn remember(pool: &PgPool, kept: &Kept, data: &Value) -> Result<(), sqlx::Error> {
+    save(pool, kept, &kept.message_id, &kept.content_hash, data).await
 }
 
 /// Where a record's Created card shows every one of some facts (`WorkspaceCreatedCardCoverage`).
@@ -581,23 +582,27 @@ impl RecordChannels {
     }
 
     /// Edits a kept message to say `blocks`, or posts it again where somebody deleted it
-    /// (`updateKept`). One that says so already is left as it is.
+    /// (`updateKept`). One that says so already is left as it is. Its notification shows `text`,
+    /// or its first words.
     pub(crate) async fn update_kept(
         &self,
         project_id: Uuid,
         connection: &Connection,
         kept: &Kept,
         blocks: &[PostBlock],
+        text: Option<&str>,
         data: &Value,
     ) -> Result<(), sqlx::Error> {
         let hash = content_hash(blocks);
         if hash == kept.content_hash || kept.message_id.is_empty() {
             if *data != kept.data {
-                save(&self.pool, kept, &kept.message_id, &kept.content_hash, data).await?;
+                remember(&self.pool, kept, data).await?;
             }
             return Ok(());
         }
-        let text = notification_text(blocks);
+        let text = text
+            .map(str::to_string)
+            .or_else(|| notification_text(blocks));
         let parent = kept.text("parentMessageId");
         let updated = self
             .posts
@@ -659,34 +664,6 @@ impl RecordChannels {
         save(&self.pool, kept, &message.thread_id, &hash, &data).await
     }
 
-    /// Edits every message kept under a key that starts with `prefix` to say `blocks`: how many
-    /// there are.
-    pub(crate) async fn update_everywhere(
-        &self,
-        project_id: &str,
-        prefix: &str,
-        blocks: &[PostBlock],
-    ) -> Result<usize, sqlx::Error> {
-        let Ok(id) = Uuid::try_parse(project_id) else {
-            return Ok(0);
-        };
-        let kept = find_starting_with(&self.pool, id, prefix).await?;
-        if kept.is_empty() {
-            return Ok(0);
-        }
-        let connections = self.connections(project_id).await;
-        for message in &kept {
-            if let Some(connection) = connections
-                .iter()
-                .find(|connection| connection.workspace_type == message.workspace_type)
-            {
-                self.update_kept(id, connection, message, blocks, &message.data)
-                    .await?;
-            }
-        }
-        Ok(kept.len())
-    }
-
     /// Draws a record's Created cards again, as the record is now: the state it is in, who is on
     /// it, and its buttons. Cards from before a server kept what they say keep theirs.
     pub(crate) async fn refresh_card(&self, record: &WorkspaceRecord) -> Result<(), sqlx::Error> {
@@ -734,7 +711,7 @@ impl RecordChannels {
             ));
             let mut data = card.data.clone();
             data["cardState"] = state.to_json(record.event_type);
-            self.update_kept(project_id, connection, card, &blocks, &data)
+            self.update_kept(project_id, connection, card, &blocks, None, &data)
                 .await?;
         }
         Ok(())

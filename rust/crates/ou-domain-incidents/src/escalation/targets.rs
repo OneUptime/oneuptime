@@ -26,7 +26,8 @@ const NOBODY_NEXT_IN_ROTATION_LINE: &str =
 
 /// The line of somebody who is not a member of the project now
 /// (`NOT_A_PROJECT_MEMBER_TIMELINE_MESSAGE`).
-const NOT_A_PROJECT_MEMBER_LINE: &str = "Skipped because this user is not a member of the project.";
+pub(crate) const NOT_A_PROJECT_MEMBER_LINE: &str =
+    "Skipped because this user is not a member of the project.";
 
 /// What a page names, by kind. It pages them in this order.
 #[derive(Debug, Clone, Copy, Default)]

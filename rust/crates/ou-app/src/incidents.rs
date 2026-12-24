@@ -29,6 +29,7 @@ use ou_ai::AiService;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::InteractionProps;
 use ou_domain_core::hooks::PublicNoteApproverReconciler;
 use ou_domain_core::saas_analytics::SaasAnalytics;
@@ -235,25 +236,24 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
     );
     // What the pages these routes send tell beyond their own rows: the record's feed, each
     // step's channel list, the run's chat message (`ou_domain_incidents::paging_feed`).
+    let workspace_messaging: Arc<dyn WorkspaceMessaging> = Arc::new(database.workspace_messaging());
     let run_messages = RunMessageConfig {
-        encryption_secret: secret.clone(),
-        previous_encryption_secret: previous.clone(),
-        ..RunMessageConfig::default()
+        messaging: Some(Arc::clone(&workspace_messaging)),
+        dashboard_url: DashboardUrl::from_env(env),
     };
     let paging_feed = PagingFeed::new(
         pool.clone(),
         database.service(),
         DashboardUrl::from_env(env),
     )
-    .with_run_messages(run_messages.clone())
-    .with_workspace_messaging(Arc::new(database.workspace_messaging()))
+    .with_workspace_messaging(Arc::clone(&workspace_messaging))
     .with_cache(datastores.cache_backend());
     // The person a page reaches joins the channels of the record it pages for.
     let dispatcher = Arc::new(
         dispatcher
             .with_cache(datastores.cache_backend())
             .with_paging_feed(paging_feed.clone())
-            .with_workspace_messaging(Arc::new(database.workspace_messaging()))
+            .with_workspace_messaging(workspace_messaging)
             .with_milestones(database.milestones()),
     );
     // Readiness counts a custom channel only while custom channels are active.

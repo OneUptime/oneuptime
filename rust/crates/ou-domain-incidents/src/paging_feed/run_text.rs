@@ -81,7 +81,7 @@ pub fn run_ended_while_waiting_message(noun: &str) -> String {
 
 /// Whether a run ended because everybody it paged escalated it, in either words
 /// (`isOnCallPolicyRunEverybodyPassedOnMessage`).
-fn is_everybody_passed_on(message: &str) -> bool {
+pub(crate) fn is_everybody_passed_on(message: &str) -> bool {
     message == RUN_EVERYBODY_PASSED_ON_MESSAGE || message == LEGACY_RUN_EVERYBODY_PASSED_ON_MESSAGE
 }
 

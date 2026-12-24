@@ -188,13 +188,11 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
     dispatcher
 }
 
-/// The run message's settings on the worker: the installation's secrets, for the workspace
-/// tokens the message is edited with.
+/// What the worker draws the messages of runs with.
 fn run_message_config_of(deps: &ExecutorDeps) -> RunMessageConfig {
     RunMessageConfig {
-        encryption_secret: deps.env.encryption_secret_or_default(),
-        previous_encryption_secret: deps.env.previous_encryption_secret(),
-        ..RunMessageConfig::default()
+        messaging: Some(Arc::clone(&deps.workspace_messaging)),
+        dashboard_url: DashboardUrl::from_env(&deps.env),
     }
 }
 
@@ -206,7 +204,6 @@ pub(crate) fn paging_feed_of(deps: &ExecutorDeps) -> PagingFeed {
         Arc::clone(&deps.service),
         DashboardUrl::from_env(&deps.env),
     )
-    .with_run_messages(run_message_config_of(deps))
     .with_workspace_messaging(Arc::clone(&deps.workspace_messaging))
     .with_cache(Arc::clone(&deps.cache))
 }

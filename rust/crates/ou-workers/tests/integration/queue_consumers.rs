@@ -643,6 +643,7 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
 
     struct RecordingOnCallStarter {
         calls: Mutex<Vec<(String, Uuid, Uuid)>>,
+        drawn: Mutex<Vec<(String, Uuid)>>,
     }
 
     #[async_trait]
@@ -659,6 +660,15 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
             Ok(())
         }
 
+        async fn draw_runs_of_record(
+            &self,
+            record_type: &str,
+            record_id: Uuid,
+        ) -> Result<(), String> {
+            self.drawn.lock().push((record_type.to_string(), record_id));
+            Ok(())
+        }
+
         async fn is_paged_by_episode(&self, _: Uuid, _: Uuid) -> Result<bool, String> {
             Ok(false)
         }
@@ -672,6 +682,7 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
     let (deps, _cache) = make_deps(&pool, env.clone());
     let starter = Arc::new(RecordingOnCallStarter {
         calls: Mutex::new(Vec::new()),
+        drawn: Mutex::new(Vec::new()),
     });
     let deps_without_starter = deps.clone().with_valkey(Arc::clone(&valkey));
     let deps = deps
@@ -784,6 +795,11 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
     assert_eq!(
         *starter.calls.lock(),
         vec![("Incident".to_string(), project_id, incident_id)]
+    );
+    // The messages of its runs waited for the one that says what the incident is (#17047).
+    assert_eq!(
+        *starter.drawn.lock(),
+        vec![("Incident".to_string(), incident_id)]
     );
 
     // 2. RecordStateChangeFollowUp

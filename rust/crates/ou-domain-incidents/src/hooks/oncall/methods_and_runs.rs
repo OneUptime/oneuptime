@@ -1002,9 +1002,7 @@ pub(super) struct RunHooks {
     pub(super) postgres: Option<PgPool>,
     /// Where the Dashboard is, for the policy's link in its record's feed.
     pub(super) dashboard_url: DashboardUrl,
-    /// Refreshes any kept `OnCallPolicyRun:<id>` live workspace messages.
-    pub(super) run_messages: Option<RunMessageRefresher>,
-    /// Posts or refreshes the run's live workspace message (`WorkspaceUpdateKind::Paging`).
+    /// The chats the run's message is posted and edited in.
     pub(super) workspace_messaging: Arc<dyn WorkspaceMessaging>,
     /// Shared cache for remembering failed initial run feed entries (`OnCallRunStartedFeedPending`).
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
@@ -1020,8 +1018,7 @@ impl RunHooks {
             pool: self.postgres.as_ref()?,
             service: ctx.service,
             dashboard_url: &self.dashboard_url,
-            run_messages: self.run_messages.as_ref(),
-            workspace_messaging: Some(self.workspace_messaging.as_ref()),
+            workspace_messaging: Some(&self.workspace_messaging),
             cache: self.cache.as_deref(),
         })
     }

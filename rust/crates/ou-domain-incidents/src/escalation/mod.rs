@@ -891,4 +891,5 @@ mod level_wait;
 
 use actions::*;
 pub(crate) use level_wait::LevelWait;
+pub(crate) use targets::NOT_A_PROJECT_MEMBER_LINE;
 use targets::{NamedTargets, PagedThrough, SkipReason, SkippedTarget, TargetPerson, TargetStep};
