@@ -98,6 +98,8 @@ Un nuovo monitor ping parte con due criteri:
 
 I criteri vengono controllati dall'alto verso il basso, e il primo che corrisponde decide cosa succede. Quando nessuno corrisponde, il monitor mostra il suo stato predefinito: **Operativo**, a meno che non ne scegliate un altro sotto **Altri campi**, sotto i criteri.
 
+Un host che non risponde a nessuna delle richieste di eco ha una perdita di pacchetti del 100%, quindi gli corrisponde anche un criterio su **Perdita di pacchetti (in %)**. Mettetelo sotto il criterio su **Online**, così l'host viene segnato offline e non solo degradato. Se sta sopra, OneUptime controlla comunque per primo il criterio su **Online** quando non torna alcuna risposta.
+
 ### Valutare su un periodo di tempo
 
 **Valuta questo criterio su un periodo di tempo** è una casella sotto un filtro, offerta per **Online**, **Tempo di risposta (in ms)**, **Perdita di pacchetti (in %)**, **Jitter (in ms)** e **Timeout della richiesta**. Attivatela per valutare una finestra di controlli passati invece dell'ultimo: scegliete un'aggregazione in **Valuta** e una finestra, da 2 minuti a 24 ore, in **Nell'ultimo periodo di**.
@@ -152,7 +154,9 @@ Il server DNS della sonda non conosce il nome host. Controllate il nome, oppure 
 :::
 
 :::details Perdita di pacchetti e jitter sono vuoti
-La sonda che ha eseguito il controllo non può inviare ping, quindi ha controllato invece la porta TCP `80`, che non misura né l'una né l'altro. Eseguite il monitor su una sonda autorizzata a inviare ICMP.
+Se è vuoto solo il jitter, l'host non ha risposto a nessuna delle richieste di eco: la perdita di pacchetti è del 100%, e senza risposte non c'è jitter.
+
+Se sono vuoti entrambi, la sonda non ha inviato ping. Una sonda che non può inviare ping controlla invece la porta TCP `80`, che non misura né l'una né l'altro. Eseguite il monitor su una sonda autorizzata a inviare ICMP.
 
 Il risultato del controllo lo indica in **Controllato con**, con il motivo della sonda. Per restituire i ping a una [sonda personalizzata](/docs/probe/custom-probe#what-a-probe-needs-to-ping), concedete al suo container `CAP_NET_RAW` o impostate `net.ipv4.ping_group_range`, poi riavviatela; dove la sua rete blocca l'ICMP, consentite l'ICMP in uscita da essa. La pagina della sonda mostra in **Autocontrolli** se può inviare ping. Una sonda globale è gestita da chi gestisce il vostro server OneUptime, non dal vostro progetto, quindi il suo risultato non indica alcun motivo: scegliete un'altra sonda in **Configurazione → Sonde e intervallo**, ad esempio una sonda personalizzata in grado di inviare ping.
 :::

@@ -98,6 +98,8 @@ Un nouveau moniteur ping commence avec deux critères :
 
 Les critères sont vérifiés de haut en bas, et le premier qui correspond décide de ce qui se passe. Quand aucun ne correspond, le moniteur affiche son état par défaut : **Opérationnel**, sauf si vous en choisissez un autre sous **Plus de champs**, sous les critères.
 
+Un hôte qui ne répond à aucune des requêtes d'écho a une perte de paquets de 100 %, donc un critère sur **Perte de paquets (en %)** lui correspond aussi. Placez-le sous le critère sur **En ligne**, pour que l'hôte soit marqué hors ligne et pas seulement dégradé. S'il est au-dessus, OneUptime vérifie quand même d'abord le critère sur **En ligne** quand aucune réponse ne revient.
+
 ### Évaluer sur une période
 
 **Évaluer ce critère sur une période donnée** est une case à cocher sous un filtre, proposée pour **En ligne**, **Temps de réponse (en ms)**, **Perte de paquets (en %)**, **Gigue (en ms)** et **Délai de la requête dépassé**. Activez-la pour juger une fenêtre de vérifications passées au lieu de la dernière : choisissez une agrégation sous **Évaluer** et une fenêtre, de 2 minutes à 24 heures, sous **Pour les dernières**.
@@ -152,7 +154,9 @@ Le serveur DNS de la sonde ne connaît pas le nom d'hôte. Vérifiez le nom, ou 
 :::
 
 :::details La perte de paquets et la gigue sont vides
-La sonde qui a exécuté la vérification ne peut pas envoyer de pings, donc elle a vérifié à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
+Si seule la gigue est vide, l'hôte n'a répondu à aucune des requêtes d'écho : la perte de paquets est de 100 %, et sans réponse il n'y a pas de gigue.
+
+Si les deux sont vides, la sonde n'a envoyé aucun ping. Une sonde qui ne peut pas envoyer de pings vérifie à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
 
 Le résultat de la vérification l'indique sous **Vérifié avec**, avec la raison donnée par la sonde. Pour rendre ses pings à une [sonde personnalisée](/docs/probe/custom-probe#what-a-probe-needs-to-ping), accordez à son conteneur `CAP_NET_RAW` ou définissez `net.ipv4.ping_group_range`, puis redémarrez-la ; là où son réseau bloque l'ICMP, autorisez l'ICMP sortant depuis celle-ci. La page de la sonde indique sous **Auto-vérifications** si elle peut envoyer des pings. Une sonde globale est exploitée par la personne qui gère votre serveur OneUptime, et non par votre projet, si bien que son résultat ne donne aucune raison : choisissez une autre sonde sous **Configuration → Sondes et intervalle**, par exemple une sonde personnalisée qui peut envoyer des pings.
 :::

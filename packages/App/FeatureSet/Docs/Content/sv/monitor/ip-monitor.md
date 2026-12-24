@@ -103,6 +103,8 @@ En ny IP-monitor börjar med två kriterier:
 
 Kriterier kontrolleras uppifrån och ned, och det första som matchar avgör vad som händer. När inget matchar visar monitorn sin standardstatus: **Fungerar**, om du inte väljer en annan under **Fler fält** under kriterierna.
 
+En adress som inte svarar på någon av ekobegärandena har en paketförlust på 100 %, så ett kriterium för **Paketförlust (i %)** matchar också. Sätt det under kriteriet för **Är online**, så att adressen markeras som offline och inte bara som försämrad. Om det står ovanför kontrollerar OneUptime ändå kriteriet för **Är online** först när inget svar kommer tillbaka.
+
 ### Utvärdering över en tidsperiod
 
 **Utvärdera dessa kriterier över en tidsperiod** är en kryssruta under ett filter, som erbjuds för **Är online**, **Svarstid (i ms)**, **Paketförlust (i %)**, **Jitter (i ms)** och **Är begärandetimeout**. Slå på den för att bedöma ett fönster av tidigare kontroller i stället för bara den senaste: välj en aggregering under **Utvärdera** och ett fönster från 2 minuter till 24 timmar under **Under de senaste**.
@@ -153,7 +155,9 @@ Sonden som körde kontrollen saknar IPv6-anslutning; felet säger det. Kör moni
 :::
 
 :::details Paketförlust och jitter är tomma
-Sonden som körde kontrollen kan inte skicka ping, så den kontrollerade i stället TCP-port `80`, som inte mäter någon av dem. Kör monitorn på en sond som får skicka ICMP.
+Om bara jittret är tomt svarade adressen inte på någon av ekobegärandena: paketförlusten är 100 %, och utan svar finns inget jitter.
+
+Om båda är tomma skickade sonden inga ping. En sond som inte kan skicka ping kontrollerar i stället TCP-port `80`, som inte mäter någon av dem. Kör monitorn på en sond som får skicka ICMP.
 :::
 
 ## Nästa steg

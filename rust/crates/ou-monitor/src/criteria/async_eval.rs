@@ -436,6 +436,33 @@ pub(super) fn filters_of(
     filters.into_iter().flatten().filter_map(Value::as_object)
 }
 
+/// Puts the criteria of a step in the order in which `response` is judged by them: the one they
+/// stand in, but for a host that answered no ping. That has lost every packet, too, but is
+/// offline and not only degraded: the criteria on packet loss come after those that ask whether
+/// it is offline.
+fn put_in_order_of_judging(
+    monitor_type: &str,
+    response: &Value,
+    criteria: &mut [&Map<String, Value>],
+) {
+    let is_pinged = matches!(monitor_type, "Ping" | "IP");
+    let has_no_reply = response.pointer("/pingResponse/packetsReceived") == Some(&json!(0));
+    if !is_pinged || !has_no_reply {
+        return;
+    }
+    let is_offline = |filter: &Map<String, Value>| {
+        text_of(filter, "checkOn") == check_on::IS_ONLINE
+            && text_of(filter, "filterType") == filter_type::FALSE
+    };
+    let is_lossy =
+        |filter: &Map<String, Value>| text_of(filter, "checkOn") == check_on::PACKET_LOSS_PERCENT;
+    let asks_if_offline = |criteria: &Map<String, Value>| filters_of(criteria).any(is_offline);
+    if let Some(last) = criteria.iter().rposition(|one| asks_if_offline(one)) {
+        // All others stay in the order they stand in.
+        criteria[..=last].sort_by_key(|one| !asks_if_offline(one) && filters_of(one).any(is_lossy));
+    }
+}
+
 /// Has each filter of `result` say what it found, as [`in_words`] does. `response` is the check as
 /// `criteria` was judged on it.
 pub(super) fn explain(
@@ -552,7 +579,7 @@ async fn judge_step_async_inner(
     let step_id = stored_id(step.get("id")).unwrap_or_else(|| "default".to_string());
     let step_scope = MonitorStepSeriesScope::for_step(&step_id, ctx.monitor_steps);
 
-    let instances: Vec<&Map<String, Value>> = step
+    let mut instances: Vec<&Map<String, Value>> = step
         .get("monitorCriteria")
         .and_then(|criteria| criteria.pointer("/value/monitorCriteriaInstanceArray"))
         .and_then(Value::as_array)
@@ -560,6 +587,7 @@ async fn judge_step_async_inner(
         .flatten()
         .filter_map(|instance| instance.get("value").and_then(Value::as_object))
         .collect();
+    put_in_order_of_judging(ctx.monitor.monitor_type, response, &mut instances);
 
     let mut verdict = StepVerdict::default();
     let mut summary = MonitorEvaluationSummary::new(ctx.monitor.now);

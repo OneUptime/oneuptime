@@ -98,6 +98,8 @@ Een nieuwe pingmonitor begint met twee criteria:
 
 Criteria worden van boven naar beneden gecontroleerd, en het eerste dat overeenkomt bepaalt wat er gebeurt. Komt er geen overeen, dan toont de monitor zijn standaardstatus: **Operationeel**, tenzij u onder **Meer velden** onder de criteria een andere kiest.
 
+Een host die geen van de echoverzoeken beantwoordt, heeft een pakketverlies van 100%, dus een criterium op **Pakketverlies (in %)** komt er ook mee overeen. Zet dat onder het criterium op **Is online**, zodat de host als offline en niet alleen als verminderd wordt gemarkeerd. Staat het erboven, dan controleert OneUptime toch eerst het criterium op **Is online** als er geen antwoord terugkomt.
+
 ### Over een periode evalueren
 
 **Evalueer deze criteria over een bepaalde periode** is een selectievakje onder een filter, aangeboden voor **Is online**, **Reactietijd (in ms)**, **Pakketverlies (in %)**, **Jitter (in ms)** en **Time-out van aanvraag**. Zet het aan om een venster van eerdere controles te beoordelen in plaats van alleen de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 minuten tot 24 uur, onder **Voor de laatste**.
@@ -152,7 +154,9 @@ De DNS-server van de sonde kent de hostnaam niet. Controleer de naam, of vul in 
 :::
 
 :::details Pakketverlies en jitter zijn leeg
-De sonde die de controle uitvoerde kan geen pings versturen, dus ze controleerde in plaats daarvan TCP-poort `80`, die geen van beide meet. Draai de monitor op een sonde die ICMP mag versturen.
+Is alleen de jitter leeg, dan heeft de host geen van de echoverzoeken beantwoord: het pakketverlies is 100%, en zonder antwoorden is er geen jitter.
+
+Zijn beide leeg, dan heeft de sonde geen pings verstuurd. Een sonde die geen pings kan versturen, controleert in plaats daarvan TCP-poort `80`, die geen van beide meet. Draai de monitor op een sonde die ICMP mag versturen.
 
 Het resultaat van de controle zegt dat onder **Gecontroleerd met**, met de reden van de sonde. Om een [aangepaste sonde](/docs/probe/custom-probe#what-a-probe-needs-to-ping) weer te laten pingen, geeft u haar container `CAP_NET_RAW` of stelt u `net.ipv4.ping_group_range` in, en start u haar daarna opnieuw; waar haar netwerk ICMP blokkeert, staat u uitgaand ICMP vanaf de sonde toe. De pagina van de sonde toont onder **Zelfcontroles** of ze pings kan versturen. Een globale sonde wordt gedraaid door wie uw OneUptime-server beheert, niet door uw project, dus het resultaat geeft geen reden: kies een andere sonde onder **Configuratie → Sondes en interval**, zoals een aangepaste sonde die pings kan versturen.
 :::
