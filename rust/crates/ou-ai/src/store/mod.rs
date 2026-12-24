@@ -344,13 +344,22 @@ pub async fn provider_for_chat(
     llm_provider_id: Option<&str>,
 ) -> Result<Option<LlmProviderRecord>, DbError> {
     if let Some(id) = llm_provider_id.and_then(parse_uuid) {
-        if let Some(provider) = store.provider_by_id(id).await? {
-            if is_provider_usable_by(&provider, project_id) {
-                return Ok(Some(provider));
-            }
+        if let Some(provider) = usable_provider(store, project_id, id).await? {
+            return Ok(Some(provider));
         }
     }
     provider_for_project(store, project_id).await
+}
+
+/// The provider `id`, when `project_id` may use it (`isProviderUsableByProject`): one of its own
+/// or a global one. None for one that is gone, or another project's.
+pub(crate) async fn usable_provider(
+    store: &dyn LlmProviderStore,
+    project_id: Uuid,
+    id: Uuid,
+) -> Result<Option<LlmProviderRecord>, DbError> {
+    let provider = store.provider_by_id(id).await?;
+    Ok(provider.filter(|provider| is_provider_usable_by(provider, project_id)))
 }
 
 /// The providers a member can choose from (`getSelectableProvidersForProject`): the project's

@@ -23,8 +23,8 @@ use ou_ai::service::{
     prompt_cache_key, AiLogRequest, AiService, CallFailure, ProjectLlm,
     CONTEXT_WINDOW_OVERFLOW_ERROR, DEFAULT_TEMPERATURE, LLM_LOG_PREVIEW_NOT_KEPT,
     LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS, LLM_PROVIDER_TYPE_NOT_CONFIGURED_MESSAGE,
-    NO_LLM_PROVIDER_MESSAGE, PROJECT_AI_CREDITS_USED_UP_MESSAGE, PROJECT_NOT_FOUND_MESSAGE,
-    PROMPT_CACHE_KEY_LENGTH,
+    NO_LLM_PROVIDER_MESSAGE, PINNED_LLM_PROVIDER_GONE_MESSAGE, PROJECT_AI_CREDITS_USED_UP_MESSAGE,
+    PROJECT_NOT_FOUND_MESSAGE, PROMPT_CACHE_KEY_LENGTH,
 };
 use ou_ai::store::memory::InMemoryProject;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus, LlmProviderRecord, ProjectAiRow};
@@ -499,6 +499,32 @@ async fn a_chosen_provider_is_used_where_the_project_may_use_it(stores: &Stores)
         .map(|request| request.llm_provider_config.is_global_provider)
         .collect();
     assert_eq!(private, vec![false, true, false, false]);
+
+    // `#16986`: a pinned provider is the only one that is asked, one gone since the run began too.
+    for (pinned, may_use) in [
+        (own.id, true),
+        (global.id, true),
+        (theirs.id, false),
+        (Uuid::new_v4(), false),
+    ] {
+        let asked_before = model.sent().len();
+        assert_eq!(service.may_use_provider(PROJECT, pinned).await?, may_use);
+        let mut request = ask("Runbook AI Step");
+        request.llm_provider_id = Some(pinned);
+        request.is_llm_provider_pinned = true;
+        let answer = service.execute_with_logging(request).await;
+        if may_use {
+            assert_eq!(answer?.llm_log.llm_provider_id, Some(pinned));
+        } else {
+            assert_eq!(refusal(answer), PINNED_LLM_PROVIDER_GONE_MESSAGE);
+            assert_eq!(model.sent().len(), asked_before);
+        }
+    }
+    // A run that pins none is answered by the project's own.
+    let mut unpinned = ask("Runbook AI Step");
+    unpinned.is_llm_provider_pinned = true;
+    let answer = service.execute_with_logging(unpinned).await?;
+    assert_eq!(answer.llm_log.llm_provider_id, Some(own.id));
     Ok(())
 }
 
