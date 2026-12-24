@@ -782,6 +782,7 @@
         "noValue": "None",
         "valid": "Valid",
         "startingValue": "The value a new server starts with. Once its page is saved, the page holds the value it runs with.",
+        "startingValueReadOnce": "Read once, while the server is new. From then on, its page holds the value it runs with.",
         "appliesLive": "Applies live",
         "needsNpmStart": "Needs npm start",
         "needsHelmUpgrade": "Needs helm upgrade",

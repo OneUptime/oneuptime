@@ -277,9 +277,14 @@ describe("the list the Rust services read each setting's value through", () => {
               name: "SERVER_PRODUCTS",
               type: SettingType.String,
               description: "The products this server offers.",
-              restart: SettingRestart.Live,
               startingValueOf: "/admin/settings/products",
               helm: ["products.onThisServer", "products.other"],
+            },
+            {
+              name: "DISABLE_SIGNUP",
+              type: SettingType.Boolean,
+              startingValueOf: "/admin/settings/authentication",
+              isReadOnce: true,
             },
             {
               name: "GLOBAL_EMAIL_SMTP_HOST",
@@ -304,6 +309,16 @@ describe("the list the Rust services read each setting's value through", () => {
         restart: "live",
         startingValueOf: "/admin/settings/products",
         helmValue: "products.onThisServer",
+      },
+      {
+        name: "DISABLE_SIGNUP",
+        type: "boolean",
+        group: "features",
+        owner: "oneuptime",
+        takes: "true or false",
+        restart: "live",
+        startingValueOf: "/admin/settings/authentication",
+        isReadOnce: true,
       },
       {
         name: "GLOBAL_EMAIL_SMTP_HOST",
@@ -626,9 +641,18 @@ describe("the settings reference in the docs", () => {
       describeSettingRestart({
         name: "A",
         type: SettingType.String,
-        restart: SettingRestart.Live,
+        startingValueOf: "/admin/settings/products",
       }),
     ).toBe("applies live");
+    // Only a new server reads it: a restart changes nothing (#20666).
+    expect(
+      describeSettingRestart({
+        name: "A",
+        type: SettingType.String,
+        startingValueOf: "/admin/settings/authentication",
+        isReadOnce: true,
+      }),
+    ).toBe("its page in the Admin Dashboard: `/admin/settings/authentication`");
     expect(
       describeSettingRestart({
         name: "A",

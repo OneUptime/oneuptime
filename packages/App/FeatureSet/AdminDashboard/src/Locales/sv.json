@@ -782,6 +782,7 @@
         "noValue": "Inget",
         "valid": "Giltig",
         "startingValue": "Värdet som en ny server startar med. När sidan har sparats innehåller den värdet som servern körs med.",
+        "startingValueReadOnce": "Läses en gång, medan servern är ny. Från och med då innehåller sidan värdet som servern körs med.",
         "appliesLive": "Gäller direkt",
         "needsNpmStart": "Kräver npm start",
         "needsHelmUpgrade": "Kräver helm upgrade",

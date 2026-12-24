@@ -218,10 +218,17 @@ const SmsAndCallsSettings: SettingGroupDefinition = {
     {
       name: "TWILIO_ACCOUNT_SID",
       type: SettingType.String,
+      description:
+        "The Twilio account a new server sends SMS and makes calls with.",
+      startingValueOf: "/admin/settings/call-and-sms",
+      isReadOnce: true,
     },
     {
       name: "TWILIO_AUTH_TOKEN",
       type: SettingType.Secret,
+      description: "The auth token of a new server's Twilio account.",
+      startingValueOf: "/admin/settings/call-and-sms",
+      isReadOnce: true,
     },
     {
       name: "TWILIO_CA_BUNDLE",
@@ -230,6 +237,9 @@ const SmsAndCallsSettings: SettingGroupDefinition = {
     {
       name: "TWILIO_PHONE_NUMBER",
       type: SettingType.String,
+      description: "The number a new server's SMS and calls come from.",
+      startingValueOf: "/admin/settings/call-and-sms",
+      isReadOnce: true,
     },
   ] as Array<SettingDefinition>,
 };

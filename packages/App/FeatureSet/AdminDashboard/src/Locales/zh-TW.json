@@ -782,6 +782,7 @@
         "noValue": "無",
         "valid": "有效",
         "startingValue": "新伺服器啟動時使用的值。其頁面儲存後，頁面上保存的就是執行時使用的值。",
+        "startingValueReadOnce": "只在伺服器全新時讀取一次。此後，頁面上保存的就是執行時使用的值。",
         "appliesLive": "立即生效",
         "needsNpmStart": "需要 npm start",
         "needsHelmUpgrade": "需要 helm upgrade",

@@ -43,6 +43,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | --- | --- |
 | npm start / helm upgrade | Endre den, og kjør deretter `npm start` på Docker Compose, eller `helm upgrade` på Kubernetes. Hver container eller pod som leser den, starter på nytt med den nye verdien. |
 | applies live | Den er en startverdi. Når siden dens i Admin Dashboard er lagret, endrer du den der: Siden holder verdien fra da av. |
+| its page in the Admin Dashboard: … | Bare en ny server leser den, én gang. Fra da av holder den siden verdien: Endre den der. |
 | more than a restart | Det den satte opp, beholder den gamle verdien, for eksempel passordet til en database. Veiledningen for den sier hvordan du endrer den. |
 | set in the shell, for one run of … | En bryter for én kjøring av kommandoen som er nevnt. Sett den foran kommandoen, som i `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: `config.env` gir den ikke videre, og `npm run config -- check` sier fra når `config.env` inneholder en. |
 
@@ -473,7 +474,7 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
-| `DISABLE_SIGNUP` | Whether people can create an account on the sign-up page. | true or false | `false` | `disableSignup` | npm start / helm upgrade |
+| `DISABLE_SIGNUP` | Whether a new server starts with its sign-up page closed, so only invited people can create an account. | true or false | `false` | `disableSignup` | its page in the Admin Dashboard: `/admin/settings/authentication` |
 | `ONEUPTIME_FIRST_ADMIN_EMAIL` | The admin account, created as OneUptime starts while it has no account yet, so nobody has to open the sign-up link. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_FIRST_ADMIN_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `ONEUPTIME_FIRST_ADMIN_NAME` |  | text |  |  | npm start / helm upgrade |
@@ -577,11 +578,11 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `HELP_AND_SUPPORT_GITHUB` |  | text |  | `helpAndSupport.gitHub` | applies live |
 | `HELP_AND_SUPPORT_MOBILE_APP` |  | text |  | `helpAndSupport.mobileApp` | applies live |
 | `HELP_AND_SUPPORT_INVITE_MESSAGE` |  | text |  | `helpAndSupport.inviteMessage` | applies live |
-| `CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED` | ClickHouse's disk (Admin Dashboard &gt; OneUptime Health &gt; ClickHouse), set from here once, when the server is new. | true or false |  |  | applies live |
-| `CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT` |  | text |  |  | applies live |
-| `CLICKHOUSE_DATA_PRUNING_ENABLED` |  | true or false |  |  | applies live |
-| `CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT` |  | text |  |  | applies live |
-| `CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT` |  | text |  |  | applies live |
+| `CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED` | ClickHouse's disk (Admin Dashboard &gt; OneUptime Health &gt; ClickHouse), set from here once, when the server is new. | true or false |  |  | its page in the Admin Dashboard: `/admin/health/clickhouse` |
+| `CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT` |  | text |  |  | its page in the Admin Dashboard: `/admin/health/clickhouse` |
+| `CLICKHOUSE_DATA_PRUNING_ENABLED` |  | true or false |  |  | its page in the Admin Dashboard: `/admin/health/clickhouse` |
+| `CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT` |  | text |  |  | its page in the Admin Dashboard: `/admin/health/clickhouse` |
+| `CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT` |  | text |  |  | its page in the Admin Dashboard: `/admin/health/clickhouse` |
 | `DISABLE_ON_CALL_CALENDAR_FEED` | On-call calendar feeds let people subscribe Google Calendar / Outlook / Apple Calendar to their on-call shifts through a secret .ics URL... | true or false | `false` | `onCallCalendarFeed.disabled` | npm start / helm upgrade |
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_WINDOW_SECONDS` | Rate limits for those feed URLs. | a whole number of seconds, more than 0 | `60` | `onCallCalendarFeed.rateLimit.windowSeconds` | npm start / helm upgrade |
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW` |  | a whole number, more than 0 | `60` | `onCallCalendarFeed.rateLimit.perTokenPerWindow` | npm start / helm upgrade |
@@ -726,10 +727,10 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `GLOBAL_CALL_PROVIDER_CONFIG_JSON` | Non-secret JSON configuration object for GLOBAL_CALL_PROVIDER (for example `{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}`). | text |  | `callProvider.configJson` | npm start / helm upgrade |
 | `GLOBAL_CALL_PROVIDER_SECRETS_JSON` | Secret JSON credentials object for GLOBAL_CALL_PROVIDER (for example `{"sharedSecret":"..."}`). | a secret |  | `callProvider.secretsJson` | npm start / helm upgrade |
 | `GLOBAL_TWILIO_AUTH_TOKEN_FILE` |  | text |  |  | npm start / helm upgrade |
-| `TWILIO_ACCOUNT_SID` |  | text |  |  | npm start / helm upgrade |
-| `TWILIO_AUTH_TOKEN` |  | a secret |  |  | npm start / helm upgrade |
+| `TWILIO_ACCOUNT_SID` | The Twilio account a new server sends SMS and makes calls with. | text |  |  | its page in the Admin Dashboard: `/admin/settings/call-and-sms` |
+| `TWILIO_AUTH_TOKEN` | The auth token of a new server's Twilio account. | a secret |  |  | its page in the Admin Dashboard: `/admin/settings/call-and-sms` |
 | `TWILIO_CA_BUNDLE` |  | text |  |  | npm start / helm upgrade |
-| `TWILIO_PHONE_NUMBER` |  | text |  |  | npm start / helm upgrade |
+| `TWILIO_PHONE_NUMBER` | The number a new server's SMS and calls come from. | text |  |  | its page in the Admin Dashboard: `/admin/settings/call-and-sms` |
 
 ## Email: the server's own email settings
 
@@ -768,15 +769,15 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET_FILE` |  | text |  |  | npm start / helm upgrade |
 | `GLOBAL_EMAIL_SMTP_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
 | `MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG` | The requests to a mail service's API (Amazon SES, SendGrid, Postmark, Mailgun, Resend, Microsoft Graph) one mail configuration has in flight at once in a server process. | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
-| `SENDGRID_API_KEY` |  | a secret |  |  | npm start / helm upgrade |
-| `SMTP_EMAIL` |  | text |  |  | npm start / helm upgrade |
-| `SMTP_FROM_EMAIL` |  | text |  |  | npm start / helm upgrade |
-| `SMTP_FROM_NAME` |  | text |  |  | npm start / helm upgrade |
-| `SMTP_HOST` |  | text |  |  | npm start / helm upgrade |
-| `SMTP_IS_SECURE` |  | true or false | `false` |  | npm start / helm upgrade |
-| `SMTP_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `SMTP_PORT` |  | text |  |  | npm start / helm upgrade |
-| `SMTP_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `SENDGRID_API_KEY` | The SendGrid API key a new server sends its own email with. | a secret |  |  | its page in the Admin Dashboard: `/admin/settings/smtp` |
+| `SMTP_EMAIL` | The address a new server's own email comes from, when SMTP_FROM_EMAIL is not set. | text |  |  | its page in the Admin Dashboard: `/admin/settings/smtp` |
+| `SMTP_FROM_EMAIL` | The address a new server's own email comes from. | text |  |  | its page in the Admin Dashboard: `/admin/settings/smtp` |
+| `SMTP_FROM_NAME` | The name a new server's own email comes from. | text |  |  | its page in the Admin Dashboard: `/admin/settings/smtp` |
+| `SMTP_HOST` | The mail server a new server sends its own email through. | text |  |  | its page in the Admin Dashboard: `/admin/settings/smtp` |
+| `SMTP_IS_SECURE` | Whether a new server sends its own email over an encrypted connection only. | true or false | `false` |  | its page in the Admin Dashboard: `/admin/settings/smtp` |
+| `SMTP_PASSWORD` | The password a new server signs in to its mail server with. | a secret |  |  | its page in the Admin Dashboard: `/admin/settings/smtp` |
+| `SMTP_PORT` | The port of a new server's mail server. | text |  |  | its page in the Admin Dashboard: `/admin/settings/smtp` |
+| `SMTP_USERNAME` | The user name a new server signs in to its mail server with. | a secret |  |  | its page in the Admin Dashboard: `/admin/settings/smtp` |
 
 ## Performance and ingest
 

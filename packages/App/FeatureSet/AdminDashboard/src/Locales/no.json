@@ -782,6 +782,7 @@
         "noValue": "Ingen",
         "valid": "Gyldig",
         "startingValue": "Verdien en ny server starter med. Når siden er lagret, har siden verdien den kjører med.",
+        "startingValueReadOnce": "Leses én gang, mens serveren er ny. Fra da av har siden verdien den kjører med.",
         "appliesLive": "Gjelder straks",
         "needsNpmStart": "Krever npm start",
         "needsHelmUpgrade": "Krever helm upgrade",

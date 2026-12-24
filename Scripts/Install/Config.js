@@ -468,8 +468,7 @@ const checkConfigFile = (argv, given, log) => {
  * of config.env, read as WithConfig.sh reads it, the line that sets it
  * last, or changed as an operator would by hand (EditConfig.js): its
  * comments and order stay. A name no part of OneUptime reads is refused,
- * with the one probably meant. A change applies once OneUptime starts with
- * it, which recreates the containers whose settings changed.
+ * with the one probably meant.
  */
 /*
  * config.env's text, or null once it has said why it could not be read
@@ -553,6 +552,31 @@ const servicesReadingOf = (change, settings, given) => {
   return servicesUsingOf(rendered.stdout, [change], settings);
 };
 
+/*
+ * When a change set made applies: once OneUptime starts with it. A setting
+ * that is only a starting value is changed on a page of the Admin Dashboard
+ * instead, once that page is saved, or as soon as the server has started
+ * once with it (startingValueOf and isReadOnce in the list, #20666).
+ */
+const appliesWhenOf = (change, settings, given) => {
+  const registry = readSettingRegistry();
+  const setting = (registry && registry.byName.get(change.key)) || {};
+  const page = setting.startingValueOf;
+
+  if (setting.isReadOnce) {
+    return `Only a new server reads it, once: on one that has started before, change it in the Admin Dashboard, at ${page}.`;
+  }
+
+  const services = servicesReadingOf(change, settings, given);
+  const one = services.length === 1;
+  const recreated =
+    services.length > 0
+      ? `the ${listedAll(services)} ${one ? "service" : "services"}, as ${one ? "it reads" : "they read"} it`
+      : "the containers whose settings changed";
+
+  return `It applies once OneUptime starts with it: run npm start, which recreates ${recreated}.${page ? ` Once it is saved in the Admin Dashboard, at ${page}, change it there.` : ""}`;
+};
+
 const setConfigSetting = (argv, given, log) => {
   const cwd = given.cwd || process.cwd();
   const name = argv[1];
@@ -605,17 +629,8 @@ const setConfigSetting = (argv, given, log) => {
     return 1;
   }
 
-  const services = servicesReadingOf(
-    { key: name, value: value },
-    readSettings(changed),
-    given,
-  );
-  const one = services.length === 1;
-
   log(
-    services.length > 0
-      ? `${name}=${value} in ${CONFIG_FILE}. It applies once OneUptime starts with it: run npm start, which recreates the ${listedAll(services)} ${one ? "service" : "services"}, as ${one ? "it reads" : "they read"} it.`
-      : `${name}=${value} in ${CONFIG_FILE}. It applies once OneUptime starts with it: run npm start, which recreates the containers whose settings changed.`,
+    `${name}=${value} in ${CONFIG_FILE}. ${appliesWhenOf({ key: name, value: value }, readSettings(changed), given)}`,
   );
   return 0;
 };
