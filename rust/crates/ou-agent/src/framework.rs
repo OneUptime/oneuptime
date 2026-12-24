@@ -7,7 +7,7 @@ use crate::otlp::OtlpExporter;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use ou_http_kit::trusting_process_roots;
+use ou_http_kit::with_process_roots;
 use reqwest::{redirect, Client, NoProxy, Proxy};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -168,7 +168,7 @@ pub fn is_redirect_refused_error(err: &reqwest::Error) -> bool {
 }
 
 /// Returns a `reqwest::ClientBuilder` trusting Mozilla's bundled web PKI roots,
-/// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::trusting_process_roots`), and the host OS
+/// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::with_process_roots`), and the host OS
 /// native CA store / `SSL_CERT_FILE` / `SSL_CERT_DIR` (`rustls_native_certs`),
 /// matching both Go `agents/InfrastructureAgent` and Node `--use-openssl-ca`.
 ///
@@ -190,7 +190,7 @@ pub(crate) fn agent_http_builder() -> reqwest::ClientBuilder {
         .iter()
         .filter_map(|der| reqwest::Certificate::from_der(der).ok())
         .fold(
-            trusting_process_roots(Client::builder()),
+            with_process_roots(Client::builder()),
             reqwest::ClientBuilder::add_root_certificate,
         )
         .http1_only()
