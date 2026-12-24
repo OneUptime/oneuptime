@@ -3,6 +3,8 @@
 
 use crate::logged::Logged;
 use futures::{SinkExt as _, StreamExt as _};
+use ou_cache::testing::{each_server_cache, ValkeyAway};
+use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_ingest::auth::{
     IoTDeviceCredential, MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState,
 };
@@ -17,6 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -44,17 +47,15 @@ enum Way {
     WebSocket,
 }
 
-/// One broker behind both ways in, and what it stores.
-struct Server {
-    broker: Arc<MqttBroker>,
+/// What the servers of an installation share: the keys, what is stored, and the cache.
+struct Installation {
+    state: TelemetryState,
     buffer: Arc<MemoryIngestBuffer>,
-    tcp: SocketAddr,
-    web: SocketAddr,
+    cache: Arc<dyn ServerCache>,
 }
 
-impl Server {
-    /// A client that asks for no keep-alive may be quiet for `quiet` over WebSocket.
-    async fn start(quiet: Duration) -> TestResult<Self> {
+impl Installation {
+    fn with(cache: Arc<dyn ServerCache>) -> Self {
         let (state, store, buffer, _, _) = TelemetryState::in_memory();
         for (id, project, (_, secret)) in [
             ("11111111-1111-4111-8111-111111111111", "proj-1", KEY),
@@ -73,7 +74,20 @@ impl Server {
             "pump-2",
             DEVICE.1,
         ));
-        let broker = MqttBroker::new(store, buffer.clone(), 8).with_idle_timeout(quiet);
+        Self {
+            state,
+            buffer,
+            cache,
+        }
+    }
+
+    /// One more server. A client that asks for no keep-alive may be quiet for `quiet` over
+    /// WebSocket.
+    async fn server(&self, quiet: Duration) -> TestResult<Server> {
+        let buffer = Arc::clone(&self.buffer);
+        let broker = MqttBroker::new(Arc::clone(&self.state.key_store), buffer.clone(), 8)
+            .with_cache(Arc::clone(&self.cache))
+            .with_idle_timeout(quiet);
         let broker = Arc::new(broker);
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let tcp = listener.local_addr()?;
@@ -82,16 +96,38 @@ impl Server {
             let (_running, stopped) = tokio::sync::oneshot::channel();
             serving.serve_tcp(listener, stopped).await
         });
-        let app = secondary::router_with_mqtt(state, Some(Arc::clone(&broker)));
+        let app = secondary::router_with_mqtt(self.state.clone(), Some(Arc::clone(&broker)));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let web = listener.local_addr()?;
         tokio::spawn(async move { axum::serve(listener, app).await });
-        Ok(Self {
+        Ok(Server {
             broker,
             buffer,
             tcp,
             web,
         })
+    }
+}
+
+/// One broker behind both ways in, and what it stores.
+struct Server {
+    broker: Arc<MqttBroker>,
+    buffer: Arc<MemoryIngestBuffer>,
+    tcp: SocketAddr,
+    web: SocketAddr,
+}
+
+impl Server {
+    /// The one server of an installation.
+    async fn start(quiet: Duration) -> TestResult<Self> {
+        let cache = Arc::new(LocalCacheBackend::new(100));
+        Installation::with(cache).server(quiet).await
+    }
+
+    /// Waits until `count` connections are left.
+    async fn has_connections(&self, count: usize) {
+        until(|| self.broker.active_connections() == count).await;
+        assert_eq!(self.broker.active_connections(), count);
     }
 
     async fn reach(&self, way: Way) -> TestResult<Client> {
@@ -162,6 +198,14 @@ impl Client {
         Ok(())
     }
 
+    /// Loses the connection, which ends with a reset.
+    fn is_cut(self) -> TestResult {
+        if let Self::Tcp(stream) = self {
+            stream.set_zero_linger()?;
+        }
+        Ok(())
+    }
+
     /// What the broker says to `packet`.
     async fn ask(&mut self, packet: &MqttPacket) -> TestResult<Option<MqttPacket>> {
         self.send(packet.encode()).await?;
@@ -170,16 +214,39 @@ impl Client {
 }
 
 /// `client_id` signs in, with a Last Will that says that the device of its name is offline.
-fn sign_in(client_id: &str, (username, password): Credentials, keep_alive: u16) -> MqttPacket {
+fn sign_in(client_id: &str, credentials: Credentials, keep_alive: u16) -> MqttPacket {
+    let mut sign_in = sign_in_with(
+        client_id,
+        credentials,
+        Some((client_id, "status", "offline")),
+    );
+    if let MqttPacket::Connect {
+        keep_alive: asked, ..
+    } = &mut sign_in
+    {
+        *asked = keep_alive;
+    }
+    sign_in
+}
+
+/// What a Last Will says: of which device, about what, and its payload.
+type Says<'a> = (&'a str, &'a str, &'a str);
+
+/// `client_id` signs in, with `will` as its Last Will.
+fn sign_in_with(
+    client_id: &str,
+    (username, password): Credentials,
+    will: Option<Says<'_>>,
+) -> MqttPacket {
     MqttPacket::Connect {
         client_id: client_id.to_string(),
         username: username.map(str::to_string),
         password: Some(password.as_bytes().to_vec()),
-        will: Some((
-            format!("oneuptime/plant/{client_id}/status"),
-            b"offline".to_vec(),
-        )),
-        keep_alive,
+        will: will.map(|(device, about, payload)| {
+            let topic = format!("oneuptime/plant/{device}/{about}");
+            (topic, payload.as_bytes().to_vec())
+        }),
+        keep_alive: 60,
     }
 }
 
@@ -217,10 +284,7 @@ async fn a_device_whose_connection_is_cut_is_offline_at_once() -> TestResult {
     assert_eq!(device.ask(&online).await?, Some(TAKEN));
     assert_eq!(server.ups("pump-1"), [1.0]);
 
-    // Closed so, the connection ends with a reset.
-    if let Client::Tcp(stream) = device {
-        stream.set_zero_linger()?;
-    }
+    device.is_cut()?;
     until(|| server.ups("pump-1").len() > 1).await;
     assert_eq!(server.ups("pump-1"), [1.0, 0.0]);
     Ok(())
@@ -247,30 +311,171 @@ async fn what_a_device_sent_counts_when_no_answer_reaches_it_any_more() -> TestR
 }
 
 /// The server may not know yet that a device has lost its connection. Once the device is back, the
-/// Last Will of the session it lost must not be the last that is said of it.
+/// session it lost ends, and does not say any more that it is offline. When the device comes back
+/// without a Last Will of its own, the older one says it, before anything new is said.
 #[tokio::test]
 async fn a_device_that_comes_back_ends_its_older_session_first() -> TestResult {
+    let offline = ("pump-1", "status", "offline");
     for (lost, back) in [
         (Way::Tcp, Way::Tcp),
         (Way::Tcp, Way::WebSocket),
         (Way::WebSocket, Way::Tcp),
         (Way::WebSocket, Way::WebSocket),
     ] {
-        let server = Server::start(LONG).await?;
-        let sign_in = sign_in("pump-1", KEY, 60);
-        let online = publish("pump-1", "status", "online");
-        let mut older = server.reach(lost).await?;
-        assert_eq!(older.ask(&sign_in).await?, Some(ACCEPTED));
-        assert_eq!(older.ask(&online).await?, Some(TAKEN));
+        for (will, ended_with) in [(Some(offline), vec![1.0]), (None, vec![1.0, 0.0])] {
+            let server = Server::start(LONG).await?;
+            let sign_in = |will| sign_in_with("pump-1", KEY, will);
+            let online = publish("pump-1", "status", "online");
+            let mut older = server.reach(lost).await?;
+            assert_eq!(older.ask(&sign_in(Some(offline))).await?, Some(ACCEPTED));
+            assert_eq!(older.ask(&online).await?, Some(TAKEN));
 
-        let mut newer = server.reach(back).await?;
-        assert_eq!(newer.ask(&sign_in).await?, Some(ACCEPTED));
-        assert_eq!(server.ups("pump-1"), [1.0, 0.0], "{lost:?} {back:?}");
-        assert_eq!(newer.ask(&online).await?, Some(TAKEN));
-        assert_eq!(older.answer().await?, None, "{lost:?} {back:?}");
-        assert_eq!(newer.ask(&online).await?, Some(TAKEN));
-        assert_eq!(server.ups("pump-1"), [1.0, 0.0, 1.0, 1.0]);
+            let mut newer = server.reach(back).await?;
+            assert_eq!(newer.ask(&sign_in(will)).await?, Some(ACCEPTED));
+            assert_eq!(server.ups("pump-1"), ended_with, "{lost:?} {back:?}");
+            assert_eq!(newer.ask(&online).await?, Some(TAKEN));
+            assert_eq!(older.answer().await?, None, "{lost:?} {back:?}");
+            assert_eq!(newer.ask(&online).await?, Some(TAKEN));
+            assert_eq!(server.ups("pump-1"), [ended_with, vec![1.0; 2]].concat());
+        }
     }
+    Ok(())
+}
+
+/// The server can learn late that a device has lost its connection. A device that is back by then
+/// is not offline, whichever server it came back to, and whatever client id it has now.
+#[tokio::test]
+async fn a_device_that_is_back_is_not_offline_for_the_session_it_lost() -> TestResult {
+    for cache in each_server_cache().await? {
+        let installation = Installation::with(cache);
+        let one = installation.server(LONG).await?;
+        let another = installation.server(LONG).await?;
+        for (back_at, client_id, left) in [
+            (&another, "pump", 0),
+            (&another, "pump-again", 0),
+            (&one, "pump-again", 1),
+        ] {
+            // Of the servers' Valkey, whose tests run side by side, no other has this one.
+            let device = Uuid::new_v4().to_string();
+            let offline = Some((device.as_str(), "status", "offline"));
+            let mut lost = one.reach(Way::Tcp).await?;
+            let answer = lost.ask(&sign_in_with("pump", KEY, offline)).await?;
+            assert_eq!(answer, Some(ACCEPTED));
+            let mut back = back_at.reach(Way::Tcp).await?;
+            let answer = back.ask(&sign_in_with(client_id, KEY, offline)).await?;
+            assert_eq!(answer, Some(ACCEPTED));
+
+            lost.is_cut()?;
+            one.has_connections(left).await;
+            assert!(one.ups(&device).is_empty(), "{client_id}");
+            // The session that it has now says when it is gone.
+            back.is_cut()?;
+            back_at.has_connections(0).await;
+            assert_eq!(one.ups(&device), [0.0], "{client_id}");
+        }
+    }
+    Ok(())
+}
+
+/// A Last Will is left out only while a newer session would say that the device is offline.
+#[tokio::test]
+async fn a_last_will_is_taken_when_no_newer_session_would_say_it() -> TestResult {
+    let offline = ("pump-1", "status", "offline");
+    let valkey = || Arc::new(LocalCacheBackend::new(100)) as Arc<dyn ServerCache>;
+    let goodbye = MqttPacket::Disconnect;
+    let ping = MqttPacket::PingReq;
+    for (case, cache, credentials, will, older_says, newer_says) in [
+        (
+            "both are there, and the older one was heard since",
+            valkey(),
+            KEY,
+            Some(offline),
+            Some(ping),
+            None,
+        ),
+        (
+            "the newer one said goodbye",
+            valkey(),
+            KEY,
+            Some(offline),
+            None,
+            Some(goodbye),
+        ),
+        ("it has no Last Will", valkey(), KEY, None, None, None),
+        (
+            "it says something else",
+            valkey(),
+            KEY,
+            Some(("pump-1", "metrics/lost", "1")),
+            None,
+            None,
+        ),
+        (
+            "it speaks of another device",
+            valkey(),
+            KEY,
+            Some(("pump-3", "status", "offline")),
+            None,
+            None,
+        ),
+        (
+            "it may not speak of this one",
+            valkey(),
+            DEVICE,
+            Some(offline),
+            None,
+            None,
+        ),
+        (
+            "it is of another project",
+            valkey(),
+            KEY_OF_ANOTHER_PROJECT,
+            Some(offline),
+            None,
+            None,
+        ),
+        (
+            "Valkey does not answer",
+            Arc::new(ValkeyAway),
+            KEY,
+            Some(offline),
+            None,
+            None,
+        ),
+    ] {
+        let server = Installation::with(cache).server(LONG).await?;
+        let mut older = server.reach(Way::Tcp).await?;
+        let sign_in = sign_in("pump-1", KEY, 60);
+        assert_eq!(older.ask(&sign_in).await?, Some(ACCEPTED), "{case}");
+        let mut newer = server.reach(Way::Tcp).await?;
+        let sign_in = sign_in_with("pump-1-again", credentials, will);
+        assert_eq!(newer.ask(&sign_in).await?, Some(ACCEPTED), "{case}");
+        if let Some(ping) = older_says {
+            assert_eq!(older.ask(&ping).await?, Some(MqttPacket::PingResp));
+        }
+        if let Some(goodbye) = newer_says {
+            assert_eq!(newer.ask(&goodbye).await?, None);
+            server.has_connections(1).await;
+        }
+        older.is_cut()?;
+        until(|| !server.ups("pump-1").is_empty()).await;
+        assert_eq!(server.ups("pump-1"), [0.0], "{case}");
+    }
+    Ok(())
+}
+
+/// A Last Will comes when its device is gone, so it is no sign that the device is up.
+#[tokio::test]
+async fn a_last_will_is_no_sign_of_life() -> TestResult {
+    let server = Server::start(LONG).await?;
+    let mut device = server.reach(Way::Tcp).await?;
+    let sign_in = sign_in_with("pump-1", KEY, Some(("pump-1", "metrics/lost", "1")));
+    assert_eq!(device.ask(&sign_in).await?, Some(ACCEPTED));
+    device.is_cut()?;
+    server.has_connections(0).await;
+    let rows = server.rows("pump-1");
+    let names: Vec<&Value> = rows.iter().map(|row| &row["name"]).collect();
+    assert_eq!(names, ["lost"]);
     Ok(())
 }
 
@@ -300,7 +505,7 @@ async fn a_client_ends_no_session_that_is_not_its_own() -> TestResult {
     assert!(server.ups("pump-1").is_empty());
 
     let mut gateway = server.reach(Way::Tcp).await?;
-    let sign_in = sign_in("pump-1", KEY, 60);
+    let sign_in = sign_in_with("pump-1", KEY, None);
     assert_eq!(gateway.ask(&sign_in).await?, Some(ACCEPTED));
     let [key, another_project, device, ..] = &mut open[..] else {
         return Err("five sessions".into());
