@@ -11,6 +11,7 @@ use crate::caller::{
     thrown, thrown_error, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
+use crate::pg_license::{seat_refusal, PgLicenseStore};
 use crate::scim::{
     bad_token_request, callers_project, generate_scim_client_secret, hash_scim_bearer_token,
     hyphenated_uuid, is_stored_bearer_hash, merge_scim_user_attributes, parse_oauth_token_params,
@@ -43,6 +44,9 @@ use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
     OnCreate, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
 };
+use ou_domain_core::account_emails::{
+    EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY,
+};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -63,6 +67,18 @@ pub const PROJECT_AUTO_PROVISION_DISABLED: &str = "Auto-provisioning is disabled
 /// Node's refusal when `autoDeprovisionUsers` is disabled on a Project SCIM connection.
 pub const PROJECT_AUTO_DEPROVISION_DISABLED: &str =
     "Auto-deprovisioning is disabled for this project";
+
+/// SCIM's change of a person's address, which names the organization's identity provider as who
+/// made it: the email to the address they had says so.
+pub(crate) fn scim_email_update_by(id: Uuid, email: &str) -> UpdateBy {
+    let change = Map::from_iter([("email".to_string(), Value::String(email.to_string()))]);
+    let mut update = UpdateBy::by_id(id, change, InteractionProps::root());
+    update.misc_data_props.insert(
+        EMAIL_ADDRESS_CHANGED_BY_KEY.to_string(),
+        Value::String(EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER.to_string()),
+    );
+    update
+}
 
 /// Node's refusal when `autoProvisionUsers` is disabled on a Status Page SCIM connection.
 pub const STATUS_PAGE_AUTO_PROVISION_DISABLED: &str =
@@ -719,32 +735,18 @@ impl PgScimStore {
         Ok(())
     }
 
-    /// Enforces self-hosted Enterprise license `userLimit` before creating a new `"User"` (`#14489` #7).
+    /// Refuses one more account where the license has no seat left for it, counted as sign-up,
+    /// invitations and single sign-on count them (`UserService.onBeforeCreate`): the people of
+    /// this server, and those the servers it shares the license with reported.
     pub(crate) async fn assert_enterprise_user_limit(
         &self,
         license: &LicenseProvider,
     ) -> Result<(), ScimFailure> {
-        if self.is_billing_enabled {
-            return Ok(());
-        }
-        let user_limit = license
-            .get_snapshot(Utc::now())
+        let store = PgLicenseStore::new(self.pool.clone());
+        let refusal = seat_refusal(&store, license, self.is_billing_enabled)
             .await
-            .user_limit
-            .filter(|&l| l > 0);
-        if let Some(limit) = user_limit {
-            let active_users: i64 =
-                sqlx::query_scalar(r#"SELECT COUNT(*) FROM "User" WHERE "deletedAt" IS NULL"#)
-                    .fetch_one(&self.pool)
-                    .await
-                    .map_err(db_fail)?;
-            if active_users >= limit as i64 {
-                return Err(ScimFailure::bad_request(&format!(
-                    "Enterprise license user limit ({limit}) has been reached."
-                )));
-            }
-        }
-        Ok(())
+            .map_err(db_fail)?;
+        refusal.map_or(Ok(()), |words| Err(ScimFailure::bad_request(&words)))
     }
 
     /// Best-effort insert into `"ProjectSCIMLog"` or `"StatusPageSCIMLog"` (`SCIMLogger.ts`).
@@ -1087,17 +1089,9 @@ impl PgScimStore {
             if lowered != user.email {
                 // With the hooks of every write of it: a link already mailed to the old address
                 // works no more, and the old address is told (`StatusPagePrivateUserService`).
-                let change =
-                    Map::from_iter([("email".to_string(), Value::String(lowered.clone()))]);
-                let root = InteractionProps::root();
+                let update = scim_email_update_by(user_id, &lowered);
                 self.service
-                    .update_one_by_id(
-                        table("StatusPagePrivateUser")?,
-                        user_id,
-                        change,
-                        None,
-                        &root,
-                    )
+                    .update_by(table("StatusPagePrivateUser")?, update)
                     .await
                     .map_err(write_fail)?;
             }

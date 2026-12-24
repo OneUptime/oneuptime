@@ -292,6 +292,8 @@ pub struct PgBillingApiState {
     pub semaphore: Arc<Semaphore>,
     /// Configured subscription plans from `SUBSCRIPTION_PLAN_*`.
     pub plans: SubscriptionPlans,
+    /// Stripe environment and metered price settings (`IS_TEST_ENVIRONMENT`, `WATCHED_TABLE_STRIPE_PRICE_ID`).
+    pub billing_settings: BillingSettings,
     /// Transactional billing mailer (`Invoice.hbs`).
     pub mailer: Option<Arc<dyn BillingMailer>>,
     /// Background marketing event sink (`BillingMarketingEvents`).
@@ -326,6 +328,7 @@ impl PgBillingApiState {
             cache: None,
             semaphore: Arc::new(Semaphore::in_process()),
             plans: SubscriptionPlans::default(),
+            billing_settings: BillingSettings::default(),
             mailer: None,
             marketing_events: Arc::new(LoggingMarketingEventSink),
             dashboard_url: String::new(),
@@ -355,6 +358,12 @@ impl PgBillingApiState {
     /// Attaches configured [`SubscriptionPlans`].
     pub fn with_plans(mut self, plans: SubscriptionPlans) -> Self {
         self.plans = plans;
+        self
+    }
+
+    /// Attaches [`BillingSettings`] (Stripe test mode & metered plan price IDs).
+    pub fn with_billing_settings(mut self, billing_settings: BillingSettings) -> Self {
+        self.billing_settings = billing_settings;
         self
     }
 
@@ -613,7 +622,7 @@ async fn finish_settled_invoice_payment(
             project_id,
             provider,
             &state.plans,
-            &BillingSettings::default(),
+            &state.billing_settings,
             &state.semaphore,
             now,
         )

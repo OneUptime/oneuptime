@@ -1,19 +1,18 @@
 //! PostgreSQL/ClickHouse governance store and audit log export runner.
 
+use super::branding_help::ShownBranding;
 use super::routes::parse_ch_datetime;
+use super::settings_cache::SettingsCache;
 use super::*;
 use crate::admin_health_clickhouse::DEFAULT_CLICKHOUSE_CLUSTER_NAME;
 use crate::audit_export::{
     decrypt_json_secrets, deliver_audit_export_batch_with_retries, export_backoff_minutes,
     format_export_record,
 };
+use crate::background_read::BackgroundRead;
 use crate::governance::{
-    BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS, AUDIT_LOG_FAILING_ALERT_MINS,
-    AUDIT_LOG_OBJECT_FLUSH_AGE_SECS, AUDIT_LOG_RETENTION_ALERT_HOURS,
-};
-use crate::help_and_support::{
-    build_help_and_support_answer, read_help_and_support_seed, to_seeded_help_and_support_json,
-    HelpAndSupportAnswerJson,
+    AUDIT_LOG_EXPORT_SETTLE_SECS, AUDIT_LOG_FAILING_ALERT_MINS, AUDIT_LOG_OBJECT_FLUSH_AGE_SECS,
+    AUDIT_LOG_RETENTION_ALERT_HOURS,
 };
 use crate::pg_billing::BillingMailer;
 use crate::session_length_change::{past_length_conditions, LIVE_SESSIONS_SQL};
@@ -57,8 +56,10 @@ pub struct PgGovernanceStore {
     pub(super) pool: PgPool,
     pub(super) clickhouse: ClickHouseClient,
     cache: Option<Arc<dyn CacheBackend>>,
-    branding_cache: RwLock<Option<BrandingSettings>>,
-    help_cache: RwLock<Option<serde_json::Value>>,
+    pub(super) branding_cache: RwLock<SettingsCache<Arc<ShownBranding>>>,
+    pub(super) branding_read: BackgroundRead,
+    pub(super) help_cache: RwLock<SettingsCache<Option<serde_json::Value>>>,
+    pub(super) license: RwLock<Option<Arc<LicenseProvider>>>,
     pub(super) ssrf_policy: RwLock<SsrfPolicy>,
     backup_env: RwLock<EnvSource>,
     mailer: RwLock<Option<Arc<dyn BillingMailer>>>,
@@ -68,8 +69,11 @@ impl fmt::Debug for PgGovernanceStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PgGovernanceStore")
             .field("has_cache", &self.cache.is_some())
-            .field("has_branding_cache", &self.branding_cache.read().is_some())
-            .field("has_help_cache", &self.help_cache.read().is_some())
+            .field(
+                "has_branding_cache",
+                &self.branding_cache.read().last().is_some(),
+            )
+            .field("has_help_cache", &self.help_cache.read().last().is_some())
             .finish_non_exhaustive()
     }
 }
@@ -111,15 +115,6 @@ fn non_empty_or(value: Option<String>, default: &str) -> String {
         _ => default.to_string(),
     }
 }
-
-type BrandingRow = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<DateTime<Utc>>,
-);
 
 // ============================================================================
 // Audit log export runs (Node's `ee/Server/AuditLogExport/AuditLogExporter.ts` and
@@ -549,8 +544,10 @@ impl PgGovernanceStore {
             pool,
             clickhouse,
             cache,
-            branding_cache: RwLock::new(None),
-            help_cache: RwLock::new(None),
+            branding_cache: RwLock::new(SettingsCache::default()),
+            branding_read: BackgroundRead::default(),
+            help_cache: RwLock::new(SettingsCache::default()),
+            license: RwLock::new(None),
             ssrf_policy: RwLock::new(SsrfPolicy::default()),
             backup_env: RwLock::new(EnvSource::from_process_env().unwrap_or_default()),
             mailer: RwLock::new(None),
@@ -624,14 +621,9 @@ impl PgGovernanceStore {
         self.ssrf_policy.read().clone()
     }
 
-    /// What this installation calls the product: OneUptime, or the name a white label gives it
-    /// (`ProductBrandingText.getProductName`).
-    pub(crate) fn product_name(&self) -> String {
-        self.cached_branding()
-            .and_then(|branding| branding.product_name)
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "OneUptime".to_string())
+    /// Attaches the Enterprise [`LicenseProvider`] used to gate white-label product names.
+    pub fn set_license_provider(&self, license: Arc<LicenseProvider>) {
+        *self.license.write() = Some(license);
     }
 
     /// The secrets credentials are encrypted with: this installation's, and the one before it.
@@ -642,182 +634,6 @@ impl PgGovernanceStore {
             .unwrap_or_else(|| "secret".to_string());
         let previous = env.previous_encryption_secret();
         (current, previous)
-    }
-
-    /// Reads white-label branding columns from zero `"GlobalConfig"` row and refreshes cache.
-    pub async fn load_branding(&self) -> Result<BrandingSettings, sqlx::Error> {
-        let row: Option<BrandingRow> = sqlx::query_as(
-            r#"SELECT "brandingProductName", "brandingWebsiteUrl", "brandingLogo",
-                      "brandingDarkLogo", "brandingFavicon", "brandingUpdatedAt"
-               FROM "GlobalConfig"
-               WHERE _id = $1 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(Uuid::nil())
-        .fetch_optional(&self.pool)
-        .await?;
-        let settings = match row {
-            Some((name, website_url, logo, dark_logo, favicon, updated_at)) => BrandingSettings {
-                product_name: name,
-                website_url,
-                logo_data_url: logo,
-                dark_logo_data_url: dark_logo,
-                favicon_data_url: favicon,
-                updated_at,
-            },
-            None => BrandingSettings::default(),
-        };
-        *self.branding_cache.write() = Some(settings.clone());
-        Ok(settings)
-    }
-
-    /// Writes validated white-label branding columns to zero `"GlobalConfig"` row and updates cache.
-    pub async fn save_branding(&self, settings: &BrandingSettings) -> Result<(), sqlx::Error> {
-        let updated_at = settings.updated_at.unwrap_or_else(Utc::now);
-        sqlx::query(
-            r#"UPDATE "GlobalConfig"
-               SET "brandingProductName" = $2,
-                   "brandingWebsiteUrl" = $3,
-                   "brandingLogo" = $4,
-                   "brandingDarkLogo" = $5,
-                   "brandingFavicon" = $6,
-                   "brandingUpdatedAt" = $7,
-                   "updatedAt" = NOW()
-               WHERE _id = $1"#,
-        )
-        .bind(Uuid::nil())
-        .bind(&settings.product_name)
-        .bind(&settings.website_url)
-        .bind(&settings.logo_data_url)
-        .bind(&settings.dark_logo_data_url)
-        .bind(&settings.favicon_data_url)
-        .bind(updated_at)
-        .execute(&self.pool)
-        .await?;
-        let mut stored = settings.clone();
-        stored.updated_at = Some(updated_at);
-        *self.branding_cache.write() = Some(stored);
-        Ok(())
-    }
-
-    /// Returns the last loaded branding settings from cache.
-    pub fn cached_branding(&self) -> Option<BrandingSettings> {
-        self.branding_cache.read().clone()
-    }
-
-    /// Reads `"GlobalConfig"."helpAndSupport"` jsonb and updates the in-process cache.
-    pub async fn load_help_and_support(&self) -> Result<Option<serde_json::Value>, sqlx::Error> {
-        if let Some(cached) = self.help_cache.read().clone() {
-            return Ok(Some(cached));
-        }
-        let val = self.load_help_and_support_fresh().await?;
-        if let Some(ref v) = val {
-            *self.help_cache.write() = Some(v.clone());
-        }
-        Ok(val)
-    }
-
-    /// Reads `"GlobalConfig"."helpAndSupport"` directly from PostgreSQL (bypassing cache).
-    pub async fn load_help_and_support_fresh(
-        &self,
-    ) -> Result<Option<serde_json::Value>, sqlx::Error> {
-        sqlx::query_scalar::<_, Option<serde_json::Value>>(
-            r#"SELECT "helpAndSupport"
-               FROM "GlobalConfig"
-               WHERE _id = $1 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(Uuid::nil())
-        .fetch_optional(&self.pool)
-        .await
-        .map(Option::flatten)
-    }
-
-    /// Saves `"GlobalConfig"."helpAndSupport"` jsonb and refreshes cache.
-    pub async fn save_help_and_support(
-        &self,
-        settings: &serde_json::Value,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            r#"UPDATE "GlobalConfig"
-               SET "helpAndSupport" = $2, "updatedAt" = NOW()
-               WHERE _id = $1"#,
-        )
-        .bind(Uuid::nil())
-        .bind(settings)
-        .execute(&self.pool)
-        .await?;
-        *self.help_cache.write() = Some(settings.clone());
-        Ok(())
-    }
-
-    /// Seeds `"GlobalConfig"."helpAndSupport"` from `HELP_AND_SUPPORT_*` environment variables
-    /// on first boot when the column is still `NULL`, returning `true` if a row was seeded.
-    pub async fn seed_help_and_support_from_env(
-        &self,
-        env: &EnvSource,
-    ) -> Result<bool, sqlx::Error> {
-        let seed = read_help_and_support_seed(env);
-        let Some(seeded_json) = to_seeded_help_and_support_json(&seed) else {
-            return Ok(false);
-        };
-        let res = sqlx::query(
-            r#"UPDATE "GlobalConfig"
-               SET "helpAndSupport" = $2, "updatedAt" = NOW()
-               WHERE _id = $1 AND "helpAndSupport" IS NULL"#,
-        )
-        .bind(Uuid::nil())
-        .bind(&seeded_json)
-        .execute(&self.pool)
-        .await?;
-        if res.rows_affected() > 0 {
-            *self.help_cache.write() = Some(seeded_json);
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    /// Loads fresh `"GlobalConfig"` fields and builds Node's `HelpAndSupportAnswerJSON`.
-    pub async fn build_help_and_support_answer(
-        &self,
-        is_one_uptime_cloud: bool,
-        is_product_renamed: bool,
-    ) -> Result<HelpAndSupportAnswerJson, sqlx::Error> {
-        type HelpRow = (
-            Option<Value>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let row: Option<HelpRow> = sqlx::query_as(
-            r#"SELECT "helpAndSupport", "adminNotificationEmail", "smtpHost", "smtpFromEmail"
-               FROM "GlobalConfig"
-               WHERE _id = $1 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(Uuid::nil())
-        .fetch_optional(&self.pool)
-        .await?;
-        let (stored, admin_email, smtp_host, smtp_from) = row.unwrap_or((None, None, None, None));
-        let env = self.backup_env();
-        let has_db_smtp = smtp_host.as_deref().is_some_and(|s| !s.trim().is_empty())
-            && smtp_from.as_deref().is_some_and(|s| !s.trim().is_empty());
-        let has_env_smtp = env.get_non_empty("GLOBAL_EMAIL_SMTP_HOST").is_some()
-            && env.get_non_empty("GLOBAL_EMAIL_FROM_EMAIL").is_some();
-        let can_send_email = has_db_smtp || has_env_smtp;
-        Ok(build_help_and_support_answer(
-            stored.as_ref(),
-            is_one_uptime_cloud,
-            admin_email,
-            can_send_email,
-            is_product_renamed,
-            &env,
-        ))
-    }
-
-    /// Clears the cached help-and-support settings.
-    pub fn forget_help_and_support(&self) {
-        *self.help_cache.write() = None;
     }
 
     /// Evaluates team compliance strictly scoped by `(team_id, project_id)` using Node's
@@ -1263,7 +1079,8 @@ impl PgGovernanceStore {
             "SELECT _id, createdAt, projectId, action, resourceType, resourceId, resourceName, \
              rootResourceType, rootResourceId, userId, userName, userEmail, userType, \
              apiKeyId, apiKeyName, mcpOAuthGrantId, mcpClientName, workflowId, workflowName, \
-             changes \
+             workflowRunAs, workflowRunAsCustomRoleName, workflowRunAsGiverUserId, \
+             workflowRunAsGiverApiKeyId, workflowRunAsGiverName, changes \
              FROM {AUDIT_LOG_CH_TABLE} WHERE {} ORDER BY createdAt ASC, _id ASC LIMIT {limit}",
             where_parts.join(" AND ")
         );

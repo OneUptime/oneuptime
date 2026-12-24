@@ -1,6 +1,7 @@
 //! Cached enterprise license provider, seat arithmetic, rate limiting, and enforcement helpers.
 
 use super::*;
+use crate::background_read::BackgroundRead;
 use async_trait::async_trait;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
@@ -90,6 +91,7 @@ pub struct LicenseProvider {
     is_billing_enabled: AtomicBool,
     marketplace_override: RwLock<Option<LicenseSnapshot>>,
     cache: RwLock<LicenseProviderCache>,
+    background_read: BackgroundRead,
 }
 
 impl fmt::Debug for LicenseProvider {
@@ -113,6 +115,7 @@ impl LicenseProvider {
             is_billing_enabled: AtomicBool::new(false),
             marketplace_override: RwLock::new(None),
             cache: RwLock::new(LicenseProviderCache::default()),
+            background_read: BackgroundRead::default(),
         }
     }
 
@@ -204,9 +207,21 @@ impl LicenseProvider {
             }
         }
 
-        let inputs_opt = self.cache.read().inputs.clone();
-        let token_snap = match inputs_opt {
-            Some(ref inputs) => classify_license(inputs, &self.key_ring, now),
+        let inputs = self.cache.read().inputs.clone();
+        let effective = self.classify(inputs.as_ref(), now);
+
+        let mut guard = self.cache.write();
+        if seq >= guard.invalidated_through_sequence {
+            guard.snapshot = Some(effective.clone());
+        }
+        effective
+    }
+
+    /// What `inputs` entitle this installation to at `now`: the better of the license token's
+    /// terms and its cloud marketplace's (`LicenseInputsUtil.classifyWithMarketplace`).
+    fn classify(&self, inputs: Option<&LicenseInputs>, now: DateTime<Utc>) -> LicenseSnapshot {
+        let token = match inputs {
+            Some(inputs) => classify_license(inputs, &self.key_ring, now),
             None => LicenseSnapshot {
                 status: LicenseStatus::Missing,
                 verification: LicenseVerification::None,
@@ -220,25 +235,18 @@ impl LicenseProvider {
                 grace_ends_at: None,
                 can_be_white_labelled: false,
                 environment: None,
-                valid_until_ms: now_ms + LICENSE_SNAPSHOT_REUSE_MS,
+                valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
             },
         };
-
         let marketplace = self
             .marketplace_override
             .read()
             .clone()
             .or_else(|| self.loader.marketplace_snapshot(now));
-        let effective = match marketplace {
-            Some(mkt) => pick_better_license(token_snap, mkt),
-            None => token_snap,
-        };
-
-        let mut guard = self.cache.write();
-        if seq >= guard.invalidated_through_sequence {
-            guard.snapshot = Some(effective.clone());
+        match marketplace {
+            Some(marketplace) => pick_better_license(token, marketplace),
+            None => token,
         }
-        effective
     }
 
     /// Runtime fail-open feature check.
@@ -266,6 +274,41 @@ impl LicenseProvider {
         self.get_snapshot(now)
             .await
             .is_white_label_allowed(is_billing_enabled)
+    }
+
+    /// Whether the license held right now allows custom branding, for a page or an email that waits
+    /// for no database (`isWhiteLabelAllowed` on `getCachedClassification`): no until the license
+    /// is first read. Once what was read is old, it is read again in the background.
+    pub fn is_white_label_allowed_cached(
+        self: &Arc<Self>,
+        is_billing_enabled: bool,
+        now: DateTime<Utc>,
+    ) -> bool {
+        if is_billing_enabled {
+            return false;
+        }
+        let now_ms = now.timestamp_millis();
+        let (is_due, snapshot, inputs) = {
+            let held = self.cache.read();
+            let snapshot = held.snapshot.as_ref();
+            (
+                now_ms - held.inputs_loaded_at_ms >= LICENSE_INPUTS_CACHE_TTL_MS
+                    && now_ms >= held.next_retry_at_ms,
+                snapshot
+                    .filter(|snapshot| now_ms < snapshot.valid_until_ms)
+                    .cloned(),
+                held.inputs.clone(),
+            )
+        };
+        if is_due {
+            let provider = Arc::clone(self);
+            self.background_read.start(async move {
+                provider.get_snapshot(now).await;
+            });
+        }
+        snapshot
+            .or_else(|| inputs.map(|inputs| self.classify(Some(&inputs), now)))
+            .is_some_and(|license| license.is_white_label_allowed(is_billing_enabled))
     }
 }
 

@@ -20,6 +20,7 @@ pub mod admin_health;
 pub mod admin_health_clickhouse;
 pub mod admin_query_console;
 pub mod audit_export;
+mod background_read;
 pub mod backup_api;
 pub mod backup_catalog;
 pub mod backup_clickhouse;

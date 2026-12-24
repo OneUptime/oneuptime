@@ -431,6 +431,26 @@ impl EnterpriseJobExecutor {
         now: DateTime<Utc>,
     ) -> Result<(u64, String), HandlerError> {
         match spec.name {
+            "EnterpriseLicense:ReportUserCount" => {
+                let outcome =
+                    run_report_user_count(license_store, &self.ctx.license, &self.ctx.env, now)
+                        .await
+                        .map_err(job_err)?;
+                Ok((
+                    u64::from(outcome.reported),
+                    format!(
+                        "user count report: reported={}, local_users={}",
+                        outcome.reported, outcome.local_user_count
+                    ),
+                ))
+            }
+            _ if !is_billing_enabled(&self.ctx.env) => {
+                tracing::debug!("{} Billing is not enabled. Skipping job.", spec.name);
+                Ok((
+                    0,
+                    "billing is not enabled; skipped cloud license job".to_string(),
+                ))
+            }
             "EnterpriseLicense:ReconcileInstanceUsage" => {
                 let ids = license_store.list_license_ids().await.map_err(job_err)?;
                 let mut reconciled = 0u64;
@@ -444,19 +464,6 @@ impl EnterpriseJobExecutor {
                 Ok((
                     reconciled,
                     format!("reconciled {reconciled} enterprise license(s)"),
-                ))
-            }
-            "EnterpriseLicense:ReportUserCount" => {
-                let outcome =
-                    run_report_user_count(license_store, &self.ctx.license, &self.ctx.env, now)
-                        .await
-                        .map_err(job_err)?;
-                Ok((
-                    u64::from(outcome.reported),
-                    format!(
-                        "user count report: reported={}, local_users={}",
-                        outcome.reported, outcome.local_user_count
-                    ),
                 ))
             }
             "EnterpriseLicense:SendCustomerLicenseEmails" => {
@@ -558,6 +565,14 @@ impl EnterpriseJobExecutor {
                 }
             }
             _ => {
+                if !is_billing_enabled(&self.ctx.env) {
+                    tracing::debug!("{} Billing is not enabled. Skipping job.", spec.name);
+                    return Ok((
+                        0,
+                        "billing is not enabled: no team is billed through Vercel Marketplace here"
+                            .to_string(),
+                    ));
+                }
                 if VercelClient::from_env(&self.ctx.env).is_none() {
                     tracing::debug!(
                         "{} Vercel Marketplace is not set up. Skipping job.",
@@ -627,7 +642,7 @@ impl EnterpriseJobExecutor {
                 };
                 let count = billing_store
                     .report_active_monitor_usage_with_provider(
-                        Some(project_id),
+                        project_id,
                         &billing_service,
                         &payg,
                         now,
@@ -652,6 +667,7 @@ impl EnterpriseJobExecutor {
                         now,
                         false,
                         tuning,
+                        &ctx.deadline,
                     )
                     .await
                     .map_err(job_err)?;
@@ -661,19 +677,26 @@ impl EnterpriseJobExecutor {
                 )
             }
             "PaymentProvider:CheckSubscriptionStatus" => {
-                let count = billing_store
-                    .check_subscription_statuses_with_pass(
-                        self.ctx.billing_provider.as_deref(),
-                        self.ctx.cache.as_deref(),
-                        now,
-                        false,
+                if !is_billing_enabled(&self.ctx.env) {
+                    (
+                        0,
+                        "billing disabled; skipped subscription status check".to_string(),
                     )
-                    .await
-                    .map_err(job_err)?;
-                (
-                    count,
-                    format!("reconciled {count} subscription/trial status(es)"),
-                )
+                } else {
+                    let count = billing_store
+                        .check_subscription_statuses_with_pass(
+                            self.ctx.billing_provider.as_deref(),
+                            self.ctx.cache.as_deref(),
+                            now,
+                            false,
+                        )
+                        .await
+                        .map_err(job_err)?;
+                    (
+                        count,
+                        format!("reconciled {count} subscription/trial status(es)"),
+                    )
+                }
             }
             "PaymentProvider:PopulatePlanNameInProject" => {
                 if !billing_service.is_billing_enabled() {
@@ -690,28 +713,42 @@ impl EnterpriseJobExecutor {
                 }
             }
             "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue" => {
-                let count = billing_store
-                    .send_overdue_subscription_emails(
-                        self.ctx.billing_mailer.as_deref(),
-                        &self.ctx.dashboard_url,
+                if !is_billing_enabled(&self.ctx.env) {
+                    (
+                        0,
+                        "billing disabled; skipped overdue subscription emails".to_string(),
                     )
-                    .await
-                    .map_err(job_err)?;
-                (count, format!("notified {count} overdue project(s)"))
+                } else {
+                    let count = billing_store
+                        .send_overdue_subscription_emails(
+                            self.ctx.billing_mailer.as_deref(),
+                            &self.ctx.dashboard_url,
+                        )
+                        .await
+                        .map_err(job_err)?;
+                    (count, format!("notified {count} overdue project(s)"))
+                }
             }
             "PaymentProvider:UpdateTeamMembersIfNull" => {
-                let count = billing_store
-                    .reconcile_drifted_seats(
-                        self.ctx.billing_provider.as_deref(),
-                        plans,
-                        &self.ctx.semaphore,
+                if !is_billing_enabled(&self.ctx.env) {
+                    (
+                        0,
+                        "billing disabled; skipped team member seat reconciliation".to_string(),
                     )
-                    .await
-                    .map_err(job_err)?;
-                (
-                    count,
-                    format!("updated team seat count on {count} project(s)"),
-                )
+                } else {
+                    let count = billing_store
+                        .reconcile_drifted_seats(
+                            self.ctx.billing_provider.as_deref(),
+                            plans,
+                            &self.ctx.semaphore,
+                        )
+                        .await
+                        .map_err(job_err)?;
+                    (
+                        count,
+                        format!("updated team seat count on {count} project(s)"),
+                    )
+                }
             }
             _ => {
                 let Some(project_id) = payload_project_id(ctx) else {
@@ -992,7 +1029,7 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
             run_on_startup: false,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 3300000,
         allow_overlap: false,
         is_enterprise: true,
     },

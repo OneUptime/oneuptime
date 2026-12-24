@@ -175,6 +175,70 @@ async fn a_marketplace_license_takes_over_when_it_ranks_higher() -> TestResult {
     Ok(())
 }
 
+/// A page and an email ask whether they may show the installation's own name of the license held,
+/// without waiting (#16862): the marketplace's license counts there as it does for whoever waits,
+/// so a paid one, which carries no white label, ends that of a license token in its grace.
+#[tokio::test]
+async fn the_license_held_counts_the_marketplaces_as_the_one_awaited_does() -> TestResult {
+    let now = Utc::now();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| "keygen")?;
+    let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| "from_pkcs8")?;
+    let raw_pub: [u8; 32] = key_pair.public_key().as_ref().try_into()?;
+    let (kid, token) = issue_license_token(
+        &key_pair,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-1".to_string(),
+            license_key: "key-1".to_string(),
+            company_name: "Acme".to_string(),
+            exp: (now - ChronoDuration::days(1)).timestamp(),
+            iat: Some((now - ChronoDuration::days(30)).timestamp()),
+            features: vec!["*".to_string()],
+            user_limit: None,
+            is_evaluation: false,
+            can_be_white_labelled: Some(true),
+            environment: None,
+            instance_id: None,
+        },
+    )?;
+    let mut ring = TrustedLicenseKeyRing::empty();
+    ring.insert_verified_pem(&kid, &encode_ed25519_spki_pem(&raw_pub))?;
+    let inputs = LicenseInputs {
+        db_token: Some(token),
+        ..LicenseInputs::default()
+    };
+    let provider = Arc::new(LicenseProvider::new(
+        Arc::new(InMemoryLicenseInputsLoader::new(inputs)),
+        ring,
+    ));
+    let both = |at: DateTime<Utc>| {
+        let provider = Arc::clone(&provider);
+        async move {
+            let held = provider.is_white_label_allowed_cached(false, at);
+            (held, provider.is_white_label_allowed(false, at).await)
+        }
+    };
+    let snapshot_in_grace = provider.get_snapshot(now).await;
+    assert_eq!(snapshot_in_grace.status, LicenseStatus::Grace);
+    assert_eq!(both(now).await, (true, true));
+
+    provider.set_marketplace_snapshot(Some(LicenseSnapshot {
+        can_be_white_labelled: false,
+        ..snapshot(LicenseStatus::Valid, None)
+    }));
+    let _ = provider.get_snapshot(now).await;
+    for seconds in [0, 2, 59] {
+        assert_eq!(
+            both(now + ChronoDuration::seconds(seconds)).await,
+            (false, false),
+            "{seconds}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn billing_enabled_bypasses_offline_license_feature_gates() -> TestResult {
     let now = Utc::now();

@@ -34,18 +34,36 @@ impl PermissionRefresher for Refreshed {
     async fn forget_permissions_in_projects(&self, _: &[(&str, &str)]) {}
 }
 
-/// The service over `pool`, which tells `refreshed` whose permissions changed.
-pub fn service(
+/// The hooks of every table, as the app registers them, which tell `refreshed` whose permissions
+/// changed.
+pub fn hooks(
     pool: &PgPool,
-    is_billing_enabled: bool,
     refreshed: Arc<Refreshed>,
-) -> Result<Arc<PgService>, Box<dyn std::error::Error>> {
+) -> Result<PgHookRegistry, Box<dyn std::error::Error>> {
     let permissions = PermissionRefreshRelay::new();
     permissions.relay_to(refreshed);
     let mut hooks = PgHookRegistry::new();
     register_model_hooks_with_permissions(&mut hooks, permissions)?;
     let deps = ModelHookDeps::new().with_postgres(pool.clone());
     ou_model_hooks::register_model_hooks(&mut hooks, &deps)?;
+    Ok(hooks)
+}
+
+/// The service over `pool`, which tells `refreshed` whose permissions changed.
+pub fn service(
+    pool: &PgPool,
+    is_billing_enabled: bool,
+    refreshed: Arc<Refreshed>,
+) -> Result<Arc<PgService>, Box<dyn std::error::Error>> {
+    service_with(hooks(pool, refreshed)?, pool, is_billing_enabled)
+}
+
+/// The service over `pool` that runs `hooks`.
+pub fn service_with(
+    hooks: PgHookRegistry,
+    pool: &PgPool,
+    is_billing_enabled: bool,
+) -> Result<Arc<PgService>, Box<dyn std::error::Error>> {
     let config = PgServiceConfig {
         hooks,
         rbac: RbacEngine::new().with_billing_enabled(is_billing_enabled),

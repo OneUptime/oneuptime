@@ -332,16 +332,8 @@ impl PlanChangeNotices<'_> {
     /// no more, so somebody has to cancel them by hand.
     async fn alert_on_subscriptions_pending_cancellation(&self, change: &PlanChanged) {
         let ids = &change.subscription_ids_pending_cancellation;
-        if ids.is_empty() {
-            return;
-        }
-        tracing::error!(
-            project_id = %change.project_id,
-            "Could not cancel subscriptions replaced by a plan change for project {}. They are still open at the payment provider and have to be cancelled by hand: {}",
-            change.project_id,
-            ids.join(", ")
-        );
-        if let Some(webhook) = self.operator_slack_webhook {
+        log_subscriptions_pending_cancellation(change.project_id, ids);
+        if let Some(webhook) = self.operator_slack_webhook.filter(|_| !ids.is_empty()) {
             post_operator_slack(
                 self.slack,
                 webhook,
@@ -585,6 +577,18 @@ pub fn project_plan_changed_text(project: &PlanChangedProject) -> String {
         shown(project.subscription_status.as_deref())
     ));
     lines.join("\n")
+}
+
+/// Names, in the server's log, the subscriptions a plan change or a reactivation replaced and
+/// could not cancel: the project names their replacements by now, so nothing else says them.
+pub(crate) fn log_subscriptions_pending_cancellation(project_id: Uuid, ids: &[String]) {
+    if !ids.is_empty() {
+        tracing::error!(
+            %project_id,
+            "Could not cancel subscriptions replaced by a plan change for project {project_id}. They are still open at the payment provider and have to be cancelled by hand: {}",
+            ids.join(", ")
+        );
+    }
 }
 
 /// `OperatorSlackNotice.getSubscriptionsPendingCancellationText`.

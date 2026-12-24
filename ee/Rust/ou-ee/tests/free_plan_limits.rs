@@ -108,8 +108,7 @@ async fn a_free_project_is_held_to_the_limits_the_settings_give() -> TestResult 
         cache: None,
         semaphore: Arc::new(Semaphore::in_process()),
         plans: plans(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     }));
     // Node's limits until the settings say otherwise.
     assert_eq!(runtime.free_plan_limits(), FreePlanLimits::default());
@@ -175,8 +174,7 @@ async fn a4_t1_04_monitor_and_telemetry_key_update_hooks_enforce_payg_unpaid_and
         cache: None,
         semaphore: Arc::new(Semaphore::in_process()),
         plans: plans.clone(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     }));
     let service = service_on(&pool, Arc::clone(&runtime))?;
     let mon_table = find_table(MONITOR_TABLE).ok_or("Monitor table")?;
@@ -438,8 +436,7 @@ async fn a4_t1_04_monitor_and_telemetry_key_update_hooks_enforce_payg_unpaid_and
         cache: None,
         semaphore: Arc::new(Semaphore::in_process()),
         plans,
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     });
     assert_eq!(
         service

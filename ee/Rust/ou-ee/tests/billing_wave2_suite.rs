@@ -239,6 +239,16 @@ async fn insert_project(
     Ok(id)
 }
 
+/// How many people the payment provider was last told `project_id` has.
+async fn set_seats(pool: &PgPool, project_id: Uuid, seats: Option<i32>) -> Result<(), sqlx::Error> {
+    sqlx::query(r#"UPDATE "Project" SET "paymentProviderSubscriptionSeats" = $2 WHERE _id = $1"#)
+        .bind(project_id)
+        .bind(seats)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 async fn insert_monitor_status(pool: &PgPool, project_id: Uuid) -> Result<Uuid, sqlx::Error> {
     let status_id = Uuid::new_v4();
     sqlx::query(
@@ -330,17 +340,29 @@ async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> Test
         status_to_store(SubscriptionStatus::Active, true),
         SubscriptionStatus::Active
     );
-    assert_eq!(
-        status_to_store(SubscriptionStatus::PastDue, false),
-        SubscriptionStatus::Active
-    );
-    assert_eq!(
-        status_to_store(SubscriptionStatus::PastDue, true),
-        SubscriptionStatus::PastDue
-    );
-    assert!(is_subscription_status_active("active"));
-    assert!(is_subscription_status_active("trialing"));
-    assert!(!is_subscription_status_active("past_due"));
+    // A project whose card failed is served while Stripe goes on trying it, and says so. One
+    // Stripe gave up on is active again only once nothing is left to pay.
+    for (status, has_unpaid_invoices, stored) in [
+        (
+            SubscriptionStatus::PastDue,
+            false,
+            SubscriptionStatus::PastDue,
+        ),
+        (SubscriptionStatus::Unpaid, true, SubscriptionStatus::Unpaid),
+        (
+            SubscriptionStatus::Unpaid,
+            false,
+            SubscriptionStatus::Active,
+        ),
+    ] {
+        assert_eq!(status_to_store(status, has_unpaid_invoices), stored);
+    }
+    for status in ["active", "trialing", "past_due"] {
+        assert!(is_subscription_status_active(status), "{status}");
+    }
+    for status in ["unpaid", "canceled", "incomplete", "paused"] {
+        assert!(!is_subscription_status_active(status), "{status}");
+    }
     for (raw, expected) in [
         ("active", SubscriptionStatus::Active),
         ("trialing", SubscriptionStatus::Trialing),
@@ -1407,11 +1429,12 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         Some("price_free_m"),
         Some("sub_hooks_plan"),
         Some("sub_hooks_metered"),
-        Some("past_due"),
-        Some("past_due"),
+        Some("unpaid"),
+        Some("unpaid"),
         None,
     )
     .await?;
+    set_seats(&pool, project_id, Some(1)).await?;
     let mon_status_id = insert_monitor_status(&pool, project_id).await?;
     let monitor_id = Uuid::new_v4();
     sqlx::query(
@@ -1513,19 +1536,19 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         vec![reply(200, json!({ "id": "pm_h2" }))],
     );
 
-    // Invoice hooks: refreshSubscriptionStatus sees past_due -> getInvoices sees all paid -> calls reactiveSubscription -> marks active & resumes MonitorProbe!
+    // Invoice hooks: refreshSubscriptionStatus sees unpaid -> getInvoices sees all paid -> calls reactiveSubscription -> marks active & resumes MonitorProbe!
     mock.on("GET /subscriptions/sub_hooks_plan", vec![
-        reply(200, json!({ "id": "sub_hooks_plan", "status": "past_due", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
+        reply(200, json!({ "id": "sub_hooks_plan", "status": "unpaid", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
         // Inside reactiveSubscription -> change_plan_full:
-        reply(200, json!({ "id": "sub_hooks_plan", "status": "past_due", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
+        reply(200, json!({ "id": "sub_hooks_plan", "status": "unpaid", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
         // Post-reactivation status read:
         reply(200, json!({ "id": "sub_hooks_plan", "status": "active", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
         // Second BillingInvoice find after cache invalidation:
         reply(200, json!({ "id": "sub_hooks_plan", "status": "active", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
     ]);
     mock.on("GET /subscriptions/sub_hooks_metered", vec![
-        reply(200, json!({ "id": "sub_hooks_metered", "status": "past_due", "customer": "cus_hooks", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_hooks_metered", "status": "past_due", "customer": "cus_hooks", "items": { "data": [] } })),
+        reply(200, json!({ "id": "sub_hooks_metered", "status": "unpaid", "customer": "cus_hooks", "items": { "data": [] } })),
+        reply(200, json!({ "id": "sub_hooks_metered", "status": "unpaid", "customer": "cus_hooks", "items": { "data": [] } })),
         reply(200, json!({ "id": "sub_hooks_metered", "status": "active", "customer": "cus_hooks", "items": { "data": [] } })),
         reply(200, json!({ "id": "sub_hooks_metered", "status": "active", "customer": "cus_hooks", "items": { "data": [] } })),
     ]);
@@ -1556,8 +1579,7 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         cache: Some(Arc::clone(&cache)),
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     }));
     assert!(format!("{:?}", runtime_cell.get()).contains("BillingHookRuntime"));
     assert!(format!(
@@ -1682,7 +1704,7 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         .iter()
         .any(|r| r == "POST /payment_methods/pm_h2/detach"));
 
-    // 5. BillingInvoice read: refreshes subscriptions (reactivating past_due -> active since all paid!),
+    // 5. BillingInvoice read: refreshes subscriptions (reactivating unpaid -> active since all paid!),
     //    resumes MonitorProbe.nextPingAt via ProjectsServedAgain, populates BillingInvoice rows, caches 5m!
     let read_inv_props = props_with_permission(project_id, "ReadInvoices");
     let inv_res = svc
@@ -1873,8 +1895,7 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         cache: None,
         semaphore: Arc::new(Semaphore::in_process()),
         plans: SubscriptionPlans::default(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     });
     assert!(matches!(
         svc.find_by(pm_table, Map::new(), None, None, 0, 10, &read_pm_props, false).await,
@@ -3242,7 +3263,7 @@ impl ScriptedProvider {
             invalidate_payg: None,
             mark_telemetry_reported: None,
             mutate_project_status: None,
-            sub_status: SubscriptionStatus::PastDue,
+            sub_status: SubscriptionStatus::Unpaid,
             list_subs_queue: Mutex::new(VecDeque::new()),
         }
     }
@@ -3518,7 +3539,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         None,
     ));
     assert!(format!("{job_ctx:?}").contains("EnterpriseJobContext"));
-    let exec = EnterpriseJobExecutor::new(job_ctx);
+    let exec = EnterpriseJobExecutor::new(Arc::clone(&job_ctx));
     static UNKNOWN_SPEC: JobSpec = JobSpec {
         name: "Enterprise:UnknownJob",
         domain: JobDomain::EnterpriseBilling,
@@ -3536,7 +3557,19 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     );
     assert!(exec.execute(&UNKNOWN_SPEC, &wctx).await.is_err());
 
-    // Run provider=None fallbacks on billing jobs!
+    // Run provider=None fallbacks on billing jobs with BILLING_ENABLED=true AND verify
+    // BILLING_ENABLED=false skips Cloud billing jobs!
+    let cloud_job_ctx = Arc::new(EnterpriseJobContext::new(
+        pool.clone(),
+        None,
+        EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
+        job_ctx.license.clone(),
+        job_ctx.session_lengths.clone(),
+        job_ctx.audit_recorder.clone(),
+        job_ctx.governance_store.clone(),
+        None,
+    ));
+    let cloud_exec = EnterpriseJobExecutor::new(cloud_job_ctx);
     for name in [
         "ActiveMonitoring:ReportUsage",
         "MeteredPlan:ReportTelemetryMeteredPlan",
@@ -3553,6 +3586,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             json!({ "jobName": name, "data": { "projectId": Uuid::new_v4().to_string() } });
         let ctx = WorkerJobContext::new(name, spec.queue, payload, JobDeadline::none());
         let _ = exec.execute(spec, &ctx).await?;
+        let _ = cloud_exec.execute(spec, &ctx).await?;
     }
 
     // 2. Marketplace kinds azure/gcp/vercel + derive_marketing_event fallbacks.
@@ -3894,13 +3928,13 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
 
     let m2 = MockStripe::default();
     m2.on("GET /subscriptions/sub_ms_met", vec![
-        reply(200, json!({ "id": "sub_ms_met", "status": "past_due", "customer": "cus_metsync", "items": { "data": [] } })),
+        reply(200, json!({ "id": "sub_ms_met", "status": "unpaid", "customer": "cus_metsync", "items": { "data": [] } })),
         reply(200, json!({ "id": "sub_ms_met", "status": "active", "customer": "cus_metsync", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_ms_met", "status": "past_due", "customer": "cus_metsync", "items": { "data": [] } })),
+        reply(200, json!({ "id": "sub_ms_met", "status": "unpaid", "customer": "cus_metsync", "items": { "data": [] } })),
     ]);
     m2.on("GET /subscriptions/sub_ms_plan", vec![
-        reply(200, json!({ "id": "sub_ms_plan", "status": "past_due", "customer": "cus_metsync", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_ms_plan", "status": "past_due", "customer": "cus_metsync", "items": { "data": [] } })),
+        reply(200, json!({ "id": "sub_ms_plan", "status": "unpaid", "customer": "cus_metsync", "items": { "data": [] } })),
+        reply(200, json!({ "id": "sub_ms_plan", "status": "unpaid", "customer": "cus_metsync", "items": { "data": [] } })),
     ]);
     m2.on("GET /invoices", vec![
         list(json!([{ "id": "in_o1", "status": "open", "amount_due": 100, "currency": "usd", "customer": "cus_metsync" }]), false),
@@ -3913,14 +3947,14 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             // Multi-page pass (page 1 has_more=true, page 2 has_more=false):
             list(
                 json!([
-                    { "id": "sub_ms_plan", "status": "past_due" },
-                    { "id": "sub_ms_met", "status": "past_due" }
+                    { "id": "sub_ms_plan", "status": "unpaid" },
+                    { "id": "sub_ms_met", "status": "unpaid" }
                 ]),
                 true,
             ),
             list(
                 json!([
-                    { "id": "sub_nocust", "status": "past_due" }
+                    { "id": "sub_nocust", "status": "unpaid" }
                 ]),
                 false,
             ),
@@ -3935,7 +3969,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             &StripeWebhookEvent {
                 id: "e1".into(),
                 event_type: "customer.subscription.updated".into(),
-                data: json!({ "object": { "id": "sub_ms_met", "status": "past_due" } }),
+                data: json!({ "object": { "id": "sub_ms_met", "status": "unpaid" } }),
             },
             &s2_prov,
             now,
@@ -4142,10 +4176,6 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     .bind(p_tel)
     .execute(&pool)
     .await?;
-    // Active monitor report with project_id = None and provider enabled (unauthorized PAYG skipped cleanly):
-    let _ = store
-        .report_active_monitor_usage_with_provider(None, &bs_bad, &payg_local, now)
-        .await;
 
     // 7. BillingHooks edge cases: single-flight concurrent waiters, 10m throttle skip + reset,
     //    billing_to_db_error all variants, root read, count_by ignore_hooks, missing pool/project/cust,
@@ -4204,8 +4234,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             cache: Some(Arc::clone(&local_cache)),
             semaphore: Arc::clone(&semaphore),
             plans: test_plans(),
-            marketplace_adapters: Default::default(),
-            vercel: None,
+            ..BillingHookRuntime::default()
         });
         let (r1, r2) = tokio::join!(
             svc.find_by(pm_t, Map::new(), None, None, 0, 5, &root_p, false),
@@ -4262,8 +4291,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         cache: None,
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     });
     assert!(svc
         .find_by(pm_t, Map::new(), None, None, 0, 5, &root_p, false)
@@ -4310,8 +4338,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         cache: Some(Arc::clone(&local_cache)),
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     });
     // 1st call attempts pin sync (fails, logged!) and sets throttle timestamp; 2nd call skips throttle!
     let _ = svc
@@ -4649,7 +4676,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     let mon_id_val = created_mon.record.get("_id").cloned().ok_or("mon _id")?;
 
     // 7. Remaining 100%-line-coverage branches across workers.rs, billing_hooks.rs, and pg_billing.rs:
-    // 7a. workers.rs job_err on closed pool:
+    // 7a. A job of OneUptime Cloud's whose database cannot be read has failed:
     let closed_pg = closed_pool().await;
     let ch2 = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let closed_lic = Arc::new(LicenseProvider::new(
@@ -4669,7 +4696,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     let closed_job_ctx = Arc::new(EnterpriseJobContext::new(
         closed_pg.clone(),
         None,
-        EnvSource::new(),
+        EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
         closed_lic,
         closed_sl,
         closed_aud,
@@ -4677,17 +4704,17 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         None,
     ));
     let closed_exec = EnterpriseJobExecutor::new(closed_job_ctx);
-    let am_spec = enterprise_job_catalog()
+    let overdue_spec = enterprise_job_catalog()
         .iter()
-        .find(|s| s.name == "ActiveMonitoring:ReportUsage")
-        .ok_or("missing am spec")?;
+        .find(|s| s.name == "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue")
+        .ok_or("the job of the overdue subscriptions")?;
     assert!(closed_exec
         .execute(
-            am_spec,
+            overdue_spec,
             &WorkerJobContext::new(
-                am_spec.name,
-                am_spec.queue,
-                json!({ "data": { "projectId": Uuid::new_v4().to_string() } }),
+                overdue_spec.name,
+                overdue_spec.queue,
+                json!({}),
                 JobDeadline::none()
             ),
         )
@@ -4891,7 +4918,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         None,
         Some("sub_shared"),
         None,
-        Some("past_due"),
+        Some("unpaid"),
         None,
         None,
     )
@@ -4904,13 +4931,13 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         None,
         Some("sub_shared"),
         None,
-        Some("past_due"),
+        Some("unpaid"),
         None,
     )
     .await?;
     let _ = (p_plan_only, p_met_only);
     let mut split_prov = ScriptedProvider::new();
-    split_prov.sub_status = SubscriptionStatus::PastDue;
+    split_prov.sub_status = SubscriptionStatus::Unpaid;
     split_prov.has_unpaid_invoice = true;
     // Triggers invoice.paid for cus_split -> loads plan-only + metered-only, hits status_cache AND unpaid_cache!
     let _ = store
@@ -4934,7 +4961,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             &StripeWebhookEvent {
                 id: "ev_nocust".into(),
                 event_type: "customer.subscription.updated".into(),
-                data: json!({ "object": { "id": "sub_nocust", "status": "past_due" } }),
+                data: json!({ "object": { "id": "sub_nocust", "status": "unpaid" } }),
             },
             &split_prov,
             now,
@@ -4954,7 +4981,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     )
     .await?;
     let mut cas_prov = ScriptedProvider::new();
-    cas_prov.sub_status = SubscriptionStatus::PastDue;
+    cas_prov.sub_status = SubscriptionStatus::Unpaid;
     cas_prov.has_unpaid_invoice = true;
     cas_prov.mutate_project_status = Some((pool.clone(), p_cas, "canceled".into()));
     let r_cas = store
@@ -4962,7 +4989,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             &StripeWebhookEvent {
                 id: "ev_cas".into(),
                 event_type: "customer.subscription.updated".into(),
-                data: json!({ "object": { "id": "sub_cas", "status": "past_due" } }),
+                data: json!({ "object": { "id": "sub_cas", "status": "unpaid" } }),
             },
             &cas_prov,
             now,
@@ -4982,7 +5009,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         .push_back(ou_billing::SubscriptionStatusPage {
             subscriptions: vec![ou_billing::SubscriptionStatusEntry {
                 id: "sub_cas".into(),
-                status: SubscriptionStatus::PastDue,
+                status: SubscriptionStatus::Unpaid,
             }],
             has_more: false,
         });
@@ -5017,9 +5044,9 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         .await?;
 
     // 7f. reconcile_drifted_seats empty (0 drifted), send_overdue_subscription_emails(None),
-    //     report_active_monitor_usage_with_provider (no metered sub + unauthorized PAYG),
-    //     run_metered_report_pass (completed skip, completed restart, in-progress resume, cache=None,
-    //     no PAYG auth, unknown productType, concurrent claimed.is_empty() race + release_optional_lock(None)):
+    //     report_active_monitor_usage_with_provider (no metered sub + unauthorized PAYG), and the
+    //     daily report (a pass carried on, one that is done, a new one, without a cache, no PAYG
+    //     auth, an unknown product, a row another report claims first, another run's lock):
     let _ = store
         .reconcile_drifted_seats(Some(&split_prov), &SubscriptionPlans::default(), &semaphore)
         .await?;
@@ -5083,10 +5110,10 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     );
     // Active monitors on project without metered_sub_id + project without PAYG auth:
     let _ = store
-        .report_active_monitor_usage_with_provider(Some(p_edge_payg), &race_svc, &payg_local, now)
+        .report_active_monitor_usage_with_provider(p_edge_payg, &race_svc, &payg_local, now)
         .await?;
     let _ = store
-        .report_active_monitor_usage_with_provider(Some(p_noauth), &race_svc, &payg_local, now)
+        .report_active_monitor_usage_with_provider(p_noauth, &race_svc, &payg_local, now)
         .await?;
     // Seed in-progress pass in cache -> hits `Some(prev) => prev`:
     let in_prog = json!({
@@ -5134,7 +5161,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             true,
         )
         .await?;
-    // Hold actual METERED_REPORT_LOCK (Workers.Cron / MeteredPlan:ReportTelemetryMeteredPlan) so release_optional_lock(None) runs:
+    // While another run holds the report's lock, this one reports nothing:
     let held_m = semaphore
         .lock(LockRequest {
             namespace: "Workers.Cron".into(),
@@ -5144,7 +5171,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             ..LockRequest::default()
         })
         .await?;
-    let _ = store
+    let reported = store
         .report_telemetry_metered_plan_with_provider(
             &race_svc,
             &payg_local,
@@ -5154,6 +5181,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             true,
         )
         .await?;
+    assert_eq!(reported, 0);
     let _ = semaphore.release(&held_m).await;
 
     // 7g. PgNotificationRechargeService: lock acquisition timeout + non-StripeApi charge err + owner confirmation email:
@@ -6278,5 +6306,575 @@ async fn reseller_plan_refund_deletes_project_through_pg_service_hooks() -> Test
         ))?;
     let resp3 = failing_router.oneshot(req3).await?;
     assert_eq!(resp3.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+/// Paying the last invoice, and opening the invoices page, bring back the subscriptions of a
+/// project that owes nothing more: its usage subscription at the prices of this server's own
+/// Stripe account, those of its test mode and of its watched tables among them (#16866).
+#[tokio::test]
+async fn a_reactivated_project_is_billed_at_this_servers_prices() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let plans = test_plans();
+    let watched_price = "price_watched_table_a5t507";
+    let real_settings = BillingSettings::new(true, "sk_test_a5t507", watched_price);
+    let expected_logs_test_price = BillingService::new(real_settings.clone(), None)
+        .metered_plan_price_id(ProductType::Logs)?;
+    let live_logs_price = BillingService::new(BillingSettings::default(), None)
+        .metered_plan_price_id(ProductType::Logs)?;
+    assert_ne!(expected_logs_test_price, live_logs_price);
+
+    let mock = MockStripe::default();
+    let sub_ended = |id: &str, cus: &str| {
+        reply(
+            200,
+            json!({
+                "id": id,
+                "customer": cus,
+                "status": "canceled",
+                "items": { "data": [] }
+            }),
+        )
+    };
+    let sub_active = |id: &str, cus: &str| {
+        reply(
+            200,
+            json!({
+                "id": id,
+                "customer": cus,
+                "status": "active",
+                "items": { "data": [] }
+            }),
+        )
+    };
+    let pm_ok = || {
+        list(
+            json!([{ "id": "pm_1", "card": { "brand": "visa", "last4": "4242" } }]),
+            false,
+        )
+    };
+    mock.on(
+        "GET /payment_methods",
+        vec![
+            // pay_invoice_with_options + change_plan_full (route) + change_plan_full (hook):
+            pm_ok(),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+            pm_ok(),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+            pm_ok(),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+        ],
+    );
+    mock.on(
+        "GET /customers/cus_a5t507_route",
+        vec![reply(
+            200,
+            json!({ "id": "cus_a5t507_route", "invoice_settings": { "default_payment_method": "pm_1" } }),
+        )],
+    );
+    mock.on(
+        "GET /customers/cus_a5t507_hook",
+        vec![reply(
+            200,
+            json!({ "id": "cus_a5t507_hook", "invoice_settings": { "default_payment_method": "pm_1" } }),
+        )],
+    );
+    mock.on(
+        "GET /subscriptions",
+        vec![
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_plan_route",
+        vec![
+            sub_ended("sub_plan_route", "cus_a5t507_route"),
+            sub_ended("sub_plan_route", "cus_a5t507_route"),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_met_route",
+        vec![
+            sub_ended("sub_met_route", "cus_a5t507_route"),
+            sub_ended("sub_met_route", "cus_a5t507_route"),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_plan_hook",
+        vec![
+            sub_ended("sub_plan_hook", "cus_a5t507_hook"),
+            sub_ended("sub_plan_hook", "cus_a5t507_hook"),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_met_hook",
+        vec![
+            sub_ended("sub_met_hook", "cus_a5t507_hook"),
+            sub_ended("sub_met_hook", "cus_a5t507_hook"),
+        ],
+    );
+    mock.on(
+        "GET /invoices",
+        vec![
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+        ],
+    );
+    mock.on(
+        "GET /invoices/in_a5t507",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_a5t507",
+                "customer": "cus_a5t507_route",
+                "status": "open",
+                "amount_due": 1000,
+                "amount_paid": 0,
+                "currency": "usd",
+                "subscription": "sub_plan_route"
+            }),
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_a5t507/pay",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_a5t507",
+                "customer": "cus_a5t507_route",
+                "status": "paid",
+                "amount_due": 1000,
+                "amount_paid": 1000,
+                "currency": "usd",
+                "subscription": "sub_plan_route"
+            }),
+        )],
+    );
+    mock.on(
+        "POST /subscriptions",
+        vec![
+            sub_active("sub_new_plan_route", "cus_a5t507_route"),
+            sub_active("sub_new_met_route", "cus_a5t507_route"),
+            sub_active("sub_new_plan_hook", "cus_a5t507_hook"),
+            sub_active("sub_new_met_hook", "cus_a5t507_hook"),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_new_plan_route",
+        vec![sub_active("sub_new_plan_route", "cus_a5t507_route")],
+    );
+    mock.on(
+        "GET /subscriptions/sub_new_met_route",
+        vec![sub_active("sub_new_met_route", "cus_a5t507_route")],
+    );
+    mock.on(
+        "GET /subscriptions/sub_new_plan_hook",
+        vec![sub_active("sub_new_plan_hook", "cus_a5t507_hook")],
+    );
+    mock.on(
+        "GET /subscriptions/sub_new_met_hook",
+        vec![sub_active("sub_new_met_hook", "cus_a5t507_hook")],
+    );
+
+    let base = mock.serve().await?;
+    let stripe: Arc<dyn BillingProvider> =
+        Arc::new(StripeBillingProvider::new("sk_test_a5t507", Some(base))?.with_retry_scale_ms(1));
+
+    // 1. Route path (`POST /billing/invoice/pay` -> `sync_paid_invoice_state`)
+    let proj_route = insert_project(
+        &pool,
+        "ReactivateRoute",
+        Some("cus_a5t507_route"),
+        Some("price_growth_m"),
+        Some("sub_plan_route"),
+        Some("sub_met_route"),
+        Some("canceled"),
+        Some("canceled"),
+        None,
+    )
+    .await?;
+    set_seats(&pool, proj_route, Some(1)).await?;
+    let ids = Identities::new();
+    let p_str = ids.known_project(&proj_route.to_string());
+    let owner_hdr = ids.member(p_str, &["ProjectOwner"])?;
+    let api_state = Arc::new(
+        PgBillingApiState::new(
+            true,
+            "whsec",
+            Some(Arc::clone(&stripe)),
+            Arc::new(PgBillingStore::new(pool.clone())),
+        )
+        .with_plans(plans.clone())
+        .with_billing_settings(real_settings.clone()),
+    );
+    let router = build_pg_billing_router(api_state, ids.auth());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/billing-invoices/pay")
+        .header(owner_hdr.0, owner_hdr.1)
+        .header("tenantid", proj_route.to_string())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "data": {
+                    "paymentProviderInvoiceId": "in_a5t507",
+                    "paymentProviderCustomerId": "cus_a5t507_route"
+                }
+            })
+            .to_string(),
+        ))?;
+    let resp = router.oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let route_sub_posts: Vec<_> = mock
+        .take_calls()
+        .into_iter()
+        .filter(|c| c.route() == "POST /subscriptions")
+        .collect();
+    assert_eq!(
+        route_sub_posts.len(),
+        2,
+        "expected flat + metered subscription creation"
+    );
+    let route_metered_form = route_sub_posts[1].form();
+    assert!(
+        route_metered_form
+            .iter()
+            .any(|(_, v)| v == &expected_logs_test_price),
+        "route reactivation must use TEST metered price IDs: {route_metered_form:?}"
+    );
+    assert!(
+        route_metered_form.iter().any(|(_, v)| v == watched_price),
+        "route reactivation must include watched_table_price_id: {route_metered_form:?}"
+    );
+
+    // 2. Hook path (`BillingInvoiceHooks::on_before_find`)
+    let proj_hook = insert_project(
+        &pool,
+        "ReactivateHook",
+        Some("cus_a5t507_hook"),
+        Some("price_growth_m"),
+        Some("sub_plan_hook"),
+        Some("sub_met_hook"),
+        Some("canceled"),
+        Some("canceled"),
+        None,
+    )
+    .await?;
+    set_seats(&pool, proj_hook, Some(1)).await?;
+    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(pool.clone()),
+        provider: Some(Arc::clone(&stripe)),
+        plans,
+        billing_settings: real_settings,
+        ..BillingHookRuntime::default()
+    }));
+    let mut hooks = PgHookRegistry::new();
+    register_billing_model_hooks(&mut hooks, runtime)?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let inv_table = find_table(BILLING_INVOICE_TABLE).ok_or("BillingInvoice table")?;
+    let mut props = InteractionProps::root();
+    props.tenant_id = Some(proj_hook.to_string());
+    let _ = svc
+        .find_by(inv_table, Map::new(), None, None, 0, 10, &props, false)
+        .await?;
+
+    let hook_sub_posts: Vec<_> = mock
+        .take_calls()
+        .into_iter()
+        .filter(|c| c.route() == "POST /subscriptions")
+        .collect();
+    assert_eq!(
+        hook_sub_posts.len(),
+        2,
+        "expected flat + metered subscription creation"
+    );
+    let hook_metered_form = hook_sub_posts[1].form();
+    assert!(
+        hook_metered_form
+            .iter()
+            .any(|(_, v)| v == &expected_logs_test_price),
+        "hook reactivation must use TEST metered price IDs: {hook_metered_form:?}"
+    );
+    assert!(
+        hook_metered_form.iter().any(|(_, v)| v == watched_price),
+        "hook reactivation must include watched_table_price_id: {hook_metered_form:?}"
+    );
+    Ok(())
+}
+
+/// A project on `plan_id` whose subscriptions, `<customer>_plan` and `<customer>_usage`, are over.
+async fn insert_ended_project(
+    pool: &PgPool,
+    customer: &str,
+    plan_id: Option<&str>,
+    seats: Option<i32>,
+) -> Result<Uuid, sqlx::Error> {
+    let (plan, usage) = (format!("{customer}_plan"), format!("{customer}_usage"));
+    let ended = Some("canceled");
+    let project_id = insert_project(
+        pool,
+        customer,
+        Some(customer),
+        plan_id,
+        Some(&plan),
+        Some(&usage),
+        ended,
+        ended,
+        None,
+    )
+    .await?;
+    set_seats(pool, project_id, seats).await?;
+    Ok(project_id)
+}
+
+/// Has `mock` answer that both of `customer`'s subscriptions are `status`, whenever it is asked.
+fn subscriptions_are(mock: &MockStripe, customer: &str, status: &str) {
+    for kind in ["plan", "usage"] {
+        let id = format!("{customer}_{kind}");
+        let subscription = json!({ "id": id, "customer": customer, "status": status });
+        let answers = vec![reply(200, subscription); 2];
+        mock.on(&format!("GET /subscriptions/{id}"), answers);
+    }
+}
+
+/// The subscription and usage subscription a project names, and their statuses.
+type NamedSubscriptions = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+async fn named_subscriptions(pool: &PgPool, id: Uuid) -> Result<NamedSubscriptions, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId",
+                  "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus"
+           FROM "Project" WHERE _id = $1"#,
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Reactivating a project (`ProjectService.reactiveSubscription`, #16866) subscribes it anew for
+/// the people it has, and has it name the new subscriptions even when Stripe cannot say yet how
+/// one of them is: it would otherwise pay for one nobody knows of, and be subscribed again the
+/// next time. When its trial ended stays on record, though that trial is over.
+#[tokio::test]
+async fn a_reactivated_project_names_its_new_subscriptions() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let trial_ended = now - ChronoDuration::days(300);
+    let project_id = insert_ended_project(&pool, "cus_back", Some("price_growth_m"), None).await?;
+    sqlx::query(r#"UPDATE "Project" SET "trialEndsAt" = $2 WHERE _id = $1"#)
+        .bind(project_id)
+        .bind(trial_ended)
+        .execute(&pool)
+        .await?;
+    // Two people, one of them in two of its teams.
+    let (one, another) = (Uuid::new_v4(), Uuid::new_v4());
+    for (user_id, team) in [(one, 1), (one, 2), (another, 1)] {
+        sqlx::query(
+            r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, $2, $2)
+               ON CONFLICT (_id) DO NOTHING"#,
+        )
+        .bind(user_id)
+        .bind(format!("{user_id}@back.test"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" (_id, version, "projectId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(user_id)
+        .bind(team == 1)
+        .execute(&pool)
+        .await?;
+    }
+
+    let mock = MockStripe::default();
+    subscriptions_are(&mock, "cus_back", "canceled");
+    mock.on("GET /invoices", vec![list(json!([]), false)]);
+    mock.on(
+        "GET /payment_methods",
+        vec![list(
+            json!([{ "id": "pm_1", "card": { "last4": "4242" } }]),
+            false,
+        )],
+    );
+    mock.on(
+        "GET /customers/cus_back",
+        vec![reply(
+            200,
+            json!({ "id": "cus_back", "invoice_settings": { "default_payment_method": "pm_1" } }),
+        )],
+    );
+    mock.on(
+        "POST /subscriptions",
+        vec![
+            reply(200, json!({ "id": "sub_new_plan" })),
+            reply(200, json!({ "id": "sub_new_usage" })),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_new_plan",
+        vec![refusal(500, "api_error", None, "try again later"); 3],
+    );
+    mock.on(
+        "GET /subscriptions/sub_new_usage",
+        vec![reply(
+            200,
+            json!({ "id": "sub_new_usage", "status": "active" }),
+        )],
+    );
+    let base = mock.serve().await?;
+    let stripe = StripeBillingProvider::new("sk_test_back", Some(base))?.with_retry_scale_ms(1);
+    let store = PgBillingStore::new(pool.clone());
+    store
+        .refresh_subscription_status_with_plans(
+            project_id,
+            &stripe,
+            &test_plans(),
+            &BillingSettings::default(),
+            &Semaphore::in_process(),
+            now,
+        )
+        .await?;
+
+    let of = |text: &str| Some(text.to_string());
+    let named = named_subscriptions(&pool, project_id).await?;
+    let (plan, usage) = (of("sub_new_plan"), of("sub_new_usage"));
+    assert_eq!(named, (plan, usage, of("active"), of("active")));
+    let created: Vec<_> = mock.calls();
+    let created = created
+        .iter()
+        .find(|call| call.route() == "POST /subscriptions")
+        .ok_or("nothing was created")?;
+    let seats = ("items[0][quantity]".to_string(), "2".to_string());
+    assert!(created.form().contains(&seats), "{:?}", created.form());
+    let (kept_trial_end, kept_seats): (Option<chrono::DateTime<Utc>>, Option<i32>) =
+        sqlx::query_as(
+            r#"SELECT "trialEndsAt", "paymentProviderSubscriptionSeats" FROM "Project"
+               WHERE _id = $1"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+    let in_seconds = |at: chrono::DateTime<Utc>| at.timestamp();
+    assert_eq!(
+        kept_trial_end.map(in_seconds),
+        Some(in_seconds(trial_ended))
+    );
+    // Its seats are still on their way to Stripe, as another job's to say.
+    assert_eq!(kept_seats, None);
+    Ok(())
+}
+
+/// A project that does not say what it subscribed to is not subscribed to a guess: it is active
+/// again, as it owes nothing, and nothing is created for it. Nor is anything for one whose card
+/// failed while Stripe goes on trying it: it is served, and stays past due (#16866).
+#[tokio::test]
+async fn only_an_ended_subscription_the_project_describes_is_created_again() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let plan = Some("price_growth_m");
+    let without_usage = insert_ended_project(&pool, "cus_no_usage", plan, Some(2)).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderMeteredSubscriptionId" = NULL,
+                               "paymentProviderMeteredSubscriptionStatus" = NULL
+           WHERE _id = $1"#,
+    )
+    .bind(without_usage)
+    .execute(&pool)
+    .await?;
+    let without_plan = insert_ended_project(&pool, "cus_no_plan", None, Some(2)).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionId" = NULL,
+                               "paymentProviderSubscriptionStatus" = NULL
+           WHERE _id = $1"#,
+    )
+    .bind(without_plan)
+    .execute(&pool)
+    .await?;
+    let unknown = Some("price_of_another_account");
+    let projects = [
+        ("cus_no_usage", without_usage, "active"),
+        ("cus_no_plan", without_plan, "active"),
+        (
+            "cus_no_seats",
+            insert_ended_project(&pool, "cus_no_seats", plan, Some(0)).await?,
+            "active",
+        ),
+        (
+            "cus_unnamed_plan",
+            insert_ended_project(&pool, "cus_unnamed_plan", None, Some(2)).await?,
+            "active",
+        ),
+        (
+            "cus_unknown_plan",
+            insert_ended_project(&pool, "cus_unknown_plan", unknown, Some(2)).await?,
+            "active",
+        ),
+        (
+            "cus_past_due",
+            insert_ended_project(&pool, "cus_past_due", plan, Some(2)).await?,
+            "past_due",
+        ),
+    ];
+    let mock = MockStripe::default();
+    let stripe = StripeBillingProvider::new("sk_test_guess", Some(mock.serve().await?))?
+        .with_retry_scale_ms(1);
+    let store = PgBillingStore::new(pool.clone());
+    for (customer, project_id, status) in projects {
+        let at_stripe = if status == "past_due" {
+            status
+        } else {
+            "canceled"
+        };
+        subscriptions_are(&mock, customer, at_stripe);
+        store
+            .refresh_subscription_status_with_plans(
+                project_id,
+                &stripe,
+                &test_plans(),
+                &BillingSettings::default(),
+                &Semaphore::in_process(),
+                Utc::now(),
+            )
+            .await?;
+        let (_, _, stored, stored_usage) = named_subscriptions(&pool, project_id).await?;
+        let expected = |id: &Option<String>| id.as_deref().unwrap_or(status) == status;
+        assert!(expected(&stored) && expected(&stored_usage), "{customer}");
+        let calls = mock.take_calls();
+        assert!(calls.iter().all(|call| call.method == "GET"), "{customer}");
+        let asked_for_invoices = calls.iter().any(|call| call.path == "/invoices");
+        assert_eq!(asked_for_invoices, status == "active", "{customer}");
+    }
     Ok(())
 }

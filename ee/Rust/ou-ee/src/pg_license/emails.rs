@@ -1068,6 +1068,62 @@ impl PgEnterpriseLicensing {
     }
 }
 
+/// How many of the license's seats are taken, on this server and on the others that share it
+/// (`EnterpriseLicenseSeatUtil.getSeatUsageForLicense`); `None` where a license limits nobody:
+/// on OneUptime Cloud, whose subscriptions do, and while the license is not usable.
+async fn evaluate_enterprise_seat_usage(
+    store: &PgLicenseStore,
+    provider: &LicenseProvider,
+    is_billing_enabled: bool,
+) -> Result<Option<SeatUsage>, sqlx::Error> {
+    if is_billing_enabled {
+        return Ok(None);
+    }
+    let snap = provider.get_snapshot(Utc::now()).await;
+    if !snap.status.is_usable() {
+        return Ok(None);
+    }
+    let (instance_id, aggregated, instances) = store.read_seat_inputs().await?;
+    let local_users = if snap.user_limit.is_some_and(|l| l > 0) {
+        store.count_local_users().await?
+    } else {
+        0
+    };
+    let check = evaluate_seat_limit(
+        false,
+        &snap,
+        instance_id.as_deref().unwrap_or(""),
+        local_users,
+        aggregated,
+        &instances,
+    );
+    Ok(Some(SeatUsage {
+        is_enforced: check.enforced,
+        user_limit: check.user_limit,
+        seats_in_use: check.seats_in_use,
+        seats_remaining: check
+            .user_limit
+            .map(|l| l.saturating_sub(check.seats_in_use)),
+        has_seat_for_new_user: check.has_seat_for_new_user,
+        seats_used_by_other_instances: check.other_instance_seats.unwrap_or(0),
+    }))
+}
+
+/// Why the license lets nobody else onto this server, if it does not: all its seats are taken
+/// (`EnterpriseLicenseSeatUtil.assertSeatAvailableForNewUser`). Asked for each account about to
+/// be made, whichever door its person comes through; somebody who has one has a seat already.
+pub(crate) async fn seat_refusal(
+    store: &PgLicenseStore,
+    provider: &LicenseProvider,
+    is_billing_enabled: bool,
+) -> Result<Option<String>, sqlx::Error> {
+    let usage = evaluate_enterprise_seat_usage(store, provider, is_billing_enabled).await?;
+    let full = usage.filter(|usage| usage.is_enforced && !usage.has_seat_for_new_user);
+    Ok(full.map(|usage| {
+        format_seat_limit_reached_message(usage.seats_in_use, usage.user_limit.unwrap_or_default())
+    }))
+}
+
 #[async_trait]
 impl EnterpriseLicensing for PgEnterpriseLicensing {
     async fn snapshot(&self) -> Result<EnterpriseLicenseSnapshot, DbError> {
@@ -1090,58 +1146,16 @@ impl EnterpriseLicensing for PgEnterpriseLicensing {
     }
 
     async fn seat_usage(&self) -> Result<Option<SeatUsage>, DbError> {
-        if self.store.is_billing_enabled() {
-            return Ok(None);
-        }
-        let snap = self.provider.get_snapshot(Utc::now()).await;
-        if !snap.status.is_usable() {
-            return Ok(None);
-        }
-        let (instance_id, aggregated, instances) = self
-            .store
-            .read_seat_inputs()
+        evaluate_enterprise_seat_usage(&self.store, &self.provider, self.store.is_billing_enabled())
             .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        let local_users = if snap.user_limit.is_some_and(|l| l > 0) {
-            self.store
-                .count_local_users()
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?
-        } else {
-            0
-        };
-        let check = evaluate_seat_limit(
-            false,
-            &snap,
-            instance_id.as_deref().unwrap_or(""),
-            local_users,
-            aggregated,
-            &instances,
-        );
-        Ok(Some(SeatUsage {
-            is_enforced: check.enforced,
-            user_limit: check.user_limit,
-            seats_in_use: check.seats_in_use,
-            seats_remaining: check
-                .user_limit
-                .map(|l| l.saturating_sub(check.seats_in_use)),
-            has_seat_for_new_user: check.has_seat_for_new_user,
-            seats_used_by_other_instances: check.other_instance_seats.unwrap_or(0),
-        }))
+            .map_err(|e| DbError::Database(e.to_string()))
     }
 
     async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
-        if let Some(usage) = self.seat_usage().await? {
-            if usage.is_enforced && !usage.has_seat_for_new_user {
-                if let Some(limit) = usage.user_limit {
-                    return Err(DbError::BadData(format_seat_limit_reached_message(
-                        usage.seats_in_use,
-                        limit,
-                    )));
-                }
-            }
-        }
-        Ok(())
+        let refusal = seat_refusal(&self.store, &self.provider, self.store.is_billing_enabled())
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        refusal.map_or(Ok(()), |words| Err(DbError::BadData(words)))
     }
 }
 
