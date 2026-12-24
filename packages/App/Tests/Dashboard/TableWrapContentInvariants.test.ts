@@ -398,7 +398,12 @@ describe("Discovery status-message preview", () => {
     expect(paragraph).toMatch(/\bbreak-words\b/);
     expect(paragraph).not.toMatch(/\bwhitespace-nowrap\b|\btruncate\b/);
     expect(paragraph).toMatch(/isExpanded\s*\?\s*""\s*:\s*"line-clamp-2"/);
-    expect(STATUS_MESSAGE.match(/\{props\.message\}/g)).toHaveLength(1);
+    // Once, in the reader's language where the message has a translation.
+    expect(
+      STATUS_MESSAGE.match(
+        /\{translator\.translateText\(props\.message\) \|\| props\.message\}/g,
+      ),
+    ).toHaveLength(1);
   });
 
   test("the toggle is rendered only when the preview cuts the message short", () => {

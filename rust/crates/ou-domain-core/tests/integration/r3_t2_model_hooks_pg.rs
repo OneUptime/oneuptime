@@ -10,8 +10,8 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     AccessChangeRelay, DbError, DeleteBy, InteractionProps, ListChange, ListChanges,
-    PermissionRefreshRelay, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UpdateBy, UserPermission, UserTenantAccessPermission,
+    PermissionRefreshRelay, PgHookRegistry, PgService, PgServiceConfig, PlanType, RbacEngine,
+    SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::hooks::{
     register_model_hooks_with_billing_and_limits, ProjectBillingConfig,
@@ -55,6 +55,15 @@ fn production_composed_service(
     pool: &PgPool,
     cache: Arc<LocalCacheBackend>,
 ) -> TestResult<PgService> {
+    composed_service(pool, cache, false)
+}
+
+/// [`production_composed_service`], of a server that bills its projects or of one that does not.
+fn composed_service(
+    pool: &PgPool,
+    cache: Arc<LocalCacheBackend>,
+    is_billing_enabled: bool,
+) -> TestResult<PgService> {
     let mut registry = PgHookRegistry::new();
     let deps = ModelHookDeps::new()
         .with_postgres(pool.clone())
@@ -80,6 +89,7 @@ fn production_composed_service(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             hooks: registry,
+            rbac: RbacEngine::new().with_billing_enabled(is_billing_enabled),
             ..Default::default()
         },
     ))
@@ -466,6 +476,74 @@ async fn an_import_rule_is_switched_on_by_somebody_who_may_make_its_monitors() -
     assert_eq!(write(json!({ "isEnabled": true }), &owner).await?, 1);
     // Switching it off makes nothing.
     assert_eq!(write(json!({ "isEnabled": false }), &editor).await?, 1);
+    Ok(())
+}
+
+/// On a server that bills its projects, a scan is made on, and moved to, the project's own probes
+/// only: the global ones are OneUptime's, and run none. A self-hosted server's global probes are
+/// its owner's, and run scans as ever.
+#[tokio::test]
+async fn a_scan_is_refused_on_a_probe_that_oneuptime_hosts() -> TestResult {
+    const REFUSAL: &str = "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.";
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let (project, owner) = seed_project_and_owner(&pool).await?;
+    let (other_project, _) = seed_project_and_owner(&pool).await?;
+    let owner = project_owner(&owner.to_string(), &project.to_string());
+    let scans = find_table("NetworkDeviceDiscoveryScan").ok_or("the scans' table")?;
+    let mut probes = Vec::new();
+    for (of, is_global) in [
+        (Some(project), false),
+        (None, true),
+        (Some(other_project), false),
+    ] {
+        let probe = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Probe" ("_id", "version", "projectId", "isGlobalProbe", "name", "slug", "key", "probeVersion")
+               VALUES ($1, 1, $2, $3, 'Probe', $1::text, $1::text, '1.0.0')"#,
+        )
+        .bind(probe)
+        .bind(of)
+        .bind(is_global)
+        .execute(&pool)
+        .await?;
+        probes.push(probe);
+    }
+    let [own, global, theirs] = probes[..] else {
+        return Err("three probes".into());
+    };
+
+    // What every record that a project's records name is held to.
+    let not_the_projects =
+        format!("records that are not in this project: Scanning Probe \"{theirs}\".");
+    for (is_billing_enabled, on_global) in [(false, None), (true, Some(REFUSAL))] {
+        let cache = Arc::new(LocalCacheBackend::new(64));
+        let service = composed_service(&pool, cache, is_billing_enabled)?;
+        let scan = |probe: Uuid| json!({ "projectId": project, "probeId": probe, "cidr": "192.168.1.0/24" });
+        let on_own = create_row(&service, scans.table_name, scan(own), &owner).await?;
+        let on_own = Uuid::parse_str(&id_of(&on_own)?)?;
+        for (probe, refusal) in [
+            (global, on_global),
+            (theirs, Some(not_the_projects.as_str())),
+        ] {
+            let said = |tried: Option<DbError>| tried.map(|refused| refused.to_string());
+            let made = create_row(&service, scans.table_name, scan(probe), &owner).await;
+            let move_to_it = obj(json!({ "probeId": probe }))?;
+            let moved = service
+                .update_by(scans, UpdateBy::by_id(on_own, move_to_it, owner.clone()))
+                .await;
+            for tried in [said(made.err()), said(moved.err())] {
+                match (tried, refusal) {
+                    (None, None) => {}
+                    (Some(said), Some(refusal)) => assert!(said.contains(refusal), "{said}"),
+                    (tried, _) => {
+                        return Err(
+                            format!("billing {is_billing_enabled}, {probe}: {tried:?}").into()
+                        )
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
