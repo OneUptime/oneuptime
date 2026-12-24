@@ -1,8 +1,8 @@
 //! "Your logs" (`SecurityEvents:ScanLogsForSecurityEvents`), as Node's
 //! `SecurityEvent/LogScan/SecurityLogScanner.ts` scans them: every minute, for each project that
-//! turned it on, read the logs that ARRIVED since the last scan (`createdAt`), keep the lines that
-//! hold a security record (`ou_security::log_parsers`) and store each record as a security event,
-//! so the detection rules run on data the project already sends.
+//! turned it on and got logs, read those that ARRIVED since the last scan (`createdAt`), keep the
+//! lines that hold a security record (`ou_security::log_parsers`) and store each record as a
+//! security event, so the detection rules run on data the project already sends.
 //!
 //! Logs are read a window at a time (five minutes), fifteen seconds behind the clock so a
 //! window's last seconds have landed, in a fixed order, a page of a thousand lines at a time,
@@ -34,11 +34,13 @@ use crate::security_arrivals::{
 use crate::security_case_ingest::{
     record_detections, SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT,
 };
+use crate::security_data_arrivals::{Pipeline, LOGS};
 use crate::security_event_rows::{
     build_security_event_row, insert_security_event_rows, insert_security_event_rows_sync,
     telemetry_service_from_name, TelemetryServiceMetadata,
 };
 use crate::security_event_store_once::{split, store_new, SplitEvents};
+use crate::security_project_turns::Turn;
 use crate::security_request_trace;
 use crate::security_sensitive_files::{SensitiveFileScan, SensitiveFileSites};
 use crate::security_signals::entities::{
@@ -66,7 +68,7 @@ use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::BTreeMap;
-use std::time::Instant;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// Default ClickHouse cluster name when `CLICKHOUSE_CLUSTER_NAME` is unset.
@@ -493,6 +495,16 @@ async fn record_threats(
     (ingested.cases_opened, detections)
 }
 
+/// The projects that turned "Your logs" on.
+const PIPELINE: Pipeline = Pipeline {
+    name: "SecurityLogScanner",
+    turned_on: r#"SELECT "projectId", '', "cursor", "lastScannedAt"
+        FROM "SecurityLogSource"
+        WHERE "isEnabled" = true AND "deletedAt" IS NULL
+        ORDER BY "lastScannedAt" ASC NULLS FIRST, "_id" ASC"#,
+    table_of: |_| Some(LOGS),
+};
+
 /// An enabled source, as a scan reads it.
 #[derive(Debug, Clone)]
 struct LogSource {
@@ -503,14 +515,12 @@ struct LogSource {
     case_minimum_severity: Option<String>,
 }
 
-/// Scans every project's enabled "Your logs" source, the longest unscanned first, until the
-/// budget runs out (`SecurityLogScanner`'s cron and project turns, taken in one run). Every
-/// project with an enabled source has its turn, as Node lines them all up when it cannot read
-/// when each project's logs last arrived.
+/// Scans the logs of every project that turned "Your logs" on and got any since its last scan,
+/// until the budget runs out (`SecurityLogScanner`'s cron and project turns, taken in one run).
 ///
 /// # Errors
 ///
-/// When the sources cannot be read, or ClickHouse is not reachable.
+/// When the projects cannot be read, or ClickHouse is not reachable.
 pub async fn scan_logs_for_security_events(
     deps: &ExecutorDeps,
     budget: std::time::Duration,
@@ -519,68 +529,108 @@ pub async fn scan_logs_for_security_events(
         .clickhouse
         .as_ref()
         .ok_or("ClickHouse is not reachable; the logs cannot be scanned.")?;
-    let deadline = Instant::now() + budget;
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "cursor", "lastScanResult", "caseMinimumSeverity"
-           FROM "SecurityLogSource"
-           WHERE "isEnabled" = true AND "deletedAt" IS NULL
-           ORDER BY "lastScannedAt" ASC NULLS FIRST, "_id" ASC
-           LIMIT 1000"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|e| format!("The log sources could not be read: {e}"))?;
     let prefilter = prefilter_condition(&security_log_prefilter());
-    let mut summary = LogScanSummary::default();
-    for row in rows {
-        if Instant::now() >= deadline {
+    let turns = PIPELINE
+        .run_round(deps, budget, |project_id, until| {
+            scan_project(deps, clickhouse, &prefilter, project_id, until)
+        })
+        .await?;
+    let mut all = LogScanSummary::default();
+    for one in turns {
+        all.sources_scanned += one.sources_scanned;
+        all.sources_failed += one.sources_failed;
+        all.logs_read += one.logs_read;
+        all.events_found += one.events_found;
+        all.cases_opened += one.cases_opened;
+    }
+    Ok(all)
+}
+
+/// One project's turn, until `until`: a scan of each of its enabled sources (`scanProject`).
+async fn scan_project(
+    deps: &ExecutorDeps,
+    clickhouse: &ClickHouseClient,
+    prefilter: &Statement,
+    project_id: Uuid,
+    until: Instant,
+) -> Turn<LogScanSummary> {
+    let mut turn = Turn::<LogScanSummary>::default();
+    let done = &mut turn.done;
+    let sources = match sources_of(deps, project_id).await {
+        Ok(sources) => sources,
+        Err(error) => {
+            done.sources_failed += 1;
+            tracing::error!(%project_id, %error, "SecurityLogScanner: the project's log sources could not be read");
+            return turn;
+        }
+    };
+    for source in &sources {
+        if done.sources_scanned > 0 && Instant::now() >= until {
+            turn.has_more = true;
             break;
         }
-        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let Ok(project_id) = row.try_get::<Uuid, _>("projectId") else {
-            continue;
-        };
-        let source = LogSource {
-            id,
-            project_id,
-            cursor: row.try_get("cursor").ok().flatten(),
-            last_scan_result: row
-                .try_get::<Option<Value>, _>("lastScanResult")
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default(),
-            case_minimum_severity: row.try_get("caseMinimumSeverity").ok().flatten(),
-        };
-        summary.sources_scanned += 1;
-        match scan_source(deps, clickhouse, &prefilter, &source, deadline, Utc::now()).await {
-            Ok(result) => {
-                summary.logs_read += result.logs_read;
-                summary.events_found += result.events_found;
-                summary.cases_opened += result.cases_opened;
+        done.sources_scanned += 1;
+        match scan_source(deps, clickhouse, prefilter, source, until, Utc::now()).await {
+            Ok(scan) => {
+                done.logs_read += scan.logs_read;
+                done.events_found += scan.events_found;
+                done.cases_opened += scan.cases_opened;
+                turn.has_more |= scan.is_out_of_time;
             }
             Err(error) => {
-                summary.sources_failed += 1;
-                tracing::error!(project_id = %source.project_id, error = %error, "SecurityLogScanner: scan of project failed");
-                let message: String = error.chars().take(1000).collect();
-                let written = sqlx::query(
-                    r#"UPDATE "SecurityLogSource" SET "lastScannedAt" = $2, "lastError" = $3, "updatedAt" = $2
-                       WHERE "_id" = $1"#,
-                )
-                .bind(source.id)
-                .bind(Utc::now())
-                .bind(message)
-                .execute(&deps.pool)
-                .await;
-                if let Err(error) = written {
-                    tracing::error!(source_id = %source.id, error = %error, "SecurityLogScanner: the scan's failure could not be recorded");
-                }
+                done.sources_failed += 1;
+                record_failure(deps, source, &error).await;
             }
         }
     }
-    Ok(summary)
+    turn
+}
+
+/// A project's enabled sources, the longest unscanned first.
+async fn sources_of(deps: &ExecutorDeps, project_id: Uuid) -> Result<Vec<LogSource>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "cursor", "lastScanResult", "caseMinimumSeverity"
+           FROM "SecurityLogSource"
+           WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL
+           ORDER BY "lastScannedAt" ASC NULLS FIRST, "_id" ASC"#,
+    )
+    .bind(project_id)
+    .fetch_all(&deps.pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(LogSource {
+                id: row.try_get("_id")?,
+                project_id,
+                cursor: row.try_get("cursor").ok().flatten(),
+                last_scan_result: row
+                    .try_get::<Option<Value>, _>("lastScanResult")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default(),
+                case_minimum_severity: row.try_get("caseMinimumSeverity").ok().flatten(),
+            })
+        })
+        .collect()
+}
+
+/// Records a scan that failed on its source: its cursor stays, so the next reads the same again.
+async fn record_failure(deps: &ExecutorDeps, source: &LogSource, error: &str) {
+    tracing::error!(project_id = %source.project_id, error = %error, "SecurityLogScanner: scan of project failed");
+    let message: String = error.chars().take(1000).collect();
+    let written = sqlx::query(
+        r#"UPDATE "SecurityLogSource" SET "lastScannedAt" = $2, "lastError" = $3, "updatedAt" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(source.id)
+    .bind(Utc::now())
+    .bind(message)
+    .execute(&deps.pool)
+    .await;
+    if let Err(error) = written {
+        tracing::error!(source_id = %source.id, error = %error, "SecurityLogScanner: the scan's failure could not be recorded");
+    }
 }
 
 /// What one source's scan read and found (`SecurityLogScanResult`'s counts).
@@ -592,6 +642,8 @@ pub struct SourceScanCounts {
     pub events_found: u64,
     /// Cases the threats opened.
     pub cases_opened: u64,
+    /// Whether it stopped part way since its time was over.
+    pub is_out_of_time: bool,
 }
 
 /// Enriches parsed security log events, stores both direct and shared-product records in
@@ -757,7 +809,8 @@ async fn scan_source(
         };
         let mut after = resumed.after;
         loop {
-            if counts.logs_read >= LOG_SCAN_MAX_LINES_PER_RUN as u64 || Instant::now() >= deadline {
+            counts.is_out_of_time = Instant::now() >= deadline;
+            if counts.logs_read >= LOG_SCAN_MAX_LINES_PER_RUN as u64 || counts.is_out_of_time {
                 partial = PartialWindow {
                     start: Some(cursor),
                     processed,

@@ -23,9 +23,9 @@ use uuid::Uuid;
 
 const RULE: &str = "title: Failed sign-in\nlevel: high\ndetection:\n  selection:\n    statusName: Failure\n  condition: selection\n";
 
-/// What the evaluation works with. A query is answered once what `wait` makes of its address,
-/// which names the project, is over.
-async fn deps_with<Wait>(
+/// What a job works with. A query is answered once what `wait` makes of its address, which names
+/// the project, is over: that nothing is there.
+pub(crate) async fn deps_with<Wait>(
     pool: &PgPool,
     wait: impl Fn(String) -> Wait + Clone + Send + Sync + 'static,
 ) -> TestResult<ExecutorDeps>

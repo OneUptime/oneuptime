@@ -19,6 +19,7 @@ use super::indicator_range::is_indicator_range;
 use crate::security_case_ingest::{
     record_detections, SecurityDetectionSignal, SOURCE_THREAT_INTEL,
 };
+use crate::security_data_arrivals::{Pipeline, SECURITY_EVENTS};
 use crate::security_data_hooks::common::{date_text, now as js_now, table};
 use crate::security_data_hooks::network_address_block::{self, NetworkAddressBlock};
 use crate::security_entity_links::EventConnectionWindow;
@@ -30,6 +31,7 @@ use crate::security_event_alerting::{
 use crate::security_event_rows::{
     build_security_event_row, insert_security_event_rows, telemetry_service_from_name,
 };
+use crate::security_project_turns::Turn;
 use crate::security_signals::entities::{
     entities_from_observables, merge_security_entities, SecurityEntity,
 };
@@ -42,7 +44,6 @@ use crate::security_signals::{
     detection_fingerprints_of_source, DetectionFingerprintKind, DetectionFingerprints,
 };
 use chrono::{DateTime, Duration, Utc};
-use futures::stream::{self, StreamExt};
 use ou_db_ch::{QuerySettings, Statement};
 use ou_db_pg::InteractionProps;
 use ou_markdown::FeedMarkdown;
@@ -51,14 +52,13 @@ use ou_security::normalized_event::NormalizedEvent;
 use ou_security_connectors::redaction::short_error_text;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
-use std::time::{Duration as StdDuration, Instant};
+use std::collections::{BTreeMap, HashSet};
+use std::time::Duration as StdDuration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// The job.
 pub const MATCH_THREAT_INTEL_INDICATORS_JOB: &str = "ThreatIntel:MatchThreatIntelIndicators";
-/// How many projects' feeds are checked at once (`maxConcurrentProjects`).
-pub const MAX_CONCURRENT_PROJECTS: usize = 8;
 /// How far back a check reads, at most (`THREAT_INTEL_MATCH_MAX_LOOKBACK_IN_MINUTES`).
 pub const MATCH_MAX_LOOKBACK_IN_MINUTES: i64 = 24 * 60;
 /// How far back a feed's first check reads (`THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES`).
@@ -71,6 +71,18 @@ pub const MAX_FINDINGS_PER_EVALUATION: usize = 10_000;
 pub const THREAT_INTEL_SERVICE_NAME: &str = "OneUptime Threat Intel";
 /// The product a feed's findings name (`THREAT_INTEL_PRODUCT_NAME`).
 pub const THREAT_INTEL_PRODUCT_NAME: &str = "OneUptime Threat Intel";
+
+/// The projects with an enabled feed. A check reads the events since the last one.
+const PIPELINE: Pipeline = Pipeline {
+    name: "ThreatIntelMatcher",
+    turned_on: r#"SELECT "projectId", '',
+            to_char("lastEvaluatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            "lastEvaluatedAt"
+        FROM "ThreatIntelFeed"
+        WHERE "isEnabled" = true AND "deletedAt" IS NULL
+        ORDER BY "lastEvaluatedAt" ASC NULLS FIRST, "_id" ASC"#,
+    table_of: |_| Some(SECURITY_EVENTS),
+};
 
 /// What a check reads of a feed (`THREAT_INTEL_MATCH_FEED_SELECT`).
 #[derive(Debug, Clone)]
@@ -435,13 +447,13 @@ impl ThreatIntelMatches {
         Self { deps }
     }
 
-    /// `enqueueProjectsWithEnabledFeeds` and `evaluateFeedsForProject`: each project with an
-    /// enabled feed, [`MAX_CONCURRENT_PROJECTS`] at a time, its feeds the longest unchecked first,
-    /// while `budget` lasts.
+    /// `enqueueProjectsWithEnabledFeeds` and `evaluateFeedsForProject`: the enabled feeds of each
+    /// project that got security events since they were last checked, while `budget` lasts.
+    /// Returns how many projects had a turn, how many feeds were checked, and what they found.
     ///
     /// # Errors
     ///
-    /// When the feeds cannot be read, or the events have nowhere to be read from.
+    /// When the projects cannot be read, or the events have nowhere to be read from.
     pub async fn match_due_feeds(
         &self,
         budget: StdDuration,
@@ -452,40 +464,37 @@ impl ThreatIntelMatches {
                     .to_string(),
             );
         }
-        let started = Instant::now();
-        let projects: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT DISTINCT "projectId" FROM "ThreatIntelFeed"
-               WHERE "isEnabled" = true AND "deletedAt" IS NULL"#,
-        )
-        .fetch_all(&self.deps.pool)
-        .await
-        .map_err(|error| format!("The enabled threat intel feeds could not be read: {error}"))?;
-        let turns: Vec<Result<(u64, MatchResult), String>> = stream::iter(projects.iter().copied())
-            .map(|project_id| self.match_project(project_id, started, budget))
-            .buffer_unordered(MAX_CONCURRENT_PROJECTS)
-            .collect()
-            .await;
+        let turns = PIPELINE
+            .run_round(&self.deps, budget, |project_id, until| async move {
+                let turn = self.match_project(project_id, until).await;
+                let (checked, found, has_more) = turn.unwrap_or_else(|error| {
+                    tracing::error!("ThreatIntelMatcher: {error}");
+                    (0, MatchResult::default(), false)
+                });
+                Turn {
+                    done: (project_id, checked, found),
+                    has_more,
+                }
+            })
+            .await?;
+        let mut projects = HashSet::new();
         let mut checked = 0;
         let mut total = MatchResult::default();
-        for turn in turns {
-            match turn {
-                Ok((feeds, result)) => {
-                    checked += feeds;
-                    total.add(&result);
-                }
-                Err(error) => tracing::error!("ThreatIntelMatcher: {error}"),
-            }
+        for (project_id, feeds, found) in turns {
+            projects.insert(project_id);
+            checked += feeds;
+            total.add(&found);
         }
         Ok((projects.len() as u64, checked, total))
     }
 
-    /// One project's turn (`evaluateFeedsForProject`).
+    /// One project's turn (`evaluateFeedsForProject`), until `until`: how many feeds it checked,
+    /// what they found, and whether some wait.
     async fn match_project(
         &self,
         project_id: Uuid,
-        started: Instant,
-        budget: StdDuration,
-    ) -> Result<(u64, MatchResult), String> {
+        until: Instant,
+    ) -> Result<(u64, MatchResult, bool), String> {
         let rows = sqlx::query(
             r#"SELECT "_id", "projectId", "name", "shouldCreateAlert", "shouldCreateIncident",
                       "shouldWriteDetectionFinding", "shouldCreateCase", "alertSeverityId",
@@ -528,15 +537,15 @@ impl ThreatIntelMatches {
         let mut checked = 0;
         let mut total = MatchResult::default();
         for feed in &feeds {
-            if started.elapsed() >= budget {
-                break;
+            if checked > 0 && Instant::now() >= until {
+                return Ok((checked, total, true));
             }
             checked += 1;
             if let Some(result) = self.evaluate_feed_recording_failure(feed).await {
                 total.add(&result);
             }
         }
-        Ok((checked, total))
+        Ok((checked, total, false))
     }
 
     /// `evaluateFeedRecordingFailure`: a check, a failure recorded on the feed rather than thrown.
