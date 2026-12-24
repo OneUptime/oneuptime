@@ -27,7 +27,8 @@ use crate::record_text::{
     MonitorIdentity, SeriesWords, MAX_RECORD_TITLE_LENGTH,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_config::{ConfigWarning, EnvSource};
+use ou_config::automatic_records::AutomaticRecord;
+use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::milestones::ActivationMilestone;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
@@ -236,12 +237,13 @@ impl RecordKind {
             Self::Alert => "Alert Created",
         }
     }
+}
 
-    /// The switch that stops Node opening any (`DisableAutomatic*Creation`).
-    pub const fn disabling_env(self) -> &'static str {
-        match self {
-            Self::Incident => "DISABLE_AUTOMATIC_INCIDENT_CREATION",
-            Self::Alert => "DISABLE_AUTOMATIC_ALERT_CREATION",
+impl From<RecordKind> for AutomaticRecord {
+    fn from(kind: RecordKind) -> Self {
+        match kind {
+            RecordKind::Incident => Self::Incident,
+            RecordKind::Alert => Self::Alert,
         }
     }
 }

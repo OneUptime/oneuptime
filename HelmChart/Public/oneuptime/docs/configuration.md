@@ -1170,8 +1170,8 @@ every boot.
 
 | Parameter                            | Description                                                                          | Default |
 |--------------------------------------|--------------------------------------------------------------------------------------|---------|
-| `incidents.disableAutomaticCreation` | Disable automatic incident creation (useful during emergencies / alert overload).    | `false` |
-| `alerts.disableAutomaticCreation`    | Disable automatic alert creation (useful during emergencies / alert overload).       | `false` |
+| `incidents.disableAutomaticCreation` | Stop the incidents OneUptime opens by itself (useful during emergencies / alert overload): those of monitors, SLOs, alert rules, detection rules, threat intelligence feeds and Data Security. Open ones are still resolved, and incidents that a person, the API, a workflow or a step of a security playbook opens are not stopped. Once it is `false` again, whatever still holds opens its incident at its next check. | `false` |
+| `alerts.disableAutomaticCreation`    | Stop the alerts OneUptime opens by itself (useful during emergencies / alert overload): those of monitors, SLOs, network sites, detection rules, threat intelligence feeds, Data Security, cloud and OpenStack budgets, commitments and required tags. Open ones are still resolved, and alerts that a person, the API or a workflow opens, and those of the Admin Dashboard's **Alert Destinations**, are not stopped. Once it is `false` again, whatever still holds opens its alert at its next check. | `false` |
 
 ## Queue dashboard
 

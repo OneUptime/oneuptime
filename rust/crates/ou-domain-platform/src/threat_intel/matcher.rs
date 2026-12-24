@@ -1019,13 +1019,8 @@ impl ThreatIntelMatches {
                 first_judged_at: check.first_tried_at,
                 log_label: &label,
             };
-            let records = open_deduped_records(
-                &self.deps.service,
-                &self.deps.pool,
-                self.deps.clickhouse.as_ref(),
-                &to_open,
-            )
-            .await;
+            let clickhouse = self.deps.clickhouse.as_ref();
+            let records = open_deduped_records(&self.deps, clickhouse, &to_open).await;
             created += records.opened();
             let failures = records.unwritten.into_iter().map(|(_, failure)| failure);
             unwritten.add_each(kind.into(), failures);

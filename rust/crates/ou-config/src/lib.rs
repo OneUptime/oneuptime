@@ -2,6 +2,7 @@
 //! parity, and `APP_ROLE` / `ENABLED_FEATURES` resolution for OneUptime Rust
 //! binaries.
 
+pub mod automatic_records;
 pub mod connection_shares;
 pub mod datastores;
 pub mod escape;

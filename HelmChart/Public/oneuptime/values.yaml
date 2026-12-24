@@ -2817,6 +2817,12 @@ email:
     # resendApiKey, for the settings that read it.
     key:
 
+# Switches for an emergency. Set one to true to stop the incidents, or the
+# alerts, that OneUptime opens by itself, whatever finds the reason: a monitor,
+# an SLO, a network site, an alert rule, a detection rule, a budget and so on.
+# Open ones are still resolved, and those that a person, the API or a workflow
+# opens are not stopped. Once it is false again, whatever still holds opens its
+# incident or alert at its next check.
 incidents:
   disableAutomaticCreation: false
 

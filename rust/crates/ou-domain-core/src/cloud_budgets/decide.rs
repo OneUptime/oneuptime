@@ -219,6 +219,26 @@ pub struct Decision {
     pub state: AlertState,
     /// The alerts of a window that is over, to resolve.
     pub resolve_alert_ids: Vec<String>,
+    /// The highest threshold that was told before.
+    told_up_to: f64,
+}
+
+impl Decision {
+    /// Takes `alert` back as told, as it was not raised: the next check decides on it again.
+    pub(crate) fn not_raised(&mut self, alert: &AlertKind) {
+        match alert {
+            // Nor were the lower ones that were passed with it.
+            AlertKind::Threshold(_) => {
+                let told_up_to = self.told_up_to;
+                self.state.thresholds.retain(|told| *told <= told_up_to);
+            }
+            AlertKind::Projection => self.state.projection = false,
+            AlertKind::Anomaly(day) => {
+                let key = day.key();
+                self.state.anomalies.retain(|told| *told != key);
+            }
+        }
+    }
 }
 
 /// `getCloudBudgetOldestAnomalyDay`: the oldest day an unusual day is still told of.
@@ -345,18 +365,19 @@ pub fn decide(input: &DecideInput<'_>) -> Decision {
         previous => AlertState::starting(input.window_key, previous, input.today),
     };
     let mut raise = Vec::new();
+    let told_up_to = state.thresholds.iter().copied().fold(0.0, f64::max);
     if input.spend.accounts_counted == 0 {
         return Decision {
             raise,
             state,
             resolve_alert_ids,
+            told_up_to,
         };
     }
     state.told_of = Some(input.told_of());
     let passed = passed_thresholds(input.spend.spent, input.amount, input.thresholds);
     // A threshold added below one that was told says nothing new.
-    let highest_told = state.thresholds.iter().copied().fold(0.0, f64::max);
-    if let Some(highest) = passed.last().filter(|highest| **highest > highest_told) {
+    if let Some(highest) = passed.last().filter(|highest| **highest > told_up_to) {
         raise.push(AlertKind::Threshold(*highest));
     }
     for threshold in passed {
@@ -387,6 +408,7 @@ pub fn decide(input: &DecideInput<'_>) -> Decision {
         raise,
         state,
         resolve_alert_ids,
+        told_up_to,
     }
 }
 
@@ -764,6 +786,47 @@ mod tests {
         assert!(decision.state.projection);
         let again = decide(&input(&spent, Some(&decision.state), today));
         assert!(again.raise.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn what_was_not_raised_is_told_by_a_later_check() -> TestResult {
+        let today = date("2026-11-20")?;
+        let day = AnomalyDay {
+            account_row_id: "scope".to_string(),
+            account_scope: "the web account".to_string(),
+            day: "2026-11-19".to_string(),
+            anomalies: vec![CostAnomaly {
+                day: "2026-11-19".to_string(),
+                service: String::new(),
+                amount: 90.0,
+                usual: 9.0,
+            }],
+        };
+        let days = [day.clone()];
+        let (passed, on_course) = (spend(850.0, 850.0), spend(850.0, 1_400.0));
+        let before = decide(&input(&passed, None, today)).state;
+        for (spent, raised) in [
+            (spend(1_050.0, 1_400.0), AlertKind::Threshold(100.0)),
+            (on_course, AlertKind::Projection),
+        ] {
+            let check = DecideInput {
+                anomaly_days: &days,
+                ..input(&spent, Some(&before), today)
+            };
+            let anomaly = AlertKind::Anomaly(day.clone());
+            let mut decision = decide(&check);
+            assert_eq!(decision.raise, vec![raised.clone(), anomaly.clone()]);
+            decision.not_raised(&raised);
+            decision.not_raised(&anomaly);
+            // Only what was told before counts as told.
+            assert_eq!(decision.state, before);
+            let again = decide(&DecideInput {
+                state: Some(&decision.state),
+                ..check
+            });
+            assert_eq!(again.raise, vec![raised, anomaly]);
+        }
         Ok(())
     }
 

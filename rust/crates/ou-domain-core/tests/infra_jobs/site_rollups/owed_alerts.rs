@@ -1,10 +1,13 @@
 //! Issue #18813: a network site that goes down has its alert opened, and one that is back has it
 //! resolved, whatever fails and wherever the server stops while the site is rolled up. Issue
-//! #20125: so has one that is deleted.
+//! #20125: so has one that is deleted. Issue #20674: one that goes down while the server opens no
+//! alerts by itself has its alert once the server does.
 
 use super::{deps, device_answers, estate, run, site_status, timeline, waiting_jobs, Estate};
 use crate::support::{AnyError, TestResult};
 use chrono::Utc;
+use ou_config::automatic_records::HELD_BACK_FOR;
+use ou_config::EnvSource;
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor,
@@ -268,6 +271,59 @@ async fn a_site_that_went_down_has_its_alert_whichever_write_failed() -> TestRes
         *has_ended = false;
     }
     assert_eq!(timeline(&world.pool, hq).await?, history);
+    Ok(())
+}
+
+/// The alert of a site that goes down while the server opens none by itself is opened once it does,
+/// for the status the site has then. A site that is up again by that time has none.
+#[tokio::test]
+async fn a_site_that_is_still_down_has_its_alert_once_the_server_opens_alerts_again() -> TestResult
+{
+    let mut world = ou_testkit::or_skip!(World::open().await?);
+    let opens_alerts = world.deps.clone();
+    let opens_none = opens_alerts.clone().with_env(EnvSource::from_pairs([(
+        "DISABLE_AUTOMATIC_ALERT_CREATION",
+        "true",
+    )]));
+    world.deps = opens_none.clone();
+    world.goes_down().await?;
+    world.goes_up().await?;
+    world.goes_down().await?;
+    let owed = world.owed().await?;
+    let [of_the_first_outage, of_this_one] = owed.as_slice() else {
+        return Err(format!("not the two alerts that wait: {owed:?}").into());
+    };
+    world.job(of_the_first_outage, 1).await??;
+    let waits = world.job(of_this_one, 1).await?;
+    assert!(
+        matches!(&waits, Err(HandlerError::NotItsTurn { wait, .. }) if *wait == HELD_BACK_FOR),
+        "{waits:?}"
+    );
+    let (status, alert) = world.hq().await?;
+    assert_eq!(status, Some(world.estate.offline));
+    let alert = alert.ok_or("HQ names the alert that is owed")?;
+    assert!(world.alerts().await?.is_empty());
+    let degraded = format!(
+        r#"UPDATE "NetworkSite" SET "currentMonitorStatusId" =
+             (SELECT "_id" FROM "MonitorStatus" WHERE "name" = 'Degraded')
+           WHERE "_id" = '{}'"#,
+        world.estate.root
+    );
+    world.sql(degraded).await?;
+
+    world.deps = opens_alerts;
+    world.do_what_is_owed().await?;
+    assert_eq!(world.alerts().await?, [(alert, true)]);
+    let title: String = sqlx::query_scalar(r#"SELECT "title" FROM "Alert""#)
+        .fetch_one(&world.pool)
+        .await?;
+    assert_eq!(title, "Network site HQ is Degraded");
+    assert_eq!(world.owners(alert).await?, [world.estate.owner]);
+
+    // One that is open is resolved whatever the server opens.
+    world.deps = opens_none;
+    world.goes_up().await?;
+    assert_eq!(world.alerts().await?, [(alert, false)]);
     Ok(())
 }
 

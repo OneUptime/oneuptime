@@ -2,6 +2,7 @@
 //! is there, once (#18740, #18835).
 
 use crate::support::{at, texts, Harness, Refusal, TestResult};
+use ou_config::EnvSource;
 use ou_domain_platform::data_security::evaluator::{evaluate_project, EvaluationResult};
 use ou_domain_platform::data_security::jobs::EMAIL_OWNERS_JOB;
 use ou_domain_platform::data_security::opened_issues::ISSUES_OPENED_JOB;
@@ -140,6 +141,35 @@ async fn a_critical_issue_gets_its_case_alert_and_incident_once_the_database_tak
             assert_eq!(issue["told"].as_array().map_or(0, Vec::len), 3, "{issue}");
         }
     }
+    Ok(())
+}
+
+/// While the server opens no alerts, or no incidents, by itself, an issue gets its case, and a job
+/// looks at it again until it has the others too (#20674).
+#[tokio::test]
+async fn an_issue_gets_its_alert_and_incident_once_the_server_opens_them_again() -> TestResult {
+    let Some(mut h) = harness().await? else {
+        return Ok(());
+    };
+    evaluate_project(&h.deps, h.project, at("2026-12-17T08:00:00Z")).await?;
+    let critical = started(&h).await?.len();
+    let usual = h.deps.clone();
+    let no_alerts = ("DISABLE_AUTOMATIC_ALERT_CREATION", "true");
+    let no_incidents = ("DISABLE_AUTOMATIC_INCIDENT_CREATION", "true");
+    for (settings, alerts, incidents) in [
+        (vec![no_alerts, no_incidents], 0, 0),
+        (vec![no_alerts, no_incidents], 0, 0),
+        (vec![no_incidents], critical, 0),
+        (vec![], critical, critical),
+    ] {
+        h.deps = usual.clone().with_env(EnvSource::from_pairs(settings));
+        assert_eq!(h.run_waiting(ISSUES_OPENED_JOB).await?, 1);
+        let mut expected = each_once(critical);
+        expected["alerts"] = json!(alerts);
+        expected["incidents"] = json!(incidents);
+        assert_eq!(written(&h).await?, expected);
+    }
+    assert_eq!(h.run_waiting(ISSUES_OPENED_JOB).await?, 0);
     Ok(())
 }
 

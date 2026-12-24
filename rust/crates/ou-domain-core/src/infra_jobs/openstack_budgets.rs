@@ -321,6 +321,7 @@ async fn evaluate(
                 "OpenStack budget {}: the project has no alert severity, so its alert could not be raised.",
                 budget.id
             );
+            decision.not_raised(&kind);
             continue;
         };
         let (title, description) = describe_budget_alert(
@@ -384,18 +385,20 @@ async fn evaluate(
             },
         )
         .await?;
-        if let Some(alert_id) = alert_id {
-            openstack_scoped_rules::finish(
-                &deps.service,
-                &deps.pool,
-                ScopedRecord::Alert,
-                budget.project_id,
-                alert_id,
-                &rules,
-            )
-            .await;
-            decision.state.alert_ids.push(alert_id.to_string());
-        }
+        let Some(alert_id) = alert_id else {
+            decision.not_raised(&kind);
+            continue;
+        };
+        openstack_scoped_rules::finish(
+            &deps.service,
+            &deps.pool,
+            ScopedRecord::Alert,
+            budget.project_id,
+            alert_id,
+            &rules,
+        )
+        .await;
+        decision.state.alert_ids.push(alert_id.to_string());
     }
 
     let write = sqlx::query(

@@ -9,13 +9,16 @@
 //! do everything is tried again for a quarter of an hour, and does nothing twice. An issue that is
 //! no longer open when its job runs starts nothing.
 //!
+//! While the server opens no alerts or incidents by itself, a job of its own looks again at the
+//! issues that are to have one, until it does (#20674).
+//!
 //! An issue that is open and becomes worse starts the same, but for the owners' email, which went
 //! when it opened: a bucket that was public before a scan found card numbers in it opens a Low
 //! issue, and the scan makes it Critical (#20437). When it opened is kept on it: one that gets
 //! better and worse again while it is open has the case and the alert it had.
 
 use super::feed::{write_issue_line, IssueLine, RED_500};
-use super::integrations::{start_elsewhere, OpenedOnStore};
+use super::integrations::{held_back, start_elsewhere, OpenedOnStore};
 use super::issue_alerts::{self, ClosedIssue, IssuesClosed};
 use super::jobs::{ai_evaluation_job, ai_evaluation_name, EMAIL_OWNERS_JOB};
 use super::reconciler::status;
@@ -25,6 +28,7 @@ use crate::security_case_follow_ups::queue_on;
 use crate::security_data_hooks::common::{id_of, text_of};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_config::automatic_records::HELD_BACK_FOR;
 use ou_db_pg::job_with_record::{let_go, JobWithRecord};
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{DbError, PgRow, PostgresErrorTranslator};
@@ -67,8 +71,51 @@ fn job_name(data_store_id: Uuid) -> String {
     format!("data-security-issues-opened-{data_store_id}")
 }
 
+fn held_back_job_name(data_store_id: Uuid) -> String {
+    format!("data-security-issues-held-back-{data_store_id}")
+}
+
 fn owners_job_name(data_store_id: Uuid) -> String {
     format!("data-security-owner-notice-{data_store_id}")
+}
+
+impl IssuesOpened {
+    /// Queues the job of `name` that has what these start elsewhere, `held_for` a time. It gathers
+    /// those of a later one of its name.
+    async fn queue_on(
+        &self,
+        connection: &mut PgConnection,
+        name: &str,
+        idempotency_key: String,
+        held_for: Duration,
+    ) -> Result<(), sqlx::Error> {
+        let mut payload = json!({ "jobName": name, "data": self });
+        payload[JOB_BACKOFF_DELAY_FIELD] = json!(TRIED_AGAIN_AFTER_MS);
+        let job = JobWithRecord {
+            queue: QueueName::Worker.as_str(),
+            idempotency_key,
+            payload,
+            held_for,
+        };
+        job.gather_on(connection, &["data", "issueIds"], MOST_ISSUES)
+            .await
+    }
+
+    /// Has another job look at `issue_ids` of these later.
+    async fn look_again_at(&self, pool: &PgPool, issue_ids: Vec<Uuid>) -> Result<(), sqlx::Error> {
+        if issue_ids.is_empty() {
+            return Ok(());
+        }
+        let later = Self {
+            issue_ids,
+            ..self.clone()
+        };
+        let name = held_back_job_name(self.data_store_id);
+        let mut connection = pool.acquire().await?;
+        later
+            .queue_on(&mut connection, ISSUES_OPENED_JOB, name, HELD_BACK_FOR)
+            .await
+    }
 }
 
 /// Queues the jobs of an issue in the transaction that opens it, or that makes an open one worse.
@@ -92,27 +139,20 @@ impl StartsWithIssue {
         opens: bool,
         at: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
-        let opened = json!(IssuesOpened {
+        let opened = IssuesOpened {
             project_id: self.project_id,
             data_store_id: self.data_store_id,
             sensitivity: self.sensitivity.as_str().to_string(),
             opened_at: at,
             issue_ids: vec![issue_id],
-        });
+        };
         let mut gathered = vec![(ISSUES_OPENED_JOB, job_name(self.data_store_id))];
         if opens && self.tells_owners {
             gathered.push((EMAIL_OWNERS_JOB, owners_job_name(self.data_store_id)));
         }
         for (name, idempotency_key) in gathered {
-            let mut payload = json!({ "jobName": name, "data": opened });
-            payload[JOB_BACKOFF_DELAY_FIELD] = json!(TRIED_AGAIN_AFTER_MS);
-            let job = JobWithRecord {
-                queue: QueueName::Worker.as_str(),
-                idempotency_key,
-                payload,
-                held_for: HELD_FOR,
-            };
-            job.gather_on(connection, &["data", "issueIds"], MOST_ISSUES)
+            opened
+                .queue_on(connection, name, idempotency_key, HELD_FOR)
                 .await?;
         }
         if self.is_ai_working {
@@ -307,7 +347,8 @@ pub(super) async fn read_open(
         .collect())
 }
 
-/// Runs the job: how many of the issues are open still, and have what they owe elsewhere.
+/// Runs the job: how many of the issues are open still, and have what they owe elsewhere, but for
+/// an alert or an incident that is held back.
 ///
 /// # Errors
 ///
@@ -327,6 +368,10 @@ pub(super) async fn run(
     let mut started = Ok(());
     if !issues.is_empty() {
         let settings = settings_of(&deps.service, &deps.pool, project_id).await?;
+        opened
+            .look_again_at(&deps.pool, held_back(deps, &settings, &issues))
+            .await
+            .map_err(|error| error.to_string())?;
         started = start_elsewhere(deps, project_id, &settings, &issues, opened.opened_at).await;
     }
     if let (Err(not_started), true) = (&started, is_last_try) {

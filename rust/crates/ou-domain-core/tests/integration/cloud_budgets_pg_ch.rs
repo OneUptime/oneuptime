@@ -16,10 +16,13 @@
 //!   shared group included (#14581);
 //! - a cost that cannot be read fails the run and writes nothing;
 //! - a commitment alerts as its end nears, at low use and at low coverage, and resolves
-//!   them when they recover.
+//!   them when they recover;
+//! - while the server opens no alert by itself neither raises one, and both raise what still holds
+//!   once it does again (#20674).
 
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_ch::{testing::fresh_clickhouse, ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::testing::{fresh_pool, Outage};
 use ou_db_pg::{
@@ -74,6 +77,12 @@ async fn deps_for(pool: &PgPool, clickhouse: Option<ClickHouseClient>) -> TestRe
         Some(client) => deps.with_clickhouse(client),
         None => deps,
     })
+}
+
+/// The same server, as long as it is set to open no alert by itself.
+fn opening_no_alert(deps: &ExecutorDeps) -> ExecutorDeps {
+    let settings = [("DISABLE_AUTOMATIC_ALERT_CREATION", "true")];
+    deps.clone().with_env(EnvSource::from_pairs(settings))
 }
 
 /// Runs `job_name` as the worker does: `ou-workers`' executors, then `ou-domain-core`'s,
@@ -1372,6 +1381,48 @@ async fn a_budget_that_is_raised_tells_again_as_its_new_amount_is_passed() -> Te
     Ok(())
 }
 
+/// The thresholds that `budget` told, and its alerts.
+async fn told_by(pool: &PgPool, budget: Uuid) -> TestResult<(Value, Value)> {
+    let state = written(pool, budget).await?.alert_state;
+    let state = state.ok_or("the budget's state")?;
+    Ok((state["thresholds"].clone(), state["alertIds"].clone()))
+}
+
+#[tokio::test]
+async fn a_budget_raises_its_alert_once_the_server_opens_alerts_again() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "No alerts for now").await?;
+    let deps = deps_for(&pool, None).await?;
+    let no_alerts = opening_no_alert(&deps);
+    // Its person is told by a notice all the same.
+    let budget = budget_of_a_person(&no_alerts, &project).await?;
+    let notice = notices_of(&pool, budget).await?;
+    let of_budget = format!("cloud-budget:{budget}:");
+    set_cost(&pool, project.id, 200.0).await?;
+    for _ in 0..2 {
+        run_job(&no_alerts, EVALUATE_BUDGETS_JOB).await??;
+        assert!(alerts_of(&pool, project.id, &of_budget).await?.is_empty());
+        assert_eq!(told_by(&pool, budget).await?, (json!([80]), json!([])));
+    }
+
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    let alerts = open_alerts_of(&pool, &project, &of_budget).await?;
+    let [(alert, _)] = alerts.as_slice() else {
+        return Err(format!("one alert is raised, not {alerts:?}").into());
+    };
+    let told = (json!([80, 100]), json!([alert.to_string()]));
+    assert_eq!(told_by(&pool, budget).await?, told);
+    assert_eq!(notices_of(&pool, budget).await?, notice);
+
+    // An alert that is open is resolved whether or not the server opens others.
+    save_budget(&no_alerts, budget, r#""monthlyAmount" = 1000"#).await?;
+    assert_eq!(
+        why_resolved(&pool, &project, *alert).await?.as_deref(),
+        Some(BUDGET_IS_CHANGED)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_budget_that_is_turned_on_again_tells_its_people_anew() -> TestResult {
     let (_pg, pool) = or_skip!(fresh_pool().await?);
@@ -1691,28 +1742,7 @@ async fn a_commitment_alerts_as_its_end_nears_and_at_low_use_and_low_coverage() 
         10.0,
     )
     .await?;
-    let coverage = |percent: f64| {
-        json!({
-            "state": "reading",
-            "commitments": {
-                "state": "reading",
-                "currency": "USD",
-                "kinds": [{"kind": "savings-plans", "coveredSpend": percent, "onDemandSpend": 100.0 - percent}],
-            },
-        })
-    };
-    let set_coverage = |percent: f64| {
-        let pool = pool.clone();
-        let summary = coverage(percent);
-        async move {
-            sqlx::query(r#"UPDATE "CloudAccount" SET "savingsSummary" = $2 WHERE "_id" = $1"#)
-                .bind(account)
-                .bind(summary)
-                .execute(&pool)
-                .await
-        }
-    };
-    set_coverage(75.0).await?;
+    set_coverage(&pool, account, 75.0).await?;
     let deps = deps_for(&pool, None).await?;
 
     run_job(&deps, EVALUATE_COMMITMENTS_JOB)
@@ -1788,7 +1818,7 @@ async fn a_commitment_alerts_as_its_end_nears_and_at_low_use_and_low_coverage() 
         .bind(ending)
         .execute(&pool)
         .await?;
-    set_coverage(40.0).await?;
+    set_coverage(&pool, account, 40.0).await?;
     run_job(&deps, EVALUATE_COMMITMENTS_JOB)
         .await?
         .map_err(|err| format!("{err:?}"))?;
@@ -1883,6 +1913,82 @@ async fn little_used_commitment(
 async fn check_commitments(deps: &ExecutorDeps) -> TestResult {
     let ran = run_job(deps, EVALUATE_COMMITMENTS_JOB).await?;
     ran.map_err(|err| format!("{err:?}"))?;
+    Ok(())
+}
+
+/// Savings plans cover `percent` of the account's spend from now on.
+async fn set_coverage(pool: &PgPool, account: Uuid, percent: f64) -> TestResult {
+    let summary = json!({ "state": "reading", "commitments": {
+        "state": "reading", "currency": "USD", "kinds": [
+            {"kind": "savings-plans", "coveredSpend": percent, "onDemandSpend": 100.0 - percent}
+        ],
+    }});
+    sqlx::query(r#"UPDATE "CloudAccount" SET "savingsSummary" = $2 WHERE "_id" = $1"#)
+        .bind(account)
+        .bind(summary)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The names of `alerts`, in order.
+fn names(alerts: &[(Uuid, String)]) -> Vec<String> {
+    let mut names: Vec<String> = alerts.iter().map(|(_, name)| name.clone()).collect();
+    names.sort();
+    names
+}
+
+/// The alert of a farther day stays open until the one that takes its place is raised.
+#[tokio::test]
+async fn a_commitment_raises_its_alerts_once_the_server_opens_alerts_again() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Commitments").await?;
+    let account = seed_account(&pool, project.id, "web", "111111111111").await?;
+    let deps = deps_for(&pool, None).await?;
+    let no_alerts = opening_no_alert(&deps);
+    let commitment = seed_commitment(
+        &pool,
+        project.id,
+        account,
+        "web-ri",
+        "reservations",
+        "active",
+        60,
+        false,
+        95.0,
+    )
+    .await?;
+    let named = |what: &str| format!("cloud-commitment:{commitment}:{what}");
+    let open = || open_alerts_of(&pool, &project, "cloud-commitment");
+    set_coverage(&pool, account, 75.0).await?;
+    check_commitments(&no_alerts).await?;
+    assert!(open().await?.is_empty());
+    check_commitments(&deps).await?;
+    let of_90_days = open().await?;
+    assert_eq!(names(&of_90_days), [named("expiry-90")]);
+
+    // 20 days before its end it is little used, and the plans cover less.
+    sqlx::query(
+        r#"UPDATE "CloudCommitment" SET "endsAt" = $2, "weekUtilizationPercent" = 40
+           WHERE "_id" = $1"#,
+    )
+    .bind(commitment)
+    .bind(Utc::now() + Duration::days(20) + Duration::hours(1))
+    .execute(&pool)
+    .await?;
+    set_coverage(&pool, account, 40.0).await?;
+    for _ in 0..2 {
+        check_commitments(&no_alerts).await?;
+        assert_eq!(open().await?, of_90_days);
+    }
+
+    check_commitments(&deps).await?;
+    let coverage = format!("cloud-commitment-coverage:{account}|savings-plans");
+    let expected = [coverage, named("expiry-30"), named("under-use")];
+    let raised = open().await?;
+    assert_eq!(names(&raised), expected);
+    check_commitments(&deps).await?;
+    assert_eq!(open().await?, raised);
     Ok(())
 }
 
@@ -1988,16 +2094,7 @@ async fn ending_commitment_and_low_coverage(
     )
     .await?;
     for percent in [75.0, 40.0] {
-        let summary = json!({ "state": "reading", "commitments": {
-            "state": "reading", "currency": "USD", "kinds": [
-                {"kind": "savings-plans", "coveredSpend": percent, "onDemandSpend": 100.0 - percent}
-            ],
-        }});
-        sqlx::query(r#"UPDATE "CloudAccount" SET "savingsSummary" = $2 WHERE "_id" = $1"#)
-            .bind(account)
-            .bind(summary)
-            .execute(&deps.pool)
-            .await?;
+        set_coverage(&deps.pool, account, percent).await?;
         check_commitments(deps).await?;
     }
     Ok(commitment)
@@ -2098,11 +2195,6 @@ async fn a_commitment_and_a_low_coverage_are_told_again_once_the_alerts_are_on_a
         format!("cloud-commitment:{commitment}:expiry-30"),
     ];
     let open = || open_alerts_of(&pool, &project, "cloud-commitment");
-    let names = |alerts: &[(Uuid, String)]| -> Vec<String> {
-        let mut names: Vec<String> = alerts.iter().map(|(_, name)| name.clone()).collect();
-        names.sort();
-        names
-    };
     let first = open().await?;
     assert_eq!(names(&first), expected);
 

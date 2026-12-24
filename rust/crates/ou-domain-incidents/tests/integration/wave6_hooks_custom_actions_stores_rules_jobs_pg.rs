@@ -1484,8 +1484,8 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     let air_res = evaluate_alert_incident_rules(
         &pool,
         &service,
-        SECRET,
         &DashboardUrl::default(),
+        false,
         s.project_id,
         alert_id,
         now,

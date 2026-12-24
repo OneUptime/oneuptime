@@ -157,6 +157,7 @@ pub(crate) fn service(
 ) -> TestResult<PgService> {
     service_with(
         pool,
+        hook_deps(pool),
         PgServiceConfig {
             audit_emitter: Some(Arc::clone(audit) as _),
             workflow_emitter: Some(Arc::clone(workflows) as _),
@@ -165,16 +166,30 @@ pub(crate) fn service(
     )
 }
 
-/// The service of `config`, with the hooks of incidents and alerts.
-fn service_with(pool: &PgPool, config: PgServiceConfig) -> TestResult<PgService> {
+/// The service of a server that opens no incidents by itself.
+pub(crate) fn service_holding_incidents_back(pool: &PgPool) -> TestResult<PgService> {
+    let deps = hook_deps(pool).with_incidents_held_back(true);
+    service_with(pool, deps, PgServiceConfig::default())
+}
+
+/// What the hooks of incidents and alerts need.
+fn hook_deps(pool: &PgPool) -> IncidentsHookDeps {
+    IncidentsHookDeps::new(false)
+        .with_postgres(pool.clone())
+        .with_first_responder(first_responder())
+}
+
+/// The service of `config`, with the hooks of incidents and alerts, which are given `deps`.
+fn service_with(
+    pool: &PgPool,
+    deps: IncidentsHookDeps,
+    config: PgServiceConfig,
+) -> TestResult<PgService> {
     let mut hooks = PgHookRegistry::new();
     register_base_model_hooks(
         &mut hooks,
         &ModelHookDeps::default().with_postgres(pool.clone()),
     )?;
-    let deps = IncidentsHookDeps::new(false)
-        .with_postgres(pool.clone())
-        .with_first_responder(first_responder());
     register_model_hooks(&mut hooks, &deps)?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -975,6 +990,7 @@ async fn records_join_and_leave_an_episode() -> TestResult {
     let pages = Arc::new(RecordingRealtimeEmitter::default());
     let service = service_with(
         &pool,
+        hook_deps(&pool),
         PgServiceConfig {
             realtime_emitter: Some(Arc::clone(&pages) as _),
             ..PgServiceConfig::default()

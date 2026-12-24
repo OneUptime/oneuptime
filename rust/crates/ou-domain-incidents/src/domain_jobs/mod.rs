@@ -42,6 +42,7 @@ use crate::sla_note_reminder;
 use crate::state::{is_acknowledged_among, is_resolved_among, StateDefinition};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_config::automatic_records::AutomaticRecord;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, InteractionProps};
 use ou_model_hooks::DashboardUrl;
@@ -239,6 +240,7 @@ pub async fn declare_incidents_when_wait_is_up(
     }
     let now = Utc::now();
     let dashboard_url = DashboardUrl::from_env(&deps.env);
+    let holds_incidents_back = !deps.env.opens_automatically(AutomaticRecord::Incident);
     let mut after_id: Option<Uuid> = None;
     let mut processed = 0u64;
 
@@ -275,8 +277,8 @@ pub async fn declare_incidents_when_wait_is_up(
             match evaluate_alert_incident_rules(
                 &deps.pool,
                 &deps.service,
-                deps.service.encryption_secret(),
                 &dashboard_url,
+                holds_incidents_back,
                 *project_id,
                 *alert_id,
                 now,

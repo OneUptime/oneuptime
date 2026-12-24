@@ -13,6 +13,7 @@ mod alerting_monitors;
 mod approval_inbox;
 mod audit_log_asked_for;
 mod auth;
+mod automatic_records;
 mod boot;
 mod client_routes;
 mod cloud_stream_keys;

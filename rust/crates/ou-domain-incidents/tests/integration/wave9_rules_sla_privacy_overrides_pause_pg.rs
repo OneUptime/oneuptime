@@ -553,8 +553,8 @@ async fn wave9_label_privacy_sla_recalc_and_delayed_grouped_alert_incident_rules
     let r1 = evaluate_alert_incident_rules(
         &pool,
         &service,
-        SECRET,
         &dashboard_url,
+        false,
         s.project_id,
         a1,
         now,
@@ -585,8 +585,8 @@ async fn wave9_label_privacy_sla_recalc_and_delayed_grouped_alert_incident_rules
     let r2 = evaluate_alert_incident_rules(
         &pool,
         &service,
-        SECRET,
         &dashboard_url,
+        false,
         s.project_id,
         a2,
         now,

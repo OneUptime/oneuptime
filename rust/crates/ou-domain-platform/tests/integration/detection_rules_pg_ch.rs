@@ -8,6 +8,7 @@
 use crate::common::stored_jobs::StoredJobs;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient, ClickHouseConfig,
@@ -530,6 +531,63 @@ async fn a_run_opens_alerts_incidents_findings_and_cases_as_each_rule_says_and_s
     .await?;
     assert_eq!(alert_titles.len(), 3, "{alert_titles:?}");
     assert!(alert_titles.contains(&"[Detection] Failed sign-in — 192.0.2.77".to_string()));
+    Ok(())
+}
+
+/// While the server opens no alerts, or no incidents, by itself, a rule's findings and its case are
+/// as ever, and its next run that still matches opens what was held back (#20674).
+#[tokio::test]
+async fn a_rule_that_still_matches_opens_its_records_once_the_server_opens_them_again() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?.project_id;
+    let usual = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    let rule = save_rule(
+        &pool,
+        project,
+        "Failed sign-in",
+        FAILED_SIGN_IN_SIGMA,
+        1,
+        Some(true),
+        Some(true),
+        None,
+    )
+    .await?;
+    let how_many = |table: &str| {
+        let sql = format!(r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1"#);
+        let pool = pool.clone();
+        async move { count(&pool, &sql, project).await }
+    };
+
+    let mut now = Utc::now();
+    let mut findings = 0;
+    let no_alerts = ("DISABLE_AUTOMATIC_ALERT_CREATION", "true");
+    let no_incidents = ("DISABLE_AUTOMATIC_INCIDENT_CREATION", "true");
+    for (settings, alerts, incidents) in [
+        (vec![no_alerts, no_incidents], 0, 0),
+        (vec![no_incidents], 1, 0),
+        (vec![no_alerts], 1, 1),
+    ] {
+        let at = now - Duration::minutes(4);
+        let event = sign_in_event(project, "alice", "203.0.113.7", at, at);
+        store_events(&ch, &[event]).await?;
+        let deps = usual.clone().with_env(EnvSource::from_pairs(settings));
+        let summary = evaluate_due_detection_rules(&deps, now, StdDuration::from_secs(120)).await?;
+        assert_eq!(summary.rules_evaluated, 1, "{summary:?}");
+        assert_eq!(how_many("Alert").await?, alerts);
+        assert_eq!(how_many("Incident").await?, incidents);
+        assert_eq!(how_many("SecurityCase").await?, 1);
+        findings += 1;
+        assert_eq!(findings_of(&ch, rule).await?.len(), findings);
+        assert_eq!(runs_of(&pool, rule).await?.last_error, None);
+        now += Duration::minutes(6);
+    }
     Ok(())
 }
 

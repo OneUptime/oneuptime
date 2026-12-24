@@ -98,6 +98,26 @@ fn without_its_tests(source: &str) -> &str {
     tests.map_or(source, |(at, _)| &source[..at])
 }
 
+/// Hands `read` each source file of the crates in `folder`, one at a time and without its tests.
+pub fn read_sources(folder: &Path, mut read: impl FnMut(&Path, &str) -> TestResult) -> TestResult {
+    let is_test = |part: &str| part == "tests" || part == "tests.rs" || part.ends_with("_tests.rs");
+    for entry in std::fs::read_dir(folder)? {
+        let source = entry?.path().join("src");
+        let mut files = Vec::new();
+        if source.is_dir() {
+            rust_files(&source, &mut files)?;
+        }
+        for file in files {
+            let within = file.strip_prefix(&source)?;
+            let mut parts = within.iter().filter_map(|part| part.to_str());
+            if !parts.any(is_test) {
+                read(&file, without_its_tests(&std::fs::read_to_string(&file)?))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What the server's code names of the kinds.
 #[derive(Default)]
 struct Named {
@@ -121,28 +141,12 @@ impl Named {
             .collect();
         let known: BTreeSet<&str> = kinds.values().flatten().map(String::as_str).collect();
         let mut named = Self::default();
-        for entry in std::fs::read_dir(&crates)? {
-            let source = entry?.path().join("src");
-            let mut files = Vec::new();
-            if source.is_dir() {
-                rust_files(&source, &mut files)?;
+        read_sources(&crates, |file, source| {
+            if !no_writers.iter().any(|no_writer| no_writer == file) {
+                named.read(source, kinds, &known);
             }
-            for file in files {
-                let is_test = |part: &str| {
-                    part == "tests" || part == "tests.rs" || part.ends_with("_tests.rs")
-                };
-                let within = file.strip_prefix(&source)?;
-                let mut parts = within.iter().filter_map(|part| part.to_str());
-                if parts.any(is_test) || no_writers.contains(&file) {
-                    continue;
-                }
-                named.read(
-                    without_its_tests(&std::fs::read_to_string(&file)?),
-                    kinds,
-                    &known,
-                );
-            }
-        }
+            Ok(())
+        })?;
         Ok(named)
     }
 

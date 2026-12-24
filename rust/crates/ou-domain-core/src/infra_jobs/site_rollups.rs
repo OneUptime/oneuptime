@@ -20,13 +20,14 @@
 //! run stops between sites once its deadline has passed, or its soft budget is spent; what it
 //! did not reach stays due.
 
-use crate::network_site_rollup::alerts::{settle, OwedAlert, TRIED_AGAIN_IN};
+use crate::network_site_rollup::alerts::{settle, OwedAlert, Settled, TRIED_AGAIN_IN};
 use crate::network_site_rollup::{
     find_sites_due_for_rollup, mark_unfinished_rollups_due_now, recompute_rollups, SiteRollupRun,
     SiteRollupWriter,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use ou_config::automatic_records::{AutomaticRecord, HELD_BACK_FOR};
 use ou_db_pg::DbError;
 use ou_jobs::lock::SharedLock;
 use ou_model_hooks::network_device_status::{
@@ -68,22 +69,12 @@ async fn hold_project(pool: &PgPool, project_id: Uuid) -> Result<Option<SharedLo
         .map_err(|err| DbError::Database(err.to_string()))
 }
 
-/// Whether the server opens no alert on its own (`DISABLE_AUTOMATIC_ALERT_CREATION`).
-fn alerts_disabled(deps: &ExecutorDeps) -> bool {
-    deps.env.parse_switch(
-        "DISABLE_AUTOMATIC_ALERT_CREATION",
-        false,
-        false,
-        &mut Vec::new(),
-    )
-}
-
 /// What the rollups write through.
 fn writer_of(deps: &ExecutorDeps) -> SiteRollupWriter<'_> {
     SiteRollupWriter {
         service: deps.service.as_ref(),
         pool: &deps.pool,
-        alerts_disabled: alerts_disabled(deps),
+        alerts_disabled: !deps.env.opens_automatically(AutomaticRecord::Alert),
     }
 }
 
@@ -278,19 +269,25 @@ struct DueRollups {
 }
 
 impl DueRollups {
-    /// Does what a site owes its alert. What fails is no attempt of the job's: it comes again
-    /// until it is done.
+    /// Does what a site owes its alert. What fails or is held back is no attempt of the job's: it
+    /// comes again until it is done.
     async fn settle(&self, owed: &OwedAlert) -> Result<JobExecutionResult, HandlerError> {
-        if let Err(err) = settle(&writer_of(&self.deps), owed).await {
-            let reason = format!("{owed} failed: {err}");
-            tracing::error!("{NETWORK_SITE_ROLLUP_JOB}: {reason}");
-            let wait = TRIED_AGAIN_IN;
-            return Err(HandlerError::NotItsTurn { wait, reason });
+        match settle(&writer_of(&self.deps), owed).await {
+            Ok(Settled::Done) => Ok(JobExecutionResult {
+                records_processed: 1,
+                summary: format!("{NETWORK_SITE_ROLLUP_JOB}: {owed} is done."),
+            }),
+            Ok(Settled::HeldBack) => Err(HandlerError::NotItsTurn {
+                wait: HELD_BACK_FOR,
+                reason: format!("{owed} waits until this server opens alerts by itself again"),
+            }),
+            Err(err) => {
+                let reason = format!("{owed} failed: {err}");
+                tracing::error!("{NETWORK_SITE_ROLLUP_JOB}: {reason}");
+                let wait = TRIED_AGAIN_IN;
+                Err(HandlerError::NotItsTurn { wait, reason })
+            }
         }
-        Ok(JobExecutionResult {
-            records_processed: 1,
-            summary: format!("{NETWORK_SITE_ROLLUP_JOB}: {owed} is done."),
-        })
     }
 }
 

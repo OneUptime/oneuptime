@@ -13,6 +13,7 @@
 use super::decide::{decide, take_back, AlertKind, DecideInput, Decision, TakenBack};
 use super::notices::{occurrence, NOTICE_KIND};
 use async_trait::async_trait;
+use ou_config::automatic_records::AutomaticRecord;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_model_hooks::state_order;
@@ -196,8 +197,17 @@ pub struct NewAlert {
 }
 
 /// The alert, created as OneUptime creates it (`AlertService.create` as root), its owners
-/// passed to its hooks (`miscDataProps`); its id.
+/// passed to its hooks (`miscDataProps`); its id. None when this server opens no alert by itself:
+/// what it would say is not told then.
 pub async fn create_alert(deps: &ExecutorDeps, alert: &NewAlert) -> Result<Option<Uuid>, DbError> {
+    if !deps.env.opens_automatically(AutomaticRecord::Alert) {
+        tracing::debug!(
+            project_id = %alert.project_id,
+            fingerprint = %alert.fingerprint,
+            "An alert is not raised: this server opens none by itself"
+        );
+        return Ok(None);
+    }
     let mut data: PgRow = Map::new();
     data.insert("projectId".to_string(), json!(alert.project_id.to_string()));
     data.insert("title".to_string(), json!(alert.title));

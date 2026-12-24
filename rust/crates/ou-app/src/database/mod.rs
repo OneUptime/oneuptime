@@ -53,6 +53,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, LockWhileAwayToo};
 use ou_code_host::hosts::http::GuardedTransport;
 use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
+use ou_config::automatic_records::AutomaticRecord;
 use ou_config::EnvSource;
 use ou_db_pg::milestones::{MilestoneAnalyticsSink, ProjectMilestones};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
@@ -523,6 +524,8 @@ pub(super) struct HookRelays {
     /// OneUptime's own host (`HOST`) and the host status pages point their DNS at
     /// (`STATUS_PAGE_CNAME_RECORD`), which no block of a domain may touch.
     pub(super) oneuptime_hosts: (String, String),
+    /// Whether this server opens no incidents by itself: those of alert rules wait.
+    pub(super) holds_incidents_back: bool,
     /// Public & team message rate limits for `TeamMember` invitations.
     pub(super) message_limits: Option<Arc<MessageLimits>>,
     /// Whom each project emailed an invitation within the hour.
@@ -557,6 +560,7 @@ fn build_hook_relays(env: &EnvSource, datastores: &Datastores, bus: &RealtimeBus
             env.get_non_empty("STATUS_PAGE_CNAME_RECORD")
                 .unwrap_or_default(),
         ),
+        holds_incidents_back: !env.opens_automatically(AutomaticRecord::Incident),
         message_limits: Some(message_limits),
         invitation_windows: Some(Arc::new(CacheChallengeStore::new(datastores.app_cache()))),
         metrics_behind: Some(metrics_behind),
@@ -648,6 +652,7 @@ pub(super) fn register_model_hooks_inner(
     // After these: a certificate is checked against the full name they give a new domain.
     register_uploaded_certificate_hooks(registry)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
+        .with_incidents_held_back(relays.holds_incidents_back)
         .with_encryption_secret(encryption_secret)
         .with_workspace_messaging(deps.workspace_messaging.clone())
         .with_previous_encryption_secret(previous_encryption_secret.clone())

@@ -1207,7 +1207,7 @@ impl<'a> Evaluator<'a> {
                         continue;
                     }
                 }
-                if let Some(alert_id) = self
+                let raised = self
                     .raise(
                         budget,
                         &check,
@@ -1218,9 +1218,10 @@ impl<'a> Evaluator<'a> {
                         today,
                         &people,
                     )
-                    .await?
-                {
-                    decision.state.alert_ids.push(alert_id.to_string());
+                    .await?;
+                match raised {
+                    Some(alert_id) => decision.state.alert_ids.push(alert_id.to_string()),
+                    None => decision.not_raised(&alert),
                 }
             }
         }
