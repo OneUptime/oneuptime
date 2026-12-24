@@ -38,6 +38,7 @@ pub mod pushed_alerts;
 pub mod replay_artifacts;
 pub mod replay_liveness;
 pub mod replay_policy;
+mod replay_string_map;
 pub mod replay_valkey;
 pub mod rum_metrics;
 pub mod secondary;
