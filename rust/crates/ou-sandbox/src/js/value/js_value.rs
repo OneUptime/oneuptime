@@ -689,19 +689,8 @@ impl JsValue {
             Self::Promise(_) => "[object Promise]".to_string(),
             Self::Native(NativeHandle::Date(time)) => date::display_string(*time.lock()),
             Self::Native(handle) => handle.printed(),
-            Self::Function(func) => func
-                .source
-                .as_ref()
-                .map(|src| src.to_string())
-                .unwrap_or_else(|| match &func.name {
-                    Some(name) => format!("function {name}() {{ [native code] }}"),
-                    None => "[Function]".to_string(),
-                }),
-            Self::Class(class) => class
-                .source
-                .as_ref()
-                .map(|src| src.to_string())
-                .unwrap_or_else(|| format!("class {} {{}}", class.name)),
+            Self::Function(func) => func.text(),
+            Self::Class(class) => class.text.as_str().to_string(),
         }
     }
 

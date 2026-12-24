@@ -309,11 +309,13 @@ impl Evaluator {
                                 .await?
                                 .to_property_key(),
                         };
-                        let func = self.make_function(def, &env, None);
-                        cell.edit(|data| match entry {
-                            ObjEntry::Getter(..) => data.define_getter(key, func),
-                            _ => data.define_setter(key, func),
-                        });
+                        let func = Some(self.make_function(def, &env, None));
+                        let (getter, setter) = match entry {
+                            ObjEntry::Getter(..) => (func, None),
+                            _ => (None, func),
+                        };
+                        cell.lock()
+                            .define_accessor(key, AccessorPair { getter, setter });
                     }
                     ObjEntry::Spread(e) => {
                         let spread_entries: Vec<(String, JsValue)> =
