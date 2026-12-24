@@ -207,7 +207,7 @@ fn runtime(copy: &WorkingCopy) -> Result<WorkspaceToolRuntime, Box<dyn Error>> {
 }
 
 async fn call(tools: &mut WorkspaceToolRuntime, name: &str, args: Value) -> (String, bool) {
-    let mut repro = ReproductionStateMachine::new(false, None);
+    let mut repro = ReproductionStateMachine::new(false);
     tools.execute_tool(name, &args, false, &mut repro).await
 }
 

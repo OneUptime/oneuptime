@@ -5,7 +5,7 @@
 //! - `CodeAgentWorkspaceGuard` traversal, symlink, `.git`, and mutating-git defense
 //! - All 13 workspace tools
 //! - `AgentLoopDetector` & context compaction
-//! - Red-to-Green `ReproductionVerification` + `TestWeakeningGuard` + `BuildVerification`
+//! - Red-to-Green `ReproductionVerification` + `BuildVerification`
 //! - Full server-mediated `InHouseCodeAgent` session (zero LLM keys on Runner)
 
 use async_trait::async_trait;
@@ -15,16 +15,16 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use ou_code_host::reproduction::{FixReproductionEvidence, FixReproductionStatus};
 use ou_runbook::{
     code_fix_command_environment, fingerprint_text, is_same_server_redirect,
     run_build_verification, without_runner_own_environment, AgentLoopDetector, AgentLoopToolCall,
     AgentLoopVerdict, CodeAgentError, CodeAgentServer, CodeAgentWorkspaceGuard,
-    CodeFixBackendClient, CodeFixTaskContext, CodeFixTaskType, FixReproductionStatus,
-    InHouseCodeAgent, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
-    OpenPullRequestRequest, RecordPullRequestRequest, ReproductionPhaseState,
-    ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SandboxNetworkPolicy,
-    SandboxRuntimeMode, SecretRedactor, TaskHandlerRegistry, TelemetryService, TelemetryToolAnswer,
-    TelemetryToolsOffer, TestWeakeningGuard, WorkingCopy, WorkspaceToolRuntime,
+    CodeFixBackendClient, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
+    LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition, OpenPullRequestRequest,
+    RecordPullRequestRequest, ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver,
+    SandboxNetworkPolicy, SandboxRuntimeMode, SecretRedactor, TaskHandlerRegistry,
+    TelemetryService, TelemetryToolAnswer, TelemetryToolsOffer, WorkingCopy, WorkspaceToolRuntime,
     ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS, RUNNER_CODE_FIX_CAPABILITIES,
     UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, WORKSPACE_TOOL_NAMES,
 };
@@ -557,7 +557,7 @@ async fn workspace_guard_traversal_symlink_git_and_all_thirteen_tools(
     let redactor = Arc::new(SecretRedactor::new());
     let copy = WorkingCopy::open(guard.root()).await?;
     let mut rt = WorkspaceToolRuntime::new(copy, sandbox, redactor)?;
-    let mut repro = ReproductionStateMachine::new(false, None);
+    let mut repro = ReproductionStateMachine::new(false);
 
     // 1. write_file
     let (_, err) = rt
@@ -768,51 +768,6 @@ fn loop_detector_compaction_and_reproduction_weakening_guard() {
         AgentLoopVerdict::Continue
     ); // no progress 4
     assert_eq!(det2.record_round(&[ok_call]), AgentLoopVerdict::Stop); // no progress 5 -> Stop
-
-    // Red-to-Green ReproductionVerification + TestWeakeningGuard
-    let mut repro = ReproductionStateMachine::new(true, None);
-    assert_eq!(repro.phase(), ReproductionPhaseState::Initial);
-    let red_snap = BTreeMap::from([(
-        "tests/bug.test.ts".to_string(),
-        Some("test('bug', () => { expect(fn()).toBe(42); });".to_string()),
-    )]);
-    repro.record_command("npm test", Some(1), false, red_snap.clone());
-    assert_eq!(repro.phase(), ReproductionPhaseState::RedConfirmed);
-    repro.record_source_edit();
-    repro.record_command("npm test", Some(0), false, red_snap);
-    assert_eq!(repro.phase(), ReproductionPhaseState::GreenConfirmed);
-    let (status, findings, _) = repro.finalize();
-    assert_eq!(status, FixReproductionStatus::VerifiedRedToGreen);
-    assert!(findings.is_empty());
-
-    // TestWeakeningGuard catches deleted test, added skip, removed assertions, tautological assertion, empty catch
-    let red_map = BTreeMap::from([
-        (
-            "a.test.ts".to_string(),
-            "test('a', () => { expect(1).toBe(1); expect(2).toBe(2); });".to_string(),
-        ),
-        (
-            "b.test.ts".to_string(),
-            "test('b', () => { expect(x).toBe(3); });".to_string(),
-        ),
-    ]);
-    let green_map = BTreeMap::from([
-        (
-            "a.test.ts".to_string(),
-            Some(
-                "test.skip('a', () => { try { expect(true).toBe(true); } catch (e) {} });"
-                    .to_string(),
-            ),
-        ),
-        ("b.test.ts".to_string(), None),
-    ]);
-    let weak = TestWeakeningGuard::inspect(&red_map, &green_map);
-    let kinds: Vec<&str> = weak.iter().map(|f| f.kind.as_str()).collect();
-    assert!(kinds.contains(&"DeletedTestFile"));
-    assert!(kinds.contains(&"AddedSkipDirective"));
-    assert!(kinds.contains(&"RemovedAssertions"));
-    assert!(kinds.contains(&"TautologicalTest"));
-    assert!(kinds.contains(&"EmptyCatchBlock"));
 }
 
 #[derive(Debug)]
@@ -877,19 +832,23 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ws = TempDir::new()?;
     fs::write(ws.path().join("value.txt"), "broken\n")?;
-    fs::write(
-        ws.path().join("check.test.sh"),
-        "grep -q fixed value.txt\n# assert_eq!(actual, expected)\n",
-    )?;
 
     let server = Arc::new(ScriptedCodeAgentServer {
         replies: Mutex::new(VecDeque::from([
-            // Turn 1: Run reproduction test -> fails (Red confirmed!) + call server telemetry tool
+            // Turn 1: Write a test and run it -> fails (Red confirmed!) + call server telemetry tool
             LlmCompletionResponse {
                 limits: None,
                 context_window_tokens: None,
                 content: "Reproducing bug first.".to_string(),
                 tool_calls: vec![
+                    LlmToolCall {
+                        id: "c0".to_string(),
+                        name: "write_file".to_string(),
+                        arguments: json!({
+                            "path": "check.test.sh",
+                            "content": "grep -q fixed value.txt\n",
+                        }),
+                    },
                     LlmToolCall {
                         id: "c1".to_string(),
                         name: "run_command".to_string(),
@@ -961,9 +920,13 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
     let outcome = agent.run(&ctx, &copy, "oneuptime/fix-1", true).await?;
     assert_eq!(outcome.turns, 4);
     assert!(!outcome.stopped_by_loop_detector);
+    let status = |evidence: &FixReproductionEvidence| evidence.status;
     assert_eq!(
-        outcome.reproduction_status,
-        FixReproductionStatus::VerifiedRedToGreen
+        outcome
+            .reproduction
+            .as_ref()
+            .map(|reproduction| status(&reproduction.evidence)),
+        Some(FixReproductionStatus::VerifiedRedToGreen)
     );
     // The run itself builds nothing: the change is verified before it is pushed.
     assert!(outcome.build_verification.is_none());
@@ -972,6 +935,13 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
     assert!(verification.summary.starts_with(
         "Verified on the Runner before this pull request opened: setup → build → test all passed"
     ));
+    let evidence = agent
+        .finish_reproduction(&ctx, &copy, &outcome, &verification)
+        .await?;
+    assert_eq!(
+        evidence.as_ref().map(status),
+        Some(FixReproductionStatus::VerifiedRedToGreen)
+    );
     assert_eq!(
         outcome.pull_request_url.as_deref(),
         Some("https://github.com/acme/repo/pull/99")
@@ -1172,7 +1142,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
     assert!(guard.resolve_lexical("").is_err());
     let copy = WorkingCopy::open(tmp.path()).await?;
     let mut rt = WorkspaceToolRuntime::new(copy.clone(), host_driver.clone(), redactor.clone())?;
-    let mut repro = ReproductionStateMachine::new(false, None);
+    let mut repro = ReproductionStateMachine::new(false);
     assert!(
         rt.execute_tool("unknown_tool", &json!({}), true, &mut repro)
             .await
@@ -1317,12 +1287,9 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
         nudge_out.asked_question.as_deref(),
         Some("Need clarification?")
     );
-    assert_eq!(
-        nudge_out.reproduction_status,
-        FixReproductionStatus::Skipped
-    );
+    assert_eq!(nudge_out.reproduction, None);
 
-    // FixException on un-sandboxed Global Runner sets Skipped reproduction status
+    // FixException on un-sandboxed Global Runner says that nothing could be reproduced there
     let skip_server = Arc::new(ScriptedCodeAgentServer {
         replies: Mutex::new(VecDeque::from([LlmCompletionResponse {
             limits: None,
@@ -1332,9 +1299,24 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
         }])),
         opened_prs: Mutex::new(Vec::new()),
     });
-    let skip_out = InHouseCodeAgent::new(skip_server, global_driver, redactor)
-        .run(&pub_ctx, &copy, "b", false)
-        .await?;
-    assert_eq!(skip_out.reproduction_status, FixReproductionStatus::Skipped);
+    let agent = InHouseCodeAgent::new(skip_server, global_driver, redactor);
+    let skip_out = agent.run(&pub_ctx, &copy, "b", false).await?;
+    assert_eq!(skip_out.reproduction, None);
+    let verification = agent.verify_with_repairs(&pub_ctx, &copy, "Fix it").await;
+    let evidence = agent
+        .finish_reproduction(&pub_ctx, &copy, &skip_out, &verification)
+        .await?
+        .ok_or("a fix of an exception says whether a test reproduced it")?;
+    assert_eq!(evidence.status, FixReproductionStatus::Skipped);
+    assert!(evidence.reason.is_some_and(
+        |reason| reason.starts_with("Command execution is unavailable on this Runner")
+    ));
+    // A task that has nothing to reproduce says nothing.
+    assert_eq!(
+        agent
+            .finish_reproduction(&cr_ctx, &copy, &skip_out, &verification)
+            .await?,
+        None
+    );
     Ok(())
 }

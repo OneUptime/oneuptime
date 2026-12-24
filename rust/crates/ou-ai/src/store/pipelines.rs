@@ -668,6 +668,10 @@ pub struct PullRequestRecord {
     /// What that verification says (`runnerVerificationSummary`, `varchar(500)`).
     #[serde(default)]
     pub runner_verification_summary: Option<String>,
+    /// Whether a test reproduced the problem before the fix, as the worker said: kept with the
+    /// row when it is made (`productionBaseline.reproduction`), and not read back with it.
+    #[serde(skip)]
+    pub reproduction: Option<Value>,
     /// Created UTC timestamp.
     pub created_at: DateTime<Utc>,
 }
@@ -697,6 +701,7 @@ impl PullRequestRecord {
             repo_name: None,
             runner_verification_status: None,
             runner_verification_summary: None,
+            reproduction: None,
             created_at: Utc::now(),
         }
     }
