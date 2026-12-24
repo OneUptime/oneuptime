@@ -1217,6 +1217,9 @@ impl LiveNotificationDispatcher {
         let result = self.deliver_to_method(of, notification).await;
         let succeeded = result.is_ok();
         self.write_what_became(of, notification.id, result).await;
+        if !succeeded {
+            self.look_at_level_of(&of.page);
+        }
         if succeeded {
             self.record_accepted_notification_timing(
                 &of.page,

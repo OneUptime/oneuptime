@@ -814,6 +814,14 @@ async fn the_engine_answers_a_run_policy_or_page_it_cannot_find() -> TestResult 
         not_found(start.map(|_| ())),
         "On-call duty policy not found."
     );
+    let level = NotDeliveredLevel {
+        place: RunPlace {
+            status: OnCallDutyPolicyStatus::Executing,
+            rule_id: Some(RULE_1.to_string()),
+            since: None,
+        },
+        is_escalated: false,
+    };
     for result in [
         engine
             .advance_execution(MISSING, None, false)
@@ -821,7 +829,7 @@ async fn the_engine_answers_a_run_policy_or_page_it_cannot_find() -> TestResult 
             .map(|_| ()),
         engine.wake_waiting_execution(MISSING).await.map(|_| ()),
         engine
-            .advance_from_undelivered(MISSING, &undelivered(RULE_1))
+            .advance_from_undelivered(MISSING, &level, None)
             .await
             .map(|_| ()),
         engine

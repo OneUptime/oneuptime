@@ -41,6 +41,7 @@ use crate::policy_runs::in_flight::{
 use crate::policy_runs::page_endings::{ends_only_by_answer, RunOrigin};
 use crate::policy_runs::rounds::{work_on, Round};
 use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
+use crate::policy_runs::undelivered_level::undelivered_level_of;
 use crate::state::{DomainClock, DomainError, NotificationDispatcher, OnCallStore, RunningClock};
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
@@ -172,6 +173,8 @@ pub(crate) struct PendingRunRow {
     pub(crate) execute_next_in_minutes: i64,
     /// Whether somebody on its level has escalated their page.
     pub(crate) has_escalated_page: bool,
+    /// Whether a message of its level failed, or is not out yet.
+    pub(crate) has_unsent_page: bool,
     pub(crate) page_again_number: i32,
     pub(crate) is_observer_page: bool,
     pub(crate) triggered_by_user_id: Option<Uuid>,
@@ -395,6 +398,11 @@ const RUN_COLUMNS: &str = r#"SELECT e."_id", e."projectId", e."status", e."statu
                  AND line."onCallDutyPolicyEscalationRuleId" = e."lastExecutedEscalationRuleId"
                  AND line."status" = 'Passed On'
                  AND line."deletedAt" IS NULL) AS has_escalated_page,
+       EXISTS (SELECT 1 FROM "UserOnCallLogTimeline" sent
+               WHERE sent."onCallDutyPolicyExecutionLogId" = e."_id"
+                 AND sent."onCallDutyPolicyEscalationRuleId" = e."lastExecutedEscalationRuleId"
+                 AND sent."status" IN ('Error', 'Sending')
+                 AND sent."deletedAt" IS NULL) AS has_unsent_page,
        COALESCE(e."pageAgainNumber", 0) AS page_again_num,
        COALESCE(e."isObserverPage", false) AS is_observer_page,
        e."triggeredByUserId",
@@ -487,6 +495,7 @@ fn run_of(row: &PgRow) -> Result<PendingRunRow, sqlx::Error> {
         last_rule_executed_at: row.try_get("lastEscalationRuleExecutedAt")?,
         execute_next_in_minutes: i64::from(row.try_get::<i32, _>("execute_next_mins")?),
         has_escalated_page: row.try_get("has_escalated_page")?,
+        has_unsent_page: row.try_get("has_unsent_page")?,
         page_again_number: row.try_get("page_again_num")?,
         is_observer_page: row.try_get("is_observer_page")?,
         triggered_by_user_id: row.try_get("triggeredByUserId")?,
@@ -857,11 +866,17 @@ async fn advance_executing_run(
     }
 
     // 3. Wait check: skip early if the current level's escalation window has not expired yet.
-    //    Nobody is waited for on a level that everybody has escalated.
+    //    Nobody is waited for on a level that everybody has escalated, or none of whose pages
+    //    was delivered.
     let wait_from = |started_at| LevelWait::new(started_at, execute_next_in_minutes);
     let is_waiting =
         last_rule_executed_at.is_some_and(|started_at| !wait_from(started_at).is_over_at(now));
-    if is_waiting && !run.has_escalated_page {
+    let not_delivered = if is_waiting && run.has_unsent_page {
+        undelivered_level_of(deps.pool, deps.cache, run, now).await
+    } else {
+        None
+    };
+    if is_waiting && !run.has_escalated_page && not_delivered.is_none() {
         summary.skipped += 1;
         return;
     }
@@ -913,7 +928,11 @@ async fn advance_executing_run(
     };
     let cache = Some(deps.cache);
     let moving_on = async {
-        if is_waiting {
+        if let Some(level) = &not_delivered {
+            engine
+                .advance_from_undelivered(run_id_str, level, cache)
+                .await
+        } else if is_waiting {
             engine.leave_escalated_level(run_id_str, cache).await
         } else {
             engine
