@@ -2003,6 +2003,9 @@ describe("the deletion preview's arithmetic", () => {
     expect(document.body.textContent).not.toContain(
       "ones whose last pages were not delivered",
     );
+    expect(document.body.textContent).not.toContain(
+      "on channels that are switched off",
+    );
   });
 
   /*
@@ -2033,6 +2036,29 @@ describe("the deletion preview's arithmetic", () => {
     expect(preview.textContent).not.toContain(
       "will have no verified notification method left",
     );
+  });
+
+  // #18734: On-Call Readiness lists them as Unreachable right afterwards.
+  test("somebody left with only methods on channels that are switched off is told so", async () => {
+    await renderPage();
+
+    respondWithDeletionImpact({
+      rulesDeletedCount: 1,
+      coverageLostCount: 0,
+      verifiedMethodCountAfterDeletion: 1,
+      reachability: "ChannelsSwitchedOff",
+      isFallbackEnabled: true,
+      isTruncated: false,
+    });
+
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
+
+    const preview: HTMLElement = await screen.findByTestId("deletion-preview");
+
+    expect(preview.textContent).toContain(
+      `The only methods left that could reach ${TARGET_USER_FIRST_NAME} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.`,
+    );
+    expect(preview.textContent).not.toContain("were not delivered");
   });
 
   test("a truncated count admits it is a lower bound", async () => {
