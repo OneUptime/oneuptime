@@ -264,14 +264,16 @@ async fn what_requests_send_and_read_counts_too() -> TestResult {
     let _alone = ALONE.lock().await;
     let gate = Gate::closed();
     let large = gate.hold_all_memory(LARGE_AT_ONCE).await?;
-    // Neither holds much itself: one reads 9 MB, and one has 9 MB on their way, of which the 2 MB
-    // it has at once are 21 requests.
+    // None holds much itself: one reads 9 MB, one has 9 MB on their way, of which the 2 MB it has
+    // at once are 21 requests, and one asks with an address of 9 MB.
     let reads = format!("await axios.get('{LONG_ANSWER}');");
     let sends = "const body = 'x'.repeat(94 * 1024);
          const all = Array.from({ length: 100 }, () => axios.post('https://example.com/', body));
          await Promise.all(all);";
+    let asks = "const params = { ['n'.repeat(1000)]: Array(9000).fill(1) };
+         await axios.get('https://example.com/', { params });";
     let mut scripts = Vec::new();
-    for (code, requests_at_once) in [(reads.as_str(), 0), (sends, 21)] {
+    for (code, requests_at_once) in [(reads.as_str(), 0), (sends, 21), (asks, 0)] {
         let before = gate.came();
         scripts.push(gate.start(code, 60_000));
         tokio::time::sleep(A_WHILE).await;
