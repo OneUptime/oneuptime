@@ -119,6 +119,8 @@ pub enum RunAsAction {
     Change,
     /// Runs it by hand.
     Run,
+    /// Decides what a run of it asks for approval.
+    Decide,
     /// Changes one of its variables.
     ChangeVariable,
 }
@@ -225,6 +227,9 @@ pub fn act_refusal(action: RunAsAction, run_as: RunAsKind, role_name: Option<&st
         RunAsAction::Run => {
             format!("This workflow runs as {runs_as}, so only {holders} can run it by hand.")
         }
+        RunAsAction::Decide => format!(
+            "This workflow runs as {runs_as}, so only {holders} can approve or reject its requests."
+        ),
         RunAsAction::ChangeVariable => format!(
             "This variable belongs to a workflow that runs as {runs_as}, so only {holders} can change it."
         ),
