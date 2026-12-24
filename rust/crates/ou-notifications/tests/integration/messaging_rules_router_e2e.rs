@@ -22,7 +22,7 @@ use ou_notifications::messaging_push::{
     ExpoPushClient, ExpoPushTarget, PushDeliveryLevel, PushEndpointOutcome, TelegramClient,
     UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
 };
-use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
+use ou_notifications::router::NotificationRouterState;
 use ou_notifications::rules::{
     evaluate_merged_page_standing, find_cover_page, get_due_repeat_number,
     get_first_owed_rule_execution, get_on_call_page_merge_taken_over_message,
@@ -1151,12 +1151,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             false,
         ))),
         teams_bot_token: Some("btok".to_owned()),
-        email_event_secrets: EmailEventSecrets {
-            postmark_basic_username: Some("pmu".to_owned()),
-            postmark_basic_password: Some("pmp".to_owned()),
-            mailgun_signing_key: Some("mgk".to_owned()),
-            ..EmailEventSecrets::default()
-        },
         webhook_ssrf_policy: wh_policy,
         webhook_retry_delays: [Duration::from_millis(1), Duration::from_millis(1)],
         ..NotificationRouterState::default()
@@ -1207,7 +1201,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         assert_eq!(st, StatusCode::UNAUTHORIZED);
         assert_eq!(v["message"], "Unauthorized: Access token is required.");
 
-        // Postmark email event webhook
+        // Postmark email event webhook: without a database, nothing is saved to check it with.
         let pm_req = Request::builder()
             .method("POST")
             .uri(format!("{prefix}/email/events/postmark"))
@@ -1216,7 +1210,10 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
                 format!("Basic {}", STANDARD.encode("pmu:pmp")),
             )
             .body(Body::from(r#"{"RecordType":"Bounce"}"#))?;
-        assert_eq!(app.clone().oneshot(pm_req).await?.status(), StatusCode::OK);
+        assert_eq!(
+            app.clone().oneshot(pm_req).await?.status(),
+            StatusCode::FORBIDDEN
+        );
 
         // SMS & Call & TwiML & Gather
         let (st, _) = send_json(

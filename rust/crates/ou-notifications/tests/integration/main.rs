@@ -35,6 +35,7 @@ mod email_body;
 mod email_branding_license_pg;
 mod email_e2e;
 mod email_event_verifiers;
+mod email_events_pg;
 mod email_http_mail_api;
 mod email_http_mail_in_flight;
 mod email_image_fallback;

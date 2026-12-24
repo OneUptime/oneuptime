@@ -1,8 +1,9 @@
 //! What Twilio says of the server's own SMS and calls after it took them (#17970), and what a mail
 //! server says of one address (#17138): what the server's admins read of it, and what a project is
-//! told that it can send. What a mail service says became of an email is read by both (#18155), and
-//! what stops a project's own phone account or mail server by its owners (#18118), who hear of a
-//! channel each time it is off (#18245).
+//! told that it can send. What a mail service says became of an email is read by both (#18155),
+//! once it is checked with what is saved at that moment (#20646), and what stops a project's own
+//! phone account or mail server by its owners (#18118), who hear of a channel each time it is off
+//! (#18245).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -838,6 +839,62 @@ fn what_postmark_says_of_an_email_is_read_by_its_project_and_the_admins() -> Tes
         let reputation = json!({ "sent": 0, "bounced": 2, "complained": 0 });
         assert_eq!(delivery["emailReputation"], reputation, "{delivery}");
         assert_eq!(delivery["reasons"][0]["label"], "SMTP 550", "{delivery}");
+        Ok(())
+    })
+}
+
+/// What the server's admins change while it runs is what the next event of their mail service is
+/// checked with, and once the boxes are empty its events are refused.
+#[test]
+fn an_email_event_is_checked_with_what_the_admins_saved_last() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(world) = World::new().await? else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "postmarkWebhookUsername" = 'postmark',
+                   "postmarkWebhookPassword" = $1"#,
+        )
+        .bind(ou_crypto::encrypt("at-the-start", SECRET))
+        .execute(&world.pool)
+        .await?;
+        let server = world.starts(&[]).await?;
+
+        let arrives = |login: &'static str| {
+            let server = &server;
+            async move {
+                let path = "/api/notification/email/events/postmark";
+                let event = json!({ "RecordType": "Delivery", "MessageID": "m-1" });
+                let login = format!("Basic {}", STANDARD.encode(login));
+                let headers = [("authorization", login.as_str())];
+                let answer = post_json(&server.router, path, &event, &headers).await?;
+                TestResult::Ok(answer.status)
+            }
+        };
+        let saves = |settings: Value| {
+            let request = Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/global-config/{}", Uuid::nil()))
+                .header("content-type", "application/json")
+                .header("cookie", &world.admin)
+                .body(Body::from(json!({ "data": settings }).to_string()));
+            let server = &server;
+            async move {
+                let answer = send(&server.router, request?).await?;
+                assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+                TestResult::Ok(())
+            }
+        };
+        assert_eq!(arrives("postmark:at-the-start").await?, StatusCode::OK);
+        assert_eq!(arrives("postmark:later").await?, StatusCode::UNAUTHORIZED);
+
+        saves(json!({ "postmarkWebhookPassword": "later" })).await?;
+        let refused = arrives("postmark:at-the-start").await?;
+        assert_eq!(refused, StatusCode::UNAUTHORIZED);
+        assert_eq!(arrives("postmark:later").await?, StatusCode::OK);
+
+        saves(json!({ "postmarkWebhookUsername": "", "postmarkWebhookPassword": "" })).await?;
+        assert_eq!(arrives("postmark:later").await?, StatusCode::FORBIDDEN);
         Ok(())
     })
 }

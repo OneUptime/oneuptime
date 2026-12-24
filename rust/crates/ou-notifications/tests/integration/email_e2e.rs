@@ -17,12 +17,12 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_markdown::email::{EmailInlineImage, EmailOwnImage};
 use ou_notifications::email::{
     build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
-    sign_aws_sigv4, verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event,
+    sign_aws_sigv4, sns_signing_key, verify_mailgun_event, verify_postmark_event,
     verify_resend_event, verify_sendgrid_event, AmazonSesTransport, EmailError,
     EmailFileAttachment, EmailMessage, HttpMailApi, InlineImageRefusal, MailTransport,
     MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
     SendGridTransport, SmtpAuth, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries,
-    SmtpTimeouts, SmtpTlsMode, SmtpTransport,
+    SmtpTimeouts, SmtpTlsMode, SmtpTransport, SnsMessage,
 };
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -948,6 +948,11 @@ fn all_five_email_delivery_event_webhook_verifiers() -> TestResult {
     let cert_pem = build_minimal_x509_cert_pem(rsa_spki.as_ref());
     let cert_url = "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-abc123.pem";
     let topic_arn = "arn:aws:sns:us-east-1:123456789012:oneuptime-ses-events";
+    let key = sns_signing_key(&cert_pem).ok_or("no key in the certificate")?;
+    let is_taken = |message: &Value, topic: &str| {
+        let read = SnsMessage::read(message, &[topic.to_owned()]);
+        read.is_ok_and(|message| message.is_signed_with(&key))
+    };
 
     let mut sns_v2 = json!({
         "Type": "Notification",
@@ -969,19 +974,9 @@ fn all_five_email_delivery_event_webhook_verifiers() -> TestResult {
             Value::String(STANDARD.encode(&sig_buf)),
         );
     }
-    assert!(
-        verify_amazon_sns_event(&sns_v2, &[topic_arn.to_owned()], |_| Ok(cert_pem.clone()))
-            .verified
-    );
+    assert!(is_taken(&sns_v2, topic_arn));
     // Reject unallowlisted topic ARN
-    assert!(
-        !verify_amazon_sns_event(
-            &sns_v2,
-            &["arn:aws:sns:us-east-1:000:other".to_owned()],
-            |_| { Ok(cert_pem.clone()) }
-        )
-        .verified
-    );
+    assert!(!is_taken(&sns_v2, "arn:aws:sns:us-east-1:000:other"));
 
     // SubscriptionConfirmation with RSA-SHA256 v2 + SubscribeURL host check
     let mut sns_sub = json!({
@@ -1007,22 +1002,14 @@ fn all_five_email_delivery_event_webhook_verifiers() -> TestResult {
             Value::String(STANDARD.encode(&sig_buf1)),
         );
     }
-    assert!(
-        verify_amazon_sns_event(&sns_sub, &[topic_arn.to_owned()], |_| Ok(cert_pem.clone()))
-            .verified
-    );
+    assert!(is_taken(&sns_sub, topic_arn));
 
     // SignatureVersion "1" path executes SHA-1 verifier cleanly (rejecting mismatched sig)
     let mut sns_v1_bad = sns_sub.clone();
     if let Some(obj) = sns_v1_bad.as_object_mut() {
         obj.insert("SignatureVersion".to_owned(), Value::String("1".to_owned()));
     }
-    assert!(
-        !verify_amazon_sns_event(&sns_v1_bad, &[topic_arn.to_owned()], |_| Ok(
-            cert_pem.clone()
-        ))
-        .verified
-    );
+    assert!(!is_taken(&sns_v1_bad, topic_arn));
 
     // Reject forged SubscribeURL host
     let mut bad_sub = sns_sub.clone();
@@ -1032,10 +1019,7 @@ fn all_five_email_delivery_event_webhook_verifiers() -> TestResult {
             Value::String("https://evil.example.com/steal".to_owned()),
         );
     }
-    assert!(
-        !verify_amazon_sns_event(&bad_sub, &[topic_arn.to_owned()], |_| Ok(cert_pem.clone()))
-            .verified
-    );
+    assert!(!is_taken(&bad_sub, topic_arn));
 
     // Reject forged SigningCertURL
     assert!(!ou_notifications::email::is_valid_sns_signing_cert_url(

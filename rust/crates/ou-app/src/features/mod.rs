@@ -39,7 +39,6 @@ use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{PgMcpAuditStore, RouterApiClient};
 use ou_monitor::history::MONITOR_METRIC_TABLE;
 use ou_monitor::incoming_jobs::{queue_jobs_of_left_waiting, PgMonitorIngestQueueSink};
-use ou_notifications::router::EmailEventSecrets;
 use ou_notifications::sending_health::forget_what_other_settings_showed;
 use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
@@ -104,8 +103,6 @@ pub struct Context<'a> {
     pub rum_metrics: Option<&'a Arc<RumMetrics>>,
     /// The shared MCP closed-loop event broadcaster wired to Valkey cache & Pub/Sub (`#13949`).
     pub mcp_broadcaster: Option<&'a Arc<McpEventBroadcaster>>,
-    /// Global email delivery event webhook verification secrets loaded from `GlobalConfig` (`#13848`).
-    pub email_event_secrets: EmailEventSecrets,
     /// The log levels raised for a while from the Admin Dashboard, read every 10
     /// seconds and applied to this process's logs (#12835).
     pub log_levels: &'a Arc<DynamicLogLevelController>,
@@ -479,15 +476,6 @@ impl Composition {
                 }
             })
             .await?;
-        let email_event_secrets = if self
-            .config
-            .enabled_features
-            .contains(&FeatureSet::Notification)
-        {
-            load_email_event_secrets(&self.datastores.postgres, &self.env).await?
-        } else {
-            EmailEventSecrets::default()
-        };
         let rum_metrics = self
             .started
             .rum_metrics
@@ -516,7 +504,6 @@ impl Composition {
             otlp,
             rum_metrics: rum_metrics.as_ref(),
             mcp_broadcaster: mcp_broadcaster.as_ref(),
-            email_event_secrets,
             log_levels,
             migrations: self.migrations.as_ref(),
             incoming_request_stores: Some(&incoming_request_stores),
@@ -1657,8 +1644,8 @@ pub(crate) use shared_wiring::{SharedWiring, WiringParts};
 
 use ai_and_analytics::mcp;
 use core_and_notifications::{
-    admin, api_reference, base_api, docs, frontend, identity, install, load_email_event_secrets,
-    notification, telemetry, workers, workflow, REALTIME_ROUTER,
+    admin, api_reference, base_api, docs, frontend, identity, install, notification, telemetry,
+    workers, workflow, REALTIME_ROUTER,
 };
 use runbook_and_jobs::runbook;
 use shared_wiring::SHARED_WIRING;

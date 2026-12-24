@@ -17,9 +17,7 @@ use ou_http_kit::sign_oneuptime_webhook;
 use ou_notifications::email_log::EMAIL_SENT_STATUS_MESSAGE;
 use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::alt_callbacks::StoreSmppReceipts;
-use ou_notifications::router::{
-    EmailEventSecrets, NotificationRouterState, PgNotificationDataStore,
-};
+use ou_notifications::router::{NotificationRouterState, PgNotificationDataStore};
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::smpp_session::{SmppDeliveryReceipt, SmppReceipts};
 use ou_notifications::PgWhatsAppStatusStore;
@@ -254,6 +252,13 @@ impl Installation {
             "twilioPrimaryPhoneNumber": "+15550001111",
         });
         save_server_telephony(&pool, &twilio).await?;
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "postmarkWebhookUsername" = 'postmark',
+                   "postmarkWebhookPassword" = $1"#,
+        )
+        .bind(SECRET)
+        .execute(&pool)
+        .await?;
         sqlx::raw_sql(
             r#"CREATE FUNCTION fail_for_a_moment() RETURNS trigger LANGUAGE plpgsql AS
                $$ BEGIN RAISE EXCEPTION 'the disk is full'; END $$"#,
@@ -273,11 +278,6 @@ impl Installation {
             whatsapp_statuses: Arc::new(PgWhatsAppStatusStore::new(pool.clone())),
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
             twilio_api_base_url_override: base.map(str::to_owned),
-            email_event_secrets: EmailEventSecrets {
-                postmark_basic_username: Some("postmark".to_owned()),
-                postmark_basic_password: Some(SECRET.to_owned()),
-                ..EmailEventSecrets::default()
-            },
             ..NotificationRouterState::default()
         }
         .with_pg_stores(pool.clone(), Arc::clone(&service), None);

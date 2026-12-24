@@ -21,7 +21,6 @@ use crate::email_log::clip_text;
 use crate::email_settings::js_text;
 use crate::on_call_answers::OnCallKeypadAnswersRelay;
 use crate::push_support::VapidKeyPair;
-use crate::router::EmailEventSecrets;
 use crate::sending_health::ServerSendingOutcome;
 use crate::telegram_updates::TelegramVerificationOutcome;
 use crate::telephony_config::ServerTelephonyConfig;
@@ -243,6 +242,19 @@ pub struct UserPushDeviceRecord {
 pub struct WorkspaceAuthTokenRecord {
     pub auth_token: String,
     pub service_url: Option<String>,
+}
+
+/// What the events of the server's mail service are checked with, as the Admin Dashboard saved it
+/// on `GlobalConfig`.
+#[derive(Debug, Clone, Default)]
+pub struct EmailEventSecrets {
+    pub sendgrid_verification_key: Option<String>,
+    pub mailgun_signing_key: Option<String>,
+    pub postmark_basic_username: Option<String>,
+    pub postmark_basic_password: Option<String>,
+    pub resend_webhook_secret: Option<String>,
+    /// The topics whose messages bring the events of Amazon SES.
+    pub sns_allowed_topic_arns: Vec<String>,
 }
 
 /// Saved `GlobalConfig` Telegram settings read per-request.
@@ -593,7 +605,7 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         ))
     }
 
-    /// Loads `GlobalConfig` email event webhook secrets per request.
+    /// What the mail service's events are checked with now.
     async fn load_global_email_event_secrets(&self) -> Result<EmailEventSecrets, DbError> {
         Ok(EmailEventSecrets::default())
     }

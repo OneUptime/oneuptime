@@ -8,17 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use aws_lc_rs::encoding::AsDer;
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
-use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use chrono::Utc;
 use ou_auth::account_mail::{AccountMailer, ExtendedAccountMail, ExtendedAccountMailKind};
 use ou_base_api::{
@@ -74,7 +68,7 @@ use ou_notifications::router::stores::{
     NotificationDataStore, PgNotificationDataStore, ProjectCallSmsConfigRecord,
     SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
 };
-use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
+use ou_notifications::router::NotificationRouterState;
 use ou_notifications::rules::UserOnCallPageStatus;
 use ou_notifications::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient};
@@ -1243,8 +1237,7 @@ async fn telegram_polling_busy_conflict_webhook_removal_and_confirm_refusal() ->
 }
 
 #[tokio::test]
-async fn wave_g_mqtt_exhaustion_bot_posts_org_images_sns_confirm_and_user_groups_errors(
-) -> TestResult {
+async fn wave_g_mqtt_exhaustion_bot_posts_org_images_and_user_groups_errors() -> TestResult {
     // 1. custom_channel MQTT 3-attempt connection-refused exhaustion
     let dead = TcpListener::bind("127.0.0.1:0").await?;
     let dead_port = dead.local_addr()?.port();
@@ -1289,65 +1282,7 @@ async fn wave_g_mqtt_exhaustion_bot_posts_org_images_sns_confirm_and_user_groups
         Some(CustomChannelFailure::ConnectionRefused)
     );
 
-    // 2. Signed Amazon SNS SubscriptionConfirmation with SubscribeURL (router/email_handlers.rs)
-    let private_key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
-    let key_pair = RsaKeyPair::from_pkcs8(private_key.as_der()?.as_ref())?;
-    let public_der = private_key.public_key().as_der()?;
-    let public_pem = format!(
-        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
-        STANDARD.encode(public_der.as_ref())
-    );
-    let sns_topic = "arn:aws:sns:us-east-1:123456789012:wave-g-confirm";
-    let sns_cert_url = "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-waveg.pem";
-    let sub_url = format!("http://127.0.0.1:{dead_port}/confirm");
-    let token = "tok-confirm-1";
-    let message_text = "You have chosen to subscribe";
-    let timestamp = "2026-12-21T00:00:00.000Z";
-    let string_to_sign = format!(
-        "Message\n{message_text}\nMessageId\nmsg-sub-1\nSubscribeURL\n{sub_url}\nTimestamp\n{timestamp}\nToken\n{token}\nTopicArn\n{sns_topic}\nType\nSubscriptionConfirmation\n"
-    );
-    let mut sig = vec![0u8; key_pair.public_modulus_len()];
-    key_pair.sign(
-        &RSA_PKCS1_SHA256,
-        &SystemRandom::new(),
-        string_to_sign.as_bytes(),
-        &mut sig,
-    )?;
-    let sns_body = json!({
-        "Type": "SubscriptionConfirmation",
-        "MessageId": "msg-sub-1",
-        "Token": token,
-        "TopicArn": sns_topic,
-        "Message": message_text,
-        "SubscribeURL": sub_url,
-        "Timestamp": timestamp,
-        "SignatureVersion": "2",
-        "Signature": STANDARD.encode(&sig),
-        "SigningCertURL": sns_cert_url,
-    });
-    let sns_app = router(NotificationRouterState {
-        email_event_secrets: EmailEventSecrets {
-            sns_allowed_topic_arns: vec![sns_topic.to_owned()],
-            sns_cert_pem_by_url: HashMap::from([(sns_cert_url.to_owned(), public_pem)]),
-            ..EmailEventSecrets::default()
-        },
-        ..NotificationRouterState::default()
-    });
-    let sns_resp = send(
-        &sns_app,
-        Request::builder()
-            .method("POST")
-            .uri("/email/events/amazon-ses")
-            .header("content-type", "application/json")
-            .body(Body::from(sns_body.to_string()))?,
-    )
-    .await?;
-    assert_eq!(sns_resp.status, StatusCode::UNAUTHORIZED);
-    assert!(sns_resp
-        .error()?
-        .contains("SNS SubscribeURL is not a valid Amazon SNS confirmation URL"));
-
-    // 3. Live PG + mock Slack/Entra server for WorkspaceBotPosts Enterprise org / inline images /
+    // 2. Live PG + mock Slack/Entra server for WorkspaceBotPosts Enterprise org / inline images /
     //    thread_not_found AND WorkspaceUserGroupManager error paths + closed-pool engine fallbacks
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());

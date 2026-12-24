@@ -153,12 +153,12 @@ pub use account_mailer::NotificationAccountMailer;
 pub use email::{
     build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
     send_even_without_images_linking, sign_aws_sigv4, sign_aws_sigv4_with_headers,
-    verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event, verify_resend_event,
-    verify_sendgrid_event, AmazonSesTransport, BroadcastEmailSummary, EmailError,
-    EmailEventVerification, EmailFileAttachment, EmailMessage, EmailSendResult, HttpMailApi,
-    InlineImageRefusal, MailTransport, MailgunTransport, MicrosoftGraphTransport,
-    PostmarkTransport, ResendTransport, SendGridTransport, SmtpAuth, SmtpOAuthConfig,
-    SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTlsMode, SmtpTransport,
+    verify_mailgun_event, verify_postmark_event, verify_resend_event, verify_sendgrid_event,
+    AmazonSesTransport, BroadcastEmailSummary, EmailError, EmailEventVerification,
+    EmailFileAttachment, EmailMessage, EmailSendResult, HttpMailApi, InlineImageRefusal,
+    MailTransport, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
+    SendGridTransport, SmtpAuth, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries,
+    SmtpTlsMode, SmtpTransport,
 };
 pub use installation_brand::{installation_brand, set_installation_brand, InstallationBrand};
 pub use messaging_push::{
@@ -178,8 +178,8 @@ pub use ou_auth::user_notification_rule_defaults;
 pub use record_channels::log::{log_button_press, PressedAt};
 pub use router::{
     notification_router, project_call_sms_config_to_alternative_config, server_notification_router,
-    AltProviderCallbackSecrets, AuthResolverSessions, EmailEventSecrets, NotificationRouterState,
-    RequestSession, RequestSessions, SinchVoiceAppSecret, WorkspaceAuthTokenRecord,
+    AltProviderCallbackSecrets, AuthResolverSessions, NotificationRouterState, RequestSession,
+    RequestSessions, SinchVoiceAppSecret, WorkspaceAuthTokenRecord,
 };
 pub use rules::{
     choose_fallback_methods, does_condition_value_match, evaluate_merged_page_standing,

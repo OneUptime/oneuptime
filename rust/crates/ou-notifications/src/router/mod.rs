@@ -39,13 +39,14 @@ use push_relay::push_relay_routes;
 use seen_deliveries::SeenDeliveries;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 pub mod admin_email;
 pub mod alt_callbacks;
+mod amazon_sns;
 mod answers;
 pub mod auth;
 pub mod call_keypad;
@@ -93,7 +94,6 @@ pub use call_keypad::{
     CALL_WRONG_KEY_SENTENCE, KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE, KEYPAD_TOKEN_EXPIRES_IN_SECONDS,
     KEYPAD_TOKEN_PURPOSE,
 };
-pub use email_handlers::is_valid_aws_sns_cert_url;
 pub use incoming_call::{
     generate_greeting_and_dial_twiml, generate_hangup_twiml, incoming_call_policy_repeats_allowed,
     incoming_call_ring_seconds, GreetingSpeech, IncomingCallEscalationRuleRecord,
@@ -111,10 +111,10 @@ pub use push_relay::{
     RELAY_RATE_LIMITER_MAX_ENTRIES, RELAY_RATE_LIMIT_PER_ADDRESS,
 };
 pub use stores::{
-    CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind, GlobalTelegramConfig,
-    GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NewWorkspaceLog, NotificationDataStore,
-    PgNotificationDataStore, ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord,
-    UserPushDeviceRecord, WorkspaceAuthTokenRecord,
+    CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind, EmailEventSecrets,
+    GlobalTelegramConfig, GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NewWorkspaceLog,
+    NotificationDataStore, PgNotificationDataStore, ProjectCallSmsConfigRecord,
+    SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord, WorkspaceAuthTokenRecord,
 };
 pub use twilio_callbacks::{
     TwilioSigner, TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
@@ -139,18 +139,6 @@ use sms_call_handlers::{
     handle_call_gather_input, handle_call_gather_input_path, handle_call_make, handle_call_twiml,
     handle_sms_send,
 };
-
-/// Provider secrets used by `POST /email/events/{provider}`.
-#[derive(Debug, Clone, Default)]
-pub struct EmailEventSecrets {
-    pub sendgrid_verification_key: Option<String>,
-    pub mailgun_signing_key: Option<String>,
-    pub postmark_basic_username: Option<String>,
-    pub postmark_basic_password: Option<String>,
-    pub resend_webhook_secret: Option<String>,
-    pub sns_allowed_topic_arns: Vec<String>,
-    pub sns_cert_pem_by_url: HashMap<String, String>,
-}
 
 /// Shared state backing all notification HTTP routers.
 pub struct NotificationRouterState {
@@ -181,8 +169,11 @@ pub struct NotificationRouterState {
     /// The address that stands in for a provider's own when it is asked with a project's account,
     /// in tests: Twilio's, and for the phone numbers of incoming calls every provider's.
     pub twilio_api_base_url_override: Option<String>,
-    /// The address that stands in for Amazon SNS's when a subscription is confirmed, in tests.
+    /// The address that stands in for Amazon SNS's when a certificate is read or a subscription
+    /// confirmed, in tests.
     pub aws_sns_base_url_override: Option<String>,
+    /// The keys that Amazon SNS's messages were signed with so far.
+    pub sns_signing_keys: amazon_sns::SnsSigningKeys,
     /// How long the server's test SMS waits for Twilio to say how it ended.
     pub sms_delivery_wait: SmsDeliveryWait,
     pub keypad_signing_secret: String,
@@ -309,7 +300,6 @@ pub struct NotificationRouterState {
     pub note_claims: Option<Arc<dyn AtomicCacheBackend>>,
     /// The calls Azure said were answered, each spoken to once.
     pub answered_azure_calls: SeenDeliveries,
-    pub email_event_secrets: EmailEventSecrets,
     /// The events the email providers sent, each recorded once.
     pub seen_email_events: SeenDeliveries,
     pub webhook_ssrf_policy: SsrfPolicy,
@@ -412,6 +402,7 @@ impl NotificationRouterState {
             twilio_status_callback_checks: None,
             twilio_api_base_url_override: None,
             aws_sns_base_url_override: None,
+            sns_signing_keys: amazon_sns::SnsSigningKeys::default(),
             sms_delivery_wait: SmsDeliveryWait::default(),
             // A secret nobody holds: keypad tokens are accepted only once the server is
             // given its own, never with one anyone can read here.
@@ -479,7 +470,6 @@ impl NotificationRouterState {
             seen_slack_events: SeenDeliveries::default(),
             note_claims: None,
             answered_azure_calls: SeenDeliveries::default(),
-            email_event_secrets: EmailEventSecrets::default(),
             seen_email_events: SeenDeliveries::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: WEBHOOK_RETRY_DELAYS,

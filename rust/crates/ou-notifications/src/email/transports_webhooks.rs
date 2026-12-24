@@ -401,22 +401,25 @@ pub fn verify_resend_event(
     }
 }
 
-pub(super) fn is_amazon_sns_host(host: &str) -> bool {
-    let lower = host.to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix("sns.") else {
-        return false;
+/// Whether `host` is Amazon SNS's in one of its regions, such as `sns.us-east-1.amazonaws.com`.
+pub(crate) fn is_amazon_sns_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let region = host.strip_prefix("sns.").and_then(|rest| {
+        rest.strip_suffix(".amazonaws.com")
+            .or_else(|| rest.strip_suffix(".amazonaws.com.cn"))
+    });
+    let parts: Vec<&str> = region.unwrap_or_default().split('-').collect();
+    let (country, place, number) = match parts.as_slice() {
+        [country, place, number] | [country, "gov", place, number] => (*country, *place, *number),
+        _ => return false,
     };
-    let region = if let Some(r) = rest.strip_suffix(".amazonaws.com") {
-        r
-    } else if let Some(r) = rest.strip_suffix(".amazonaws.com.cn") {
-        r
-    } else {
-        return false;
-    };
-    !region.is_empty()
-        && region
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    let is_letters = |part: &str| part.bytes().all(|byte| byte.is_ascii_lowercase());
+    country.len() == 2
+        && is_letters(country)
+        && (2..=12).contains(&place.len())
+        && is_letters(place)
+        && (1..=2).contains(&number.len())
+        && number.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Validates Amazon SNS `SigningCertURL` against strict host & path rules.
@@ -524,108 +527,73 @@ pub fn sns_canonical_string_to_sign(message: &Value) -> Option<String> {
     Some(out)
 }
 
-/// Verifies an Amazon SES/SNS webhook payload (TopicArn allowlist, strict
-/// `SigningCertURL`, RSA-SHA1 / RSA-SHA256 canonical signature, and
-/// `SubscriptionConfirmation` host guard).
-pub fn verify_amazon_sns_event<F>(
-    message: &Value,
-    allowed_topic_arns: &[String],
-    mut read_certificate_pem: F,
-) -> EmailEventVerification
-where
-    F: FnMut(&str) -> Result<String, String>,
-{
-    verify_sns_message(message, allowed_topic_arns, &mut read_certificate_pem)
+/// A message of Amazon SNS from a topic that this server listens to. Amazon signs the messages of
+/// everybody's topics, so the topic says whose it is, and the signature that Amazon sent it.
+#[derive(Debug)]
+pub struct SnsMessage {
+    /// The address of the certificate it was signed with, which is one of Amazon's.
+    pub certificate_url: String,
+    /// The address that confirms the subscription it asks to confirm, which is one of Amazon's.
+    pub subscribe_url: Option<String>,
+    signed_text: String,
+    signature: Vec<u8>,
+    algorithm: &'static RsaParameters,
 }
 
-/// [`verify_amazon_sns_event`] for any certificate reader, compiled once.
-pub(super) fn verify_sns_message(
-    message: &Value,
-    allowed_topic_arns: &[String],
-    read_certificate_pem: &mut dyn FnMut(&str) -> Result<String, String>,
-) -> EmailEventVerification {
-    let Some(topic_arn) = message.get("TopicArn").and_then(Value::as_str) else {
-        return EmailEventVerification::refused("SNS message missing TopicArn.");
-    };
-    if !allowed_topic_arns.iter().any(|t| t == topic_arn) {
-        return EmailEventVerification::refused("SNS TopicArn is not allowlisted.");
-    }
-    if message.get("Type").and_then(Value::as_str) == Some("SubscriptionConfirmation") {
-        let sub_url = message
-            .get("SubscribeURL")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !is_valid_sns_subscribe_url(sub_url, topic_arn) {
-            return EmailEventVerification::refused(
+impl SnsMessage {
+    /// Reads `message` as one of `topics`. `Err` says why it is refused.
+    pub fn read(message: &Value, topics: &[String]) -> Result<Self, &'static str> {
+        let text = |field: &str| message.get(field).and_then(Value::as_str);
+        let topic = text("TopicArn").ok_or("SNS message missing TopicArn.")?;
+        if !topics.iter().any(|saved| saved == topic) {
+            return Err("SNS TopicArn is not allowlisted.");
+        }
+        let is_confirmation = text("Type") == Some("SubscriptionConfirmation");
+        let subscribe_url = text("SubscribeURL").filter(|_| is_confirmation);
+        let is_amazons = |url| is_valid_sns_subscribe_url(url, topic);
+        if is_confirmation && !subscribe_url.is_some_and(is_amazons) {
+            return Err(
                 "SNS SubscribeURL is not a valid Amazon SNS confirmation URL for this TopicArn.",
             );
         }
-    }
-
-    let Some(string_to_sign) = sns_canonical_string_to_sign(message) else {
-        return EmailEventVerification::refused("SNS message missing required signed fields.");
-    };
-    let Some(sig_b64) = message.get("Signature").and_then(Value::as_str) else {
-        return EmailEventVerification::refused("SNS message missing Signature.");
-    };
-    let Some(version) = message.get("SignatureVersion").and_then(Value::as_str) else {
-        return EmailEventVerification::refused("SNS message missing SignatureVersion.");
-    };
-    if version != "1" && version != "2" {
-        return EmailEventVerification::refused("Unsupported SNS SignatureVersion.");
-    }
-    let Some(cert_url) = message.get("SigningCertURL").and_then(Value::as_str) else {
-        return EmailEventVerification::refused("SNS message missing SigningCertURL.");
-    };
-    if !is_valid_sns_signing_cert_url(cert_url) {
-        return EmailEventVerification::refused("SNS SigningCertURL is not an Amazon SNS host.");
-    }
-
-    let pem = match read_certificate_pem(cert_url) {
-        Ok(p) => p,
-        Err(e) => return EmailEventVerification::refused(format!("Failed reading SNS cert: {e}")),
-    };
-    let rsa_der = if pem.contains("BEGIN CERTIFICATE") {
-        let Ok(cert_der) = decode_pem_block(&pem, "CERTIFICATE") else {
-            return EmailEventVerification::refused("Malformed SNS X.509 certificate PEM.");
+        let signed_text = sns_canonical_string_to_sign(message)
+            .ok_or("SNS message missing required signed fields.")?;
+        let signature = text("Signature").ok_or("SNS message missing Signature.")?;
+        let version = text("SignatureVersion").ok_or("SNS message missing SignatureVersion.")?;
+        let algorithm = match version {
+            "1" => &RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY,
+            "2" => &RSA_PKCS1_2048_8192_SHA256,
+            _ => return Err("Unsupported SNS SignatureVersion."),
         };
-        match extract_x509_cert_public_key_bitstring(&cert_der) {
-            Some(bits) => bits.to_vec(),
-            None => {
-                return EmailEventVerification::refused(
-                    "Could not extract public key from SNS X.509 certificate.",
-                )
-            }
+        let certificate_url =
+            text("SigningCertURL").ok_or("SNS message missing SigningCertURL.")?;
+        if !is_valid_sns_signing_cert_url(certificate_url) {
+            return Err("SNS SigningCertURL is not an Amazon SNS host.");
         }
-    } else if pem.contains("BEGIN PUBLIC KEY") {
-        let Ok(spki_der) = decode_pem_block(&pem, "PUBLIC KEY") else {
-            return EmailEventVerification::refused("Malformed SNS SPKI PEM.");
-        };
-        match extract_spki_bitstring(&spki_der) {
-            Some(bits) => bits.to_vec(),
-            None => return EmailEventVerification::refused("Malformed SNS SPKI key."),
-        }
-    } else {
-        return EmailEventVerification::refused("SNS certificate PEM missing header.");
-    };
-
-    let Ok(sig_bytes) = STANDARD.decode(sig_b64.trim()) else {
-        return EmailEventVerification::refused("Invalid SNS signature base64.");
-    };
-    let alg = if version == "2" {
-        &RSA_PKCS1_2048_8192_SHA256
-    } else {
-        &RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY
-    };
-    let verifier = UnparsedPublicKey::new(alg, rsa_der);
-    if verifier
-        .verify(string_to_sign.as_bytes(), &sig_bytes)
-        .is_ok()
-    {
-        EmailEventVerification::ok()
-    } else {
-        EmailEventVerification::refused("SNS RSA signature verification failed.")
+        let signature = STANDARD
+            .decode(signature.trim())
+            .map_err(|_| "Invalid SNS signature base64.")?;
+        Ok(Self {
+            certificate_url: certificate_url.to_owned(),
+            subscribe_url: subscribe_url.map(str::to_owned),
+            signed_text,
+            signature,
+            algorithm,
+        })
     }
+
+    /// Whether it was signed with the certificate that holds `key` ([`sns_signing_key`]).
+    pub fn is_signed_with(&self, key: &[u8]) -> bool {
+        UnparsedPublicKey::new(self.algorithm, key)
+            .verify(self.signed_text.as_bytes(), &self.signature)
+            .is_ok()
+    }
+}
+
+/// The key in the `certificate` that Amazon SNS signs with, a PEM file.
+pub fn sns_signing_key(certificate: &str) -> Option<Vec<u8>> {
+    let certificate = decode_pem_block(certificate, "CERTIFICATE").ok()?;
+    extract_x509_cert_public_key_bitstring(&certificate).map(<[u8]>::to_vec)
 }
 
 // ============================================================================

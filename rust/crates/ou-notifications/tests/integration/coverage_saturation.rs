@@ -17,9 +17,8 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_markdown::parse_inline_image_data_uri;
 use ou_notifications::email::{
-    verify_amazon_sns_event, AmazonSesTransport, EmailMessage, HttpMailApi, MailTransport,
-    MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
-    SendGridTransport,
+    AmazonSesTransport, EmailMessage, HttpMailApi, MailTransport, MailgunTransport,
+    MicrosoftGraphTransport, PostmarkTransport, ResendTransport, SendGridTransport,
 };
 use ou_notifications::messaging_push::{
     encrypt_rfc8291_aes128gcm, parse_unified_push_subscription, send_discord_webhook,
@@ -288,36 +287,6 @@ async fn email_http_providers_error_retry_after_and_template_helpers() -> TestRe
     };
     assert_eq!(sg.provider_name(), "SendGrid");
     assert!(sg.send_mail(&msg).await.is_err());
-
-    let sns_bad_pem = verify_amazon_sns_event(
-        &json!({
-            "Type": "Notification",
-            "TopicArn": "arn:aws:sns:us-east-1:123456789012:ses",
-            "SigningCertURL": "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-123.pem",
-            "Signature": "AAAA",
-            "Message": "{}",
-            "MessageId": "1",
-            "Timestamp": "2026-01-01T00:00:00Z"
-        }),
-        &["arn:aws:sns:us-east-1:123456789012:ses".to_owned()],
-        |_| Ok("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----".to_owned()),
-    );
-    assert!(!sns_bad_pem.verified);
-
-    let sns_bad_cert = verify_amazon_sns_event(
-        &json!({
-            "Type": "Notification",
-            "TopicArn": "arn:aws:sns:us-east-1:123456789012:ses",
-            "SigningCertURL": "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-123.pem",
-            "Signature": "AAAA",
-            "Message": "{}",
-            "MessageId": "1",
-            "Timestamp": "2026-01-01T00:00:00Z"
-        }),
-        &["arn:aws:sns:us-east-1:123456789012:ses".to_owned()],
-        |_| Ok("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----".to_owned()),
-    );
-    assert!(!sns_bad_cert.verified);
 
     Ok(())
 }

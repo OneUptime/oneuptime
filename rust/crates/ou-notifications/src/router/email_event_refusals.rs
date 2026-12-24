@@ -61,12 +61,24 @@ impl Refusals {
 
 /// Answers a post that is not taken, and says so in the log.
 pub(super) fn refuse(service: DeliveryProvider, status: StatusCode, why: &str) -> Response {
+    log(service, status, why);
+    json_error(status, why)
+}
+
+/// Asks for a post once more, as `what` it takes to check it could not be read now. The log says
+/// `why`, and the answer does not.
+pub(super) fn ask_again(service: DeliveryProvider, what: &str, why: &str) -> Response {
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    log(service, status, &format!("{what} could not be read: {why}"));
+    json_error(status, format!("{what} could not be read: send it again"))
+}
+
+fn log(service: DeliveryProvider, status: StatusCode, why: &str) {
     static REFUSALS: OnceLock<Refusals> = OnceLock::new();
     let refusals = REFUSALS.get_or_init(Refusals::default);
     if let Some(line) = refusals.line(service, status, why, Instant::now()) {
         tracing::warn!("{line}");
     }
-    json_error(status, why)
 }
 
 #[cfg(test)]

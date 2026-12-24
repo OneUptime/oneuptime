@@ -12,8 +12,9 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_notifications::email::{
     extract_spki_bitstring, extract_x509_cert_public_key_bitstring, is_valid_sns_signing_cert_url,
-    is_valid_sns_subscribe_url, sns_canonical_string_to_sign, verify_amazon_sns_event,
+    is_valid_sns_subscribe_url, sns_canonical_string_to_sign, sns_signing_key,
     verify_mailgun_event, verify_postmark_event, verify_sendgrid_event, EmailEventVerification,
+    SnsMessage,
 };
 use serde_json::{json, Value};
 
@@ -236,6 +237,7 @@ fn sns_signing_certificates_come_only_from_amazon_sns() {
     for url in [
         "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-abc123.pem",
         "https://sns.cn-north-1.amazonaws.com.cn/SimpleNotificationService-abc.pem",
+        "https://sns.us-gov-west-1.amazonaws.com/SimpleNotificationService-abc.pem",
         "https://SNS.EU-WEST-1.AMAZONAWS.COM/SimpleNotificationService-x1.pem",
     ] {
         assert!(is_valid_sns_signing_cert_url(url), "{url}");
@@ -256,7 +258,12 @@ fn sns_signing_certificates_come_only_from_amazon_sns() {
         "https://sns.us-east-1.example.com/SimpleNotificationService-a.pem",
         "https://sns.amazonaws.com/SimpleNotificationService-a.pem",
         "https://sns.us_east_1.amazonaws.com/SimpleNotificationService-a.pem",
+        // What stands in the place of the region is another service of Amazon's.
+        "https://sns.s3.amazonaws.com/SimpleNotificationService-a.pem",
+        "https://sns.s3-us-west-2.amazonaws.com/SimpleNotificationService-a.pem",
+        "http://sns.us-east-1.amazonaws.com/SimpleNotificationService-a.pem",
         "https://sns.us-east-1.amazonaws.com/other.pem",
+        "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-a.txt",
         "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-.pem",
         "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-a-b.pem",
     ] {
@@ -342,27 +349,36 @@ fn signed_notification() -> Result<SignedNotification, Box<dyn std::error::Error
     })
 }
 
-fn verify_with(message: &Value, pem_text: &str) -> EmailEventVerification {
-    let pem_text = pem_text.to_owned();
-    verify_amazon_sns_event(message, &[TOPIC.to_owned()], move |_| Ok(pem_text.clone()))
+/// The certificate that Amazon SNS would have signed it with.
+fn certificate_of(signed: &SignedNotification) -> String {
+    pem(
+        "CERTIFICATE",
+        &certificate_der(&signed.public_key_spki, false),
+    )
 }
 
 #[test]
-fn an_sns_message_signed_by_a_bare_public_key_verifies() -> TestResult {
-    let signed = signed_notification()?;
-    assert!(verify_with(&signed.message, &pem("PUBLIC KEY", &signed.public_key_spki)).verified);
-    let certificate = pem(
-        "CERTIFICATE",
-        &certificate_der(&signed.public_key_spki, false),
-    );
-    assert!(verify_with(&signed.message, &certificate).verified);
+fn an_sns_message_is_checked_with_the_key_of_its_certificate() -> TestResult {
+    let (signed, by_another) = (signed_notification()?, signed_notification()?);
+    let topics = ["arn:other".to_owned(), TOPIC.to_owned()];
+    let message = SnsMessage::read(&signed.message, &topics)?;
+    assert_eq!(message.certificate_url, CERT_URL);
+    assert_eq!(message.subscribe_url, None);
+    let key = sns_signing_key(&certificate_of(&signed)).ok_or("no key")?;
+    assert!(message.is_signed_with(&key));
+    let key_of_another = sns_signing_key(&certificate_of(&by_another)).ok_or("no key")?;
+    assert!(!message.is_signed_with(&key_of_another));
+
+    let mut tampered = signed.message.clone();
+    tampered["Message"] = json!("tampered");
+    let tampered = SnsMessage::read(&tampered, &topics)?;
+    assert!(!tampered.is_signed_with(&key));
     Ok(())
 }
 
 #[test]
 fn an_sns_message_missing_what_is_signed_is_refused() -> TestResult {
     let signed = signed_notification()?;
-    let key = pem("PUBLIC KEY", &signed.public_key_spki);
     let without = |field: &str| {
         let mut message = signed.message.clone();
         if let Some(object) = message.as_object_mut() {
@@ -377,6 +393,14 @@ fn an_sns_message_missing_what_is_signed_is_refused() -> TestResult {
     };
     let cases = [
         (without("TopicArn"), "SNS message missing TopicArn."),
+        (
+            with("TopicArn", "arn:other"),
+            "SNS TopicArn is not allowlisted.",
+        ),
+        (
+            with("Type", "SubscriptionConfirmation"),
+            "SNS SubscribeURL is not a valid Amazon SNS confirmation URL for this TopicArn.",
+        ),
         (
             without("MessageId"),
             "SNS message missing required signed fields.",
@@ -399,60 +423,30 @@ fn an_sns_message_missing_what_is_signed_is_refused() -> TestResult {
             "SNS SigningCertURL is not an Amazon SNS host.",
         ),
         (with("Signature", "***"), "Invalid SNS signature base64."),
-        (
-            with("Message", "tampered"),
-            "SNS RSA signature verification failed.",
-        ),
     ];
     for (message, expected) in cases {
-        assert_eq!(refusal(&verify_with(&message, &key)), expected);
+        let refused = SnsMessage::read(&message, &[TOPIC.to_owned()]).err();
+        assert_eq!(refused, Some(expected), "{message}");
     }
     Ok(())
 }
 
 #[test]
-fn an_sns_message_whose_certificate_cannot_be_used_is_refused() -> TestResult {
+fn amazons_key_is_read_from_a_certificate_alone() -> TestResult {
     let signed = signed_notification()?;
-    let unreadable = verify_amazon_sns_event(&signed.message, &[TOPIC.to_owned()], |_| {
-        Err("timed out".to_owned())
-    });
-    assert_eq!(refusal(&unreadable), "Failed reading SNS cert: timed out");
-    let cases = [
-        (
-            "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----".to_owned(),
-            "Malformed SNS X.509 certificate PEM.",
-        ),
-        (
-            pem("CERTIFICATE", &der_tlv(0x30, &[])),
-            "Could not extract public key from SNS X.509 certificate.",
-        ),
-        (
-            "-----BEGIN PUBLIC KEY-----\n-----END PUBLIC KEY-----".to_owned(),
-            "Malformed SNS SPKI PEM.",
-        ),
-        (
-            pem("PUBLIC KEY", &der_tlv(0x30, &[])),
-            "Malformed SNS SPKI key.",
-        ),
-        (
-            "not a pem".to_owned(),
-            "SNS certificate PEM missing header.",
-        ),
-    ];
-    for (pem_text, expected) in cases {
-        assert_eq!(refusal(&verify_with(&signed.message, &pem_text)), expected);
+    let certificate = certificate_of(&signed);
+    let after_another = pem("EC PRIVATE KEY", b"not this one") + &certificate;
+    let key = extract_spki_bitstring(&signed.public_key_spki).map(<[u8]>::to_vec);
+    assert!(key.is_some());
+    assert_eq!(sns_signing_key(&certificate), key);
+    assert_eq!(sns_signing_key(&after_another), key);
+    for unusable in [
+        "not a pem".to_owned(),
+        "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----".to_owned(),
+        pem("CERTIFICATE", &der_tlv(0x30, &[])),
+        pem("PUBLIC KEY", &signed.public_key_spki),
+    ] {
+        assert_eq!(sns_signing_key(&unusable), None, "{unusable}");
     }
-    Ok(())
-}
-
-#[test]
-fn a_pem_block_is_found_after_other_blocks() -> TestResult {
-    let signed = signed_notification()?;
-    let chain = format!(
-        "{}{}",
-        pem("EC PRIVATE KEY", b"not this one"),
-        pem("PUBLIC KEY", &signed.public_key_spki)
-    );
-    assert!(verify_with(&signed.message, &chain).verified);
     Ok(())
 }
