@@ -95,7 +95,7 @@ Um nível do qual nenhum acionamento foi entregue também é pulado na hora. Qua
 - uma chamada que tocou, mas não foi atendida: ela chegou ao telefone;
 - uma pessoa cujas regras ainda têm algo a enviar, como uma chamada depois de 5 minutos, ou uma notificação que se repete até ser confirmada.
 
-Um acionamento enviado de novo depois de uma falha só conta como falho quando a última tentativa dele falha. O último nível da política sempre cumpre a sua espera antes que a política recomece ou pare, para que um telefone desligado não seja acionado de novo em menos de um minuto. Os acionamentos param como sempre assim que o incidente ou o alerta é confirmado ou resolvido.
+Uma mensagem que não sai porque o provedor não responde também conta como falha: a política segue adiante, e o OneUptime continua tentando enviá-la até que alguém responda ao acionamento, por um dia no máximo. O último nível da política sempre cumpre a sua espera antes que a política recomece ou pare, para que um telefone desligado não seja acionado de novo em menos de um minuto. Os acionamentos param como sempre assim que o incidente ou o alerta é confirmado ou resolvido.
 
 Para repetir uma política, clique em **Editar** no cartão **Política de Repetição**, escolha **Recomeçar a partir do Level 1** e defina **Quantas vezes mais?**.
 
