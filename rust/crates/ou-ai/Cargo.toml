@@ -35,7 +35,7 @@ ou-data-classifier.workspace = true
 ou-databases.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 # The words of a record a setup action makes, in the language of the person it is made for.
 ou-i18n.workspace = true
 ou-jobs.workspace = true

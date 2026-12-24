@@ -604,22 +604,19 @@ async fn the_api_servers_certificate_is_checked_as_node_checks_it() -> TestResul
         assert_eq!(result.success, result.error_message.is_none(), "{name}");
     }
 
-    // Where the Runner does not do as Node does. A chain that ends at a
-    // trusted intermediate CA: OpenSSL refuses it ("unable to get issuer
-    // certificate"), rustls takes any certificate it trusts as a chain's end.
-    let credential = json!({"apiServerUrl": at("127.0.0.1", chain_port), "token": "t", "caCertificate": intermediate.pem()});
-    let result = executor
-        .execute(&job(restart.clone(), credential, 5_000))
-        .await;
-    assert!(result.success, "{result:?}");
-    // A certificate that names its host only in its Common Name: Node takes
-    // it, rustls reads no Common Name.
-    let credential = json!({"apiServerUrl": at("localhost", cn_only_port), "token": "t", "caCertificate": cn_only_pem});
-    let result = executor.execute(&job(restart, credential, 5_000)).await;
-    assert_eq!(
-        result.error_message.as_deref(),
-        Some("Hostname/IP does not match certificate's altnames: Cert does not contain a DNS name")
-    );
+    // A certificate that names its host only in its Common Name, as Node took it. And a chain
+    // that ends at a trusted intermediate CA, which Node refused ("unable to get issuer
+    // certificate"): any certificate the Runner trusts ends one.
+    for (url, ca) in [
+        (at("localhost", cn_only_port), cn_only_pem),
+        (at("127.0.0.1", chain_port), intermediate.pem()),
+    ] {
+        let credential = json!({"apiServerUrl": url, "token": "t", "caCertificate": ca});
+        let result = executor
+            .execute(&job(restart.clone(), credential, 5_000))
+            .await;
+        assert!(result.success, "{result:?}");
+    }
     Ok(())
 }
 

@@ -357,9 +357,7 @@ impl RunnerOtlpExporter {
         let tls = node_tls_config_with(CertificateCheck::Required, roots).ok();
         let builder = tls
             .into_iter()
-            .fold(reqwest::Client::builder(), |builder, tls| {
-                builder.use_preconfigured_tls(tls)
-            });
+            .fold(reqwest::Client::builder(), |builder, tls| tls.onto(builder));
         let http = through_the_outbound_proxy(builder)
             .timeout(export_timeout)
             .build()
@@ -794,9 +792,7 @@ pub(super) fn build_runner_http_client(
     let tls = roots.and_then(|roots| node_tls_config_with(CertificateCheck::Required, roots).ok());
     let builder = tls
         .into_iter()
-        .fold(reqwest::Client::builder(), |builder, tls| {
-            builder.use_preconfigured_tls(tls)
-        });
+        .fold(reqwest::Client::builder(), |builder, tls| tls.onto(builder));
     let http = through_the_outbound_proxy(builder)
         .redirect(redirect_policy)
         .timeout(Duration::from_secs(30))

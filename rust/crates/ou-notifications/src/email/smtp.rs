@@ -641,12 +641,12 @@ pub(super) async fn by_deadline<T>(
     timeout_at(deadline, io).await?
 }
 
-/// How an SMTP session is secured, with the TLS name checked before connecting.
+/// How an SMTP session is secured.
 pub(super) enum SmtpSecurity {
     Plain,
     /// TLS from the start, its certificate checked or not.
-    ImplicitTls(ServerName<'static>, bool),
-    StartTls(ServerName<'static>),
+    ImplicitTls(bool),
+    StartTls,
 }
 
 /// The login an SMTP session sends after `EHLO`, its token already fetched.
@@ -674,93 +674,33 @@ pub(super) fn auth_xoauth2(username: &str, token: &str) -> String {
     format!("AUTH XOAUTH2 {}", STANDARD.encode(raw.as_bytes()))
 }
 
-/// A TLS client on aws-lc-rs named outright (with both of rustls' crypto providers
-/// built into the workspace, ring coming with reqwest, `ClientConfig::builder()`
-/// cannot pick one and panics). With `verify` it trusts this process's roots (the web
+/// The TLS of an SMTP session. With `verify` it trusts this process's roots (the web
 /// PKI's and those of the file `NODE_EXTRA_CA_CERTS` names, as nodemailer's do); without,
 /// it takes any certificate, as nodemailer does for a server whose settings do not
-/// ask for a secure connection (`tls: { rejectUnauthorized: false }`) - the
-/// handshake's signatures are still checked.
-pub(super) fn build_tls_connector(verify: bool) -> Result<TlsConnector, rustls::Error> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()?;
-    let cfg = if verify {
-        builder
-            .with_root_certificates(TrustRoots::of_process().store())
-            .with_no_client_auth()
+/// ask for a secure connection (`tls: { rejectUnauthorized: false }`).
+pub(super) fn tls_of(verify: bool) -> Result<ClientTls, String> {
+    let check = if verify {
+        CertificateCheck::Required
     } else {
-        builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
-            .with_no_client_auth()
+        CertificateCheck::Skipped
     };
-    Ok(TlsConnector::from(Arc::new(cfg)))
+    node_tls_config(check)?.offering(&[])
 }
 
-/// Takes any server certificate, still checking the handshake is signed by it.
-#[derive(Debug)]
-pub(super) struct AnyCertificate(Arc<rustls::crypto::CryptoProvider>);
-
-impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &rustls_pki_types::CertificateDer<'_>,
-        _intermediates: &[rustls_pki_types::CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: rustls_pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls_pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls_pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-/// Secures `stream` with TLS for `server_name` through `connector` (made by
-/// [`build_tls_connector`]), the handshake done by `deadline`, for a session
-/// that gives up on silence after `idle`; `what` names the step in an error.
+/// Secures `stream`, a connection to `host`, with `tls` (made by [`tls_of`]),
+/// the handshake done by `deadline`, for a session that gives up on silence
+/// after `idle`; `what` names the step in an error.
 pub(super) async fn smtp_tls(
-    connector: Result<TlsConnector, rustls::Error>,
-    server_name: ServerName<'static>,
+    tls: Result<ClientTls, String>,
+    host: &str,
     stream: Box<dyn SmtpStream>,
     what: &str,
     deadline: Instant,
     idle: Duration,
 ) -> Result<SmtpConnection, EmailError> {
     let handshake = async {
-        let connector = connector.map_err(std::io::Error::other)?;
-        by_deadline(deadline, connector.connect(server_name, stream)).await
+        let tls = tls.map_err(std::io::Error::other)?;
+        by_deadline(deadline, tls.connect(host, stream)).await
     };
     let tls = handshake.await.map_err(transport_error(what))?;
     Ok(SmtpConnection {
@@ -1192,19 +1132,23 @@ pub(super) async fn smtp_send(
 }
 
 impl SmtpTransport {
-    /// How the session is secured; a TLS host that is no TLS name is refused
-    /// before anything is sent.
+    /// How the session is secured; a host no certificate can name is refused
+    /// before anything is sent, where one is checked.
     pub(super) fn security(&self) -> Result<SmtpSecurity, EmailError> {
-        let server_name = || {
-            ServerName::try_from(self.host.clone())
-                .map_err(|e| EmailError::Validation(format!("invalid TLS host: {e}")))
-        };
-        Ok(match self.tls_mode {
+        let security = match self.tls_mode {
             SmtpTlsMode::None => SmtpSecurity::Plain,
-            SmtpTlsMode::ImplicitTls => SmtpSecurity::ImplicitTls(server_name()?, true),
-            SmtpTlsMode::ImplicitTlsUnverified => SmtpSecurity::ImplicitTls(server_name()?, false),
-            SmtpTlsMode::StartTls => SmtpSecurity::StartTls(server_name()?),
-        })
+            SmtpTlsMode::ImplicitTls => SmtpSecurity::ImplicitTls(true),
+            SmtpTlsMode::ImplicitTlsUnverified => SmtpSecurity::ImplicitTls(false),
+            SmtpTlsMode::StartTls => SmtpSecurity::StartTls,
+        };
+        if matches!(
+            security,
+            SmtpSecurity::ImplicitTls(true) | SmtpSecurity::StartTls
+        ) {
+            ServerName::try_from(self.host.as_str())
+                .map_err(|e| EmailError::Validation(format!("invalid TLS host: {e}")))?;
+        }
+        Ok(security)
     }
 
     /// The login to send, fetching an XOAUTH2 token when the config asks for one.
@@ -1384,22 +1328,23 @@ impl SmtpTransport {
             .iter()
             .map(|ip| std::net::SocketAddr::new(*ip, self.port))
             .collect();
-        let connecting = if pinned.is_empty() {
-            by_deadline(deadline, TcpStream::connect(addr.as_str())).await
-        } else {
-            by_deadline(deadline, TcpStream::connect(pinned.as_slice())).await
+        let connecting = async {
+            if pinned.is_empty() {
+                let found = tokio::net::lookup_host(addr.as_str()).await?;
+                connect_to_one_of(&found.collect::<Vec<_>>()).await
+            } else {
+                connect_to_one_of(&pinned).await
+            }
         };
-        let tcp =
-            connecting.map_err(|e| EmailError::Transport(format!("SMTP connect {addr}: {e}")))?;
-        let peer = tcp
-            .peer_addr()
-            .map_or(Ipv4Addr::LOCALHOST.into(), |a| a.ip());
+        let tcp = by_deadline(deadline, connecting)
+            .await
+            .map_err(|e| EmailError::Transport(format!("SMTP connect {addr}: {e}")))?;
         let tcp: Box<dyn SmtpStream> = Box::new(tcp);
         let mut conn = match security {
-            SmtpSecurity::ImplicitTls(name, verify) => {
+            SmtpSecurity::ImplicitTls(verify) => {
                 smtp_tls(
-                    build_tls_connector(*verify),
-                    name.clone(),
+                    tls_of(*verify),
+                    &self.host,
                     tcp,
                     "SMTP TLS handshake",
                     deadline,
@@ -1407,15 +1352,15 @@ impl SmtpTransport {
                 )
                 .await?
             }
-            SmtpSecurity::Plain | SmtpSecurity::StartTls(_) => SmtpConnection {
+            SmtpSecurity::Plain | SmtpSecurity::StartTls => SmtpConnection {
                 reader: BufReader::new(tcp),
                 idle,
             },
         };
         smtp_greeting(&mut conn, step_deadline()).await?;
-        let require_tls = matches!(security, SmtpSecurity::StartTls(_));
+        let require_tls = matches!(security, SmtpSecurity::StartTls);
         let mut extensions = smtp_hello(&mut conn, &self.ehlo_domain, require_tls).await?;
-        let secure = matches!(security, SmtpSecurity::ImplicitTls(..));
+        let secure = matches!(security, SmtpSecurity::ImplicitTls(_));
         if !secure && (extensions.starttls || require_tls) {
             let (code, reply) = smtp_exchange(&mut conn, "STARTTLS").await?;
             if code / 100 != 2 {
@@ -1425,18 +1370,11 @@ impl SmtpTransport {
                     reply,
                 ));
             }
-            let name = match security {
-                SmtpSecurity::StartTls(name) => name.clone(),
-                // Unchecked, the certificate need not name the server: a host that
-                // is no TLS name (`127.1`) is named by the address it was reached at.
-                _ => ServerName::try_from(self.host.clone())
-                    .unwrap_or_else(|_| ServerName::IpAddress(peer.into())),
-            };
             let tcp = conn.reader.into_inner();
             let handshake_deadline = step_deadline();
             conn = smtp_tls(
-                build_tls_connector(require_tls),
-                name,
+                tls_of(require_tls),
+                &self.host,
                 tcp,
                 "STARTTLS handshake",
                 handshake_deadline,

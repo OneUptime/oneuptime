@@ -94,6 +94,11 @@ impl Roots {
         (self.and(extra), warning)
     }
 
+    /// How many certificates are trusted.
+    pub fn len(&self) -> usize {
+        self.certificates.len()
+    }
+
     /// Whether nothing is trusted.
     pub fn is_empty(&self) -> bool {
         self.certificates.is_empty()

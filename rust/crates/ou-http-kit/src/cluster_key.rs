@@ -10,6 +10,7 @@
 //! 4. HTTP redirects are disabled (`reqwest::redirect::Policy::none()`) so a redirect
 //!    can never carry the cluster-key header to another host.
 
+use crate::connect::connecting_within;
 use crate::metrics::MeasuredRequestExt;
 use crate::tls::trusting_process_roots;
 use ou_runtime::app_metrics::http::ClientTarget;
@@ -183,10 +184,10 @@ pub async fn post_internal_with_cluster_key_for_answer(
     read_timeout: Duration,
 ) -> Result<reqwest::Response, ClusterKeyError> {
     let encoded_key = encode_cluster_key_header_value(cluster_key)?;
-    let client = trusting_process_roots(reqwest::Client::builder())
+    let builder = trusting_process_roots(reqwest::Client::builder());
+    let client = connecting_within(builder, connect_timeout)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .connect_timeout(connect_timeout)
         .read_timeout(read_timeout)
         .build()
         .map_err(map_transport)?;

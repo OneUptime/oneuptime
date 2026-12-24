@@ -427,7 +427,7 @@ fn describe_failure(code: &str, time: Duration) -> String {
             format!("The Mattermost server's TLS certificate is not valid now ({code}).")
         }
         code if UNTRUSTED_CERTIFICATE_CODES.contains(&code) => format!("The Mattermost server's TLS certificate is not trusted ({code}). A self-hosted install can trust its own certificate authority: TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, ssl.trustedCaBundle on Kubernetes."),
-        "EPROTO" => format!("Could not make a TLS connection to the Mattermost server. If it does not use TLS, {URL_LABEL} starts with http://."),
+        "EPROTO" | "ERR_SSL_WRONG_VERSION_NUMBER" => format!("Could not make a TLS connection to the Mattermost server. If it does not use TLS, {URL_LABEL} starts with http://."),
         "" => "Could not reach the Mattermost server.".to_string(),
         code => format!("Could not reach the Mattermost server ({code})."),
     }

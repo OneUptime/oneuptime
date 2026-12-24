@@ -59,10 +59,10 @@ fn client() -> Option<&'static reqwest::Client> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+            let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder());
+            ou_http_kit::connecting_within(builder, Duration::from_secs(10))
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(10))
                 .read_timeout(Duration::from_secs(300))
                 .build()
                 .map_err(|error| tracing::warn!("The callback client could not be made: {error}"))

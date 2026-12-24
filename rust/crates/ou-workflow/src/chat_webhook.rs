@@ -49,17 +49,12 @@ const NEVER_CONNECTED: [&str; 4] = [
 ];
 
 /// Node's code for a failure the HTTP client only tells in words.
-const CODES_BY_WORDS: [(&str, &str); 10] = [
+const CODES_BY_WORDS: [(&str, &str); 5] = [
     ("Network is unreachable", "ENETUNREACH"),
     ("No route to host", "EHOSTUNREACH"),
     ("assign requested address", "EADDRNOTAVAIL"),
     ("timed out", "ETIMEDOUT"),
-    ("handshake eof", "ECONNRESET"),
     ("Broken pipe", "EPIPE"),
-    ("invalid peer certificate", "CERT_REJECTED"),
-    ("corrupt message", "EPROTO"),
-    ("fatal alert", "EPROTO"),
-    ("peer is incompatible", "EPROTO"),
 ];
 
 /// A message to one incoming webhook.
@@ -209,6 +204,7 @@ pub(crate) fn failure_code(error: &PinnedRequestError) -> &str {
         Unanswered::HttpParseError => "HPE_INVALID_CONSTANT",
         Unanswered::Certificate(problem) => problem.code(),
         Unanswered::NameMismatch(_) => NameMismatch::CODE,
+        Unanswered::Tls { code, .. } => code.as_deref().unwrap_or("EPROTO"),
         Unanswered::Aggregate(attempts) => attempts
             .first()
             .map_or("", |attempt| code_of_attempt(attempt)),
@@ -433,6 +429,12 @@ mod tests {
         let other = |words: &str| PinnedRequestError::Unanswered {
             reason: Unanswered::Other(words.to_string()),
         };
+        let of_tls = |code: Option<&str>| PinnedRequestError::Unanswered {
+            reason: Unanswered::Tls {
+                code: code.map(str::to_string),
+                words: "the server does not speak TLS on this port".to_string(),
+            },
+        };
         let asked = "error sending request: client error (Connect): ";
         let cases = [
             (
@@ -448,16 +450,11 @@ mod tests {
                 "EHOSTUNREACH",
             ),
             (
-                other(&format!(
-                    "{asked}received corrupt message of type InvalidContentType"
-                )),
-                "EPROTO",
+                of_tls(Some("ERR_SSL_WRONG_VERSION_NUMBER")),
+                "ERR_SSL_WRONG_VERSION_NUMBER",
             ),
-            (
-                other(&format!("{asked}received fatal alert: HandshakeFailure")),
-                "EPROTO",
-            ),
-            (other(&format!("{asked}tls handshake eof")), "ECONNRESET"),
+            (of_tls(Some("ECONNRESET")), "ECONNRESET"),
+            (of_tls(None), "EPROTO"),
             (other(&format!("{asked}operation timed out")), "ETIMEDOUT"),
             (
                 other("error sending request: operation timed out"),

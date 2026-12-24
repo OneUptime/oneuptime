@@ -556,6 +556,7 @@ fn transport_error(error: &PinnedRequestError, host: &str) -> CodeHostHttpError 
                 Unanswered::NameMismatch(_) => {
                     certificate_error(host, "ERR_TLS_CERT_ALTNAME_INVALID")
                 }
+                Unanswered::Tls { code, .. } => unreached(code.as_deref()),
                 Unanswered::HungUp | Unanswered::Reset => unreached(Some("ECONNRESET")),
                 Unanswered::Aggregate(attempts) => {
                     // "connect EHOSTUNREACH 10.0.0.1:443": the code of the first.

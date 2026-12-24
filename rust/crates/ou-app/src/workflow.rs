@@ -41,9 +41,9 @@ use ou_workflow::oauth2_token::{
     outbound_user_agent, PgOAuth2TokenRefresher, PinnedTokenTransport,
 };
 use ou_workflow::{
-    ApprovalStorage, ApprovalStore, BaseModelStore, IrcTlsConnector, LiveIntegrationBackend,
-    PgApprovalStorage, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore, RunbookStartBackend,
-    RunbookStartRequest, RunbookStartResult, RustlsIrcTlsConnector, ValkeyApprovalStorage,
+    ApprovalStorage, ApprovalStore, BaseModelStore, IrcTlsConnector, KitIrcTlsConnector,
+    LiveIntegrationBackend, PgApprovalStorage, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore,
+    RunbookStartBackend, RunbookStartRequest, RunbookStartResult, ValkeyApprovalStorage,
     WorkflowEngine, WorkflowEngineConfig, WorkflowEngineParts, WorkflowError, WorkflowQueue,
     WorkflowState, WorkflowStore,
 };
@@ -99,7 +99,7 @@ fn build_irc_tls_connector(env: &EnvSource) -> Option<Arc<dyn IrcTlsConnector>> 
         }
         None => TrustRoots::of_process(),
     };
-    match RustlsIrcTlsConnector::with_roots(&roots) {
+    match KitIrcTlsConnector::with_roots(&roots) {
         Ok(connector) => Some(Arc::new(connector)),
         Err(err) => {
             tracing::error!("Failed to initialize IRC TLS connector: {err}");

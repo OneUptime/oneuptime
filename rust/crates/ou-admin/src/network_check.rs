@@ -27,7 +27,7 @@
 //! App server's Health page and doctor read the same answer, and in this
 //! process too, for when Valkey cannot be reached.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,17 +36,16 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use ou_cache::CacheBackend;
-use ou_http_kit::tls::{node_tls_config, node_tls_config_reading, CertificateCheck, TrustRoots};
-use ou_http_kit::ProxyConfig;
+use ou_http_kit::tls::{node_tls_config, node_tls_config_with, CertificateCheck, TrustRoots};
+use ou_http_kit::{connect_in_turn, tls_failure_code, ProxyConfig};
 use parking_lot::Mutex;
 use percent_encoding::percent_decode_str;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio_rustls::rustls::pki_types::pem::PemObject;
-use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
-use tokio_rustls::TlsConnector;
 use url::Url;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
@@ -579,14 +578,17 @@ async fn connect(
     port: u16,
     limit: Duration,
 ) -> Result<TcpStream, StepFailure> {
+    let addresses: Vec<SocketAddr> = addresses
+        .iter()
+        .map(|address| SocketAddr::new(*address, port))
+        .collect();
     let attempt = async {
-        let mut codes: Vec<String> = Vec::new();
-        for address in addresses {
-            match TcpStream::connect((*address, port)).await {
-                Ok(stream) => return Ok(stream),
-                Err(err) => codes.push(io_code(&err)),
-            }
-        }
+        let given_up_at = tokio::time::Instant::now() + limit;
+        let unreached = match connect_in_turn(&addresses, Some(given_up_at)).await {
+            Ok(stream) => return Ok(stream),
+            Err(unreached) => unreached,
+        };
+        let codes: Vec<String> = unreached.iter().map(|one| io_code(&one.error)).collect();
         let code = if codes.iter().any(|code| code == "ECONNREFUSED") {
             "ECONNREFUSED".to_string()
         } else {
@@ -610,12 +612,6 @@ fn connect_outcome(code: &str) -> NetworkCheckOutcome {
         | NetworkCheckOutcome::NoRoute) => outcome,
         _ => NetworkCheckOutcome::Failed,
     }
-}
-
-/// The name a certificate is checked for, as rustls takes it.
-fn server_name(host: &str) -> Result<ServerName<'static>, StepFailure> {
-    ServerName::try_from(host.to_string())
-        .map_err(|_| StepFailure("ERR_INVALID_ARG_VALUE".to_string()))
 }
 
 /// Who issued a certificate, as people read it: "Corp Inspection CA (Corp
@@ -671,21 +667,18 @@ async fn shake_hands(
         issuer: None,
         error: Some(error),
     };
-    let (config, presented) = match node_tls_config_reading(roots) {
-        Ok(read) => read,
+    let tls =
+        node_tls_config_with(CertificateCheck::Skipped, roots).and_then(|tls| tls.offering(&[]));
+    let tls = match tls {
+        Ok(tls) => tls,
         Err(err) => return failed(err),
     };
-    let name = match server_name(&target.host) {
-        Ok(name) => name,
-        Err(StepFailure(code)) => return failed(code),
-    };
-    let connector = TlsConnector::from(Arc::new(config));
-    match tokio::time::timeout(limit, connector.connect(name, stream)).await {
+    match tokio::time::timeout(limit, tls.connect(&target.host, stream)).await {
         Err(_) => failed("ETIMEDOUT".to_string()),
         Ok(Err(err)) => failed(tls_error_code(&err)),
         Ok(Ok(mut secured)) => {
+            let read = secured.presented();
             let _ = secured.shutdown().await;
-            let read = presented.take().unwrap_or_default();
             let issuer = read.chain.first().and_then(describe_issuer);
             match read.authorization_error {
                 None => Handshake {
@@ -707,12 +700,12 @@ async fn shake_hands(
     }
 }
 
-/// A handshake's failure, as a code: the connection's own, else TLS's.
+/// A handshake's failure, as a code: TLS's, else the connection's own.
 fn tls_error_code(error: &std::io::Error) -> String {
-    match io_code(error).as_str() {
+    tls_failure_code(error).unwrap_or_else(|| match io_code(error).as_str() {
         "Error" => "ERR_SSL_HANDSHAKE_FAILURE".to_string(),
         code => code.to_string(),
-    }
+    })
 }
 
 /// Asks the proxy on `stream` for a tunnel to `destination` ("host:port"):
@@ -946,10 +939,8 @@ async fn check_through_proxy(
         let addresses = lookup(&proxy_host, proxy_port, limit).await?;
         let socket = connect(&addresses, proxy_port, limit).await?;
         let stream: Box<dyn Stream> = if proxy.scheme() == "https" {
-            let config = node_tls_config(CertificateCheck::Required).map_err(StepFailure)?;
-            let name = server_name(&proxy_host)?;
-            let connector = TlsConnector::from(Arc::new(config));
-            match tokio::time::timeout(limit, connector.connect(name, socket)).await {
+            let tls = node_tls_config(CertificateCheck::Required).map_err(StepFailure)?;
+            match tokio::time::timeout(limit, tls.connect(&proxy_host, socket)).await {
                 Err(_) => return Err(StepFailure("ETIMEDOUT".to_string())),
                 Ok(Err(err)) => return Err(StepFailure(tls_error_code(&err))),
                 Ok(Ok(secured)) => Box::new(secured),

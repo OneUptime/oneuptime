@@ -8,12 +8,22 @@ license.workspace = true
 workspace = true
 
 [features]
+# TLS with OpenSSL, at the level Node had, for all the server's programs. The agent and the CLI
+# are built for Windows, macOS and FreeBSD too, and do without it.
+openssl = [
+    "dep:native-tls",
+    "dep:ou-tls",
+    "reqwest/http2",
+    "reqwest/native-tls",
+    "reqwest/native-tls-alpn",
+]
 # Test fixtures (`ou_http_kit::testing`) for the crates whose clients trust
 # this process's roots.
 testing = ["dep:rcgen", "dep:tempfile"]
 
 [dependencies]
 ou-config.workspace = true
+ou-connect.workspace = true
 ou-crypto.workspace = true
 # HMAC-SHA256 of AWS Signature Version 4, as ou-notifications signed with it.
 aws-lc-rs.workspace = true
@@ -24,12 +34,13 @@ hex.workspace = true
 http.workspace = true
 # To tell a connection the server closed before it answered from other failures.
 hyper.workspace = true
+native-tls = { workspace = true, optional = true }
 ou-runtime.workspace = true
+ou-tls = { workspace = true, optional = true }
 parking_lot.workspace = true
 rcgen = { workspace = true, optional = true }
 reqwest.workspace = true
-# The certificate check of a pinned request that keeps Node's words for a refusal:
-# the rustls and the roots of reqwest's own check.
+# The TLS without the feature `openssl`, and its check that keeps Node's words for a refusal.
 rustls.workspace = true
 # The roots Node trusts started with `--use-openssl-ca`: OpenSSL's store.
 rustls-native-certs.workspace = true
@@ -38,6 +49,9 @@ sha2.workspace = true
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
+# A client's own limit for connecting.
+tower = { workspace = true, features = ["timeout"] }
 # The warning Node prints for a file of extra certificates it cannot read.
 tracing.workspace = true
 url.workspace = true
@@ -48,8 +62,9 @@ axum.workspace = true
 hmac.workspace = true
 # The integration tests use the fixtures, which only the feature builds.
 ou-http-kit = { workspace = true, features = ["testing"] }
+# Servers of every kind of TLS.
+ou-tls = { workspace = true, features = ["testing"] }
 # Certificates for the TLS tests are made when they run: no key is committed.
 rcgen.workspace = true
-tokio-rustls.workspace = true
 # The warning a child process logs, read from what it prints.
 tracing-subscriber.workspace = true
