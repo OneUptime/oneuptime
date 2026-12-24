@@ -266,10 +266,10 @@ pub async fn schedule_recurring_maintenance_events(
                     "startsAt".to_string(),
                     json!(event_times.starts_at.to_rfc3339()),
                 );
-                data.insert(
-                    "endsAt".to_string(),
-                    json!(event_times.ends_at.to_rfc3339()),
-                );
+                // An event that ends before it starts is refused, and a template may have been
+                // saved with such hours: its events are over as they start.
+                let ends_at = event_times.ends_at.max(event_times.starts_at);
+                data.insert("endsAt".to_string(), json!(ends_at.to_rfc3339()));
                 if let Some(status_id) = change_mon_status {
                     // Verify status still exists in project before referencing it.
                     let exists: bool = sqlx::query_scalar(
