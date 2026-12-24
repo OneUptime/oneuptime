@@ -7,7 +7,9 @@ use axum::Router;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::testing::fresh_pool;
-use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    PgService, PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
 use ou_security::rate_limit::ManualClock;
@@ -18,12 +20,12 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use tower::ServiceExt;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const PROJECT: &str = "10000000-0000-4000-8000-000000000001";
-const OWNER: &str = "11000000-0000-4000-8000-000000000001";
+pub(super) const PROJECT: &str = "10000000-0000-4000-8000-000000000001";
+pub(super) const OWNER: &str = "11000000-0000-4000-8000-000000000001";
 /// Noon of 1 December 2026, when the pages of the fixture were asked.
-const ASKED_AT_MS: u64 = 1_796_126_400_000;
+pub(super) const ASKED_AT_MS: u64 = 1_796_126_400_000;
 
 /// One page Node was asked, and what it answered.
 #[derive(Deserialize)]
@@ -35,7 +37,14 @@ struct Page {
 }
 
 /// A server that asks `pool`, at the time of the fixture, and its project's owner.
-fn server(pool: &PgPool) -> TestResult<(Router, String)> {
+pub(super) fn server(pool: &PgPool) -> TestResult<(Router, String)> {
+    let people = nobody_yet();
+    let token = sign_in(&people, OWNER, &["ProjectOwner"])?;
+    Ok((server_for(pool, people, None), token))
+}
+
+/// Who may sign in to the project: nobody yet.
+pub(super) fn nobody_yet() -> Arc<InMemoryAuthResolver> {
     let resolver = Arc::new(InMemoryAuthResolver::new("network-pages-secret"));
     resolver.add_project(ProjectAuthState {
         project_id: PROJECT.to_string(),
@@ -44,36 +53,62 @@ fn server(pool: &PgPool) -> TestResult<(Router, String)> {
         is_subscription_unpaid: false,
         requires_sso: false,
     });
-    resolver.set_user_global_permissions(
-        OWNER,
+    resolver
+}
+
+/// Signs a person in who may do in the project what `permissions` say.
+pub(super) fn sign_in(
+    people: &InMemoryAuthResolver,
+    person: &str,
+    permissions: &[&str],
+) -> TestResult<String> {
+    people.set_user_global_permissions(
+        person,
         UserGlobalAccessPermission {
             project_ids: vec![PROJECT.to_string()],
             global_permissions: vec!["CurrentUser".to_string()],
         },
     );
-    resolver.set_user_tenant_permissions(
-        OWNER,
+    people.set_user_tenant_permissions(
+        person,
         PROJECT,
         UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectOwner")],
+            permissions: permissions
+                .iter()
+                .map(|it| UserPermission::allow(*it))
+                .collect(),
             is_sso_sign_in_awaited: false,
         },
         Vec::new(),
     );
-    let token = resolver.sign_user_jwt(&UserSessionClaims {
-        user_id: OWNER.to_string(),
+    Ok(people.sign_user_jwt(&UserSessionClaims {
+        user_id: person.to_string(),
         is_master_admin: false,
         session_id: None,
         exp: None,
-    })?;
-    let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
-    let mut state =
-        CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), resolver, store);
-    state.set_clock(Arc::new(ManualClock::new(ASKED_AT_MS)));
-    Ok((build_router(Arc::new(state)), token))
+    })?)
 }
 
-async fn ask(app: &Router, token: &str, route: &str, body: &Value) -> TestResult<(u16, Value)> {
+/// A server for `people` that asks `pool`, at the time of the fixture.
+pub(super) fn server_for(
+    pool: &PgPool,
+    people: Arc<InMemoryAuthResolver>,
+    records: Option<Arc<PgService>>,
+) -> Router {
+    let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
+    let mut state =
+        CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), people, store);
+    state.records = records;
+    state.set_clock(Arc::new(ManualClock::new(ASKED_AT_MS)));
+    build_router(Arc::new(state))
+}
+
+pub(super) async fn ask(
+    app: &Router,
+    token: &str,
+    route: &str,
+    body: &Value,
+) -> TestResult<(u16, Value)> {
     let request = Request::builder()
         .method(Method::POST)
         .uri(format!("/api{route}"))
@@ -117,10 +152,19 @@ async fn the_network_pages_are_answered_as_node_answers_them() -> TestResult {
         .execute(&pool)
         .await?;
     let (app, token) = server(&pool)?;
-    let pages: Vec<Page> = serde_json::from_str(include_str!("../fixtures/network_pages.json"))?;
+    assert_answered_as_node_does(&app, &token, include_str!("../fixtures/network_pages.json")).await
+}
+
+/// Asks `app` for the `pages` of a fixture, one after the other.
+pub(super) async fn assert_answered_as_node_does(
+    app: &Router,
+    token: &str,
+    pages: &str,
+) -> TestResult {
+    let pages: Vec<Page> = serde_json::from_str(pages)?;
     let mut wrong = Vec::new();
     for page in &pages {
-        let (status, answer) = ask(&app, &token, &page.route, &page.body).await?;
+        let (status, answer) = ask(app, token, &page.route, &page.body).await?;
         let expected = expected(page);
         if status != page.status || answer != expected {
             wrong.push(format!(
