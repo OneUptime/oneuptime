@@ -303,6 +303,33 @@ mod tests {
         assert_eq!(run("return { status: 'UP' };").await.result, None);
     }
 
+    /// What a script returns is cleaned, sent and dropped on the probe's own threads, whose stack
+    /// is far smaller than the one the script runs on.
+    #[test]
+    fn a_value_nested_as_deep_as_a_script_can_make_one_is_returned(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for around in ["[value]", "{ value }"] {
+            let script = format!(
+                "let value = 1; for (let level = 0; level < 990; level++) {{ value = {around}; }} \
+                 return {{ data: value }};"
+            );
+            let work = move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let response = runtime.block_on(run(&script)).clone();
+                let sent = serde_json::to_string(&response)?;
+                Ok::<_, std::io::Error>((response.script_error, sent.len()))
+            };
+            let probe = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
+            let ran = probe.spawn(work)?.join();
+            let (error, sent) = ran.map_err(|_| "the thread panicked")??;
+            assert_eq!(error, None, "{around}");
+            assert!(sent > 990, "{around}: {sent} bytes");
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn whole_numbers_leave_the_script_without_a_decimal_point(
     ) -> Result<(), Box<dyn std::error::Error>> {

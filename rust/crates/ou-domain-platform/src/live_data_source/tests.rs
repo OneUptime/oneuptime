@@ -270,6 +270,56 @@ fn mysql_connect_options_preserve_sni_and_verify_identity_over_pinned_ip() {
     assert!(matches!(plain.get_ssl_mode(), MySqlSslMode::Disabled));
 }
 
+/// The driver keeps each type a server describes inside the one made of it, and lets go of them a
+/// step of the stack for each. This many would end the server.
+#[test]
+fn a_postgres_server_that_describes_types_without_end_is_an_error_of_its_data_source(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let refused = ou_testkit::block_on_a_server_thread(|| async {
+        let port = ou_postgres_relay::testing::serve(100_000, None).await?;
+        let source = DataSourceRecord {
+            data_source_type: "PostgreSQL".to_string(),
+            database_host: Some("127.0.0.1".to_string()),
+            database_port: Some(port),
+            additional_options: Some(serde_json::json!({ "sslEnabled": false })),
+            ..DataSourceRecord::default()
+        };
+        let executor = LiveDataSourceExecutor::new(
+            None,
+            SsrfPolicy {
+                allow_private_networks: true,
+                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".into())],
+                ..SsrfPolicy::default()
+            },
+        );
+        let now = Utc::now();
+        let request = |query| DataSourceQueryRequest {
+            project_id: "p1",
+            source: Some(&source),
+            query,
+            result_kind: "Table",
+            start_date: now,
+            end_date: now,
+            step_in_seconds: None,
+            service_ids: None,
+            excluded_service_ids: None,
+            series_labels: None,
+        };
+        let select = request("SELECT price FROM orders");
+        let explain = request("EXPLAIN SELECT price FROM orders");
+        Ok::<_, std::io::Error>([
+            executor.test_postgres(&source).await.err(),
+            executor.query_postgres(&source, &select).await.err(),
+            executor.query_postgres(&source, &explain).await.err(),
+        ])
+    })??;
+    for refused in refused {
+        let refused = refused.ok_or("it was read")?;
+        assert!(refused.contains("more than 100 levels deep"), "{refused}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn live_postgres_query_supports_show_and_explain_and_blocks_file_read(
 ) -> Result<(), Box<dyn std::error::Error>> {

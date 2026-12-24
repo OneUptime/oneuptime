@@ -8,7 +8,7 @@ use crate::monitors::sql::{
 use chrono::DateTime;
 use serde_json::Value;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgSslMode};
-use sqlx::{Column, ConnectOptions, Connection, Executor, Row, TypeInfo};
+use sqlx::{Column, Connection, Executor, Row, TypeInfo};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -50,7 +50,8 @@ pub(crate) async fn connect(
                 }
                 let options =
                     connect_options(config, port, application_name, read_only_default, Some(ip));
-                match tokio::time::timeout(remaining, options.connect()).await {
+                let connecting = ou_postgres_relay::connect(&options);
+                match tokio::time::timeout(remaining, connecting).await {
                     Ok(Ok(conn)) => {
                         established = Some(conn);
                         break;
@@ -76,7 +77,7 @@ pub(crate) async fn connect(
         }
         None => {
             let options = connect_options(config, port, application_name, read_only_default, None);
-            tokio::time::timeout(timeout, options.connect())
+            tokio::time::timeout(timeout, ou_postgres_relay::connect(&options))
                 .await
                 .map_err(|_| DbError::new("Connection terminated due to connection timeout"))?
                 .map_err(|error| pg_error(error, &config.host, port))?
@@ -471,6 +472,23 @@ mod tests {
         config.reject_unauthorized_ssl = false;
         let options = connect_options(&config, 5432, "app", false, None);
         assert!(matches!(options.get_ssl_mode(), PgSslMode::Require));
+        Ok(())
+    }
+
+    /// The driver keeps each type a server describes inside the one made of it, and lets go of
+    /// them a step of the stack for each. This many would end the probe.
+    #[tokio::test]
+    async fn a_database_that_describes_types_without_end_is_an_error() -> TestResult {
+        let port = ou_postgres_relay::testing::serve(100_000, None).await?;
+        let mut config = config_for(([127, 0, 0, 1], port).into());
+        config.connection_timeout_ms = 20_000.0;
+        config.statement_timeout_ms = 20_000.0;
+        for pinned in [None, Some(vec![[127, 0, 0, 1].into()])] {
+            config.pinned_ips = pinned;
+            let refused = run_query(&config, "SELECT price FROM orders", 10).await;
+            let refused = refused.err().ok_or("it was read")?.message;
+            assert!(refused.contains("more than 100 levels deep"), "{refused}");
+        }
         Ok(())
     }
 

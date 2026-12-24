@@ -7,9 +7,10 @@ use ou_database_agent::rows::{assemble_tables, read_check_rows, read_freshness_a
 use ou_database_agent::session::{Param, ReadOnlySession};
 use ou_database_agent::statements::{build_check_statement, build_freshness_statement};
 use ou_database_agent::work::{DatabaseAgentCheck, DatabaseAgentEngine};
-use ou_testkit::TestPgDatabase;
-use sqlx::postgres::PgConnectOptions;
+use ou_testkit::{block_on_a_server_thread, TestPgDatabase};
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use std::collections::HashSet;
+use std::io::Error;
 use std::str::FromStr;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -215,5 +216,26 @@ async fn a_postgresql_database_is_read_as_node_read_it() -> TestResult {
         "{refused:?}"
     );
     session.close().await;
+    Ok(())
+}
+
+/// The driver keeps each type a server describes inside the one made of it, and lets go of them a
+/// step of the stack for each. This many would end the whole process.
+#[test]
+fn a_database_that_describes_types_without_end_is_an_error() -> TestResult {
+    let refused = block_on_a_server_thread(|| async {
+        let port = ou_postgres_relay::testing::serve(100_000, None).await?;
+        let options = PgConnectOptions::new_without_pgpass()
+            .host("127.0.0.1")
+            .port(port)
+            .ssl_mode(PgSslMode::Disable);
+        let opened = ReadOnlySession::open_postgres(options).await;
+        let mut session = opened.map_err(Error::other)?;
+        let refused = session.rows("SELECT price FROM orders", &[]).await.err();
+        session.close().await;
+        Ok::<_, Error>(refused)
+    })??;
+    let refused = refused.ok_or("it was read")?.to_string();
+    assert!(refused.contains("more than 100 levels deep"), "{refused}");
     Ok(())
 }

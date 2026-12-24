@@ -407,6 +407,21 @@ mod tests {
     }
 
     #[test]
+    fn a_document_as_deep_as_one_is_read_fits_a_servers_stack() -> std::io::Result<()> {
+        for (open, close) in [("[", "]"), ("{\"a\":", "}")] {
+            let text = format!("{}1{}", open.repeat(MAX_DEPTH), close.repeat(MAX_DEPTH));
+            let read = text.clone();
+            let work = move || rewritten(&read);
+            let thread = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
+            match thread.spawn(work)?.join() {
+                Ok(written) => assert_eq!(written, Some(text)),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_value_of_serde_is_read_as_javascript_holds_it() {
         let value = serde_json::json!({"a": [1, 2.5, "x"], "7": null, "b": {"c": false}});
         let value = JsonValue::from(&value);

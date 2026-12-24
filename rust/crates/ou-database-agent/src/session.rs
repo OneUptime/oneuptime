@@ -98,7 +98,8 @@ impl ReadOnlySession {
         let options = options
             .application_name(APPLICATION_NAME)
             .statement_cache_capacity(0);
-        let mut connection = within(CONNECT_TIMEOUT, "Connecting", options.connect()).await?;
+        let connecting = ou_postgres_relay::connect(&options);
+        let mut connection = within(CONNECT_TIMEOUT, "Connecting", connecting).await?;
         if let Err(error) = within(
             STATEMENT_TIMEOUT,
             "Setting up the session",

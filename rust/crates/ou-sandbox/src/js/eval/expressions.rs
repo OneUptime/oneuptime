@@ -241,7 +241,9 @@ impl Evaluator {
                 Expr::Member {
                     object, property, ..
                 } => {
-                    let target = self.eval_expr(object, Arc::clone(&env), depth + 1).await?;
+                    let target = self
+                        .eval_expr(object, Arc::clone(&env), depth + 1 + CALLEE_LEVELS)
+                        .await?;
                     if let JsValue::Object(_) | JsValue::Class(_) = &target {
                         let func = self
                             .get_property_async(&target, property, depth + 1)
@@ -260,7 +262,9 @@ impl Evaluator {
                     }
                 }
                 _ => {
-                    let tag_fn = self.eval_expr(tag, Arc::clone(&env), depth + 1).await?;
+                    let tag_fn = self
+                        .eval_expr(tag, Arc::clone(&env), depth + 1 + CALLEE_LEVELS)
+                        .await?;
                     self.call_value(
                         &tag_fn,
                         JsValue::Undefined,

@@ -532,6 +532,18 @@ mod tests {
             .map_or_else(|error| error, |condition| written(&condition))
     }
 
+    #[test]
+    fn the_deepest_condition_that_is_read_is_compiled_on_a_servers_stack() -> std::io::Result<()> {
+        let detection = format!(
+            "  s: {{user: alice}}\n  condition: {}s{}",
+            "not (".repeat(100),
+            ")".repeat(100)
+        );
+        let written = ou_testkit::on_a_server_thread(move || compiled(&detection))?;
+        assert_eq!(written.matches("NOT (").count(), 100, "{written}");
+        Ok(())
+    }
+
     fn field(line: &str) -> String {
         compiled(&format!("  s:\n    {line}\n  condition: s"))
             .trim_start_matches('(')

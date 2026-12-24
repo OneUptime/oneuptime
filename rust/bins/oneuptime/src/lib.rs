@@ -22,7 +22,7 @@ use ou_runtime::{
     init_tracing_on, open_files, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
     ShutdownController, ShutdownSignal, StartupGate,
 };
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -1455,6 +1455,11 @@ where
 #[tokio::main]
 pub async fn run(enterprise: Enterprise) -> ExitCode {
     faults::stop_on_panic();
+    // One database, read for another process of this server: it needs no setting.
+    let first = std::env::args_os().nth(1);
+    if first.as_deref() == Some(OsStr::new(ou_oracle_reader::READ_ORACLE_FLAG)) {
+        return ou_oracle_reader::read_oracle();
+    }
     open_files::raise_limit();
     if let Some(code) = ops::run_ops_command(std::env::args_os().collect()).await {
         return ExitCode::from(code);

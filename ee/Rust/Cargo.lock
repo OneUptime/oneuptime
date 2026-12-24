@@ -2946,6 +2946,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-ops",
+ "ou-oracle-reader",
  "ou-probe",
  "ou-runtime",
  "ou-setup",
@@ -3421,6 +3422,7 @@ version = "18.8.0"
 dependencies = [
  "chrono",
  "ou-config",
+ "ou-postgres-relay",
  "serde",
  "serde_json",
  "sqlx",
@@ -3638,7 +3640,6 @@ dependencies = [
  "http-body-util",
  "md-5 0.10.6",
  "mongodb",
- "oracledb",
  "ou-ai",
  "ou-analytics-api",
  "ou-base-api",
@@ -3660,8 +3661,11 @@ dependencies = [
  "ou-markdown",
  "ou-message-queues",
  "ou-model-hooks",
+ "ou-mongodb-relay",
  "ou-monitor",
  "ou-notifications",
+ "ou-oracle-reader",
+ "ou-postgres-relay",
  "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
@@ -4125,6 +4129,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-mongodb-relay"
+version = "18.8.0"
+dependencies = [
+ "mongodb",
+ "ou-http-kit",
+ "parking_lot",
+ "rustls",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "ou-monitor"
 version = "18.8.0"
 dependencies = [
@@ -4298,6 +4315,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-oracle-reader"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "oracledb",
+ "ou-database-agent",
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ou-postgres-relay"
+version = "18.8.0"
+dependencies = [
+ "rustls",
+ "sqlx",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
 name = "ou-probe"
 version = "18.8.0"
 dependencies = [
@@ -4319,13 +4359,15 @@ dependencies = [
  "hyper-util",
  "md-5 0.10.6",
  "mongodb",
- "oracledb",
  "ou-config",
  "ou-data-classifier",
  "ou-database-agent",
  "ou-http-kit",
  "ou-log-redaction",
+ "ou-mongodb-relay",
  "ou-network-events",
+ "ou-oracle-reader",
+ "ou-postgres-relay",
  "ou-runtime",
  "ou-sandbox",
  "parking_lot",
