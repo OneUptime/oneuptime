@@ -271,7 +271,7 @@ async fn read_rows(
 }
 
 /// Every row of `table` that `query` names, a page of `LIMIT_MAX` at a time (`findAllBy`).
-async fn find_all(
+pub(crate) async fn find_all(
     service: &PgService,
     table: &str,
     query: &Map<String, Value>,
