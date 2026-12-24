@@ -2,9 +2,9 @@
 //! the project's security events.
 
 use crate::support::{
-    falcon, falcon_alert, minutes_ago, okta, okta_event, secops, secops_detection, secops_key,
-    server, text, Server, TestResult, FALCON_SECRET, OKTA_TOKEN, OKTA_URL, SECOPS_INSTANCE,
-    SECOPS_TOKEN,
+    falcon, falcon_alert, falcon_by_window, minutes_ago, okta, okta_event, secops,
+    secops_detection, secops_key, server, text, Server, TestResult, FALCON_SECRET, OKTA_TOKEN,
+    OKTA_URL, SECOPS_INSTANCE, SECOPS_TOKEN,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_platform::security_connections::platform_health::SCHEDULER_JOB;
@@ -292,18 +292,19 @@ async fn an_alert_opens_its_case_and_adds_to_the_risk_of_who_it_names() -> TestR
             json!({ "clientSecret": FALCON_SECRET }),
         )
         .await?;
-    let api = falcon(vec![
-        falcon_alert("c:ind:1", "high", "web-01", minutes_ago(50)),
-        falcon_alert("c:ind:2", "low", "web-02", minutes_ago(40)),
+    let api = falcon_by_window(vec![
+        falcon_alert("c:ind:1", "high", "web-01", minutes_ago(30 * 60)),
+        falcon_alert("c:ind:2", "low", "web-02", minutes_ago(29 * 60)),
     ]);
     let connections = server.connections(&api);
 
-    // Yesterday's alerts, imported by a person: events, and no case to work on.
+    // Alerts from before the day that the first poll reads, imported by a person: events, and no
+    // case to work on.
     let now = Utc::now();
     let backfill = RunOptions {
         run_type: RunType::Backfill,
         run_id: None,
-        range: Some((now - Duration::hours(2), now)),
+        range: Some((now - Duration::hours(48), now)),
     };
     let run = connections
         .enqueue(asks(&server, connection, backfill))
