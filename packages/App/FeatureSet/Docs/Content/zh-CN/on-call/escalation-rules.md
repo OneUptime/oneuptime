@@ -272,7 +272,7 @@ flowchart TB
 
 升级规则是 `/api/on-call-duty-policy-escalation-rule` 资源；规则所呼叫的人员、团队和计划是 `/api/on-call-duty-policy-escalation-rule-user` 、 `-team` 和 `-schedule` 资源。
 
-- 不带 `name` 创建的规则会像在仪表板中一样以其级别命名：成为策略第三级的规则命名为 **Level 3** 。Terraform 的升级规则资源仍然需要名称。
+- 不带 `name` 创建的规则会像在仪表板中一样以其级别命名：成为策略第三级的规则命名为 **Level 3** 。
 - `escalateAfterInMinutes` 在仪表板之外没有默认值。不带它创建的规则不会等待：此级别运行后会立即呼叫下一级。请显式设置它——仪表板建议的值是 30。
 - 在 `miscDataProps` 中带 `onCallSchedules` 、 `teams` 或 `users` （ID 列表）创建的规则会获得这些响应人，仪表板的 **通知** 选择器就是这样发送它们的。不带它们创建的规则在你通过上述资源添加响应人之前不会呼叫任何人。
 - 在 `miscDataProps` 中带 `nextInRotationSchedules` （值班计划 ID 列表）创建的规则，会呼叫其中每个值班计划轮换中的下一个人。在 `-schedule` 资源上， `pageNextInRotation` 设为 `true` 的行作用相同；该值在创建该行时设置。

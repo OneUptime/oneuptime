@@ -189,7 +189,6 @@
     "name"
   ],
   "CloudConnection": [
-    "name",
     "provider",
     "secrets"
   ],
@@ -218,7 +217,6 @@
     "tagKey"
   ],
   "CloudResource": [
-    "name",
     "resourceIdentifier"
   ],
   "CloudResourceFeed": [
@@ -414,8 +412,7 @@
     "userId"
   ],
   "DatabaseServer": [
-    "dbSystem",
-    "name"
+    "dbSystem"
   ],
   "DatabaseServerEndpoint": [
     "databaseServerId",
@@ -451,8 +448,7 @@
     "reason"
   ],
   "DockerHost": [
-    "hostIdentifier",
-    "name"
+    "hostIdentifier"
   ],
   "DockerHostFeed": [
     "displayColor",
@@ -552,8 +548,7 @@
     "name"
   ],
   "Host": [
-    "hostIdentifier",
-    "name"
+    "hostIdentifier"
   ],
   "HostCollectorConfig": [
     "name"
@@ -826,8 +821,7 @@
     "userId"
   ],
   "KubernetesCluster": [
-    "clusterIdentifier",
-    "name"
+    "clusterIdentifier"
   ],
   "KubernetesClusterFeed": [
     "displayColor",
@@ -863,7 +857,6 @@
     "outputPricePerMillionTokensInUSD"
   ],
   "LlmObservabilityConnection": [
-    "name",
     "provider",
     "secrets"
   ],
@@ -896,8 +889,7 @@
   ],
   "MessageQueue": [
     "destinationName",
-    "messagingSystem",
-    "name"
+    "messagingSystem"
   ],
   "MessageQueueLabelRule": [
     "name"
@@ -996,8 +988,7 @@
     "name"
   ],
   "NetworkDevice": [
-    "hostname",
-    "name"
+    "hostname"
   ],
   "NetworkDeviceAutoImportRule": [
     "name"
@@ -1084,7 +1075,6 @@
     "name"
   ],
   "OnCallDutyPolicyEscalationRule": [
-    "name",
     "onCallDutyPolicyId"
   ],
   "OnCallDutyPolicyEscalationRuleSchedule": [
@@ -1188,8 +1178,7 @@
     "probeId"
   ],
   "PodmanHost": [
-    "hostIdentifier",
-    "name"
+    "hostIdentifier"
   ],
   "PodmanHostFeed": [
     "displayColor",
@@ -1267,8 +1256,7 @@
     "recommendationType"
   ],
   "RumApplication": [
-    "appIdentifier",
-    "name"
+    "appIdentifier"
   ],
   "RumApplicationLabelRule": [
     "name"
@@ -1402,9 +1390,7 @@
     "value"
   ],
   "SecurityBlockCloudWaf": [],
-  "SecurityBlocklistFeed": [
-    "name"
-  ],
+  "SecurityBlocklistFeed": [],
   "SecurityCase": [
     "title"
   ],
@@ -1413,7 +1399,6 @@
   ],
   "SecurityCaseEvidence": [
     "kind",
-    "name",
     "securityCaseId"
   ],
   "SecurityCaseNote": [
@@ -1481,8 +1466,7 @@
     "value"
   ],
   "ServerlessFunction": [
-    "functionIdentifier",
-    "name"
+    "functionIdentifier"
   ],
   "ServerlessFunctionLabelRule": [
     "name"
@@ -1855,7 +1839,6 @@
     "workspaceType"
   ],
   "XcpNgPool": [
-    "name",
     "poolIdentifier"
   ],
   "XcpNgPoolFeed": [

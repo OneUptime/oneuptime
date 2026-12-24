@@ -196,6 +196,7 @@ export default class SecurityBlocklistFeed extends BaseModel {
   @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
+    isDefaultValueColumn: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",

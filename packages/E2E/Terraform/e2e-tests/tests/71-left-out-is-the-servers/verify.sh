@@ -1,8 +1,9 @@
 #!/bin/bash
-# Verify script for 71-left-out-is-the-servers (#16938): rules made without a
-# number are numbered one after another, and a public note that says nothing
-# about its status page subscribers does not tell them of an incident that was
-# declared quietly.
+# Verify script for 71-left-out-is-the-servers (#16938, #18710): rules made
+# without a number are numbered one after another, a public note that says
+# nothing about its status page subscribers does not tell them of an incident
+# that was declared quietly, and a network device and an escalation rule
+# without a name are named after the hostname and the level.
 
 set -e
 
@@ -49,6 +50,16 @@ assert_not_empty "$NOTE_ID" "note_id" || validation_failed=1
 NOTIFIED="shouldStatusPageSubscribersBeNotifiedOnNoteCreated"
 response=$(api_get_resource "/api/incident-public-note" "$NOTE_ID" "{\"_id\": true, \"${NOTIFIED}\": true}")
 validate_field "$response" "$NOTIFIED" "false" || validation_failed=1
+
+DEVICE_ID=$(get_output network_device_id)
+assert_not_empty "$DEVICE_ID" "network_device_id" || validation_failed=1
+response=$(api_get_resource "/api/network-device" "$DEVICE_ID" '{"_id": true, "name": true}')
+validate_field "$response" "name" "terraform-e2e-left-out.example.com" || validation_failed=1
+
+RULE_ID=$(get_output on_call_duty_policy_escalation_rule_id)
+assert_not_empty "$RULE_ID" "on_call_duty_policy_escalation_rule_id" || validation_failed=1
+response=$(api_get_resource "/api/on-call-duty-policy-escalation-rule" "$RULE_ID" '{"_id": true, "name": true}')
+validate_field "$response" "name" "Level 1" || validation_failed=1
 
 if [ $validation_failed -eq 1 ]; then
     print_failed "$TEST_NAME"

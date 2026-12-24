@@ -222,6 +222,7 @@ export default class OnCallDutyPolicyEscalationRule extends BaseModel {
   })
   @TableColumn({
     required: true,
+    isDefaultValueColumn: true,
     type: TableColumnType.ShortText,
     title: "Name",
     description: "Any friendly name of this object",

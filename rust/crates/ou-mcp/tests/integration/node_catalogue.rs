@@ -40,6 +40,9 @@ const TOOLS_NOBODY_MAY_USE: [&str; 13] = [
     "delete_warehouse_job",
 ];
 
+/// The creates that Node asked for a name, which OneUptime gives when nobody does.
+const CREATES_WITHOUT_A_NAME: [&str; 2] = ["create_host", "create_security_case_evidence"];
+
 fn is_kept_secret(table: &str, column: &str) -> bool {
     let column = find_pg_table(table).and_then(|table| table.find_column(column));
     column.is_some_and(PgColumnDescriptor::is_kept_secret)
@@ -130,6 +133,14 @@ fn every_tool_is_described_as_node_described_it() -> TestResult {
             // Nobody may write the language of a service.
             let fields = wanted["inputSchema"]["properties"].as_object_mut();
             fields.map(|fields| fields.remove("serviceLanguage"));
+        }
+        if CREATES_WITHOUT_A_NAME.contains(&name) {
+            // Only a field that a create cannot leave out says what it means.
+            let schema = &mut wanted["inputSchema"];
+            let required = schema["required"].as_array_mut().ok_or("required")?;
+            required.retain(|field| field != "name");
+            let field = schema["properties"]["name"].as_object_mut();
+            field.ok_or("name")?.remove("description");
         }
         let tool = catalog.find_tool(name).ok_or(name)?;
         let table = tool.table_name.as_deref().unwrap_or_default();
