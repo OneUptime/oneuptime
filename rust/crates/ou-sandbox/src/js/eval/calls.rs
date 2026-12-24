@@ -488,9 +488,9 @@ impl Evaluator {
     pub(super) fn construct_regexp(&self, args: Vec<JsValue>) -> Result<JsValue, SandboxError> {
         let (pattern, flags) = match (args.first(), args.get(1)) {
             (Some(JsValue::RegExp(re)), None | Some(JsValue::Undefined)) => {
-                (re.source.clone(), re.flags.clone())
+                (re.source.to_string(), re.flags.clone())
             }
-            (Some(JsValue::RegExp(re)), Some(f)) => (re.source.clone(), f.to_js_string()),
+            (Some(JsValue::RegExp(re)), Some(f)) => (re.source.to_string(), f.to_js_string()),
             (None | Some(JsValue::Undefined), f) => (
                 String::new(),
                 f.filter(|v| !matches!(v, JsValue::Undefined))
@@ -504,7 +504,8 @@ impl Evaluator {
                     .unwrap_or_default(),
             ),
         };
-        let re = JsRegExp::compile(&pattern, &flags).map_err(|err| match err {
+        let re = JsRegExp::compile_with_host(&pattern, &flags, &self.host);
+        let re = re.map_err(|err| match err {
             SandboxError::SyntaxError(msg) => {
                 SandboxError::RuntimeError(format!("SyntaxError: {msg}"))
             }
@@ -1499,7 +1500,7 @@ impl Evaluator {
             "exec" => {
                 let text = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
                 Ok(match re.exec_with_host(&text, &self.host)? {
-                    Some(m) => match_to_js_array(m, &text),
+                    Some(m) => match_to_js_array(m, JsValue::string(text)),
                     None => JsValue::Null,
                 })
             }

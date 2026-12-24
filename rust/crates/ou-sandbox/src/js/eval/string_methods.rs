@@ -687,23 +687,23 @@ impl Evaluator {
                 let re = match args.first() {
                     Some(JsValue::RegExp(re)) => Arc::clone(re),
                     None | Some(JsValue::Undefined) => JsRegExp::compile("", "")?,
-                    Some(v) => JsRegExp::compile(&v.to_js_string(), "")?,
+                    Some(v) => JsRegExp::compile_with_host(&v.to_js_string(), "", &self.host)?,
                 };
                 if re.global {
                     re.set_last_index(0);
-                    let matches = re.find_all_with_host(s, &self.host)?;
-                    if matches.is_empty() {
+                    let mut out = Vec::new();
+                    let mut matches = re.matches(s, Some(&self.host));
+                    while let Some(m) = matches.next_match()? {
+                        out.push(JsValue::string(&s[m.byte_start..m.byte_end]));
+                    }
+                    if out.is_empty() {
                         JsValue::Null
                     } else {
-                        let out: Vec<JsValue> = matches
-                            .into_iter()
-                            .map(|m| JsValue::string(&s[m.byte_start..m.byte_end]))
-                            .collect();
                         JsValue::array(out)
                     }
                 } else {
                     match re.exec_with_host(s, &self.host)? {
-                        Some(m) => match_to_js_array(m, s),
+                        Some(m) => match_to_js_array(m, JsValue::string(s)),
                         None => JsValue::Null,
                     }
                 }
@@ -723,20 +723,21 @@ impl Evaluator {
                         Arc::clone(re)
                     }
                     None | Some(JsValue::Undefined) => JsRegExp::compile("", "g")?,
-                    Some(v) => JsRegExp::compile(&v.to_js_string(), "g")?,
+                    Some(v) => JsRegExp::compile_with_host(&v.to_js_string(), "g", &self.host)?,
                 };
-                let matches = re.find_all_with_host(s, &self.host)?;
-                let items = matches
-                    .into_iter()
-                    .map(|m| match_to_js_array(m, s))
-                    .collect();
+                let input = JsValue::string(s);
+                let mut items = Vec::new();
+                let mut matches = re.matches(s, Some(&self.host));
+                while let Some(m) = matches.next_match()? {
+                    items.push(match_to_js_array(m, input.clone()));
+                }
                 ListIterator::over("RegExp String Iterator", items).into_value()
             }
             "search" => {
                 let re = match args.first() {
                     Some(JsValue::RegExp(re)) => Arc::clone(re),
                     None | Some(JsValue::Undefined) => JsRegExp::compile("", "")?,
-                    Some(v) => JsRegExp::compile(&v.to_js_string(), "")?,
+                    Some(v) => JsRegExp::compile_with_host(&v.to_js_string(), "", &self.host)?,
                 };
                 match re.match_at_with_host(s, 0, false, &self.host)? {
                     Some(m) => JsValue::Number(m.utf16_index as f64),
@@ -756,11 +757,10 @@ impl Evaluator {
                         JsValue::array(vec![JsValue::string(s.to_string())])
                     }
                     Some(JsValue::RegExp(re)) => {
-                        let matches = re.find_all_with_host(s, &self.host)?;
+                        let mut matches = re.matches(s, Some(&self.host));
                         let mut parts: Vec<JsValue> = Vec::new();
                         let mut last_end = 0usize;
-                        for m in matches {
-                            self.host.check_budget(1)?;
+                        while let Some(m) = matches.next_match()? {
                             if parts.len() >= limit {
                                 break;
                             }
@@ -829,19 +829,20 @@ impl Evaluator {
                                 .to_string(),
                         ));
                     }
-                    let matches = if re.global {
+                    let mut matches = re.global.then(|| {
                         re.set_last_index(0);
-                        re.find_all_with_host(s, &self.host)?
-                    } else {
-                        re.match_at_with_host(s, 0, false, &self.host)?
-                            .into_iter()
-                            .collect()
+                        re.matches(s, Some(&self.host))
+                    });
+                    let mut next = match &mut matches {
+                        Some(matches) => matches.next_match()?,
+                        None => re.match_at_with_host(s, 0, false, &self.host)?,
                     };
                     self.host.memory.ensure_room(s.len())?;
                     let mut out = String::with_capacity(s.len());
                     let mut last_end = 0usize;
                     let template = (!replacer.is_function()).then(|| replacer.to_js_string());
-                    for m in matches {
+                    let input = JsValue::string(s);
+                    while let Some(m) = next {
                         self.host.check_budget(1)?;
                         push_str_bounded(&mut out, &s[last_end..m.byte_start], &self.host.memory)?;
                         if let Some(ref tpl) = template {
@@ -856,7 +857,7 @@ impl Evaluator {
                                 })
                                 .collect();
                             cb_args.push(JsValue::Number(m.utf16_index as f64));
-                            cb_args.push(JsValue::string(s.to_string()));
+                            cb_args.push(input.clone());
                             let replacement = self
                                 .call_value(
                                     &replacer,
@@ -870,6 +871,10 @@ impl Evaluator {
                             push_str_bounded(&mut out, &replacement, &self.host.memory)?;
                         }
                         last_end = m.byte_end;
+                        next = match &mut matches {
+                            Some(matches) => matches.next_match()?,
+                            None => None,
+                        };
                     }
                     push_str_bounded(&mut out, &s[last_end..], &self.host.memory)?;
                     JsValue::string(out)
