@@ -1,7 +1,10 @@
 //! The pages of a new record that its follow-up job starts, where the record's create did not.
 
 use super::quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
-use super::{schedule_on_call_policies_for_record, tell_on_call_rules};
+use super::{
+    schedule_on_call_policies_for_record, schedule_on_call_policies_of_reopened_episode,
+    tell_on_call_rules, ScheduledRecordPolicies,
+};
 use crate::escalation::TriggeredRecordKind;
 use crate::policy_runs::run_message::runs_of_record;
 use async_trait::async_trait;
@@ -38,6 +41,50 @@ impl FollowUpPaging {
             run_feed,
         }
     }
+
+    /// Tells the feed of a record of the runs it has now. An error when there is a policy without
+    /// one: the job runs again then, and starts those that are left.
+    async fn tell_started(
+        &self,
+        kind: TriggeredRecordKind,
+        record: (Uuid, Uuid),
+        scheduled: ScheduledRecordPolicies,
+    ) -> Result<(), String> {
+        let did = &scheduled.rules_did;
+        tell_on_call_rules(&self.pool, &self.service, kind, record, did).await;
+        for run_id in scheduled.execution_log_ids {
+            self.run_feed
+                .tell_run(run_id, OnCallRunFeedNews::Created)
+                .await;
+        }
+        match scheduled.not_started {
+            0 => Ok(()),
+            count => Err(format!(
+                "{count} on-call policies of {kind:?} {} could not be started",
+                record.1
+            )),
+        }
+    }
+
+    /// Starts the policies of the episode that a grouping rule opened again for a new incident or
+    /// alert, those that its create could not.
+    async fn page_reopened_episode(
+        &self,
+        kind: TriggeredRecordKind,
+        record: (Uuid, Uuid),
+    ) -> Result<(), String> {
+        let episode = schedule_on_call_policies_of_reopened_episode(&self.pool, kind, record)
+            .await
+            .map_err(|err| err.to_string())?;
+        match episode {
+            Some(episode) => {
+                let (project_id, _) = record;
+                self.tell_started(episode.kind, (project_id, episode.id), episode.scheduled)
+                    .await
+            }
+            None => Ok(()),
+        }
+    }
 }
 
 #[async_trait]
@@ -55,24 +102,16 @@ impl RecordOnCallPolicyStarter for FollowUpPaging {
             "AlertEpisode" => TriggeredRecordKind::AlertEpisode,
             _ => return Ok(()),
         };
-        let scheduled =
-            schedule_on_call_policies_for_record(&self.pool, kind, project_id, record_id)
+        let record = (project_id, record_id);
+        let own =
+            match schedule_on_call_policies_for_record(&self.pool, kind, project_id, record_id)
                 .await
-                .map_err(|err| err.to_string())?;
-        let (record, did) = ((project_id, record_id), &scheduled.rules_did);
-        tell_on_call_rules(&self.pool, &self.service, kind, record, did).await;
-        for run_id in scheduled.execution_log_ids {
-            self.run_feed
-                .tell_run(run_id, OnCallRunFeedNews::Created)
-                .await;
-        }
-        // The job runs again then, and starts those that are left.
-        match scheduled.not_started {
-            0 => Ok(()),
-            count => Err(format!(
-                "{count} on-call policies of {record_type} {record_id} could not be started"
-            )),
-        }
+            {
+                Ok(scheduled) => self.tell_started(kind, record, scheduled).await,
+                Err(error) => Err(error.to_string()),
+            };
+        let episode = self.page_reopened_episode(kind, record).await;
+        own.and(episode)
     }
 
     async fn draw_runs_of_record(&self, record_type: &str, record_id: Uuid) -> Result<(), String> {
@@ -86,9 +125,24 @@ impl RecordOnCallPolicyStarter for FollowUpPaging {
     }
 
     async fn is_paged_by_episode(&self, project_id: Uuid, alert_id: Uuid) -> Result<bool, String> {
-        is_paged_by_episode(&self.pool, project_id, alert_id)
+        let is_left_to_it = is_paged_by_episode(&self.pool, project_id, alert_id)
             .await
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+        if !is_left_to_it {
+            return Ok(false);
+        }
+        let paged = self
+            .page_reopened_episode(TriggeredRecordKind::Alert, (project_id, alert_id))
+            .await;
+        if let Err(error) = &paged {
+            tracing::error!(
+                %project_id,
+                %alert_id,
+                %error,
+                "an alert pages for itself: the episode opened again for it does not"
+            );
+        }
+        Ok(paged.is_ok())
     }
 
     async fn leave_paging_to_episode(
