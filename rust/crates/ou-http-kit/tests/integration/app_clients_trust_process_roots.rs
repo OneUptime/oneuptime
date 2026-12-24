@@ -43,7 +43,8 @@ const UNTRUSTING: [&str; 4] = [
     "reqwest::get(",
 ];
 
-fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+/// Adds the Rust files under `dir` to `found`.
+pub(crate) fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
@@ -69,11 +70,27 @@ fn places_of(code: &str, what: &str) -> Vec<usize> {
         .collect()
 }
 
+/// `text` without what its raw strings hold, the examples of a page for one,
+/// and every other line where it was.
+fn without_raw_strings(text: &str) -> String {
+    let mut code = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, opened)) = rest.split_once("r#\"") {
+        let Some((held, after)) = opened.split_once("\"#") else {
+            break;
+        };
+        code.push_str(before);
+        code.extend(held.chars().filter(|&held| held == '\n'));
+        rest = after;
+    }
+    code + rest
+}
+
 /// The lines of `text`, the file at `place`, that make a client trusting
 /// reqwest's roots alone.
 fn untrusting_clients(place: &str, text: &str) -> Vec<String> {
     // What a comment says is not code.
-    let code = text
+    let code = without_raw_strings(text)
         .lines()
         .map(|line| line.split("//").next().unwrap_or_default())
         .collect::<Vec<_>>()
@@ -169,6 +186,9 @@ fn a_client_trusting_reqwests_roots_alone_is_found() {
         ),
         ["x/src/b.rs:1", "x/src/b.rs:2"]
     );
+    // An example in a page is not a client made.
+    let shown = "const RUST: &str = r#\"\nlet client = Client::new();\n\"#;\nClient::new();\n";
+    assert_eq!(untrusting_clients("x/src/c.rs", shown), ["x/src/c.rs:4"]);
     // A longer name, and what a comment says, are not a client made.
     assert!(untrusting_clients("x/src/c.rs", "let llm = LLMClient::new();\n").is_empty());
     assert!(untrusting_clients("x/src/c.rs", "// (`Client::new()`) fails too\n").is_empty());
