@@ -18,6 +18,7 @@ mod lasting_fix;
 mod mcp_round;
 mod openstack_workflow_fix;
 mod plan;
+mod provider_parameters;
 mod queue;
 mod readers;
 mod recent_changes;
