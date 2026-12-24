@@ -49,7 +49,14 @@ impl InMemoryBaseModelStore {
                 return false;
             };
             if let Some(op_obj) = expected.as_object() {
-                if op_obj.get("_type").and_then(Value::as_str) == Some("Includes") {
+                let operator = op_obj.get("_type").and_then(Value::as_str);
+                if operator == Some("NotNull") {
+                    if actual.is_null() {
+                        return false;
+                    }
+                    continue;
+                }
+                if operator == Some("Includes") {
                     let allowed = op_obj
                         .get("value")
                         .and_then(Value::as_array)
