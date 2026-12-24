@@ -469,6 +469,15 @@ impl TwinStore {
         }));
     }
 
+    /// Signs `user` in to the session `session_id` too. In memory no session needs a row.
+    pub async fn open_session(&self, user: &str, session_id: &str) -> Result<(), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return Ok(());
+        };
+        let id = |id: &str| Uuid::parse_str(id).map_err(|e| DomainError::BadData(e.to_string()));
+        insert_session(pg.pool(), id(user)?, id(session_id)?).await
+    }
+
     /// Whether the session `session_id` has been ended.
     pub async fn is_session_revoked(&self, session_id: &str) -> Result<bool, DomainError> {
         let Some(pg) = self.pg().await? else {
@@ -782,7 +791,15 @@ async fn seed_postgres(store: &PgCoreStore, seed: Seed) -> Result<(), DomainErro
         Seed::User(user) => {
             let sessions = user.sessions_without_sso;
             let id = key(&user.id);
+            // The store reads the language that somebody chose, and leaves writing it to them.
+            let language = user.language.clone();
             store.upsert_user(user).await?;
+            sqlx::query(r#"UPDATE "User" SET "language" = $2 WHERE "_id" = $1"#)
+                .bind(uuid_of(&id)?)
+                .bind(language)
+                .execute(store.pool())
+                .await
+                .map_err(sql)?;
             seed_sessions(store.pool(), &id, sessions).await
         }
         Seed::Project(project) => {
@@ -1022,20 +1039,26 @@ async fn seed_sessions(pool: &PgPool, user: &str, count: u32) -> Result<(), Doma
     for _ in live..i64::from(count) {
         let id = if first_made { Uuid::new_v4() } else { first };
         first_made = true;
-        sqlx::query(
-            r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken", "refreshTokenExpiresAt",
-               "isRevoked", "additionalInfo", "version", "createdByActorType", "createdAt",
-               "updatedAt") VALUES ($1, $2, $3, now() + interval '30 days', false,
-               '{"isGlobalLogin": true}'::jsonb, 1, 'System', now(), now())
-               ON CONFLICT ("_id") DO NOTHING"#,
-        )
-        .bind(id)
-        .bind(user_id)
-        .bind(Uuid::new_v4().simple().to_string())
-        .execute(pool)
-        .await
-        .map_err(sql)?;
+        insert_session(pool, user_id, id).await?;
     }
+    Ok(())
+}
+
+/// The session `id` of `user_id`, made with a password, unless there is one.
+async fn insert_session(pool: &PgPool, user_id: Uuid, id: Uuid) -> Result<(), DomainError> {
+    sqlx::query(
+        r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken", "refreshTokenExpiresAt",
+           "isRevoked", "additionalInfo", "version", "createdByActorType", "createdAt",
+           "updatedAt") VALUES ($1, $2, $3, now() + interval '30 days', false,
+           '{"isGlobalLogin": true}'::jsonb, 1, 'System', now(), now())
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(Uuid::new_v4().simple().to_string())
+    .execute(pool)
+    .await
+    .map_err(sql)?;
     Ok(())
 }
 

@@ -450,6 +450,15 @@ impl NotificationAccountMailer {
                 let subject = in_language("Your {{product}} email address was changed");
                 (subject, "EmailAddressChanged.hbs")
             }
+            AccountSecurityEvent::SessionSignedOut { has_password } => {
+                set("homeURL", home.clone());
+                set("signedOutAt", at);
+                set("hasPassword", flag(*has_password));
+                let reset = format!("{home}/accounts/forgot-password");
+                set("forgotPasswordUrl", reset);
+                let subject = in_language("A session of your {{product}} account was signed out");
+                (subject, "ReauthenticationSignedOut.hbs")
+            }
         };
         if says_from_where {
             insert_origin_vars(&mut vars, &mail.origin);
