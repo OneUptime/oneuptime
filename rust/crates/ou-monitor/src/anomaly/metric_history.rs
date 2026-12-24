@@ -2,8 +2,9 @@
 //!
 //! An average, a minimum, a maximum or a percentile of a plain metric is on the scale of its
 //! samples, so a query of all of the metric is judged by the hourly rollup of them. The rollup
-//! knows no attribute, and a sum or a count grows with the samples of a data point: a query that
-//! is narrowed or grouped, or is a total, is read back itself, a series at a time, on the same
+//! knows no attribute, a sum or a count grows with the samples of a data point, and a percentile
+//! of a histogram that Prometheus scraped is a time where its samples are counts: a query that is
+//! narrowed or grouped, or is one of those, is read back itself, a series at a time, on the same
 //! hour of the earlier days. A series whose rows are not kept for two weeks can never have its
 //! own baseline, so the rollup judges it where that is on its scale.
 
@@ -17,7 +18,7 @@ use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{ch_quote, ch_ts, distribution_metric_select, FinishedPods};
 use crate::telemetry_monitor::json_f64;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
-use ou_db_ch::{ClickHouseClient, ClickHouseError};
+use ou_db_ch::{is_classic_histogram_bucket_name, ClickHouseClient, ClickHouseError};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -148,8 +149,15 @@ impl HistoryQuery<'_> {
         self.data_point_secs as f64 / 60.0
     }
 
+    /// Whether one of its data points can be compared with one sample of the metric.
+    fn is_on_scale_of_samples(&self, is_distribution: bool) -> bool {
+        let is_of_buckets =
+            self.is_percentile() && is_classic_histogram_bucket_name(self.metric_name);
+        !self.is_total() && !is_distribution && !is_of_buckets
+    }
+
     fn source(&self, is_distribution: bool) -> Source {
-        let is_on_scale_of_samples = !self.is_total() && !is_distribution;
+        let is_on_scale_of_samples = self.is_on_scale_of_samples(is_distribution);
         let is_narrowed = !self.scope_clauses.is_empty()
             || !self.group_by.is_empty()
             || self.finished_pods.is_some();
@@ -224,7 +232,8 @@ impl MetricHistory<'_> {
         }
         let is_distribution = self.is_distribution(query, judged).await?;
         let source = query.source(is_distribution);
-        let may_read_samples = !query.is_total() && !is_distribution && !query.reads_only_own_rows;
+        let may_read_samples =
+            query.is_on_scale_of_samples(is_distribution) && !query.reads_only_own_rows;
         if source != Source::Rows {
             let own = Arc::new(if source == Source::Samples && may_read_samples {
                 OwnBaselines::Read {
@@ -355,6 +364,7 @@ fn rows_statement(query: &HistoryQuery<'_>, judged: JudgedHour, window: Baseline
     clauses.push(in_hours);
     clauses.push("retentionDate >= now()".to_string());
     let data_points = distribution_metric_select(
+        query.metric_name,
         &clauses,
         query.aggregation,
         query.group_by,
