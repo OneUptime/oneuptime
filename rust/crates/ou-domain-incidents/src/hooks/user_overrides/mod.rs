@@ -24,6 +24,7 @@
 //! waits for no provider: neither for the chats nor for the people's emails.
 
 use super::lifecycle::TimelineStateLock;
+use super::records::or_logged;
 use super::{columns, id_of, moment_of, refuse, table, IncidentsHookDeps};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::pg::PgOnCallStore;
@@ -800,13 +801,16 @@ impl ModelHooks for UserOverrideHooks {
         let read = columns(&BEFORE_COLUMNS);
         let mut named = before.rows.clone();
         for id in updated_ids {
-            let Some(after) = ctx
+            let after = ctx
                 .service
                 .find_one_by_id(ctx.table, *id, Some(&read), &InteractionProps::root())
-                .await?
-                .as_ref()
-                .and_then(before_of)
-            else {
+                .await;
+            let after = or_logged(
+                after,
+                None,
+                "An edited user override could not be read again, so its policy is not told what changed",
+            );
+            let Some(after) = after.as_ref().and_then(before_of) else {
                 continue;
             };
             if let Some(was) = before.rows.iter().find(|entry| entry.id == *id) {
