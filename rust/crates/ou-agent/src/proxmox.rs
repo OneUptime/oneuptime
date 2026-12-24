@@ -8,10 +8,15 @@
 //! - Exact `transform_pve_identity` (`pve.scope`, `pve.type`, `pve.id`) while stripping
 //!   `service.name` and `service.instance.id` from resource attributes!
 
+pub(crate) mod api_settings;
+
 use crate::config::ConfigError;
 use crate::framework::{AgentError, AgentResult, Collector, CollectorContext};
+use crate::k8s_logs::api::told;
+use api_settings::{port_setting, CertificateCheck};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_config::EnvSource;
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -21,7 +26,7 @@ use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
-use tracing::warn;
+use tracing::{info, warn};
 
 /// Default Proxmox VE API port.
 pub const DEFAULT_PVE_PORT: u16 = 8006;
@@ -52,23 +57,35 @@ pub fn parse_pve_candidates(pve_host: Option<&str>, pve_nodes: Option<&str>) -> 
 
 /// Normalizes a candidate host/address into `https://host:port` (or preserves explicit `http://`/`https://`).
 pub fn format_pve_base_url(candidate: &str) -> String {
-    let c = candidate.trim().trim_end_matches('/');
-    if c.starts_with("http://") || c.starts_with("https://") {
-        return c.to_string();
+    pve_base_url(candidate, None)
+}
+
+/// Where a candidate's API is. An address that names no port takes `PVE_PORT`'s (`port`). When
+/// that is not set, one with its scheme is called as it is written, and any other on Proxmox
+/// VE's own port.
+fn pve_base_url(candidate: &str, port: Option<u16>) -> String {
+    let address = candidate.trim().trim_end_matches('/');
+    // What follows the brackets of an IPv6 address, or the whole of another one.
+    let names_port = |host: &str| {
+        let end = host.rsplit_once(']').map_or(host, |(_, end)| end);
+        end.contains(':')
+    };
+    if address.starts_with("http://") || address.starts_with("https://") {
+        let (scheme, rest) = address.split_once("://").unwrap_or_default();
+        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        return match port {
+            Some(port) if !names_port(host) => format!("{scheme}://{host}:{port}{path}"),
+            _ => address.to_string(),
+        };
     }
-    if c.starts_with('[') {
-        if c.contains("]:") {
-            format!("https://{c}")
-        } else {
-            format!("https://{c}:{DEFAULT_PVE_PORT}")
-        }
-    } else if c.matches(':').count() >= 2 {
+    let port = port.unwrap_or(DEFAULT_PVE_PORT);
+    if !address.starts_with('[') && address.matches(':').count() >= 2 {
         // Bare IPv6 address
-        format!("https://[{c}]:{DEFAULT_PVE_PORT}")
-    } else if c.contains(':') {
-        format!("https://{c}")
+        format!("https://[{address}]:{port}")
+    } else if names_port(address) {
+        format!("https://{address}")
     } else {
-        format!("https://{c}:{DEFAULT_PVE_PORT}")
+        format!("https://{address}:{port}")
     }
 }
 
@@ -164,13 +181,8 @@ pub struct ProxmoxClient {
 }
 
 impl ProxmoxClient {
-    /// Constructs a new `ProxmoxClient`.
-    pub fn new(config: ProxmoxClientConfig) -> AgentResult<Self> {
-        Self::new_with_ca(config, None)
-    }
-
     /// Constructs a new `ProxmoxClient`, optionally trusting a custom PEM CA bundle (`PVE_CA_FILE`).
-    pub fn new_with_ca(config: ProxmoxClientConfig, ca_file: Option<&str>) -> AgentResult<Self> {
+    pub fn new(config: ProxmoxClientConfig, ca_file: Option<&str>) -> AgentResult<Self> {
         let mut builder = crate::framework::agent_http_builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(config.timeout);
@@ -296,10 +308,9 @@ impl ProxmoxClient {
                 req = req.form(params);
             }
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| AgentError::Http(format!("Proxmox {method} {path} failed: {e}")))?;
+        let resp = req.send().await.map_err(|e| {
+            AgentError::Http(format!("Proxmox {method} {path} failed: {}", told(&e)))
+        })?;
         let status = resp.status();
         if status.is_redirection() {
             return Err(AgentError::Http(format!(
@@ -546,12 +557,43 @@ fn push_gauge_if_nonempty(metrics: &mut Vec<Value>, name: &str, unit: &str, poin
     }
 }
 
-/// `PVE_VERIFY_SSL` truthiness: `true`, `1`, `yes` or `on` in any case.
-fn is_truthy_flag(raw: &str) -> bool {
-    matches!(
-        raw.to_ascii_lowercase().as_str(),
-        "true" | "1" | "yes" | "on"
-    )
+/// The port of the addresses that name none. A `PVE_PORT` that is no port does not stop the
+/// collector, which did without this setting before: the log says so.
+fn collector_port(env: &EnvSource) -> Option<u16> {
+    port_setting(env).unwrap_or_else(|problem| {
+        warn!("{problem} The Proxmox VE collector goes on with that default.");
+        None
+    })
+}
+
+/// The collector's way to the API, from the settings it shares with the AI agent.
+fn collector_client(env: &EnvSource) -> AgentResult<ProxmoxClient> {
+    let setting = |name: &str| env.get_non_empty(name);
+    let named = parse_pve_candidates(
+        setting("PVE_HOST").as_deref(),
+        setting("PVE_NODES").as_deref(),
+    );
+    if named.is_empty() {
+        let missing = "PVE_HOST or PVE_NODES".to_string();
+        return Err(AgentError::Config(ConfigError::MissingRequired(missing)));
+    }
+    let port = collector_port(env);
+    let check = CertificateCheck::from_env(env);
+    if check.is_on {
+        let ca_file = check.ca_file.as_deref();
+        info!(
+            ca_file,
+            "The Proxmox VE collector checks the certificate of the API"
+        );
+    }
+    let config = ProxmoxClientConfig {
+        candidates: named.iter().map(|name| pve_base_url(name, port)).collect(),
+        token_id: setting("PVE_API_TOKEN_ID"),
+        token_secret: setting("PVE_API_TOKEN_SECRET"),
+        verify_tls: check.is_on,
+        timeout: Duration::from_secs(10),
+    };
+    ProxmoxClient::new(config, check.ca_file.as_deref())
 }
 
 /// Native Proxmox VE collector (`--collector=proxmox`).
@@ -596,27 +638,7 @@ impl Collector for ProxmoxCollector {
             .env
             .get_non_empty("PROXMOX_CLUSTER_NAME")
             .unwrap_or_else(|| "proxmox-cluster".to_string());
-        let candidates = parse_pve_candidates(
-            ctx.env.get_non_empty("PVE_HOST").as_deref(),
-            ctx.env.get_non_empty("PVE_NODES").as_deref(),
-        );
-        if candidates.is_empty() {
-            return Err(AgentError::Config(ConfigError::MissingRequired(
-                "PVE_HOST or PVE_NODES".to_string(),
-            )));
-        }
-        let verify_tls = ctx
-            .env
-            .get_non_empty("PVE_VERIFY_SSL")
-            .as_deref()
-            .is_some_and(is_truthy_flag);
-        let client = ProxmoxClient::new(ProxmoxClientConfig {
-            candidates,
-            token_id: ctx.env.get_non_empty("PVE_API_TOKEN_ID"),
-            token_secret: ctx.env.get_non_empty("PVE_API_TOKEN_SECRET"),
-            verify_tls,
-            timeout: Duration::from_secs(10),
-        })?;
+        let client = collector_client(&ctx.env)?;
         let mut active_node: Option<String> = None;
         let mut tick = tokio::time::interval(self.interval);
 
@@ -671,14 +693,15 @@ mod tests {
     use crate::framework::build_http_client;
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
-    use crate::test_support::joined;
+    use crate::test_support::{joined, serve_https, LogCapture};
     use axum::routing::{get, post};
     use axum::Router;
-    use ou_config::EnvSource;
     use parking_lot::Mutex;
     use std::future::IntoFuture;
+    use std::io::Write;
     use std::net::SocketAddr;
     use std::sync::Arc;
+    use tempfile::NamedTempFile;
     use tokio::net::TcpListener;
 
     /// Serves `app` on an ephemeral loopback port for the rest of the test.
@@ -728,28 +751,110 @@ mod tests {
     }
 
     #[test]
-    fn verify_ssl_flag_accepts_only_truthy_words() {
-        for raw in ["true", "TRUE", "1", "yes", "On"] {
-            assert!(is_truthy_flag(raw), "{raw} should enable TLS verification");
+    fn an_address_without_a_port_takes_the_one_that_is_set() {
+        for (written, port, url) in [
+            ("pve1", None, "https://pve1:8006"),
+            ("pve1", Some(8443), "https://pve1:8443"),
+            ("pve1:9000", Some(8443), "https://pve1:9000"),
+            ("2001:db8::1", Some(8443), "https://[2001:db8::1]:8443"),
+            ("[2001:db8::1]", Some(8443), "https://[2001:db8::1]:8443"),
+            (
+                "[2001:db8::1]:9000",
+                Some(8443),
+                "https://[2001:db8::1]:9000",
+            ),
+            // With its scheme it is taken as it is written, but for a port that is set.
+            ("https://pve.example.com/", None, "https://pve.example.com"),
+            ("https://pve1", Some(8443), "https://pve1:8443"),
+            ("https://pve1:9000", Some(8443), "https://pve1:9000"),
+            (
+                "https://[2001:db8::1]/lab",
+                Some(8443),
+                "https://[2001:db8::1]:8443/lab",
+            ),
+        ] {
+            assert_eq!(pve_base_url(written, port), url, "{written} {port:?}");
         }
-        for raw in ["false", "0", "no", "off", "enabled"] {
-            assert!(
-                !is_truthy_flag(raw),
-                "{raw} should keep TLS verification off"
+    }
+
+    /// The collector goes by the settings the AI agent goes by: the port, whether the
+    /// certificate is checked, and against what.
+    #[tokio::test]
+    async fn the_collector_reads_port_and_certificate_check_as_the_ai_agent_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = || {
+            let nothing = || async { axum::Json(json!({"data": []})) };
+            Router::new().route("/api2/json/cluster/resources", get(nothing))
+        };
+        let (port, certificate) = serve_https(app()).await?;
+        let (_, another) = serve_https(app()).await?;
+        let port = port.to_string();
+        let (mut own, mut foreign) = (NamedTempFile::new()?, NamedTempFile::new()?);
+        own.write_all(certificate.as_bytes())?;
+        foreign.write_all(another.as_bytes())?;
+        let (own, foreign) = (own.path().to_str(), foreign.path().to_str());
+        for (verify, ca_file, is_trusted) in [
+            ("", None, true),
+            ("false", None, true),
+            ("true", None, false),
+            // A typing error never turns the check off.
+            ("flase", None, false),
+            ("false", own, true),
+            ("true", own, true),
+            ("false", foreign, false),
+        ] {
+            let env = EnvSource::from_pairs([
+                ("PVE_HOST", "127.0.0.1"),
+                ("PVE_PORT", port.as_str()),
+                ("PVE_VERIFY_SSL", verify),
+                ("PVE_CA_FILE", ca_file.unwrap_or_default()),
+            ]);
+            let client = collector_client(&env)?;
+            assert_eq!(
+                client.config.candidates,
+                [format!("https://127.0.0.1:{port}")]
             );
+            let node = &client.config.candidates[0];
+            let read = client.get_api_json(node, "/cluster/resources").await;
+            assert_eq!(read.is_ok(), is_trusted, "{verify} {ca_file:?}: {read:?}");
+            if let Err(error) = read {
+                let error = error.to_string();
+                assert!(error.contains("certificate"), "{error}");
+            }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_wrong_port_does_not_stop_the_collector_and_a_ca_file_it_cannot_read_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let logs = LogCapture::start()?;
+        let env = EnvSource::from_pairs([("PVE_NODES", "[pve1]"), ("PVE_PORT", "eighty")]);
+        let client = collector_client(&env)?;
+        assert_eq!(client.config.candidates, ["https://pve1:8006"]);
+        let text = logs.text()?;
+        assert!(
+            text.contains("PVE_PORT=\"eighty\" is not a port (1-65535)."),
+            "{text}"
+        );
+        let env = EnvSource::from_pairs([("PVE_HOST", "pve1"), ("PVE_CA_FILE", "/no/such.pem")]);
+        let refused = collector_client(&env).err().map(|error| error.to_string());
+        let refused = refused.unwrap_or_default();
+        assert!(refused.contains("PVE_CA_FILE '/no/such.pem'"), "{refused}");
+        Ok(())
     }
 
     #[test]
     fn auth_header_needs_both_a_token_id_and_a_secret() -> Result<(), Box<dyn std::error::Error>> {
         let client = |id: Option<&str>, secret: Option<&str>| {
-            ProxmoxClient::new(ProxmoxClientConfig {
+            let config = ProxmoxClientConfig {
                 candidates: Vec::new(),
                 token_id: id.map(str::to_string),
                 token_secret: secret.map(str::to_string),
                 verify_tls: true,
                 timeout: Duration::from_secs(1),
-            })
+            };
+            ProxmoxClient::new(config, None)
         };
         assert_eq!(
             client(Some(" monitor@pve!tok "), Some(" s3cret "))?
@@ -945,13 +1050,14 @@ mod tests {
             );
         let addr_b = serve(app_b).await?;
 
-        let client = ProxmoxClient::new(ProxmoxClientConfig {
+        let config = ProxmoxClientConfig {
             candidates: vec![format!("http://{addr_a}"), format!("http://{addr_b}")],
             token_id: Some("monitor@pve!tok".to_string()),
             token_secret: Some("sec".to_string()),
             verify_tls: false,
             timeout: Duration::from_secs(5),
-        })?;
+        };
+        let client = ProxmoxClient::new(config, None)?;
 
         let selected = client.select_quorate_node(None).await;
         assert_eq!(
@@ -1073,7 +1179,7 @@ mod tests {
             );
         let addr = serve(app).await?;
 
-        let no_tok = ProxmoxClient::new(ProxmoxClientConfig {
+        let config = ProxmoxClientConfig {
             candidates: vec![
                 "http://127.0.0.1:1".to_string(),
                 format!("http://{addr}/err"),
@@ -1083,7 +1189,8 @@ mod tests {
             token_secret: None,
             verify_tls: false,
             timeout: Duration::from_secs(3),
-        })?;
+        };
+        let no_tok = ProxmoxClient::new(config, None)?;
         assert_eq!(
             no_tok.probe_candidate(&format!("http://{addr}/ok")).await,
             PveProbeLevel::Quorate
@@ -1110,13 +1217,14 @@ mod tests {
             Some(format!("http://{addr}/auth").as_str())
         );
         // When all unreachable, falls back to previous then first candidate
-        let dead = ProxmoxClient::new(ProxmoxClientConfig {
+        let config = ProxmoxClientConfig {
             candidates: vec!["http://127.0.0.1:1".to_string()],
             token_id: None,
             token_secret: None,
             verify_tls: false,
             timeout: Duration::from_millis(200),
-        })?;
+        };
+        let dead = ProxmoxClient::new(config, None)?;
         assert_eq!(
             dead.select_quorate_node(Some("prev")).await.as_deref(),
             Some("prev")
@@ -1196,13 +1304,14 @@ mod tests {
             let _ = axum::serve(redirect_listener, redirect_app).await;
         });
 
-        let client = ProxmoxClient::new(ProxmoxClientConfig {
+        let config = ProxmoxClientConfig {
             candidates: vec![format!("http://{redirect_addr}")],
             token_id: Some("root@pam!tok".to_string()),
             token_secret: Some("super-secret-pve-token".to_string()),
             verify_tls: false,
             timeout: Duration::from_secs(5),
-        })?;
+        };
+        let client = ProxmoxClient::new(config, None)?;
         let err = client
             .get_api_json(&format!("http://{redirect_addr}"), "/cluster/resources")
             .await
