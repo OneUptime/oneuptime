@@ -1,6 +1,7 @@
 //! Dynamic Schema-IR resource CRUD, count, and state-change action commands.
 
 use super::*;
+use crate::client::ApiResponse;
 
 /// Runs a resource's command, with what commander read for it.
 pub(super) async fn cmd_dynamic_resource(
@@ -34,7 +35,9 @@ pub(super) async fn cmd_dynamic_resource(
         "create" => {
             cmd_resource_create(resource, parsed, cred_flags, display, runtime, stderr_lines).await
         }
-        "update" => cmd_resource_update(resource, parsed, cred_flags, display, runtime).await,
+        "update" => {
+            cmd_resource_update(resource, parsed, cred_flags, display, runtime, stderr_lines).await
+        }
         "delete" => cmd_resource_delete(resource, parsed, cred_flags, display, runtime).await,
         "count" => cmd_resource_count(resource, parsed, cred_flags, display, runtime).await,
         "count-by-group" => {
@@ -355,7 +358,20 @@ pub(super) async fn cmd_resource_create(
     {
         stderr_lines.push(crate::color::warning(&note, display.use_color));
     }
+    say_what_it_takes(&resp, display, stderr_lines);
     Ok((format_value(&resp.answer, display), CliExitCode::Success))
+}
+
+/// Says what a write that was made takes from others, when OneUptime said so: a drop filter whose
+/// logs a monitor reads, say.
+fn say_what_it_takes(
+    answer: &ApiResponse,
+    display: DisplayOptions,
+    stderr_lines: &mut Vec<String>,
+) {
+    if let Some(warning) = &answer.write_warning {
+        stderr_lines.push(crate::color::warning(warning, display.use_color));
+    }
 }
 
 pub(super) async fn cmd_resource_update(
@@ -364,6 +380,7 @@ pub(super) async fn cmd_resource_update(
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
+    stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
     let id = parsed.operands[0].clone();
     let creds = runtime
@@ -391,6 +408,7 @@ pub(super) async fn cmd_resource_update(
                 custom_hint: None,
             })
         })?;
+    say_what_it_takes(&resp, display, stderr_lines);
     // Node's update says nothing of what OneUptime left out: the note is about a new record.
     let out = format_value(&resp.answer, display);
     if display.quiet && out.is_empty() {
