@@ -26,6 +26,8 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
+use tokio::sync::watch;
+use tokio::time::timeout;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -376,6 +378,81 @@ async fn forwards_udm_events_skips_imported_and_setup_test_and_advances_cursor()
     assert_eq!(
         transport.imported_batches.lock()[1][0]["metadata"]["description"],
         json!("after failure")
+    );
+    Ok(())
+}
+
+/// Takes what it is sent, but answers at the address of project 0 only once 20 events were taken
+/// at others.
+#[derive(Debug)]
+struct OneSiemWaits {
+    taken: watch::Sender<usize>,
+}
+
+#[async_trait]
+impl DestinationTransport for OneSiemWaits {
+    async fn post(&self, request: DestinationRequest) -> Result<DestinationAnswer, String> {
+        if request.url.starts_with("https://siem-0.") {
+            let mut taken = self.taken.subscribe();
+            let of_the_others = taken.wait_for(|taken| *taken >= 20);
+            if timeout(StdDuration::from_secs(20), of_the_others)
+                .await
+                .is_err()
+            {
+                return Err("it did not answer".to_string());
+            }
+        } else {
+            self.taken.send_modify(|taken| *taken += 1);
+        }
+        Ok(DestinationAnswer {
+            status: 200,
+            body: json!({ "text": "Success", "code": 0 }).to_string(),
+        })
+    }
+}
+
+/// #17337: the SIEM of the project that has waited longest does not answer. The events of the 20
+/// others are sent meanwhile.
+#[tokio::test]
+async fn a_siem_that_does_not_answer_holds_up_only_its_own_project() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let cursor = Utc::now() - Duration::minutes(5);
+    for number in 0..21 {
+        let project = seed_project(&pool).await?;
+        sqlx::query(
+            r#"INSERT INTO "SecurityEventDestination"
+                   ("version", "projectId", "name", "provider", "config", "secrets", "sendScope",
+                    "isEnabled", "cursor", "lastAttemptAt", "createdByActorType")
+               VALUES (1, $1, 'Splunk', 'splunk', $2, '{"hecToken":"made-up"}', 'all-events',
+                       true, $3, $4, 'System')"#,
+        )
+        .bind(project)
+        .bind(json!({ "hecUrl": format!("https://siem-{number}.example.com:8088") }))
+        .bind(cursor.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .bind(cursor + Duration::seconds(number))
+        .execute(&pool)
+        .await?;
+        let id = Uuid::new_v4().to_string();
+        insert_event(&ch, project, &id, cursor + Duration::minutes(1), json!({})).await?;
+    }
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        )),
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch);
+    let (taken, _) = watch::channel(0);
+    let transport = OneSiemWaits { taken };
+    let summary = forward_security_events(&deps, &transport, StdDuration::from_secs(300)).await?;
+    assert_eq!(
+        (summary.destinations, summary.sent, summary.failed),
+        (21, 21, 0),
+        "{summary:?}"
     );
     Ok(())
 }
