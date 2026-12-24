@@ -5,6 +5,7 @@ use crate::llm::{LLMToolCall, StopReason};
 use crate::run_limits::PgAiRunLimitsReader;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::store::{LlmLogRecord, LlmLogStatus};
+use crate::toolbox::ClickHouseQueryClient;
 use async_trait::async_trait;
 use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -219,10 +220,11 @@ async fn prepare_resource_round_fails_closed_when_iac_cloud_resource_lookup_erro
     Ok(())
 }
 
-#[tokio::test]
-async fn prepare_rule_round_fails_closed_when_cluster_hold_check_errors(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+/// A rule of commands that was saved before rules were simplified, and an incident of its project
+/// on a cluster that takes fixes: the project, the incident, the cluster and the rule.
+async fn old_rule_of_commands_on_a_cluster(
+    pool: &PgPool,
+) -> Result<[Uuid; 4], Box<dyn std::error::Error>> {
     let project_id = Uuid::new_v4();
     let incident_id = Uuid::new_v4();
     let inc_state = Uuid::new_v4();
@@ -236,21 +238,21 @@ async fn prepare_rule_round_fails_closed_when_cluster_hold_check_errors(
     )
     .bind(project_id)
     .bind(format!("hold-fc-{}", project_id.simple()))
-    .execute(&pool)
+    .execute(pool)
     .await?;
     sqlx::query(r#"INSERT INTO "IncidentState" ("_id", version, "projectId", name, slug, color, "order", "isCreatedState", "isArchived") VALUES ($1, 1, $2, 'Open', $3, '#dc2626', 1, TRUE, FALSE)"#)
-        .bind(inc_state).bind(project_id).bind(format!("is-{}", inc_state.simple())).execute(&pool).await?;
+        .bind(inc_state).bind(project_id).bind(format!("is-{}", inc_state.simple())).execute(pool).await?;
     sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", version, "projectId", name, slug, color, "order", "isArchived") VALUES ($1, 1, $2, 'SEV1', $3, '#dc2626', 1, FALSE)"#)
-        .bind(inc_sev).bind(project_id).bind(format!("sev-{}", inc_sev.simple())).execute(&pool).await?;
+        .bind(inc_sev).bind(project_id).bind(format!("sev-{}", inc_sev.simple())).execute(pool).await?;
     sqlx::query(r#"INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "declaredAt") VALUES ($1, 1, $2, 'Pod Crash', $3, $4, $5, $6)"#)
-        .bind(incident_id).bind(project_id).bind(format!("inc-{}", incident_id.simple())).bind(inc_state).bind(inc_sev).bind(now).execute(&pool).await?;
+        .bind(incident_id).bind(project_id).bind(format!("inc-{}", incident_id.simple())).bind(inc_state).bind(inc_sev).bind(now).execute(pool).await?;
     sqlx::query(
         r#"INSERT INTO "KubernetesCluster" ("_id", version, "projectId", name, slug, "clusterIdentifier", "aiRemediationMode")
            VALUES ($1, 1, $2, 'prod-eks', 'prod-eks', 'prod-eks', 'Automatic')"#,
     )
     .bind(cluster_id)
     .bind(project_id)
-    .execute(&pool)
+    .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "KubernetesAiAgent" ("_id", version, "projectId", "kubernetesClusterId", "connectionStatus", "lastAliveAt", posture)
@@ -259,14 +261,14 @@ async fn prepare_rule_round_fails_closed_when_cluster_hold_check_errors(
     .bind(project_id)
     .bind(cluster_id)
     .bind(now)
-    .execute(&pool)
+    .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId") VALUES ($1, $2)"#,
     )
     .bind(incident_id)
     .bind(cluster_id)
-    .execute(&pool)
+    .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "AutoRemediationRule" ("_id", version, "projectId", name, "triggerEntityType", "isEnabled", fixes, "remediationAction", "aiComposesCommands", "aiSelectsRunbook", "executionMode")
@@ -274,8 +276,85 @@ async fn prepare_rule_round_fails_closed_when_cluster_hold_check_errors(
     )
     .bind(rule_id)
     .bind(project_id)
-    .execute(&pool)
+    .execute(pool)
     .await?;
+    Ok([project_id, incident_id, cluster_id, rule_id])
+}
+
+/// Changes that hold one rollout of the Deployment shop/checkout, 40 minutes ago.
+#[derive(Debug)]
+struct OneRollout {
+    id: Uuid,
+    cluster: Uuid,
+}
+
+#[async_trait]
+impl ClickHouseQueryClient for OneRollout {
+    async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
+        if !sql.contains("FROM ChangeEventV1") {
+            return Ok(Vec::new());
+        }
+        let at = Utc::now() - chrono::Duration::minutes(40);
+        Ok(vec![serde_json::json!({
+            "_id": self.id, "time": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "eventType": "deployment", "title": "Rolled out shop/checkout",
+            "primaryEntityId": null,
+            "attributes": {
+                "oneuptime.kubernetes.cluster.id": self.cluster,
+                "k8s.namespace.name": "shop", "k8s.deployment.name": "checkout",
+            },
+        })])
+    }
+}
+
+#[tokio::test]
+async fn a_rules_fix_is_told_which_rollouts_it_can_undo_on_its_clusters(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let [project_id, incident_id, cluster, rule_id] =
+        old_rule_of_commands_on_a_cluster(&pool).await?;
+    let (mut services, remediation) = test_services(&pool);
+    let id = Uuid::new_v4();
+    services.clickhouse = Some(Arc::new(OneRollout { id, cluster }));
+    let mut fix = blank_suggestion(project_id, incident_id);
+    fix.auto_remediation_rule_id = Some(rule_id);
+    let gates = get_project_gates(&pool, project_id).await?;
+    let ctx = RoundPrepContext {
+        services: &services,
+        remediation: &remediation,
+        fix: &fix,
+        subject: Subject::Incident(incident_id),
+        run_id: Uuid::new_v4(),
+        snapshot_full_auto: false,
+        round_ref: RoundReference {
+            suggestion_id: fix.id,
+            created_at: Utc::now(),
+        },
+        gates: &gates,
+    };
+    let PreparedRound::Ready(round) = prepare_rule_round(&ctx, rule_id).await? else {
+        return Err("no round".into());
+    };
+    let (_, rollouts) = round
+        .brief
+        .split_once("\nRollouts roll_back_change can undo in this round:\n")
+        .ok_or_else(|| format!("no rollouts in:\n{}", round.brief))?;
+    assert!(
+        rollouts.starts_with("- Deployment \"shop/checkout\" at "),
+        "{rollouts}"
+    );
+    assert!(
+        rollouts.ends_with(&format!(" [changeId: {id}]")),
+        "{rollouts}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn prepare_rule_round_fails_closed_when_cluster_hold_check_errors(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let [project_id, incident_id, _, rule_id] = old_rule_of_commands_on_a_cluster(&pool).await?;
 
     // Drop AutoRemediationSuggestion in this isolated DB so find_round_holding_cluster fails
     // with a real PostgreSQL error while rule + cluster status reads succeed.
@@ -288,7 +367,7 @@ async fn prepare_rule_round_fails_closed_when_cluster_hold_check_errors(
     fix.auto_remediation_rule_id = Some(rule_id);
     let round_ref = RoundReference {
         suggestion_id: fix.id,
-        created_at: now,
+        created_at: Utc::now(),
     };
     let gates = super::super::target_access::ProjectAiGates {
         is_ai_enabled: true,
@@ -510,8 +589,11 @@ fn reach(kind: &str, instances: usize, projects: &[&str]) -> Option<OpenStackCha
 
 #[test]
 fn personas_questions_and_feed_descriptions_cover_all_variants() {
-    assert!(cluster_persona(ToolkitMode::Suggest, true).contains("roll_back_change"));
-    assert!(!cluster_persona(ToolkitMode::Suggest, false).contains("roll_back_change"));
+    let rollback_first = "\n- Rollback first: when the Recent changes below mark a Kubernetes rollout on this cluster SUSPECT and what you find agrees that it caused the signal, roll it back with roll_back_change (its changeId) before any other change.";
+    for mode in [ToolkitMode::Suggest, ToolkitMode::FullAuto] {
+        assert!(cluster_persona(mode, true).contains(rollback_first));
+        assert!(!cluster_persona(mode, false).contains("roll_back_change"));
+    }
     assert!(cluster_persona(ToolkitMode::FullAuto, true).contains("execute_remediation_command"));
     assert!(resource_persona(ToolkitMode::Suggest, AiResourceType::Host)
         .contains("propose_remediation_commands"));

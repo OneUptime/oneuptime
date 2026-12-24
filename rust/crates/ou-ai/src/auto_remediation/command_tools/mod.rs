@@ -12,7 +12,7 @@
 //!   keeps the run heartbeat alive while waiting, captures `revertWatch` and Cloud undo commands,
 //!   and records approval-only commands when an individual change cannot run unattended. A change
 //!   whose rollback could not run unattended does not run either ([`rollback_rules`]);
-//! - `roll_back_change` (cluster rounds with ClickHouse): builds and proposes or runs a
+//! - `roll_back_change` (rounds on clusters, with ClickHouse): builds and proposes or runs a
 //!   deterministic `kubectl rollout undo` from a recorded `ChangeEventV1` row.
 
 mod openstack_reach;
@@ -161,8 +161,6 @@ pub struct CommandToolkitConfig {
     pub held_resources: Vec<(String, String)>,
     /// Resources skipped because their hourly breaker tripped.
     pub breaker_tripped_resources: Vec<String>,
-    /// Whether this is a cluster-level round (enables `roll_back_change`).
-    pub is_cluster_round: bool,
 }
 
 #[derive(Debug, Default)]
@@ -251,10 +249,7 @@ impl RemediationCommandToolkit {
                 }));
             }
         }
-        if self.config.is_cluster_round
-            && !self.config.clusters.is_empty()
-            && self.config.clickhouse.is_some()
-        {
+        if !self.config.clusters.is_empty() && self.config.clickhouse.is_some() {
             tools.push(Arc::new(RollBackChangeTool {
                 toolkit: self.clone(),
             }));

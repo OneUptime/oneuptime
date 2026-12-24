@@ -272,7 +272,7 @@ impl World {
         .await?;
         let services = QueuedRunServices {
             pool: self.pool.clone(),
-            clickhouse: None,
+            clickhouse: self.services.clickhouse.clone(),
             project_llm: Arc::clone(model) as Arc<dyn ProjectLlm>,
             run_limits: Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
             external_mcp,

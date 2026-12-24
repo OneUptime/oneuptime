@@ -177,6 +177,18 @@ impl LinkedResource {
     }
 }
 
+/// The Kubernetes cluster `id`, as one the record is linked to.
+pub(super) fn kubernetes_cluster(id: Uuid) -> Option<LinkedResource> {
+    let kind = KINDS
+        .iter()
+        .find(|kind| kind.model == "KubernetesCluster")?;
+    Some(LinkedResource {
+        kind,
+        id,
+        name: String::new(),
+    })
+}
+
 /// Adds to `select`, of an incident or an alert, the infrastructure it is linked to.
 pub(crate) fn select_resources(select: &mut Map<String, Value>) {
     for kind in &KINDS {
