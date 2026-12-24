@@ -62,6 +62,7 @@ impl IncidentsToolRead {
             text: self.text,
             row_count: Some(self.row_count),
             error_message: None,
+            details: None,
         }
     }
 }

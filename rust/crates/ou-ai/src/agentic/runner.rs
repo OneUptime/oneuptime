@@ -63,6 +63,21 @@ pub struct ToolExecutionOutcome {
     pub row_count: Option<usize>,
     /// Optional error message when `success == false`.
     pub error_message: Option<String>,
+    /// What the tool tells of its answer beside the text, where it does: the run names the
+    /// citation after the tool otherwise.
+    pub details: Option<ReadDetails>,
+}
+
+/// What a read tells of its answer beside the text (Node's `ToolExecutionResult`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadDetails {
+    /// What was read, in the words its citation is called by: `Active incidents (3 total)`.
+    pub label: String,
+    /// The dashboard's page that shows it, as the dashboard reads one
+    /// (`{"type": "IncidentView", "params": {"incidentId": ...}}`).
+    pub target: Option<Value>,
+    /// How many secrets and personal details were hidden from the text already.
+    pub redaction_count: usize,
 }
 
 /// Read-only observability toolbox backend scoped to a single `project_id`.
@@ -224,6 +239,7 @@ impl InMemoryObservabilityExecutor {
                     text: json!({ "tool": name, "rows": [], "status": "ok" }).to_string(),
                     row_count: Some(0),
                     error_message: None,
+                    details: None,
                 },
             );
         }
@@ -259,6 +275,7 @@ impl ObservabilityToolExecutor for InMemoryObservabilityExecutor {
             .to_string(),
             row_count: Some(0),
             error_message: None,
+            details: None,
         })
     }
 }
@@ -1349,6 +1366,7 @@ impl StepRun<'_> {
                 text: format!("Error executing {name}: {}. Adjust the arguments and try again, or answer with the data you already have.", safe.text),
                 row_count: None,
                 error_message: Some(safe.text),
+                details: None,
             }
         };
         let (source, frame_label, outcome) = if tools.toolbox.iter().any(|tool| tool.name == name) {
@@ -1458,6 +1476,7 @@ impl StepRun<'_> {
         } else {
             outcome.text
         };
+        self.tally.redaction_count += outcome.details.map_or(0, |details| details.redaction_count);
         let framed = frame_untrusted_tool_result(frame_label, &cap_tool_result_text(clean));
         self.tally
             .tool_executions

@@ -15,10 +15,10 @@ use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::meaning::{self, Score, Terms};
 use super::read::{
-    between, moment, moment_text, natural_names, number, object, person, pg_table, plain, related,
-    related_names, round2, text, Page, Reader,
+    between, moment, moment_text, natural_names, number, object, part, person, pg_table, plain,
+    related, related_names, round2, saying_what_is_hidden, text, Page, Reader,
 };
-use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
+use super::serialize::{serialize_last_rows, serialize_rows, Row, Serialized, HIDE_ALL};
 use super::ToolOutput;
 
 /// The most entries of a timeline: the newest ones.
@@ -243,6 +243,7 @@ async fn one_incident(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolErro
     )
     .await?;
     let mut rows: Vec<Row> = Vec::new();
+    let mut hidden = Vec::new();
     if let Some(incident) = &incident {
         let (teams, users) = read
             .owners(
@@ -250,6 +251,7 @@ async fn one_incident(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolErro
                 kind.id_key,
                 id,
                 kind.max_owners,
+                &mut hidden,
             )
             .await?;
         let value = |key: &str| plain(incident, key).cloned().unwrap_or(Value::Null);
@@ -278,14 +280,17 @@ async fn one_incident(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolErro
         ]);
         rows.push(row);
     }
+    let mut result = serialize_rows(&rows, HIDE_ALL);
+    result.text = saying_what_is_hidden(&hidden, result.text);
     Ok(ToolOutput::of(
-        serialize_rows(&rows, HIDE_ALL),
+        result,
         format!("Incident {}", kind.name_of(incident.as_ref(), id)),
         kind.page_of(id),
     ))
 }
 
-/// `query_alerts` with an `alertId`: one alert, with what it is about and whose it is.
+/// `query_alerts` with an `alertId`: one alert, with what it is about, whose it is, and why it
+/// happened.
 async fn one_alert(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> {
     let kind = &ALERT;
     let alert = one(
@@ -302,10 +307,14 @@ async fn one_alert(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> 
             "alertSeverity": { "name": true },
             "monitor": { "name": true },
             "serviceLevelObjectives": { "name": true },
+            "labels": { "name": true },
+            "rootCause": true,
+            "remediationNotes": true,
         }),
     )
     .await?;
     let mut rows: Vec<Row> = Vec::new();
+    let mut hidden = Vec::new();
     if let Some(alert) = &alert {
         let (teams, users) = read
             .owners(
@@ -313,16 +322,12 @@ async fn one_alert(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> 
                 kind.id_key,
                 id,
                 kind.max_owners,
+                &mut hidden,
             )
             .await?;
+        let value = |key: &str| plain(alert, key).cloned().unwrap_or(Value::Null);
         let mut row = common_fields(kind, alert);
-        row.insert(
-            3,
-            (
-                "description",
-                plain(alert, "description").cloned().unwrap_or(Value::Null),
-            ),
-        );
+        row.insert(3, ("description", value("description")));
         row.extend([
             ("monitor", json!(related(alert, "monitor", "name"))),
             (
@@ -332,11 +337,16 @@ async fn one_alert(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> 
             ("createdAt", moment_text(alert, "createdAt")),
             ("ownerTeams", json!(teams)),
             ("ownerUsers", json!(users)),
+            ("labels", json!(natural_names(alert, "labels"))),
+            ("rootCause", value("rootCause")),
+            ("remediationNotes", value("remediationNotes")),
         ]);
         rows.push(row);
     }
+    let mut result = serialize_rows(&rows, HIDE_ALL);
+    result.text = saying_what_is_hidden(&hidden, result.text);
     Ok(ToolOutput::of(
-        serialize_rows(&rows, HIDE_ALL),
+        result,
         format!("Alert {}", kind.name_of(alert.as_ref(), id)),
         kind.page_of(id),
     ))
@@ -348,6 +358,25 @@ enum StateFilter {
     Active,
     Resolved,
     Any,
+}
+
+impl StateFilter {
+    /// The one `state` names, in any case; every state without it. A word that is none of them is
+    /// refused with the ones there are: taken for a list of nothing, it would tell that nothing is
+    /// open.
+    fn asked(args: &Args<'_>) -> Result<Self, ToolError> {
+        let Some(word) = args.string("state") else {
+            return Ok(Self::Any);
+        };
+        match word.to_lowercase().as_str() {
+            "active" => Ok(Self::Active),
+            "resolved" => Ok(Self::Resolved),
+            "any" => Ok(Self::Any),
+            _ => Err(ToolError::bad_data(format!(
+                "Invalid state: {word}. Use one of: active, resolved, any."
+            ))),
+        }
+    }
 }
 
 /// A page of the newest records of `kind`, and how many there are in all.
@@ -409,17 +438,25 @@ async fn list(
     })
 }
 
-/// What a page of a longer list says before its rows: which rows these are, of how many.
+/// What a page of a longer list says before its rows: which rows these are, of how many; past the
+/// last of them, how many there are.
 fn say_which_rows(result: &mut Serialized, shown: usize, listed: &Listed) {
-    if listed.total > shown as u64 && shown > 0 {
-        result.text = format!(
-            "Showing rows {}\u{2013}{} of {} total. Pass skip to page further.\n{}",
-            listed.skip + 1,
-            listed.skip + shown as i64,
-            listed.total,
-            result.text
-        );
+    let Listed { total, skip, .. } = listed;
+    if *total <= shown as u64 {
+        return;
     }
+    result.text = match shown {
+        0 => format!(
+            "No rows at skip={skip}; there are {total} total. Lower skip to page back.\n{}",
+            result.text
+        ),
+        _ => format!(
+            "Showing rows {}\u{2013}{} of {total} total. Pass skip to page further.\n{}",
+            skip + 1,
+            skip + shown as i64,
+            result.text
+        ),
+    };
 }
 
 /// `query_incidents`: the newest incidents by state, or one of them in full.
@@ -430,16 +467,7 @@ pub(super) async fn query_incidents(
     if let Some(id) = args.string("incidentId") {
         return one_incident(read, id).await;
     }
-    let filter = match args.string("state").unwrap_or("any") {
-        "active" => StateFilter::Active,
-        "resolved" => StateFilter::Resolved,
-        "any" => StateFilter::Any,
-        other => {
-            return Err(ToolError::bad_data(format!(
-                "Invalid state: {other}. Use one of: active, resolved, any."
-            )))
-        }
-    };
+    let filter = StateFilter::asked(&args)?;
     let kind = &INCIDENT;
     let listed = list(
         read,
@@ -467,16 +495,8 @@ pub(super) async fn query_incidents(
         })
         .collect();
     let mut result = serialize_rows(&rows, HIDE_ALL);
+    say_which_rows(&mut result, rows.len(), &listed);
     let total = listed.total;
-    if total > 0 && rows.is_empty() && listed.skip > 0 {
-        // Paged past the end: say where it is, rather than show nothing.
-        result.text = format!(
-            "No rows at skip={}; there are {total} total. Lower skip to page back.\n{}",
-            listed.skip, result.text
-        );
-    } else {
-        say_which_rows(&mut result, rows.len(), &listed);
-    }
     let what = match filter {
         StateFilter::Active => "Active incidents",
         StateFilter::Resolved => "Resolved incidents",
@@ -502,16 +522,7 @@ pub(super) async fn query_alerts(
     if let Some(id) = args.string("alertId") {
         return one_alert(read, id).await;
     }
-    let filter = match args
-        .string("state")
-        .map(str::to_lowercase)
-        .unwrap_or_default()
-        .as_str()
-    {
-        "active" => StateFilter::Active,
-        "resolved" => StateFilter::Resolved,
-        _ => StateFilter::Any,
-    };
+    let filter = StateFilter::asked(&args)?;
     let kind = &ALERT;
     let listed = list(
         read,
@@ -703,7 +714,7 @@ pub(super) async fn search(
     let mut matches: Vec<(&PgRow, Score)> = candidates
         .iter()
         .zip(scores)
-        .filter(|(record, score)| score.is_match() || holds_typed(record))
+        .filter(|(record, score)| score.is_match() || score.says_it_all() || holds_typed(record))
         .collect();
     matches.sort_by(|a, b| b.1.similarity.total_cmp(&a.1.similarity));
     matches.truncate(limit);
@@ -772,8 +783,132 @@ impl Entry {
     }
 }
 
+/// A place the entries of a timeline are read from.
+struct Source {
+    /// What it holds, in the words its reader is told when they may not read it.
+    holds: &'static str,
+    table: &'static str,
+    query: Value,
+    select: Value,
+    entry: fn(&Kind, &PgRow) -> Entry,
+}
+
+impl Kind {
+    /// Where the timeline of the record `id` of `project` is read from.
+    fn sources(&self, id: &str, project: &str) -> Vec<Source> {
+        let author = json!({ "name": true, "email": true });
+        let of_this = |more: Value| {
+            let mut query = object(json!({ self.id_key: id, "projectId": project }));
+            query.extend(object(more));
+            Value::Object(query)
+        };
+        let mut sources = vec![
+            Source {
+                holds: "state changes",
+                table: self.timeline,
+                query: of_this(json!({})),
+                select: json!({
+                    "_id": true,
+                    "createdAt": true,
+                    "startsAt": true,
+                    "rootCause": true,
+                    self.timeline_state: { "name": true },
+                    "createdByUser": author,
+                }),
+                entry: |kind, change| {
+                    let state = related(change, kind.timeline_state, "name");
+                    let state = state.as_deref().unwrap_or("(unknown)");
+                    let said = match text(change, "rootCause") {
+                        Some(cause) => format!("State changed to {state}. Root cause: {cause}"),
+                        None => format!("State changed to {state}"),
+                    };
+                    let at = &["startsAt", "createdAt"];
+                    Entry::new(change, at, "state-change", "createdByUser", json!(said))
+                },
+            },
+            Source {
+                holds: "internal notes",
+                table: self.internal_notes,
+                query: of_this(json!({})),
+                select: json!({
+                    "_id": true, "note": true, "createdAt": true, "createdByUser": author,
+                }),
+                entry: |_, record| {
+                    let note = plain(record, "note").cloned().unwrap_or(Value::Null);
+                    Entry::new(
+                        record,
+                        &["createdAt"],
+                        "internal-note",
+                        "createdByUser",
+                        note,
+                    )
+                },
+            },
+        ];
+        if let Some(table) = self.public_notes {
+            sources.push(Source {
+                holds: "public notes",
+                table,
+                // Published ones: one waiting for approval was told to nobody.
+                query: of_this(json!({ "isPublished": true })),
+                select: json!({
+                    "_id": true, "note": true, "createdAt": true, "postedAt": true,
+                    "createdByUser": author,
+                }),
+                entry: |_, record| {
+                    let note = plain(record, "note").cloned().unwrap_or(Value::Null);
+                    let at = &["postedAt", "createdAt"];
+                    Entry::new(record, at, "public-note", "createdByUser", note)
+                },
+            });
+        }
+        sources.push(Source {
+            holds: "activity feed",
+            table: self.feed,
+            query: of_this(json!({
+                self.feed_event_key: { "_type": "IncludesNone", "value": self.told_already },
+            })),
+            select: json!({
+                "_id": true,
+                "feedInfoInMarkdown": true,
+                self.feed_event_key: true,
+                "createdAt": true,
+                "postedAt": true,
+                "user": author,
+            }),
+            entry: |kind, event| {
+                let value = |key: &str| plain(event, key).cloned().unwrap_or(Value::Null);
+                let at = &["postedAt", "createdAt"];
+                let mut entry = Entry::new(event, at, "feed", "user", value("feedInfoInMarkdown"));
+                entry.row.push(("eventType", value(kind.feed_event_key)));
+                entry
+            },
+        });
+        sources
+    }
+}
+
+/// The newest records of `source`, and how many it holds in all.
+async fn newest_of(
+    read: Reader<'_>,
+    source: &Source,
+    page: Page,
+) -> Result<(Vec<PgRow>, u64), ToolError> {
+    futures::try_join!(
+        read.records(
+            source.table,
+            source.query.clone(),
+            source.select.clone(),
+            json!({ "createdAt": "DESC" }),
+            page,
+        ),
+        read.count(source.table, object(source.query.clone())),
+    )
+}
+
 /// `get_incident_timeline` and `get_alert_timeline`: the state changes, notes and feed of one
-/// record in one list, the newest of them, oldest first.
+/// record in one list, the newest of them, oldest first. What is left out of it is said: the
+/// older entries, and what its reader may not read.
 pub(super) async fn timeline(
     read: Reader<'_>,
     args: Args<'_>,
@@ -818,148 +953,38 @@ pub(super) async fn timeline(
         ));
     };
 
+    // Each source is read for its newest entries, as many as the timeline may have: the newest
+    // of all of them are among these.
     let page = Page::first(u32::try_from(limit).unwrap_or(50));
-    let newest_first = json!({ "createdAt": "DESC" });
-    let of_this = |more: Value| {
-        let mut query = object(json!({ kind.id_key: id, "projectId": read.project_id() }));
-        query.extend(object(more));
-        Value::Object(query)
-    };
-    let author = json!({ "name": true, "email": true });
-    let changes = read.records(
-        kind.timeline,
-        of_this(json!({})),
-        json!({
-            "_id": true,
-            "createdAt": true,
-            "startsAt": true,
-            "rootCause": true,
-            kind.timeline_state: { "name": true },
-            "createdByUser": author,
-        }),
-        newest_first.clone(),
-        page,
-    );
-    let internal = read.records(
-        kind.internal_notes,
-        of_this(json!({})),
-        json!({ "_id": true, "note": true, "createdAt": true, "createdByUser": author }),
-        newest_first.clone(),
-        page,
-    );
-    let public = async {
-        match kind.public_notes {
-            // Published ones: one waiting for approval was told to nobody.
-            Some(table) => {
-                read.records(
-                    table,
-                    of_this(json!({ "isPublished": true })),
-                    json!({
-                        "_id": true,
-                        "note": true,
-                        "createdAt": true,
-                        "postedAt": true,
-                        "createdByUser": author,
-                    }),
-                    newest_first.clone(),
-                    page,
-                )
-                .await
-            }
-            None => Ok(Vec::new()),
-        }
-    };
-    let feed = read.records(
-        kind.feed,
-        of_this(json!({
-            kind.feed_event_key: { "_type": "IncludesNone", "value": kind.told_already },
-        })),
-        json!({
-            "_id": true,
-            "feedInfoInMarkdown": true,
-            kind.feed_event_key: true,
-            "createdAt": true,
-            "postedAt": true,
-            "user": author,
-        }),
-        newest_first.clone(),
-        page,
-    );
-    let (changes, internal, public, feed) = futures::join!(changes, internal, public, feed);
-
-    let note = |record: &PgRow| plain(record, "note").cloned().unwrap_or(Value::Null);
+    let sources = kind.sources(id, read.project_id());
+    let found =
+        futures::future::join_all(sources.iter().map(|source| newest_of(read, source, page))).await;
+    let mut hidden = Vec::new();
+    let mut total = 0;
     let mut entries: Vec<Entry> = Vec::new();
-    entries.extend(changes?.iter().map(|change| {
-        let state = related(change, kind.timeline_state, "name");
-        let state = state.as_deref().unwrap_or("(unknown)");
-        let said = match text(change, "rootCause") {
-            Some(cause) => format!("State changed to {state}. Root cause: {cause}"),
-            None => format!("State changed to {state}"),
-        };
-        Entry::new(
-            change,
-            &["startsAt", "createdAt"],
-            "state-change",
-            "createdByUser",
-            json!(said),
-        )
-    }));
-    entries.extend(internal?.iter().map(|record| {
-        Entry::new(
-            record,
-            &["createdAt"],
-            "internal-note",
-            "createdByUser",
-            note(record),
-        )
-    }));
-    entries.extend(public?.iter().map(|record| {
-        Entry::new(
-            record,
-            &["postedAt", "createdAt"],
-            "public-note",
-            "createdByUser",
-            note(record),
-        )
-    }));
-    entries.extend(feed?.iter().map(|event| {
-        let mut entry = Entry::new(
-            event,
-            &["postedAt", "createdAt"],
-            "feed",
-            "user",
-            plain(event, "feedInfoInMarkdown")
-                .cloned()
-                .unwrap_or(Value::Null),
-        );
-        entry.row.push((
-            "eventType",
-            plain(event, kind.feed_event_key)
-                .cloned()
-                .unwrap_or(Value::Null),
-        ));
-        entry
-    }));
-
-    let fetched = entries.len();
+    for (source, found) in sources.iter().zip(found) {
+        let (records, count) = part(found, source.holds, &mut hidden)?;
+        total += count;
+        entries.extend(records.iter().map(|record| (source.entry)(kind, record)));
+    }
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     entries.truncate(usize::try_from(limit).unwrap_or(50));
     entries.reverse();
     let rows: Vec<Row> = entries.into_iter().map(|entry| entry.row).collect();
-    let mut result = serialize_rows(&rows, HIDE_ALL);
-    if fetched > rows.len() {
+    let mut result = serialize_last_rows(&rows, HIDE_ALL);
+    let shown = result.row_count;
+    if total > shown as u64 {
         result.text = format!(
-            "Showing the newest {} of {fetched} fetched timeline entries (each source capped at {limit}), oldest first.\n{}",
-            rows.len(),
+            "Showing the newest {shown} of {total} timeline entries, oldest first. The earlier ones are left out.\n{}",
             result.text
         );
     }
+    result.text = saying_what_is_hidden(&hidden, result.text);
     let label = format!(
-        "{} {} timeline ({} {})",
+        "{} {} timeline ({shown} {})",
         kind.noun,
         kind.name_of(Some(&record), id),
-        rows.len(),
-        match rows.len() {
+        match shown {
             1 => "entry",
             _ => "entries",
         }

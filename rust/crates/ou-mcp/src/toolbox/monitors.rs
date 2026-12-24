@@ -13,7 +13,8 @@ use super::args::Args;
 use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{
-    contains, moment, moment_text, number, object, plain, related, text, Page, Reader,
+    contains, moment, moment_text, number, object, plain, related, saying_what_is_hidden, text,
+    Page, Reader,
 };
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
 use super::ToolOutput;
@@ -212,6 +213,7 @@ async fn one_monitor(
         .await?;
     let mut rows: Vec<Row> = Vec::new();
     let mut notes: Vec<&str> = Vec::new();
+    let mut hidden = Vec::new();
     if let Some(monitor) = &monitor {
         let (teams, users) = read
             .owners(
@@ -219,6 +221,7 @@ async fn one_monitor(
                 "monitorId",
                 id,
                 10,
+                &mut hidden,
             )
             .await?;
         let is_archived = is_set(monitor, "isArchived");
@@ -261,7 +264,7 @@ async fn one_monitor(
     }));
     let mut result = serialize_rows(&rows, HIDE_ALL);
     notes.push(&result.text);
-    result.text = notes.join("\n");
+    result.text = saying_what_is_hidden(&hidden, notes.join("\n"));
     let name = monitor
         .as_ref()
         .and_then(|monitor| text(monitor, "name"))

@@ -64,6 +64,7 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
+    crate::shared_reads::install();
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
@@ -363,15 +364,24 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
     let incs = member_exec
         .execute_observability_tool(&pid, "query_incidents", &args_map(json!({ "limit": 20 })))
         .await?;
-    let incs_json: Value = serde_json::from_str(&incs.text)?;
-    assert_eq!(incs_json["count"], json!(2), "{}", incs.text);
-    let inc_ids: Vec<&str> = incs_json["incidents"]
-        .as_array()
-        .map(|arr| arr.iter().filter_map(|item| item["id"].as_str()).collect())
-        .unwrap_or_default();
-    assert!(inc_ids.contains(&public_inc.to_string().as_str()));
-    assert!(inc_ids.contains(&member_private_inc.to_string().as_str()));
-    assert!(!inc_ids.contains(&hidden_private_inc.to_string().as_str()));
+    assert_eq!(incs.row_count, Some(2), "{}", incs.text);
+    assert!(
+        incs.text.starts_with("Incidents, last 168h (2 total)\n"),
+        "{}",
+        incs.text
+    );
+    for (id, is_read) in [
+        (public_inc, true),
+        (member_private_inc, true),
+        (hidden_private_inc, false),
+    ] {
+        assert_eq!(
+            incs.text.contains(&id.to_string()),
+            is_read,
+            "{}",
+            incs.text
+        );
+    }
 
     // Hidden private incident timeline reads as not found; readable one succeeds.
     let hidden_tl = member_exec
@@ -394,8 +404,10 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
             &args_map(json!({ "incidentId": public_inc.to_string() })),
         )
         .await?;
-    let public_tl_json: Value = serde_json::from_str(&public_tl.text)?;
-    assert_eq!(public_tl_json["incidentId"], json!(public_inc.to_string()));
+    assert_eq!(
+        public_tl.text,
+        "Incident #1 timeline (0 entries)\n(no rows found)"
+    );
 
     // get_ai_investigation refuses/hides the hidden private incident's investigation even when
     // requested directly or without filters, and returns the public investigation instead!
@@ -424,11 +436,13 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
     let alerts = member_exec
         .execute_observability_tool(&pid, "query_alerts", &args_map(json!({ "limit": 20 })))
         .await?;
-    let alerts_json: Value = serde_json::from_str(&alerts.text)?;
-    assert_eq!(alerts_json["count"], json!(1), "{}", alerts.text);
-    assert_eq!(
-        alerts_json["alerts"][0]["id"],
-        json!(public_alert.to_string())
+    assert_eq!(alerts.row_count, Some(1), "{}", alerts.text);
+    assert!(
+        alerts.text.starts_with(&format!(
+            "Alerts, last 24h (1 found)\n- id={public_alert} | "
+        )),
+        "{}",
+        alerts.text
     );
 
     // 2. Label-scoped Viewer (ReadProjectMonitor on label_a only) gets `query_monitors` and
