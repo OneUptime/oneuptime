@@ -109,9 +109,6 @@ pub const RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS: i64 = 7;
 /// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
 pub(super) const AUTHENTICATION_REQUIRED_MESSAGE: &str =
     "Authentication required. Please sign in to access this resource.";
-/// What a refused start says (Node's `RUNBOOK_RUN_REFUSED_MESSAGE`).
-pub(super) const RUNBOOK_RUN_REFUSED_MESSAGE: &str =
-    "You do not have permission to start runbook executions in this project.";
 /// What a refused complete, skip or cancel says (`RUNBOOK_ADVANCE_REFUSED_MESSAGE`).
 pub(super) const RUNBOOK_ADVANCE_REFUSED_MESSAGE: &str =
     "You do not have permission to change runbook executions in this project.";

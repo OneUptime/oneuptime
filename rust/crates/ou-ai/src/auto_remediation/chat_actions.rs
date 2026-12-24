@@ -523,6 +523,14 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                     return plain_answer(self.refusal_message(err));
                 }
             }
+            if let Some(runbook) = loaded.fix.runbook_id {
+                if let Err(err) = person
+                    .assert_may_run(press.member.project_id, runbook)
+                    .await
+                {
+                    return plain_answer(self.refusal_message(err));
+                }
+            }
         }
 
         if let Some((markdown, text)) = self.get_late_press_answer(&loaded).await {

@@ -88,6 +88,7 @@ pub mod rum_pages;
 pub mod rum_saved_views;
 pub mod rum_session_pin;
 pub mod runbook;
+pub mod runbook_access;
 pub mod runbook_execution;
 pub mod runbook_rule;
 pub mod runbook_variable;

@@ -10,6 +10,8 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::auto_remediation::approval::Approver;
+use ou_ai::auto_remediation::chat_actions::AiRemediationApprovalPresses;
+use ou_ai::auto_remediation::chat_message::encode_action_value;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_task::{
     build_code_task_router, CodeTaskApiState, DECLARED_CODE_NOT_DECLARED_MESSAGE,
@@ -27,9 +29,14 @@ use ou_ai::{
     AiState, LLMProviderConfig, LlmType, PgAiPipelinesStore,
 };
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_db_pg::workspace_messaging::WorkspaceMessageBlocks;
+use ou_db_pg::workspace_messaging::{WorkspaceMessageBlocks, WorkspaceType};
 use ou_db_pg::{
     InteractionProps, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
+use ou_notifications::chat_members::ChatMember;
+use ou_notifications::remediation_approval::{
+    RemediationApprovalPresses, RemediationPress, RemediationPressOutcome,
+    SUBMIT_APPROVE_REMEDIATION, VIEW_APPROVE_REMEDIATION,
 };
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -504,6 +511,223 @@ async fn who_may_start_no_runbook_decides_about_no_fix() -> TestResult {
     }
     assert_eq!(world.fix(fix).await?["status"], json!("Suggested"));
     Ok(())
+}
+
+const RUN_REFUSED: &str = "You do not have permission to start runbook executions in this project.";
+
+/// Two fixes that wait for approval, and somebody who may run what the one of them runs.
+struct LabelledFixes {
+    /// Runs a runbook labelled payments.
+    payments: Uuid,
+    /// Runs a runbook labelled search.
+    search: Uuid,
+    /// What somebody was given who runs the payments runbooks and no others.
+    runs_payments: Vec<UserPermission>,
+}
+
+impl LabelledFixes {
+    async fn new(world: &World) -> TestResult<Self> {
+        let mut fixes = Vec::new();
+        for (label, runbook) in [
+            ("payments", "Retry the refunds"),
+            ("search", "Rebuild the index"),
+        ] {
+            let label: Uuid = sqlx::query_scalar(
+                r##"INSERT INTO "Label" (version, "projectId", name, slug, color)
+                    VALUES (1, $1, $2, $2, '#000000') RETURNING "_id""##,
+            )
+            .bind(world.project_id)
+            .bind(label)
+            .fetch_one(&world.pool)
+            .await?;
+            let runbook = world.runbook(runbook).await?;
+            sqlx::query(r#"INSERT INTO "RunbookLabel" ("runbookId", "labelId") VALUES ($1, $2)"#)
+                .bind(runbook)
+                .bind(label)
+                .execute(&world.pool)
+                .await?;
+            let fix: Uuid = sqlx::query_scalar(
+                r#"INSERT INTO "AutoRemediationSuggestion" (version, "projectId", "incidentId",
+                       "suggestionType", status, "executionMode", "runbookId",
+                       "runbookNameSnapshot")
+                   SELECT 1, "projectId", $2, 'Runbook', 'Suggested', 'Suggest', "_id", name
+                   FROM "Runbook" WHERE "_id" = $1 RETURNING "_id""#,
+            )
+            .bind(runbook)
+            .bind(world.incident_id)
+            .fetch_one(&world.pool)
+            .await?;
+            fixes.push((label, fix));
+        }
+        let [(label, payments), (_, search)] = fixes[..] else {
+            return Err("two fixes".into());
+        };
+        Ok(Self {
+            payments,
+            search,
+            runs_payments: vec![UserPermission {
+                label_ids: vec![label.to_string()],
+                ..UserPermission::allow("ProjectMember")
+            }],
+        })
+    }
+
+    /// The fix of the payments runbook was approved and started it; the other still waits.
+    async fn only_payments_started(&self, world: &World) -> TestResult {
+        assert_eq!(world.fix(self.payments).await?["status"], json!("Approved"));
+        assert_eq!(world.fix(self.search).await?["status"], json!("Suggested"));
+        let started: Vec<String> = sqlx::query_scalar(
+            r#"SELECT r.name FROM "RunbookExecution" e JOIN "Runbook" r ON r."_id" = e."runbookId""#,
+        )
+        .fetch_all(&world.pool)
+        .await?;
+        assert_eq!(started, ["Retry the refunds"]);
+        Ok(())
+    }
+}
+
+/// A fix that runs a runbook is approved only by those whose grant to run runbooks reaches that
+/// one: on its card.
+#[tokio::test]
+async fn a_fix_is_approved_on_its_card_only_by_who_may_run_its_runbook() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world);
+    let fixes = LabelledFixes::new(&world).await?;
+    let member = server.member(fixes.runs_payments.clone()).await?;
+    let (status, answer) = server.press("approve", fixes.search, &member).await?;
+    assert_eq!(
+        (status, &answer["message"]),
+        (StatusCode::FORBIDDEN, &json!(RUN_REFUSED))
+    );
+    let (status, answer) = server.press("approve", fixes.payments, &member).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    fixes.only_payments_started(&world).await?;
+
+    // A fix they may not approve they may still turn down.
+    let (status, answer) = server.press("dismiss", fixes.search, &member).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+/// The same, in the approval inbox.
+#[tokio::test]
+async fn a_fix_is_approved_in_the_inbox_only_by_who_may_run_its_runbook() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world);
+    let fixes = LabelledFixes::new(&world).await?;
+    let member = server.member(fixes.runs_payments.clone()).await?;
+    let inbox = AutoRemediationApprovals::new(world.pool.clone(), Arc::clone(&world.services.db));
+    let person = ApprovalContext::new(
+        &world.project_id.to_string(),
+        &member.id.to_string(),
+        &props_of(&world, &member, fixes.runs_payments.clone()),
+        Utc::now(),
+    );
+    let approve = async |fix: Uuid| -> TestResult<Option<String>> {
+        let waiting = inbox
+            .find(&person, &fix.to_string())
+            .await?
+            .ok_or("the fix is not in the inbox")?;
+        let decision = UnifiedApprovalDecisionRequest {
+            action: UnifiedApprovalDecisionAction::Approve,
+            plan_fingerprint: waiting.plan_fingerprint.clone(),
+            reason: None,
+            expected_approval_step: None,
+            targets: None,
+            tool_decisions: None,
+            from: None,
+        };
+        let decided = inbox
+            .decide(&person, &fix.to_string(), &decision, &waiting)
+            .await;
+        Ok(decided.err().map(|refusal| refusal.to_string()))
+    };
+    assert_eq!(approve(fixes.search).await?.as_deref(), Some(RUN_REFUSED));
+    assert_eq!(approve(fixes.payments).await?, None);
+    fixes.only_payments_started(&world).await
+}
+
+/// `member` as the approval inbox and the chats know them: with `permissions` in the project.
+fn props_of(world: &World, member: &Member, permissions: Vec<UserPermission>) -> InteractionProps {
+    let project = world.project_id.to_string();
+    let mut props = InteractionProps::for_user(&member.id.to_string(), Some(project.clone()));
+    props.user_tenant_access_permission.insert(
+        project,
+        UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// The same, from a message in `chat`: the dialog that approves a fix opens only for who may
+/// approve it, and what it sends is asked again.
+async fn is_approved_in_chat_only_by_who_may_run_its_runbook(chat: WorkspaceType) -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world);
+    let fixes = LabelledFixes::new(&world).await?;
+    let presses = AiRemediationApprovalPresses::new(
+        world.pool.clone(),
+        Arc::clone(&world.services.db),
+        world.channels.clone(),
+        None,
+        None,
+    );
+    let in_chat = async |permissions: Vec<UserPermission>| -> TestResult<ChatMember> {
+        let member = server.member(permissions.clone()).await?;
+        Ok(ChatMember {
+            project_id: world.project_id,
+            user_id: member.id,
+            props: props_of(&world, &member, permissions),
+        })
+    };
+    let member = in_chat(fixes.runs_payments.clone()).await?;
+    let owner = in_chat(vec![UserPermission::allow("ProjectOwner")]).await?;
+    let press = async |member: &ChatMember, action_id: &str, value: &str| {
+        presses
+            .press(RemediationPress {
+                member,
+                action_id,
+                value,
+                workspace_type: chat,
+            })
+            .await
+    };
+    // What the dialog of `fix` sends, as somebody who may approve every fix gets it.
+    let sent_by_the_dialog = async |fix: Uuid| -> TestResult<String> {
+        let button = encode_action_value(fix, "0000000000000000", None);
+        match press(&owner, VIEW_APPROVE_REMEDIATION, &button).await {
+            RemediationPressOutcome::Dialog(dialog) => Ok(dialog.value),
+            other => Err(format!("no dialog: {other:?}").into()),
+        }
+    };
+
+    let of_search = sent_by_the_dialog(fixes.search).await?;
+    for action in [VIEW_APPROVE_REMEDIATION, SUBMIT_APPROVE_REMEDIATION] {
+        match press(&member, action, &of_search).await {
+            RemediationPressOutcome::Answer { text, .. } => assert_eq!(text, RUN_REFUSED),
+            other => return Err(format!("{action}: {other:?}").into()),
+        }
+    }
+    let of_payments = sent_by_the_dialog(fixes.payments).await?;
+    let dialog = press(&member, VIEW_APPROVE_REMEDIATION, &of_payments).await;
+    assert!(
+        matches!(dialog, RemediationPressOutcome::Dialog(_)),
+        "{dialog:?}"
+    );
+    press(&member, SUBMIT_APPROVE_REMEDIATION, &of_payments).await;
+    fixes.only_payments_started(&world).await
+}
+
+#[tokio::test]
+async fn a_fix_is_approved_in_slack_only_by_who_may_run_its_runbook() -> TestResult {
+    is_approved_in_chat_only_by_who_may_run_its_runbook(WorkspaceType::Slack).await
+}
+
+#[tokio::test]
+async fn a_fix_is_approved_in_microsoft_teams_only_by_who_may_run_its_runbook() -> TestResult {
+    is_approved_in_chat_only_by_who_may_run_its_runbook(WorkspaceType::MicrosoftTeams).await
 }
 
 #[tokio::test]
