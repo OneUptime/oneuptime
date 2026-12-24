@@ -10,8 +10,8 @@ use super::*;
 use crate::router::alt_callbacks::provider_kind_of;
 use crate::router::stores::ProjectCallSmsConfigRecord;
 use crate::voice_sms::{
-    get_call_voice_for_language, to_spoken_text, CatalogCallVoice, TelephonyProviderKind,
-    CALL_VOICES,
+    get_call_voice, get_call_voice_for_language, to_spoken_text, CatalogCallVoice,
+    TelephonyProviderKind, CALL_LANGUAGE_VOICES, CALL_VOICES,
 };
 
 // ============================================================================
@@ -44,26 +44,91 @@ fn push_xml_attr(out: &mut String, text: &str) {
     }
 }
 
-pub(super) fn greeting_voice(language: Option<&str>) -> Option<&'static CatalogCallVoice> {
-    let lang = language?.trim();
-    if lang.is_empty() || lang.eq_ignore_ascii_case("en") {
-        return None;
-    }
-    get_call_voice_for_language(CALL_VOICES.first(), Some(lang))
+/// The voice and the language the `<Say>` of a TwiML answer names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GreetingSpeech<'a> {
+    /// The voice, as the provider names it.
+    pub voice: Option<&'a str>,
+    /// The language, as the provider names it.
+    pub language: Option<&'a str>,
 }
 
-fn push_say(out: &mut String, message: &str, voice: Option<&CatalogCallVoice>) {
+impl<'a> GreetingSpeech<'a> {
+    /// Twilio's basic voice, which speaks English only: a policy is greeted in it when its
+    /// configuration chose no voice.
+    pub const NO_VOICE_CHOSEN: GreetingSpeech<'static> = GreetingSpeech {
+        voice: Some("alice"),
+        language: None,
+    };
+
+    fn of(voice: &'static CatalogCallVoice) -> Self {
+        Self {
+            voice: Some(voice.value),
+            language: Some(voice.language),
+        }
+    }
+
+    /// A Twilio call's, through an account that chose `chosen`.
+    fn on_twilio(chosen: Option<&'static CatalogCallVoice>, policy_language: Option<&str>) -> Self {
+        twilio_voice(chosen, policy_language).map_or(Self::NO_VOICE_CHOSEN, Self::of)
+    }
+
+    /// A Telnyx call's. Telnyx's voices speak one language each, whatever `language` says, and it
+    /// does not know every maker's. So the policy's is spoken by a voice of the maker of the
+    /// configured one, a woman's or a man's as that one is where the maker has both, and a
+    /// woman's when none is configured. Where the maker has none for it, the configured voice
+    /// speaks, with the policy's language or `en-US`.
+    fn on_telnyx(configured: Option<&'a str>, policy_language: Option<&'a str>) -> Self {
+        let chosen = match configured {
+            Some(voice) => get_call_voice(Some(voice)),
+            None => CALL_VOICES.first(),
+        };
+        let language = sip_language(policy_language, DEFAULT_PROVIDER_GREETING_LANGUAGE);
+        let of_the_language = chosen.and_then(|chosen| {
+            CALL_LANGUAGE_VOICES
+                .iter()
+                .filter(|voice| {
+                    voice.reader_language == language && voice.provider == chosen.provider
+                })
+                .max_by_key(|voice| voice.gender == chosen.gender)
+        });
+        of_the_language.map_or(
+            Self {
+                voice: configured,
+                language: Some(language),
+            },
+            Self::of,
+        )
+    }
+}
+
+/// The voice that greets on a Twilio call (`getIncomingCallGreetingSpeech`): the one of the
+/// chosen one's kind that speaks the policy's language, else the chosen one, which speaks
+/// English. `None` when none was chosen.
+fn twilio_voice(
+    chosen: Option<&'static CatalogCallVoice>,
+    policy_language: Option<&str>,
+) -> Option<&'static CatalogCallVoice> {
+    let language = policy_language.unwrap_or_default().trim();
+    get_call_voice_for_language(chosen, Some(language))
+        .filter(|voice| voice.reader_language == language)
+        .or(chosen)
+}
+
+fn push_say(out: &mut String, message: &str, speech: GreetingSpeech<'_>) {
     let spoken = to_spoken_text(message);
     if spoken.trim().is_empty() {
         return;
     }
     out.push_str("<Say");
-    if let Some(v) = voice {
-        out.push_str(" voice=\"");
-        push_xml_attr(out, v.value);
-        out.push_str("\" language=\"");
-        push_xml_attr(out, v.language);
-        out.push('"');
+    for (name, value) in [("voice", speech.voice), ("language", speech.language)] {
+        if let Some(value) = value {
+            out.push(' ');
+            out.push_str(name);
+            out.push_str("=\"");
+            push_xml_attr(out, value);
+            out.push('"');
+        }
     }
     out.push('>');
     push_xml_text(out, &spoken);
@@ -71,11 +136,10 @@ fn push_say(out: &mut String, message: &str, voice: Option<&CatalogCallVoice>) {
 }
 
 /// Generates hangup TwiML, optionally speaking `message` first.
-pub fn generate_hangup_twiml(message: Option<&str>, language: Option<&str>) -> String {
-    let voice = greeting_voice(language);
+pub fn generate_hangup_twiml(message: Option<&str>, speech: GreetingSpeech<'_>) -> String {
     let mut inside = String::new();
     if let Some(msg) = message.filter(|m| !m.trim().is_empty()) {
-        push_say(&mut inside, msg, voice);
+        push_say(&mut inside, msg, speech);
     }
     inside.push_str("<Hangup/>");
     format!("{XML_DECLARATION}<Response>{inside}</Response>")
@@ -88,11 +152,10 @@ pub fn generate_greeting_and_dial_twiml(
     from_phone_number: &str,
     timeout_seconds: i32,
     status_callback_url: &str,
-    language: Option<&str>,
+    speech: GreetingSpeech<'_>,
 ) -> String {
-    let voice = greeting_voice(language);
     let mut inside = String::new();
-    push_say(&mut inside, message, voice);
+    push_say(&mut inside, message, speech);
     inside.push_str("<Dial timeout=\"");
     inside.push_str(&timeout_seconds.to_string());
     inside.push_str("\" callerId=\"");
@@ -120,12 +183,16 @@ fn xml_response(xml: String) -> Response {
 
 /// How the provider that sent an Incoming Call Policy webhook reads the
 /// policy's answer (Node's `getResponseContentType` and `generate*Response`
-/// of each call provider): TwiML, the SIP voice gateway's steps, a Vonage
-/// NCCO, or Plivo XML.
+/// of each call provider): TwiML, Telnyx's TeXML, the SIP voice gateway's
+/// steps, a Vonage NCCO, or Plivo XML.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IncomingCallAnswerFormat {
-    /// `<Response>` TwiML: Twilio's, and Telnyx's TeXML.
-    Twiml,
+    /// Twilio's TwiML, spoken in `voice` when the configuration chose one of OneUptime's.
+    Twiml {
+        voice: Option<&'static CatalogCallVoice>,
+    },
+    /// Telnyx's TeXML: TwiML, spoken in `voice` when the configuration names one.
+    Texml { voice: Option<String> },
     /// A JSON array of `say`, `dial` and `hangup` steps, which the SIP voice
     /// gateway runs on the call (`rust/crates/ou-sip-gateway/src/inbound.rs`),
     /// spoken in `language` when the policy names none.
@@ -140,7 +207,8 @@ pub enum IncomingCallAnswerFormat {
 
 impl IncomingCallAnswerFormat {
     /// The format of the provider of `config`, the configuration the called number was set up
-    /// with: a Vonage NCCO, Plivo XML or the SIP voice gateway's steps; TwiML for the others.
+    /// with: Telnyx's TeXML, a Vonage NCCO, Plivo XML or the SIP voice gateway's steps; TwiML
+    /// for the others.
     pub fn of(config: &ProjectCallSmsConfigRecord) -> Self {
         let filled = |text: Option<&str>| {
             text.map(str::trim)
@@ -151,33 +219,39 @@ impl IncomingCallAnswerFormat {
             let settings = config.provider_config.as_ref()?;
             filled(settings.get(name).and_then(Value::as_str))
         };
+        // `readPlivoConfig`, `readTelnyxConfig`: the setting's `callVoice`, else the
+        // configuration's own voice.
+        let voice = || setting("callVoice").or_else(|| filled(config.twilio_call_voice.as_deref()));
         match provider_kind_of(config) {
             TelephonyProviderKind::Vonage => Self::VonageNcco,
-            // `readPlivoConfig`: the setting's `callVoice`, else the configuration's own voice.
-            TelephonyProviderKind::Plivo => Self::PlivoXml {
-                voice: setting("callVoice").or_else(|| filled(config.twilio_call_voice.as_deref())),
-            },
+            TelephonyProviderKind::Telnyx => Self::Texml { voice: voice() },
+            TelephonyProviderKind::Plivo => Self::PlivoXml { voice: voice() },
             // `extractSipGatewaySettings`' voiceLanguage, else `en-US`.
             TelephonyProviderKind::SipVoiceGateway => Self::SipGatewayActions {
                 language: setting("voiceLanguage")
                     .or_else(|| setting("voice"))
                     .unwrap_or_else(|| "en-US".to_owned()),
             },
-            _ => Self::Twiml,
+            _ => Self::Twiml {
+                voice: get_call_voice(config.twilio_call_voice.as_deref()),
+            },
         }
     }
 
     /// The language the provider speaks the policy's greetings in
-    /// (`getGreetingLanguage`): Twilio's, the policy's when it has a voice of
-    /// it, else English; Vonage's and Plivo's, the policy's, else `en-US`; the
-    /// SIP voice gateway's, the policy's, else its own voice language.
+    /// (`getGreetingLanguage`): Twilio's, the policy's when a voice was chosen
+    /// and one of its kind speaks it, else English; Telnyx's, Vonage's and
+    /// Plivo's, the policy's, else `en-US`; the SIP voice gateway's, the
+    /// policy's, else its own voice language.
     fn greeting_language(&self, policy_language: Option<&str>) -> String {
         match self {
-            Self::Twiml => twilio_greeting_language(policy_language),
+            Self::Twiml { voice } => twilio_voice(*voice, policy_language)
+                .map_or("en", |voice| voice.reader_language)
+                .to_owned(),
             Self::SipGatewayActions { language } => {
                 sip_language(policy_language, language).to_owned()
             }
-            Self::VonageNcco | Self::PlivoXml { .. } => {
+            Self::Texml { .. } | Self::VonageNcco | Self::PlivoXml { .. } => {
                 sip_language(policy_language, DEFAULT_PROVIDER_GREETING_LANGUAGE).to_owned()
             }
         }
@@ -201,7 +275,14 @@ impl IncomingCallAnswerFormat {
     /// Hangs up, saying `message` first when there is one.
     pub(super) fn hangup(&self, message: Option<&str>, language: Option<&str>) -> Response {
         match self {
-            Self::Twiml => xml_response(generate_hangup_twiml(message, language)),
+            Self::Twiml { voice } => xml_response(generate_hangup_twiml(
+                message,
+                GreetingSpeech::on_twilio(*voice, language),
+            )),
+            Self::Texml { voice } => xml_response(generate_hangup_twiml(
+                message,
+                GreetingSpeech::on_telnyx(voice.as_deref(), language),
+            )),
             Self::SipGatewayActions { language: default } => sip_actions_response(
                 generate_hangup_sip_actions(message, sip_language(language, default)),
             ),
@@ -228,13 +309,21 @@ impl IncomingCallAnswerFormat {
         language: Option<&str>,
     ) -> Response {
         match self {
-            Self::Twiml => xml_response(generate_greeting_and_dial_twiml(
+            Self::Twiml { voice } => xml_response(generate_greeting_and_dial_twiml(
                 message,
                 to_phone_number,
                 from_phone_number,
                 timeout_seconds,
                 status_callback_url,
-                language,
+                GreetingSpeech::on_twilio(*voice, language),
+            )),
+            Self::Texml { voice } => xml_response(generate_greeting_and_dial_twiml(
+                message,
+                to_phone_number,
+                from_phone_number,
+                timeout_seconds,
+                status_callback_url,
+                GreetingSpeech::on_telnyx(voice.as_deref(), language),
             )),
             Self::SipGatewayActions { language: default } => {
                 sip_actions_response(generate_greeting_and_dial_sip_actions(
@@ -284,12 +373,12 @@ impl IncomingCallAnswerFormat {
         match self {
             Self::VonageNcco => vonage_dial_result(body, params),
             Self::PlivoXml { .. } => Some(plivo_dial_result(params)),
-            Self::Twiml | Self::SipGatewayActions { .. } => None,
+            Self::Twiml { .. } | Self::Texml { .. } | Self::SipGatewayActions { .. } => None,
         }
     }
 }
 
-/// The greeting language Vonage and Plivo speak in when the policy names none
+/// The greeting language Telnyx, Vonage and Plivo speak in when the policy names none
 /// (`getGreetingLanguage`).
 const DEFAULT_PROVIDER_GREETING_LANGUAGE: &str = "en-US";
 
