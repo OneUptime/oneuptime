@@ -2,19 +2,21 @@
 
 use async_trait::async_trait;
 use ou_db_pg::{
-    find_table, CarryForward, CreateBy, DbError, FailedStatement, HookContext, HookRegistryError,
-    InteractionProps, ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    CarryForward, CreateBy, DbError, FailedStatement, HookContext, HookRegistryError, ModelHooks,
+    OnCreate, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use ou_domain_core::network_alert_policy_engine::{ActiveMonitorLimitGuard, MonitorPlanCheck};
+use ou_domain_core::project_defaults::most_telemetry_days;
 use ou_telemetry::budget_ceiling::KeyBudgetHooks;
 use ou_telemetry::log_recording_rule_definition::log_recording_rule_definition_to_store;
+use ou_telemetry::retention_limits::RetentionMaximum;
 use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
     validate_metric_pipeline_rule, validate_metric_pipeline_rule_filters,
     validate_metric_recording_rule_output_name, validate_telemetry_retention_days,
     validate_trace_scrub_rule, DropFilterValidationCandidate,
-    MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate,
+    MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate, TelemetryValidationError,
 };
 use ou_telemetry::{IngestionKeyError, PgBillingProjectAdmission};
 use serde_json::{Map, Value};
@@ -816,74 +818,32 @@ pub(super) fn collect_retention_config_days(
     }
 }
 
-pub(super) async fn load_retention_limits_for_project(
+/// The most days this project may keep telemetry; none is no limit, as for the server's own
+/// writes. A maximum that cannot be read is an error.
+pub(super) async fn retention_maximum_of(
     ctx: HookContext<'_>,
     project_id: Option<&str>,
     is_root: bool,
-) -> (Option<i64>, Option<i64>) {
+) -> Result<Option<RetentionMaximum>, DbError> {
     if is_root {
-        return (None, None);
+        return Ok(None);
     }
-    let mut root_no_hooks = InteractionProps::root();
-    root_no_hooks.ignore_hooks = true;
-
-    let mut server_max: Option<i64> = None;
-    if let Some(gc_table) = find_table("GlobalConfig") {
-        let sel = Map::from_iter([("maxTelemetryRetentionInDays".to_string(), Value::Bool(true))]);
-        if let Ok(found) = ctx
-            .service
-            .find_by(
-                gc_table,
-                Map::new(),
-                Some(&sel),
-                None,
-                0,
-                1,
-                &root_no_hooks,
-                false,
-            )
-            .await
-        {
-            server_max = found
-                .rows
-                .first()
-                .and_then(|r| row_opt_i64(r, "maxTelemetryRetentionInDays"));
+    let server = most_telemetry_days(ctx.service, "GlobalConfig", Map::new()).await?;
+    let own = match project_id {
+        Some(id) => {
+            let project = Map::from_iter([("_id".to_string(), Value::String(id.to_string()))]);
+            most_telemetry_days(ctx.service, "Project", project).await?
         }
-    }
-
-    let mut project_override_max: Option<i64> = None;
-    if let (Some(pid), Some(proj_table)) = (project_id, find_table("Project")) {
-        let query = Map::from_iter([("_id".to_string(), Value::String(pid.to_string()))]);
-        let sel = Map::from_iter([("maxTelemetryRetentionInDays".to_string(), Value::Bool(true))]);
-        if let Ok(found) = ctx
-            .service
-            .find_by(
-                proj_table,
-                query,
-                Some(&sel),
-                None,
-                0,
-                1,
-                &root_no_hooks,
-                false,
-            )
-            .await
-        {
-            project_override_max = found
-                .rows
-                .first()
-                .and_then(|r| row_opt_i64(r, "maxTelemetryRetentionInDays"));
-        }
-    }
-
-    (project_override_max, server_max)
+        None => None,
+    };
+    Ok(RetentionMaximum::of(own, server))
 }
 
 pub(super) fn validate_resource_retention_patch(
     data: &PgRow,
-    project_override_max: Option<i64>,
-    server_max: Option<i64>,
+    maximum: Option<RetentionMaximum>,
 ) -> Result<(), DbError> {
+    let refused = |why: TelemetryValidationError| DbError::BadData(why.to_string());
     if let Some(raw) = data.get("retainTelemetryDataForDays") {
         if !raw.is_null() {
             let days = row_opt_i64(data, "retainTelemetryDataForDays").ok_or_else(|| {
@@ -891,8 +851,12 @@ pub(super) fn validate_resource_retention_patch(
                     "retainTelemetryDataForDays must be a whole number of days.".to_string(),
                 )
             })?;
-            validate_telemetry_retention_days(days, project_override_max, server_max)
-                .map_err(|err| DbError::BadData(err.to_string()))?;
+            validate_telemetry_retention_days(days, None, None).map_err(refused)?;
+            if let Some(maximum) = maximum {
+                maximum
+                    .check(days as f64, "Telemetry Retention (Days)")
+                    .map_err(refused)?;
+            }
         }
     }
     if let Some(cfg) = data.get("telemetryRetentionConfig") {
@@ -900,8 +864,10 @@ pub(super) fn validate_resource_retention_patch(
             let mut days_list = Vec::new();
             collect_retention_config_days(cfg, &mut days_list)?;
             for days in days_list {
-                validate_telemetry_retention_days(days, project_override_max, server_max)
-                    .map_err(|err| DbError::BadData(err.to_string()))?;
+                validate_telemetry_retention_days(days, None, None).map_err(refused)?;
+            }
+            if let Some(maximum) = maximum {
+                maximum.check_config(cfg).map_err(refused)?;
             }
         }
     }
@@ -930,13 +896,9 @@ impl ModelHooks for TelemetryRetentionValidationHooks {
                     .get("projectId")
                     .and_then(ou_db_pg::relation_id::read)
             });
-            let (project_override_max, server_max) = load_retention_limits_for_project(
-                ctx,
-                project_id.as_deref(),
-                create_by.props.is_root,
-            )
-            .await;
-            validate_resource_retention_patch(&create_by.data, project_override_max, server_max)?;
+            let is_root = create_by.props.is_root;
+            let maximum = retention_maximum_of(ctx, project_id.as_deref(), is_root).await?;
+            validate_resource_retention_patch(&create_by.data, maximum)?;
         }
         Ok(OnCreate::new(create_by))
     }
@@ -952,19 +914,11 @@ impl ModelHooks for TelemetryRetentionValidationHooks {
         {
             let tenant_pid = update_by.props.normalized_tenant_id();
             if let Some(pid) = tenant_pid {
-                let (project_override_max, server_max) = load_retention_limits_for_project(
-                    ctx,
-                    Some(pid.as_str()),
-                    update_by.props.is_root,
-                )
-                .await;
-                validate_resource_retention_patch(
-                    &update_by.data,
-                    project_override_max,
-                    server_max,
-                )?;
+                let is_root = update_by.props.is_root;
+                let maximum = retention_maximum_of(ctx, Some(pid.as_str()), is_root).await?;
+                validate_resource_retention_patch(&update_by.data, maximum)?;
             } else if update_by.props.is_root {
-                validate_resource_retention_patch(&update_by.data, None, None)?;
+                validate_resource_retention_patch(&update_by.data, None)?;
             } else {
                 let select: Map<String, Value> = [
                     ("_id".to_string(), Value::Bool(true)),
@@ -981,13 +935,8 @@ impl ModelHooks for TelemetryRetentionValidationHooks {
                     let pid = row.get("projectId").and_then(ou_db_pg::relation_id::read);
                     let key = pid.as_deref().unwrap_or_default().to_ascii_lowercase();
                     if checked_projects.insert(key) {
-                        let (project_override_max, server_max) =
-                            load_retention_limits_for_project(ctx, pid.as_deref(), false).await;
-                        validate_resource_retention_patch(
-                            &update_by.data,
-                            project_override_max,
-                            server_max,
-                        )?;
+                        let maximum = retention_maximum_of(ctx, pid.as_deref(), false).await?;
+                        validate_resource_retention_patch(&update_by.data, maximum)?;
                     }
                 }
             }
