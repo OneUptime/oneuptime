@@ -123,8 +123,7 @@ async fn seed_service(
         pool,
         &format!(
             r#"INSERT INTO "Service" ("_id", version, "projectId", name, slug, "retainTelemetryDataForDays")
-               VALUES ('{id}', 1, '{project_id}', 'checkout', 'checkout-{}', {retention})"#,
-            &id.simple().to_string()[..8]
+               VALUES ('{id}', 1, '{project_id}', 'checkout-{id}', 'checkout-{id}', {retention})"#
         ),
     )
     .await?;
@@ -576,6 +575,122 @@ async fn with_billing_on_the_billing_report_stages_each_product_at_its_price(
     Ok(())
 }
 
+/// A type, a severity or a status that is kept shorter than the rest is billed for the days it is
+/// kept, none for less than 7. What is kept longer costs what the rest does. A row of usage says how
+/// long its bytes are kept, on average (#17989).
+async fn what_is_kept_shorter_is_billed_for_the_days_it_is_kept(
+    ch: &ClickHouseClient,
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool, 30).await?;
+    let api = seed_service(&pool, project_id, None).await?;
+    let web = seed_service(&pool, project_id, Some(10)).await?;
+    // As ingest stamps what it stores, in a year whose rows are not deleted yet.
+    let arrived = at(2098, 1, 1, 10, 0)?;
+    let of = |service: Uuid, kept_days: i64, minute: i64| {
+        let time = ch_time(at(2026, 10, 22, 0, 0)?, minute);
+        Ok::<_, AnyError>(json!({
+            "projectId": project_id, "primaryEntityId": service, "primaryEntityType": "OpenTelemetry",
+            "time": time, "startTime": time, "endTime": time,
+            "createdAt": arrived.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "retentionDate": (arrived + Duration::days(kept_days)).format("%Y-%m-%d %H:%M:%S").to_string(),
+        }))
+    };
+    let with = |mut row: Value, more: Value| {
+        if let (Some(row), Some(more)) = (row.as_object_mut(), more.as_object()) {
+            row.extend(more.clone());
+        }
+        row
+    };
+    // Logs are kept for 14 days, errors among them for 90.
+    let error = json!({ "severityText": "Error", "body": "x".repeat(300) });
+    let logs = [
+        with(
+            of(api, 14, 1)?,
+            json!({ "severityText": "Information", "body": "x".repeat(700) }),
+        ),
+        with(
+            of(api, 14, 2)?,
+            json!({ "severityText": "Debug", "body": "x".repeat(900) }),
+        ),
+        with(of(api, 90, 3)?, error),
+        // A service of its own days, and a row that does not say when it arrived.
+        of(web, 10, 4)?,
+        with(
+            of(web, 20, 5)?,
+            json!({ "createdAt": "1970-01-01 00:00:00" }),
+        ),
+    ];
+    insert(ch, "LogItemV3", &logs).await?;
+    // Spans that ended well for 3 days, the others as long as everything else.
+    let spans = [
+        with(
+            of(api, 3, 6)?,
+            json!({ "traceId": "t-1", "spanId": "s-1", "statusCode": 1 }),
+        ),
+        with(
+            of(api, 30, 7)?,
+            json!({ "traceId": "t-2", "spanId": "s-2", "statusCode": 2 }),
+        ),
+    ];
+    insert(ch, "SpanItemV3", &spans).await?;
+
+    let staging = UsageStaging {
+        pool: &pool,
+        clickhouse: ch,
+    };
+    for product in [UsageProduct::Logs, UsageProduct::Traces] {
+        staging
+            .stage_unstaged_days(project_id, product, None, UsageCost::Billed, now()?)
+            .await?;
+    }
+    let rows = usage_rows(&pool, project_id).await?;
+    let held = async |table: &str, service: Uuid, kept_days: i64| {
+        let until = (arrived + Duration::days(kept_days)).format("%Y-%m-%d %H:%M:%S");
+        let rows = format!("primaryEntityId = '{service}' AND retentionDate = '{until}'");
+        bytes_of(ch, table, &rows).await
+    };
+    let price = |bytes: f64, days: f64| gb(bytes) * days * 0.1 / 15.0;
+
+    let (most, errors) = (
+        held("LogItemV3", api, 14).await?,
+        held("LogItemV3", api, 90).await?,
+    );
+    let row = the_row(&rows, "Logs", "Oct 22, 2026", api)?;
+    assert_close(row.gb, gb(most + errors), "the service's logs");
+    assert_close(
+        row.cost,
+        price(most, 14.0) + price(errors, 30.0),
+        "their cost",
+    );
+    let average = (most * 14.0 + errors * 90.0) / (most + errors);
+    assert_eq!(row.retention, Some(average.round() as i32));
+    assert!(
+        (15..90).contains(&row.retention.unwrap_or_default()),
+        "{row:?}"
+    );
+
+    let (well, failed) = (
+        held("SpanItemV3", api, 3).await?,
+        held("SpanItemV3", api, 30).await?,
+    );
+    let row = the_row(&rows, "Traces", "Oct 22, 2026", api)?;
+    assert_close(
+        row.cost,
+        price(well, 7.0) + price(failed, 30.0),
+        "the spans' cost",
+    );
+
+    let row = the_row(&rows, "Logs", "Oct 22, 2026", web)?;
+    assert_close(
+        row.cost,
+        price(row.gb * 1024.0 * 1024.0 * 1024.0, 10.0),
+        "the other service's",
+    );
+    assert_eq!(row.retention, Some(10));
+    Ok(())
+}
+
 async fn a_run_skips_while_another_holds_its_lock_and_stops_at_its_deadline(
     ch: &ClickHouseClient,
 ) -> TestResult {
@@ -682,6 +797,7 @@ async fn staging_catches_up_bills_at_each_price_and_takes_turns() -> TestResult 
     let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(TELEMETRY_TABLES).await?);
     a_day_with_usage_rows_is_never_staged_again_and_a_missed_day_is(&ch).await?;
     with_billing_on_the_billing_report_stages_each_product_at_its_price(&ch).await?;
+    what_is_kept_shorter_is_billed_for_the_days_it_is_kept(&ch).await?;
     a_run_skips_while_another_holds_its_lock_and_stops_at_its_deadline(&ch).await?;
     a_project_without_exceptions_has_none_and_a_day_before_the_cutoff_is_not_staged(&ch).await?;
     Ok(())

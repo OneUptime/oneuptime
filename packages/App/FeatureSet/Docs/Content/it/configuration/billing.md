@@ -113,7 +113,7 @@ Quando la tua banca sta ancora elaborando un pagamento, OneUptime lo segnala: al
 | **Giorno** | Il giorno dell'invio. |
 | **Servizio** | Il servizio, oppure l'host, il cluster o l'altra risorsa, che l'ha inviata. |
 | **Dati acquisiti (in GB)** | Quanto è arrivato. |
-| **Conservazione dei dati (in giorni)** | Per quanto tempo viene conservata. |
+| **Conservazione dei dati (in giorni)** | Per quanto tempo viene conservata: la media, quando una parte viene conservata più a lungo del resto. |
 | **Costo totale** | Quanto è costata, in dollari statunitensi. |
 
 L'utilizzo di un giorno compare quando il giorno è finito, entro le 08:00 UTC circa del giorno dopo. Filtra per **Prodotto**, **Giorno** o **Servizio** per trovare che cosa è cresciuto.

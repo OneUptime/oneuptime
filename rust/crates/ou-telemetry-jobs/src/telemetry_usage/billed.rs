@@ -115,6 +115,17 @@ impl fmt::Display for UsageProduct {
     }
 }
 
+/// The days telemetry is billed for that is kept `kept_in_days`, where its resource, or else its
+/// project, keeps telemetry for `general_in_days`.
+///
+/// Nobody pays for days that nothing is kept: what is kept shorter, by a setting for its type, its
+/// severity or its status, is billed for the days it is kept. What is kept longer costs what it did
+/// before, the general days: whether its price is to follow it too is not decided yet (#17989). To
+/// make it follow, answer `kept_in_days`.
+pub fn billed_days(kept_in_days: i64, general_in_days: i64) -> i64 {
+    kept_in_days.min(general_in_days)
+}
+
 /// What a GB of telemetry costs, kept for the retention below
 /// (`TELEMETRY_PRICE_IN_USD_PER_GB`).
 pub const TELEMETRY_PRICE_IN_USD_PER_GB: f64 = 0.1;
@@ -254,6 +265,14 @@ mod tests {
         // Session replay: 2.00 per GB for 15 days, kept as briefly as a day.
         let replay = UsageProduct::SessionReplay.cost_in_usd(1.5, 1);
         assert!((replay - 0.2).abs() < 1e-12, "{replay}");
+    }
+
+    #[test]
+    fn what_is_kept_shorter_than_the_rest_is_billed_for_its_own_days() {
+        assert_eq!(billed_days(14, 30), 14);
+        assert_eq!(billed_days(30, 30), 30);
+        // Kept longer: the price of the general days, for now.
+        assert_eq!(billed_days(90, 30), 30);
     }
 
     #[test]

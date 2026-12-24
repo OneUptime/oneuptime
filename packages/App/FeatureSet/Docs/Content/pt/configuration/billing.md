@@ -113,7 +113,7 @@ Quando o seu banco ainda está processando um pagamento, o OneUptime avisa: algu
 | **Dia** | O dia em que foi enviada. |
 | **Serviço** | O serviço, ou o host, o cluster ou outro recurso, que a enviou. |
 | **Dados Ingeridos (em GB)** | Quanto chegou. |
-| **Retenção de Dados (em Dias)** | Por quanto tempo é mantida. |
+| **Retenção de Dados (em Dias)** | Por quanto tempo é mantida: a média, quando uma parte é mantida por mais tempo que o restante. |
 | **Custo total** | Quanto custou, em dólares americanos. |
 
 O uso de um dia aparece quando o dia termina, até por volta das 08:00 UTC do dia seguinte. Filtre por **Produto**, **Dia** ou **Serviço** para encontrar o que cresceu.

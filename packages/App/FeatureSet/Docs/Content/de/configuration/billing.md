@@ -113,7 +113,7 @@ Wenn Ihre Bank eine Zahlung noch verarbeitet, sagt OneUptime das: Manche Banken 
 | **Tag** | Der Tag, an dem sie gesendet wurde. |
 | **Dienst** | Der Dienst, oder der Host, Cluster oder die andere Ressource, die sie gesendet hat. |
 | **Aufgenommene Daten (in GB)** | Wie viel ankam. |
-| **Datenaufbewahrung (in Tagen)** | Wie lange sie aufbewahrt wird. |
+| **Datenaufbewahrung (in Tagen)** | Wie lange sie aufbewahrt wird: der Durchschnitt, wenn ein Teil davon länger aufbewahrt wird als der Rest. |
 | **Gesamtkosten** | Was sie gekostet hat, in US-Dollar. |
 
 Die Nutzung eines Tages erscheint, sobald der Tag vorbei ist, bis etwa 08:00 UTC am nächsten Tag. Filtern Sie nach **Produkt**, **Tag** oder **Dienst**, um zu finden, was gewachsen ist.

@@ -16,10 +16,12 @@
 //! - OneUptime's own rows are left out: its monitors', alerts', incidents',
 //!   SLOs' and the other resource types never billed, and the metric names
 //!   only OneUptime writes (`billed`).
-//! - A row is kept for its resource's retention (Service, Host, Kubernetes
-//!   cluster and the rest, held to the project's maximum), else the
-//!   project's default; session replay for its application's replay
-//!   retention.
+//! - Telemetry is billed for the days it is kept, as each of its rows was
+//!   stamped when it arrived: by its resource's retention (Service, Host,
+//!   Kubernetes cluster and the rest, held to the project's maximum), else
+//!   the project's default, or by a setting for its type, its severity or
+//!   its status ([`billed_days`]). Session replay for its application's
+//!   replay retention.
 //! - The day's rows are written in one transaction holding the project's
 //!   staging lock for the product, skipping each resource the day has a row
 //!   for: two stagers of a day never count a resource twice
@@ -28,9 +30,9 @@
 //!   still stage; the first failure is answered once they have.
 
 use crate::telemetry_usage::billed::{
-    is_billing_excluded_entity_type, AttributeFilter, UsageProduct, UsageTable, EXCEPTION_TABLE,
-    LOG_TABLE, METRIC_TABLE, PROFILE_SAMPLE_TABLE, PROFILE_TABLE, RUM_SESSION_TABLE,
-    SECURITY_EVENT_TABLE, SPAN_TABLE, TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES,
+    billed_days, is_billing_excluded_entity_type, AttributeFilter, UsageProduct, UsageTable,
+    EXCEPTION_TABLE, LOG_TABLE, METRIC_TABLE, PROFILE_SAMPLE_TABLE, PROFILE_TABLE,
+    RUM_SESSION_TABLE, SECURITY_EVENT_TABLE, SPAN_TABLE, TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES,
     TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES,
 };
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
@@ -203,6 +205,36 @@ pub struct ResourceUsage {
     /// For Traces and Logs, how many of those bytes were exception rows:
     /// inside `bytes`, never added to it.
     pub exception_bytes: Option<f64>,
+    /// `bytes` by the days they are kept, [`DAYS_NOT_SAID`] for those whose
+    /// rows do not say.
+    pub bytes_by_days: BTreeMap<i64, f64>,
+}
+
+impl ResourceUsage {
+    /// The days its bytes are kept, on average, and what they cost with
+    /// `cost`, where its telemetry is kept for `general_in_days`. The average
+    /// is what its size on disk follows, and its cost beside its GB.
+    fn retention_and_cost(
+        &self,
+        product: UsageProduct,
+        cost: UsageCost,
+        general_in_days: i64,
+    ) -> (i64, f64) {
+        let mut byte_days = 0.0;
+        let mut cost_in_usd = 0.0;
+        for (days, bytes) in &self.bytes_by_days {
+            let kept_in_days = match *days {
+                DAYS_NOT_SAID => general_in_days,
+                days => days,
+            };
+            byte_days += bytes * kept_in_days as f64;
+            if cost == UsageCost::Billed {
+                let billed_for = billed_days(kept_in_days, general_in_days);
+                cost_in_usd += product.cost_in_usd(bytes_to_gb(*bytes), billed_for);
+            }
+        }
+        ((byte_days / self.bytes).round() as i64, cost_in_usd)
+    }
 }
 
 /// One group a usage scan answers (`groupTelemetryUsageByService`).
@@ -210,6 +242,7 @@ pub struct ResourceUsage {
 struct ScannedGroup {
     primary_entity_id: String,
     primary_entity_type: Option<String>,
+    kept_in_days: i64,
     row_count: f64,
     estimated_bytes: f64,
 }
@@ -277,6 +310,14 @@ fn numeric_text(value: f64) -> String {
 pub fn bytes_to_gb(bytes: f64) -> f64 {
     bytes / 1024.0 / 1024.0 / 1024.0
 }
+
+/// The days of rows that do not say when they arrived, or how long they are
+/// kept.
+const DAYS_NOT_SAID: i64 = 0;
+
+/// The days a row is kept, as it was stamped when it arrived, to the nearest
+/// day; [`DAYS_NOT_SAID`] where it does not say.
+const KEPT_IN_DAYS_SQL: &str = "if(toUnixTimestamp(createdAt) = 0 OR retentionDate <= createdAt, 0, intDiv(toUnixTimestamp(retentionDate) - toUnixTimestamp(createdAt) + 43200, 86400))";
 
 /// The settings every usage read runs under: two minutes, failing past it.
 fn usage_read_settings() -> QuerySettings {
@@ -535,8 +576,9 @@ impl UsageStaging<'_> {
     }
 
     /// One scan of `table`: each resource's rows of the window, and their
-    /// bytes (`groupTelemetryUsageByService`). Resource types are left out
-    /// after the scan, which reads each resource's type.
+    /// bytes, by the days they are kept (`groupTelemetryUsageByService`).
+    /// Resource types are left out after the scan, which reads each
+    /// resource's type.
     async fn group_usage(
         &self,
         table: UsageTable,
@@ -545,17 +587,17 @@ impl UsageStaging<'_> {
         end: DateTime<Utc>,
         billed: BilledRows<'_>,
     ) -> Result<Vec<ScannedGroup>, StagingError> {
-        let select = "SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, sum(byteSize(*)) AS estimatedBytes";
+        let select = format!("SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, {KEPT_IN_DAYS_SQL} AS keptInDays, count() AS rowCount, sum(byteSize(*)) AS estimatedBytes");
         let mut statement = window_read(
             self.clickhouse.database(),
-            select,
+            &select,
             table,
             project_id,
             start,
             end,
         );
         billed.append_to(&mut statement);
-        statement.push_sql(" GROUP BY primaryEntityId, primaryEntityType");
+        statement.push_sql(" GROUP BY primaryEntityId, primaryEntityType, keptInDays");
         self.read_groups(&statement).await
     }
 
@@ -607,6 +649,7 @@ impl UsageStaging<'_> {
                 Some(ScannedGroup {
                     primary_entity_id,
                     primary_entity_type,
+                    kept_in_days: json_number(row.get("keptInDays")) as i64,
                     row_count: json_number(row.get("rowCount")),
                     estimated_bytes: json_number(row.get("estimatedBytes")),
                 })
@@ -631,6 +674,7 @@ impl UsageStaging<'_> {
             primary_entity_type: Option<String>,
             bytes: f64,
             exception_bytes: f64,
+            bytes_by_days: BTreeMap<i64, f64>,
         }
 
         let row_bytes = fallback_row_bytes(product);
@@ -647,6 +691,7 @@ impl UsageStaging<'_> {
                 };
                 let entry = totals.entry(group.primary_entity_id).or_default();
                 entry.bytes += bytes;
+                *entry.bytes_by_days.entry(group.kept_in_days).or_default() += bytes;
                 if is_exceptions {
                     entry.exception_bytes += bytes;
                 }
@@ -738,6 +783,7 @@ impl UsageStaging<'_> {
                             .unwrap_or_else(|| "OpenTelemetry".to_string()),
                         bytes: usage.bytes,
                         exception_bytes,
+                        bytes_by_days: usage.bytes_by_days,
                     },
                 )
             })
@@ -783,26 +829,24 @@ impl UsageStaging<'_> {
             }
             let entity_id = Uuid::parse_str(&resource_id)
                 .map_err(|_| StagingError::BadResource(resource_id.clone()))?;
-            let retention = retention_by_resource
+            let general_retention = retention_by_resource
                 .get(&entity_id)
                 .copied()
                 .unwrap_or(default_retention);
+            let (retention_in_days, total_cost_in_usd) =
+                resource.retention_and_cost(product, cost, general_retention);
             let exception_gb = resource
                 .exception_bytes
                 .map(bytes_to_gb)
                 .filter(|part| product.bills_exceptions() && part.is_finite())
                 .map(|part| part.max(0.0).min(gb.max(0.0)));
-            let cost_in_usd = match cost {
-                UsageCost::Free => 0.0,
-                UsageCost::Billed => product.cost_in_usd(gb, retention),
-            };
             rows.push(StagedRow {
                 primary_entity_id: entity_id,
                 primary_entity_type: resource.primary_entity_type,
                 data_ingested_in_gb: gb,
                 exception_data_ingested_in_gb: exception_gb,
-                retention_in_days: retention,
-                total_cost_in_usd: cost_in_usd,
+                retention_in_days,
+                total_cost_in_usd,
             });
         }
 
