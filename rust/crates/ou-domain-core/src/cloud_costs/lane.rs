@@ -11,6 +11,7 @@
 
 use super::accounts::{keep_accounts, load_account_rows, load_tagged_resources, Finder};
 use super::accounts::{AccountRow, TaggedResource};
+use super::days_to_read::{self, DaysToRead};
 use super::records::{
     cost_window, AccountOutcome, CostRecord, CostState, CostsRead, ReadBudget, ReadError, Window,
     CLOUD_COSTS_MAX_DURATION, CLOUD_COSTS_MAX_REQUESTS, CLOUD_COST_DEFAULT_CURRENCY,
@@ -35,8 +36,8 @@ pub const CLOUD_COSTS_RETRY_MINUTES: i64 = 60;
 /// How long an account's last read of costs is remembered (`CLOUD_COST_ACCOUNT_MEMORY_MS`).
 pub const CLOUD_COST_ACCOUNT_MEMORY_DAYS: i64 = 45;
 /// Which reading of the costs this is (`CLOUD_COSTS_READ_VERSION`): 4 keeps each cost in US
-/// dollars too.
-pub const CLOUD_COSTS_READ_VERSION: i64 = 4;
+/// dollars too, and with 5 a first read that finds no costs leaves the next one the first.
+pub const CLOUD_COSTS_READ_VERSION: i64 = 5;
 /// The reading before costs were kept in US dollars too.
 pub const CLOUD_COSTS_READ_VERSION_BEFORE_USD: i64 = 3;
 
@@ -44,7 +45,7 @@ pub const CLOUD_COSTS_READ_VERSION_BEFORE_USD: i64 = 3;
 pub const NO_CLICKHOUSE: &str =
     "The accounts' costs were not read: this OneUptime server has no ClickHouse to keep them in.";
 
-fn parse_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
+pub(super) fn parse_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
     value
         .and_then(Value::as_str)
         .and_then(|text| DateTime::parse_from_rfc3339(text.trim()).ok())
@@ -99,7 +100,9 @@ pub fn is_pending_costs_due(state: &Map<String, Value>, now: DateTime<Utc>) -> b
 
 /// `isCostsDue`: whether the costs are read on this read.
 pub fn is_costs_due(state: &Map<String, Value>, now: DateTime<Utc>) -> bool {
-    is_whole_costs_read_due(state, now) || is_pending_costs_due(state, now)
+    is_whole_costs_read_due(state, now)
+        || is_pending_costs_due(state, now)
+        || DaysToRead::of(state).is_due(now)
 }
 
 /// The state's reading of the costs (`costsVersion || 1`).
@@ -130,23 +133,23 @@ fn valid_summary(value: Option<&Value>) -> Option<&Map<String, Value>> {
     })
 }
 
-/// `prepareCostsInUsd`: a connection read by reading 3 has nothing to read again when none of
-/// its cloud's accounts is billed in another currency (AWS gives dollars): it moves to reading
-/// 4 with no read. Any other reads its costs again as far back as a first read, once.
-async fn prepare_costs_in_usd(
+/// `prepareCostsInUsd`: an Azure connection read by an older reading of the costs moves to this
+/// one with no read, as each of its subscriptions has a first read of its own. One read before
+/// costs were kept in US dollars too, with an account billed in another currency, reads its
+/// costs again as far back as a first read, once.
+async fn prepare_azure_costs(
     pool: &sqlx::PgPool,
     project_id: Uuid,
-    provider: &str,
     state: &mut Map<String, Value>,
 ) {
-    let version = state.get("costsVersion").and_then(Value::as_f64);
-    if !is_set(state, "costsReadAt") || version != Some(CLOUD_COSTS_READ_VERSION_BEFORE_USD as f64)
-    {
+    let version = costs_version(state);
+    let before_usd = CLOUD_COSTS_READ_VERSION_BEFORE_USD as f64;
+    if !is_set(state, "costsReadAt") || version < before_usd || !is_first_costs_read(state) {
         return;
     }
-    let mut is_needed = provider != "aws";
+    let mut is_needed = version == before_usd;
     if is_needed {
-        match load_account_rows(pool, project_id, provider).await {
+        match load_account_rows(pool, project_id, "azure").await {
             Ok(rows) => {
                 is_needed = rows.values().any(|row| {
                     valid_summary(row.cost_summary.as_ref()).is_some_and(|summary| {
@@ -194,6 +197,7 @@ fn retry_pending_soon(state: &mut Map<String, Value>, now: DateTime<Utc>) {
 }
 
 fn retry(state: &mut Map<String, Value>, is_whole_read: bool, now: DateTime<Utc>) {
+    days_to_read::put_off(state, now);
     if is_whole_read {
         retry_soon(state, now);
     } else {
@@ -743,10 +747,22 @@ pub async fn run_costs(
     };
     let project_id = lane.settings.project_id;
     let is_whole_read = is_whole_costs_read_due(state, now);
-    if is_whole_read {
-        prepare_costs_in_usd(&lane.deps.pool, project_id, &provider, state).await;
-    }
-    let mut window = cost_window(now.date_naive(), is_first_costs_read(state));
+    let today = now.date_naive();
+    let (asked_window, left) = if provider == "azure" {
+        if is_whole_read {
+            prepare_azure_costs(&lane.deps.pool, project_id, state).await;
+        }
+        (cost_window(today, is_first_costs_read(state)), None)
+    } else {
+        let mut left = DaysToRead::of(state);
+        if is_whole_read {
+            left.add(days_to_read::days_due(lane.settings, state, today));
+        }
+        let Some(next) = left.next() else {
+            return Ok(LaneOutcome::default());
+        };
+        (next, Some(left))
+    };
 
     let could_not_read = |state: &mut Map<String, Value>, message: String| {
         retry(state, is_whole_read, now);
@@ -766,7 +782,7 @@ pub async fn run_costs(
     // Every account's, or only the ones the last read put off.
     let pending = (!is_whole_read).then(|| pending_accounts(state));
     let asked = Asked {
-        window,
+        window: asked_window,
         pending: pending.as_deref(),
         linked: &linked,
     };
@@ -795,6 +811,7 @@ pub async fn run_costs(
         ..LaneOutcome::default()
     };
     // A connector that read further back than asked covers more days.
+    let mut window = asked_window;
     if let Some(read_window) = read.window {
         if read_window.start < window.start && read_window.end == window.end {
             window = read_window;
@@ -813,6 +830,11 @@ pub async fn run_costs(
     keep_connector_cost_progress(state, read.progress.as_ref());
     if is_whole_read {
         state.insert("costsReadAt".to_string(), json!(iso(now)));
+    }
+    if let Some(left) = left {
+        let said = days_to_read::after_read(state, left, &read, asked_window, now);
+        outcome.warnings.extend(said);
+    } else if is_whole_read {
         state.insert("costsVersion".to_string(), json!(CLOUD_COSTS_READ_VERSION));
     }
     if let Some(at) = &read.resource_costs_read_at {
@@ -873,19 +895,25 @@ mod tests {
             "costsPending": {"accounts": ["sub-1"], "at": "2026-12-16T10:00:00.000Z"},
         }));
         assert!(!is_costs_due(&later, now()));
+        let in_parts = state(json!({
+            "costsReadAt": "2026-12-16T08:00:00.000Z",
+            "costsToRead": {"days": [{"start": "2026-10-01", "end": "2026-11-20"}]},
+        }));
+        assert!(!is_whole_costs_read_due(&in_parts, now()));
+        assert!(is_costs_due(&in_parts, now()));
     }
 
     #[test]
     fn a_first_read_is_one_never_read_or_read_by_an_older_reading() {
         assert!(is_first_costs_read(&Map::new()));
         assert!(is_first_costs_read(&state(
-            json!({"costsReadAt": "2026-12-16T00:00:00.000Z", "costsVersion": 3})
+            json!({"costsReadAt": "2026-12-16T00:00:00.000Z", "costsVersion": 4})
         )));
         assert!(is_first_costs_read(&state(
             json!({"costsReadAt": "2026-12-16T00:00:00.000Z"})
         )));
         assert!(!is_first_costs_read(&state(
-            json!({"costsReadAt": "2026-12-16T00:00:00.000Z", "costsVersion": 4})
+            json!({"costsReadAt": "2026-12-16T00:00:00.000Z", "costsVersion": 5})
         )));
     }
 
@@ -1071,18 +1099,20 @@ mod tests {
         retry(&mut s_pend, false, now());
         assert!(s_pend["costsPending"]["at"].as_str().is_some());
 
-        // 2. prepare_costs_in_usd with AWS shortcut, real PG USD-only, real PG non-USD, and closed pool error
+        // 2. prepare_azure_costs with costs kept in USD already, real PG USD-only, real PG non-USD, and closed pool error
         let closed = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
         closed.close().await;
 
-        let mut s_aws = state(json!({
+        let mut s_in_usd = state(json!({
             "costsReadAt": "2026-12-15T00:00:00.000Z",
-            "costsVersion": CLOUD_COSTS_READ_VERSION_BEFORE_USD
+            "costsVersion": CLOUD_COSTS_READ_VERSION_BEFORE_USD + 1,
+            "azureActualCostsReadAt": {"s1": "2026-12-15T00:00:00.000Z"}
         }));
-        prepare_costs_in_usd(&closed, Uuid::new_v4(), "aws", &mut s_aws).await;
-        assert_eq!(s_aws["costsVersion"], json!(CLOUD_COSTS_READ_VERSION));
+        prepare_azure_costs(&closed, Uuid::new_v4(), &mut s_in_usd).await;
+        assert_eq!(s_in_usd["costsVersion"], json!(CLOUD_COSTS_READ_VERSION));
+        assert!(s_in_usd.contains_key("azureActualCostsReadAt"));
 
         let mut s_err = state(json!({
             "costsReadAt": "2026-12-15T00:00:00.000Z",
@@ -1090,7 +1120,7 @@ mod tests {
             "azureActualCostsReadAt": {"s1": "2026-12-15T00:00:00.000Z"},
             "azureCostReads": {"s1": {}}
         }));
-        prepare_costs_in_usd(&closed, Uuid::new_v4(), "azure", &mut s_err).await;
+        prepare_azure_costs(&closed, Uuid::new_v4(), &mut s_err).await;
         assert!(!s_err.contains_key("azureActualCostsReadAt"));
 
         if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
@@ -1109,7 +1139,7 @@ mod tests {
                 "costsReadAt": "2026-12-15T00:00:00.000Z",
                 "costsVersion": CLOUD_COSTS_READ_VERSION_BEFORE_USD
             }));
-            prepare_costs_in_usd(&pool, pid, "azure", &mut s_usd_only).await;
+            prepare_azure_costs(&pool, pid, &mut s_usd_only).await;
             assert_eq!(s_usd_only["costsVersion"], json!(CLOUD_COSTS_READ_VERSION));
 
             // Insert EUR CloudAccount -> keeps old version and removes azureCostReads
@@ -1127,7 +1157,7 @@ mod tests {
                 "azureActualCostsReadAt": {"sub-eu": "2026-12-15T00:00:00.000Z"},
                 "azureCostReads": {"sub-eu": {}}
             }));
-            prepare_costs_in_usd(&pool, pid, "azure", &mut s_eur).await;
+            prepare_azure_costs(&pool, pid, &mut s_eur).await;
             assert!(!s_eur.contains_key("azureCostReads"));
 
             // run_costs early exits: unsupported provider, missing ClickHouse, and closed pool load_tagged_resources failure
