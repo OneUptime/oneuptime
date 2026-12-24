@@ -4,9 +4,10 @@
 //! (`record_opened_pull_request`); each test checks what the sweep asked the hosts and what
 //! it wrote to the rows, never a date it stamped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -23,9 +24,13 @@ use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SyncReport};
 use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore, PullRequestRecord};
 use ou_ai::GitHubApp;
 use ou_cache::LocalCacheBackend;
-use ou_code_host::hosts::http::UnguardedTransportForTests;
+use ou_code_host::hosts::http::{
+    CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpRequest, CodeHostHttpResponse,
+    CodeHostTransport, UnguardedTransportForTests,
+};
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -449,22 +454,33 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
 impl Harness {
     /// The sweep, reading GitHub as `github` and the other hosts through their connections.
     fn sync(&self, github: Option<GitHubApp>) -> PullRequestSync {
-        let sync = PullRequestSync::new(self.pool.clone(), Arc::clone(&self.service))
-            .with_code_hosts(CodeHosts::new(
-                Arc::clone(&self.service),
-                Arc::new(UnguardedTransportForTests),
-            ));
+        let sync = self.sync_through(Arc::new(UnguardedTransportForTests));
         match github {
             Some(github) => sync.with_github_app(Arc::new(github)),
             None => sync,
         }
     }
 
+    /// The sweep, reaching the other hosts through `transport`.
+    fn sync_through(&self, transport: Arc<dyn CodeHostTransport>) -> PullRequestSync {
+        self.sync_alone()
+            .with_code_hosts(CodeHosts::new(Arc::clone(&self.service), transport))
+    }
+
+    /// The sweep, reaching no host yet.
+    fn sync_alone(&self) -> PullRequestSync {
+        PullRequestSync::new(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+            Arc::new(LocalCacheBackend::new(16)),
+        )
+    }
+
     async fn sweep(
         &self,
         sync: &PullRequestSync,
     ) -> Result<SyncReport, Box<dyn std::error::Error>> {
-        Ok(sync.run(&|| false).await?)
+        Ok(sync.run(&JobDeadline::none()).await?)
     }
 
     /// A GitHub repository of the project, reached through `installation_id`.
@@ -715,7 +731,9 @@ async fn an_open_pull_request_merged_on_github_is_merged_with_its_merge_commit()
 
     // A run whose deadline has passed starts none: GitHub is asked nothing, and the pull
     // request is as it was, still due.
-    let stopped = sync.run(&|| true).await?;
+    let passed = JobDeadline::none();
+    passed.end(DeadlineReason::Timeout("time is up".to_string()));
+    let stopped = sync.run(&passed).await?;
     assert!(stopped.stopped_at_deadline, "{stopped:?}");
     assert_eq!((stopped.due, stopped.read), (1, 0), "{stopped:?}");
     assert!(github.seen().is_empty(), "{:?}", github.seen());
@@ -1146,6 +1164,182 @@ async fn one_failing_pull_request_does_not_stop_the_sweep() -> TestResult {
     Ok(())
 }
 
+/// Git servers that answer every merge request as merged, but for those no answer comes from.
+#[derive(Debug, Default)]
+struct GitServers {
+    /// The servers, or the one merge request of a server, no answer comes from.
+    silent: &'static [&'static str],
+    /// Each request, as `git.example.com !7`.
+    asked: Mutex<Vec<String>>,
+    /// The run whose time is up once a request is out.
+    ends: Mutex<Option<JobDeadline>>,
+}
+
+impl GitServers {
+    fn silent(silent: &'static [&'static str]) -> Arc<Self> {
+        Arc::new(Self {
+            silent,
+            ..Self::default()
+        })
+    }
+
+    /// What was asked since this was last read.
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut *self.asked.lock())
+    }
+}
+
+#[async_trait]
+impl CodeHostTransport for GitServers {
+    async fn send(
+        &self,
+        request: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+        let address = request.url.trim_start_matches("https://");
+        let server = address.split('/').next().unwrap_or_default();
+        let number = address.rsplit('/').next().unwrap_or_default();
+        let asked = format!("{server} !{number}");
+        self.asked.lock().push(asked.clone());
+        if let Some(run) = self.ends.lock().take() {
+            run.end(DeadlineReason::Timeout("time is up".to_string()));
+        }
+        if self.silent.contains(&server) || self.silent.contains(&asked.as_str()) {
+            return Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::Unavailable,
+                format!("{server} did not answer in time. Try again in a moment."),
+            ));
+        }
+        Ok(CodeHostHttpResponse::new(
+            200,
+            json!({
+                "state": "merged",
+                "merge_commit_sha": MERGE_COMMIT,
+                "merged_at": "2026-12-15T09:30:00.000Z",
+            })
+            .to_string(),
+            BTreeMap::new(),
+        ))
+    }
+}
+
+impl Harness {
+    /// Open merge requests `numbers` in a repository of the GitLab at `server`, never read yet.
+    async fn merge_requests(
+        &self,
+        server: &str,
+        numbers: std::ops::RangeInclusive<u8>,
+    ) -> Result<Vec<Uuid>, Box<dyn std::error::Error>> {
+        let (repository, _) = self
+            .connected_repository("GitLab", &format!("https://{server}"))
+            .await?;
+        let mut opened = Vec::new();
+        for number in numbers {
+            let run_id = self.run("FixException", None).await?;
+            // A run goes through them by their ids.
+            let id = Uuid::from_u128(u128::from(number));
+            opened.push(
+                self.opened(id, &run_id, repository, "api", i32::from(number))
+                    .await?,
+            );
+        }
+        Ok(opened)
+    }
+}
+
+#[tokio::test]
+async fn a_git_server_that_is_away_is_asked_once_a_run_and_holds_up_no_other() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let servers = GitServers::silent(&["away.example.com"]);
+    let sync = h.sync_through(Arc::clone(&servers) as Arc<dyn CodeHostTransport>);
+    h.merge_requests("away.example.com", 1..=12).await?;
+    let waiting = h.merge_requests("git.example.com", 40..=40).await?;
+    // It is due after them all.
+    sqlx::query(
+        r#"UPDATE "AIAgentTaskPullRequest" SET "nextSyncAt" = now() - interval '1 minute' WHERE "_id" = $1"#,
+    )
+    .bind(waiting[0])
+    .execute(&h.pool)
+    .await?;
+
+    let report = h.sweep(&sync).await?;
+    assert_eq!(
+        (report.due, report.read, report.failed, report.passed_by),
+        (13, 1, 1, 11),
+        "{report:?}"
+    );
+    assert_eq!(h.row(waiting[0]).await?.state, "merged");
+    // One read: a request, and two more tries of it.
+    assert_eq!(
+        servers.asked(),
+        [
+            "away.example.com !1",
+            "away.example.com !1",
+            "away.example.com !1",
+            "git.example.com !40",
+        ]
+    );
+
+    // The next run asks it for the next one.
+    let report = h.sweep(&sync).await?;
+    assert_eq!(
+        (report.due, report.failed, report.passed_by),
+        (12, 1, 11),
+        "{report:?}"
+    );
+    assert_eq!(servers.asked(), ["away.example.com !2"; 3]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_its_time_limit_ends_is_carried_on_by_the_next() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let servers = GitServers::silent(&["away.example.com"]);
+    let sync = h.sync_through(Arc::clone(&servers) as Arc<dyn CodeHostTransport>);
+    h.merge_requests("away.example.com", 1..=1).await?;
+    let waiting = h.merge_requests("git.example.com", 40..=40).await?;
+    // Each run has time for one: the first one's goes to the server that is away.
+    for (state, read) in [("open", 0), ("merged", 1)] {
+        let deadline = JobDeadline::none();
+        *servers.ends.lock() = Some(deadline.clone());
+        let report = sync.run(&deadline).await?;
+        assert!(report.stopped_at_deadline, "{report:?}");
+        assert_eq!((report.due, report.read), (2, read), "{report:?}");
+        assert_eq!(h.row(waiting[0]).await?.state, state);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_merge_request_its_server_never_answers_for_holds_up_no_other_there() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let servers = GitServers::silent(&["git.example.com !1"]);
+    let sync = h.sync_through(Arc::clone(&servers) as Arc<dyn CodeHostTransport>);
+    let opened = h.merge_requests("git.example.com", 1..=3).await?;
+
+    let report = h.sweep(&sync).await?;
+    assert_eq!(
+        (report.read, report.failed, report.passed_by),
+        (0, 1, 2),
+        "{report:?}"
+    );
+    let report = h.sweep(&sync).await?;
+    assert_eq!(
+        (report.read, report.failed, report.passed_by),
+        (2, 1, 0),
+        "{report:?}"
+    );
+    for (id, state) in opened.into_iter().zip(["open", "merged", "merged"]) {
+        assert_eq!(h.row(id).await?.state, state);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_gitlab_merge_request_and_a_forgejo_pull_request_are_followed_through_their_connections(
 ) -> TestResult {
@@ -1555,7 +1749,8 @@ async fn a_merged_pull_request_a_person_finished_teaches_its_repository_lessons(
     let github = FakeGitHub::default();
     let app = Arc::new(github.serve().await?);
     let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
-    let sync = PullRequestSync::new(h.pool.clone(), Arc::clone(&h.service))
+    let sync = h
+        .sync_alone()
         .with_lessons(
             LessonCapture::new(lessons.clone(), h.pool.clone(), Arc::clone(&h.service))
                 .with_github_app(Some(Arc::clone(&app))),
@@ -1644,7 +1839,8 @@ async fn a_pull_request_of_a_private_incident_teaches_nothing() -> TestResult {
     let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
     let capture = LessonCapture::new(lessons.clone(), h.pool.clone(), Arc::clone(&h.service))
         .with_github_app(Some(Arc::clone(&app)));
-    let sync = PullRequestSync::new(h.pool.clone(), Arc::clone(&h.service))
+    let sync = h
+        .sync_alone()
         .with_lessons(capture.clone())
         .with_github_app(app);
     let repository = h.github_repository("web", INSTALLATION).await?;
@@ -1732,12 +1928,10 @@ async fn a_merged_gitlab_merge_request_a_person_finished_teaches_its_repository_
     let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(64)));
     let code_hosts =
         || CodeHosts::new(Arc::clone(&h.service), Arc::new(UnguardedTransportForTests));
-    let sync = PullRequestSync::new(h.pool.clone(), Arc::clone(&h.service))
-        .with_code_hosts(code_hosts())
-        .with_lessons(
-            LessonCapture::new(lessons.clone(), h.pool.clone(), Arc::clone(&h.service))
-                .with_code_hosts(Some(code_hosts())),
-        );
+    let sync = h.sync_alone().with_code_hosts(code_hosts()).with_lessons(
+        LessonCapture::new(lessons.clone(), h.pool.clone(), Arc::clone(&h.service))
+            .with_code_hosts(Some(code_hosts())),
+    );
     let (repository, _) = h.connected_repository("GitLab", &base).await?;
     let run_id = h.run("FixException", None).await?;
     h.opened(Uuid::new_v4(), &run_id, repository, "api", 9)

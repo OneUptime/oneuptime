@@ -119,7 +119,7 @@ async fn ai_executors_postmortem_draft_guard_and_dead_pool_errors() -> TestResul
         .is_err());
 
     let sync_exec = SyncPullRequestStatesExecutor {
-        sync: PullRequestSync::new(dead_pool, dead_svc),
+        sync: PullRequestSync::new(dead_pool, dead_svc, Arc::new(LocalCacheBackend::new(16))),
     };
     assert!(sync_exec
         .execute(job_spec("AIAgent:SyncPullRequestStates"), &ctx)
