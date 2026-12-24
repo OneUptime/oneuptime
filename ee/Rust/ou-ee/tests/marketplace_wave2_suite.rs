@@ -2237,7 +2237,8 @@ async fn a_purchase_is_not_linked_when_its_project_cannot_be_checked_or_written(
     let as_seeded = ((None, false), (None, Some("canceled".to_string())));
 
     // What the buyer holds in the project cannot be read: the purchase page and the link
-    // answer the error, and nothing is linked.
+    // answer that the server ran into a problem, without its words, and nothing is linked.
+    let unexplained = json!({ "error": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment." });
     failing.store(true, Ordering::SeqCst);
     let (status, _, page) = send(
         &app,
@@ -2250,24 +2251,18 @@ async fn a_purchase_is_not_linked_when_its_project_cannot_be_checked_or_written(
     .await?;
     assert_eq!(
         (status, page),
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": unreadable })
-        )
+        (StatusCode::INTERNAL_SERVER_ERROR, unexplained.clone())
     );
     let (status, _, answer) = link().await?;
     assert_eq!(
         (status, answer),
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": unreadable })
-        )
+        (StatusCode::INTERNAL_SERVER_ERROR, unexplained.clone())
     );
     assert_eq!(nothing_linked().await?, as_seeded);
     failing.store(false, Ordering::SeqCst);
 
-    // The buyer may link it, but the database refuses to write the link: the error is
-    // answered, and the transaction keeps nothing of it.
+    // The buyer may link it, but the database refuses to write the link: the answer has none of
+    // its words, and the transaction keeps nothing of it.
     sqlx::query(
         r#"CREATE FUNCTION refuse_linking() RETURNS trigger AS $$
            BEGIN RAISE EXCEPTION 'The purchase cannot be written.'; END $$ LANGUAGE plpgsql"#,
@@ -2282,12 +2277,9 @@ async fn a_purchase_is_not_linked_when_its_project_cannot_be_checked_or_written(
     .await?;
     active_agreement(&aws);
     let (status, _, answer) = link().await?;
-    // PostgreSQL adds where in its own source it raised the error, which differs by release.
-    let said = answer["message"].as_str().unwrap_or_default();
-    assert!(
-        status == StatusCode::INTERNAL_SERVER_ERROR
-            && said.starts_with("error returned from database: The purchase cannot be written."),
-        "{status} {answer}"
+    assert_eq!(
+        (status, answer),
+        (StatusCode::INTERNAL_SERVER_ERROR, unexplained)
     );
     assert_eq!(nothing_linked().await?, as_seeded);
     sqlx::query(r#"DROP TRIGGER refuse_linking ON "MarketplaceSubscription""#)

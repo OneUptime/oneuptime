@@ -1508,7 +1508,7 @@ async fn execute_reseller_plan_action(
                 ]);
                 let delete = DeleteBy::new(query, InteractionProps::root());
                 if let Err(err) = state.pg_service.delete_by(table, delete).await {
-                    return Ok(thrown_error(&err));
+                    return Ok(thrown_error(headers, &err));
                 }
             }
             Ok((

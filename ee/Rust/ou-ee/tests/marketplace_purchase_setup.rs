@@ -15,10 +15,13 @@ mod fake_marketplace;
 mod google_service_account;
 #[path = "support/identity.rs"]
 mod identity;
+#[path = "support/logged.rs"]
+mod logged;
 #[path = "support/stripe.rs"]
 #[allow(dead_code)]
 mod stripe;
 
+use async_trait::async_trait;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::RsaKeyPair;
 use axum::body::Body;
@@ -28,7 +31,8 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fake_marketplace::FakeMarketplace;
 use google_service_account::service_account_key;
 use http_body_util::BodyExt;
-use identity::{Header, Identities};
+use identity::{tenant, Header, Identities};
+use logged::Logged;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_config::EnvSource;
 use ou_ee::billing::StripeBillingProvider;
@@ -38,9 +42,9 @@ use ou_ee::cloud_marketplace_adapters::{
 };
 use ou_ee::cloud_marketplace_apis::{AwsSellerApi, AzureSaasApi};
 use ou_ee::marketplace::{
-    build_pg_cloud_marketplace_api_router, CloudMarketplaceKind, PgCloudMarketplaceState,
-    PgMarketplaceStore, ResolvedMarketplacePurchase, MARKETPLACE_CLAIM_COOKIE,
-    MARKETPLACE_PURCHASE_PENDING_COOKIE,
+    build_pg_cloud_marketplace_api_router, CloudMarketplaceKind, MarketplacePurchaseResolver,
+    MarketplaceTokenRefusal, PgCloudMarketplaceState, PgMarketplaceStore,
+    ResolvedMarketplacePurchase, MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_PURCHASE_PENDING_COOKIE,
 };
 use ou_ee::marketplace_api::{
     marketplace_http_client, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
@@ -1287,6 +1291,117 @@ async fn a_completion_that_cannot_be_locked_does_nothing() -> TestResult {
         (purchase.status.as_str(), purchase.project_id),
         ("Pending", None)
     );
+    Ok(())
+}
+
+/// Marketplaces that all say a buyer's token is for this purchase.
+#[derive(Debug)]
+struct Bought(&'static str);
+
+#[async_trait]
+impl MarketplacePurchaseResolver for Bought {
+    async fn resolve(
+        &self,
+        _: CloudMarketplaceKind,
+        _: &str,
+    ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal> {
+        Ok(ResolvedMarketplacePurchase::new(self.0))
+    }
+}
+
+/// A buyer who comes while the database does not answer reads what to do next, on the page of
+/// their marketplace. On the page where they set the purchase up they read that the server ran
+/// into a problem, and a reference to give to those who run it. What failed is in the log, and
+/// nowhere else (#17392).
+#[tokio::test]
+async fn a_buyer_who_comes_while_the_database_is_down_reads_what_to_do_next() -> TestResult {
+    let bought = Arc::new(Bought("bought-meanwhile"));
+    let Some((_db, world)) = spawn_with(|state| state.purchase_resolver = bought).await? else {
+        return Ok(());
+    };
+    let waiting = ResolvedMarketplacePurchase::new("bought-before");
+    let claim = world.claim(CloudMarketplaceKind::Aws, waiting).await?;
+    world.pool.close().await;
+    let why = "attempted to acquire a connection on a closed pool";
+    let (logged, _guard) = Logged::start();
+
+    for (method, uri, form, marketplace, title, next) in [
+        (
+            "POST",
+            "/marketplace/aws/register",
+            "x-amzn-marketplace-token=t",
+            "AWS Marketplace",
+            "We could not set up your AWS Marketplace subscription",
+            "Please open the subscription in AWS Marketplace and choose Set up your account again.",
+        ),
+        (
+            "GET",
+            "/marketplace/azure/landing?token=t",
+            "",
+            "Microsoft Marketplace",
+            "We couldn't identify this purchase",
+            "Reopen this SaaS subscription in the Azure portal or in Microsoft 365 Admin Center and select Configure Account or Manage Account again.",
+        ),
+        (
+            "POST",
+            "/marketplace/google-cloud/signup",
+            "x-gcp-marketplace-token=t",
+            "Google Cloud Marketplace",
+            "We could not set up your Google Cloud Marketplace purchase",
+            "Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again.",
+        ),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form))?;
+        let response = world.app.clone().oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let page = response.into_body().collect().await?.to_bytes();
+        let page = String::from_utf8_lossy(&page);
+        assert!(page.contains(&format!("<h1>{title}</h1>")), "{page}");
+        assert!(page.contains(next), "{page}");
+        assert!(!page.contains("pool"), "{page}");
+        let line = format!("Could not keep a purchase from {marketplace}: {why}");
+        assert_eq!(logged.with(&line).len(), 1, "{:?}", logged.with(""));
+    }
+
+    let project = world.ids.known_project(&world.project_id.to_string());
+    let choice = json!({ "projectId": project });
+    for (reference, method, uri, body) in [
+        ("0000000a", "POST", "/marketplace/purchase/details", None),
+        (
+            "0000000b",
+            "POST",
+            "/marketplace/purchase/complete",
+            Some(choice),
+        ),
+        ("0000000c", "POST", "/marketplace/purchase/dismiss", None),
+        ("0000000d", "GET", "/marketplace/usage", None),
+    ] {
+        let headers = [
+            world.buyer,
+            claim,
+            tenant(project),
+            ("x-request-id", reference),
+        ];
+        let (status, _, answer) = world.send(method, uri, &headers, body).await?;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+        assert_eq!(
+            answer,
+            json!({
+                "error": format!("The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: {reference}."),
+                "reference": reference,
+            }),
+            "{uri}"
+        );
+        let lines = logged.with(reference);
+        assert!(
+            matches!(lines.as_slice(), [line] if line.contains(why)),
+            "{uri}: {lines:?}"
+        );
+    }
     Ok(())
 }
 
