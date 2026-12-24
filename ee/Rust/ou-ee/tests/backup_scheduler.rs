@@ -224,7 +224,10 @@ async fn a_scheduled_backup_a_restart_cut_short_runs_again_once() -> TestResult 
     assert_eq!(acme.setting("nextBackupAt").await?, next);
     assert_eq!(acme.setting("retryBackupAt").await?, Value::Null);
 
-    // Cut short again, it waits for the schedule.
+    // Cut short again, before its manifest was written: it waits for the schedule.
+    let name = acme.run(retry).await?.name.ok_or("a name")?;
+    acme.storage
+        .remove(&format!("oneuptime/{name}/manifest.json"));
     stop(retry).await?;
     acme.tick().await?;
     let error = acme.run(retry).await?.error().to_string();

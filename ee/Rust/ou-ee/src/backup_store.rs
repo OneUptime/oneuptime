@@ -10,7 +10,7 @@ use crate::backup_engine::{
     BACKUP_RETRY_DELAY_SECS, BACKUP_STALE_RUN_SECS,
 };
 use crate::backup_recorder::RunIdentity;
-use crate::backup_runner::{sentence, BackupRunner};
+use crate::backup_runner::{clean_up_failed, fields, BackupRunner, InterruptedBackup};
 use crate::backup_storage::BackupStorage;
 use crate::instance_health::{HealthCheck, HealthNotification, HealthNotifier};
 use crate::pg_governance::PgGovernanceStore;
@@ -30,6 +30,10 @@ pub const BACKUP_CANCELLED_BEFORE_START_MESSAGE: &str =
 
 /// Marks, in a scheduled backup's `runnerState`, the retry of one a restart cut short.
 pub const SCHEDULED_RETRY_STATE_KEY: &str = "isScheduledRetry";
+
+/// Marks, in the `runnerState` of a failed backup, that its worker stopped and the destination
+/// did not say whether it was finished: every tick asks again until it does.
+pub(crate) const UNKNOWN_OUTCOME_STATE_KEY: &str = "isOutcomeUnknown";
 
 /// How long the master admins are told nothing more of backups that keep failing
 /// (`BACKUP_FAILURE_NOTIFICATION_INTERVAL_IN_HOURS`): an hourly schedule against a broken bucket
@@ -301,13 +305,17 @@ impl PgGovernanceStore {
     /// heartbeat for three minutes - but `current`, the one this worker runs: failed, with what
     /// a backup had written deleted, what a restore had set up undone as far as it can be, and
     /// a scheduled backup a restart cut short run again ten minutes later, once (Node's
-    /// `recoverStaleRuns`). Returns how many.
+    /// `recoverStaleRuns`). A backup that was finished by then is no failure: it is kept, and its
+    /// row says so. Returns how many failed, and how many were such finished backups.
     pub async fn recover_stale_backup_runs(
         &self,
         current: Option<Uuid>,
         is_backups_active: bool,
         now: DateTime<Utc>,
-    ) -> Result<u64, sqlx::Error> {
+    ) -> Result<(u64, u64), sqlx::Error> {
+        let env = self.backup_env();
+        let runner = BackupRunner::new(self, &env);
+        let mut finished = self.ask_again_about_backups(&runner).await?;
         let stale: Vec<StaleRun> = sqlx::query_as(
             r#"SELECT _id, kind, trigger, name, "startedAt", location, "destinationType",
                       "destinationFingerprint", "runnerState", steps
@@ -319,37 +327,43 @@ impl PgGovernanceStore {
         .bind(now - ChronoDuration::seconds(BACKUP_STALE_RUN_SECS))
         .fetch_all(self.pool())
         .await?;
-        let env = self.backup_env();
-        let runner = BackupRunner::new(self, &env);
         let mut recovered = 0;
         for run in stale {
             let state = run.runner_state.as_ref();
             let mut runner_state = state.cloned();
-            let cleaned = match run.kind.as_str() {
+            let mut message = match run.kind.as_str() {
                 "restore" => {
                     let read_from = run.destination_fingerprint.as_deref();
-                    Box::pin(runner.recover_interrupted_restore(state, read_from)).await
+                    let undone = Box::pin(runner.recover_interrupted_restore(state, read_from));
+                    undone.await.unwrap_or_else(clean_up_failed)
                 }
                 "drill" => {
                     let (cleaned, state) = Box::pin(runner.recover_interrupted_drill(state)).await;
                     runner_state = Some(json!(state));
-                    cleaned
+                    cleaned.unwrap_or_else(clean_up_failed)
                 }
                 _ => {
-                    let deleted = runner.delete_interrupted_backup(
+                    let settled = runner.settle_interrupted_backup(
+                        run.id,
                         run.name.as_deref(),
                         run.destination_fingerprint.as_deref(),
                         run.destination_type.as_deref(),
                     );
-                    deleted.await
+                    match settled.await? {
+                        InterruptedBackup::Finished => {
+                            finished += 1;
+                            continue;
+                        }
+                        InterruptedBackup::Stopped(message) => message,
+                        InterruptedBackup::Unknown(message) => {
+                            let mut marked = fields(json!(state));
+                            marked.insert(UNKNOWN_OUTCOME_STATE_KEY.to_string(), json!(true));
+                            runner_state = Some(Value::Object(marked));
+                            message
+                        }
+                    }
                 }
             };
-            let mut message = cleaned.unwrap_or_else(|err| {
-                format!(
-                    "OneUptime stopped while this ran, and cleaning up after it failed: {}",
-                    sentence(err)
-                )
-            });
             if run.kind == "backup" {
                 let retry = self
                     .retry_interrupted_backup(&run.trigger, state, is_backups_active, now)
@@ -381,7 +395,51 @@ impl PgGovernanceStore {
                 recovered += 1;
             }
         }
-        Ok(recovered)
+        if finished > 0 {
+            // As after any backup that succeeded: the next failure is told at once.
+            self.clear_backup_failure().await?;
+        }
+        Ok((recovered, finished))
+    }
+
+    /// Asks again about the backups whose worker stopped while the destination did not say
+    /// whether they were finished. They are failed already, and the master admins were told.
+    /// Returns how many were finished after all.
+    async fn ask_again_about_backups(&self, runner: &BackupRunner<'_>) -> Result<u64, sqlx::Error> {
+        type Asked = (Uuid, Option<String>, Option<String>, Option<String>);
+        let asked: Vec<Asked> = sqlx::query_as(
+            r#"SELECT _id, name, "destinationFingerprint", "destinationType" FROM "BackupRun"
+               WHERE status = 'failed' AND "deletedAt" IS NULL AND ("runnerState" -> $1) = 'true'"#,
+        )
+        .bind(UNKNOWN_OUTCOME_STATE_KEY)
+        .fetch_all(self.pool())
+        .await?;
+        let mut finished = 0;
+        for (id, name, fingerprint, destination_type) in asked {
+            let settled = runner.settle_interrupted_backup(
+                id,
+                name.as_deref(),
+                fingerprint.as_deref(),
+                destination_type.as_deref(),
+            );
+            match settled.await? {
+                InterruptedBackup::Finished => finished += 1,
+                InterruptedBackup::Stopped(message) => {
+                    sqlx::query(
+                        r#"UPDATE "BackupRun"
+                           SET error = $2, "runnerState" = "runnerState" - $3, "updatedAt" = NOW()
+                           WHERE _id = $1"#,
+                    )
+                    .bind(id)
+                    .bind(message)
+                    .bind(UNKNOWN_OUTCOME_STATE_KEY)
+                    .execute(self.pool())
+                    .await?;
+                }
+                InterruptedBackup::Unknown(_) => {}
+            }
+        }
+        Ok(finished)
     }
 
     /// A scheduled backup a restart cut short runs again, once, about ten minutes later (Node's
