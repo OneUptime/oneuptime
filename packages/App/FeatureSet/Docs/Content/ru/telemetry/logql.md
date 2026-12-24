@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## Что поддерживается в LogQL
 
-- **Запросы журналов**: селекторы потоков с `=`, `!=`, `=~` и `!~`; фильтры строк `|=`, `!=`, `|~` и `!~`, с `or`; парсеры `json` и `logfmt`; фильтры меток по тексту, числам, длительностям и размерам, с `and`, `or` и `__error__`; `line_format` с `{{.label}}`; `drop`, `keep` и `decolorize`.
+- **Запросы журналов**: селекторы потоков с `=`, `!=`, `=~` и `!~`; фильтры строк `|=`, `!=`, `|~` и `!~`, с `or`; парсеры `json` и `logfmt`; фильтры меток по тексту, числам, длительностям и размерам, с `and`, `or` и `__error__`; `line_format` с `{{.label}}` и `{{__line__}}`; `drop`, `keep` и `decolorize`.
 - **Запросы метрик**: `count_over_time`, `rate`, `bytes_over_time`, `bytes_rate` и `absent_over_time`; по метке, взятой через `unwrap` (с `duration()` или `bytes()`), — `rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time` и `quantile_over_time`; и `offset`.
 - **Вокруг них**: `sum`, `avg`, `min`, `max`, `count`, `stddev`, `stdvar`, `topk` и `bottomk`, с `by` или `without`; арифметика, сравнения (с `bool`), `and`, `or` и `unless`, с `on`, `ignoring`, `group_left` и `group_right`; `sort`, `sort_desc`, `label_replace` и `vector()`.
 
-Парсеры `pattern`, `regexp` и `unpack`, `label_format`, `json` с именованными полями, фильтры `ip()` и шаблоны `line_format` сложнее `{{.label}}` пока недоступны. Запрос, который использует что-то из этого, отклоняется с сообщением, где это названо.
+Парсеры `pattern`, `regexp` и `unpack`, `label_format`, `json` и `logfmt` с именованными полями или флагами, `drop` и `keep` со значением, фильтры `ip()` и шаблоны `line_format` сложнее `{{.label}}` и `{{__line__}}` пока недоступны. Запрос, который использует что-то из этого, отклоняется с сообщением, где это названо.
 
 ## API
 

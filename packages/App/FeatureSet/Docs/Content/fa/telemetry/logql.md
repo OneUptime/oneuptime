@@ -90,11 +90,11 @@ sum by (service_name) (rate({detected_level="error"} [5m]))
 
 ## LogQL چه چیزهایی را پوشش می‌دهد
 
-- **کوئری‌های لاگ**: انتخابگرهای استریم با `=`، `!=`، `=~` و `!~`؛ فیلترهای خط `|=`، `!=`، `|~` و `!~`، با `or`؛ پارسرهای `json` و `logfmt`؛ فیلترهای برچسب روی متن، عدد، مدت و اندازه، با `and`، `or` و `__error__`؛ `line_format` با `{{.label}}`؛ `drop`، `keep` و `decolorize`.
+- **کوئری‌های لاگ**: انتخابگرهای استریم با `=`، `!=`، `=~` و `!~`؛ فیلترهای خط `|=`، `!=`، `|~` و `!~`، با `or`؛ پارسرهای `json` و `logfmt`؛ فیلترهای برچسب روی متن، عدد، مدت و اندازه، با `and`، `or` و `__error__`؛ `line_format` با `{{.label}}` و `{{__line__}}`؛ `drop`، `keep` و `decolorize`.
 - **کوئری‌های متریک**: `count_over_time`، `rate`، `bytes_over_time`، `bytes_rate` و `absent_over_time`؛ روی برچسبی که با `unwrap` (با `duration()` یا `bytes()`) گرفته شده، `rate`، `sum_over_time`، `avg_over_time`، `min_over_time`، `max_over_time`، `first_over_time`، `last_over_time`، `stddev_over_time`، `stdvar_over_time` و `quantile_over_time`؛ و `offset`.
 - **پیرامون آن‌ها**: `sum`، `avg`، `min`، `max`، `count`، `stddev`، `stdvar`، `topk` و `bottomk`، با `by` یا `without`؛ عملیات حسابی، مقایسه‌ها (با `bool`)، `and`، `or` و `unless`، با `on`، `ignoring`، `group_left` و `group_right`؛ `sort`، `sort_desc`، `label_replace` و `vector()`.
 
-پارسرهای `pattern`، `regexp` و `unpack`، `label_format`، `json` با فیلدهای نام‌دار، فیلترهای `ip()` و قالب‌های `line_format` فراتر از `{{.label}}` هنوز در دسترس نیستند. کوئری‌ای که یکی از آن‌ها را به کار ببرد، با پیامی که نامش را می‌برد رد می‌شود.
+پارسرهای `pattern`، `regexp` و `unpack`، `label_format`، `json` و `logfmt` با فیلدهای نام‌دار یا فلگ، `drop` و `keep` با مقدار، فیلترهای `ip()` و قالب‌های `line_format` فراتر از `{{.label}}` و `{{__line__}}` هنوز در دسترس نیستند. کوئری‌ای که یکی از آن‌ها را به کار ببرد، با پیامی که نامش را می‌برد رد می‌شود.
 
 ## API
 

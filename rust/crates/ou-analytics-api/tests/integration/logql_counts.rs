@@ -377,6 +377,66 @@ async fn the_most_active_of_many_users_is_found() -> TestResult {
     Ok(())
 }
 
+/// As in Loki, an answer of more than 500 series is refused, at one time and over a range. An
+/// answer that is worked out from more of them is not.
+#[tokio::test]
+async fn a_metric_query_answers_500_series_at_most() -> TestResult {
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    // Two logs of each of 501 users, a minute apart.
+    let logs = [
+        "intDiv(number, 501) * 60000 + number % 501 * 10",
+        "map('app', 'shop', 'user_id', toString(number % 501))",
+        "9",
+        "'a line'",
+    ];
+    add_logs(&clickhouse, 1_002, logs).await?;
+    let router = router(&clickhouse);
+    let now = OPENED_MS + 2 * MINUTE_MS;
+    let refusal = "maximum of series (500) reached for a single query. Aggregate it, such as sum \
+                   by (level) (...), or ask for the largest, such as topk(10, ...).\n";
+
+    let per_user = r#"sum by (user_id) (count_over_time({app="shop"}[1h]))"#;
+    for query in [
+        r#"count_over_time({app="shop"}[1h])"#,
+        r#"count_over_time({app="shop"} | line_format "{{.user_id}}" |~ "." [1h])"#,
+        per_user,
+    ] {
+        for times in [at(now), range(now, now + 10 * MINUTE_MS, MINUTE_MS)] {
+            let (status, answer) = ask(&router, query, times).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {answer:.200}");
+            assert_eq!(answer, refusal, "{query}");
+        }
+    }
+    for (query, count) in [
+        (
+            r#"count_over_time({app="shop", user_id!="500"}[1h])"#.to_string(),
+            500,
+        ),
+        (format!("count({per_user})"), 1),
+        (format!("{per_user} > 2"), 0),
+    ] {
+        for times in [at(now), range(now, now + 10 * MINUTE_MS, MINUTE_MS)] {
+            let found = series(&router, &query, times).await?;
+            assert_eq!(found.len(), count, "{query}");
+        }
+    }
+    let found = series(&router, &format!("topk(500, {per_user})"), at(now)).await?;
+    assert_eq!(found.len(), 500);
+
+    // Over a range the series of all its steps count: here 250 of one, and 251 of the next.
+    let query = r#"sum by (user_id) (count_over_time({app="shop"}[2510ms]))"#;
+    let steps = [OPENED_MS + 2_495, OPENED_MS + 5_005];
+    for (step, count) in steps.into_iter().zip([250, 251]) {
+        assert_eq!(series(&router, query, at(step)).await?.len(), count);
+    }
+    let (status, answer) = ask(&router, query, range(steps[0], steps[1], 2_510)).await?;
+    assert_eq!(
+        (status, answer.as_str()),
+        (StatusCode::BAD_REQUEST, refusal)
+    );
+    Ok(())
+}
+
 /// A count of more label sets than the server reads, or over more lines, is refused with what to
 /// change, at one time and over a range: a part of the answer is a wrong answer.
 #[tokio::test]
