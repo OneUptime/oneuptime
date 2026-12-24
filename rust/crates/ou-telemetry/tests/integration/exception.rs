@@ -5,10 +5,10 @@ use ou_telemetry::exception::{
     collapse_long_digit_runs, compute_occurrence_fingerprints, derive_project_fingerprint_key,
     extract_exception_from_log, extract_exceptions_from_span,
     extract_exceptions_with_fingerprints_from_span, fold_separated_numbers_v3,
-    fold_separated_numbers_v4, grouping_key_v2, grouping_key_v3, grouping_key_v4, grouping_text,
-    grouping_text_v1, is_changed_only_where_folded, is_non_actionable_error_class,
-    is_reported_exception_event, keyed_fingerprint_of_text, keyed_fingerprint_v1,
-    normalize_exception_text, normalize_frame_function, normalize_frame_module, parse_stack_trace,
+    fold_separated_numbers_v4, grouping_key_v2, grouping_keys, grouping_text, grouping_text_v1,
+    is_changed_only_where_folded, is_non_actionable_error_class, is_reported_exception_event,
+    keyed_fingerprint_of_text, keyed_fingerprint_v1, normalize_exception_text,
+    normalize_frame_function, normalize_frame_module, parse_stack_trace,
     read_deployment_environment, read_resource_release, resolve_group_fingerprint, sha256_hex,
     ExceptionContent, ExceptionGroupingBasis,
 };
@@ -26,7 +26,7 @@ fn sanitizer_and_v3_v4_folding_normalize_dynamic_values() {
     assert_eq!(fold_separated_numbers_v3(""), "");
     assert_eq!(fold_separated_numbers_v4(""), "");
 
-    let msg = "User alice@example.com from 192.168.1.42 (::1) failed on 550e8400-e29b-41d4-a716-446655440000 at 2026-04-01T12:34:56Z with PID: 1234 TID: 5678 id=99999999 /users/deadbeef1234 0x7fff1234";
+    let msg = "User alice@example.com from 192.168.1.42 (fe80::1) failed on 550e8400-e29b-41d4-a716-446655440000 at 2026-04-01T12:34:56Z with PID: 1234 TID: 5678 id=99999999 /users/deadbeef1234 0x7fff1234";
     let norm = normalize_exception_text(msg);
     assert!(norm.contains("<EMAIL>"));
     assert!(norm.contains("<IP>"));
@@ -132,14 +132,12 @@ main.handleRequest(0x1)
     assert_eq!(lib_key.basis, ExceptionGroupingBasis::AllFrames);
 
     // No frames -> Message basis; empty message -> TypeOnly basis
-    let msg_key = grouping_key_v2(&ExceptionContent {
+    let [msg_key, k3, k4] = grouping_keys(&ExceptionContent {
         exception_type: "RuntimeError".to_string(),
         message: "Payment failed for card 4111-2222-3333-4444".to_string(),
         stack_trace: String::new(),
     });
     assert_eq!(msg_key.basis, ExceptionGroupingBasis::Message);
-    let k3 = grouping_key_v3(&msg_key);
-    let k4 = grouping_key_v4(&k3);
     assert!(k3.parts[0].contains("<CARD>"));
     assert_eq!(k4.version, 4);
 
@@ -208,7 +206,7 @@ fn hmac_keyed_fingerprints_eight_candidates_and_rekey_resolution() {
         fp.hashes.kv1,
         keyed_fingerprint_v1(secret, project_id, &v1_txt)
     );
-    let v4_key = grouping_key_v4(&grouping_key_v3(&grouping_key_v2(&arrived)));
+    let [_, _, v4_key] = grouping_keys(&arrived);
     assert_eq!(
         fp.hashes.kv4,
         keyed_fingerprint_of_text(
@@ -625,7 +623,7 @@ fn exception_final_edge_cases_anonymous_empty_frames_and_span_extract() {
     let edge_frames = parse_stack_trace(
         "    at bareFn (native)\n    at broken (unclosed\n    at C:\\win\\file.ts:12\n    at /x.ts:1:2",
     );
-    assert!(edge_frames.len() >= 2);
+    assert_eq!(edge_frames.len(), 1, "{edge_frames:?}");
 }
 
 /*

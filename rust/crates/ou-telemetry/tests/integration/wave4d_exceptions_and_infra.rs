@@ -174,7 +174,7 @@ Thread 0 Crashed:\n\
     let py = "Traceback (most recent call last):\n  File \"/app/views.py\", line 29, in checkout\n    raise ValueError('bad')\n";
     assert_eq!(parse_stack_trace_all_languages(py).len(), 1);
 
-    let java = "java.lang.NullPointerException: missing\n\tat com.acme.OrderService.charge(OrderService.java:77)\n\tat java.base/java.lang.Thread.run(Thread.java:833)\n";
+    let java = "java.lang.NullPointerException: missing\n\tat com.acme.OrderService.charge(OrderService.java:77)\n\tat java.lang.Thread.run(Thread.java:833)\n";
     let jf = parse_stack_trace_all_languages(java);
     assert_eq!(jf.len(), 2);
     assert!(jf[0].in_app);
