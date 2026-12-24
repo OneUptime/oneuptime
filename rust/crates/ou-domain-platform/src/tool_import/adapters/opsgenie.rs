@@ -358,6 +358,7 @@ fn to_rotation(
         },
         name,
         starts_at,
+        first_hand_off_at: None,
         interval_type: interval_type.to_string(),
         interval_count: length,
         restriction: to_restriction(field(raw, "timeRestriction")),

@@ -356,6 +356,7 @@ fn to_rotation(
         },
         name,
         starts_at,
+        first_hand_off_at: None,
         interval_type: turn.interval_type.to_string(),
         interval_count: turn.interval_count,
         restriction: to_restriction(as_array(field(layer, "restrictions"))),
