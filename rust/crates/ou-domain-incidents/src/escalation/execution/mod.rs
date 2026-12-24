@@ -740,7 +740,7 @@ impl EscalationEngine {
         if cur_log.execute_next_escalation_rule_in_minutes <= 0 {
             cur_log.execute_next_escalation_rule_in_minutes = paging::level_wait(&cur_log, &rule);
         }
-        cur_log.status_message = format!("Executed level '{}'.", rule.name);
+        cur_log.status_message = paging::level_paged_message(&cur_log, &rule);
         self.oncall_store
             .write_run_progress(&cur_log, &cur_log.place())
             .await?;

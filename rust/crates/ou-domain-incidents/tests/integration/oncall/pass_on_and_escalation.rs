@@ -917,7 +917,7 @@ async fn a_test_page_walks_the_levels_once_and_never_waits_for_hours() -> TestRe
         .post(
             "/on-call-test-page/page-policy",
             Who::Admin,
-            json!({ "onCallDutyPolicyId": POLICY }),
+            json!({ "onCallDutyPolicyId": POLICY, "walksEscalation": true }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{sent}");
@@ -935,6 +935,97 @@ async fn a_test_page_walks_the_levels_once_and_never_waits_for_hours() -> TestRe
         run.status_message,
         "Test ended: it went through every escalation level and nobody acknowledged it."
     );
+    Ok(())
+}
+
+/// Sends the test that `path` starts, with `body` and whether it goes through every level, and
+/// answers its run. A policy is tested once in five minutes: not so here.
+async fn test_run(
+    w: &World,
+    (path, body): (&str, &Value),
+    walks_escalation: bool,
+) -> Result<ExecutionLogRecord, Box<dyn std::error::Error>> {
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    w.state
+        .set_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>, cache);
+    let mut body = body.clone();
+    body["walksEscalation"] = json!(walks_escalation);
+    let (status, sent) = w.post(path, Who::Admin, body).await?;
+    assert_eq!(status, StatusCode::OK, "{path}: {sent}");
+    let run = sent["executionLogId"]
+        .as_str()
+        .or(sent["runs"][0]["executionLogId"].as_str());
+    w.run(run.ok_or("no run")?).await
+}
+
+async fn a_test_of_the_first_level_pages_no_other_level() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.drill_monitor(&[POLICY]).await?;
+    let policy_test = json!({ "onCallDutyPolicyId": POLICY });
+    let drill = json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY });
+    for test in [
+        ("/on-call-test-page/page-policy", &policy_test),
+        ("/on-call-test-page/fire-drill/start", &drill),
+    ] {
+        // Nobody is on the first level: the test ends, and says so.
+        let before = w.dispatcher.sent().len();
+        let run = test_run(&w, test, false).await?;
+        assert_eq!(
+            (run.status, run.status_message.as_str()),
+            (
+                OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified,
+                "Test ended: the first escalation level reached nobody. Each person's line says why."
+            ),
+            "{test:?}"
+        );
+        assert_eq!(w.dispatcher.sent().len(), before, "{test:?}");
+
+        // One of every level goes on to the second, as a page does.
+        let run = test_run(&w, test, true).await?;
+        assert_eq!(run.status, OnCallDutyPolicyStatus::Executing, "{test:?}");
+        assert_eq!(
+            run.last_executed_escalation_rule_id.as_deref(),
+            Some(RULE_2)
+        );
+        assert_eq!(w.dispatcher.sent().len(), before + 1, "{test:?}");
+    }
+    Ok(())
+}
+
+async fn a_test_of_the_first_level_waits_there_for_its_answer() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 1, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 1, &[THIRD]).await?;
+    let test = json!({ "onCallDutyPolicyId": POLICY });
+    let run = test_run(&w, ("/on-call-test-page/page-policy", &test), false).await?;
+
+    w.clock.advance(Duration::minutes(5));
+    let left = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert!(!left.claimed);
+    let result = format!("/on-call-test-page/result/{}", run.id);
+    let (_, waiting) = w.get(&result, Who::Admin).await?;
+    assert_eq!(waiting["status"], "Paging", "{waiting}");
+    assert_eq!(
+        waiting["statusMessage"],
+        "Test page sent to the first escalation level. Waiting for somebody to acknowledge it."
+    );
+
+    let message = first_message(&w, &run.id, MEMBER).await?.id;
+    let acknowledge = format!("/on-call-test-page/acknowledge/{message}");
+    let (status, answer) = w.post(&acknowledge, Who::Member, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, answered) = w.get(&result, Who::Admin).await?;
+    assert_eq!(answered["status"], "Acknowledged", "{answered}");
+    assert_eq!(answered["acknowledgedAfterSeconds"], 300);
+    assert_eq!(w.dispatcher.sent().len(), 1);
     Ok(())
 }
 
@@ -1232,6 +1323,8 @@ ou_domain_incidents::twin_tests!(
     everybody_passing_it_on_ends_the_run_saying_so,
     a_level_whose_pages_could_not_go_out_is_passed_at_once,
     a_test_page_walks_the_levels_once_and_never_waits_for_hours,
+    a_test_of_the_first_level_pages_no_other_level,
+    a_test_of_the_first_level_waits_there_for_its_answer,
     a_test_page_is_never_held_for_a_schedule_s_off_hours,
     a_page_merges_only_into_another_run_s_open_page_and_never_a_test_s,
     a_page_still_starting_stands_for_another_run_s,
