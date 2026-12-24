@@ -1,0 +1,443 @@
+//! Which certificates are taken: the four people make themselves (#17370) and all the others
+//! Node was measured with.
+
+use crate::{client, reach, serving, taking_any, told_reason, trusting, TestResult};
+use ou_tls::testing::{Certificate, Digest, Key, Speaks, TestError, UsedBy, Valid, Wanted, HOST};
+use ou_tls::{Check, Options};
+use tokio::net::TcpStream;
+
+const TAKEN: &str = "TLS_AES_256_GCM_SHA384";
+const FIRST_UNVERIFIED: &str =
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE: unable to verify the first certificate";
+const SELF_SIGNED: &str = "DEPTH_ZERO_SELF_SIGNED_CERT: self-signed certificate";
+const ISSUER_UNKNOWN: &str =
+    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY: unable to get local issuer certificate";
+const SELF_SIGNED_IN_CHAIN: &str =
+    "SELF_SIGNED_CERT_IN_CHAIN: self-signed certificate in certificate chain";
+const EXPIRED: &str = "CERT_HAS_EXPIRED: certificate has expired";
+const NOT_YET: &str =
+    "CERT_NOT_YET_VALID: certificate is not yet valid or the system clock is incorrect";
+const WEAK_KEY: &str = "UNSPECIFIED: EE certificate key too weak";
+const NO_CERTIFICATE: &str = "TLS failed: the server showed no certificate";
+const PURPOSE: &str = "INVALID_PURPOSE: unsuitable certificate purpose";
+/// The extension `nameConstraints`.
+const MAY_SIGN_FOR: &str = "2.5.29.30";
+
+/// A server's certificate, the authority a client is given for it, and what Node said of it (its
+/// advice on running Node.js left out): to a client that trusts that authority, and to one that
+/// trusts another.
+struct Row {
+    name: &'static str,
+    server: Certificate,
+    authority: Certificate,
+    trusted: &'static str,
+    unknown: &'static str,
+}
+
+fn row(
+    name: &'static str,
+    server: Certificate,
+    authority: &Certificate,
+    trusted: &'static str,
+    unknown: &'static str,
+) -> Row {
+    Row {
+        name,
+        server,
+        authority: authority.clone(),
+        trusted,
+        unknown,
+    }
+}
+
+/// What Node was measured with.
+fn rows() -> Result<Vec<Row>, TestError> {
+    let good = Wanted::default();
+    let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+    let small_root = Certificate::self_signed(Wanted {
+        key: Key::Rsa1024,
+        ..Wanted::authority("Small Root")
+    })?;
+    let old_root = Certificate::self_signed(Wanted {
+        version_1: true,
+        ..Wanted::authority("Old Root")
+    })?;
+    let no_authority = Certificate::self_signed(Wanted {
+        authority: Some(false),
+        ..Wanted::authority("Not an authority")
+    })?;
+    let between = root.sign(Wanted::authority("Lab Intermediate"))?;
+    let chained = between.sign(good)?;
+
+    let of_root = |name, wanted, trusted, unknown| -> Result<Row, TestError> {
+        Ok(row(name, root.sign(wanted)?, &root, trusted, unknown))
+    };
+    let of_itself = |name, wanted, trusted, unknown| -> Result<Row, TestError> {
+        let server = Certificate::self_signed(wanted)?;
+        Ok(row(name, server.clone(), &server, trusted, unknown))
+    };
+    Ok(vec![
+        of_root("a good one", good, TAKEN, FIRST_UNVERIFIED)?,
+        of_root(
+            "a key on P-256",
+            Wanted {
+                key: Key::Ec,
+                ..good
+            },
+            TAKEN,
+            FIRST_UNVERIFIED,
+        )?,
+        // The four of #17370.
+        of_itself(
+            "signed by itself, as openssl req -x509 makes it",
+            Wanted::plain_self_signed(),
+            TAKEN,
+            SELF_SIGNED,
+        )?,
+        of_root("version 1", Wanted::version_1(), TAKEN, FIRST_UNVERIFIED)?,
+        of_root(
+            "its name in the Common Name alone",
+            Wanted::common_name_only(),
+            TAKEN,
+            FIRST_UNVERIFIED,
+        )?,
+        of_itself(
+            "signed by itself, with subjectAltName",
+            Wanted {
+                authority: Some(true),
+                ..good
+            },
+            TAKEN,
+            SELF_SIGNED,
+        )?,
+        of_itself(
+            "signed by itself and no authority",
+            good,
+            TAKEN,
+            SELF_SIGNED,
+        )?,
+        of_itself(
+            "signed by itself, version 1",
+            Wanted::version_1(),
+            TAKEN,
+            SELF_SIGNED,
+        )?,
+        row(
+            "under an authority of version 1",
+            old_root.sign(good)?,
+            &old_root,
+            TAKEN,
+            FIRST_UNVERIFIED,
+        ),
+        row(
+            "sent with the one between",
+            chained.clone().sent_with(&between),
+            &root,
+            TAKEN,
+            ISSUER_UNKNOWN,
+        ),
+        row(
+            "sent with its authority",
+            root.sign(good)?.sent_with(&root),
+            &root,
+            TAKEN,
+            SELF_SIGNED_IN_CHAIN,
+        ),
+        // What stays refused.
+        row(
+            "sent without the one between",
+            chained,
+            &root,
+            FIRST_UNVERIFIED,
+            FIRST_UNVERIFIED,
+        ),
+        of_root(
+            "another name",
+            Wanted {
+                names: &["other.example.com"],
+                ..good
+            },
+            "ERR_TLS_CERT_ALTNAME_INVALID: Hostname/IP does not match certificate's altnames: \
+             Host: tls.example.com. is not in the cert's altnames: DNS:other.example.com",
+            FIRST_UNVERIFIED,
+        )?,
+        of_root(
+            "another Common Name",
+            Wanted {
+                common_name: "other.example.com",
+                ..Wanted::common_name_only()
+            },
+            "ERR_TLS_CERT_ALTNAME_INVALID: Hostname/IP does not match certificate's altnames: \
+             Host: tls.example.com. is not cert's CN: other.example.com",
+            FIRST_UNVERIFIED,
+        )?,
+        of_root(
+            "expired",
+            Wanted {
+                valid: Valid::Expired,
+                ..good
+            },
+            EXPIRED,
+            EXPIRED,
+        )?,
+        of_root(
+            "not yet valid",
+            Wanted {
+                valid: Valid::NotYet,
+                ..good
+            },
+            NOT_YET,
+            NOT_YET,
+        )?,
+        of_itself(
+            "signed by itself and expired",
+            Wanted {
+                valid: Valid::Expired,
+                ..Wanted::plain_self_signed()
+            },
+            EXPIRED,
+            EXPIRED,
+        )?,
+        of_root(
+            "for clients",
+            Wanted {
+                used_by: UsedBy::Clients,
+                ..good
+            },
+            PURPOSE,
+            FIRST_UNVERIFIED,
+        )?,
+        row(
+            "under one that is no authority",
+            no_authority.sign(good)?,
+            &no_authority,
+            PURPOSE,
+            FIRST_UNVERIFIED,
+        ),
+        of_root(
+            "a key of 1024 bits",
+            Wanted {
+                key: Key::Rsa1024,
+                ..good
+            },
+            WEAK_KEY,
+            // Node named the unknown issuer. OpenSSL 4 holds on to what it found first.
+            WEAK_KEY,
+        )?,
+        row(
+            "under an authority with a key of 1024 bits",
+            small_root.sign(good)?,
+            &small_root,
+            "UNSPECIFIED: CA certificate key too weak",
+            FIRST_UNVERIFIED,
+        ),
+        of_root(
+            "signed with SHA-1",
+            Wanted {
+                signed_with: Digest::Sha1,
+                ..good
+            },
+            "UNSPECIFIED: CA signature digest algorithm too weak",
+            FIRST_UNVERIFIED,
+        )?,
+        of_root(
+            "signed with MD5",
+            Wanted {
+                signed_with: Digest::Md5,
+                ..good
+            },
+            "UNSPECIFIED: CA signature digest algorithm too weak",
+            FIRST_UNVERIFIED,
+        )?,
+    ])
+}
+
+#[tokio::test]
+async fn certificates_are_taken_and_refused_as_node_did() -> TestResult {
+    let other = Certificate::self_signed(Wanted::authority("Other Root"))?;
+    let mut wrong = Vec::new();
+    for row in rows()? {
+        let server = serving(Speaks::Anything, &row.server).await?;
+        for (trusts, authority, expected) in [
+            ("its authority", &row.authority, row.trusted),
+            ("another", &other, row.unknown),
+        ] {
+            let came = reach(&server, &trusting(authority)?, HOST).await?;
+            if came != expected {
+                wrong.push(format!(
+                    "{}, trusting {trusts}: {came}, not {expected}",
+                    row.name
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Where no certificate is checked, none is refused for its form (point 2 of #17370), and the
+/// connection says what a check would have found.
+#[tokio::test]
+async fn without_a_check_every_certificate_is_taken() -> TestResult {
+    let other = Certificate::self_signed(Wanted::authority("Other Root"))?;
+    let client = taking_any(&other)?;
+    let mut wrong = Vec::new();
+    for row in rows()? {
+        let server = serving(Speaks::Anything, &row.server).await?;
+        let stream = TcpStream::connect(server.address).await?;
+        let came = match client.connect(HOST, stream).await {
+            Ok(stream) => stream.problem().map(told_reason).unwrap_or_default(),
+            Err(error) => format!("refused: {error}"),
+        };
+        if came != row.unknown {
+            wrong.push(format!("{}: {came}, not {}", row.name, row.unknown));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// The check of a connection that skips it says nothing of a certificate it would have taken.
+#[tokio::test]
+async fn a_good_certificate_has_no_problem() -> TestResult {
+    let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+    let server = serving(Speaks::Tls13, &root.sign(Wanted::default())?).await?;
+    let client = taking_any(&root)?;
+    let stream = TcpStream::connect(server.address).await?;
+    assert_eq!(client.connect(HOST, stream).await?.problem(), None);
+    let stream = TcpStream::connect(server.address).await?;
+    let elsewhere = client.connect("other.example.com", stream).await?;
+    assert_eq!(
+        elsewhere.problem().map(told_reason).unwrap_or_default(),
+        "ERR_TLS_CERT_ALTNAME_INVALID: Hostname/IP does not match certificate's altnames: Host: \
+         other.example.com. is not in the cert's altnames: DNS:tls.example.com, IP \
+         Address:127.0.0.1",
+    );
+    let stream = TcpStream::connect(server.address).await?;
+    let nowhere = client.connect("a b", stream).await?;
+    let problem = nowhere.problem().map(told_reason).unwrap_or_default();
+    assert!(problem.contains("no certificate can name"), "{problem}");
+    Ok(())
+}
+
+/// Someone who lists the ciphers of a client may allow one that goes without a certificate. That
+/// does not make a server without one good.
+#[tokio::test]
+async fn a_server_without_a_certificate_is_refused() -> TestResult {
+    const ANONYMOUS: &str = "ADH-AES256-GCM-SHA384";
+    let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+    let server = serving(Speaks::Tls12(ANONYMOUS), &root.sign(Wanted::default())?).await?;
+    let asking = |check| {
+        let options = Options {
+            check,
+            ciphers: Some(format!("{ANONYMOUS}:@SECLEVEL=0")),
+            ..Options::default()
+        };
+        client(&root, options)
+    };
+    for check in [Check::Required, Check::ChainOnly] {
+        let came = reach(&server, &asking(check)?, HOST).await?;
+        assert_eq!(came, NO_CERTIFICATE, "{check:?}");
+    }
+    let stream = TcpStream::connect(server.address).await?;
+    let stream = asking(Check::Skipped)?.connect(HOST, stream).await?;
+    assert_eq!(stream.session().cipher(), Some(ANONYMOUS));
+    assert_eq!(
+        stream.problem().map(told_reason).unwrap_or_default(),
+        NO_CERTIFICATE
+    );
+    assert!(stream.session().certificates().is_empty());
+    Ok(())
+}
+
+/// More than Node took: any certificate in the list is trusted for itself, whoever signed it,
+/// as long as its dates are right.
+#[tokio::test]
+async fn a_certificate_in_the_list_is_trusted_for_itself() -> TestResult {
+    let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+    let between = root.sign(Wanted::authority("Lab Intermediate"))?;
+    let own = between.sign(Wanted::default())?;
+    let server = serving(Speaks::Tls13, &own).await?;
+    assert_eq!(reach(&server, &trusting(&between)?, HOST).await?, TAKEN);
+    assert_eq!(reach(&server, &trusting(&own)?, HOST).await?, TAKEN);
+
+    let expired = between.sign(Wanted {
+        valid: Valid::Expired,
+        ..Wanted::default()
+    })?;
+    let server = serving(Speaks::Tls13, &expired).await?;
+    assert_eq!(reach(&server, &trusting(&expired)?, HOST).await?, EXPIRED);
+    Ok(())
+}
+
+/// OpenSSL compares the names an authority may sign for after it has said yes to the chain. That
+/// late a no still counts.
+#[tokio::test]
+async fn an_authority_signs_only_for_the_names_it_may() -> TestResult {
+    // One DNS name that is permitted.
+    const THIS_ONE: &[(&str, &[u8])] =
+        &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x82\x0bexample.com")];
+    const ANOTHER: &[(&str, &[u8])] =
+        &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x82\x0bexample.org")];
+    for (extensions, expected) in [
+        (THIS_ONE, TAKEN),
+        (ANOTHER, "UNSPECIFIED: permitted subtree violation"),
+    ] {
+        let root = Certificate::self_signed(Wanted {
+            extensions,
+            ..Wanted::authority("Lab Root")
+        })?;
+        let named = Wanted {
+            names: &[HOST],
+            ..Wanted::default()
+        };
+        let server = serving(Speaks::Tls13, &root.sign(named)?).await?;
+        assert_eq!(reach(&server, &trusting(&root)?, HOST).await?, expected);
+    }
+    Ok(())
+}
+
+/// OpenSSL quotes a name it cannot make out in its errors, and the openssl crate panics on a
+/// quote that is no text. A panic ends the probe.
+#[tokio::test]
+async fn a_name_that_is_no_text_is_refused_like_any_other() -> TestResult {
+    const ALTNAMES: &str = "2.5.29.17";
+    let root = Certificate::self_signed(Wanted {
+        // It may sign for URIs of one host.
+        extensions: &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x86\x0bexample.com")],
+        ..Wanted::authority("Lab Root")
+    })?;
+    let certificate = root.sign(Wanted {
+        names: &[],
+        // The DNS name of the host, and a URI of two bytes.
+        extensions: &[(ALTNAMES, b"\x30\x15\x82\x0ftls.example.com\x86\x02\xff\xfe")],
+        ..Wanted::default()
+    })?;
+    for speaks in [Speaks::Tls13, Speaks::Tls12("AES256-GCM-SHA384")] {
+        let server = serving(speaks, &certificate).await?;
+        let came = reach(&server, &trusting(&root)?, HOST).await?;
+        assert_eq!(came, "UNSPECIFIED: unsupported or invalid name syntax");
+        let came = reach(&server, &taking_any(&root)?, HOST).await?;
+        assert!(!came.contains(' '), "a cipher, not {came}");
+    }
+    Ok(())
+}
+
+/// `sslmode=verify-ca`: the chain is checked, the name is not.
+#[tokio::test]
+async fn the_name_alone_can_be_left_unchecked() -> TestResult {
+    let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+    let other = Certificate::self_signed(Wanted::authority("Other Root"))?;
+    let server = serving(Speaks::Tls13, &root.sign(Wanted::default())?).await?;
+    let options = || Options {
+        check: Check::ChainOnly,
+        ..Options::default()
+    };
+    for host in ["db.internal", "10.0.0.1", ""] {
+        let came = reach(&server, &client(&root, options())?, host).await?;
+        assert_eq!(came, TAKEN, "{host}");
+    }
+    let came = reach(&server, &client(&other, options())?, HOST).await?;
+    assert_eq!(came, FIRST_UNVERIFIED);
+    Ok(())
+}

@@ -1,0 +1,28 @@
+[package]
+name = "ou-tls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Certificates and servers of every kind (`ou_tls::testing`) for the tests of the crates that
+# connect to others.
+testing = []
+
+[dependencies]
+openssl.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-openssl.workspace = true
+# The warning Node prints for a file of extra certificates it cannot read.
+tracing.workspace = true
+webpki-root-certs.workspace = true
+
+[dev-dependencies]
+# The integration tests use the servers, which only the feature builds.
+ou-tls = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
