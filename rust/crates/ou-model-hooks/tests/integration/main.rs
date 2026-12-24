@@ -26,6 +26,7 @@ mod incident_episode_feed;
 mod incident_feed;
 mod incoming_request_keys;
 mod label_order;
+mod latest_incoming_requests;
 mod monitor_owner_feeds;
 mod monitor_probes;
 mod monitor_statuses;

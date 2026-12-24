@@ -60,6 +60,7 @@ mod infrastructure_binding;
 pub mod js;
 pub mod label_and_owner_rules;
 pub mod label_deletes;
+pub mod latest_incoming_request;
 pub mod line_items;
 pub mod linear_pattern;
 pub mod llm_costs;

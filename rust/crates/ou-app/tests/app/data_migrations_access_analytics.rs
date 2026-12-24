@@ -542,42 +542,44 @@ async fn pre17_access_billing_migrations_transform_permissions_invitations_and_r
         "requestBody": { "password": "hunter2", "status": "ok" },
         "incomingRequestReceivedAt": "2026-01-01T00:00:00Z"
     });
-    let keep_steps = json!({
-        "value": {
-            "monitorStepsInstanceArray": [
-                { "value": { "doNotRedactResponseContent": true } }
-            ]
-        }
-    });
     sqlx::query(
         r#"INSERT INTO "Monitor"
            ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
-            "incomingMonitorRequest", "monitorSteps")
+            "incomingMonitorRequest", "keepResponseContent")
            VALUES
-             ($1, 1, $2, 'Incoming Redact', 'inc-red', 'Incoming Request', $3, $4::jsonb, NULL),
-             ($5, 1, $2, 'Incoming Keep', 'inc-keep', 'Incoming Request', $3, $4::jsonb, $6::jsonb)"#,
+             ($1, 1, $2, 'Incoming Redact', 'inc-red', 'Incoming Request', $3, $4::jsonb, false),
+             ($5, 1, $2, 'Incoming Keep', 'inc-keep', 'Incoming Request', $3, $4::jsonb, true)"#,
     )
     .bind(mon_redact)
     .bind(proj_free)
     .bind(ms_id)
     .bind(&incoming_req)
     .bind(mon_keep)
-    .bind(&keep_steps)
     .execute(pool)
     .await?;
 
     runner_no_billing
         .run_domain_migration("RedactLatestIncomingRequests")
         .await?;
-    let redacted_row = sqlx::query(
-        r#"SELECT "incomingMonitorRequest", "incomingMonitorRequestAsReceived"
-           FROM "Monitor" WHERE "_id" = $1"#,
-    )
-    .bind(mon_redact)
-    .fetch_one(pool)
-    .await?;
-    let as_received: Option<Value> = redacted_row.try_get("incomingMonitorRequestAsReceived")?;
-    assert!(as_received.is_some());
+    let without_content = json!({
+        "incomingRequestReceivedAt": "2026-01-01T00:00:00Z",
+        "isResponseContentOmitted": true
+    });
+    let with_content = json!({
+        "requestHeaders": { "Authorization": "[REDACTED]", "X-Ok": "hello" },
+        "requestBody": { "password": "[REDACTED]", "status": "ok" },
+        "incomingRequestReceivedAt": "2026-01-01T00:00:00Z"
+    });
+    for (monitor, seen) in [(mon_redact, without_content), (mon_keep, with_content)] {
+        let kept: (Value, Value) = sqlx::query_as(
+            r#"SELECT "incomingMonitorRequest", "incomingMonitorRequestAsReceived"
+               FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(kept, (seen, incoming_req.clone()));
+    }
 
     runner_no_billing
         .run_domain_migration("MaskWebhookAddressesInLogs")

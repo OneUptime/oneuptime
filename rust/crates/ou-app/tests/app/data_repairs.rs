@@ -505,3 +505,91 @@ async fn members_whom_no_page_could_reach_get_a_way_to_be_paged() -> TestResult 
     pool.close().await;
     Ok(())
 }
+
+/// The latest request of a monitor whose Keep request content was changed since it came is shown as
+/// the setting says now, and one that is shown so already is left as it is (#20606).
+#[tokio::test]
+async fn latest_requests_are_shown_as_their_monitors_say() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let [project, status] = [(); 2].map(|()| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ('{project}', 1, 'Acme', 'acme-{project}');
+           INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+           VALUES ('{status}', 1, '{project}', 'Up', 'up', '#22c55e', 1);"#
+    )))
+    .execute(&pool)
+    .await?;
+    let came = json!({
+        "requestMethod": "POST",
+        "requestHeaders": { "authorization": "Bearer abc.def.ghi" },
+        "requestBody": { "status": "down" },
+    });
+    let evaluation = json!({ "events": [] });
+    let with_content = json!({
+        "requestMethod": "POST",
+        "requestHeaders": { "authorization": "[REDACTED]" },
+        "requestBody": { "status": "down" },
+        "evaluationSummary": evaluation,
+    });
+    let without_content = json!({
+        "requestMethod": "POST",
+        "isResponseContentOmitted": true,
+        "evaluationSummary": evaluation,
+    });
+    let as_it_was = json!({ "requestMethod": "PUT" });
+    let changed_at = Utc.with_ymd_and_hms(2026, 12, 1, 10, 0, 0).single();
+    let changed_at = changed_at.ok_or("a time")?;
+    let mut monitors = Vec::new();
+    for (keeps_content, seen, seen_then) in [
+        (false, &with_content, &without_content),
+        (true, &without_content, &with_content),
+        (true, &as_it_was, &as_it_was),
+    ] {
+        let monitor: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Monitor"
+                 ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "updatedAt",
+                  "keepResponseContent", "incomingMonitorRequest", "incomingMonitorRequestAsReceived")
+               VALUES (1, $1, 'Backup', gen_random_uuid()::text, 'Incoming Request', $2, $3, $4, $5, $6)
+               RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(status)
+        .bind(changed_at)
+        .bind(keeps_content)
+        .bind(seen)
+        .bind(&came)
+        .fetch_one(&pool)
+        .await?;
+        monitors.push((monitor, seen_then));
+    }
+
+    let runner = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        None,
+        None,
+        &services.env(&[]),
+        ENCRYPTION_SECRET.to_string(),
+        None,
+    );
+    // Twice, as an interrupted upgrade does.
+    for _ in 0..2 {
+        let name = "Repair:LatestRequestsFollowTheirSwitch";
+        runner.run_domain_migration(name).await?;
+        for (monitor, seen) in &monitors {
+            let row: (Value, Value, DateTime<Utc>) = sqlx::query_as(
+                r#"SELECT "incomingMonitorRequest", "incomingMonitorRequestAsReceived", "updatedAt"
+                   FROM "Monitor" WHERE "_id" = $1"#,
+            )
+            .bind(monitor)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(row, ((*seen).clone(), came.clone(), changed_at));
+        }
+    }
+    pool.close().await;
+    Ok(())
+}

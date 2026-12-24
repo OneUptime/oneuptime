@@ -26,7 +26,7 @@ use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::schedule_handoff::HandoffDeps;
 use ou_domain_incidents::policy_runs::schedule_roster::refresh_one_schedule_roster;
-use ou_monitor::incoming_request::{readers_copy_for, to_storable_json};
+use ou_model_hooks::latest_incoming_request::write_readers_copies_again;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::user_notification_rule_defaults::{

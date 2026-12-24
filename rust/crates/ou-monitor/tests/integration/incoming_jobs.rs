@@ -12,10 +12,11 @@ use ou_base_api::InMemoryAuthResolver;
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_config::EnvSource;
 use ou_crypto::{encrypt, legacy_hash_bare};
-use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::testing::{fresh_pool, until_a_statement_waits};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::{CoreDomainConfig, CoreDomainState, MonitorStore, PgCoreStore};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::latest_incoming_request::readers_copy_for;
 use ou_monitor::edge::{kept_monitor_key, key_digest, known_key, KnownKeys, KNOWN_KEY_TTL};
 use ou_monitor::evaluator::{
     refusals, CoreStatusWriter, Evaluation, EvaluationError, MonitorStatusWriter,
@@ -25,7 +26,7 @@ use ou_monitor::incoming_jobs::{
     check_stamp_fence_key, register_executors, settle, sweep_lock_key, CheckHeartbeat,
     IncomingRequestJob, SweepOutcome, CHECK_HEARTBEAT, SWEEP_BATCH_SIZE, SWEEP_LOCK_TTL,
 };
-use ou_monitor::incoming_request::{object_id_json, readers_copy_for, INCOMING_REQUEST};
+use ou_monitor::incoming_request::{object_id_json, INCOMING_REQUEST};
 use ou_monitor::incoming_secrets::{hash_secret, SecretGate};
 use ou_monitor::ingest_jobs::{ingest_job, jobs, register, IngestError, IngestJob, QUEUE};
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
@@ -594,6 +595,55 @@ async fn the_first_request_after_a_pause_is_shown_as_judged() -> TestResult {
         let latest = row.readers_copy.ok_or("the latest request")?;
         assert_eq!(latest["evaluationSummary"].is_object(), !is_off);
         assert_eq!(row.checked_at.is_some(), !is_off);
+    }
+    Ok(())
+}
+
+/// Keep request content is changed while a request is taken: the monitor's readers see of the
+/// request what the new setting says, and not what the one it was taken under does.
+#[tokio::test]
+async fn a_request_goes_by_the_switch_as_it_stands_when_it_is_written() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (_, state) = domain(&pool);
+    let evaluator = core_evaluator(&pool, &state);
+    let project = seed_project(&pool, true).await?;
+    let monitor = seed_monitor(&pool, project, &node_steps("heartbeat")?, UP).await?;
+    let now = Utc::now();
+    let request = json!({
+        "monitorId": object_id_json(monitor),
+        "requestHeaders": {},
+        "requestBody": "still here",
+        "incomingRequestReceivedAt": iso(now),
+    });
+    for keeps_content in [false, true] {
+        let mut save = pool.begin().await?;
+        sqlx::query(r#"UPDATE "Monitor" SET "keepResponseContent" = $2 WHERE "_id" = $1"#)
+            .bind(monitor)
+            .bind(keeps_content)
+            .execute(&mut *save)
+            .await?;
+        let saves = async {
+            until_a_statement_waits(&pool).await?;
+            save.commit().await?;
+            TestResult::Ok(())
+        };
+        let judges = evaluator.evaluate_incoming_request(&request, None, now);
+        let (judged, saved) = tokio::join!(judges, saves);
+        saved?;
+        judged?;
+        let row = kept(&pool, monitor).await?;
+        let seen = row.readers_copy.ok_or("the latest request")?;
+        let says_left_out = seen["isResponseContentOmitted"] == true;
+        assert_eq!(
+            (seen["requestBody"] == "still here", says_left_out),
+            (keeps_content, !keeps_content),
+            "{seen}"
+        );
+        let as_received = row.as_received.ok_or("the request as it came")?;
+        assert_eq!(as_received["requestBody"], "still here");
+        assert!(row.checked_at.is_some());
     }
     Ok(())
 }
