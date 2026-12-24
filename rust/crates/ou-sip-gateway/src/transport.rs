@@ -2,22 +2,28 @@
 //! TLS with the web PKI's roots and your own certificate authorities.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::ops::Deref;
 use std::pin::pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
+use axum::serve::Listener;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
+use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::UdpSocket;
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::net::{TcpListener, TcpSocket, UdpSocket};
 use tokio::sync::{broadcast, Mutex};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use ou_http_kit::{connect_to_one_of, CertificateCheck, TrustRoots};
 
 use crate::js;
-use crate::sip_message::{extract_sip_stream_messages, parse_sip_message, SipMessage};
+use crate::sip_message::{
+    extract_sip_stream_messages, parse_sip_message, SipMessage, MAX_SIP_STREAM_BUFFER_BYTES,
+};
 use crate::srtp::SipSrtpMode;
 use crate::transaction::{Repeats, SipTimers};
 use crate::GatewayError;
@@ -218,6 +224,39 @@ fn tls_roots(custom_ca_pem: Option<&str>) -> TrustRoots {
 trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 
+/// A message, and where an answer to it goes.
+#[derive(Debug)]
+pub struct Heard {
+    message: SipMessage,
+    from: SocketAddr,
+    /// The connection the telephone system opened for it, when it did not come by the one there
+    /// was.
+    connection: Option<Arc<Mutex<OwnedWriteHalf>>>,
+}
+
+impl Deref for Heard {
+    type Target = SipMessage;
+
+    fn deref(&self) -> &SipMessage {
+        &self.message
+    }
+}
+
+/// Where a message goes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum To<'a> {
+    /// The telephone system the transport was opened to.
+    System,
+    /// The nearest station of a call's way. One that has no address is where the telephone system
+    /// is. What has to be sent there again goes to both, as the station may be out of reach.
+    Station(Option<SocketAddr>),
+    /// Where this request came from.
+    SenderOf(&'a Heard),
+}
+
+/// How many connections the telephone system may have open to one call.
+const MOST_NEW_CONNECTIONS: usize = 8;
+
 enum Sender {
     Udp {
         socket: Arc<UdpSocket>,
@@ -237,8 +276,12 @@ pub struct SipTransport {
     sender: Sender,
     /// The PBX's address, once something was sent there: a call stays with the PBX it began with.
     peer: OnceLock<SocketAddr>,
-    messages: broadcast::Sender<Arc<SipMessage>>,
+    /// The gateway's end of a TCP connection.
+    tcp_address: Option<SocketAddr>,
+    messages: broadcast::Sender<Arc<Heard>>,
     reader: JoinHandle<()>,
+    /// Takes the connections the telephone system opens.
+    listener: std::sync::Mutex<Option<JoinHandle<()>>>,
     /// Cancelled once nothing more can be sent or received.
     closed: CancellationToken,
 }
@@ -255,25 +298,55 @@ impl std::fmt::Debug for SipTransport {
 
 impl SipTransport {
     /// Every message received from now on.
-    pub fn subscribe(&self) -> broadcast::Receiver<Arc<SipMessage>> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Heard>> {
         self.messages.subscribe()
     }
 
-    /// Sends one message's bytes.
+    /// Sends one message's bytes to the PBX.
     pub async fn send(&self, buf: &[u8]) -> Result<(), GatewayError> {
+        self.send_to(To::System, buf, false).await
+    }
+
+    /// Sends one message's bytes to `to`, for the first time or `again`.
+    pub(crate) async fn send_to(
+        &self,
+        to: To<'_>,
+        buf: &[u8],
+        again: bool,
+    ) -> Result<(), GatewayError> {
         match &self.sender {
             Sender::Udp { socket, host, port } => {
-                let to = match self.peer.get() {
+                match to {
+                    To::SenderOf(request) => {
+                        socket.send_to(buf, request.from).await?;
+                        return Ok(());
+                    }
+                    To::Station(Some(station)) if self.peer.get() != Some(&station) => {
+                        if socket.send_to(buf, station).await.is_ok() && !again {
+                            return Ok(());
+                        }
+                    }
+                    To::Station(_) | To::System => {}
+                }
+                let system = match self.peer.get() {
                     Some(address) => *address,
                     None => {
                         let found = resolve_host_ipv4(host, socket_port(*port, true)?).await?;
                         *self.peer.get_or_init(|| found)
                     }
                 };
-                socket.send_to(buf, to).await?;
+                socket.send_to(buf, system).await?;
                 Ok(())
             }
             Sender::Stream(writer) => {
+                if let To::SenderOf(Heard {
+                    connection: Some(connection),
+                    ..
+                }) = to
+                {
+                    connection.lock().await.write_all(buf).await?;
+                    return Ok(());
+                }
                 if self.closed.is_cancelled() {
                     return Err(GatewayError::Message("SIP socket closed.".to_string()));
                 }
@@ -283,6 +356,40 @@ impl SipTransport {
                 Ok(())
             }
         }
+    }
+
+    /// Hears what the telephone system asks for over a TCP connection it opens to where the
+    /// gateway's Contact says that it is (RFC 3261, 18.1.1). Over TLS it has to use the one there
+    /// is, as the gateway has no certificate of its own.
+    pub(crate) fn hears_new_connections(&self) {
+        let (Some(own), Some(system)) = (self.tcp_address, self.peer_ip()) else {
+            return;
+        };
+        let mut listener = match listen_beside(own) {
+            Ok(listener) => listener,
+            Err(error) => {
+                tracing::debug!("No connection can be opened to {own}: {error}");
+                return;
+            }
+        };
+        let messages = self.messages.clone();
+        let task = tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            loop {
+                let (stream, from) = Listener::accept(&mut listener).await;
+                if from.ip().to_canonical() != system {
+                    continue;
+                }
+                if connections.len() >= MOST_NEW_CONNECTIONS {
+                    connections.join_next().await;
+                }
+                let (reader, writer) = stream.into_split();
+                let connection = Some(Arc::new(Mutex::new(writer)));
+                connections.spawn(read_messages(reader, from, connection, messages.clone()));
+            }
+        });
+        let mut listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
+        *listener = Some(task);
     }
 
     /// Whether messages can be lost on the way, and are therefore sent again.
@@ -300,17 +407,18 @@ impl SipTransport {
         self.closed.cancelled().await;
     }
 
-    /// Sends `request` and waits up to `limit` for the message `is_answer` takes. Over UDP the
-    /// request is sent again until then.
+    /// Sends `request` to `to` and waits up to `limit` for the message `is_answer` takes. Over UDP
+    /// the request is sent again until then.
     pub(crate) async fn ask(
         &self,
+        to: To<'_>,
         request: &[u8],
         timers: &SipTimers,
         limit: Duration,
         is_answer: impl FnMut(&SipMessage) -> bool,
-    ) -> Result<Option<Arc<SipMessage>>, GatewayError> {
+    ) -> Result<Option<Arc<Heard>>, GatewayError> {
         let mut messages = self.subscribe();
-        self.send(request).await?;
+        self.send_to(to, request, false).await?;
         let mut repeats = Repeats::of_message(timers, self.is_udp());
         let mut answer = pin!(wait_for_message(&mut messages, limit, is_answer));
         loop {
@@ -320,7 +428,7 @@ impl SipTransport {
                 answer = &mut answer => return Ok(answer),
                 () = self.closed() => return Ok(None),
                 () = repeats.due() => {
-                    let _ = self.send(request).await;
+                    let _ = self.send_to(to, request, true).await;
                 }
             }
         }
@@ -329,6 +437,10 @@ impl SipTransport {
     /// Closes the transport (`close`).
     pub fn close(&self) {
         self.reader.abort();
+        let mut listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(listener) = listener.take() {
+            listener.abort();
+        }
         self.closed.cancel();
     }
 }
@@ -342,10 +454,10 @@ impl Drop for SipTransport {
 /// Waits for the first message `matches` takes, until `limit`; `None` when
 /// the time runs out or the transport closes.
 pub async fn wait_for_message(
-    messages: &mut broadcast::Receiver<Arc<SipMessage>>,
+    messages: &mut broadcast::Receiver<Arc<Heard>>,
     limit: Duration,
     mut matches: impl FnMut(&SipMessage) -> bool,
-) -> Option<Arc<SipMessage>> {
+) -> Option<Arc<Heard>> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
         match tokio::time::timeout_at(deadline, messages.recv()).await {
@@ -362,6 +474,52 @@ pub async fn wait_for_message(
 }
 
 const MESSAGE_BACKLOG: usize = 1024;
+
+/// Listens at the port of the connection whose end `own` is. Both must be willing to share it.
+fn listen_beside(own: SocketAddr) -> std::io::Result<TcpListener> {
+    let socket = if own.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    socket.bind(own)?;
+    socket.listen(16)
+}
+
+/// Passes on every message that comes by the connection `reader` from `from`, until it is closed.
+/// `connection` is for the answers, when it is not the one there was.
+async fn read_messages(
+    mut reader: impl AsyncRead + Unpin,
+    from: SocketAddr,
+    connection: Option<Arc<Mutex<OwnedWriteHalf>>>,
+    messages: broadcast::Sender<Arc<Heard>>,
+) {
+    let mut stream_buf: Vec<u8> = Vec::new();
+    let mut chunk = vec![0_u8; 16 * 1024];
+    while let Ok(len @ 1..) = reader.read(&mut chunk).await {
+        if stream_buf.len().saturating_add(len) > MAX_SIP_STREAM_BUFFER_BYTES {
+            tracing::warn!(
+                "Closing outbound SIP TCP/TLS stream after exceeding {MAX_SIP_STREAM_BUFFER_BYTES} byte buffer cap"
+            );
+            break;
+        }
+        stream_buf.extend_from_slice(chunk.get(..len).unwrap_or_default());
+        let (parsed, remainder) = extract_sip_stream_messages(&stream_buf);
+        if remainder.len() > MAX_SIP_STREAM_BUFFER_BYTES {
+            break;
+        }
+        stream_buf = remainder;
+        for mut message in parsed {
+            message.came_from(from);
+            let _ = messages.send(Arc::new(Heard {
+                message,
+                from,
+                connection: connection.clone(),
+            }));
+        }
+    }
+}
 
 /// Opens a transport to the endpoint's PBX (`openSipTransport`): a UDP
 /// socket, or a TCP or TLS connection made within `connect_timeout_ms`.
@@ -391,10 +549,16 @@ pub async fn open_sip_transport(
             let mut buf = vec![0_u8; 65_536];
             loop {
                 match reader_socket.recv_from(&mut buf).await {
-                    Ok((len, _)) => {
+                    Ok((len, from)) => {
                         // Datagrams that are no SIP are ignored.
-                        if let Ok(message) = parse_sip_message(buf.get(..len).unwrap_or_default()) {
-                            let _ = sink.send(Arc::new(message));
+                        let received = buf.get(..len).unwrap_or_default();
+                        if let Ok(mut message) = parse_sip_message(received) {
+                            message.came_from(from);
+                            let _ = sink.send(Arc::new(Heard {
+                                message,
+                                from,
+                                connection: None,
+                            }));
                         }
                     }
                     Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
@@ -411,8 +575,10 @@ pub async fn open_sip_transport(
                 port: config.pbx_port,
             },
             peer: OnceLock::new(),
+            tcp_address: None,
             messages,
             reader,
+            listener: std::sync::Mutex::default(),
             closed,
         });
     }
@@ -441,6 +607,8 @@ pub async fn open_sip_transport(
         let tcp = connect_to_one_of(&addresses)
             .await
             .map_err(|error| connect_error(&error, &host, port))?;
+        // The port may also be listened at.
+        SockRef::from(&tcp).set_reuse_address(true)?;
         let (local, peer) = (tcp.local_addr()?, tcp.peer_addr()?);
         let stream: Box<dyn Stream> = if config.transport == SipTransportKind::Tls {
             let check = if config.reject_unauthorized == Some(false) {
@@ -479,37 +647,11 @@ pub async fn open_sip_transport(
         local.port()
     };
 
-    let (mut read_half, write_half) = tokio::io::split(stream);
+    let (read_half, write_half) = tokio::io::split(stream);
     let is_over = closed.clone();
     let sink = messages.clone();
     let reader = tokio::spawn(async move {
-        let mut stream_buf: Vec<u8> = Vec::new();
-        let mut chunk = vec![0_u8; 16 * 1024];
-        loop {
-            match read_half.read(&mut chunk).await {
-                Ok(0) | Err(_) => break,
-                Ok(len) => {
-                    if stream_buf.len().saturating_add(len)
-                        > crate::sip_message::MAX_SIP_STREAM_BUFFER_BYTES
-                    {
-                        tracing::warn!(
-                            "Closing outbound SIP TCP/TLS stream after exceeding {} byte buffer cap",
-                            crate::sip_message::MAX_SIP_STREAM_BUFFER_BYTES
-                        );
-                        break;
-                    }
-                    stream_buf.extend_from_slice(chunk.get(..len).unwrap_or_default());
-                    let (parsed, remainder) = extract_sip_stream_messages(&stream_buf);
-                    if remainder.len() > crate::sip_message::MAX_SIP_STREAM_BUFFER_BYTES {
-                        break;
-                    }
-                    stream_buf = remainder;
-                    for message in parsed {
-                        let _ = sink.send(Arc::new(message));
-                    }
-                }
-            }
-        }
+        read_messages(read_half, peer, None, sink).await;
         is_over.cancel();
     });
 
@@ -519,8 +661,10 @@ pub async fn open_sip_transport(
         transport_name: config.transport.via_name(),
         sender: Sender::Stream(Mutex::new(write_half)),
         peer: OnceLock::from(peer),
+        tcp_address: (config.transport == SipTransportKind::Tcp).then_some(local),
         messages,
         reader,
+        listener: std::sync::Mutex::default(),
         closed,
     })
 }
@@ -663,7 +807,7 @@ mod tests {
         udp.close();
 
         // Wait on closed broadcast channel exits immediately.
-        let (tx, mut closed_rx) = broadcast::channel::<Arc<SipMessage>>(1);
+        let (tx, mut closed_rx) = broadcast::channel::<Arc<Heard>>(1);
         drop(tx);
         assert!(
             wait_for_message(&mut closed_rx, Duration::from_secs(1), |_| true)
@@ -723,10 +867,15 @@ mod tests {
             .is_err());
 
         // Lagged broadcast receiver skips lagged error and still receives next message.
-        let (lag_tx, mut lag_rx) = broadcast::channel::<Arc<SipMessage>>(1);
-        let msg = Arc::new(parse_sip_message(
+        let (lag_tx, mut lag_rx) = broadcast::channel::<Arc<Heard>>(1);
+        let message = parse_sip_message(
             b"SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 127.0.0.1:5060\r\nFrom: <sip:a@b>\r\nTo: <sip:a@b>\r\nCall-ID: lag1\r\nCSeq: 1 OPTIONS\r\nContent-Length: 0\r\n\r\n",
-        )?);
+        )?;
+        let msg = Arc::new(Heard {
+            message,
+            from: SocketAddr::from(([127, 0, 0, 1], 5060)),
+            connection: None,
+        });
         let _ = lag_tx.send(Arc::clone(&msg));
         let _ = lag_tx.send(Arc::clone(&msg));
         assert!(

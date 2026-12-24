@@ -24,7 +24,7 @@ use crate::digest::{
 };
 use crate::js;
 use crate::sip_message::{serialize_sip_request, SipMessage};
-use crate::transport::{open_sip_transport, SipEndpointConfig, SipTransport};
+use crate::transport::{open_sip_transport, Heard, SipEndpointConfig, SipTransport, To};
 use crate::GatewayError;
 
 /// The longest wait between two tries, unless it is set. A try may take ten seconds, and the
@@ -640,7 +640,7 @@ impl SipRegistrar {
         request: &[u8],
         expected_cseq: u64,
         timeout: Duration,
-    ) -> Result<Arc<SipMessage>, GatewayError> {
+    ) -> Result<Arc<Heard>, GatewayError> {
         let call_id = self.inner.call_id.as_str();
         let is_answer = |msg: &SipMessage| {
             if !msg.is_response {
@@ -664,7 +664,13 @@ impl SipRegistrar {
             !(100..200).contains(&msg.code())
         };
         transport
-            .ask(request, &self.inner.config.sip.timers, timeout, is_answer)
+            .ask(
+                To::System,
+                request,
+                &self.inner.config.sip.timers,
+                timeout,
+                is_answer,
+            )
             .await?
             .ok_or_else(|| {
                 GatewayError::Message(format!(

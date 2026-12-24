@@ -2,6 +2,7 @@
 //! TCP or TLS byte stream into messages (`SipMessage.ts`).
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
 
 use ou_config::js::is_whitespace;
 
@@ -41,6 +42,44 @@ impl SipMessage {
     /// The status code, 0 when it is a request (`msg.statusCode || 0`).
     pub fn code(&self) -> u16 {
         self.status_code.unwrap_or_default()
+    }
+
+    /// Notes in a request where it came from, for the way its answer takes (RFC 3261, 18.2.1;
+    /// RFC 3581, 4).
+    pub(crate) fn came_from(&mut self, source: SocketAddr) {
+        let line = match self
+            .headers
+            .get_mut("via")
+            .and_then(|vias| vias.first_mut())
+        {
+            Some(line) if !self.is_response => line,
+            _ => return,
+        };
+        let (via, others) = line.split_at(line.find(',').unwrap_or(line.len()));
+        let mut parts: Vec<String> = via.split(';').map(str::to_string).collect();
+        let sent_by = parts
+            .first()
+            .and_then(|part| part.split_whitespace().last());
+        let host = sent_by.map(|host| match host.strip_prefix('[') {
+            Some(host) => host.split(']').next().unwrap_or_default(),
+            None => host.split(':').next().unwrap_or_default(),
+        });
+        let ip = source.ip().to_canonical();
+        let is_there = host
+            .and_then(|host| host.parse::<IpAddr>().ok())
+            .is_some_and(|host| host.to_canonical() == ip);
+        let port = parts
+            .iter_mut()
+            .find(|part| part.trim().eq_ignore_ascii_case("rport"));
+        if port.is_none() && is_there {
+            return;
+        }
+        if let Some(port) = port {
+            *port = format!("rport={}", source.port());
+        }
+        parts.retain(|part| !starts_with_ignore_case(part.trim(), "received="));
+        parts.push(format!("received={ip}"));
+        *line = format!("{}{others}", parts.join(";"));
     }
 }
 
