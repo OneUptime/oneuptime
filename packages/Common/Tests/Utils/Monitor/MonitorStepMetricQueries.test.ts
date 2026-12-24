@@ -34,8 +34,7 @@ import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
  * Issue #5759: a monitor's page charts what the monitor evaluates. A step's
  * queries are read the way the worker reads them, each with the filters the
  * monitor adds to it: the host, cluster or fleet it watches, and its
- * resource filters. (The App suite MonitorStepMetricQueriesWorkerParity
- * holds this to the worker's own functions.)
+ * resource filters. (RustMonitorReadsGuard.test.ts holds the worker to it.)
  */
 
 const queryOf: (data: {
@@ -321,6 +320,16 @@ describe("the filters each monitor type reads its queries with", () => {
       tenant_id: "tenant-1",
     });
 
+    // What is worked out for an instance names its project in another way.
+    expect(
+      readOf({
+        monitorType: MonitorType.OpenStack,
+        stepKey: "openstackMonitor",
+        settings: { resourceFilters: { projectId: "tenant-1" } },
+        query: queryOf({ metricName: "openstack.instance.cpu.utilization" }),
+      }),
+    ).toEqual({ "openstack.project.id": "tenant-1" });
+
     // A series without those labels is narrowed by the region alone.
     expect(
       readOf({
@@ -397,6 +406,53 @@ describe("the filters each monitor type reads its queries with", () => {
       "resource.storage.array.name": "array-1",
       name: "CH1.FM1",
       host: "esx-1",
+    });
+  });
+
+  test("Storage Array: of two filters on one label, the one for the metric's own kind of object counts", () => {
+    const read: (metricName: string) => Dictionary<unknown> | undefined = (
+      metricName: string,
+    ): Dictionary<unknown> | undefined => {
+      return readOf({
+        monitorType: MonitorType.StorageArray,
+        stepKey: "storageArrayMonitor",
+        settings: {
+          storageSystem: StorageSystem.PureStorageFlashArray,
+          resourceFilters: { volumeName: "db::data", podName: "db" },
+        },
+        query: queryOf({ metricName }),
+      });
+    };
+
+    expect(read("purefa_volume_performance_latency_usec")).toEqual({
+      name: "db::data",
+    });
+    expect(read("purefa_pod_space_bytes")).toEqual({ name: "db" });
+    // Nobody can tell whose metric this is: the later filter.
+    expect(read("a.metric")).toEqual({ name: "db" });
+  });
+
+  test("Storage Array: a monitor of every array reads each metric by the labels of its own platform", () => {
+    const read: (metricName: string) => Dictionary<unknown> | undefined = (
+      metricName: string,
+    ): Dictionary<unknown> | undefined => {
+      return readOf({
+        monitorType: MonitorType.StorageArray,
+        stepKey: "storageArrayMonitor",
+        settings: {
+          resourceFilters: { volumeName: "data", componentName: "node-1" },
+        },
+        query: queryOf({ metricName }),
+      });
+    };
+
+    expect(read("netapp_volume_size_available")).toEqual({
+      volume: "data",
+      node: "node-1",
+    });
+    expect(read("purefa_volume_space_bytes")).toEqual({
+      name: "data",
+      component_name: "node-1",
     });
   });
 

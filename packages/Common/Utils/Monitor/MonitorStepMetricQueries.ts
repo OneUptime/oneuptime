@@ -42,7 +42,10 @@ import MonitorStepXcpNgMonitor, {
 } from "../../Types/Monitor/MonitorStepXcpNgMonitor";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import { getOpenStackMetricByMetricName } from "../../Types/Monitor/OpenStackMetricCatalog";
-import { getStorageArrayObjectLabel } from "../../Types/Monitor/StorageArrayMetricCatalog";
+import {
+  getStorageArrayMetricByMetricName,
+  getStorageArrayObjectLabel,
+} from "../../Types/Monitor/StorageArrayMetricCatalog";
 import RollingTime from "../../Types/RollingTime/RollingTime";
 import RollingTimeUtil from "../../Types/RollingTime/RollingTimeUtil";
 import {
@@ -70,11 +73,10 @@ import { canonicalizeEntityValue } from "../Telemetry/EntityKey";
  * and the ones the monitor adds - so a page can chart exactly what the
  * monitor evaluates. Pure and safe in the browser.
  *
- * It is a twin of the worker's own code, not a call into it (that reads the
- * database). MonitorStepMetricQueriesWorkerParity.test.ts (App) runs the
- * worker's monitor function of every type with its reads stood in for and
- * holds every query this says to what the worker says it read
- * (MetricMonitorResponse.queryAttributes), so the two cannot drift apart.
+ * It is a twin of the worker's own code, which is the Rust server's
+ * (ou-monitor, infra_scoping.rs). RustMonitorReadsGuard.test.ts writes down
+ * what this says a step of every type reads, and a test of the server holds
+ * the worker to it, so the two cannot drift apart.
  */
 
 /*
@@ -152,7 +154,9 @@ export const applyVMwareResourceFilters: (input: {
  * the catalog (getStorageArrayObjectLabel), with the query's metric name
  * for the few series that name their object differently (replica links
  * carry the pod as `local_pod`). Two filters that resolve to the same
- * label on one query cannot both hold; the later one in this map wins.
+ * label on one query cannot both hold: the one for the kind of object the
+ * metric is of wins (the volume on a volume's latency, whatever pod is
+ * named beside it), else the later one in this map.
  *
  * Read by the worker (which re-exports it for its tests) and by the
  * dashboard's charts of a monitor's metrics; the root-cause renderer
@@ -186,9 +190,18 @@ export const applyStorageArrayResourceFilters: (input: {
     return;
   }
 
-  for (const filterKey of Object.keys(
+  const filterKeys: Array<keyof StorageArrayResourceFilters> = Object.keys(
     StorageArrayResourceFilterScopes,
-  ) as Array<keyof StorageArrayResourceFilters>) {
+  ) as Array<keyof StorageArrayResourceFilters>;
+  const ownScope: StorageArrayResourceScope | undefined =
+    getStorageArrayMetricByMetricName(input.metricName)?.defaultResourceScope;
+  const ownFilterKeys: Array<keyof StorageArrayResourceFilters> =
+    filterKeys.filter((key: keyof StorageArrayResourceFilters): boolean => {
+      return StorageArrayResourceFilterScopes[key] === ownScope;
+    });
+
+  // The one for the metric's own kind of object is set again last: it wins.
+  for (const filterKey of [...filterKeys, ...ownFilterKeys]) {
     const filterValue: unknown = input.resourceFilters[filterKey];
 
     /*

@@ -1066,7 +1066,7 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
         .bind(host_id).bind(project_id).bind(format!("h1-{}", host_id.simple())).execute(&pool).await?;
     sqlx::query(r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier") VALUES ($1, 1, $2, 'Cl1', $3, 'cluster-id-1')"#)
         .bind(k8s_id).bind(project_id).bind(format!("c1-{}", k8s_id.simple())).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "StorageArray" ("_id", "version", "projectId", "name", "slug", "storageSystem") VALUES ($1, 1, $2, 'Arr1', $3, 'powermax')"#)
+    sqlx::query(r#"INSERT INTO "StorageArray" ("_id", "version", "projectId", "name", "slug", "storageSystem") VALUES ($1, 1, $2, 'Arr1', $3, 'dell.powermax')"#)
         .bind(sa_id).bind(project_id).bind(format!("sa1-{}", sa_id.simple())).execute(&pool).await?;
 
     let sc_h = resolve_infra_scope(
@@ -1102,7 +1102,7 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
     )
     .await;
     assert_eq!(sc_s.primary_identifier.as_deref(), Some("Arr1"));
-    assert_eq!(sc_s.storage_system.as_deref(), Some("powermax"));
+    assert_eq!(sc_s.storage_system.as_deref(), Some("dell.powermax"));
 
     // --- 6. probe_store: claim_monitor_tests_for_request with ProbePendingWorkHints + MonitorSecret ---
     let sec_id = Uuid::new_v4();

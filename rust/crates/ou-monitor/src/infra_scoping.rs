@@ -5,10 +5,12 @@ use crate::criteria::stored_id;
 use crate::criteria_types::monitor_type;
 use crate::metric_eval::convert_metric_unit;
 use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
+use crate::platform_filter_labels::{openstack_labels, storage_array_labels, FilterLabel};
 use chrono::{DateTime, Utc};
 use ou_db_ch::AggregationInterval;
 pub use ou_monitor_text::rolling_time::parse_rolling_time_seconds;
-use serde_json::{Map, Value};
+use ou_telemetry::canonicalize_entity_value;
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
@@ -30,19 +32,22 @@ pub(crate) const METRIC_ROW_HAS_VALUE_SQL: &str = "(isNotNull(value) OR isNotNul
 /// Until when the rows of a data point are kept.
 const KEPT_UNTIL_SQL: &str = "toUnixTimestamp(max(retentionDate)) AS keptUntil";
 const POD_UID_SQL: &str = "attributes['resource.k8s.pod.uid']";
+/// The filter that takes every row with an attribute, whatever it holds.
+pub(crate) const IS_PRESENT: &str = "NotNull";
 /// Effective ClickHouse WHERE clauses and metadata resolved for a metric-backed monitor step.
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedInfraScope {
     /// Additional ClickHouse SQL predicates (`attributes[...] = ...`, `primaryEntityId IN (...)`, etc.).
     pub sql_clauses: Vec<String>,
-    /// The attributes those predicates compare. A query's own filter on one of them is left out:
-    /// it may name the resource that the monitor watched before.
-    pub applied_attributes: BTreeMap<String, String>,
+    /// The attributes those predicates compare, each with its filter as a page writes one. A
+    /// query's own filter on one of them is left out: it may name the resource that the monitor
+    /// watched before.
+    pub applied_attributes: Map<String, Value>,
     /// What the telemetry of the one resource that the monitor watches calls it now.
     pub primary_identifier: Option<String>,
     /// Optional OpenStack neutron label aliasing (`id`->`network_id`, `name`->`network_name`).
     pub is_openstack: bool,
-    /// Optional Storage Array system type (`pure-flasharray`, `powermax`, etc.).
+    /// The platform of a storage array (`purestorage.flasharray`, `dell.powermax` and so on).
     pub storage_system: Option<String>,
     /// What the monitor watches all of, when it names no single one.
     pub absence_kind: Option<AbsenceKind>,
@@ -398,7 +403,40 @@ fn add_scope_eq(scope: &mut ResolvedInfraScope, key: &str, val: &str) {
         .push(format!("attributes[{}] = {}", ch_quote(key), ch_quote(val)));
     scope
         .applied_attributes
-        .insert(key.to_string(), val.to_string());
+        .insert(key.to_string(), Value::from(val));
+}
+
+/// Narrows what is read to what the filters of a step name, each by its label. Of two filters on
+/// one label the later one counts: no row has two values for it.
+fn add_filters<'a>(
+    scope: &mut ResolvedInfraScope,
+    filters: Option<&Map<String, Value>>,
+    labels: impl IntoIterator<Item = &'a FilterLabel>,
+) {
+    let named: BTreeMap<&str, &str> = labels
+        .into_iter()
+        .filter_map(|(filter, label)| Some((label.as_str(), non_empty_str(filters?.get(filter))?)))
+        .collect();
+    for (label, name) in named {
+        add_scope_eq(scope, label, name);
+    }
+}
+
+/// The filter for one of these names, whatever its case, that a page writes: a pattern each.
+fn any_name(patterns: Vec<String>) -> Value {
+    json!({ "_type": "Wildcard", "value": patterns })
+}
+
+/// A name as a pattern that stands for nothing else.
+fn literal_pattern(name: &str) -> String {
+    let mut pattern = String::with_capacity(name.len());
+    for character in name.chars() {
+        if matches!(character, '\\' | '*' | '?') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern
 }
 
 /// Resolves complete per-type ClickHouse resource scope predicates for any of the 13
@@ -465,8 +503,8 @@ async fn resolve_host_and_container_scope(
                 resolve_bound_resource_identifier(pool, project_id, mtype, cfg, "hostIdentifier")
                     .await;
             if let Some(id) = host_id
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
+                .map(|name| canonicalize_entity_value(&name))
+                .filter(|name| !name.is_empty())
             {
                 scope.primary_identifier = Some(id.clone());
                 add_scope_eq(scope, "resource.host.name", &id);
@@ -485,8 +523,8 @@ async fn resolve_host_and_container_scope(
                 resolve_bound_resource_identifier(pool, project_id, mtype, cfg, "hostIdentifier")
                     .await;
             if let Some(id) = host_id
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
+                .map(|name| canonicalize_entity_value(&name))
+                .filter(|name| !name.is_empty())
             {
                 scope.primary_identifier = Some(id.clone());
                 add_scope_eq(scope, "resource.host.name", &id);
@@ -581,13 +619,22 @@ async fn resolve_host_and_container_scope(
                     scope.sql_clauses.push(
                         "mapContains(attributes, 'resource.docker.swarm.service.name')".to_string(),
                     );
+                    scope.applied_attributes.insert(
+                        "resource.docker.swarm.service.name".to_string(),
+                        json!({ "_type": IS_PRESENT, "value": null }),
+                    );
                 }
                 if let Some(img) = non_empty_str(rf.get("containerImage")) {
-                    let clause = docker_swarm_image_clause(img);
-                    scope.sql_clauses.push(clause);
-                    scope
-                        .applied_attributes
-                        .insert("resource.container.image.name".to_string(), img.to_string());
+                    let names = docker_swarm_image_names(img);
+                    let patterns = names.iter().flat_map(|name| {
+                        let name = literal_pattern(name);
+                        [name.clone(), format!("{name}@*")]
+                    });
+                    scope.applied_attributes.insert(
+                        "resource.container.image.name".to_string(),
+                        any_name(patterns.collect()),
+                    );
+                    scope.sql_clauses.push(docker_swarm_image_clause(&names));
                 }
             }
         }
@@ -647,26 +694,12 @@ async fn resolve_virtualization_storage_and_iot_scope(
             } else {
                 scope.absence_kind = Some(AbsenceKind::OpenStackCloud);
             }
-            if let Some(rf) = cfg.get("resourceFilters").and_then(Value::as_object) {
-                if let Some(region) = non_empty_str(rf.get("regionName")) {
-                    add_scope_eq(scope, "openstack.region.name", region);
-                }
-                if let Some(az) = non_empty_str(rf.get("availabilityZone")) {
-                    let attr = openstack_az_label(metric_name);
-                    add_scope_eq(scope, attr, az);
-                }
-                if let Some(hv) = non_empty_str(rf.get("hypervisorName")) {
-                    let attr = openstack_hypervisor_label(metric_name);
-                    add_scope_eq(scope, attr, hv);
-                }
-                if let Some(svc) = non_empty_str(rf.get("serviceName")) {
-                    add_scope_eq(scope, "service", svc);
-                }
-                if let Some(proj) = non_empty_str(rf.get("projectId")) {
-                    let attr = openstack_project_label(metric_name);
-                    add_scope_eq(scope, attr, proj);
-                }
+            let filters = cfg.get("resourceFilters").and_then(Value::as_object);
+            let region = filters.and_then(|filters| filters.get("regionName"));
+            if let Some(region) = non_empty_str(region) {
+                add_scope_eq(scope, "openstack.region.name", region);
             }
+            add_filters(scope, filters, openstack_labels(metric_name));
         }
         monitor_type::VMWARE => {
             let (vc_id, _) = resolve_bound_resource_identifier(
@@ -761,22 +794,9 @@ async fn resolve_virtualization_storage_and_iot_scope(
             } else {
                 scope.absence_kind = Some(AbsenceKind::StorageArray);
             }
-            if let Some(rf) = cfg.get("resourceFilters").and_then(Value::as_object) {
-                let sys = storage_sys.as_deref().unwrap_or("");
-                for (field, obj_kind) in [
-                    ("volumeName", "Volume"),
-                    ("hostName", "Host"),
-                    ("podName", "Pod"),
-                    ("componentName", "Hardware"),
-                    ("fileSystemName", "FileSystem"),
-                    ("bucketName", "Bucket"),
-                ] {
-                    if let Some(val) = non_empty_str(rf.get(field)) {
-                        let attr = storage_array_object_label(obj_kind, sys, metric_name);
-                        add_scope_eq(scope, attr, val);
-                    }
-                }
-            }
+            let filters = cfg.get("resourceFilters").and_then(Value::as_object);
+            let labels = storage_array_labels(storage_sys.as_deref(), metric_name);
+            add_filters(scope, filters, labels);
         }
         monitor_type::IOT_DEVICE => {
             let (fleet_id, _) =
@@ -792,9 +812,10 @@ async fn resolve_virtualization_storage_and_iot_scope(
                     "lower(attributes['resource.iot.fleet.name']) = lower({})",
                     ch_quote(&fleet)
                 ));
-                scope
-                    .applied_attributes
-                    .insert("resource.iot.fleet.name".to_string(), fleet.clone());
+                scope.applied_attributes.insert(
+                    "resource.iot.fleet.name".to_string(),
+                    any_name(vec![literal_pattern(&fleet)]),
+                );
                 if dev_id.is_none() && dev_type.is_none() {
                     scope.absence_kind = Some(AbsenceKind::IoTDevice {
                         fleet_identifier: fleet,
@@ -812,83 +833,48 @@ async fn resolve_virtualization_storage_and_iot_scope(
     }
 }
 
-fn docker_swarm_image_clause(raw_image: &str) -> String {
-    let base = raw_image.split('@').next().unwrap_or(raw_image).trim();
-    let has_tag = base
+/// What Swarm calls an image, before the digest it pins it to. One that is typed without a tag
+/// runs as the latest; one typed with a digest is known by that, and has none added.
+fn docker_swarm_image_names(typed: &str) -> Vec<String> {
+    let name = match typed.rsplit_once('@') {
+        Some((name, digest)) if !name.is_empty() && is_image_digest(digest) => name,
+        _ => typed,
+    };
+    let has_tag = name
         .rsplit('/')
         .next()
         .is_some_and(|last| last.contains(':'));
-    let mut parts = vec![
-        format!(
-            "attributes['resource.container.image.name'] = {}",
-            ch_quote(base)
-        ),
-        format!(
-            "startsWith(attributes['resource.container.image.name'], {})",
-            ch_quote(&format!("{base}@"))
-        ),
-    ];
-    if !has_tag {
-        let latest = format!("{base}:latest");
-        parts.push(format!(
-            "attributes['resource.container.image.name'] = {}",
-            ch_quote(&latest)
-        ));
-        parts.push(format!(
-            "startsWith(attributes['resource.container.image.name'], {})",
-            ch_quote(&format!("{latest}@"))
-        ));
-    }
+    let latest = (name == typed && !has_tag).then(|| format!("{name}:latest"));
+    std::iter::once(name.to_string()).chain(latest).collect()
+}
+
+/// Whether what follows the `@` of an image is a digest: `sha256:0123...`.
+fn is_image_digest(text: &str) -> bool {
+    text.split_once(':').is_some_and(|(algorithm, encoded)| {
+        !algorithm.is_empty()
+            && !encoded.is_empty()
+            && !encoded.contains(':')
+            && !text.contains('/')
+    })
+}
+
+fn docker_swarm_image_clause(names: &[String]) -> String {
+    let parts: Vec<String> = names
+        .iter()
+        .flat_map(|name| {
+            [
+                format!(
+                    "attributes['resource.container.image.name'] = {}",
+                    ch_quote(name)
+                ),
+                format!(
+                    "startsWith(attributes['resource.container.image.name'], {})",
+                    ch_quote(&format!("{name}@"))
+                ),
+            ]
+        })
+        .collect();
     format!("({})", parts.join(" OR "))
-}
-
-fn openstack_az_label(metric_name: Option<&str>) -> &'static str {
-    let name = metric_name.unwrap_or("").to_ascii_lowercase();
-    if name.contains("agent") || name.contains("service") || name.contains("nova_services") {
-        "zone"
-    } else {
-        "availability_zone"
-    }
-}
-
-fn openstack_hypervisor_label(metric_name: Option<&str>) -> &'static str {
-    let name = metric_name.unwrap_or("").to_ascii_lowercase();
-    if name.contains("hypervisor") || name.contains("placement") {
-        "hostname"
-    } else {
-        "hypervisor_hostname"
-    }
-}
-
-fn openstack_project_label(metric_name: Option<&str>) -> &'static str {
-    let name = metric_name.unwrap_or("").to_ascii_lowercase();
-    if name.contains("cinder") || name.contains("swift") || name.contains("identity") {
-        "project_id"
-    } else {
-        "tenant_id"
-    }
-}
-
-fn storage_array_object_label(
-    obj_kind: &str,
-    storage_system: &str,
-    metric_name: Option<&str>,
-) -> &'static str {
-    let sys = storage_system.trim().to_ascii_lowercase();
-    let mname = metric_name.unwrap_or("").to_ascii_lowercase();
-    match (sys.as_str(), obj_kind) {
-        ("powermax" | "dell-powermax", "Volume") => "volume",
-        ("powermax" | "dell-powermax", "Hardware") => "component",
-        ("powerscale" | "isilon" | "dell-powerscale", "Hardware") => "node",
-        ("powerscale" | "isilon" | "dell-powerscale", "FileSystem") => "quota",
-        ("ontap" | "netapp-ontap" | "netapp", "Volume") => "volume",
-        ("ontap" | "netapp-ontap" | "netapp", "Hardware") => "node",
-        ("flashblade" | "pure-flashblade", _) => "name",
-        (_, "Host") => "host",
-        (_, "Hardware") => "component_name",
-        (_, "Pod") if mname.contains("replica") => "local_pod",
-        _ => "name",
-    }
 }
 
 /// The pods of a cluster that had finished, as their phase says: Succeeded (3) or Failed (4). The
