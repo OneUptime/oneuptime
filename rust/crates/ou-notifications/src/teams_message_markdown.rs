@@ -380,14 +380,21 @@ struct OpenList {
     next: usize,
 }
 
+/// An item of a list being read.
+struct OpenItem {
+    number: Option<usize>,
+    indent: usize,
+    /// Whether some of its words are written out already.
+    is_begun: bool,
+}
+
 /// Walks a message's HTML, a tag at a time (`TeamsHtmlWalk`).
 #[derive(Default)]
 struct Walk<'a> {
     blocks: Vec<Block>,
     inlines: Vec<Inline>,
     lists: Vec<OpenList>,
-    /// The item being read: its number and depth.
-    item: Option<(Option<usize>, usize)>,
+    item: Option<OpenItem>,
     quote_depth: usize,
     /// The text of the code block being read.
     code: Option<String>,
@@ -475,23 +482,19 @@ impl Walk<'_> {
         {
             return;
         }
-        if let Some((number, indent)) = self.item {
+        if let Some(item) = &mut self.item {
             // More words of an item that has some already go on under it.
-            if let Some(Block::Item {
-                number: last,
-                indent: depth,
-                inlines: words,
-            }) = self.blocks.last_mut()
+            if let (true, Some(Block::Item { inlines: words, .. })) =
+                (item.is_begun, self.blocks.last_mut())
             {
-                if *depth == indent && *last == number && !words.is_empty() {
-                    words.push(Inline::text("\n", Style::default()));
-                    words.extend(inlines);
-                    return;
-                }
+                words.push(Inline::text("\n", Style::default()));
+                words.extend(inlines);
+                return;
             }
+            item.is_begun = true;
             self.blocks.push(Block::Item {
-                number,
-                indent,
+                number: item.number,
+                indent: item.indent,
                 inlines,
             });
         } else if self.quote_depth > 0 {
@@ -625,7 +628,11 @@ impl Walk<'_> {
                         list.next += 1;
                         list.ordered.then_some(number)
                     });
-                    self.item = Some((number, indent));
+                    self.item = Some(OpenItem {
+                        number,
+                        indent,
+                        is_begun: false,
+                    });
                 }
             }
             "blockquote" => {
@@ -995,6 +1002,17 @@ mod tests {
         assert_eq!(
             html("<ol start=\"3\"><li>one</li><li>two<ul><li>deep</li></ul></li></ol>"),
             "3. one\n4. two\n    - deep"
+        );
+        assert_eq!(
+            html("<ul>\n<li>one</li>\n<li><p>two</p><p>more</p></li>\n</ul>"),
+            "- one\n- two  \n  more"
+        );
+        assert_eq!(
+            html(
+                "<ul><li>one<ul><li>deep</li><li>deeper<ol><li>a</li><li>b</li></ol></li></ul>\
+                 </li><li>two</li></ul>"
+            ),
+            "- one\n    - deep\n    - deeper\n        1. a\n        2. b\n- two"
         );
         assert_eq!(
             html("<blockquote><p>first</p><p>second</p></blockquote><p>after</p>"),

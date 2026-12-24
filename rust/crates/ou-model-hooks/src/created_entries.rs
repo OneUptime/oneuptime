@@ -223,9 +223,14 @@ pub(crate) fn moment(row: &PgRow, column: &str) -> Option<DateTime<Utc>> {
     Some(DateTime::parse_from_rfc3339(text).ok()?.with_timezone(&Utc))
 }
 
+/// A moment as the feed and the emails write it: "Jan 5, 2027, 10:00 AM UTC".
+pub(crate) fn moment_text(at: DateTime<Utc>) -> String {
+    at.format("%b %-d, %Y, %-I:%M %p UTC").to_string()
+}
+
 /// A date of the record, as the feed writes it.
 pub(crate) fn date(row: &PgRow, column: &str) -> Option<String> {
-    moment(row, column).map(|at| at.format("%b %d %Y, %H:%M UTC").to_string())
+    moment(row, column).map(moment_text)
 }
 
 /// A related record, as an entry reads it.
@@ -696,8 +701,8 @@ mod tests {
             )
             .markdown,
             "#### 🕒 Scheduled Maintenance SM-9 Created:\n\n**Upgrade**:\n\n\
-             No description provided.\n\n**Starts At**: Dec 20 2026, 10:00 UTC\n\n\
-             **Ends At**: Dec 20 2026, 11:30 UTC\n\n\
+             No description provided.\n\n**Starts At**: Dec 20, 2026, 10:00 AM UTC\n\n\
+             **Ends At**: Dec 20, 2026, 11:30 AM UTC\n\n\
              ⏳ **Scheduled Maintenance State**: Scheduled"
         );
         let monitor = entry(
