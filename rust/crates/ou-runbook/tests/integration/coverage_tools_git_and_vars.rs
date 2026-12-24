@@ -345,6 +345,11 @@ fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_windows
         &json!({ "pattern": "fn main", "path": "src", "files_only": "true" }),
     )?;
     assert_eq!(files_only, "src/main.rs");
+    let with_groups = search_files(&guard, &json!({ "pattern": "let (x|y) = ([0-9]+);" }))?;
+    assert_eq!(
+        with_groups,
+        "src/main.rs:2:    let x = 1;\nsrc/main.rs:3:    let y = 2;"
+    );
     assert_eq!(
         search_files(&guard, &json!({ "pattern": "zzzz_not_found" }))?,
         "No matches."
