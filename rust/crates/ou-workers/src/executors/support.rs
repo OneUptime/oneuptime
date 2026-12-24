@@ -13,6 +13,7 @@ use crate::cron::HandlerError;
 use async_trait::async_trait;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::health_history::HealthCheck;
+use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend,
@@ -23,7 +24,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
-use ou_db_pg::{InteractionProps, PgService};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::{
     read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
@@ -36,6 +37,7 @@ use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_schema_ir::PgTableDescriptor;
 use ou_telemetry::otlp_codec::{OtlpLogsRequest, OtlpMetricsRequest};
 use ou_telemetry::OwnChanges;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -607,6 +609,40 @@ pub fn root() -> InteractionProps {
 /// The table of `name`, as the schema has it.
 pub fn table(name: &'static str) -> Result<&'static PgTableDescriptor, String> {
     ou_db_pg::find_table(name).ok_or_else(|| format!("the schema has no table {name}"))
+}
+
+/// Whether `person` may read the record `id` of the table `name` in `project`, by the check a
+/// read of their own goes through: their roles in the project now, the resources those reach,
+/// their blocks, and who may see a private record.
+pub(crate) async fn may_read(
+    deps: &ExecutorDeps,
+    person: Uuid,
+    name: &'static str,
+    id: Uuid,
+    project: Uuid,
+) -> Result<bool, DbError> {
+    let project = project.to_string();
+    let props = props_of_person_in_project(&deps.pool, &person.to_string(), &project).await?;
+    let query = Map::from_iter([
+        ("_id".to_string(), json!(id.to_string())),
+        ("projectId".to_string(), json!(project)),
+    ]);
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let table = table(name).map_err(DbError::Database)?;
+    let found = deps
+        .service
+        .find_by(table, query, Some(&select), None, 0, 1, &props, false)
+        .await;
+    match found {
+        Ok(found) => Ok(!found.rows.is_empty()),
+        Err(
+            DbError::BadData(_)
+            | DbError::NotAuthorized(_)
+            | DbError::Forbidden(_)
+            | DbError::PaymentRequired(_),
+        ) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// A run that failed with `err`, as the job's own error.
