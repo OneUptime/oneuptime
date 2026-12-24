@@ -4,7 +4,7 @@
 //! team membership sync, and cross-tenant isolation (`#13755`).
 
 use aws_lc_rs::hmac;
-use axum::http::{header, Method, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -435,76 +435,17 @@ fn scan_json_scalar(raw: &str, pos: &mut usize) -> Result<serde_json::Value, Sci
 // Below-Plan Degradation (Cloud Scale Plan — 402 while allowing deprovisioning!)
 // ============================================================================
 
-/// Outcome of evaluating a SCIM request against Cloud `below_plan` degradation rules.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BelowPlanDecision {
-    /// Request permitted as-is.
-    Allow,
-    /// Request permitted with profile/name edits stripped to deprovisioning-only ops.
-    AllowDeprovisionOnly(serde_json::Value),
-    /// Provisioning/write refused with `402 Payment Required` SCIM error.
-    Reject402,
-}
-
-/// Evaluates `SCIMBelowPlan.ts` rules:
-/// When `below_plan == true`, refuses provisioning/writes with `402` while allowing:
-/// - ALL `GET` lookups,
-/// - ALL `DELETE` user/group requests,
-/// - Deactivating `PUT`/`PATCH` on Users (`active == false`), stripping profile edits,
-/// - DELETE-only `Bulk` operations (`isBulkOfDeletesOnly`).
-///
-/// A group `PATCH` is judged against the group it changes
-/// ([`scim_group_patch_below_plan`]), so on its own it is refused here.
-pub fn evaluate_below_plan_scim(
-    below_plan: bool,
-    method: &Method,
-    resource_kind: &str,
-    body: Option<&serde_json::Value>,
-) -> BelowPlanDecision {
-    if !below_plan || *method == Method::GET || *method == Method::DELETE {
-        return BelowPlanDecision::Allow;
-    }
-    let Some(payload) = body else {
-        return BelowPlanDecision::Reject402;
-    };
-
-    match resource_kind {
-        "Users" if *method == Method::PUT => {
-            if requested_user_active(payload, true) == Some(false) {
-                BelowPlanDecision::AllowDeprovisionOnly(serde_json::json!({ "active": false }))
-            } else {
-                BelowPlanDecision::Reject402
-            }
-        }
-        "Users" if *method == Method::PATCH => {
-            if requested_user_active(payload, false) == Some(false) {
-                BelowPlanDecision::AllowDeprovisionOnly(serde_json::json!({
-                    "Operations": [{ "op": "replace", "path": "active", "value": false }]
-                }))
-            } else {
-                BelowPlanDecision::Reject402
-            }
-        }
-        "Bulk" if *method == Method::POST => {
-            let ops = payload
-                .get("Operations")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            if !ops.is_empty()
-                && ops.iter().all(|op| {
-                    op.get("method")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|m| js_trim(m).eq_ignore_ascii_case("DELETE"))
-                })
-            {
-                BelowPlanDecision::Allow
-            } else {
-                BelowPlanDecision::Reject402
-            }
-        }
-        _ => BelowPlanDecision::Reject402,
-    }
+/// Whether a Bulk request only takes people and groups away: the one kind that is run below the
+/// plan SCIM needs (`isBulkOfDeletesOnly`).
+pub(crate) fn is_bulk_of_deletes_only(body: &serde_json::Value) -> bool {
+    let operations = body["Operations"].as_array();
+    operations.is_some_and(|operations| {
+        !operations.is_empty()
+            && operations.iter().all(|operation| {
+                let method = operation["method"].as_str();
+                method.is_some_and(|method| js_trim(method).eq_ignore_ascii_case("DELETE"))
+            })
+    })
 }
 
 /// What a user's `PUT` (`is_put`) or `PATCH` body says of `active`, read as
