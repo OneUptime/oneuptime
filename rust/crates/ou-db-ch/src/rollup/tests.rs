@@ -170,52 +170,146 @@ fn an_entity_view_is_chosen_only_for_one_entity() {
     );
 }
 
+/// What `plan` asks beside the project and the time, with the values in place.
+fn asked_of_the_rollup(plan: &MetricAggregatePlan) -> Option<String> {
+    let statement = &plan.compiled.statement;
+    let sql = statement
+        .params
+        .iter()
+        .fold(statement.sql.clone(), |sql, (name, value)| {
+            ["Identifier", "String", "Array(String)"]
+                .iter()
+                .fold(sql, |sql, kind| {
+                    sql.replace(&format!("{{{name}:{kind}}}"), value)
+                })
+        });
+    let (_, conditions) = sql.split_once(" WHERE TRUE")?;
+    let (asked, _) = conditions.split_once(" AND projectId = p1 AND ")?;
+    Some(asked.to_string())
+}
+
+/// A rollup is asked by name and by service with every operator that the points are asked with:
+/// a chart leaves out the services that its reader is kept from.
 #[test]
-fn name_and_id_filters_read_every_shape() {
-    let name = |value: Value| {
-        let mut filter = Statement::new();
-        append_name_filter(&mut filter, &value).map(|()| filter.sql)
+fn a_rollup_takes_the_filters_that_the_points_take() -> Result<(), Box<dyn std::error::Error>> {
+    let (from, to) = ("2026-05-01T10:00:00Z", "2026-05-01T11:00:00Z");
+    let start_timestamp: DateTime<Utc> = from.parse()?;
+    let end_timestamp: DateTime<Utc> = to.parse()?;
+    let router = MetricRollupRouter::new("oneuptime");
+    let route = |filters: Value| {
+        let mut query = map(json!({
+            "projectId": "p1",
+            "time": { "_type": "InBetween", "startValue": from, "endValue": to },
+        }));
+        query.extend(map(filters));
+        let request = AggregateRequest {
+            query,
+            start_timestamp,
+            end_timestamp,
+            aggregation_type: AggregationType::Avg,
+            aggregate_column_name: "value".to_string(),
+            aggregation_timestamp_column_name: "time".to_string(),
+            aggregation_interval: None,
+            timezone: None,
+            group_by: Vec::new(),
+            group_by_attribute_keys: Vec::new(),
+            include_sample_attributes: false,
+            top_k: None,
+            sort: Vec::new(),
+            limit: 100,
+            skip: 0,
+        };
+        router.route_aggregate(&request, &MetricRoutingHints::default())
     };
-    let id = |value: Value| {
-        let mut filter = Statement::new();
-        append_id_filter(&mut filter, "primaryEntityId", &value).map(|()| filter.sql)
-    };
-    assert_eq!(
-        name(json!({"_type": "Includes", "value": []})).ok(),
-        Some(String::new())
-    );
-    assert!(name(json!({"_type": "Includes", "value": "cpu"})).is_err());
-    assert!(name(json!({"_type": "EqualTo"})).is_err());
-    assert_eq!(
-        name(json!({"_type": "ObjectID", "value": "cpu"})).ok(),
-        Some(" AND name = {p0:String}".to_string())
-    );
-    assert_eq!(
-        id(json!({"_type": "Includes", "value": []})).ok(),
-        Some(String::new())
-    );
-    assert_eq!(
-        name(json!({"_type": "Includes", "value": ["cpu", "mem"]})).ok(),
-        Some(" AND name IN {p0:Array(String)}".to_string())
-    );
-    assert_eq!(
-        name(json!({"_type": "EqualTo", "value": "cpu"})).ok(),
-        Some(" AND name = {p0:String}".to_string())
-    );
-    assert_eq!(
-        name(json!("cpu")).ok(),
-        Some(" AND name = {p0:String}".to_string())
-    );
-    assert_eq!(
-        id(json!({"_type": "Includes", "value": ["svc", "api"]})).ok(),
-        Some(" AND primaryEntityId IN {p0:Array(String)}".to_string())
-    );
-    assert!(id(json!({"_type": "Includes", "value": "svc"})).is_err());
-    assert!(id(json!({"_type": "NotEqual", "value": "svc"})).is_err());
-    assert_eq!(
-        id(json!("svc")).ok(),
-        Some(" AND primaryEntityId = {p0:String}".to_string())
-    );
+
+    for (asked, condition) in [
+        (json!({}), ""),
+        (json!({"name": "cpu"}), " AND name = cpu"),
+        (
+            json!({"name": {"_type": "EqualTo", "value": "cpu"}}),
+            " AND name = cpu",
+        ),
+        (
+            json!({"name": {"_type": "NotEqual", "value": "cpu"}}),
+            " AND name != cpu",
+        ),
+        (json!({"name": {"_type": "Includes", "value": []}}), ""),
+        (
+            json!({"name": {"_type": "Includes", "value": ["cpu", "mem"]}}),
+            " AND name IN ['cpu','mem']",
+        ),
+        (
+            json!({"name": {"_type": "StartsWith", "value": "cpu"}}),
+            " AND name ILIKE cpu%",
+        ),
+    ] {
+        let plan = route(asked.clone())?;
+        assert_eq!(
+            plan.target,
+            MetricRouteTarget::GlobalMv { split_union: false },
+            "{asked}"
+        );
+        assert_eq!(
+            asked_of_the_rollup(&plan).as_deref(),
+            Some(condition),
+            "{asked}"
+        );
+        // One host's rollup has the metrics by name as well.
+        let mut of_a_host = asked;
+        of_a_host["attributes"] = json!({"resource.host.name": "web-01"});
+        let plan = route(of_a_host.clone())?;
+        assert!(
+            matches!(plan.target, MetricRouteTarget::EntityMv { .. }),
+            "{of_a_host}"
+        );
+        assert_eq!(
+            asked_of_the_rollup(&plan).as_deref(),
+            Some(condition),
+            "{of_a_host}"
+        );
+    }
+
+    for (asked, condition) in [
+        (json!("svc"), " AND primaryEntityId = svc"),
+        (
+            json!({"_type": "ObjectID", "value": "svc"}),
+            " AND primaryEntityId = svc",
+        ),
+        (
+            json!({"_type": "NotEqual", "value": "svc"}),
+            " AND primaryEntityId != svc",
+        ),
+        (json!({"_type": "Includes", "value": []}), ""),
+        (
+            json!({"_type": "Includes", "value": ["svc", "api"]}),
+            " AND primaryEntityId IN ['svc','api']",
+        ),
+        (
+            json!({"_type": "IncludesNone", "value": ["svc"]}),
+            " AND primaryEntityId NOT IN ['svc']",
+        ),
+        // What a person asks for, and what is left out for them.
+        (
+            json!([
+                {"_type": "NotEqual", "value": "api"},
+                {"_type": "IncludesNone", "value": ["svc"]},
+            ]),
+            " AND primaryEntityId != api AND primaryEntityId NOT IN ['svc']",
+        ),
+    ] {
+        let plan = route(json!({"name": "cpu", "primaryEntityId": asked}))?;
+        assert_eq!(
+            plan.target,
+            MetricRouteTarget::GlobalMv { split_union: false },
+            "{asked}"
+        );
+        assert_eq!(
+            asked_of_the_rollup(&plan),
+            Some(format!(" AND name = cpu{condition}")),
+            "{asked}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

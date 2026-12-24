@@ -1,6 +1,6 @@
 use crate::common;
 use crate::common::parse_caller_headers;
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use base64::Engine;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_analytics_api::scope::{
@@ -10,11 +10,14 @@ use ou_analytics_api::scope::{
     SnappedWindowBucket, SnappedWindowCache, TelemetryReadScope, TelemetryServiceFilter,
     MIN_AGGREGATE_CACHE_TTL_SECS, NO_RESOURCE_ID, OWNED_THROUGH_REGISTRY,
 };
+use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::Statement;
 use ou_schema_ir::{ch_tables, find_ch_table};
 use ou_wire::ExceptionCode;
-use serde_json::{json, Map};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 fn make_headers(pairs: &[(&str, &str)]) -> Result<HeaderMap, Box<dyn std::error::Error>> {
     let mut map = HeaderMap::new();
@@ -1082,5 +1085,92 @@ fn snapping_keeps_what_it_cannot_snap() -> Result<(), Box<dyn std::error::Error>
         format!("{:?}", SnappedWindowCache::default()),
         "SnappedWindowCache"
     );
+    Ok(())
+}
+
+/// The chart of a metric is read from its rollup by whoever is kept from a service too: it adds up
+/// the other services, whatever else is asked of them.
+#[tokio::test]
+async fn a_metric_chart_adds_up_the_services_that_its_reader_may_see(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tables = ["MetricItemV3", "MetricItemAggMV1m", "MetricItemAggMV1m_mv"];
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    // 1 of the first service, 10 of the second and 100 of the third.
+    clickhouse
+        .execute(&format!(
+            "INSERT INTO MetricItemV3 (_id, createdAt, projectId, primaryEntityId, \
+             retentionDate, time, timeUnixNano, attributes, name, metricPointType, value) \
+             SELECT toString(number), now(), '{}', ['web', 'api', 'payroll'][number + 1], \
+             toDateTime('2099-01-01 00:00:00'), toDateTime64('2026-05-14 10:20:00', 9, 'UTC') \
+             AS at, toUnixTimestamp64Nano(at), map('pod', 'a'), 'orders', 'Gauge', \
+             pow(10, number) FROM numbers(3)",
+            common::TEST_TENANT_ID
+        ))
+        .await?;
+    // They are in the rollup alone.
+    clickhouse
+        .execute("TRUNCATE TABLE MetricItemV3Local")
+        .await?;
+    let router = analytics_router(Arc::new(AnalyticsApiState::new(
+        clickhouse,
+        Arc::new(common::HeaderCallers),
+    )));
+
+    for (kept_from, services, sum) in [
+        ("", json!(null), Some(111.0)),
+        ("payroll", json!(null), Some(11.0)),
+        ("payroll, web", json!(null), Some(10.0)),
+        (
+            "payroll",
+            json!({ "_type": "NotEqual", "value": "web" }),
+            Some(10.0),
+        ),
+        (
+            "payroll",
+            json!({ "_type": "Includes", "value": ["web", "payroll"] }),
+            Some(1.0),
+        ),
+        ("payroll", json!("payroll"), None),
+    ] {
+        // Whole minutes, and a window whose ends are read from the points.
+        for (start, end, includes_end) in [
+            ("2026-05-14T10:00:00Z", "2026-05-14T11:00:00Z", true),
+            ("2026-05-14T10:00:15Z", "2026-05-14T11:00:35Z", false),
+        ] {
+            let asked = json!({ "aggregateBy": {
+                "aggregationType": "Sum",
+                "aggregateColumnName": "value",
+                "aggregationTimestampColumnName": "time",
+                "aggregationInterval": "Total",
+                "startTimestamp": start,
+                "endTimestamp": end,
+                "query": {
+                    "name": "orders",
+                    "primaryEntityId": services,
+                    "time": {
+                        "_type": "InBetween",
+                        "startValue": start,
+                        "endValue": end,
+                        "includesEnd": includes_end,
+                    },
+                },
+                "limit": 10,
+            }});
+            let mut headers = common::owner_headers().to_vec();
+            headers.push(("x-ou-blocked-ids", kept_from));
+            let (status, answer) = common::send_json(
+                &router,
+                Method::POST,
+                "/metrics/aggregate",
+                &headers,
+                Some(asked),
+            )
+            .await?;
+            let read = format!("kept from {kept_from:?}, asked {services} from {start}: {answer}");
+            assert_eq!(status, StatusCode::OK, "{read}");
+            let answer: Value = serde_json::from_str(&answer)?;
+            assert_eq!(answer["data"][0]["value"].as_f64(), sum, "{read}");
+        }
+    }
     Ok(())
 }
