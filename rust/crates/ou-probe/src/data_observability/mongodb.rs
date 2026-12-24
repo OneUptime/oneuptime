@@ -212,7 +212,7 @@ pub(super) fn read_mongo_check_statement(sql: &str) -> Result<MongoCheckStatemen
     })
 }
 
-fn read_mongo_cell(bson: &Bson) -> Cell {
+pub(super) fn read_mongo_cell(bson: &Bson) -> Cell {
     match bson {
         Bson::Null | Bson::Undefined => Cell::Null,
         Bson::Boolean(b) => Cell::Bool(*b),
@@ -224,6 +224,10 @@ fn read_mongo_cell(bson: &Bson) -> Cell {
             DateTime::from_timestamp_millis(dt.timestamp_millis()).map_or(Cell::Null, Cell::Time)
         }
         Bson::ObjectId(oid) => Cell::Text(oid.to_hex()),
+        Bson::Binary(binary) => binary.to_uuid().map_or_else(
+            |_| Cell::Bytes(binary.bytes.clone()),
+            |id| Cell::Text(id.to_string()),
+        ),
         other => Cell::Text(other.to_string()),
     }
 }
