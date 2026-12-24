@@ -672,21 +672,6 @@ const INSIGHTS_PER_PAGE: i64 = 50;
 /// first triage of what AI Insights found: the scan that finds it starts it.
 const MAX_TRIAGES_ON_THEIR_WAY: i64 = 50;
 
-/// The service an insight was found in, of a row that has it as `serviceId`, `serviceName` and
-/// `labelIds`.
-fn service_of(insight: &sqlx::postgres::PgRow) -> Result<RuleService, sqlx::Error> {
-    Ok(RuleService {
-        id: insight.try_get("serviceId")?,
-        name: insight
-            .try_get::<Option<String>, _>("serviceName")?
-            .unwrap_or_default(),
-        label_ids: insight
-            .try_get::<Vec<Uuid>, _>("labelIds")?
-            .into_iter()
-            .collect(),
-    })
-}
-
 /// What the triage of an insight may use (`getTelemetryAiScope`). What a product's own AI works
 /// on is triaged with the code repositories and the MCP servers that the matching rules of the
 /// product allow, where they investigate it, and with the notes of those rules. What AI Insights
@@ -720,7 +705,7 @@ pub(crate) async fn allowance_of_triage(
             WorkedOnBy::Product(product) => {
                 let rules = telemetry_rules(pool, project_id, product.trigger).await?;
                 // What it fixes is no matter here: whether it does is asked when it does.
-                telemetry_work(&rules, &service_of(&insight)?, false).map_or_else(
+                telemetry_work(&rules, &RuleService::of_row(&insight)?, false).map_or_else(
                     InvestigationAllowance::nothing,
                     |work| InvestigationAllowance {
                         code_repositories: work.investigation_repositories,
@@ -983,7 +968,7 @@ async fn start_triages_of(
                             unread.insert(telemetry_rules(pool, project_id, product.trigger).await?)
                         }
                     };
-                    let service = service_of(&insight)?;
+                    let service = RuleService::of_row(&insight)?;
                     let Some(work) =
                         telemetry_work(rules, &service, switches.is_fix_on(&insight_type)?)
                     else {

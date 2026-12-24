@@ -703,6 +703,22 @@ pub struct RuleService {
     pub label_ids: HashSet<Uuid>,
 }
 
+impl RuleService {
+    /// The service that `row` names in `serviceId`, `serviceName` and `labelIds`.
+    pub(crate) fn of_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("serviceId")?,
+            name: row
+                .try_get::<Option<String>, _>("serviceName")?
+                .unwrap_or_default(),
+            label_ids: row
+                .try_get::<Vec<Uuid>, _>("labelIds")?
+                .into_iter()
+                .collect(),
+        })
+    }
+}
+
 impl Fields for RuleService {
     fn holds(&self, field: &str, id: Option<Uuid>) -> Option<bool> {
         match field {
@@ -2065,4 +2081,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "ai_rules_tests.rs"]
-mod coverage_tests;
+pub(crate) mod coverage_tests;

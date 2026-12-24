@@ -114,7 +114,7 @@ async fn postmortem_plan_covers_missing_incident_default_matching_and_non_matchi
 }
 
 /// A project with an open incident and an open alert, both titled `Checkout is down`.
-async fn project_with_signals(pool: &PgPool) -> Result<(Uuid, Uuid, Uuid), sqlx::Error> {
+pub(crate) async fn project_with_signals(pool: &PgPool) -> Result<(Uuid, Uuid, Uuid), sqlx::Error> {
     sqlx::query_as(
         r##"WITH project AS (
                 INSERT INTO "Project" (version, name, slug) VALUES (1, 'Acme', $1)
@@ -156,7 +156,11 @@ async fn project_with_signals(pool: &PgPool) -> Result<(Uuid, Uuid, Uuid), sqlx:
 }
 
 /// A code repository of the project.
-async fn code_repository(pool: &PgPool, project_id: Uuid, name: &str) -> Result<Uuid, sqlx::Error> {
+pub(crate) async fn code_repository(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
         r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug, "repositoryHostedAt",
                "organizationName", "repositoryName")
