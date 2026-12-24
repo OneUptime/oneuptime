@@ -19,6 +19,7 @@ use ou_db_pg::InteractionProps;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError, SandboxRunner};
 use ou_workflow::principal::RunPrincipal;
+use ou_workflow::StepLog;
 use ou_workflow::{
     AiGenerateTextRequest, AiGenerateTextResult, AiTextBackend, ApprovalStore, BaseModelStore,
     ChildWorkflowInvoker, ComponentRunContext, ComponentRunOutcome, InMemoryApprovalStorage,
@@ -100,7 +101,7 @@ pub(crate) async fn exec_step(
     )));
     let integration: Arc<dyn IntegrationBackend> = Arc::new(backend.clone());
     let child: Arc<dyn ChildWorkflowInvoker> = Arc::new(NoChildren);
-    let mut logs = Vec::new();
+    let mut logs = StepLog::default();
     let mut ctx = ComponentRunContext {
         project_id,
         workflow_id: "wf-cov-1",
@@ -127,7 +128,7 @@ pub(crate) async fn exec_step(
     let outcome = backend
         .execute_step(component_id, &map_of(args), &mut ctx)
         .await?;
-    Ok((outcome, logs))
+    Ok((outcome, logs.to_vec()))
 }
 
 // ============================================================================

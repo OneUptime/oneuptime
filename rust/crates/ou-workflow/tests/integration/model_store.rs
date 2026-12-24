@@ -22,6 +22,7 @@ use ou_workflow::types::{
     ExecuteWorkflowRequest, WorkflowDefinition, WorkflowEdge, WorkflowGraph, WorkflowNode,
     WorkflowRunAs, WorkflowStatus,
 };
+use ou_workflow::StepLog;
 use ou_workflow::{
     InMemoryWorkflowQueue, PgBaseModelStore, PgWorkflowStore, WorkflowEngine, WorkflowQueue,
     WorkflowStore,
@@ -996,7 +997,7 @@ async fn seed_create_step_workflow(
         "edges": [
             {
                 "source": "trigger-1",
-                "sourceHandle": "out",
+                "sourceHandle": "success",
                 "target": "create-1",
                 "targetHandle": "in"
             }
@@ -1377,7 +1378,7 @@ async fn workflow_engine_passes_plan_unpaid_and_run_as_audit_to_model_store() ->
             ],
             edges: vec![WorkflowEdge {
                 source_node_id: "t1".to_string(),
-                source_port_id: "out".to_string(),
+                source_port_id: "success".to_string(),
                 target_node_id: "c1".to_string(),
             }],
         },
@@ -1712,7 +1713,7 @@ async fn base_model_triggers_find_and_incident_template_load_relations_with_rbac
             ],
             edges: vec![WorkflowEdge {
                 source_node_id: "m1".to_string(),
-                source_port_id: "out".to_string(),
+                source_port_id: "success".to_string(),
                 target_node_id: "c1".to_string(),
             }],
         },
@@ -1864,7 +1865,7 @@ async fn merge_custom_fields(
 ) -> Result<(usize, Vec<String>), ou_workflow::WorkflowError> {
     let (matching, data) = (query(matching), query(data));
     let written = query(data["customFields"].clone());
-    let mut logs = Vec::new();
+    let mut logs = StepLog::default();
     let updated = store
         .update_many_merging_custom_fields(
             CustomFieldMergeUpdate {
@@ -1879,7 +1880,7 @@ async fn merge_custom_fields(
             &mut logs,
         )
         .await?;
-    Ok((updated, logs))
+    Ok((updated, logs.to_vec()))
 }
 
 /// A run of a workflow whose custom role may read every incident, and what `edits` allows besides.

@@ -70,13 +70,16 @@ use ou_workflow::run_as::grant_from_workflow_run_as;
 use ou_workflow::scheduler::{
     WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
 };
-use ou_workflow::step_trace::{deserialize_step_trace, serialize_step_trace};
+use ou_workflow::step_trace::{
+    deserialize_step_trace, serialize_step_trace, WorkflowStepTrace, WorkflowStepTraceEntry,
+};
 use ou_workflow::types::{
     ExecuteWorkflowRequest, WorkflowDefinition, WorkflowEdge, WorkflowError, WorkflowGraph,
-    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStepTraceEntry,
-    WorkflowVariable, WorkflowVariableType,
+    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowVariable,
+    WorkflowVariableType,
 };
 use ou_workflow::worker_executor::WorkflowJobExecutor;
+use ou_workflow::StepLog;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use tower::ServiceExt;
@@ -140,7 +143,7 @@ fn log_record(
         workflow_id: workflow_id.to_string(),
         workflow_status: status,
         logs: String::new(),
-        step_trace: Vec::new(),
+        step_trace: WorkflowStepTrace::default(),
         trigger_values: json!({}).into(),
         resume_data: resume_at.map(|_| json!({})),
         resume_at,
@@ -658,7 +661,7 @@ async fn every_static_component_in_registry_is_implemented_by_live_backend() -> 
         if desc.is_trigger {
             continue;
         }
-        let mut logs = Vec::new();
+        let mut logs = StepLog::default();
         let mut ctx = ComponentRunContext {
             project_id: &principal.project_id,
             workflow_id: &principal.workflow_id,
@@ -997,13 +1000,10 @@ async fn record_step_rejects_unresolved_template_in_object_id_column() -> TestRe
         .find(|s| s.node_id == "find-1")
         .ok_or("missing find-1 trace")?;
     assert_eq!(step.execute_port, "error");
+    let why = step.executed_port_reason.as_deref().unwrap_or_default();
     assert!(
-        step.error_message
-            .as_deref()
-            .is_some_and(|e| e.contains("nothing filled it in"))
-            || log.logs.contains("nothing filled it in"),
-        "expected unresolved ID error, got error_message={:?}, logs={}",
-        step.error_message,
+        why.contains("nothing filled it in"),
+        "{why:?}: {}",
         log.logs
     );
     Ok(())

@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::components::{BaseModelStore, CalledAnyOf, CustomFieldMergeUpdate, StoredWorkflowFile};
 use crate::principal::{RunAsGrant, RunPrincipal, StepWrite};
 use crate::private_records::{is_about_private_record, private_record_columns};
+use crate::step_log::StepLog;
 use crate::types::{IncidentSeveritySummary, WorkflowError};
 
 /// The most rows one read takes (`LIMIT_MAX`).
@@ -345,7 +346,7 @@ impl PgBaseModelStore {
         &self,
         update: &MergedUpdate<'_>,
         record: PgRow,
-        logs: &mut Vec<String>,
+        logs: &mut StepLog,
     ) -> Result<u64, WorkflowError> {
         let mut current = record;
         for _ in 0..MAX_GUARDED_MERGE_WRITES {
@@ -451,7 +452,7 @@ impl BaseModelStore for PgBaseModelStore {
     async fn update_many_merging_custom_fields(
         &self,
         req: CustomFieldMergeUpdate<'_>,
-        logs: &mut Vec<String>,
+        logs: &mut StepLog,
     ) -> Result<usize, WorkflowError> {
         let table = table_of(req.table_name)?;
         let (grant, props) = Self::caller(req.principal)?;

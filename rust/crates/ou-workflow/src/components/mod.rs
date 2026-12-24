@@ -3,6 +3,7 @@
 //! PLUS dynamic BaseModel triggers and CRUD actions generated straight from `ou-schema-ir`.
 
 use crate::principal::RunPrincipal;
+use crate::step_log::StepLog;
 use crate::types::{IncidentSeveritySummary, WorkflowError};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -473,7 +474,7 @@ pub trait BaseModelStore: Send + Sync + Debug {
     async fn update_many_merging_custom_fields(
         &self,
         req: CustomFieldMergeUpdate<'_>,
-        _logs: &mut Vec<String>,
+        _logs: &mut StepLog,
     ) -> Result<usize, WorkflowError> {
         let CustomFieldMergeUpdate {
             table_name,
@@ -598,7 +599,7 @@ pub struct ComponentRunContext<'a> {
     /// Child workflow invoker for `workflow-run`.
     pub child_invoker: Arc<dyn ChildWorkflowInvoker>,
     /// Log sink collecting step log lines.
-    pub logs: &'a mut Vec<String>,
+    pub logs: &'a mut StepLog,
 }
 
 /// Complete registry of static built-in components + dynamic `ou-schema-ir` BaseModel components.
@@ -685,7 +686,9 @@ impl ComponentRegistry {
 
         match component_id {
             // --- 5 Static Triggers ---
-            "webhook" | "manual" | "schedule" => Ok(ComponentRunOutcome::ok("out", args.clone())),
+            "webhook" => Ok(ComponentRunOutcome::ok("out", args.clone())),
+            "manual" => Ok(ComponentRunOutcome::ok("success", args.clone())),
+            "schedule" => Ok(ComponentRunOutcome::ok("execute", args.clone())),
             "incoming-email" => Ok(ComponentRunOutcome::ok(
                 "out",
                 crate::incoming_email::trigger_return_values(&fields(), ctx.now),
@@ -696,7 +699,7 @@ impl ComponentRegistry {
 
             // --- 8 Control Flow & Orchestration ---
             "if-else" => crate::condition::run_if_else(&fields(), ctx.logs),
-            "switch" => crate::condition::run_switch(&fields(), ctx.logs),
+            "switch" => crate::condition::run_switch(&fields(), ctx.configured_arguments, ctx.logs),
             "for-each" => Ok(crate::for_each::run_for_each(args, ctx.logs)),
             "sleep" => Ok(crate::sleep::run_sleep(&fields(), ctx.logs)),
             "request-approval" => Ok(crate::approval::run_request_approval(&fields(), ctx).await),
