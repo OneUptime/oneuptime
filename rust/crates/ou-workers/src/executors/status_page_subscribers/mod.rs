@@ -58,6 +58,7 @@ mod delivery;
 mod event_payload;
 mod reports;
 mod rollups;
+mod skip_reasons;
 #[cfg(test)]
 mod tests;
 

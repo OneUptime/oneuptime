@@ -1,0 +1,249 @@
+//! Why a notification that waits is not sent to the subscribers, and how it is skipped.
+
+use super::event_payload::load_episode_member_reaches;
+use super::{JobMetadata, SubscriberNotificationJobKind as Kind};
+use chrono::{DateTime, Utc};
+use ou_model_hooks::resource_defaults::{
+    INCIDENT_HIDDEN_FROM_STATUS_PAGES_MESSAGE, POSTMORTEM_HIDDEN_INCIDENT_MESSAGE,
+    POSTMORTEM_NOT_SHOWN_MESSAGE, POSTMORTEM_NO_NOTE_MESSAGE,
+};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+const NO_MONITORS_ON_INCIDENT: &str =
+    "No monitors are attached to this incident. Skipping notifications to subscribers.";
+
+/// Whether the row `id` of a state timeline has the state its record begins in: the message about
+/// the new record is the one about that state.
+pub(super) async fn is_in_first_state(
+    pool: &PgPool,
+    kind: Kind,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let first_state = match kind {
+        Kind::IncidentStateChanged => {
+            r#"SELECT s."isCreatedState" FROM "IncidentStateTimeline" t
+               JOIN "IncidentState" s ON s."_id" = t."incidentStateId"
+               WHERE t."_id" = $1"#
+        }
+        Kind::EpisodeStateChanged => {
+            r#"SELECT s."isCreatedState" FROM "IncidentEpisodeStateTimeline" t
+               JOIN "IncidentState" s ON s."_id" = t."incidentStateId"
+               WHERE t."_id" = $1"#
+        }
+        Kind::ScheduledMaintenanceStateChanged => {
+            r#"SELECT s."isScheduledState" FROM "ScheduledMaintenanceStateTimeline" t
+               JOIN "ScheduledMaintenanceState" s ON s."_id" = t."scheduledMaintenanceStateId"
+               WHERE t."_id" = $1"#
+        }
+        _ => return Ok(false),
+    };
+    let is_first: Option<Option<bool>> = sqlx::query_scalar(first_state)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(is_first.flatten().unwrap_or(false))
+}
+
+/// Why nothing is sent about a record that has nothing to send now. `None` when its time has not
+/// come yet: it stays pending.
+pub(super) async fn reason_to_skip(
+    pool: &PgPool,
+    kind: Kind,
+    id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Option<&'static str>, sqlx::Error> {
+    let is_first_state = is_in_first_state(pool, kind, id).await?;
+    let reason = match kind {
+        Kind::IncidentCreated => about_incident(pool, Some(id), true).await?,
+        Kind::IncidentPostmortemPublished => about_postmortem(pool, id).await?,
+        Kind::IncidentStateChanged if is_first_state => {
+            "Notification already sent when the incident was created. So, incident state change notification is skipped."
+        }
+        Kind::IncidentNoteCreated | Kind::IncidentNoteUpdated | Kind::IncidentStateChanged => {
+            let incident = record_of(pool, kind, "incidentId", id).await?;
+            about_incident(pool, incident, false).await?
+        }
+        Kind::EpisodeCreated => about_episode(pool, Some(id)).await?,
+        Kind::EpisodeStateChanged if is_first_state => {
+            "Notification already sent when the episode was created. So, episode state change notification is skipped."
+        }
+        Kind::EpisodeNoteCreated | Kind::EpisodeNoteUpdated | Kind::EpisodeStateChanged => {
+            let episode = record_of(pool, kind, "incidentEpisodeId", id).await?;
+            about_episode(pool, episode).await?
+        }
+        Kind::ScheduledMaintenanceCreated => return about_event(pool, Some(id), now).await,
+        Kind::ScheduledMaintenanceStateChanged if is_first_state => {
+            "Notification already sent when the scheduled maintenance was created. So, maintenance event state change notification is skipped."
+        }
+        Kind::ScheduledMaintenanceNoteCreated
+        | Kind::ScheduledMaintenanceNoteUpdated
+        | Kind::ScheduledMaintenanceStateChanged => {
+            let event = record_of(pool, kind, "scheduledMaintenanceId", id).await?;
+            // Its subscribers hear of the event once it is published, and find the rest there.
+            about_event(pool, event, now).await?.unwrap_or(
+                "Notifications skipped as scheduled maintenance is not published on status pages yet.",
+            )
+        }
+        Kind::AnnouncementCreated | Kind::AnnouncementUpdated => {
+            return about_announcement(pool, id, now).await;
+        }
+    };
+    Ok(Some(reason))
+}
+
+/// The record that the note or the state `id` is about. `None` when either is gone.
+async fn record_of(
+    pool: &PgPool,
+    kind: Kind,
+    column: &str,
+    id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let table = kind.meta().table;
+    let sql = format!(r#"SELECT "{column}" FROM "{table}" WHERE "_id" = $1"#);
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// `is_new`: the message is the one that tells of the incident, not one about its note or state.
+async fn about_incident(
+    pool: &PgPool,
+    id: Option<Uuid>,
+    is_new: bool,
+) -> Result<&'static str, sqlx::Error> {
+    let has_monitors: Option<bool> = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "IncidentMonitor" m WHERE m."incidentId" = i."_id")
+           FROM "Incident" i WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match (has_monitors, is_new) {
+        (None, _) => "Related incident not found. Skipping notifications.",
+        (Some(false), true) => NO_MONITORS_ON_INCIDENT,
+        (Some(false), false) => {
+            "No monitors are attached to the related incident. Skipping notifications."
+        }
+        (Some(true), true) => INCIDENT_HIDDEN_FROM_STATUS_PAGES_MESSAGE,
+        (Some(true), false) => "Incident is not visible on status page. Skipping notifications.",
+    })
+}
+
+async fn about_episode(pool: &PgPool, id: Option<Uuid>) -> Result<&'static str, sqlx::Error> {
+    let episode: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "IncidentEpisode" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(episode) = episode else {
+        return Ok("Related episode not found. Skipping notifications.");
+    };
+    let members = load_episode_member_reaches(pool, episode).await?;
+    Ok(if members.has_monitors {
+        "Episode is not visible on status page. Skipping notifications."
+    } else {
+        "No monitors are attached to the incidents in this episode. Skipping notifications."
+    })
+}
+
+/// `None` when the event is not published on its status pages yet.
+async fn about_event(
+    pool: &PgPool,
+    id: Option<Uuid>,
+    now: DateTime<Utc>,
+) -> Result<Option<&'static str>, sqlx::Error> {
+    let event: Option<(Option<bool>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"SELECT "isVisibleOnStatusPage", "publishOnStatusPageAt" FROM "ScheduledMaintenance"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match event {
+        None => Some("Related scheduled maintenance not found. Skipping notifications."),
+        Some((Some(true), Some(publish_at))) if publish_at > now => None,
+        Some((Some(true), _)) => Some(
+            "No status pages are configured for this scheduled maintenance. Skipping notifications.",
+        ),
+        Some(_) => {
+            Some("Notifications skipped as scheduled maintenance is not visible on status page.")
+        }
+    })
+}
+
+/// `None` when the announcement is not shown yet.
+async fn about_announcement(
+    pool: &PgPool,
+    id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Option<&'static str>, sqlx::Error> {
+    let show_at: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+        r#"SELECT "showAnnouncementAt" FROM "StatusPageAnnouncement"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    if show_at.flatten().is_some_and(|at| at > now) {
+        return Ok(None);
+    }
+    Ok(Some(
+        "No status pages attached to this announcement. Skipping notifications.",
+    ))
+}
+
+/// Why the postmortem of an incident is not sent (Node's `IncidentPostmortemPublication`). Only
+/// one that waits for its incident is sent later: by the update that shows the incident, which
+/// knows it by these words.
+async fn about_postmortem(pool: &PgPool, id: Uuid) -> Result<&'static str, sqlx::Error> {
+    let incident: Option<(Option<bool>, Option<String>, bool)> = sqlx::query_as(
+        r#"SELECT i."showPostmortemOnStatusPage", i."postmortemNote",
+                  EXISTS (SELECT 1 FROM "IncidentMonitor" m WHERE m."incidentId" = i."_id")
+           FROM "Incident" i WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((Some(true), note, has_monitors)) = incident else {
+        return Ok(POSTMORTEM_NOT_SHOWN_MESSAGE);
+    };
+    Ok(if note.is_none_or(|note| note.trim().is_empty()) {
+        POSTMORTEM_NO_NOTE_MESSAGE
+    } else if has_monitors {
+        POSTMORTEM_HIDDEN_INCIDENT_MESSAGE
+    } else {
+        NO_MONITORS_ON_INCIDENT
+    })
+}
+
+/// Skips the notification of the row that was read at `version`. One that was changed since stays
+/// pending: the next run decides on what it is then. Whether it was skipped.
+pub(super) async fn skip_pending_row(
+    pool: &PgPool,
+    meta: JobMetadata,
+    id: Uuid,
+    version: i32,
+    reason: &str,
+) -> Result<bool, sqlx::Error> {
+    let sql = format!(
+        r#"UPDATE "{table}"
+           SET "{status}" = 'Skipped', "{message}" = $3, "updatedAt" = NOW()
+           WHERE "_id" = $1
+             AND "version" = $2
+             AND "{status}" = 'Pending'
+             AND "deletedAt" IS NULL"#,
+        table = meta.table,
+        status = meta.status_col,
+        message = meta.msg_col,
+    );
+    let skipped = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .bind(version)
+        .bind(reason)
+        .execute(pool)
+        .await?;
+    Ok(skipped.rows_affected() == 1)
+}
