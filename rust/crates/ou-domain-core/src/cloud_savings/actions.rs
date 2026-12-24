@@ -28,6 +28,7 @@ use super::runner::{
     ORIGIN_RULE, SHORT_TEXT, STATUS_APPLIED, STATUS_APPLIED_WITHOUT_ASKING, STATUS_APPLYING,
     STATUS_DISMISSED, STATUS_FAILED, STATUS_PROPOSED, STEP_LEASE,
 };
+use super::starts::KEPT_TRIES_SQL;
 use crate::DomainError;
 use chrono::{DateTime, Utc};
 use ou_db_pg::InteractionProps;
@@ -949,12 +950,13 @@ pub async fn undo(ask: Ask<'_>, engine: &Engine, action_id: Uuid) -> Result<Valu
         action.cloud_resource_id,
     )
     .await?;
-    let claimed = sqlx::query(
+    let claimed = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "CloudSavingsAction"
-           SET "status" = 'Undoing', "undoneByUserId" = $2, "undoProgress" = $3,
+           SET "status" = 'Undoing', "undoneByUserId" = $2,
+               "undoProgress" = $3 || {KEPT_TRIES_SQL},
                "nextStepAt" = $4, "updatedAt" = $5, "version" = "version" + 1
-           WHERE "_id" = $1 AND "status" = $6 AND "deletedAt" IS NULL"#,
-    )
+           WHERE "_id" = $1 AND "status" = $6 AND "deletedAt" IS NULL"#
+    )))
     .bind(action.id)
     .bind(user)
     .bind(json!({ "from": action.status }))

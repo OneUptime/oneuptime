@@ -236,6 +236,8 @@ Scegli i giorni lavorativi, l'ora in cui si avviano e quella in cui si fermano, 
 
 Quando finisce l'orario di lavoro, una pianificazione ferma, tramite la connessione del suo account, ogni risorsa in esecuzione che il suo tag sceglie e che è nota per non essere di produzione, e quando inizia riavvia solo ciò che ha fermato: una risorsa che qualcuno ha fermato a mano resta ferma. **Vedi le risorse** elenca cosa sceglie ora una pianificazione e perché ne lascia qualcuna in esecuzione. Ferma le istanze EC2 e i database RDS su AWS, le macchine virtuali su Azure e le istanze Compute Engine su Google Cloud. AWS riavvia da solo un database fermo da sette giorni.
 
+Un avvio può fallire: in quel momento il cloud può non avere posto per l'istanza, o non rispondere. Finché dura l'orario di lavoro, la pianificazione riprova ogni cinque minuti, e **Cloud → Spesa → Pianificazioni** dice quante non sono ripartite. I proprietari della risorsa ricevono un'e-mail con l'ultimo motivo quando dopo tre tentativi non è ancora in esecuzione, e subito quando solo una persona può rimediare, per esempio perché al ruolo della connessione manca l'autorizzazione. Ne ricevono un'altra quando torna in esecuzione. Una risorsa che non esiste più non viene ritentata. Ciò che è stato avviato una volta resta come lo lasci: fermalo a mano durante l'orario di lavoro, e resta fermo.
+
 Una pianificazione non ferma mai la produzione, né una risorsa il cui ambiente nulla indica. Una risorsa è nota per non essere di produzione quando:
 
 - uno dei suoi tag lo dice, con una chiave come `environment`, `env`, `stage`, `tier` o `deployment.environment` e una parola come `dev`, `test`, `qa`, `staging` o `sandbox`;

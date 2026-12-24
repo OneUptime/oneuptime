@@ -236,6 +236,8 @@ Pick the working days, the time they start and the time they stop, on a 24-hour 
 
 When working hours end, a schedule stops every running resource its tag picks that is known not to be production, through its account's connection, and when they begin it starts again only what it stopped: a resource someone stopped by hand stays stopped. **See Resources** lists what a schedule picks now, and why it leaves any running. It stops EC2 instances and RDS databases on AWS, virtual machines on Azure and Compute Engine instances on Google Cloud. AWS starts a database that has been stopped for seven days again on its own.
 
+A start can fail: the cloud may have no room for the instance just then, or may not answer. While working hours run, the schedule tries again every five minutes, and **Cloud → Spend → Schedules** says how many did not start. The resource's owners get an email with the last reason when it still does not run after three tries, and at once when only a person can repair it, for example because the connection's role lacks the permission. They get another when it runs again. A resource that is gone is not tried again. What was started once is left as you leave it: stop it by hand during working hours, and it stays stopped.
+
 A schedule never stops production, or a resource whose environment nothing says. A resource is known not to be production when:
 
 - one of its tags says so, under a key such as `environment`, `env`, `stage`, `tier` or `deployment.environment`, with a word such as `dev`, `test`, `qa`, `staging` or `sandbox`;
