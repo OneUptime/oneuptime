@@ -4882,6 +4882,8 @@ dependencies = [
 name = "ou-testkit"
 version = "18.8.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "log",
  "ou-sqlx",
  "reqwest",
@@ -6512,6 +6514,8 @@ dependencies = [
  "generic-array",
  "log",
  "percent-encoding",
+ "rand 0.10.5",
+ "rsa",
  "serde",
  "sha1 0.11.0",
  "sha2 0.11.3",

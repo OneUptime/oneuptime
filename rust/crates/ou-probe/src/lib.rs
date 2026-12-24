@@ -22,6 +22,8 @@ pub mod host;
 pub mod ingress;
 pub mod interface_addresses;
 pub mod monitors;
+#[cfg(test)]
+mod mysql_login_tests;
 pub mod network_device;
 pub mod openstack;
 pub mod outbound_proxy;
