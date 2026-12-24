@@ -187,62 +187,77 @@ impl EscalationEngine {
 
         // The line alone says who passed the page on: the run is not written, which may have
         // ended or moved on since it was read.
-        self.oncall_store
-            .add_execution_log_timeline(ExecutionLogTimelineRecord {
-                id: Uuid::new_v4().to_string(),
-                execution_log_id: log.id.clone(),
-                project_id: log.project_id.clone(),
-                on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
-                escalation_rule_id: log.last_executed_escalation_rule_id.clone(),
-                escalation_rule_order: Some(log.last_executed_escalation_rule_order),
-                alerted_user_id: Some(uid.clone()),
-                team_id: None,
-                schedule_id: None,
-                is_next_in_rotation: false,
-                overrided_by_user_id: None,
-                status: "Passed On".to_string(),
-                status_message: PASSED_ON_STATUS_MESSAGE.to_string(),
-                is_skipped: false,
-                created_at: now,
-            })
-            .await?;
-        for mut ul in open_logs {
-            let ul_id = ul.id.clone();
-            ul.status = UserNotificationExecutionStatus::PassedOn;
-            ul.status_message = Some(PASSED_ON_STATUS_MESSAGE.to_string());
-            ul.updated_at = now;
-            self.oncall_store
-                .upsert_user_on_call_log(ul.clone())
-                .await?;
-            // Atomically mark pending notification timeline items as "Passed On" (`PASS_ON_MOVES_ON_FROM`
-            // in Node's `OnCallNotificationStatus.ts`: never overwrites "Acknowledged" or "Skipped", #13929).
-            self.oncall_store
-                .transition_user_on_call_log_timelines_status(
-                    &ul_id,
-                    &["Sending", "Sent", "Error", "Not Answered"],
-                    "Passed On",
-                    PASSED_ON_STATUS_MESSAGE,
-                )
-                .await?;
-            self.promote_merged_pages_of(&log.project_id, &ul.id)
-                .await?;
+        let line = ExecutionLogTimelineRecord {
+            id: Uuid::new_v4().to_string(),
+            execution_log_id: log.id.clone(),
+            project_id: log.project_id.clone(),
+            on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),
+            escalation_rule_id: log.last_executed_escalation_rule_id.clone(),
+            escalation_rule_order: Some(log.last_executed_escalation_rule_order),
+            alerted_user_id: Some(uid.clone()),
+            team_id: None,
+            schedule_id: None,
+            is_next_in_rotation: false,
+            overrided_by_user_id: None,
+            status: "Passed On".to_string(),
+            status_message: PASSED_ON_STATUS_MESSAGE.to_string(),
+            is_skipped: false,
+            created_at: now,
+        };
+        let passed_on: Vec<String> = open_logs.iter().map(|page| page.id.clone()).collect();
+        self.oncall_store.pass_pages_on(line, open_logs).await?;
+        // The page is passed on from here. What follows is done by the jobs of every minute when
+        // it fails now: pressing again would be refused (#17760).
+        for page in passed_on {
+            if let Err(error) = self.promote_merged_pages_of(&log.project_id, &page).await {
+                tracing::error!(user_on_call_log_id = %page, %error, "Could not start the pages that waited for one that was escalated; they are started within a minute");
+            }
         }
+        let run_id = log.id.clone();
+        let carried_out = self.carry_out_pass_on(log, &uid, target_rule_id, now).await;
+        let (result, advance) = carried_out.unwrap_or_else(|error| {
+            tracing::error!(%run_id, %error, "Could not go on with an on-call run whose page was escalated; its next level is paged within a minute");
+            let predicted = PassOnResult {
+                is_preview: false,
+                level_choices: Vec::new(),
+                ..prediction
+            };
+            (predicted, None)
+        });
+        let sentence = pass_on_result_sentence(&result);
+        Ok(PassOnOutcome {
+            execution_log_id: Some(run_id),
+            passed_on: true,
+            result: Some(result),
+            refusal: None,
+            sentence: Some(sentence),
+            advance,
+        })
+    }
 
+    /// Carries out what a page calls for that `uid` has passed on (`OnCallPagePassOn.carryOut`):
+    /// the run waits for whoever is still on its level, goes on as it is when it moved past the
+    /// person's, and otherwise moves, to the level `target_rule_id` when that is picked.
+    async fn carry_out_pass_on(
+        &self,
+        log: ExecutionLogRecord,
+        uid: &str,
+        target_rule_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<(PassOnResult, Option<AdvanceOutcome>), DomainError> {
         // Whoever else is left on the level may have escalated in the same moment, or the run may
         // have moved on. Now that this answer is written, whoever comes last finds nobody left.
         let latest = self.oncall_store.get_execution_log(&log.id).await?;
         let log = latest
             .filter(|latest| latest.status.is_paging())
             .unwrap_or(log);
-        let prediction = self.predict_pass_on(&log, &uid, false).await?;
+        let prediction = self.predict_pass_on(&log, uid, false).await?;
         // The next level is no pick at all.
         let picked = target_rule_id.filter(|target| {
             let mut later = prediction.level_choices.iter().skip(1);
             later.any(|choice| choice.escalation_rule_id.eq_ignore_ascii_case(target))
         });
 
-        // Carried out as `OnCallPagePassOn.carryOut`: the run waits for whoever is still on
-        // its level, goes on as it is when it moved past the person's, and otherwise moves.
         let moves = match prediction.outcome {
             PassOnOutcomeKind::OthersStillPaged | PassOnOutcomeKind::AlreadyEscalated => false,
             _ => log.status.is_paging(),
@@ -308,15 +323,7 @@ impl EscalationEngine {
             }
             advance = Some(moved);
         }
-        let sentence = pass_on_result_sentence(&final_result);
-        Ok(PassOnOutcome {
-            execution_log_id: Some(log.id),
-            passed_on: true,
-            result: Some(final_result),
-            refusal: None,
-            sentence: Some(sentence),
-            advance,
-        })
+        Ok((final_result, advance))
     }
 
     /// What passing `user_id`'s page in a run on would do, changing nothing

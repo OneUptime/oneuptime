@@ -22,7 +22,7 @@ pub(super) use super::{
 pub(super) use crate::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, RunPlace,
     TriggeredRecordKind, UserNotificationExecutionStatus, UserOnCallLogRecord,
-    UserOnCallLogTimelineRecord,
+    UserOnCallLogTimelineRecord, PASS_ON_MOVES_ON_FROM,
 };
 pub(super) use crate::paging_feed::{PagingFeed, RunFeedNews};
 pub(super) use crate::readiness::{
@@ -1041,6 +1041,14 @@ impl OnCallStore for PgOnCallStore {
             status_message,
         )
         .await
+    }
+
+    async fn pass_pages_on(
+        &self,
+        line: ExecutionLogTimelineRecord,
+        pages: Vec<UserOnCallLogRecord>,
+    ) -> Result<(), DomainError> {
+        self.pass_pages_on_impl(line, pages).await
     }
 
     async fn transition_user_on_call_log_timelines_status(
