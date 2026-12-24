@@ -1,6 +1,7 @@
 use super::*;
 use crate::pending_work::ProbePendingWorkFeature;
 use ou_config::EnvSource;
+use ou_runtime::app_metrics::process;
 use ou_runtime::{RuntimeState, ShutdownController};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -201,8 +202,8 @@ async fn daemon_covers_pending_work_refresh_slow_tick_and_diagnostics() -> TestR
     let rt = RuntimeState::new("probe", "OneUptime", "18.8.0", "test");
     let prom_sd = ShutdownController::new();
     let d_task = tokio::spawn(prom_daemon.run_with_shutdown(rt.clone(), prom_sd.subscribe()));
-    let mut got_metrics = false;
-    for _ in 0..40 {
+    let mut scraped = String::new();
+    for _ in 0..200 {
         if let Ok(mut conn) = tokio::net::TcpStream::connect(("127.0.0.1", prom_port)).await {
             let _ = conn
                 .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -211,13 +212,23 @@ async fn daemon_covers_pending_work_refresh_slow_tick_and_diagnostics() -> TestR
             let _ = conn.read_to_end(&mut resp).await;
             let txt = String::from_utf8_lossy(&resp);
             if txt.starts_with("HTTP/1.1 200") {
-                got_metrics = true;
-                break;
+                scraped = txt.into_owned();
+                // How late it is, is told once it has run for a moment.
+                if scraped.contains("\nprocess_runtime_nodejs_eventloop_lag") {
+                    break;
+                }
             }
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(got_metrics, "expected 200 from Prometheus /metrics port");
+    assert!(
+        !scraped.is_empty(),
+        "expected 200 from Prometheus /metrics port"
+    );
+    for metric in process::ALL {
+        let name = metric.name.replace('.', "_");
+        assert!(scraped.contains(&format!("\n{name}")), "{name}: {scraped}");
+    }
     prom_sd.trigger(rt.gate());
     let _ = tokio::time::timeout(Duration::from_secs(5), d_task).await;
 

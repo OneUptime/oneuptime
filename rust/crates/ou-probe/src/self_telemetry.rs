@@ -666,6 +666,7 @@ mod tests {
     use axum::Router;
     use flate2::read::GzDecoder;
     use ou_config::EnvSource;
+    use ou_runtime::app_metrics::process;
     use ou_runtime::ShutdownController;
     use std::io::Read as _;
     use tracing::Dispatch;
@@ -1025,6 +1026,14 @@ mod tests {
             tracing::info!("final log before shutdown");
         });
 
+        let _measuring = process::measure();
+        for _ in 0..200 {
+            if ou_runtime::app_metrics::prometheus_text().contains("eventloop_lag") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
         let shutdown = ShutdownController::new();
         let gate = ou_runtime::StartupGate::new("OneUptime", "ready");
         let runner = tokio::spawn(telemetry.run(shutdown.subscribe()));
@@ -1034,6 +1043,11 @@ mod tests {
         assert_eq!(collector.logs.lock().len(), 1);
         assert_eq!(collector.traces.lock().len(), 1);
         assert_eq!(collector.metrics.lock().len(), 1);
+        let sent = collector.metrics.lock()[0].1.to_string();
+        for metric in process::ALL {
+            let name = format!("\"{}\"", metric.name);
+            assert!(sent.contains(&name), "{name}: {sent}");
+        }
         Ok(())
     }
 }

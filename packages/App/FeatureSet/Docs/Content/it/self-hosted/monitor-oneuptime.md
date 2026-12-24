@@ -336,7 +336,7 @@ Ogni attributo assume uno di pochi valori, come il nome di una coda o lo schema 
 
 Una metrica compare quando OneUptime la registra per la prima volta: quella di una sonda solo nelle sonde, e quella di un job quando un job viene eseguito.
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; databases; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records all of them, but for those the note above a table leaves out.
 
 ### Richieste HTTP
 
@@ -410,24 +410,18 @@ PostgreSQL, ClickHouse e Valkey di OneUptime stesso. `db.system.name` indica il 
 | `oneuptime.semaphore.acquire.duration` | Istogramma | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | Quanto è durato ogni tentativo |
 | `oneuptime.semaphore.lock_lost.count` | Contatore | `1` | `semaphore.kind`, `semaphore.namespace` | Lock e permessi persi prima di essere rilasciati |
 
-### Processi Node.js
+### Processi
 
 Le registra ogni processo di OneUptime. Nel formato di Prometheus, `process.runtime.nodejs.eventloop.lag` ha un'etichetta `quantile` al posto di un suo attributo: `mean`, `p99` o `max`.
 
+The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | Con quanto ritardo l'event loop ha eseguito ciò che era previsto, dall'ultima lettura: il primo numero da leggere quando OneUptime è lento |
-| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | La quota di tempo in cui l'event loop è stato occupato dall'ultima lettura, da 0 a 1 |
-| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | La quota di un core di CPU che il processo ha usato dall'ultima lettura; oltre 1 su più core |
-| `process.runtime.nodejs.memory.heap.used` | Gauge | `By` | — | Heap JavaScript in uso |
-| `process.runtime.nodejs.memory.heap.total` | Gauge | `By` | — | Heap JavaScript allocato |
-| `process.runtime.nodejs.memory.heap.limit` | Gauge | `By` | — | L'heap massimo che il processo può usare |
-| `process.runtime.nodejs.memory.heap.utilization` | Gauge | `1` | — | Heap in uso, come quota di quel limite, da 0 a 1 |
+| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | Con quanto ritardo l'event loop ha eseguito nell'ultimo minuto ciò che era previsto: il primo numero da leggere quando OneUptime è lento |
+| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | La quota dell'ultimo minuto in cui l'event loop è stato occupato, da 0 a 1 |
+| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | La quota di un core di CPU che il processo ha usato nell'ultimo minuto; oltre 1 su più core |
 | `process.runtime.nodejs.memory.rss` | Gauge | `By` | — | Tutta la memoria che il processo occupa |
-| `process.runtime.nodejs.memory.external` | Gauge | `By` | — | Memoria di oggetti fuori dall'heap trattenuti da oggetti JavaScript |
-| `process.runtime.nodejs.memory.array_buffers` | Gauge | `By` | — | Memoria dei buffer, inclusi quelli di Node.js stesso |
-| `process.runtime.nodejs.gc.duration` | Istogramma | `ms` | `gc.type` | Per quanto ogni garbage collection ha messo in pausa il processo, per `gc.type` |
-| `process.runtime.nodejs.active_resources` | Gauge | `1` | — | Handle e richieste che tengono in esecuzione il processo: socket, timer, file |
 | `process.runtime.nodejs.uptime` | Gauge | `s` | — | Da quanto tempo è in esecuzione il processo |
 
 ### Controlli di stato, log ed errori

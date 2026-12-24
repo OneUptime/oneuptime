@@ -846,8 +846,8 @@
     {
       "type": "timeseries",
       "id": 17,
-      "title": "Heap used",
-      "description": "V8 heap in use (process.runtime.nodejs.memory.heap.used), against its limit.",
+      "title": "Memory",
+      "description": "All the memory each process holds (process.runtime.nodejs.memory.rss). Kubernetes ends a container that reaches its memory limit.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -889,7 +889,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (pod) (process_runtime_nodejs_memory_heap_used{namespace=~\"$namespace\", job=~\"$job\"})",
+          "expr": "max by (pod) (process_runtime_nodejs_memory_rss{namespace=~\"$namespace\", job=~\"$job\"})",
           "legendFormat": "{{pod}}",
           "range": true,
           "refId": "A"
@@ -899,8 +899,8 @@
     {
       "type": "timeseries",
       "id": 18,
-      "title": "Heap used, of its limit",
-      "description": "process.runtime.nodejs.memory.heap.utilization: near 1, the process runs out of memory.",
+      "title": "Worker threads busy",
+      "description": "The share of the last minute each process's worker threads were busy (process.runtime.nodejs.eventloop.utilization): near 100%, what is due waits for one.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -942,7 +942,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (pod) (process_runtime_nodejs_memory_heap_utilization{namespace=~\"$namespace\", job=~\"$job\"})",
+          "expr": "max by (pod) (process_runtime_nodejs_eventloop_utilization{namespace=~\"$namespace\", job=~\"$job\"})",
           "legendFormat": "{{pod}}",
           "range": true,
           "refId": "A"

@@ -8,6 +8,7 @@ use crate::step_dirs::{reclaim_step_dirs, remove_step_dirs};
 use axum::{routing::get, Router};
 use chrono::Utc;
 use ou_log_redaction::redact_log_string;
+use ou_runtime::app_metrics::process;
 use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied};
 use ou_runtime::own_telemetry::{
     describe_serve_failure, OwnTelemetryCollector, OWN_TELEMETRY_INTERNAL_TARGET,
@@ -186,6 +187,8 @@ impl RunnerRuntime {
                 .await;
         });
 
+        let _measuring = (self.config.prometheus_port.is_some() || self.otlp_exporter.is_some())
+            .then(process::measure);
         let mut prometheus_task = self.spawn_prometheus_endpoint(shutdown_rx.clone()).await;
 
         if self.config.profiling.enabled {
