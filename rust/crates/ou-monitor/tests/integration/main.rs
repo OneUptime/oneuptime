@@ -40,6 +40,7 @@ mod metric_groups;
 mod metric_list;
 mod metric_trends_and_percentiles;
 mod metric_window_coverage;
+mod named_exceptions;
 mod named_series;
 mod nested_templates;
 mod network_device_logins;

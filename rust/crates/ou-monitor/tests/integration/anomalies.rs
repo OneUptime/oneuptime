@@ -14,7 +14,6 @@ use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::InMemoryCoreStore;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::Evaluation;
-use ou_monitor::monitor_log::ClickHouseMonitorLogWriter;
 use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use serde_json::{json, Value};
@@ -60,12 +59,11 @@ impl Project {
         let seeded = seed_project_fixture(&pool).await?;
         let lock = Arc::new(LocalCacheBackend::new(100));
         let (evaluator, store) = build_evaluator_and_store(&pool, lock)?;
-        let log = ClickHouseMonitorLogWriter::new(clickhouse.clone());
         Ok(Some(Self {
             telemetry: TelemetryMonitorEvaluator::new(
                 pool.clone(),
                 clickhouse.clone(),
-                evaluator.with_monitor_log_writer(Arc::new(log)),
+                evaluator.with_clickhouse(clickhouse.clone()),
             ),
             _databases: (pg_database, ch_database),
             pool,
