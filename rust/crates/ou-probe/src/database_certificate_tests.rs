@@ -32,47 +32,131 @@ async fn errors_of(engine: &str, url: &str) -> Result<Vec<String>, TestError> {
         .ok_or("a report without an error")?)
 }
 
-/// `sslmode=verify-ca`, and MySQL's `ssl-mode=VERIFY_CA`, check who signed a certificate and
-/// not the name in it.
+/// The databases of one kind a case can be about.
+struct Databases {
+    /// Shows a certificate for `localhost`, the name it is reached by.
+    good: TlsDatabase,
+    /// Shows one for another name.
+    elsewhere: TlsDatabase,
+    without_tls: TlsDatabase,
+    broken: TlsDatabase,
+}
+
+impl Databases {
+    async fn start(protocol: DatabaseProtocol, ca: &TestCa) -> Result<Self, TestError> {
+        Ok(Self {
+            good: TlsDatabase::start(protocol, ca.server_config(&["localhost"])?).await?,
+            elsewhere: TlsDatabase::start(protocol, ca.server_config(&["db.example.com"])?).await?,
+            without_tls: TlsDatabase::without_tls(protocol).await?,
+            broken: TlsDatabase::with_broken_tls(protocol).await?,
+        })
+    }
+}
+
+/// What is said of a certificate for `db.example.com` alone.
+const NOT_ITS_NAME: &str = "TLS failed: Host: localhost. is not in the cert's altnames: ";
+
+/// Whoever asks for TLS has the certificate checked, and hears which setting to change when it
+/// is refused. Nobody gets a connection without TLS who asked for it.
 #[tokio::test]
-async fn a_connection_that_checks_the_authority_alone_reads_the_database() -> Result<(), TestError>
-{
+async fn a_postgresql_string_asks_for_the_tls_it_asked_node_for() -> Result<(), TestError> {
     ou_runtime::choose_tls_cryptography();
     let ca = TestCa::new("Database CA")?;
-    let (trusted, another) = (ca.pem_file()?, TestCa::new("Another CA")?.pem_file()?);
-    for (engine, scheme, protocol, mode) in [
+    let file = ca.pem_file()?;
+    let trusting = |mode: &str| format!("{mode}sslrootcert={}", file.path().display());
+    let databases = Databases::start(DatabaseProtocol::Postgres, &ca).await?;
+    let Databases {
+        good,
+        elsewhere,
+        without_tls,
+        broken,
+    } = &databases;
+    let untrusted = "Set sslmode=no-verify in the connection string to take any certificate, or, through a probe, sslrootcert to the file of your own CA.";
+    let no_tls =
+        "The database offers no TLS. Set sslmode=disable in the connection string to connect";
+    for (settings, database, expected) in [
+        ("sslmode=require".to_string(), good, untrusted),
+        ("sslmode=prefer".to_string(), good, untrusted),
+        ("ssl=true".to_string(), good, untrusted),
+        ("sslmode=no-verify".to_string(), good, TlsDatabase::REFUSAL),
+        (trusting("sslmode=require&"), good, TlsDatabase::REFUSAL),
+        (trusting(""), good, TlsDatabase::REFUSAL),
+        (trusting("sslmode=verify-ca&"), elsewhere, NOT_ITS_NAME),
+        ("sslmode=require".to_string(), without_tls, no_tls),
+        ("ssl=true".to_string(), without_tls, no_tls),
+        ("ssl=true".to_string(), broken, "TLS failed: "),
         (
-            "postgresql",
-            "postgres",
-            DatabaseProtocol::Postgres,
-            "sslmode=verify-ca&sslrootcert",
+            "sslmode=disable".to_string(),
+            good,
+            TlsDatabase::REFUSAL_WITHOUT_TLS,
         ),
-        (
-            "redshift",
-            "redshift",
-            DatabaseProtocol::Postgres,
-            "sslmode=verify-ca&sslrootcert",
-        ),
-        (
-            "mysql",
-            "mysql",
-            DatabaseProtocol::MySql,
-            "ssl-mode=VERIFY_CA&ssl-ca",
-        ),
+        (String::new(), without_tls, TlsDatabase::REFUSAL_WITHOUT_TLS),
+        (String::new(), broken, TlsDatabase::REFUSAL_WITHOUT_TLS),
     ] {
-        let database = TlsDatabase::start(protocol, ca.server_config(&["db.example.com"])?).await?;
-        let url = |authority: &std::path::Path| {
-            format!(
-                "{scheme}://reader:made-up@127.0.0.1:{}/shop?{mode}={}",
-                database.port(),
-                authority.display()
-            )
-        };
-        for error in errors_of(engine, &url(trusted.path())).await? {
-            assert!(error.contains(TlsDatabase::REFUSAL), "{engine}: {error}");
+        for (engine, scheme) in [("postgresql", "postgres"), ("redshift", "redshift")] {
+            let port = database.port();
+            let url = format!("{scheme}://reader:made-up@localhost:{port}/shop?{settings}");
+            for error in errors_of(engine, &url).await? {
+                assert!(error.contains(expected), "{engine}?{settings}: {error}");
+            }
         }
-        for error in errors_of(engine, &url(another.path())).await? {
-            assert!(error.contains("certificate"), "{engine}: {error}");
+    }
+    Ok(())
+}
+
+/// As for PostgreSQL, with the settings of MySQL's own clients and those of Node's driver. The
+/// name in a certificate is checked although the probe connects to an address.
+#[tokio::test]
+async fn a_mysql_string_asks_for_the_tls_it_asked_node_for() -> Result<(), TestError> {
+    ou_runtime::choose_tls_cryptography();
+    let ca = TestCa::new("Database CA")?;
+    let file = ca.pem_file()?;
+    let trusting = |mode: &str| format!("ssl-mode={mode}&ssl-ca={}", file.path().display());
+    let databases = Databases::start(DatabaseProtocol::MySql, &ca).await?;
+    let Databases {
+        good,
+        elsewhere,
+        without_tls,
+        broken,
+    } = &databases;
+    let untrusted = "Set ssl-mode=REQUIRED in the connection string to take any certificate, or, through a probe, ssl-ca to the file of your own CA.";
+    let no_tls =
+        "The database offers no TLS. Set ssl-mode=DISABLED in the connection string to connect";
+    for (settings, database, expected) in [
+        ("ssl-mode=VERIFY_CA".to_string(), good, untrusted),
+        ("ssl-mode=VERIFY_IDENTITY".to_string(), good, untrusted),
+        (
+            r#"ssl={"rejectUnauthorized":true}"#.to_string(),
+            good,
+            untrusted,
+        ),
+        ("ssl=true".to_string(), good, untrusted),
+        ("ssl-mode=REQUIRED".to_string(), good, TlsDatabase::REFUSAL),
+        (
+            r#"ssl={"rejectUnauthorized":false}"#.to_string(),
+            good,
+            TlsDatabase::REFUSAL,
+        ),
+        (trusting("VERIFY_IDENTITY"), good, TlsDatabase::REFUSAL),
+        (trusting("VERIFY_IDENTITY"), elsewhere, NOT_ITS_NAME),
+        (trusting("VERIFY_CA"), elsewhere, TlsDatabase::REFUSAL),
+        ("ssl-mode=REQUIRED".to_string(), without_tls, no_tls),
+        ("ssl-mode=REQUIRED".to_string(), broken, "TLS failed: "),
+        (
+            "ssl-mode=DISABLED".to_string(),
+            good,
+            TlsDatabase::REFUSAL_WITHOUT_TLS,
+        ),
+        (String::new(), good, TlsDatabase::REFUSAL),
+        (String::new(), without_tls, TlsDatabase::REFUSAL_WITHOUT_TLS),
+        (String::new(), broken, TlsDatabase::REFUSAL_WITHOUT_TLS),
+    ] {
+        for scheme in ["mysql", "mariadb"] {
+            let port = database.port();
+            let url = format!("{scheme}://reader:made-up@localhost:{port}/shop?{settings}");
+            for error in errors_of("mysql", &url).await? {
+                assert!(error.contains(expected), "{scheme}?{settings}: {error}");
+            }
         }
     }
     Ok(())

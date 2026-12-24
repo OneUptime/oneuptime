@@ -187,6 +187,8 @@ Gegevensbeveiliging bemonstert PostgreSQL-, MySQL- en SQL Server-databases, en E
 - **Vanaf de workers van OneUptime.** Zet in de **Instellingen** van de opslag de **Verbindingsreeks** op een reeks die alleen kan lezen, zoals `postgresql://reader:password@db.internal:5432/app`, of `https://reader:password@search.internal:9200` voor een zoekcluster. Die wordt versleuteld opgeslagen en nooit door de API teruggegeven. Geef hem een gebruiker die kan lezen en verder niets. Op OneUptime Cloud bereiken de workers alleen adressen op internet.
 - **Vanaf een sonde in je netwerk.** Kies de sonde onder **Scannen vanaf sonde**, en vul in **Verbindingsvariabele van sonde** de naam in van de omgevingsvariabele op die sonde die de verbindingsreeks bevat. De sonde leest de opslag vanuit je netwerk en stuurt alleen terug wat ze vond: de verbindingsreeks bereikt OneUptime nooit. Zie [Aangepaste sondes](/docs/probe/custom-probe) om een sonde te draaien. Een sonde van een eerdere release krijgt alleen databases: werk hem bij om een zoekcluster te laten scannen.
 
+A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+
 ### De verbindingsreeks van een zoekcluster
 
 Elasticsearch en OpenSearch hebben geen eigen verbindingsreeks, dus neemt OneUptime het adres van de cluster, zoals curl hem bereikt, met een alleen-lezen gebruiker erin, of een Elasticsearch-API-sleutel erachter, geschreven als `id:key` of als de gecodeerde waarde die Elasticsearch uitgeeft:
