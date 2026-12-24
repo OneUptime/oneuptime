@@ -107,7 +107,7 @@ With **Group by Attributes** set, the monitor counts the matching spans per comb
 
 A device that stops sending spans leaves no span in the window to make a group of. So a grouped monitor whose rule can match no span, such as **Fewer than** `1`, also counts each group that sent spans in the week before the window and none in it, as 0. A group quiet for longer than that week drops out, and its alert resolves.
 
-When none of the groups sends a span, the whole app went quiet, not one device: no group alerts, and the open alerts stay open until spans arrive. An ungrouped monitor, such as **App Stopped Reporting**, alerts on that. At most 100 groups are judged in one check, the quiet ones first.
+When none of the groups sends a span, the whole app went quiet, not one device: no group alerts, and the open alerts stay open until spans arrive. An ungrouped monitor, such as **App Stopped Reporting**, alerts on that. Every group is judged on every check, up to 10,000 that sent spans and 10,000 that went quiet. When there are more, nothing opens or resolves for the rest on that check, and the monitor's log says how many they are: narrow the monitor's filters, or group by attributes with fewer values.
 
 ## Criteria
 

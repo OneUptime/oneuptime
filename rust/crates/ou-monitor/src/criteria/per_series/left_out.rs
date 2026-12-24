@@ -75,7 +75,22 @@ impl LeftOut {
                      range."
                 ),
             ),
-            GroupedCheck::Logs | GroupedCheck::Spans => return None,
+            GroupedCheck::Logs | GroupedCheck::Spans => {
+                let sent = if check == GroupedCheck::Logs {
+                    "logs"
+                } else {
+                    "spans"
+                };
+                (
+                    "Groups left out",
+                    format!(
+                        "The monitor has more groups than one check can judge. {count} of them, \
+                         with the fewest {sent}, were left out: nothing opened or resolved for \
+                         them. Narrow the monitor's filters, or group by attributes with fewer \
+                         values."
+                    ),
+                )
+            }
         };
         Some(MonitorEvaluationEvent {
             event_type: "series-left-out".to_string(),

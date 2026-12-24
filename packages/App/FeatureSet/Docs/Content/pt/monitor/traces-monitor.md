@@ -107,7 +107,7 @@ Com **Agrupar por atributos** definido, o monitor conta os spans correspondentes
 
 Um dispositivo que para de enviar spans não deixa nenhum span na janela com que formar um grupo. Por isso, um monitor agrupado cuja regra pode corresponder quando não há nenhum span, como **Menos de** `1`, também conta como 0 cada grupo que enviou spans na semana anterior à janela, mas nenhum nela. Um grupo em silêncio por mais tempo que essa semana sai da contagem, e o alerta dele se resolve.
 
-Quando nenhum dos grupos envia um span, o aplicativo inteiro ficou em silêncio, não um dispositivo: nenhum grupo alerta, e os alertas abertos continuam abertos até chegarem spans. Um monitor sem agrupamento, como **App Stopped Reporting**, alerta sobre isso. No máximo 100 grupos são avaliados em uma verificação, os silenciosos primeiro.
+Quando nenhum dos grupos envia um span, o aplicativo inteiro ficou em silêncio, não um dispositivo: nenhum grupo alerta, e os alertas abertos continuam abertos até chegarem spans. Um monitor sem agrupamento, como **App Stopped Reporting**, alerta sobre isso. Cada grupo é avaliado em cada verificação, até 10.000 que enviaram spans e 10.000 que ficaram em silêncio. Quando há mais, nessa verificação nada se abre nem se resolve para os demais, e o log do monitor diz quantos são: restrinja os filtros do monitor ou agrupe por atributos com menos valores.
 
 ## Critérios
 
