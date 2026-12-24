@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use ou_workers::execution::{
-    take_cron_lock, CronLeaseError, CronLeaseStore, CronLockConfig, CronLockGuard,
+    take_cron_lock, take_lease, CronLeaseError, CronLeaseStore, CronLockConfig, CronLockGuard,
     CronLockTakeResult, DeadlineReason, InMemoryCronLeaseStore, JobDeadline,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -271,6 +271,36 @@ async fn a_lock_held_or_out_of_reach_is_not_taken() -> TestResult {
     )
     .await;
     assert!(matches!(away, CronLockTakeResult::Unavailable));
+    Ok(())
+}
+
+/// Work that two runs must not do at once goes on only with the lease (#18679): not while another
+/// run holds it, and not where the store does not say so. Asking for it renews it.
+#[tokio::test(start_paused = true)]
+async fn a_lease_says_whether_it_is_still_the_runs() -> TestResult {
+    let store = Arc::new(InMemoryCronLeaseStore::new());
+    let take = |owner: &'static str| {
+        let store: Arc<dyn CronLeaseStore> = Arc::clone(&store) as _;
+        take_lease(store, "Read:1", owner, JobDeadline::none(), CONFIG)
+    };
+    let lease = take("run-1").await?.ok_or("the free lease was not taken")?;
+    assert!(take("run-2").await?.is_none());
+    assert!(lease.is_still_held().await?);
+    assert_eq!(store.renewals_for("Read:1"), 1);
+
+    store.set_unavailable(true);
+    assert!(lease.is_still_held().await.is_err());
+    assert!(take("run-2").await.is_err());
+    store.set_unavailable(false);
+
+    store.force_steal("Read:1", "run-2", CONFIG.lease_duration);
+    assert!(!lease.is_still_held().await?);
+
+    // Given back, it is not the run's either, though nobody else took it.
+    store.force_revoke("Read:1");
+    let lease = take("run-3").await?.ok_or("the free lease was not taken")?;
+    lease.release().await;
+    assert!(!lease.is_still_held().await?);
     Ok(())
 }
 
