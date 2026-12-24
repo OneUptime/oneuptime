@@ -4,7 +4,7 @@
 //! says of them kept as it said it (#16985).
 
 use chrono::Utc;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::code_fix_queue::why_nothing_takes_run;
@@ -13,6 +13,7 @@ use ou_workers::ExecutorDeps;
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 use crate::run_access_pg_tests::row;
@@ -89,6 +90,11 @@ impl Fleet {
         });
         row(pool, "RunnerOwnerUser", owns).await?;
         let cache = Arc::new(LocalCacheBackend::new(1_000));
+        // The server has been up for a while: in the first minutes after a downtime no Runner is
+        // called offline.
+        let ran = "runner-connection-status-ticked-recently";
+        let minute = Duration::from_secs(60);
+        cache.set(ran, "1".to_string(), minute).await?;
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig::default(),

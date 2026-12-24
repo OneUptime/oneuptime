@@ -47,6 +47,17 @@ pub fn deps(
     (deps, cache)
 }
 
+/// The server has been up for a while: the jobs that look for what went silent ran a minute ago
+/// too. In the first minutes after a downtime they call nothing offline.
+pub async fn has_been_up(deps: &ExecutorDeps) -> TestResult {
+    for job in ["probe-connection-status", "runner-connection-status"] {
+        let ran = format!("{job}-ticked-recently");
+        let minute = StdDuration::from_secs(60);
+        deps.cache.set(&ran, "1".to_string(), minute).await?;
+    }
+    Ok(())
+}
+
 /// Runs `job_name` as the worker does: the executor the registry resolves for
 /// its catalog entry, never the stub.
 pub async fn run_job(

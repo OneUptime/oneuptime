@@ -24,13 +24,14 @@ use ou_admin::admin_log_level::{
 use ou_admin::admin_self_monitoring::{
     SELF_MONITORING_BUSY_MESSAGE, SELF_MONITORING_DASHBOARD_NAME,
     SELF_MONITORING_ENABLED_REQUIRED_MESSAGE, SELF_MONITORING_INGESTION_KEY_NAME,
-    SELF_MONITORING_LOCK_KEY, SELF_MONITORING_ON_CLOUD_MESSAGE, SELF_MONITORING_PROJECT_NAME,
+    SELF_MONITORING_ON_CLOUD_MESSAGE, SELF_MONITORING_PROJECT_NAME,
 };
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
-use ou_cache::{CacheBackend, DistributedLock, ValkeyCacheBackend};
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::enterprise_features::{EnterpriseFeatures, COMMUNITY_EDITION_MESSAGE};
@@ -6444,22 +6445,26 @@ async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_tele
         vec!["SelfMonitoringTurnedOn", "SelfMonitoringTurnedOff"]
     );
 
-    // Contended distributed lock `self-monitoring:setup` -> 400 SELF_MONITORING_BUSY_MESSAGE.
-    let held = valkey
-        .acquire(SELF_MONITORING_LOCK_KEY, Duration::from_secs(30))
-        .await?
-        .ok_or("acquire setup lock")?;
-    let (st, _, busy_body) = send(
-        &router,
-        Method::POST,
-        "/api/admin/self-monitoring",
-        &auth_ref,
-        Some(json!({ "enabled": true })),
-    )
-    .await?;
-    let _ = valkey.release(&held).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(busy_body["error"], SELF_MONITORING_BUSY_MESSAGE);
+    // Somebody else is turning it on or off: refused, also on a server without Valkey (#17585).
+    let own_cache = Arc::new(LocalCacheBackend::new(1_000));
+    for cache in [valkey.clone() as Arc<dyn CacheBackend>, own_cache] {
+        let locks = Semaphore::from_backend(cache.as_valkey());
+        let held = locks
+            .lock(LockRequest::new("self-monitoring", "setup"))
+            .await?;
+        let busy_router = build_admin_router(state.clone().with_cache(cache));
+        let (st, _, busy_body) = send(
+            &busy_router,
+            Method::POST,
+            "/api/admin/self-monitoring",
+            &auth_ref,
+            Some(json!({ "enabled": true })),
+        )
+        .await?;
+        locks.release(&held).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(busy_body["error"], SELF_MONITORING_BUSY_MESSAGE);
+    }
 
     // Cloud (`is_billing_enabled = true`) -> GET says isAvailable: false, POST { enabled: true } -> 400.
     let cloud_state = state.clone().with_health_settings(HealthSettings {
