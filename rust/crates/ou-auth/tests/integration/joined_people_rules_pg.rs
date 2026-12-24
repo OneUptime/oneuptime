@@ -2,6 +2,10 @@
 //! makes of the rules an earlier server gave them.
 
 use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
+use ou_auth::user_notification_rule_defaults::{
+    add_default_notification_rules_for_verified_method_with_options, DefaultLadderSource,
+    VerifiedNotificationMethod,
+};
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -484,5 +488,76 @@ async fn the_rules_of_an_earlier_server_get_one_for_each_severity() -> TestResul
         ])
     );
     assert_eq!(acme.rules(ann).await?, expected[0].2);
+    Ok(())
+}
+
+/// Somebody turned minor incidents and low alerts off, on all four tabs. They stay off when a phone,
+/// an address or a channel that pages everyone is added, and when they join a second time. A
+/// severity on which a rule pages them beside the opt-out gets the rules of every new way.
+#[tokio::test]
+async fn a_severity_turned_off_on_purpose_stays_off() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Project::new(&pool, None).await?;
+    let ann = acme.joined("ann@example.com").await?;
+    for sql in [
+        r#"UPDATE "UserNotificationRule" SET "isOptOut" = true, "userEmailId" = NULL
+           WHERE "userId" = $1
+             AND ("incidentSeverityId" IN (SELECT "_id" FROM "IncidentSeverity" WHERE "name" = 'Minor')
+               OR "alertSeverityId" IN (SELECT "_id" FROM "AlertSeverity" WHERE "name" = 'Low'))"#,
+        r#"INSERT INTO "UserNotificationRule" ("version", "projectId", "userId", "ruleType", "incidentSeverityId", "notifyAfterMinutes", "isOptOut")
+           SELECT 1, "projectId", "userId", "ruleType", "incidentSeverityId", 0, true
+           FROM "UserNotificationRule"
+           WHERE "userId" = $1 AND "ruleType" = 'When incident on-call policy is executed'
+             AND "incidentSeverityId" IN (SELECT "_id" FROM "IncidentSeverity" WHERE "name" = 'Critical')"#,
+    ] {
+        sqlx::query(sql).bind(ann).execute(&pool).await?;
+    }
+    let of_severities = |way: &str, are_off: bool| {
+        let mut rules = in_every_severity(way, 0);
+        rules.retain(|(_, severity, ..)| ["Minor", "Low"].contains(&severity.as_str()) == are_off);
+        rules
+    };
+    let mut expected = all([
+        of_severities("ann@example.com", false),
+        shifts("ann@example.com"),
+        of_severities(SWITCHED_OFF, true),
+        vec![rule(INCIDENT, "Critical", SWITCHED_OFF, 0)],
+    ]);
+    assert_eq!(acme.rules(ann).await?, expected);
+
+    let phone = acme.phone(ann, "ann-phone", Some("Ann's phone")).await?;
+    let second = acme.address(ann, "ann.second@example.com").await?;
+    for (way, method) in [
+        ("ann-phone", VerifiedNotificationMethod::Push(phone)),
+        (
+            "ann.second@example.com",
+            VerifiedNotificationMethod::Email(second),
+        ),
+    ] {
+        let added = add_default_notification_rules_for_verified_method_with_options(
+            &pool,
+            None,
+            acme.id,
+            ann,
+            method,
+            DefaultLadderSource::ReadFromProject,
+        )
+        .await?;
+        let rules = all([of_severities(way, false), shifts(way)]);
+        assert_eq!(usize::try_from(added)?, rules.len(), "{way}");
+        expected = all([expected, rules]);
+        assert_eq!(acme.rules(ann).await?, expected, "{way}");
+    }
+
+    let added = seed_default_notification_settings_for_user(&pool, acme.id, ann).await?;
+    assert_eq!(added, 0);
+    assert_eq!(acme.rules(ann).await?, expected);
+
+    // She joins again after a channel that pages everyone was turned on.
+    channel_paging_everyone(&pool, "Pager bridge").await?;
+    seed_default_notification_settings_for_user(&pool, acme.id, ann).await?;
+    let of_channel = [of_severities("Pager bridge", false), shifts("Pager bridge")];
+    expected = all([expected, all(of_channel)]);
+    assert_eq!(acme.rules(ann).await?, expected);
     Ok(())
 }

@@ -97,7 +97,7 @@ Une gravité que votre projet a archivée vient après les autres, marquée **Ar
 
 ## Les règles de départ
 
-Chaque méthode que vous vérifiez reçoit une règle sur chaque carte de chaque onglet, envoyée dès que vous êtes alerté. Votre e-mail de connexion les a depuis le jour de votre arrivée, pour qu'une alerte vous joigne toujours. Vérifiez un numéro de téléphone pour les SMS, et chaque alerte vous envoie aussi un SMS. Quand votre projet a une séquence par défaut, une méthode que vous vérifiez la suit à la place : voir [La séquence par défaut](#la-séquence-par-défaut).
+Chaque méthode que vous vérifiez reçoit une règle sur chaque carte de chaque onglet, envoyée dès que vous êtes alerté. Votre e-mail de connexion les a depuis le jour de votre arrivée, pour qu'une alerte vous joigne toujours. Vérifiez un numéro de téléphone pour les SMS, et chaque alerte vous envoie aussi un SMS. Une gravité que vous avez désactivée exprès le reste. Quand votre projet a une séquence par défaut, une méthode que vous vérifiez la suit à la place : voir [La séquence par défaut](#la-séquence-par-défaut).
 
 C'est un départ sûr, et en général trop. Réduisez-le à ce que chaque gravité mérite :
 
@@ -167,7 +167,7 @@ Une gravité que votre projet ajoute plus tard reçoit des règles en quelques m
 Une alerte qui ne trouve toujours pas de règle est quand même envoyée à vos méthodes vérifiées, et vous recevez un e-mail à ce sujet ; voir [Quand aucune règle ne correspond](/docs/notifications/index#quand-aucune-règle-ne-correspond).
 
 :::details Désactiver une gravité exprès
-L'API peut enregistrer une règle de désinscription, avec `isOptOut` activé et sans méthode : vous n'êtes alors pas du tout alerté pour ce type d'alerte et cette gravité, et rien ne prend le relais. La ligne affiche **Muet : notifications désactivées pour cette règle**, et la supprimer réactive les alertes. Une gravité ajoutée plus tard est aussi muette quand chaque règle que vous avez sur cet onglet est une désinscription.
+L'API peut enregistrer une règle de désinscription, avec `isOptOut` activé et sans méthode : vous n'êtes alors pas du tout alerté pour ce type d'alerte et cette gravité, et rien ne prend le relais. La ligne affiche **Muet : notifications désactivées pour cette règle**, et la supprimer réactive les alertes. Tant que vous ne l'avez pas supprimée, une méthode que vous vérifiez plus tard n'y reçoit aucune règle. Une gravité ajoutée plus tard est aussi muette quand chaque règle que vous avez sur cet onglet est une désinscription.
 :::
 
 :::details Désactiver le repli pour tout un projet
