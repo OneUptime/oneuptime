@@ -22,7 +22,12 @@ use uuid::Uuid;
 pub use crate::pg_scim::*;
 
 mod bulk;
+mod person;
 pub use bulk::*;
+pub(crate) use person::{
+    extract_scim_account_email, extract_scim_account_name, extract_scim_phone_number,
+    merge_scim_user_attributes, status_page_reader_address,
+};
 
 /// Hard length limit for SCIM `filter` query parameters (bytes).
 pub const MAX_SCIM_FILTER_LENGTH: usize = 4096;
@@ -1458,27 +1463,27 @@ mod wave3f_scim_unit_tests {
         // extract_scim_phone_number: primary, work fallback, first fallback, None
         assert_eq!(
             extract_scim_phone_number(&serde_json::json!({
-                "phoneNumbers": [{ "value": "+1111", "primary": true }]
+                "phoneNumbers": [{ "value": "+14155550111", "primary": true }]
             }))
             .as_deref(),
-            Some("+1111")
+            Some("+14155550111")
         );
         assert_eq!(
             extract_scim_phone_number(&serde_json::json!({
                 "phoneNumbers": [
-                    { "value": "+1000", "type": "home" },
-                    { "value": "+1999", "type": "work" }
+                    { "value": "+14155550100", "type": "home" },
+                    { "value": "+14155550199", "type": "work" }
                 ]
             }))
             .as_deref(),
-            Some("+1999")
+            Some("+14155550199")
         );
         assert_eq!(
             extract_scim_phone_number(&serde_json::json!({
-                "phoneNumbers": [{ "value": "+1555", "type": "mobile" }]
+                "phoneNumbers": [{ "value": "+14155550155", "type": "mobile" }]
             }))
             .as_deref(),
-            Some("+1555")
+            Some("+14155550155")
         );
         assert!(extract_scim_phone_number(&serde_json::json!({})).is_none());
 
@@ -1521,11 +1526,14 @@ mod wave3f_scim_unit_tests {
             }),
             false,
         );
-        assert!(merged.get("displayName").is_none());
+        assert_eq!(merged["displayName"], serde_json::Value::Null);
         assert_eq!(merged["externalId"], serde_json::json!("ext-empty-path"));
         assert_eq!(
-            merged["emails"][0]["value"],
-            serde_json::json!("work2@b.test")
+            merged["emails"],
+            serde_json::json!([
+                { "value": "a@b.test" },
+                { "value": "work2@b.test", "type": "work" }
+            ])
         );
         // name was non-object edge + missing Operations
         let mut non_obj = Map::new();
@@ -1535,7 +1543,7 @@ mod wave3f_scim_unit_tests {
             &serde_json::json!({ "Operations": [{ "op": "replace", "path": "name.familyName", "value": "X" }] }),
             false,
         );
-        assert_eq!(merged2["name"], serde_json::json!("plain"));
+        assert_eq!(merged2["name"], serde_json::json!({ "familyName": "X" }));
         let merged_no_ops = merge_scim_user_attributes(&seed, &serde_json::json!({}), false);
         assert_eq!(merged_no_ops["displayName"], serde_json::json!("Old"));
 
