@@ -120,6 +120,7 @@ pub mod user_web_authn;
 pub mod vercel_marketplace_installation;
 pub mod views;
 pub mod wave4_defaults_and_checks;
+mod webhook_addresses;
 mod weekly_windows;
 pub mod workflow;
 pub mod workspace_project_auth_token;
@@ -136,6 +137,7 @@ pub use private_user_invitations::{
 };
 use std::sync::Arc;
 pub use subscriber_messages::{StatusPageSubscriberMessages, StatusPageSubscriberMessagesRelay};
+pub use webhook_addresses::WebhookAddresses;
 
 fn cloud_account_and_platform_hooks(
     deps: &ModelHookDeps,
@@ -474,7 +476,8 @@ fn telemetry_and_resource_default_hooks(
                     deps.billing_enabled,
                     deps.postgres.clone(),
                 )
-                .with_messages(deps.status_page_subscriber_messages.clone()),
+                .with_messages(deps.status_page_subscriber_messages.clone())
+                .with_webhook_addresses(deps.webhook_addresses.clone()),
             ),
         ),
         (
