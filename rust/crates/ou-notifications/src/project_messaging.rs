@@ -2,7 +2,8 @@
 //! senders held each message to it (`SmsService`, `CallService`, `WhatsAppService`,
 //! `TelegramService` and `MessagingBalance`): nothing for a project a master admin blocked,
 //! nothing on a channel the project turned off, nothing its balance cannot pay for where
-//! OneUptime bills (its owners told once each time), and a message that went out on the
+//! OneUptime bills (its owners told once each time a channel is off or the balance is used up,
+//! `owners_notice`), and a message that went out on the
 //! server's account paid from the balance in one statement. Where the project turned Auto
 //! Recharge on, a balance below the balance it recharges at is recharged first
 //! (`NotificationService.rechargeIfBalanceIsLow`), by the [`AutoRechargeHandler`] the server
@@ -21,6 +22,7 @@ use async_trait::async_trait;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+pub use self::owners_notice::channels_switched;
 use self::owners_notice::{HeldFor, OwnersNotice};
 use crate::blocked_projects::{not_sent_reason, refusal, BlockedProjectCache};
 use crate::email_service::MailService;
@@ -111,6 +113,9 @@ pub enum PaidMessagingChannel {
 }
 
 impl PaidMessagingChannel {
+    /// Every channel a project switches on and off.
+    pub const ALL: [Self; 4] = [Self::Sms, Self::Call, Self::WhatsApp, Self::Telegram];
+
     /// The project's switch for this channel.
     pub fn project_flag_column(self) -> &'static str {
         match self {
@@ -455,7 +460,6 @@ pub async fn deduct_project_messaging_balance(
     let res: Result<Option<i32>, sqlx::Error> = sqlx::query_scalar(
         r#"UPDATE "Project"
            SET "smsOrCallCurrentBalanceInUSDCents" = "smsOrCallCurrentBalanceInUSDCents" - $2,
-               "notEnabledSmsOrCallNotificationSentToOwners" = FALSE,
                "updatedAt" = NOW()
            WHERE "_id" = $1 AND "deletedAt" IS NULL
            RETURNING "smsOrCallCurrentBalanceInUSDCents""#,

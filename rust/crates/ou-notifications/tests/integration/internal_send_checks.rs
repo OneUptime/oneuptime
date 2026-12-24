@@ -22,8 +22,8 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
 use ou_notifications::project_messaging::{
-    check_project_channel_gate_with_notice, ChannelGateOutcome, MessageForProject,
-    MessagingCostConfig, PaidMessagingChannel, ProjectSendChecks,
+    channels_switched, check_project_channel_gate_with_notice, ChannelGateOutcome,
+    MessageForProject, MessagingCostConfig, PaidMessagingChannel, ProjectSendChecks,
 };
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
@@ -1035,16 +1035,36 @@ impl Server {
     /// The owners' next email about a message that is not sent, past the one they got already:
     /// they are told once until something changes.
     async fn tell_owners_again(&self) -> Result<(), BoxError> {
-        sqlx::query(
-            r#"UPDATE "Project"
-               SET "notEnabledSmsOrCallNotificationSentToOwners" = FALSE,
-                   "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE
+        for forgotten in [
+            r#"DELETE FROM "ou_channels_off_told" WHERE "project_id" = $1::uuid"#,
+            r#"UPDATE "Project" SET "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE
                WHERE "_id" = $1::uuid"#,
-        )
-        .bind(&self.project_id)
-        .execute(&self.pool)
-        .await?;
+        ] {
+            sqlx::query(forgotten)
+                .bind(&self.project_id)
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(())
+    }
+
+    /// Somebody switches `channel` on or off, as the project's hooks are told of it.
+    async fn switch(&self, channel: PaidMessagingChannel, is_on: bool) -> Result<(), BoxError> {
+        let switch = channel.project_flag_column();
+        let switched = format!(r#"UPDATE "Project" SET "{switch}" = $2 WHERE "_id" = $1::uuid"#);
+        sqlx::query(sqlx::AssertSqlSafe(switched))
+            .bind(&self.project_id)
+            .bind(is_on)
+            .execute(&self.pool)
+            .await?;
+        channels_switched(&self.pool, &[Uuid::parse_str(&self.project_id)?]).await?;
+        Ok(())
+    }
+
+    /// The subjects of the emails that went out, oldest first.
+    fn told(&self) -> Vec<String> {
+        let sent = self.mail.sent();
+        sent.iter().map(|email| email.subject.clone()).collect()
     }
 
     /// The last email that went out, as it was written: its subject and its HTML.
@@ -1141,6 +1161,69 @@ async fn owners_are_told_which_message_a_channel_that_is_off_held_back() -> Test
     assert!(html.contains("A Telegram notification was not sent. Telegram is off in this project."));
     assert!(!html.contains("Checkout API") && !html.contains("-1001"));
     assert_eq!(server.mail.sent().len(), 5);
+    Ok(())
+}
+
+/// A channel that is off is told of once while it stays off, whatever is sent and paid on the
+/// others; each channel for itself; and again the next time it is off, once somebody switched it
+/// on (#18245). What a project of a server that bills pays for its messages changes none of it.
+#[tokio::test]
+async fn owners_hear_once_of_each_channel_each_time_it_is_off() -> TestResult {
+    let settings = ProjectSettings {
+        is_blocked: false,
+        channels_on: true,
+        balance_cents: 500,
+    };
+    let Some(server) = Server::start(true, settings).await? else {
+        return Ok(());
+    };
+    server.seed_owner("owner@acme.example.com").await?;
+    let page = || async {
+        server
+            .sms(json!({ "to": TO, "message": "Checkout API is down" }))
+            .await?;
+        server.call().await?;
+        TestResult::Ok(())
+    };
+
+    server.switch(PaidMessagingChannel::Sms, false).await?;
+    for _ in 0..2 {
+        page().await?;
+    }
+    let mut expected = vec!["SMS notifications not enabled for Acme"];
+    assert_eq!(server.told(), expected);
+    // The calls went out, and were paid for.
+    assert_eq!(server.providers.twilio.requests().len(), 2);
+    assert_eq!(server.balance().await?, 486);
+
+    server.switch(PaidMessagingChannel::Call, false).await?;
+    for _ in 0..2 {
+        page().await?;
+    }
+    expected.push("Call notifications not enabled for Acme");
+    assert_eq!(server.told(), expected);
+
+    server.switch(PaidMessagingChannel::Sms, true).await?;
+    page().await?;
+    assert_eq!(server.told(), expected, "calls are off as they were");
+    server.switch(PaidMessagingChannel::Sms, false).await?;
+    for _ in 0..2 {
+        page().await?;
+    }
+    expected.push("SMS notifications not enabled for Acme");
+    assert_eq!(server.told(), expected);
+
+    // And of a balance that is used up once until somebody adds to it.
+    server.switch(PaidMessagingChannel::Sms, true).await?;
+    server.switch(PaidMessagingChannel::Call, true).await?;
+    sqlx::query(r#"UPDATE "Project" SET "smsOrCallCurrentBalanceInUSDCents" = 0"#)
+        .execute(&server.pool)
+        .await?;
+    for _ in 0..2 {
+        page().await?;
+    }
+    expected.push("Low SMS and Call Balance for Acme");
+    assert_eq!(server.told(), expected);
     Ok(())
 }
 

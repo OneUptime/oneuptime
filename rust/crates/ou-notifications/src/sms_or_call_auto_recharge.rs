@@ -115,7 +115,6 @@ const CREDIT_BALANCE: &str = r#"WITH "updated" AS (
        SET "smsOrCallCurrentBalanceInUSDCents" = COALESCE("smsOrCallCurrentBalanceInUSDCents", 0) + $2,
            "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE,
            "failedCallAndSMSBalanceChargeNotificationSentToOwners" = FALSE,
-           "notEnabledSmsOrCallNotificationSentToOwners" = FALSE,
            "updatedAt" = CURRENT_TIMESTAMP
      WHERE "_id" = $1
  RETURNING "smsOrCallCurrentBalanceInUSDCents"
