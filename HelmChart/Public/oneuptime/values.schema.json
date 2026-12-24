@@ -6454,6 +6454,35 @@
         "telemetryWaitForAsyncInsert": {
             "type": "boolean"
         },
+        "telemetryWal": {
+            "type": "object",
+            "description": "The volume of telemetry's write-ahead log, on every pod that takes telemetry: app, ingest, worker, critical worker and telemetry writer (#18363).",
+            "properties": {
+                "volume": {
+                    "type": "string",
+                    "enum": [
+                        "",
+                        "disk",
+                        "memory",
+                        "claim"
+                    ],
+                    "description": "disk: on the node's disk, for as long as the pod lives. memory: in the node's memory, within the pod's memory limit. claim: a volume of storageClass for each pod. Empty keeps the log in the container."
+                },
+                "size": {
+                    "type": "string",
+                    "pattern": "^[0-9]+(?:Ti|Gi|Mi|Ki|T|G|M|k)?$",
+                    "description": "The size of the volume. The log takes up to four times the service's telemetryFanInMaxPendingBytes, and 96 MiB beside it."
+                },
+                "storageClass": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "The StorageClass of a claim. Empty: global.storageClass, or the cluster's default. \"-\": none."
+                }
+            },
+            "additionalProperties": false
+        },
         "logLevel": {
             "type": "string",
             "enum": [

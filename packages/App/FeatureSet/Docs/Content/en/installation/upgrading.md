@@ -561,10 +561,11 @@ master admin turned off ClickHouse's disk notification.
 - **From 18.8.0, the app keeps the telemetry it accepts on disk until
   ClickHouse has stored it.** Docker Compose gives it a volume for that. In a
   container whose file system is read-only, as with
-  `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, mount a
-  volume at `/tmp`, or at the directory that `TELEMETRY_WAL_DIR` names.
-  Without one, the app keeps up to 24 MiB of it in memory, says so in its log,
-  and loses what ClickHouse has not stored when the container stops.
+  `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, set
+  `telemetryWal.volume` to `disk`, or mount a volume of your own at the
+  directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to
+  24 MiB of it in memory, says so in its log, and loses what ClickHouse has not
+  stored when the container stops.
 - **If you ran an `enterprise-test` image of December 2026 with an audit log
   export on, change the keys and tokens in your workflows.** From 14 December
   2026 on, that image wrote the steps of a workflow into the audit log as they

@@ -1,13 +1,13 @@
 {{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true" }}
 {{- if and $ingestEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $ingestEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "ingest" "Configured" $.Values.ingest.resources) | fromYaml }}
-{{- $ingestExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.ingest.extraVolumes "Root" $) }}
-{{- $ingestExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.ingest.extraVolumeMounts "Root" $) }}
+{{- $ingestExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.ingest.extraVolumes "Root" $ "TelemetryWal" "ingest") }}
+{{- $ingestExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.ingest.extraVolumeMounts "Root" $ "TelemetryWal" "ingest") }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- $enterpriseLicenseVolume := include "oneuptime.enterpriseLicense.offlineToken.volume" $ }}
 {{- $enterpriseLicenseVolumeMount := include "oneuptime.enterpriseLicense.offlineToken.volumeMount" $ }}
-{{- $ingestExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.ingest.extraEnv "Root" $) }}
+{{- $ingestExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.ingest.extraEnv "Root" $ "TelemetryWal" "ingest") }}
 {{- $ingestHpaActive := and (not $.Values.ingest.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.ingest.autoscaling)) "true") }}
 {{- $ingestKedaActive := and (not $.Values.ingest.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "ingest")) }}
 # OneUptime dedicated stateless ingest Deployment
@@ -58,7 +58,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.ingest.podSecurityContext "User" "node" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.ingest.podSecurityContext "User" "node" "Indent" 6 "TelemetryWal" "ingest") }}
       {{- if $.Values.ingest.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.ingest.hostAliases | nindent 8 }}

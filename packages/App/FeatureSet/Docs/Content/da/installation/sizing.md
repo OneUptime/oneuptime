@@ -179,6 +179,8 @@ Forespørgslerne er det, OneUptimes pods og de indbyggede databaser beder om ved
 
 En profil dimensionerer kun nye volumener. For en installation, der har sine volumener, sætter du den større størrelse og kører `helm upgrade`: chartet gør hver volumen større på stedet, hvor dens storage class tillader det.
 
+Hver pod, der tager imod telemetri, skriver den også til en log på sin nodes egen disk, indtil ClickHouse har gemt den. Har noderne små eller langsomme diske, så giv den log et volumen: sæt chartets `telemetryWal.volume` til `claim` med en hurtigere `telemetryWal.storageClass`, eller til `memory`. Chartets [konfigurationsside](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#telemetrys-write-ahead-log) sammenligner dem.
+
 Disse niveauer dimensionerer OneUptimes backend. Den agent, du installerer på hvert overvåget cluster, er beskrevet på siden [Kubernetes-agent](/docs/telemetry/kubernetes-agent), som også viser, hvordan du skærer ned på den datamængde, den sender.
 
 ## Høj tilgængelighed
