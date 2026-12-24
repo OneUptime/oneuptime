@@ -93,7 +93,7 @@ use ou_model_hooks::{
     DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, ScheduleRosterRefresherRelay,
     StatusPageSubscriberMessagesRelay, WebhookAddresses,
 };
-use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
@@ -870,10 +870,7 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
     // The source map upload routes say what is wrong with these settings.
     let source_map_limits = ou_config::SourceMapLimits::from_env(env, &mut Vec::new());
     // Where the webhooks a project's team writes may be, as when a message is sent to one.
-    let webhook_policy = ssrf_policy_from_webhook_env(
-        env.get("ALLOW_PRIVATE_NETWORK_WEBHOOKS"),
-        env.get("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"),
-    );
+    let webhook_addresses = WebhookAddresses::new(webhook_ssrf_policy(env));
     ModelHookDeps::new()
         .with_billing_enabled(crate::billing_enabled(env))
         .with_postgres(datastores.postgres.clone())
@@ -882,7 +879,7 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_source_map_limits(source_map_limits)
         .with_free_plan_limits(free_plan)
         .with_app_version(env.app_version())
-        .with_webhook_addresses(WebhookAddresses::new(webhook_policy))
+        .with_webhook_addresses(webhook_addresses)
         .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
             env,
             &mut Vec::new(),

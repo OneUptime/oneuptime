@@ -1,4 +1,5 @@
 use super::*;
+use crate::smtp_egress::{addresses_allowed_by, SystemResolver};
 use ou_runtime::job_places::WaitsOutside;
 
 // ============================================================================
@@ -145,58 +146,39 @@ pub(super) const MAX_OAUTH_RESPONSE_BYTES: usize = 64 * 1024;
 /// Maximum characters reflected from an external OAuth2 error description.
 pub(super) const MAX_OAUTH_ERROR_DETAIL_CHARS: usize = 200;
 
-/// Resolves and validates an OAuth2 token URL against `policy` and builds a
-/// DNS-pinned, non-redirecting HTTP client so redirects and DNS rebinding
-/// cannot pivot requests to internal or metadata hosts.
+/// What a refusal calls a token URL (`targetLabel`).
+const OAUTH_TOKEN_URL_LABEL: &str = "OAuth token URL";
+
+/// Checks where a token URL leads, as Node's `DataSourceEgressGuard.assertUrlAllowedAndPin` does
+/// and in its words, and builds a client that connects to the addresses it was found at and
+/// follows no redirect: neither a redirect nor a second look at the name can take the client's
+/// secret elsewhere.
 pub(super) async fn build_pinned_oauth_client(
     policy: &SsrfPolicy,
     raw_url: &str,
     timeout: Duration,
 ) -> Result<(Url, Client), EmailError> {
-    let parsed =
+    let url =
         Url::parse(raw_url).map_err(|e| EmailError::OAuth(format!("invalid token URL: {e}")))?;
-    let scheme = parsed.scheme().to_ascii_lowercase();
-    if !policy.allowed_protocols.iter().any(|p| p == &scheme) {
+    let scheme = url.scheme();
+    if !policy.allowed_protocols.iter().any(|p| p == scheme) {
         return Err(EmailError::OAuth(format!(
-            "token URL blocked by SSRF policy: disallowed protocol '{scheme}'"
+            "{OAUTH_TOKEN_URL_LABEL} must use http or https (got {scheme})."
         )));
     }
-    let host = parsed
+    let host = url
         .host_str()
         .ok_or_else(|| EmailError::OAuth("token URL is missing a host".to_owned()))?;
-    let bare_host = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    policy
-        .validate_hostname(bare_host)
-        .map_err(|e| EmailError::OAuth(format!("token URL blocked by SSRF policy: {e}")))?;
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
-        vec![ip]
-    } else {
-        let mut ips = Vec::new();
-        let addrs = tokio::net::lookup_host((bare_host, port))
-            .await
-            .map_err(|e| EmailError::OAuth(format!("failed to resolve token URL host: {e}")))?;
-        for addr in addrs {
-            let ip = addr.ip();
-            if !ips.contains(&ip) {
-                ips.push(ip);
-            }
-        }
-        ips
-    };
-    let validated = policy
-        .validate_url_and_ips(raw_url, &resolved_ips)
-        .map_err(|e| EmailError::OAuth(format!("token URL blocked by SSRF policy: {e}")))?;
+    let addresses = addresses_allowed_by(policy, host, OAUTH_TOKEN_URL_LABEL, &SystemResolver)
+        .await
+        .map_err(EmailError::OAuth)?;
     let builder = trusting_process_roots(Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(timeout);
-    let client = pinned_client(builder, &validated, resolved_ips)
+    let client = pinned_client(builder, &url, addresses)
         .build()
         .map_err(|e| EmailError::OAuth(format!("failed to build OAuth HTTP client: {e}")))?;
-    Ok((validated, client))
+    Ok((url, client))
 }
 
 /// Reads at most `max_bytes` from an OAuth HTTP response body.
@@ -302,8 +284,7 @@ impl SmtpOAuthService {
         }
     }
 
-    /// Overrides the SSRF policy applied to OAuth2 token endpoint URLs.
-    /// Production defaults use strict public-only [`SsrfPolicy::default`].
+    /// Where a token URL may lead, instead of to public addresses alone.
     pub fn with_ssrf_policy(mut self, ssrf_policy: SsrfPolicy) -> Self {
         self.ssrf_policy = ssrf_policy;
         self

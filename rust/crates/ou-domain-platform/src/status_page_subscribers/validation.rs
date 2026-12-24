@@ -9,9 +9,8 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::{AuditEvent, RealtimeEvent, WorkflowTriggerEvent};
-use ou_http_kit::ssrf::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
-};
+use ou_http_kit::{OutboundTarget, SsrfPolicy};
+use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
 use ou_security::subscriber_messages::{phone_line, webhook_address};
 use ou_security::{
     count_client_request, sanitize_key_segment, seconds_until_window_end, window_index_for,
@@ -19,7 +18,6 @@ use ou_security::{
 };
 use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
-use std::net::IpAddr;
 use std::sync::LazyLock;
 use url::Url;
 
@@ -164,49 +162,43 @@ pub(super) fn is_valid_teams_webhook(raw: &str) -> bool {
         || host.ends_with(".office365.com")
 }
 
+/// Refuses the webhook of a visitor signing up that is not on the public internet, whatever the
+/// installation allows its own projects (SSRF guard, #6589).
 pub(super) async fn validate_public_subscriber_webhook(raw: &str) -> Result<(), PlatformError> {
-    let trimmed = raw.trim();
-    let parsed = Url::parse(trimmed)
-        .map_err(|_| PlatformError::BadData("Invalid subscriber webhook URL.".to_string()))?;
+    check_public_webhook(raw, &SystemResolver).await
+}
+
+pub(super) async fn check_public_webhook(
+    raw: &str,
+    resolver: &dyn HostResolver,
+) -> Result<(), PlatformError> {
+    let invalid = || PlatformError::BadData("Invalid subscriber webhook URL.".to_string());
+    let parsed = Url::parse(raw.trim()).map_err(|_| invalid())?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(PlatformError::BadData(
-            "Invalid subscriber webhook URL.".to_string(),
-        ));
+        return Err(invalid());
     }
-    let Some(host) = parsed.host_str() else {
-        return Err(PlatformError::BadData(
-            "Invalid subscriber webhook URL.".to_string(),
-        ));
+    let host = parsed.host_str().ok_or_else(invalid)?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    // A visitor is never told what DNS answered: anyone could find out from the page which names
+    // the server's own network has.
+    let policy = SsrfPolicy {
+        opaque_errors: true,
+        ..SsrfPolicy::default()
     };
-    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
-        return Err(PlatformError::BadData(
-            "Webhook URL is not allowed.".to_string(),
-        ));
+    let target = OutboundTarget {
+        label: "Webhook URL",
+        policy: &policy,
+        private_network_hint: " Use a webhook URL on the public internet.",
+    };
+    if target
+        .written(host)
+        .map_err(PlatformError::BadData)?
+        .is_none()
+    {
+        target
+            .found(host, resolver.resolve(host).await)
+            .map_err(PlatformError::BadData)?;
     }
-    // Visitor-chosen webhooks MUST target public addresses only (SSRF guard, #6589).
-    if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
-        if classify_ip(ip) != AddressTier::Public {
-            return Err(PlatformError::BadData(
-                "Webhook URL is not allowed.".to_string(),
-            ));
-        }
-        return Ok(());
-    }
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let resolved: Vec<IpAddr> = tokio::net::lookup_host((host_unbracketed, port))
-        .await
-        .map_err(|_| PlatformError::BadData("Webhook URL could not be resolved.".to_string()))?
-        .map(|addr| addr.ip())
-        .collect();
-    if resolved.is_empty() {
-        return Err(PlatformError::BadData(
-            "Webhook URL could not be resolved.".to_string(),
-        ));
-    }
-    SsrfPolicy::default()
-        .validate_url_and_ips(trimmed, &resolved)
-        .map_err(|_| PlatformError::BadData("Webhook URL is not allowed.".to_string()))?;
     Ok(())
 }
 

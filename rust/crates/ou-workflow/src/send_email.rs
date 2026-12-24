@@ -10,10 +10,12 @@ use ou_notifications::email::{
     EmailMessage, MailTransport, SmtpAuth, SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
 use ou_notifications::email_address_list::parse_address_list;
+use ou_notifications::smtp_egress::SMTP_SERVER_LABEL;
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
 
 use crate::approval_cards::fit_text_to_length;
+use crate::egress_target::allowed_server_addresses;
 use crate::live_integration::{optional_str, required_str};
 use crate::types::WorkflowError;
 
@@ -100,24 +102,14 @@ impl EmailSender<'_> {
         args: &Map<String, Value>,
     ) -> Result<SmtpTransport, WorkflowError> {
         let port = smtp_port(args)?;
-        let addresses = self.dns_lookup.lookup(&host, port).await.map_err(|e| {
-            WorkflowError::ServiceUnavailable(format!("SMTP DNS lookup failed: {e}"))
-        })?;
-        if addresses.is_empty() {
-            return Err(WorkflowError::ServiceUnavailable(format!(
-                "No IP addresses resolved for SMTP host '{host}'"
-            )));
-        }
-        let probe_host = if host.contains(':') {
-            format!("[{host}]")
-        } else {
-            host.clone()
-        };
-        self.policy
-            .validate_url_and_ips(&format!("https://{probe_host}:{port}/"), &addresses)
-            .map_err(|e| {
-                WorkflowError::BadData(format!("SMTP host blocked by SSRF policy: {e}"))
-            })?;
+        let addresses = allowed_server_addresses(
+            SMTP_SERVER_LABEL,
+            (&host, port),
+            self.policy,
+            self.dns_lookup,
+        )
+        .await
+        .map_err(WorkflowError::BadData)?;
         // TLS from the start only when the step asks for it; else STARTTLS when the server
         // offers it, as Node does it.
         let is_secure = match args.get("secure") {

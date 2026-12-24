@@ -41,6 +41,10 @@ pub enum SsrfError {
     /// DNS resolution failed.
     #[error("{0}")]
     ResolutionFailed(String),
+    /// The host name was not found, or was found at an address that is refused: which of the two
+    /// is not told ([`SsrfPolicy::opaque_errors`]).
+    #[error("Target could not be reached.")]
+    Unreachable,
 }
 
 /// Allowlist entry supporting exact hostnames, `*.suffix` wildcards, or IP/CIDR blocks.
@@ -396,12 +400,28 @@ impl SsrfPolicy {
         }
 
         if resolved_ips.is_empty() {
-            return Err(self.resolution_err(format!("DNS returned no addresses for '{bare_host}'")));
+            return Err(self.not_found(format!("DNS returned no addresses for '{bare_host}'")));
         }
         for &ip in resolved_ips {
-            self.check_ip_with_k8s_host(ip, host_allowlisted, k8s_host)?;
+            let checked = self.check_ip_with_k8s_host(ip, host_allowlisted, k8s_host);
+            if self.opaque_errors && checked.is_err() {
+                return Err(SsrfError::Unreachable);
+            }
+            checked?;
         }
         Ok(())
+    }
+
+    /// Why a request to a host name is not made that DNS has no address for: `detail`, or, with
+    /// [`Self::opaque_errors`], what is said of a name at a refused address too. The debug log
+    /// has `detail`.
+    pub fn not_found(&self, detail: String) -> SsrfError {
+        tracing::debug!("SsrfPolicy: {detail}");
+        if self.opaque_errors {
+            SsrfError::Unreachable
+        } else {
+            SsrfError::ResolutionFailed(detail)
+        }
     }
 
     /// Validates URL syntax, allowed protocol, hostname rules, and (for IP literals)
@@ -473,11 +493,18 @@ impl SsrfPolicy {
         match classify_ip_with_k8s_host(ip, k8s_host) {
             AddressTier::Public => Ok(()),
             AddressTier::Private if self.allow_private_networks => Ok(()),
-            AddressTier::Private => Err(self.blocked_err(format!("private IP '{ip}' is blocked"))),
+            AddressTier::Private => Err(self.blocked_address(ip, "a private network address")),
             AddressTier::Forbidden => {
-                Err(self.blocked_err(format!("forbidden IP '{ip}' is blocked")))
+                Err(self.blocked_address(ip, "a private, loopback, or link-local address"))
             }
         }
+    }
+
+    /// The refusal of `ip`, which it does not name: a host name may have been found at it, and
+    /// whoever wrote the name is not to learn where. The debug log has it.
+    fn blocked_address(&self, ip: IpAddr, kind: &str) -> SsrfError {
+        tracing::debug!("SsrfPolicy: {ip} is {kind} and is blocked");
+        self.blocked_err(format!("{kind} is blocked"))
     }
 
     fn blocked_err(&self, detail: String) -> SsrfError {
@@ -485,14 +512,6 @@ impl SsrfPolicy {
             SsrfError::Blocked("Target could not be reached.".to_string())
         } else {
             SsrfError::Blocked(detail)
-        }
-    }
-
-    fn resolution_err(&self, detail: String) -> SsrfError {
-        if self.opaque_errors {
-            SsrfError::ResolutionFailed("Target could not be reached.".to_string())
-        } else {
-            SsrfError::ResolutionFailed(detail)
         }
     }
 }

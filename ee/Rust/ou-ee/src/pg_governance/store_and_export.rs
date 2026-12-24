@@ -572,6 +572,7 @@ impl PgGovernanceStore {
             ou_config::should_block_private_addresses(env, is_billing_enabled, &mut warnings);
         SsrfPolicy {
             allow_private_networks: !block_private,
+            opaque_errors: block_private,
             ..SsrfPolicy::default()
         }
     }
@@ -579,12 +580,13 @@ impl PgGovernanceStore {
     /// Returns the effective [`SsrfPolicy`] for an audit log export:
     /// - Instance exports (`is_instance_export == true`) are set up by master admins and may
     ///   reach private network addresses (RFC 1918 / cluster-internal SIEM/MinIO/Syslog) while
-    ///   still blocking loopback, link-local, and metadata addresses.
+    ///   still blocking loopback, link-local, and metadata addresses. A refusal says why.
     /// - Project exports inherit the store's configured SSRF policy.
     pub fn audit_export_ssrf_policy(&self, is_instance_export: bool) -> SsrfPolicy {
         let mut policy = self.ssrf_policy.read().clone();
         if is_instance_export {
             policy.allow_private_networks = true;
+            policy.opaque_errors = false;
         }
         policy
     }

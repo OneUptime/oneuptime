@@ -19,7 +19,7 @@ use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
-use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient};
@@ -1113,15 +1113,6 @@ pub(super) async fn deliver_event_to_subscribers(
         .filter(|&n| n > 0)
         .unwrap_or(DEFAULT_SEND_CONCURRENCY);
 
-    let team_webhook_policy = ssrf_policy_from_webhook_env(
-        deps.env
-            .get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
-            .as_deref(),
-        deps.env
-            .get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
-            .as_deref(),
-    );
-
     let shared = PageDeliveryShared {
         deps,
         dispatcher,
@@ -1133,7 +1124,7 @@ pub(super) async fn deliver_event_to_subscribers(
         is_reminder,
         use_dedupe,
         concurrency,
-        team_webhook_policy,
+        team_webhook_policy: webhook_ssrf_policy(&deps.env),
         affected_status_pages: &affected_status_pages,
         dedupe_emails: Arc::new(TokioMutex::new(HashSet::new())),
         dedupe_phones: Arc::new(TokioMutex::new(HashSet::new())),

@@ -18,7 +18,7 @@ use ou_ai::service::ProjectLlm;
 use ou_ai::AiService;
 use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::Semaphore;
-use ou_config::EnvSource;
+use ou_config::{should_block_private_addresses, EnvSource};
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
@@ -27,7 +27,7 @@ use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_domain_incidents::policy_runs::jobs::paging_engine;
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
-use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_runbook::{
     move_approvals_before_their_steps, read_runbook_steps, PgRunbookQueueDispatcher,
     QueuedRunbookJob, RunbookQueueDispatcher, RunbookStep,
@@ -75,36 +75,17 @@ struct WorkflowParts {
     model_store: Arc<dyn BaseModelStore>,
 }
 
-fn build_webhook_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
-    let mut warnings = Vec::new();
-    // Only `true`, exactly as written, opens private addresses (Node's
-    // `PrivateNetworkWebhookConfig`): `TRUE` or `1` keeps them shut, and is said in the log.
-    let allow_private =
-        env.parse_switch("ALLOW_PRIVATE_NETWORK_WEBHOOKS", false, true, &mut warnings);
-    SsrfPolicy {
-        allow_private_networks: allow_private,
-        ..ssrf_policy_from_webhook_env(
-            None,
-            env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
-                .as_deref(),
-        )
-    }
-}
-
+/// Where a step may connect that names a mail, an IRC or a Zabbix server, or a token URL, as
+/// Node's `DataSourceEgressGuard` has it: private addresses too, unless the installation blocks
+/// them for everyone (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, `BILLING_ENABLED`). Where it does,
+/// a refusal does not say what became of a host name either. Loopback, link-local and cloud
+/// metadata addresses are never allowed.
 fn build_smtp_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
-    let billing_enabled = crate::billing_enabled(env);
-    let mut warnings = Vec::new();
-    let block_private = env.parse_switch(
-        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-        billing_enabled,
-        false,
-        &mut warnings,
-    );
-    // Self-hosted installs allow RFC1918 private SMTP/IRC/Zabbix relays unless
-    // `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`; loopback, link-local, and cloud
-    // metadata (169.254.169.254) remain unconditionally forbidden by `SsrfPolicy`.
+    let is_billed = crate::billing_enabled(env);
+    let blocks_private = should_block_private_addresses(env, is_billed, &mut Vec::new());
     SsrfPolicy {
-        allow_private_networks: !billing_enabled && !block_private,
+        allow_private_networks: !blocks_private,
+        opaque_errors: blocks_private,
         ..SsrfPolicy::default()
     }
 }
@@ -233,7 +214,7 @@ fn build_parts(parts: WiringParts<'_>, ai_service: Arc<AiService>) -> WorkflowPa
             crate::keys::encryption_secret(env),
             env.previous_encryption_secret(),
         )
-        .with_ssrf_policy(build_webhook_ssrf_policy(env))
+        .with_ssrf_policy(webhook_ssrf_policy(env))
         .with_smtp_ssrf_policy(build_smtp_ssrf_policy(env))
         .with_on_call_page_backend(on_call_backend)
         .with_runbook_backend(runbook_backend)
@@ -935,8 +916,8 @@ impl ProductionHealthReader for PgClickHouseHealthReader {
 mod tests {
     use super::test_support::{seed, TestResult, ALERT, PROJECT, WORKFLOW};
     use super::{
-        build_irc_tls_connector, build_smtp_ssrf_policy, build_webhook_ssrf_policy,
-        PgClickHouseHealthReader, PgWorkflowRunbookBackend,
+        build_irc_tls_connector, build_smtp_ssrf_policy, webhook_ssrf_policy,
+        PgClickHouseHealthReader, PgWorkflowRunbookBackend, WorkflowEngineConfig,
     };
     use ou_config::EnvSource;
     use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
@@ -956,13 +937,33 @@ mod tests {
     fn only_true_as_written_opens_private_addresses_to_workflows() {
         let policy = |value: &str| {
             let env = EnvSource::from_pairs([("ALLOW_PRIVATE_NETWORK_WEBHOOKS", value)]);
-            build_webhook_ssrf_policy(&env).allow_private_networks
+            webhook_ssrf_policy(&env).allow_private_networks
         };
         assert!(policy("true"));
         for near_miss in ["TRUE", "True", "1", "yes", "on", "false"] {
             assert!(!policy(near_miss), "{near_miss:?}");
         }
-        assert!(!build_webhook_ssrf_policy(&EnvSource::new()).allow_private_networks);
+        assert!(!webhook_ssrf_policy(&EnvSource::new()).allow_private_networks);
+    }
+
+    /// `#17279`: where private addresses are blocked for the whole installation, no step says what
+    /// became of a host name: not one of the engine (API, JavaScript), of the live integrations
+    /// (Mattermost), nor one that connects to a mail, IRC or Zabbix server or a token URL.
+    #[test]
+    fn steps_explain_a_host_name_only_where_the_network_is_their_projects() {
+        let explains = |env: EnvSource| {
+            [
+                WorkflowEngineConfig::from_env(&env, &mut Vec::new()).ssrf_policy,
+                webhook_ssrf_policy(&env),
+                build_smtp_ssrf_policy(&env),
+            ]
+            .map(|policy| !policy.opaque_errors)
+        };
+        assert_eq!(explains(EnvSource::new()), [true; 3]);
+        for setting in ["BILLING_ENABLED", "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES"] {
+            let blocking = EnvSource::from_pairs([(setting, "true")]);
+            assert_eq!(explains(blocking), [false; 3], "{setting}");
+        }
     }
 
     #[test]
@@ -987,7 +988,7 @@ mod tests {
             !build_smtp_ssrf_policy(&EnvSource::from_pairs([("BILLING_ENABLED", "true")]))
                 .allow_private_networks
         );
-        let policy = build_webhook_ssrf_policy(&EnvSource::from_pairs([(
+        let policy = webhook_ssrf_policy(&EnvSource::from_pairs([(
             "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
             "10.0.0.0/8,hooks.internal\nhttps://mattermost.internal:8065/hooks/abc jira.internal.",
         )]));

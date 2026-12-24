@@ -12,7 +12,7 @@ use ou_database_agent::statements::{
 use ou_db_pg::sql_guard::{
     strip_postgres_comments_and_string_literals, strip_postgres_literals_and_comments,
 };
-use ou_http_kit::ssrf::SsrfPolicy;
+use ou_http_kit::ssrf::{SsrfError, SsrfPolicy};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -340,34 +340,63 @@ pub(crate) async fn resolve_and_validate_url(
         .port_or_known_default()
         .ok_or_else(|| "Unsupported URL scheme for data source.".to_string())?;
 
-    policy
-        .validate_hostname(bare_host)
-        .map_err(|err| format!("Data source target blocked by egress guard: {err}"))?;
-
-    let ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
-        vec![ip]
-    } else {
-        let addrs = tokio::net::lookup_host((bare_host, port))
-            .await
-            .map_err(|err| format!("Could not resolve data source host '{bare_host}': {err}"))?;
-        let mut resolved: Vec<IpAddr> = Vec::new();
-        for addr in addrs {
-            if !resolved.contains(&addr.ip()) {
-                resolved.push(addr.ip());
-            }
-        }
-        if resolved.is_empty() {
-            return Err(format!(
-                "Could not resolve any IP addresses for host '{bare_host}'."
-            ));
-        }
-        resolved
+    // What the URL shows by itself is told everywhere, before anything is looked up.
+    let as_written = SsrfPolicy {
+        opaque_errors: false,
+        ..policy.clone()
     };
+    as_written
+        .validate_url(raw_url)
+        .map_err(|refusal| host_refusal(bare_host, refusal))?;
 
+    let looked_up = match bare_host.parse::<IpAddr>() {
+        Ok(ip) => Ok(vec![ip]),
+        Err(_) => tokio::net::lookup_host((bare_host, port))
+            .await
+            .map(|found| found.map(|addr| addr.ip()).collect())
+            .map_err(|err| err.to_string()),
+    };
+    allowed_addresses(raw_url, bare_host, policy, looked_up)
+}
+
+/// `raw_url`, and the addresses its host was found at, each once, when `policy` allows every one
+/// of them. Otherwise why not: with `opaque_errors`, the same of a name that does not exist and of
+/// one that is found at a refused address.
+fn allowed_addresses(
+    raw_url: &str,
+    bare_host: &str,
+    policy: &SsrfPolicy,
+    looked_up: Result<Vec<IpAddr>, String>,
+) -> Result<(Url, Vec<IpAddr>), String> {
+    let not_found = |detail: String| host_refusal(bare_host, policy.not_found(detail));
+    let found = looked_up.map_err(|err| {
+        not_found(format!(
+            "Could not resolve data source host '{bare_host}': {err}"
+        ))
+    })?;
+    let mut addresses: Vec<IpAddr> = Vec::with_capacity(found.len());
+    for address in found {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    if addresses.is_empty() {
+        return Err(not_found(format!(
+            "Could not resolve any IP addresses for host '{bare_host}'."
+        )));
+    }
     let validated = policy
-        .validate_url_and_ips(raw_url, &ips)
-        .map_err(|err| format!("Data source target blocked by egress guard: {err}"))?;
-    Ok((validated, ips))
+        .validate_url_and_ips(raw_url, &addresses)
+        .map_err(|refusal| host_refusal(bare_host, refusal))?;
+    Ok((validated, addresses))
+}
+
+fn host_refusal(bare_host: &str, refusal: SsrfError) -> String {
+    match refusal {
+        SsrfError::Unreachable => format!("Data source host {bare_host} could not be reached."),
+        SsrfError::ResolutionFailed(why) => why,
+        refusal => format!("Data source target blocked by egress guard: {refusal}"),
+    }
 }
 
 pub(super) async fn resolve_and_validate_host(
@@ -1360,6 +1389,42 @@ mod tests {
         assert_eq!(
             build_url_with_query("https://example.com", "/q", &[("a", "1 2".to_string())]),
             "https://example.com/q?a=1+2"
+        );
+    }
+
+    /// `#17279`: a project reads why a data source, a feed or a blocklist was not reached. Where
+    /// private addresses are blocked for everyone, a name of the server's own network reads as
+    /// one that does not exist; elsewhere the reason is told.
+    #[test]
+    fn a_host_is_told_of_only_where_the_network_is_the_projects_own() {
+        let said = |policy: &SsrfPolicy, looked_up: Result<[u8; 4], &str>| {
+            let looked_up = looked_up
+                .map(|address| vec![IpAddr::from(address)])
+                .map_err(str::to_string);
+            let url = "https://db.example.com/query";
+            allowed_addresses(url, "db.example.com", policy, looked_up).err()
+        };
+        let strangers = SsrfPolicy {
+            opaque_errors: true,
+            ..SsrfPolicy::default()
+        };
+        let hidden = Some("Data source host db.example.com could not be reached.".to_string());
+        assert_eq!(said(&strangers, Err("no such host")), hidden);
+        assert_eq!(said(&strangers, Ok([10, 0, 3, 7])), hidden);
+        assert_eq!(said(&strangers, Ok([127, 0, 0, 1])), hidden);
+        assert_eq!(said(&strangers, Ok([93, 184, 216, 34])), None);
+        let own = SsrfPolicy {
+            allow_private_networks: true,
+            ..SsrfPolicy::default()
+        };
+        assert_eq!(
+            said(&own, Err("no such host")).as_deref(),
+            Some("Could not resolve data source host 'db.example.com': no such host")
+        );
+        assert_eq!(said(&own, Ok([10, 0, 3, 7])), None);
+        assert_eq!(
+            said(&own, Ok([127, 0, 0, 1])).as_deref(),
+            Some("Data source target blocked by egress guard: a private, loopback, or link-local address is blocked")
         );
     }
 

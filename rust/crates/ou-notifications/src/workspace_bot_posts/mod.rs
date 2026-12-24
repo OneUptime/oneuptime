@@ -59,7 +59,7 @@ pub(super) use std::fmt;
 pub(super) use std::net::IpAddr;
 pub(super) use std::sync::Arc;
 pub(super) use std::time::Duration;
-pub(super) use url::{Host, Url};
+pub(super) use url::Host;
 pub(super) use uuid::Uuid;
 
 pub(super) use crate::blocked_projects::not_sent_reason;

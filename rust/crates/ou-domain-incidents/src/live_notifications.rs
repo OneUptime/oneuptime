@@ -30,7 +30,9 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
 #[cfg(test)]
 use base64::Engine;
-use calendar::{encode_calendar_read_error, resolve_url_ips, HOLIDAY_CALENDAR_FETCH_TIMEOUT};
+use calendar::{
+    calendar_policy, calendar_server, encode_calendar_read_error, HOLIDAY_CALENDAR_FETCH_TIMEOUT,
+};
 use chrono::Utc;
 #[cfg(test)]
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
@@ -46,8 +48,8 @@ use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 #[cfg(test)]
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_delivery_ledger::{CustomChannelIdentity, DeliveryChannel};
-use ou_http_kit::ssrf::{pinned_client, SsrfError, SsrfPolicy};
-use ou_notifications::custom_channel::{ssrf_policy_from_webhook_env, CustomChannelConfig};
+use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
+use ou_notifications::custom_channel::{webhook_ssrf_policy, CustomChannelConfig};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{
     EmailSendError, EmailSendOptions, MailService, OutgoingEmail,
@@ -408,19 +410,17 @@ impl LiveNotificationDispatcher {
         }
     }
 
-    /// Resolves the effective calendar SSRF policy: on self-hosted installations
-    /// (`!self.billing_enabled`) where no explicit policy override was supplied, allows private
-    /// RFC1918 LAN addresses while still forbidding loopback, link-local, and cloud IMDS
-    /// (`DataSourceEgressGuard`, `#14417` Finding 2).
+    /// Where a holiday calendar may be read from: what the server's settings say, unless an
+    /// explicit policy was supplied.
     fn effective_calendar_ssrf_policy(&self) -> SsrfPolicy {
         if self.calendar_ssrf_policy_overridden {
             return self.calendar_ssrf_policy.clone();
         }
-        let mut policy = self.calendar_ssrf_policy.clone();
-        if !self.billing_enabled {
-            policy.allow_private_networks = true;
-        }
-        policy
+        let env = self
+            .env
+            .clone()
+            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
+        calendar_policy(&env, self.billing_enabled)
     }
 
     /// Overrides the SSRF policy used when delivering user/custom webhooks.
@@ -429,19 +429,13 @@ impl LiveNotificationDispatcher {
         self
     }
 
-    /// What a page to a person's webhook, a custom channel or a browser may reach: the server's
-    /// own `ALLOW_PRIVATE_NETWORK_WEBHOOKS` and `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` (`env`), as
-    /// every other webhook the server sends reads them and Node's on-call pages did, unless a
+    /// What a page to a person's webhook, a custom channel or a browser may reach: what the
+    /// server's settings (`env`) let every other webhook reach, as in Node, unless a
     /// test set one ([`Self::with_webhook_ssrf_policy`]).
     fn effective_webhook_ssrf_policy(&self, env: &EnvSource) -> SsrfPolicy {
         match &self.webhook_ssrf_policy {
             Some(policy) => policy.clone(),
-            None => ssrf_policy_from_webhook_env(
-                env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
-                    .as_deref(),
-                env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
-                    .as_deref(),
-            ),
+            None => webhook_ssrf_policy(env),
         }
     }
 
@@ -1101,17 +1095,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
 
         let mut resp = None;
         for hop in 0..=MAX_HOLIDAY_CALENDAR_REDIRECTS {
-            let resolved_ips = resolve_url_ips(&current_url).await.map_err(|_| {
-                encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None)
-            })?;
-            let validated = ssrf_policy
-                .validate_url_and_ips(&current_url, &resolved_ips)
-                .map_err(|err| match err {
-                    SsrfError::ResolutionFailed(_) => {
-                        encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None)
-                    }
-                    _ => encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None),
-                })?;
+            let (validated, resolved_ips) = calendar_server(&ssrf_policy, &current_url).await?;
 
             let client = if matches!(validated.host(), Some(url::Host::Domain(_))) {
                 let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())

@@ -10,8 +10,8 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, CertificateCheck,
-    PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
+    CertificateCheck, OutboundTarget, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
+    TlsOptions, TrustRoots,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -321,74 +321,18 @@ impl PinnedHttpBridge {
     /// DNS decided says only "could not be reached" when the policy keeps
     /// DNS answers out of errors. Returns the addresses to pin.
     async fn checked_target(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, SandboxError> {
-        let host_allowlisted = self.policy.allowlist.iter().any(|e| e.matches_host(host));
-        let literal = host.parse::<IpAddr>().ok();
-        if !host_allowlisted {
-            let tier = match literal {
-                _ if is_forbidden_hostname(host) => AddressTier::Forbidden,
-                Some(ip) => self.tier_of(ip),
-                None if is_private_hostname(host) => AddressTier::Private,
-                None => AddressTier::Public,
-            };
-            if let Some(refusal) = self.refusal(tier, "points to") {
-                return Err(SandboxError::HttpError(refusal));
-            }
-        }
-        if let Some(ip) = literal {
-            return Ok(vec![ip]);
-        }
-        let resolved = match self.dns.lookup(host, port).await {
-            Ok(resolved) if !resolved.is_empty() => resolved,
-            _ => {
-                return Err(self.refused_by_dns(
-                    "Request URL hostname could not be resolved via DNS.".to_string(),
-                ))
-            }
+        let target = OutboundTarget {
+            label: "Request URL",
+            policy: &self.policy,
+            private_network_hint: &self.private_network_hint,
         };
-        if !host_allowlisted {
-            let refused = resolved
-                .iter()
-                .find_map(|ip| self.refusal(self.tier_of(*ip), "resolves to"));
-            if let Some(refusal) = refused {
-                return Err(self.refused_by_dns(refusal));
-            }
+        if let Some(address) = target.written(host).map_err(SandboxError::HttpError)? {
+            return Ok(vec![address]);
         }
-        Ok(resolved)
-    }
-
-    /// The tier of `ip`, which an allowlisted address is not refused by.
-    fn tier_of(&self, ip: IpAddr) -> AddressTier {
-        if self.policy.allowlist.iter().any(|e| e.matches_ip(ip)) {
-            AddressTier::Public
-        } else {
-            classify_ip(ip)
-        }
-    }
-
-    /// Why the target is refused, if its address's `tier` is: the URL
-    /// `points to` it, or `resolves to` it.
-    fn refusal(&self, tier: AddressTier, verb: &str) -> Option<String> {
-        match tier {
-            AddressTier::Public => None,
-            AddressTier::Private if self.policy.allow_private_networks => None,
-            AddressTier::Private => Some(format!(
-                "Request URL {verb} a private network address and is not allowed.{}",
-                self.private_network_hint
-            )),
-            AddressTier::Forbidden => Some(format!(
-                "Request URL {verb} a private, loopback, or link-local address and is not allowed."
-            )),
-        }
-    }
-
-    /// A refusal DNS decided: in full, or the one sentence that tells a name
-    /// that does not exist from one that is internal no better than not.
-    fn refused_by_dns(&self, detail: String) -> SandboxError {
-        if self.policy.opaque_errors {
-            SandboxError::HttpError("Request URL could not be reached.".to_string())
-        } else {
-            SandboxError::HttpError(detail)
-        }
+        let looked_up = self.dns.lookup(host, port).await;
+        target
+            .found(host, looked_up.map_err(|error| error.to_string()))
+            .map_err(SandboxError::HttpError)
     }
 }
 

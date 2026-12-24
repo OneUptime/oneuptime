@@ -14,6 +14,7 @@ use url::Url;
 
 use crate::components::ComponentRunOutcome;
 use crate::types::WorkflowError;
+use crate::webhook_target::WebhookTarget;
 
 /// Zabbix `event.acknowledge` action flags.
 const ZABBIX_ACTION_CLOSE: u32 = 1;
@@ -338,26 +339,18 @@ pub(crate) async fn run_zabbix_update_problem(
         Ok(u) => u,
         Err(e) => return Ok(fail(format!("Invalid Zabbix URL '{raw_url}': {e}"), logs)),
     };
-    let Some(host) = parsed_url.host_str() else {
+    if parsed_url.host_str().is_none() {
         return Ok(fail("Zabbix URL must include a host.".to_string(), logs));
-    };
-    let port = parsed_url.port_or_known_default().unwrap_or(443);
-    let ips = match dns_lookup.lookup(host, port).await {
-        Ok(ips) if !ips.is_empty() => ips,
-        Ok(_) => {
-            return Ok(fail(
-                format!("No IP addresses resolved for Zabbix host '{host}'."),
-                logs,
-            ));
-        }
-        Err(e) => return Ok(fail(format!("Could not reach Zabbix: {e}"), logs)),
-    };
-    if let Err(e) = ssrf_policy.validate_url_and_ips(&api_url, &ips) {
-        return Ok(fail(
-            format!("Zabbix URL points to an address that is not allowed: {e}"),
-            logs,
-        ));
     }
+    let target = WebhookTarget {
+        label: "Zabbix URL",
+        policy: ssrf_policy,
+        dns_lookup,
+    };
+    let ips = match target.addresses_of(&parsed_url).await {
+        Ok(ips) => ips,
+        Err(refusal) => return Ok(fail(refusal, logs)),
+    };
 
     let zabbix_endpoint = ZabbixRpcEndpoint {
         ssrf_policy,
