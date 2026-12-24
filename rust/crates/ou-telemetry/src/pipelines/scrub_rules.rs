@@ -1,5 +1,6 @@
 //! Scrubbing rule definitions, compilation, regex/HMAC/masking, and JSON traversal.
 
+use super::room_for_rules::RoomForRules;
 use super::*;
 use crate::scrub_pattern_of_data_type::detectors_of_scrub_pattern;
 use ou_data_classifier::detector::DataTypeDetector;
@@ -1141,9 +1142,27 @@ fn hide_in_value(
     Some((scrubbed, rule.hidden()))
 }
 
+/// What the rules hide in one record, one rule after the other.
+pub(super) struct HiddenInRecord {
+    /// What their marks may still add to it.
+    pub(super) room: RoomForRules,
+    /// Each address an IP Address Hash rule hid, and its token; none where nobody asks for them.
+    pub(super) addresses: Option<Vec<(String, String)>>,
+}
+
+impl HiddenInRecord {
+    /// Nothing yet, in a record whose texts take `texts` bytes.
+    pub(super) fn of(texts: usize, keeps_addresses: bool) -> Self {
+        Self {
+            room: RoomForRules::in_a_record(texts),
+            addresses: keeps_addresses.then(Vec::new),
+        }
+    }
+}
+
 /// What a rule leaves of a value held under `keys`, its action on each match, and how many pieces
-/// of it it hid; none when it hid nothing ([`hide_in_value`]). `recorded_addresses` is told each
-/// address an IP Address Hash rule hides, and its token.
+/// of it it hid; none when it hid nothing ([`hide_in_value`]). A match is taken out without a
+/// mark once there is no room in the record for one that is longer.
 pub(super) fn scrub_value_under_keys(
     input: &str,
     keys: &[&str],
@@ -1151,16 +1170,18 @@ pub(super) fn scrub_value_under_keys(
     compiled: &CompiledScrubRule,
     project_id: &str,
     secret: &str,
-    mut recorded_addresses: Option<&mut Vec<(String, String)>>,
+    hidden: &mut HiddenInRecord,
 ) -> Option<(String, u64)> {
+    let HiddenInRecord { room, addresses } = hidden;
     let mut hide = |matched: &str| {
-        apply_rule_action_recording(
-            matched,
-            compiled,
-            project_id,
-            secret,
-            recorded_addresses.as_deref_mut(),
-        )
+        let mark =
+            apply_rule_action_recording(matched, compiled, project_id, secret, addresses.as_mut());
+        let more = mark.len().saturating_sub(matched.len());
+        if room.take(more) {
+            mark
+        } else {
+            String::new()
+        }
     };
     hide_in_value(input, keys, held, compiled, &mut hide)
 }
