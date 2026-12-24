@@ -51,13 +51,12 @@ fn to_text(value: Option<&Value>) -> String {
     }
 }
 
-/// What one filter reads, serialized canonically as a JSON array of `[key, value]` pairs
-/// (`CriteriaBands.getMeasurement`). Two filters measuring the same thing produce the
-/// exact same string regardless of threshold lines, units, or aggregation windows.
-pub fn measurement_of_filter(filter: &Map<String, Value>) -> String {
-    let mut measurement: Vec<(&str, String)> = vec![("checkOn", to_text(filter.get("checkOn")))];
+/// What one filter reads, whatever it compares that with: two filters of which one is the
+/// opposite of the other read the same.
+pub(crate) fn what_filter_reads(filter: &Map<String, Value>) -> Vec<(&'static str, String)> {
+    let mut reads = vec![("checkOn", to_text(filter.get("checkOn")))];
 
-    let selectors: [(&str, Option<&Value>); 11] = [
+    let selectors: [(&'static str, Option<&Value>); 11] = [
         (
             "metricAlias",
             filter
@@ -127,10 +126,17 @@ pub fn measurement_of_filter(filter: &Map<String, Value>) -> String {
     for (name, val) in selectors {
         let text = to_text(val);
         if !text.is_empty() {
-            measurement.push((name, text));
+            reads.push((name, text));
         }
     }
+    reads
+}
 
+/// What one filter reads, serialized canonically as a JSON array of `[key, value]` pairs
+/// (`CriteriaBands.getMeasurement`). Two filters measuring the same thing produce the
+/// exact same string regardless of threshold lines, units, or aggregation windows.
+pub fn measurement_of_filter(filter: &Map<String, Value>) -> String {
+    let mut measurement = what_filter_reads(filter);
     let filter_type_val = filter.get("filterType").and_then(Value::as_str);
     if !is_line_filter_type(filter_type_val) {
         measurement.push(("filterType", to_text(filter.get("filterType"))));

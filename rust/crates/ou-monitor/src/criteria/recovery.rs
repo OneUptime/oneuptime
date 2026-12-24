@@ -13,6 +13,9 @@ use crate::retry_hints::{has_recovery_condition, judged_criteria, opens_records}
 /// (`WAITING_SERIES_NAMED`, `SERIES_NAMED_WHEN_STATUS_KEPT`).
 const SERIES_NAMED: usize = 3;
 
+/// What stands for a server or device in a sentence that names its parts.
+const ITSELF: &str = "the server or device itself";
+
 /// What a criteria does to the status of its monitor (`GroupedMonitorRecovery.getRole`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CriteriaRole {
@@ -53,6 +56,12 @@ impl SeriesOfCheck {
             ..Self::default()
         }
     }
+
+    /// Whether a person knows it by a name: the check read it, or it is all of the server or
+    /// device.
+    pub(crate) fn has_name(&self) -> bool {
+        !self.labels.is_empty() || self.fingerprint == WHOLE_MONITOR_FINGERPRINT
+    }
 }
 
 /// Whether a monitor may have its status from some of its series: it judges each of them, and has
@@ -84,6 +93,9 @@ pub(crate) fn names_of_series(series: &[SeriesOfCheck]) -> String {
         .iter()
         .take(SERIES_NAMED)
         .map(|one| {
+            if one.fingerprint == WHOLE_MONITOR_FINGERPRINT {
+                return ITSELF.to_string();
+            }
             let name = name_of_series(Some(&one.labels), one.context.as_ref());
             Some(name)
                 .filter(|name| !name.is_empty())

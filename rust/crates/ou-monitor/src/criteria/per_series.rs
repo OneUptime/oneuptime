@@ -171,6 +171,9 @@ struct CriteriaOverSeries<'a> {
     waits: Option<String>,
     /// Whether it might be met on a series whose earlier checks or weeks could not be read.
     is_undecided: bool,
+    /// Whether a server or device meets what the criteria asks of it and not of one of its parts;
+    /// `None` when that is nothing.
+    is_met_by_itself: Option<bool>,
 }
 
 /// The criteria of the step that are on, in their order.
@@ -194,6 +197,7 @@ fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSerie
                 met_without_series: None,
                 waits: None,
                 is_undecided: false,
+                is_met_by_itself: None,
             }
         })
         .collect()

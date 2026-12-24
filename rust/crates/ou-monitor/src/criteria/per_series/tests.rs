@@ -284,11 +284,11 @@ async fn each_criteria_of_a_device_is_judged_on_the_parts_it_names() -> TestResu
     });
     let power_supply = power_supply.as_object().ok_or("labels")?;
     assert_eq!(parts_met(&verdict, "power"), [power_supply]);
-    // A criteria on both kinds is judged on both. A part is judged on the filters of its own kind
-    // alone, and on the others as the device meets them: a port that is up meets "a port is down
-    // or a power supply failed" by the power supply.
+    // A criteria on both kinds is judged on both, and with "Any" each part on the filters of its
+    // own kind alone: a port that is up does not meet "a port is down or a power supply failed"
+    // by the power supply.
     let of_both = parts_met(&verdict, "port-or-power");
-    assert_eq!(of_both.len(), 120 + 2);
+    assert_eq!(of_both.len(), 119 + 1);
     assert_eq!(of_both.last(), Some(&power_supply));
 
     // A port and the optic in it are one series: 120 ports, 2 rows.

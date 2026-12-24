@@ -90,8 +90,10 @@ impl Judged<'_> {
         match self.keeping_status {
             Some([]) => None,
             Some(series) => {
-                let is_read = series.iter().any(|one| !one.labels.is_empty());
-                Some(KeptFor::Series(is_read.then(|| names_of_series(series))))
+                let named = series.iter().filter(|one| one.has_name()).cloned();
+                let named: Vec<SeriesOfCheck> = named.collect();
+                let names = (!named.is_empty()).then(|| names_of_series(&named));
+                Some(KeptFor::Series(names))
             }
             None => {
                 waits_for_criteria(self.step, default, current, self.now).map(KeptFor::Criteria)
