@@ -15,6 +15,10 @@ pub(super) const SLO_LATENCY_THRESHOLD_REQUIRED_ERROR_MESSAGE: &str = "A Request
 /// What the create of a burn rate rule carries when it is one of those every SLO is made with.
 const DEFAULT_RULE_OF_A_NEW_SLO: &str = "isDefaultRuleOfNewSlo";
 
+/// What the create of an SLO carries in its `miscDataProps` when it is to be made without them: a
+/// copy of an SLO is given the original's own rules.
+const WITHOUT_DEFAULT_RULES: &str = "withoutDefaultBurnRateRules";
+
 /// Whether `create_by` makes one of the burn rate rules a new SLO is made with (Node's
 /// `SloFeedUtil.isSeedingDefaultBurnRateRules`): the SLO's feed names those in the line that says
 /// the SLO was created. Only OneUptime itself can say so.
@@ -257,7 +261,8 @@ pub(super) fn dedupe_reference_ids(raw: Option<&Value>) -> Vec<String> {
 ///   coerces & validates numeric fields, validates optional `miscDataProps.onCallDutyPolicies`,
 ///   and carries them forward.
 /// - On create success: stamps `nextEvaluationAt = now` and seeds the 3 recommended
-///   `ServiceLevelObjectiveBurnRateRule` rows (`Fast burn`, `Slow burn`, `Slow leak`).
+///   `ServiceLevelObjectiveBurnRateRule` rows (`Fast burn`, `Slow burn`, `Slow leak`), unless the
+///   create says it goes [`WITHOUT_DEFAULT_RULES`].
 /// - On update: coerces & validates numeric fields when present.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ServiceLevelObjectiveHooks;
@@ -486,6 +491,11 @@ impl ModelHooks for ServiceLevelObjectiveHooks {
                     "Error setting nextEvaluationAt for SLO"
                 );
             }
+        }
+
+        let props = &on_create.create_by.misc_data_props;
+        if props.get(WITHOUT_DEFAULT_RULES) == Some(&Value::Bool(true)) {
+            return Ok(created);
         }
 
         let Some(rule_table) = find_table("ServiceLevelObjectiveBurnRateRule") else {

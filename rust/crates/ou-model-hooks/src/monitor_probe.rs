@@ -76,21 +76,28 @@ pub fn is_probable_monitor(monitor_type: &str) -> bool {
     PROBEABLE_MONITOR_TYPES.contains(&monitor_type)
 }
 
-/// The probes `probe_ids` of a new monitor, to be written with it: due at once, as one that is
-/// added later is.
+/// A probe that a new monitor is given, and whether it checks the monitor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProbeOfNewMonitor {
+    pub(crate) probe_id: String,
+    pub(crate) is_enabled: bool,
+}
+
+/// The rows of a new monitor's `probes`, to be written with it: due at once, as one that is added
+/// later is.
 pub(crate) fn probes_of_new_monitor(
     project_id: &str,
     monitor_id: &str,
-    probe_ids: Vec<String>,
+    probes: Vec<ProbeOfNewMonitor>,
 ) -> Result<Vec<RowWithRecord>, DbError> {
     let table = table_named("MonitorProbe")?;
     let now = Utc::now().to_rfc3339();
-    let probe = |probe_id| {
+    let row = |probe: ProbeOfNewMonitor| {
         let columns = [
             ("projectId", json!(project_id)),
             ("monitorId", json!(monitor_id)),
-            ("probeId", Value::String(probe_id)),
-            ("isEnabled", Value::Bool(true)),
+            ("probeId", Value::String(probe.probe_id)),
+            ("isEnabled", Value::Bool(probe.is_enabled)),
             ("nextPingAt", json!(now)),
             ("lastPingAt", json!(now)),
         ];
@@ -100,7 +107,7 @@ pub(crate) fn probes_of_new_monitor(
             data: Map::from_iter(columns),
         }
     };
-    Ok(probe_ids.into_iter().map(probe).collect())
+    Ok(probes.into_iter().map(row).collect())
 }
 
 /// Model hooks for `MonitorProbe`.

@@ -61,18 +61,18 @@ fn custom_domain_subdomain_normalization_and_validation() {
 }
 
 #[test]
-fn selected_probe_ids_from_misc_data_handles_shapes_and_empty_array() {
+fn probe_ids_from_misc_data_handles_shapes_and_empty_array() {
     let empty_map = Map::new();
-    assert_eq!(selected_probe_ids_from_misc_data(&empty_map), None);
+    assert_eq!(probe_ids_from_misc_data(&empty_map, "probes"), None);
 
     let mut non_array = Map::new();
     non_array.insert("probes".to_string(), json!("p1"));
-    assert_eq!(selected_probe_ids_from_misc_data(&non_array), None);
+    assert_eq!(probe_ids_from_misc_data(&non_array, "probes"), None);
 
     let mut explicit_empty = Map::new();
     explicit_empty.insert("probes".to_string(), json!([]));
     assert_eq!(
-        selected_probe_ids_from_misc_data(&explicit_empty),
+        probe_ids_from_misc_data(&explicit_empty, "probes"),
         Some(Vec::new())
     );
 
@@ -90,9 +90,10 @@ fn selected_probe_ids_from_misc_data_handles_shapes_and_empty_array() {
         ]),
     );
     assert_eq!(
-        selected_probe_ids_from_misc_data(&mixed),
+        probe_ids_from_misc_data(&mixed, "probes"),
         Some(vec!["p1".to_string(), "p2".to_string(), "p3".to_string()])
     );
+    assert_eq!(probe_ids_from_misc_data(&mixed, "probesTurnedOff"), None);
 }
 
 #[test]
