@@ -7,6 +7,7 @@ mod active_hours;
 mod after_create_columns;
 mod changed_api_keys;
 mod created_answers;
+mod created_records;
 mod databases;
 mod domains;
 mod linked_alerts;

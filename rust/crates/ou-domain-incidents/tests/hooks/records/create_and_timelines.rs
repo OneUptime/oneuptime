@@ -96,8 +96,8 @@ async fn an_incident_starts_in_its_projects_created_state_with_the_next_number()
     assert_eq!(created["isScopedToStatusPages"], json!(false));
     assert_eq!(created["postmortemStatusId"], json!(NOT_STARTED));
     assert_eq!(
-        created.get("subscriberNotificationStatusOnIncidentCreated"),
-        None
+        created["subscriberNotificationStatusOnIncidentCreated"],
+        json!("Pending")
     );
     let declared_at = at(created["declaredAt"].as_str().unwrap_or_default())?;
 
@@ -541,7 +541,7 @@ async fn a_private_incident_tells_no_status_page_subscriber() -> TestResult {
         "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": true,
     });
     let created = create(&service, "Incident", public, &ada).await?;
-    assert_eq!(created.get("isVisibleOnStatusPage"), None);
+    assert_eq!(created["isVisibleOnStatusPage"], json!(true));
     assert_eq!(
         created["subscriberNotificationStatusOnIncidentCreated"],
         json!("Pending")
