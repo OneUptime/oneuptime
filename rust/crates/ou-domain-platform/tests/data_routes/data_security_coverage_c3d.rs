@@ -2134,6 +2134,39 @@ async fn actions_issues_findings_stores_rum_regression_and_resource_compliance()
         .await?;
     }
 
+    // What leaks in the replays: the plan of their one pull request is made of it.
+    for (key, data_type, name, location) in [
+        (
+            "fk:replay-email",
+            "email-address",
+            "Email Address",
+            "sessions.attributes.user.email",
+        ),
+        (
+            "fk:replay-token",
+            "github-token",
+            "GitHub Token",
+            "sessions.attributes.session.token",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "DataStoreFinding" ("_id", "version", "projectId", "dataStoreId",
+                   "findingKey", "dataTypeId", "dataTypeName", "location", "locationKind",
+                   "confidence", "matchCount", "valueCount", "isSuppressed", "lastSeenAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 'Attribute', 'High', 8, 10, false, $8)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(rum_replay_store)
+        .bind(key)
+        .bind(data_type)
+        .bind(name)
+        .bind(location)
+        .bind(now)
+        .execute(&platform.pool)
+        .await?;
+    }
+
     // 1. REGRESSION TEST FOR BUG #2 (`actions/issues.rs`):
     //    `prepare_fix_with_ai` on a RUM Session Replays store with canonical `telemetry:<app_id>:Session Replays`
     //    storeKey MUST resolve RumApplication owner ("Storefront Web") and count BOTH open RUM issues (2)!
@@ -2247,7 +2280,7 @@ async fn actions_issues_findings_stores_rum_regression_and_resource_compliance()
     assert!(!build_owners_title(Some("Public S3")).template.is_empty());
     assert!(!build_owners_title(None).template.is_empty());
     assert!(
-        !build_respond_title(Some("Block public access"), Some("Public S3"))
+        !build_respond_title(Some(ResponseAction::BlockPublicAccess), Some("Public S3"))
             .template
             .is_empty()
     );

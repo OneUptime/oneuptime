@@ -1014,7 +1014,6 @@ async fn setup_action_run(
         plan_limits: deps.plan_limits,
         // Run for an MCP client: there is no chat to answer in.
         is_outside_chat: true,
-        code_tasks: deps.code_tasks,
         enterprise_features: deps.enterprise_features,
         page: None,
         project_llm: state.project_llm_service(),

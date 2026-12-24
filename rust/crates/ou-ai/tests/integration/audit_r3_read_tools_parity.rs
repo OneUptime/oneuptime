@@ -944,7 +944,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     let playbooks = call_json(&exec, project_id, "query_security_playbooks", json!({})).await?;
     assert_eq!(playbooks["rows"][0]["stepCount"], json!(1));
 
-    // Data Security tools: dataType filter, severity/status, externalOnly, proposals which=pending
+    // Data Security tools: dataType filter, severity/status, externalOnly
     let stores = call_json(
         &exec,
         project_id,
@@ -976,19 +976,6 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     assert_eq!(
         access["rows"][0]["principal"],
         json!("arn:aws:iam::999999999999:root")
-    );
-
-    let proposals = call_json(
-        &exec,
-        project_id,
-        "query_data_security_proposals",
-        json!({ "which": "pending", "dataSecurityIssueId": dsi_id.to_string() }),
-    )
-    .await?;
-    assert_eq!(proposals["count"], json!(1));
-    assert_eq!(
-        proposals["rows"][0]["title"],
-        json!("Block S3 Public Access")
     );
 
     // RUM, Code Repositories, SLOs, AI Insights, Top Exceptions, Telemetry Resources
@@ -1200,23 +1187,6 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     )
     .await?;
     assert_eq!(access_principal["count"], json!(1));
-
-    for (which, expected) in [
-        ("applied", 1),
-        ("all", 2),
-        ("approved", 0),
-        ("rejected", 0),
-        ("CustomStatus", 0),
-    ] {
-        let p = call_json(
-            &exec,
-            project_id,
-            "query_data_security_proposals",
-            json!({ "which": which }),
-        )
-        .await?;
-        assert_eq!(p["count"], json!(expected), "which={which}");
-    }
 
     let rum_by_id = call_json(
         &exec,

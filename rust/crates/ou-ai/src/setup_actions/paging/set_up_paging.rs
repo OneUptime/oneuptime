@@ -252,6 +252,7 @@ impl SetupAction for SetUpPaging {
                     .iter()
                     .map(|s| (*s).to_string())
                     .collect(),
+                ..CardWords::default()
             },
         }
     }

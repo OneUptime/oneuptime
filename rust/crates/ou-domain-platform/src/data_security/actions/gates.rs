@@ -3,18 +3,24 @@
 //! `DataSecurity/DataSecurityButtonPermissions.ts` at `9d77202ce4e`).
 
 use super::words::CitationTarget;
+use crate::data_security::ai::proposal_actions::Press;
+use crate::data_security::telemetry::leak_fix::TelemetryLeakFixDeps;
 use crate::state::PlatformDomainState;
 use crate::PlatformError;
+use ou_ai::setup_actions::cards::ActionCard;
+pub use ou_ai::setup_actions::words::ActionEffects;
 use ou_ai::setup_actions::words::Sentence;
 use ou_db_pg::rbac::{HeldPermissions, RbacEngine};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService};
+use ou_model_hooks::DashboardUrl;
+use ou_schema_ir::PgTableDescriptor;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 // ============================================================================
-// Permission Lists (`DataSecurityButtonPermissions.ts` + table create/update/delete)
+// Who may read: what a change needs is written with its action, in ou-ai
 // ============================================================================
 
 /// Reads Data Security (`DATA_SECURITY_READ_PERMISSIONS`).
@@ -27,33 +33,6 @@ pub const DATA_SECURITY_READ_PERMISSIONS: &[&str] = &[
     "ReadDataStore",
 ];
 
-/// Changes a store: Scan Now, Check Now, response actions (`DATA_SECURITY_OPERATE_PERMISSIONS`).
-pub const DATA_SECURITY_OPERATE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "EditDataStore",
-];
-
-/// Creates a scrub rule of any signal (`DATA_SECURITY_SCRUB_PERMISSIONS`).
-pub const DATA_SECURITY_SCRUB_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "CreateProjectLogScrubRule",
-    "CreateProjectTraceScrubRule",
-    "CreateProjectMetricPipelineRule",
-];
-
-/// Changes a Data Security issue (`DATA_SECURITY_ISSUE_PERMISSIONS`).
-pub const DATA_SECURITY_ISSUE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "EditDataSecurityIssue",
-];
-
 /// Reads `DataSecurityAiProposal` (`DATA_SECURITY_AI_PROPOSAL_PERMISSIONS`).
 pub const DATA_SECURITY_AI_PROPOSAL_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
@@ -62,40 +41,6 @@ pub const DATA_SECURITY_AI_PROPOSAL_PERMISSIONS: &[&str] = &[
     "SecurityMember",
     "SecurityViewer",
     "ReadDataSecurityAiProposal",
-];
-
-/// Updates `DataStoreFinding` (`DATA_SECURITY_APPLY_TO_SIMILAR_PERMISSIONS`).
-pub const DATA_SECURITY_FINDING_UPDATE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "EditDataStoreFinding",
-];
-
-/// Union of `DataStoreOwnerUser` and `DataStoreOwnerTeam` create & delete permissions
-/// (`SET_OWNERS_PERMISSIONS` in `DataSecurityStoreActionTools.ts`).
-pub const DATA_SECURITY_SET_OWNERS_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "CreateDataStoreOwnerUser",
-    "DeleteDataStoreOwnerUser",
-    "CreateDataStoreOwnerTeam",
-    "DeleteDataStoreOwnerTeam",
-];
-
-/// Union of `DataSecurityResidencyRule`, `DataStoreOwnerRule`, and `DataStoreLabelRule` create
-/// permissions (`SAVE_RULE_PERMISSIONS` in `DataSecurityRuleTools.ts`).
-pub const DATA_SECURITY_SAVE_RULE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "CreateDataSecurityResidencyRule",
-    "CreateDataStoreOwnerRule",
-    "CreateDataStoreLabelRule",
 ];
 
 // ============================================================================
@@ -119,7 +64,109 @@ impl std::fmt::Debug for ActionContext<'_> {
     }
 }
 
-impl ActionContext<'_> {
+impl<'a> ActionContext<'a> {
+    /// The Dashboard's address, for the links a button writes into timelines and pull requests.
+    pub(super) fn dashboard(&self) -> DashboardUrl {
+        let config = &self.state.config;
+        DashboardUrl::new(
+            config.http_protocol.trim_end_matches("://") == "https",
+            config.host.trim(),
+        )
+    }
+
+    /// What a press of one of the pages' own buttons is made with.
+    pub(super) fn press(&self, dashboard: &'a DashboardUrl) -> Press<'a> {
+        let state = self.state;
+        Press {
+            service: self.service,
+            pool: self.pool,
+            clickhouse: state.store.clickhouse_client(),
+            props: self.props,
+            project_id: self.project_id,
+            now: state.config.now(),
+            code_tasks: state.code_tasks.as_deref(),
+            clouds: state.clouds.as_deref(),
+            secrets: (
+                &state.config.encryption_secret,
+                state.config.previous_encryption_secret.as_deref(),
+            ),
+            dashboard,
+        }
+    }
+
+    /// Creates a record as the person: the form's own write (`CrudRouteWrites.create`).
+    pub(super) async fn create_record(
+        &self,
+        table: &'static str,
+        row: Map<String, Value>,
+    ) -> Result<PgRow, DbError> {
+        let created = self
+            .service
+            .create(table_of(table)?, row, self.props, Vec::new())
+            .await?;
+        Ok(created.record)
+    }
+
+    /// Changes a record as the person: the page's own write (`CrudRouteWrites.update`). One that
+    /// was not changed says why.
+    pub(super) async fn update_record(
+        &self,
+        table: &'static str,
+        id: Uuid,
+        patch: Map<String, Value>,
+    ) -> Result<(), DbError> {
+        let table = table_of(table)?;
+        let changed = self
+            .service
+            .update_one_by_id(table, id, patch, None, self.props)
+            .await?;
+        self.held_to(changed, table, id, DatabaseRequestType::Update)
+            .await
+    }
+
+    /// Deletes a record as the person: the page's own write (`CrudRouteWrites.delete`). One that
+    /// was not deleted says why.
+    pub(super) async fn delete_record(&self, table: &'static str, id: Uuid) -> Result<(), DbError> {
+        let table = table_of(table)?;
+        let deleted = self
+            .service
+            .delete_one_by_id(table, id, false, self.props)
+            .await?;
+        self.held_to(deleted, table, id, DatabaseRequestType::Delete)
+            .await
+    }
+
+    /// What a write of one record that changed `changed` rows says: nothing when it changed it.
+    async fn held_to(
+        &self,
+        changed: u64,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        write: DatabaseRequestType,
+    ) -> Result<(), DbError> {
+        if changed > 0 {
+            return Ok(());
+        }
+        Err(self
+            .service
+            .get_unwritten_by_id_error(table, id, self.props, write)
+            .await)
+    }
+
+    /// What Fix with AI plans and starts a pull request with.
+    pub(super) fn code_fix(&self, dashboard: &'a DashboardUrl) -> TelemetryLeakFixDeps<'a> {
+        let press = self.press(dashboard);
+        TelemetryLeakFixDeps {
+            service: press.service,
+            pool: press.pool,
+            clickhouse: press.clickhouse,
+            code_tasks: press.code_tasks,
+            dashboard: press.dashboard,
+            encryption_secret: press.secrets.0,
+            now: press.now,
+        }
+    }
+
     /// The Dashboard base URL (`DashboardClientUrl`).
     pub fn dashboard_url(&self) -> String {
         let protocol = self
@@ -138,13 +185,8 @@ impl ActionContext<'_> {
     }
 }
 
-/// Card effects (`AIActionEffects`).
-#[derive(Debug, Clone, Default)]
-pub struct ActionEffects {
-    pub changes: Vec<Sentence>,
-    pub stops_working: Vec<Sentence>,
-    pub costs: Vec<Sentence>,
-    pub asks_because: Option<Sentence>,
+fn table_of(name: &'static str) -> Result<&'static PgTableDescriptor, DbError> {
+    find_table(name).ok_or_else(|| DbError::Database(format!("{name} is not in the schema.")))
 }
 
 /// Prepared mutation state (`PreparedMutation`).
@@ -153,8 +195,14 @@ pub struct PreparedAction {
     pub arguments: Map<String, Value>,
     pub title: Option<Sentence>,
     pub description: Vec<Sentence>,
+    /// None where it could not be worked out: the call then asks.
     pub effects: Option<ActionEffects>,
+    /// The page with the action's own button.
     pub button_page: Option<CitationTarget>,
+    /// The arguments the title says by name, which the card does not list again.
+    pub named_arguments: &'static [&'static str],
+    /// The arguments the effects say in words, which the card does not list again.
+    pub described_arguments: &'static [&'static str],
 }
 
 impl PreparedAction {
@@ -166,6 +214,8 @@ impl PreparedAction {
             description: Vec::new(),
             effects: None,
             button_page: None,
+            named_arguments: &[],
+            described_arguments: &[],
         }
     }
 }
@@ -225,7 +275,13 @@ impl ActionRefusal {
 #[derive(Debug, Clone)]
 pub struct ActionExecutionResult {
     pub data_for_llm: String,
+    /// The records it counts.
+    pub row_count: usize,
+    /// The words of the link under the answer, which opens `citation_target`.
+    pub citation: Sentence,
     pub citation_target: Option<CitationTarget>,
+    /// The card a change leaves under the answer.
+    pub card: Option<ActionCard>,
 }
 
 /// `SetupActionRunner.describeOutcome`: replaces `"Nothing proposed:"` with `"Nothing was set up:"`
@@ -241,16 +297,10 @@ pub fn describe_outcome(message: &str) -> String {
     }
 }
 
-/// `asksWhenItsCardSaysSo`: asks in every mode when `always`, when prepare returned no effects,
-/// or when `effects.asks_because` is present.
-pub fn asks_when_its_card_says_so(always: bool, prepared: Option<&PreparedAction>) -> bool {
-    if always {
-        return true;
-    }
-    match prepared.and_then(|p| p.effects.as_ref()) {
-        None => true,
-        Some(effects) => effects.asks_because.is_some(),
-    }
+/// `asksWhenItsCardSaysSo`: asks in every mode when `always`, when the card could not be worked
+/// out, or when it says why it asks.
+pub fn asks_when_its_card_says_so(always: bool, card: Option<&ActionEffects>) -> bool {
+    always || card.is_none_or(|effects| effects.asks_because.is_some())
 }
 
 /// `readArgumentsTheSchemaTakes`: drops every key not listed in `allowed_keys` so callers cannot
@@ -411,14 +461,14 @@ fn permission_refusal(tool_name: &str, held: &HeldPermissions, required: &[&str]
 /// Runs Node's `AIToolbox.refuseByGates` + `refuseProductsOffOnServer`:
 /// 1. Request is scoped to `project_id` (`isContextScopedToOneProject`)
 /// 2. For mutations, caller is a signed-in person (or root) scoped to `project_id`
-/// 3. Caller holds at least one required permission without a team block (`holdsAnyOf` with
-///    `labelledBlocksRefuse: true`)
+/// 3. Caller holds at least one permission of each required group without a team block
+///    (`holdsAnyOf` with `labelledBlocksRefuse: true`)
 /// 4. Required server products are on (`refuseProductsOffOnServer`).
 pub async fn refuse_by_gates(
     ctx: &ActionContext<'_>,
     tool_name: &str,
     is_mutation: bool,
-    required_permissions: &[&str],
+    required_permissions: &[Vec<&'static str>],
     products: &[ProductKey],
 ) -> Option<ActionRefusal> {
     // 1. Project scope check (`isContextScopedToOneProject`)
@@ -462,10 +512,13 @@ pub async fn refuse_by_gates(
     }
 
     // 3. Permission check with `labelledBlocksRefuse: true`
-    if !required_permissions.is_empty() && !ctx.props.is_root && !ctx.props.is_master_admin {
+    if !ctx.props.is_root && !ctx.props.is_master_admin {
         let held = RbacEngine::held_permissions_for(ctx.props, Some(&ctx.project_id.to_string()));
-        if !holds_any_of(&held, required_permissions) {
-            return Some(permission_refusal(tool_name, &held, required_permissions));
+        if let Some(missing) = required_permissions
+            .iter()
+            .find(|group| !holds_any_of(&held, group))
+        {
+            return Some(permission_refusal(tool_name, &held, missing));
         }
     }
 

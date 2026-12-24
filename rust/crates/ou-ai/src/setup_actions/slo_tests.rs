@@ -145,7 +145,6 @@ async fn set_up_slo_covers_refusals_planned_monitors_prepare_and_execute() -> Te
         public_origin: None,
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        code_tasks: None,
         enterprise_features: None,
         page: None,
         project_llm: None,

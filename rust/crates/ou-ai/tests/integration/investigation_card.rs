@@ -1546,7 +1546,6 @@ async fn ask_ai_starts_an_investigation_as_the_card_does() -> TestResult {
             public_origin: None,
             plan_limits: PlanLimits::default(),
             is_outside_chat: false,
-            code_tasks: None,
             enterprise_features: None,
             page: None,
             project_llm: Some(project_llm),

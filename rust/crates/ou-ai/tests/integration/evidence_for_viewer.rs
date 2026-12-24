@@ -566,22 +566,18 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
     Ok(())
 }
 
-/// Live PostgreSQL regression test for `#16360` (`R2-T5-03`):
-/// - `draft_data_security_rule` must enforce viewer label/resource RBAC over `DataStore`, `Label`,
-///   `Team`, and `TeamMember`/`User` instead of running unscoped raw SQL.
-/// - `get_data_table_lineage` and `get_data_table_freshness` must filter hydrated upstream and
-///   downstream `DataAsset` rows through viewer RBAC and post-filter `"tables"` / `"lineages"`
-///   by `"dataAssetId"` in `evidence_for_viewer`.
+/// Live PostgreSQL regression test for `#16360` (`R2-T5-03`): `get_data_table_lineage` and
+/// `get_data_table_freshness` must filter hydrated upstream and downstream `DataAsset` rows
+/// through viewer RBAC and post-filter `"tables"` / `"lineages"` by `"dataAssetId"` in
+/// `evidence_for_viewer`.
 #[tokio::test]
-async fn draft_data_security_rule_and_data_table_lineage_enforce_viewer_rbac() -> TestResult {
+async fn data_table_lineage_enforces_viewer_rbac() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = Uuid::new_v4();
     let label_allowed = Uuid::new_v4();
     let label_forbidden = Uuid::new_v4();
     let store_allowed = Uuid::new_v4();
     let store_forbidden = Uuid::new_v4();
-    let team_secret = Uuid::new_v4();
-    let alice = Uuid::new_v4();
     let viewer_user = Uuid::new_v4();
     let owner_user = Uuid::new_v4();
 
@@ -593,7 +589,6 @@ async fn draft_data_security_rule_and_data_table_lineage_enforce_viewer_rbac() -
     .execute(&pool)
     .await?;
     for (uid, name, email) in [
-        (alice, "Alice Secret", "alice@secret.test"),
         (viewer_user, "Scoped Viewer", "viewer@secret.test"),
         (owner_user, "Project Owner", "owner@secret.test"),
     ] {
@@ -621,26 +616,6 @@ async fn draft_data_security_rule_and_data_table_lineage_enforce_viewer_rbac() -
         .execute(&pool)
         .await?;
     }
-    sqlx::query(
-        r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug)
-           VALUES ($1, 1, $2, 'SecretTeam', $3)"#,
-    )
-    .bind(team_secret)
-    .bind(project)
-    .bind(format!("secret-team-{}", team_secret.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "TeamMember" ("_id", version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
-           VALUES ($1, 1, $2, $3, $4, TRUE)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .bind(team_secret)
-    .bind(alice)
-    .execute(&pool)
-    .await?;
-
     sqlx::query(
         r#"INSERT INTO "DataStore" ("_id", version, "projectId", name, "storeKey", kind, environment, sensitivity, exposure, region, "dataCategories", "isArchived")
            VALUES ($1, 1, $3, 'allowed-eu-store', 'eu-allowed', 'Postgres', 'Production', 'Confidential', 'Private', 'eu-west-1', '["Personal"]'::jsonb, FALSE),
@@ -723,111 +698,9 @@ async fn draft_data_security_rule_and_data_table_lineage_enforce_viewer_rbac() -
                 .ok_or_else(|| "for_viewer returned None".into())
         };
 
-    // 1. Label-scoped SecurityViewer (AllowedLabel ONLY, no ReadProjectLabel/ReadProjectTeam).
-    let sec_viewer = make_viewer_exec(
-        viewer_user,
-        vec![UserPermission::allow("SecurityViewer").with_labels(vec![label_allowed.to_string()])],
-    )?;
     let owner_exec = make_viewer_exec(owner_user, vec![UserPermission::allow("ProjectOwner")])?;
 
-    // 1a. Residency preview must include ONLY `allowed-eu-store` and NEVER `forbidden-us-store`.
-    let residency_args = json!({
-        "kind": "residency",
-        "name": "EU personal data",
-        "allowedRegions": ["eu-west-1"],
-        "dataCategories": ["Personal"],
-    })
-    .as_object()
-    .cloned()
-    .unwrap_or_default();
-    let viewer_res = sec_viewer
-        .execute_observability_tool(
-            &project.to_string(),
-            "draft_data_security_rule",
-            &residency_args,
-        )
-        .await?;
-    let viewer_json: Value = serde_json::from_str(&viewer_res.text)?;
-    assert_eq!(viewer_json["preview"]["matchedCount"], json!(1));
-    assert_eq!(viewer_json["preview"]["breakingCount"], json!(0));
-    assert!(
-        !viewer_res.text.contains("forbidden-us-store")
-            && !viewer_res.text.contains(&store_forbidden.to_string()),
-        "forbidden DataStore leaked to label-scoped SecurityViewer: {}",
-        viewer_res.text
-    );
-
-    let owner_res = owner_exec
-        .execute_observability_tool(
-            &project.to_string(),
-            "draft_data_security_rule",
-            &residency_args,
-        )
-        .await?;
-    let owner_json: Value = serde_json::from_str(&owner_res.text)?;
-    assert_eq!(owner_json["preview"]["matchedCount"], json!(2));
-    assert_eq!(owner_json["preview"]["breakingCount"], json!(1));
-
-    // 1b. Label & owner resolution must NOT leak unreadable Labels, Teams, or other TeamMembers.
-    let label_probe_args = json!({
-        "kind": "label",
-        "name": "Probe labels",
-        "labelsToAdd": ["AllowedLabel", "ForbiddenLabel"],
-    })
-    .as_object()
-    .cloned()
-    .unwrap_or_default();
-    let viewer_label_res = sec_viewer
-        .execute_observability_tool(
-            &project.to_string(),
-            "draft_data_security_rule",
-            &label_probe_args,
-        )
-        .await?;
-    let viewer_label_json: Value = serde_json::from_str(&viewer_label_res.text)?;
-    assert_eq!(
-        viewer_label_json["preview"]["resolvedLabels"],
-        json!([]),
-        "SecurityViewer without ReadProjectLabel must not resolve project Labels: {viewer_label_json}"
-    );
-
-    let owner_probe_args = json!({
-        "kind": "owner",
-        "name": "Probe teams and users",
-        "owners": ["SecretTeam", "alice@secret.test"],
-    })
-    .as_object()
-    .cloned()
-    .unwrap_or_default();
-    let viewer_owner_res = sec_viewer
-        .execute_observability_tool(
-            &project.to_string(),
-            "draft_data_security_rule",
-            &owner_probe_args,
-        )
-        .await?;
-    let viewer_owner_json: Value = serde_json::from_str(&viewer_owner_res.text)?;
-    assert_eq!(
-        viewer_owner_json["preview"]["resolvedOwners"],
-        json!([]),
-        "SecurityViewer without ReadProjectTeam must not probe Teams or other Users: {viewer_owner_json}"
-    );
-
-    // Owner CAN resolve those labels, teams, and users.
-    let full_owner_probe = owner_exec
-        .execute_observability_tool(
-            &project.to_string(),
-            "draft_data_security_rule",
-            &owner_probe_args,
-        )
-        .await?;
-    let full_owner_json: Value = serde_json::from_str(&full_owner_probe.text)?;
-    assert_eq!(
-        full_owner_json["preview"]["resolvedOwners"],
-        json!(["SecretTeam", "Alice Secret"])
-    );
-
-    // 2. Label-scoped DataAsset viewer (`ReadDataAsset` scoped strictly to `AllowedLabel`).
+    // Label-scoped DataAsset viewer (`ReadDataAsset` scoped strictly to `AllowedLabel`).
     let asset_viewer = make_viewer_exec(
         viewer_user,
         vec![UserPermission::allow("ReadDataAsset").with_labels(vec![label_allowed.to_string()])],

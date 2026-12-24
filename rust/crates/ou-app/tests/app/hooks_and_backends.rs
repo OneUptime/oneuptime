@@ -1,7 +1,7 @@
 //! Real behavioral tests covering:
 //! - `database/hooks.rs`: save-time telemetry validation hooks on PostgreSQL (`PgService`)
-//! - `ai_startup_backends.rs`: `AppCodeWriteBackend` (Git, GitHub, GitLab via mock transport),
-//!   `AppDataStoreResponseBackend`, and `install_ai_toolbox_backends`
+//! - `ai_startup_backends.rs`: `AppCodeWriteBackend` (Git, GitHub, GitLab via mock transport)
+//!   and `install_ai_toolbox_backends`
 //! - `licensing/edition_gate.rs`: all enterprise table/column mappings & retention/license checks
 //! - `ai_billing.rs`: `map_billing_error`, `BillingProviderAiCreditCharger`, `MailServiceAiNotificationSender`
 //! - `rule_runs.rs`: `RecordRuleRuns`
@@ -23,7 +23,6 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use ou_admin::health_actions::{ServerTestEmail, SessionConfirmation};
 use ou_agent::resource_ai::AiResourceType;
-use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::billing::{AiBilling, AiCreditCharger, ChargeError, CustomerCharge, RechargeGuard};
 use ou_ai::cloud_live_read::{CloudLiveReadRequest, CloudLiveReader};
 use ou_ai::code_task::CodeTaskApiState;
@@ -33,8 +32,7 @@ use ou_ai::notifications::{AiNotificationSender, OperatorSlackMessage, OwnerEmai
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::ProjectOwnerRecipient;
 use ou_ai::toolbox::{
-    CodeFileWrite, CodeWriteBackend, CommitToBranchRequest, DataStoreResponseBackend,
-    DataStoreResponseRequest, OpenPullRequestRequest, PgClickHouseToolExecutor, ToolCallerContext,
+    CodeFileWrite, CodeWriteBackend, CommitToBranchRequest, OpenPullRequestRequest,
 };
 use ou_ai::usage::AiUsage;
 use ou_ai::{AiService, LlmCompletionBackend, ProjectLlm};
@@ -44,9 +42,7 @@ use ou_analytics_api::{AnalyticsApiError, AnalyticsApiState};
 use ou_app::ai_billing::{
     map_billing_error, BillingProviderAiCreditCharger, MailServiceAiNotificationSender,
 };
-use ou_app::ai_startup_backends::{
-    install_ai_toolbox_backends, AppCodeWriteBackend, AppDataStoreResponseBackend,
-};
+use ou_app::ai_startup_backends::{install_ai_toolbox_backends, AppCodeWriteBackend};
 use ou_app::cloud_live_reads::DomainCloudLiveReader;
 use ou_app::code_task_telemetry::AnalyticsTelemetryReads;
 use ou_app::code_webhooks;
@@ -710,7 +706,7 @@ impl CodeHostTransport for MockGitLabTransport {
 }
 
 #[tokio::test]
-async fn ai_startup_backends_cover_gitlab_github_git_and_data_store_response() -> TestResult {
+async fn ai_startup_backends_cover_gitlab_github_and_git() -> TestResult {
     logged();
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -1275,55 +1271,12 @@ async fn ai_startup_backends_cover_gitlab_github_git_and_data_store_response() -
         Some("https://github.com/acme/web/commit/5555555555555555555555555555555555555555")
     );
 
-    // 7. AppDataStoreResponseBackend (all valid action aliases + invalid) & install_ai_toolbox_backends
-    let env = EnvSource::from_pairs([("ENCRYPTION_SECRET", secret)]);
-    let responder =
-        AppDataStoreResponseBackend::from_env(pool.clone(), Arc::clone(&service), &env)?;
-    assert!(format!("{responder:?}").contains("AppDataStoreResponseBackend"));
-    let bad_action = responder
-        .execute_response(DataStoreResponseRequest {
-            project_id,
-            data_store_id: Uuid::new_v4(),
-            data_store_name: "orders-bucket".into(),
-            data_store_kind: "S3".into(),
-            action: "not-a-valid-action".into(),
-            user_id: None,
-            data_security_issue_id: None,
-            cloud_connection_id: None,
-            cloud_account_id: None,
-        })
-        .await;
-    assert!(bad_action.is_err());
-    for action_name in [
-        "block-public-access",
-        "revoke-sharing",
-        "disable-public-snapshot",
-        "turn-on-soft-delete",
-        "turn-off-object-acls",
-        "turn-on-uniform-access",
-    ] {
-        let missing_store = responder
-            .execute_response(DataStoreResponseRequest {
-                project_id,
-                data_store_id: Uuid::new_v4(),
-                data_store_name: "orders-bucket".into(),
-                data_store_kind: "S3".into(),
-                action: action_name.into(),
-                user_id: None,
-                data_security_issue_id: None,
-                cloud_connection_id: None,
-                cloud_account_id: None,
-            })
-            .await;
-        assert!(missing_store.is_err());
-    }
-
+    // 7. install_ai_toolbox_backends
     let img = image()?;
     install_ai_toolbox_backends(
         &img.path().join("app"),
         pool.clone(),
         Arc::clone(&service),
-        &env,
         true,
         None,
     );
@@ -1333,13 +1286,12 @@ async fn ai_startup_backends_cover_gitlab_github_git_and_data_store_response() -
         empty_dir.path(),
         pool.clone(),
         Arc::clone(&service),
-        &env,
         false,
         None,
     );
     // Calling with a directory lacking docs exercises the debug-log fallback branch
     let empty_dir = tempfile::tempdir()?;
-    install_ai_toolbox_backends(empty_dir.path(), pool, service, &env, true, None);
+    install_ai_toolbox_backends(empty_dir.path(), pool, service, true, None);
     Ok(())
 }
 
@@ -1363,130 +1315,6 @@ impl EnterpriseLicensing for StaticLic {
     async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
         Ok(())
     }
-}
-
-/// What Ask AI does to a store in its cloud for somebody is theirs: the store's timeline and the
-/// issue's name them, as after the store's own button.
-#[tokio::test]
-async fn a_change_ask_ai_makes_to_a_store_in_its_cloud_names_its_person() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let secret = "a-secret-of-this-installation";
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            encryption_secret: secret.to_string(),
-            ..PgServiceConfig::default()
-        },
-    ));
-    let [project_id, ada, connection, store, issue] = [(); 5].map(|()| Uuid::new_v4());
-    let run = |sql: &'static str| sqlx::query(sql);
-    run(r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'Shop', 'shop')"#)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-    run(
-        r#"INSERT INTO "User" ("_id", version, email, name, slug, "isEmailVerified")
-           VALUES ($1, 1, 'ada@example.com', 'Ada', 'ada', TRUE)"#,
-    )
-    .bind(ada)
-    .execute(&pool)
-    .await?;
-    run(
-        r#"INSERT INTO "CloudConnection" ("_id", version, "projectId", name, provider, config, secrets, "isEnabled")
-           VALUES ($1, 1, $2, 'AWS', 'aws', $3, $4, TRUE)"#,
-    )
-    .bind(connection)
-    .bind(project_id)
-    .bind(json!({
-        "dataSecurity": "configuration",
-        "dataSecurityResponse": "block",
-        "roleArn": "arn:aws:iam::111122223333:role/R",
-        "externalId": "ext-1",
-    }))
-    .bind(encrypt("{}", secret))
-    .execute(&pool)
-    .await?;
-    // None of its snapshots is shared, so its cloud has nothing to be asked.
-    run(
-        r#"INSERT INTO "DataStore" ("_id", version, "projectId", name, "storeKey", kind, provider,
-               region, "cloudAccountNumber", "cloudConnectionId", "isArchived", posture)
-           VALUES ($1, 1, $2, 'orders', 'cloud:aws:orders', 'AWS RDS Instance', 'aws', 'us-east-1',
-               '111122223333', $3, FALSE, '{}')"#,
-    )
-    .bind(store)
-    .bind(project_id)
-    .bind(connection)
-    .execute(&pool)
-    .await?;
-    run(
-        r#"INSERT INTO "DataSecurityIssue" ("_id", version, "projectId", "dataStoreId", "issueKey",
-               "checkId", title, severity, status)
-           VALUES ($1, 1, $2, $3, 'orders', 'shared-snapshot', 'A snapshot is shared', 'High', 'Open')"#,
-    )
-    .bind(issue)
-    .bind(project_id)
-    .bind(store)
-    .execute(&pool)
-    .await?;
-
-    let env = EnvSource::from_pairs([("ENCRYPTION_SECRET", secret)]);
-    let mut as_ada = InteractionProps {
-        tenant_id: Some(project_id.to_string()),
-        user_id: Some(ada.to_string()),
-        ..InteractionProps::default()
-    };
-    as_ada.user_tenant_access_permission.insert(
-        project_id.to_string(),
-        UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectOwner")],
-            is_sso_sign_in_awaited: false,
-        },
-    );
-    let ask_ai = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        None,
-        ToolCallerContext {
-            project_id,
-            user_id: Some(ada),
-            ai_run_id: None,
-            allow_mutations: true,
-            shared_report_of: None,
-        },
-    )
-    .with_record_writer(Arc::clone(&service), as_ada)
-    .with_data_store_responder(Arc::new(AppDataStoreResponseBackend::from_env(
-        pool.clone(),
-        Arc::clone(&service),
-        &env,
-    )?));
-    let answer = ask_ai
-        .execute_observability_tool(
-            &project_id.to_string(),
-            "respond_on_data_store",
-            &obj(json!({
-                "dataStoreId": store,
-                "action": "Revoke sharing",
-                "dataSecurityIssueId": issue,
-            })),
-        )
-        .await?;
-    assert!(answer.text.contains("Revoke sharing"), "{}", answer.text);
-
-    let lines: Vec<(String, Option<Uuid>)> = sqlx::query_as(
-        r#"SELECT "dataStoreFeedEventType", "userId" FROM "DataStoreFeed" WHERE "dataStoreId" = $1
-           UNION ALL
-           SELECT "dataSecurityIssueFeedEventType", "userId" FROM "DataSecurityIssueFeed"
-            WHERE "dataSecurityIssueId" = $2"#,
-    )
-    .bind(store)
-    .bind(issue)
-    .fetch_all(&pool)
-    .await?;
-    assert_eq!(
-        lines,
-        vec![("ResponseActionTaken".to_string(), Some(ada)); 2]
-    );
-    Ok(())
 }
 
 #[test]

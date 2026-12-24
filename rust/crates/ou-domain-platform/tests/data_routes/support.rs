@@ -19,6 +19,7 @@ use ou_db_pg::{
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::data_observability::watched_tables::WatchedTableBilling;
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::rule_run::RuleRuns;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
@@ -261,6 +262,14 @@ impl Platform {
     pub async fn start_with_clouds(clouds: Arc<Clouds>) -> TestResult<Option<Self>> {
         Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
             state.with_clouds(clouds)
+        })
+        .await
+    }
+
+    /// The platform of a server whose rules `runs` runs: a test's engine.
+    pub async fn start_running_rules(runs: Arc<dyn RuleRuns>) -> TestResult<Option<Self>> {
+        Self::start_composed(None, Arc::new(NothingHeldBack), |state| {
+            state.with_rule_runs(runs)
         })
         .await
     }
