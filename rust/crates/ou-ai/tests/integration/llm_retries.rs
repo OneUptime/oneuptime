@@ -136,6 +136,14 @@ fn request(port: u16, retries: Option<u32>) -> LLMCompletionRequest {
     }
 }
 
+/// What a completion the provider never answered says.
+fn unreached(result: Result<LLMCompletionResponse, LlmError>) -> String {
+    match result {
+        Err(LlmError::Transport(said)) => said,
+        other => format!("{other:?}"),
+    }
+}
+
 fn failed_status(result: Result<LLMCompletionResponse, LlmError>) -> Option<u16> {
     match result {
         Err(LlmError::ProviderHttp { status, .. }) => Some(status),
@@ -397,8 +405,27 @@ async fn no_answer_at_all_is_tried_again() -> TestResult {
     let failed = client(clock.clone())
         .complete(&request(port, Some(3)))
         .await;
-    assert!(matches!(failed, Err(LlmError::Transport(_))), "{failed:?}");
+    assert_eq!(
+        unreached(failed),
+        "OpenAICompatible API request failed: the LLM provider refused the connection."
+    );
     assert_eq!(clock.waits_ms(), [1_000, 2_000, 4_000]);
+    Ok(())
+}
+
+/// An investigation that failed for this is tried again with more time, which its words tell
+/// (`run_attempts`).
+#[tokio::test]
+async fn a_provider_that_takes_too_long_is_not_one_that_cannot_be_reached() -> TestResult {
+    // Takes the connection, and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut short = request(silent.local_addr()?.port(), Some(0));
+    short.request_timeout_in_ms = Some(1_000);
+    let failed = client(TestClock::new(0.0)).complete(&short).await;
+    assert_eq!(
+        unreached(failed),
+        "OpenAICompatible API request failed: the LLM provider did not respond within 1 second."
+    );
     Ok(())
 }
 

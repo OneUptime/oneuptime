@@ -204,6 +204,27 @@ mod tests {
     /// `(start, end, groups)` of every match.
     type Found = Vec<(usize, usize, Vec<Option<(usize, usize)>>)>;
 
+    #[test]
+    fn groups_in_groups_as_deep_as_they_are_read_match_on_a_servers_stack() -> std::io::Result<()> {
+        for (open, close) in [("(", ")"), ("(?:b|", ")"), ("(?=", ")"), ("(?:", ")?")] {
+            let nested = |levels: usize| {
+                let pattern = format!("{}a{}", open.repeat(levels), close.repeat(levels));
+                let work = move || {
+                    let text = JsString::from("aa");
+                    Regex::new(&pattern, "").map(|regex| regex.is_match(text.as_js()))
+                };
+                let thread = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
+                match thread.spawn(work)?.join() {
+                    Ok(is_match) => Ok::<_, std::io::Error>(is_match),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            };
+            assert_eq!(nested(256)?, Ok(true), "{open}");
+            assert!(nested(100_000)?.is_err(), "{open}");
+        }
+        Ok(())
+    }
+
     fn found(source: &str, flags: &str, text: &str) -> Result<Found, PatternError> {
         let regex = Regex::new(source, flags)?;
         let text = JsString::from(text);

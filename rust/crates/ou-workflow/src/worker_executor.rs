@@ -392,6 +392,29 @@ mod tests {
     use crate::engine::{PgWorkflowQueue, QueuedWorkflowJob};
     use serde_json::json;
 
+    /// What a server queues for a run that a Node.js release had left waiting, as `ou-workers`
+    /// tests that it does.
+    const HANDED_OVER_RUN: &str =
+        include_str!("../../ou-workers/tests/fixtures/node_workflow_run_handed_over.json");
+
+    #[test]
+    fn a_run_that_a_node_release_left_is_read_as_it_was_started(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let run = WorkflowJobExecutor::parse_job_payload(&serde_json::from_str(HANDED_OVER_RUN)?)?;
+        assert_eq!(run.workflow_id, "0a5a4bd1-0d0e-4b4e-9f3a-1f00000000a1");
+        assert_eq!(
+            run.workflow_log_id.as_deref(),
+            Some("0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c1")
+        );
+        assert_eq!(run.data, json!({ "webhook": { "body": { "order": 7 } } }));
+        assert!(run.is_test_run);
+        assert_eq!(
+            run.started_by_user_id.as_deref(),
+            Some("0a5a4bd1-0d0e-4b4e-9f3a-1f00000000d1")
+        );
+        Ok(())
+    }
+
     #[test]
     fn pg_workflow_queue_wraps_job_name_and_executor_parses_both_shapes(
     ) -> Result<(), Box<dyn std::error::Error>> {

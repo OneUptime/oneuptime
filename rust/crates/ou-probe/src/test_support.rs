@@ -1,5 +1,9 @@
 //! Shared helpers for `ou-probe` unit tests.
 
+use crate::monitors::snmp::{
+    compare_oid_str, decode_snmp_message, encode_snmp_v1_v2c_message, SnmpValue, SnmpVarbind,
+    PDU_GET_BULK_REQUEST, PDU_GET_NEXT_REQUEST, PDU_GET_REQUEST, PDU_GET_RESPONSE,
+};
 use parking_lot::Mutex;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::sync::Arc;
@@ -21,6 +25,89 @@ pub(crate) async fn wait_until(done: &dyn Fn() -> bool) -> Result<(), tokio::tim
         }
     })
     .await
+}
+
+/// An SNMP agent over v1 and v2c that holds `tree`, sorted by OID, and answers whatever community
+/// it is asked with. It stops when the sender is used or dropped.
+pub(crate) async fn spawn_mock_snmp_walk_agent(
+    tree: Vec<SnmpVarbind>,
+) -> Result<
+    (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
+    std::io::Error,
+> {
+    let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let addr = sock.local_addr()?;
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        let mut buf = [0u8; 4096];
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                recv = sock.recv_from(&mut buf) => {
+                    let Ok((len, peer)) = recv else { break };
+                    let Ok(req) = decode_snmp_message(&buf[..len]) else { continue };
+                    let reply_vbs = match req.pdu_tag {
+                        PDU_GET_REQUEST => req
+                            .varbinds
+                            .iter()
+                            .map(|asked| {
+                                tree.iter()
+                                    .find(|vb| vb.oid == asked.oid)
+                                    .cloned()
+                                    .unwrap_or(SnmpVarbind {
+                                        oid: asked.oid.clone(),
+                                        value: SnmpValue::NoSuchObject,
+                                    })
+                            })
+                            .collect::<Vec<_>>(),
+                        PDU_GET_NEXT_REQUEST | PDU_GET_BULK_REQUEST => {
+                            let start_oid = req
+                                .varbinds
+                                .first()
+                                .map(|vb| vb.oid.as_str())
+                                .unwrap_or_default();
+                            let count = if req.pdu_tag == PDU_GET_BULK_REQUEST {
+                                usize::try_from(req.error_index.max(1)).unwrap_or(1)
+                            } else {
+                                1
+                            };
+                            let mut matched: Vec<SnmpVarbind> = tree
+                                .iter()
+                                .filter(|vb| compare_oid_str(&vb.oid, start_oid) == std::cmp::Ordering::Greater)
+                                .take(count)
+                                .cloned()
+                                .collect();
+                            if matched.is_empty() {
+                                matched.push(SnmpVarbind {
+                                    oid: start_oid.to_string(),
+                                    value: SnmpValue::EndOfMibView,
+                                });
+                            }
+                            matched
+                        }
+                        _ => Vec::new(),
+                    };
+                    let community = req.community.as_deref().unwrap_or("public");
+                    if let Ok(encoded) = encode_snmp_v1_v2c_message(
+                        req.version,
+                        community,
+                        PDU_GET_RESPONSE,
+                        req.request_id,
+                        0,
+                        0,
+                        &reply_vbs,
+                    ) {
+                        let _ = sock.send_to(&encoded, peer).await;
+                    }
+                }
+            }
+        }
+    });
+    Ok((addr, handle, stop_tx))
 }
 
 /// Items recorded by a fake ingest endpoint.
@@ -234,6 +321,21 @@ impl crate::monitors::network::HostResolver for FakeResolver {
                 .collect()),
             Err(message) => Err(std::io::Error::new(std::io::ErrorKind::NotFound, *message)),
         }
+    }
+}
+
+/// Resolver that panics when it is asked for `panics.example.com`, as an error in the code of a
+/// check does, and gives any other name `127.0.0.1`.
+#[derive(Debug)]
+pub(crate) struct PanickingResolver;
+
+#[async_trait::async_trait]
+impl crate::monitors::network::HostResolver for PanickingResolver {
+    async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        if host == "panics.example.com" {
+            std::panic::resume_unwind(Box::new("index out of bounds"));
+        }
+        Ok(vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))])
     }
 }
 
@@ -541,7 +643,7 @@ pub(crate) fn dns_reply(
 
 /// Every event emitted while a [`capture_logs`] guard is alive, rendered as
 /// `LEVEL field=value ...` lines.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub(crate) struct CapturedLogs(Arc<Mutex<Vec<String>>>);
 
 impl CapturedLogs {

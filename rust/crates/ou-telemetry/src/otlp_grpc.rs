@@ -496,6 +496,9 @@ async fn answer_grpc_export(
         Err(IngestProcessError::Decode(err)) => {
             grpc_error_response(GRPC_STATUS_INVALID_ARGUMENT, &err.to_string(), None)
         }
+        Err(IngestProcessError::TooLarge(err)) => {
+            grpc_error_response(GRPC_STATUS_RESOURCE_EXHAUSTED, &err.to_string(), None)
+        }
         Err(IngestProcessError::ScrubUnavailable(_)) => grpc_error_response(
             GRPC_STATUS_UNAVAILABLE,
             "Telemetry scrub rules temporarily unavailable. Please retry.",

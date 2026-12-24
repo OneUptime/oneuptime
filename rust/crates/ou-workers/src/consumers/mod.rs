@@ -5,6 +5,7 @@
 //! - [`QueueName::AIInvestigation`] (`ai_investigation`)
 //! - [`QueueName::Telemetry`] (`telemetry`)
 
+pub mod accepted_batches;
 pub mod ai_investigation;
 pub mod audit_log_write;
 pub mod marketing_event;

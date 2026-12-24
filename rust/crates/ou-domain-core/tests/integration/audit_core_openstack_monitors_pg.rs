@@ -59,14 +59,12 @@ use ou_domain_core::network_import::runner::{
     sweep as sweep_network_imports, ImportRunner, RunnerTiming,
 };
 use ou_domain_core::network_parity::{
-    backfill_missing_site_materialized_paths, on_monitor_status_changed_for_network,
-    register_network_hooks,
+    backfill_missing_site_materialized_paths, register_network_hooks,
 };
 use ou_domain_core::network_site_rollup::{
     ancestor_ids, find_sites_due_for_rollup, health_groups_for_sites, mark_rollup_due_now,
     project_statuses, recompute_rollup_for_site, recompute_rollups,
-    request_rollups_for_sites_and_ancestors, sites_under_ongoing_maintenance, subtree_site_ids,
-    SiteRollupWriter,
+    sites_under_ongoing_maintenance, subtree_site_ids, SiteRollupWriter,
 };
 use ou_domain_core::openstack_across_products::{
     get_reach_of_hypervisor, get_reach_of_part, ReachOfPartInput,
@@ -81,6 +79,7 @@ use ou_domain_core::{
     OpenStackNoticeRecord, ProjectRecord,
 };
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::network_device_status::{follow_monitor_status, request_site_rollups};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_openstack::maintenance_part::{MaintenancePart, MaintenancePartKind};
 use ou_telemetry::correlation::{entity_key, EntityType};
@@ -5031,14 +5030,23 @@ async fn network_parity_hooks_and_backfill_enforce_hierarchy_device_policy_invar
     .bind(dev_id)
     .execute(&pool)
     .await?;
-    on_monitor_status_changed_for_network(&pool, project_id, mon_id, mon_status_id).await;
-    let dev_status: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "currentMonitorStatusId" FROM "NetworkDevice" WHERE "_id" = $1"#,
-    )
-    .bind(dev_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(dev_status, Some(mon_status_id));
+    // A monitor that only tells of the device says nothing of its status; the one that the device
+    // is bound to does.
+    for (bound_to, expected) in [(None, None), (Some(mon_id), Some(mon_status_id))] {
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "monitorId" = $2 WHERE "_id" = $1"#)
+            .bind(dev_id)
+            .bind(bound_to)
+            .execute(&pool)
+            .await?;
+        follow_monitor_status(&pool, &[mon_id]).await;
+        let dev_status: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "currentMonitorStatusId" FROM "NetworkDevice" WHERE "_id" = $1"#,
+        )
+        .bind(dev_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(dev_status, expected);
+    }
 
     // NetworkAlertPolicyHooks + NetworkDiscoveryScanHooks
     let tpl_id = Uuid::new_v4();
@@ -5478,7 +5486,7 @@ async fn network_import_routes_runner_naming_and_site_rollups_work_end_to_end_on
     let due = find_sites_due_for_rollup(&pool, 50, Utc::now()).await?;
     assert!(!due.is_empty());
     mark_rollup_due_now(&pool, child_site).await;
-    request_rollups_for_sites_and_ancestors(&pool, project_id, &[child_site]).await;
+    request_site_rollups(&pool, project_id, &[child_site]).await;
     let writer = SiteRollupWriter {
         service: &svc,
         pool: &pool,

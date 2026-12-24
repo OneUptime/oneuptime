@@ -1,0 +1,26 @@
+[package]
+name = "ou-postgres-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A PostgreSQL server with types as deep as a test says (`ou_postgres_relay::testing`), for the
+# crates that read a customer's.
+testing = []
+
+[dependencies]
+rustls.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-postgres-relay = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
+rcgen.workspace = true

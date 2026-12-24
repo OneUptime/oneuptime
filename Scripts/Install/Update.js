@@ -1450,8 +1450,9 @@ const pinAppTag = (options) => {
  * Adds what config.example.env gained to config.env (MergeEnvTemplate.js),
  * and moves a setting still at a default a release changed on purpose to
  * the new one, or names it (ChangedDefaults.js). `release`: the release
- * being updated to, which the comment above a moved setting names; `keep`:
- * this update's ONEUPTIME_KEEP_OLD_DEFAULTS. Returns whether it wrote
+ * being updated to, which the comment above a moved setting names; `from`:
+ * the release that runs here, if one does; `keep`: this update's
+ * ONEUPTIME_KEEP_OLD_DEFAULTS. Returns whether it wrote
  * config.env; throws what the write failed with, and config.env is then as
  * it was (WriteConfig.js).
  */
@@ -1491,6 +1492,7 @@ const mergeConfig = (options) => {
     contents: merged.contents,
     templateSettings: readSettings(template),
     release: options.release,
+    from: options.from,
     keep: options.keep,
   });
 
@@ -2568,6 +2570,7 @@ const run = async (options) => {
       writer: writer,
       // The checkout has moved: its package.json is the release updated to.
       release: readPackageVersion(cwd, fileSystem) || "",
+      from: from.runs ? from.version : null,
       keep: flags.keepOldDefaults,
     });
   } catch (error) {
@@ -2677,6 +2680,7 @@ module.exports = {
   parseMajorVersion,
   readPackageVersion,
   readConfigSetting,
+  readLineFromStdin,
   upgradeNotesUrl,
   checkMajorVersionJump,
   upgradeSteps,

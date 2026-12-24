@@ -1,5 +1,5 @@
-//! What a panic does to a whole process (#16911): a program ends on it, a server goes on and
-//! counts it, and a server that lost a task it cannot do without stops. Each is this test
+//! What a panic does to a whole process (#16911): a program ends on it, a server or a probe goes
+//! on and counts it, and one that lost a task it cannot do without stops. Each is this test
 //! binary run again, as a panic's hook and what the process keeps are the process's own.
 
 use ou_runtime::faults::{self, essential, fault_counts};
@@ -110,5 +110,58 @@ fn a_server_that_lost_an_essential_task_stops() -> TestResult {
         "{printed}"
     );
     assert!(printed.contains("already borrowed"), "{printed}");
+    Ok(())
+}
+
+#[test]
+fn a_probe_goes_on_after_a_panic_and_is_called_one() -> TestResult {
+    if is_role("probe") {
+        faults::stop_on_panic();
+        faults::keep_running_as("probe");
+        return on_a_runtime(async {
+            // What panicked where, also in a part of the work on another thread.
+            for ended in [
+                faults::caught(async { panics() }).await,
+                faults::caught(async { faults::blocking(panics).await.unwrap_or_default() }).await,
+            ] {
+                let said = ended.err().map(|panicked| panicked.with_place());
+                let said = said.unwrap_or_default();
+                assert!(said.contains("already borrowed"), "{said}");
+                assert!(
+                    said.contains(", at ") && said.contains("panics.rs:"),
+                    "{said}"
+                );
+            }
+            // Not the place of an earlier panic that nothing caught.
+            let ended = std::panic::catch_unwind(panics);
+            assert!(ended.is_err());
+            let ended = faults::caught(async {
+                std::panic::resume_unwind(Box::new("handed on"));
+            });
+            let ended = ended.await.err().map(|panicked| panicked.with_place());
+            assert_eq!(
+                ended.as_deref(),
+                Some("an error in OneUptime's code: handed on")
+            );
+            assert!(!faults::is_stopping());
+            tokio::spawn(essential("The heartbeat", async { panics() }));
+            let why = tokio::time::timeout(Duration::from_secs(30), faults::stopping()).await;
+            println!(
+                "stops: {}",
+                why.unwrap_or_else(|_| "it does not".to_string())
+            );
+        })
+        .map_err(Into::into);
+    }
+    let ended = run_as("a_probe_goes_on_after_a_panic_and_is_called_one", "probe")?;
+    let printed = String::from_utf8_lossy(&ended.stdout);
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(
+        printed.contains(
+            "stops: The heartbeat ended on an error in OneUptime's code, and the probe cannot do \
+             without it: "
+        ),
+        "{printed}{said}"
+    );
     Ok(())
 }

@@ -1,7 +1,9 @@
 //! Coverage tests for `history.rs`, `infra_scoping.rs`, `metric_formula.rs`,
 //! `monitor_metrics.rs`, and `metric_eval.rs` (Issue #16233).
 
+use crate::promql_monitors::answer_of;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_analytics_api::promql_loki::PromqlExpression;
 use ou_db_ch::testing::{fresh_clickhouse, TestingError};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_db_pg::testing::fresh_pool;
@@ -20,10 +22,7 @@ use ou_monitor::infra_scoping::{
 use ou_monitor::metric_eval::{
     convert_metric_unit, evaluate_metric_forecast, unit_conversion_factor, MetricForecastInput,
 };
-use ou_monitor::metric_formula::{
-    evaluate_metric_formula, evaluate_promql_query, parse_promql_duration_secs,
-    promql_evaluation_times, promql_result_to_payload, MetricPoint, NamedMetricSeries,
-};
+use ou_monitor::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_metrics::{
     extract_monitor_metric_points, names as metric_names, serialize_metric_points_ndjson,
@@ -759,13 +758,9 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     assert_eq!(finished, vec!["pod-uid-done".to_string()]);
 
     // PromQL full expression matrix against live ClickHouse
-    assert_eq!(parse_promql_duration_secs("5m"), Some(300));
-    assert_eq!(parse_promql_duration_secs("2h"), Some(7200));
-    assert_eq!(parse_promql_duration_secs("1d"), Some(86400));
-    assert_eq!(parse_promql_duration_secs("1w"), Some(7 * 86400));
-    assert_eq!(parse_promql_duration_secs("bad"), None);
-    let _ = promql_evaluation_times(start, now);
-
+    let Some(pg) = TestPg::open().await? else {
+        return Ok(());
+    };
     for q in [
         "avg_over_time(http_requests_total[10m])",
         "sum_over_time(http_requests_total[10m])",
@@ -799,23 +794,12 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         "http_requests_total + http_requests_total",
         r#"{__name__=~"http_requests_.*", __name__!="other", host!="none", env!~"dev.*"}"#,
     ] {
-        let res = evaluate_promql_query(&ch.client, pid, q, start, now, &[]).await?;
-        let payload = promql_result_to_payload(&res, q, now);
-        assert!(payload.is_object(), "{q}");
+        let series = answer_of((&pg.pool, &ch.client), pid, q, (start, now)).await?;
+        assert!(!series.is_empty(), "{q}");
     }
-    assert!(evaluate_promql_query(&ch.client, pid, "", start, now, &[])
-        .await
-        .is_err());
-    assert!(evaluate_promql_query(
-        &ch.client,
-        pid,
-        "http_requests_total trailing",
-        start,
-        now,
-        &[]
-    )
-    .await
-    .is_err());
+    for unread in ["", "http_requests_total trailing"] {
+        assert!(unread.parse::<PromqlExpression>().is_err(), "{unread:?}");
+    }
 
     // evaluate_metric_formula arithmetic & error cases
     let series = vec![

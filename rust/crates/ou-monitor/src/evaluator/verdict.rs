@@ -1,6 +1,6 @@
 use super::opening::{
-    opens_for, record_kept_by_parents, series_by_criteria, series_to_open, OpeningPass,
-    SeriesClaims, SeriesOfCriteria, ToOpen,
+    opens_for, record_kept_by_parents, series_by_criteria, OpeningPass, SeriesClaims,
+    SeriesOfCriteria, ToOpen,
 };
 use super::*;
 use crate::records::{steps_of_row, SeriesToOpen};
@@ -472,7 +472,7 @@ impl PgMonitorEvaluator {
                     kind,
                     criteria: of_criteria.criteria,
                     root_cause: of_criteria.root_cause(),
-                    series: series.into_iter().map(series_to_open).collect(),
+                    series: series.into_iter().map(SeriesToOpen::of_match).collect(),
                 });
             }
         }

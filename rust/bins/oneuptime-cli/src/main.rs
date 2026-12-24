@@ -11,6 +11,7 @@ pub async fn run_oneuptime_cli_with_runtime(args: &[String], runtime: &CliRuntim
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    ou_runtime::start_program();
     let env = ou_cli::config::process_env();
     let args: Vec<String> = std::env::args().collect();
     let stdout_is_tty = std::io::stdout().is_terminal();

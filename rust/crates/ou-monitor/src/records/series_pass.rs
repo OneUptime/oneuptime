@@ -4,6 +4,7 @@
 use super::series_rollup::MAX_SERIES_RECORDS_PER_EVALUATION;
 use super::store::OpenOneInput;
 use super::*;
+use crate::criteria::PerSeriesMatch;
 
 /// A series that met a criteria, or the monitor as a whole.
 #[derive(Debug, Clone, Copy)]
@@ -11,6 +12,8 @@ pub(crate) struct SeriesToOpen<'a> {
     /// None for the monitor as a whole.
     pub(super) fingerprint: Option<&'a str>,
     pub(super) labels: Option<&'a Map<String, Value>>,
+    /// What says which resources it is about.
+    pub(super) identity: Option<&'a Map<String, Value>>,
     /// What else is known of the series: for the words of its records only.
     pub(super) context: Option<&'a Map<String, Value>>,
     /// Why the series met the criteria. Empty when that is the evaluation's own root cause.
@@ -24,11 +27,23 @@ impl<'a> SeriesToOpen<'a> {
         context: Option<&'a Map<String, Value>>,
         root_cause: &'a str,
     ) -> Self {
+        let labels = labels.filter(|labels| !labels.is_empty());
         Self {
             fingerprint: fingerprint_of_a_series(fingerprint),
-            labels: labels.filter(|labels| !labels.is_empty()),
+            labels,
+            identity: labels,
             context,
             root_cause,
+        }
+    }
+
+    /// The series that met a criteria.
+    pub(crate) fn of_match(one: &'a PerSeriesMatch) -> Self {
+        let context = one.context.as_ref();
+        let (fingerprint, labels) = (Some(one.fingerprint.as_str()), Some(&one.labels));
+        Self {
+            identity: Some(one.identity()).filter(|identity| !identity.is_empty()),
+            ..Self::new(fingerprint, labels, context, &one.root_cause)
         }
     }
 }
@@ -83,9 +98,9 @@ impl<'a> RecordToOpen<'a> {
         self.series()?.fingerprint
     }
 
-    /// The labels of the series it is about, which name the resources it is linked to.
-    pub(crate) fn series_labels(&self) -> Option<&'a Map<String, Value>> {
-        self.series()?.labels
+    /// What says which resources the series it is about is linked to.
+    pub(crate) fn series_identity(&self) -> Option<&'a Map<String, Value>> {
+        self.series()?.identity
     }
 }
 

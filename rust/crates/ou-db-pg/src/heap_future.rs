@@ -91,6 +91,15 @@ mod tests {
                 )),
             ),
             (
+                "go_on_with_create",
+                size_of_val(&service.go_on_with_create(
+                    table,
+                    id,
+                    CreateBy::new(PgRow::new(), props.clone()),
+                    serde_json::Value::Null,
+                )),
+            ),
+            (
                 "update_one_by_id",
                 size_of_val(&service.update_one_by_id(table, id, PgRow::new(), None, &props)),
             ),

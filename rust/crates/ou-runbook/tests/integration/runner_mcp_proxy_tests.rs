@@ -719,6 +719,38 @@ async fn a_stdio_server_runs_where_the_request_says_and_a_home_that_cannot_be_ma
     Ok(())
 }
 
+/// An answer as deep as one is read is looked through for secrets and passed on by the Runner's
+/// own threads, whose stack has room for it.
+#[test]
+fn an_answer_as_deep_as_one_is_read_is_passed_on() -> TestResult {
+    for (open, close) in [("[", "]"), (r#"{"a":"#, "}")] {
+        let output = ou_testkit::block_on_a_server_thread(move || async move {
+            let tmp = TempDir::new()?;
+            let (server, answer) = (tmp.path().join("server.sh"), tmp.path().join("answer"));
+            std::fs::write(&server, "#!/bin/sh\nread -r line\ncat \"$1\"\n")?;
+            std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755))?;
+            // The message, its result and what is innermost are three levels more.
+            let deep = format!("{}7{}", open.repeat(996), close.repeat(996));
+            let message = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":"1","deep":{deep}}}}}"#
+            );
+            std::fs::write(&answer, format!("{message}\n"))?;
+            let server = server.display().to_string();
+            let executor = runner(tmp.path(), std::slice::from_ref(&server))
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let payload = answering(json!({"command": server, "args": [answer]}));
+            Ok::<_, std::io::Error>(executor.execute(&job(payload, None)).await)
+        })??;
+        assert_eq!(output.error_message, None);
+        assert!(
+            output.output.contains(&open.repeat(996)),
+            "{}",
+            output.output
+        );
+    }
+    Ok(())
+}
+
 /// What the stub HTTP server heard, one string per request as `NODE_HTTP`
 /// records them, and how many sessions it started.
 #[derive(Default)]

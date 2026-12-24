@@ -926,6 +926,29 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_as_deep_as_one_is_read_becomes_text_on_a_servers_stack() -> std::io::Result<()> {
+        for (open, close) in [("[", "]"), (r#"{"a":"#, "}")] {
+            // The answer itself, and its `structuredContent`, are two levels more.
+            let levels = MAX_ANSWER_DEPTH - 3;
+            let text = format!(
+                r#"{{"structuredContent":{{"a":{}7{}}}}}"#,
+                open.repeat(levels),
+                close.repeat(levels)
+            );
+            let read = ou_testkit::on_a_server_thread(move || {
+                let parsed = parse(&text, MAX_ANSWER_DEPTH);
+                let copy = parsed.clone();
+                (copy == parsed, parsed.map(|answer| read_result(&answer)))
+            })?;
+            let (is_equal, read) = read;
+            assert!(
+                is_equal && read.is_some_and(|(is_error, text)| !is_error && text.contains('7'))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_tool_is_sent_only_the_arguments_it_takes() {
         let given = json!({ "namespace": "prod", "password": "hunter2" });
         let given = given.as_object().cloned().unwrap_or_default();

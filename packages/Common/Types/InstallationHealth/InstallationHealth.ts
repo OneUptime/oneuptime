@@ -538,6 +538,11 @@ export enum InstallationHealthFindingId {
   // A ClickHouse disk forecast to fill within two weeks (#12799).
   ClickhouseDiskForecast = "clickhouse-disk-forecast",
   QueueBacklog = "queue-backlog",
+  /*
+   * Jobs the release before an update kept in Valkey, which no server has
+   * read since (#16933): said for three days after the update.
+   */
+  EarlierReleaseJobsNotRead = "earlier-release-jobs-not-read",
   // A queue whose jobs keep failing: ten failures or more in the last 15 minutes (#12932).
   BackgroundJobsFailing = "background-jobs-failing",
   /*
@@ -2002,6 +2007,27 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Give the workers more memory and CPU, and read the app's log for jobs that keep failing.",
     ),
+  },
+  [InstallationHealthFindingId.EarlierReleaseJobsNotRead]: {
+    title: translationKey("Jobs queued before the update"),
+    guide: INSTALLATION_HEALTH_GUIDES.upgrading,
+    words: translationKey(
+      "OneUptime was updated on {{time}} from a release that kept its queued jobs in Valkey, and this release has not read them. Workflow runs, telemetry and messages that were still queued then are missing. What was left to do for new incidents, alerts, episodes and maintenance events, such as paging, it does by itself.",
+    ),
+    fix: translationKey(
+      "If no jobs were queued when you updated, nothing is missing, and this goes away three days after the update. Otherwise, if that Valkey still runs, set VALKEY_HOST to it and start OneUptime again: it goes on with the workflow runs and telemetry it finds there.",
+    ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "If npm run update said that OneUptime had no queued jobs left to do, nothing is missing, and this goes away three days after the update. Otherwise, if that Valkey still runs or config.env has VALKEY_APPEND_ONLY=yes, add ha to COMPOSE_PROFILES and set VALKEY_HOST=valkey in config.env, then run npm start: OneUptime goes on with the workflow runs and telemetry it finds there.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "If no jobs were queued when you ran helm upgrade, nothing is missing, and this goes away three days after the update. Otherwise they were in the queue Valkey, which this release does not use, or in a Valkey that has restarted since: run again the workflows that did not finish then.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set VALKEY_HOST=valkey in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d valkey app: while the Valkey of the release before still runs, OneUptime goes on with the workflow runs and telemetry it finds there. You can take the setting out again afterwards. If no jobs were queued when you updated, nothing is missing, and this goes away three days after the update.",
+      ),
+    },
   },
   /*
    * A queue whose jobs keep failing (#12932). These are the words for one

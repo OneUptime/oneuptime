@@ -22,6 +22,8 @@ pub(crate) enum Answer {
     Rows(Vec<FakeColumn>, Vec<Vec<Option<Vec<u8>>>>),
     /// The statement ran and returned nothing.
     Done,
+    /// A result set of this one column that the engine's driver cannot read.
+    Unreadable(FakeColumn),
     /// An error with the engine's code (SQLSTATE, or the error number) and message.
     Error(String, String),
     /// No answer at all: the client has to give up.
@@ -283,7 +285,9 @@ async fn serve_postgres(
         }
         Answer::Hang => return hang(&mut socket).await,
         // A message no startup is answered with.
-        Answer::Rows(..) => return socket.write_all(&pg_message(b'C', b"OK\0")).await,
+        Answer::Rows(..) | Answer::Unreadable(_) => {
+            return socket.write_all(&pg_message(b'C', b"OK\0")).await;
+        }
         Answer::Done => {}
     }
     let mut hello = pg_message(b'R', &0i32.to_be_bytes());
@@ -311,7 +315,9 @@ async fn serve_postgres(
                 log.lock().push(statement.clone());
                 // Rows are read through the extended protocol only.
                 let mut reply = match script(&statement) {
-                    Answer::Rows(..) | Answer::Done => pg_message(b'C', b"OK\0"),
+                    Answer::Rows(..) | Answer::Unreadable(_) | Answer::Done => {
+                        pg_message(b'C', b"OK\0")
+                    }
                     Answer::Error(code, message) => pg_error(&code, &message),
                     Answer::Hang => return hang(&mut socket).await,
                 };
@@ -336,6 +342,9 @@ async fn serve_postgres(
                 let mut reply = pg_message(b't', &0i16.to_be_bytes());
                 match &current {
                     Answer::Rows(columns, _) => reply.extend(pg_row_description(columns, 0)),
+                    Answer::Unreadable(column) => {
+                        reply.extend(pg_row_description(std::slice::from_ref(column), 0));
+                    }
                     _ => reply.extend(pg_message(b'n', &[])),
                 }
                 reply
@@ -343,6 +352,7 @@ async fn serve_postgres(
             b'B' if !failed => pg_message(b'2', &[]),
             b'E' if !failed => match &current {
                 Answer::Rows(_, rows) => pg_rows(rows),
+                Answer::Unreadable(_) => pg_message(b'D', &[0, 1, 0, 0, 0, 64, b'4', b'2']),
                 _ => pg_message(b'C', b"OK\0"),
             },
             b'C' if !failed => pg_message(b'3', &[]),
@@ -416,6 +426,12 @@ fn mysql_col_def(column: &FakeColumn) -> Vec<u8> {
     definition.extend_from_slice(column.wire_type.get(1..3).unwrap_or(&[0, 0]));
     definition.extend_from_slice(&[0, 0, 0]);
     definition
+}
+
+fn mysql_unreadable(column: &FakeColumn) -> Vec<Vec<u8>> {
+    let mut definition = mysql_col_def(column);
+    definition.truncate(definition.len() - 12);
+    vec![vec![1], definition]
 }
 
 fn mysql_result_set(columns: &[FakeColumn], rows: &[Vec<Option<Vec<u8>>>]) -> Vec<Vec<u8>> {
@@ -512,7 +528,9 @@ async fn serve_mysql(
         }
         Answer::Hang => return hang(&mut socket).await,
         // A packet no login is answered with.
-        Answer::Rows(..) => return mysql_write(&mut socket, 2, &[vec![0x99]]).await,
+        Answer::Rows(..) | Answer::Unreadable(_) => {
+            return mysql_write(&mut socket, 2, &[vec![0x99]]).await;
+        }
         Answer::Done => {}
     }
     mysql_write(&mut socket, 2, &[MYSQL_OK.to_vec()]).await?;
@@ -526,6 +544,7 @@ async fn serve_mysql(
                 log.lock().push(statement.clone());
                 let packets = match script(&statement) {
                     Answer::Rows(columns, rows) => mysql_result_set(&columns, &rows),
+                    Answer::Unreadable(column) => mysql_unreadable(&column),
                     Answer::Done => vec![MYSQL_OK.to_vec()],
                     Answer::Error(code, message) => vec![mysql_error(&code, &message)],
                     Answer::Hang => return hang(&mut socket).await,
@@ -566,6 +585,7 @@ async fn serve_mysql(
                 log.lock().push(statement.clone());
                 let packets = match script(&statement) {
                     Answer::Rows(columns, rows) => mysql_binary_result_set(&columns, &rows),
+                    Answer::Unreadable(column) => mysql_unreadable(&column),
                     Answer::Done => vec![MYSQL_OK.to_vec()],
                     Answer::Error(code, message) => vec![mysql_error(&code, &message)],
                     Answer::Hang => return hang(&mut socket).await,
@@ -891,7 +911,7 @@ async fn serve_tds_session<S: AsyncRead + AsyncWrite + Unpin>(
             return tds_write(&mut socket, &tds_error(&number, &message)).await;
         }
         Answer::Hang => return hang(&mut socket).await,
-        Answer::Done | Answer::Rows(..) => {}
+        Answer::Done | Answer::Rows(..) | Answer::Unreadable(_) => {}
     }
     let mut ack_body = vec![1];
     ack_body.extend_from_slice(&0x7400_0004u32.to_be_bytes());
@@ -918,6 +938,7 @@ async fn serve_tds_session<S: AsyncRead + AsyncWrite + Unpin>(
         log.lock().push(statement.clone());
         let reply = match script(&statement) {
             Answer::Rows(columns, rows) => tds_result_set(&columns, &rows),
+            Answer::Unreadable(column) => tds_result_set(&[column], &[]),
             Answer::Done => tds_done(0, 0),
             Answer::Error(number, message) => tds_error(&number, &message),
             Answer::Hang => return hang(&mut socket).await,

@@ -37,24 +37,36 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
-/// A ClickHouse that takes a second for whatever it is sent, and has nothing to read.
-async fn slow_clickhouse() -> TestResult<ClickHouseClient> {
+/// A ClickHouse that takes `pause` for whatever it is sent, and says the same to all of it.
+pub(super) async fn clickhouse_that_says(
+    pause: Duration,
+    status: &'static str,
+    said: &'static str,
+) -> TestResult<ClickHouseClient> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
+    let answer = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
+        said.len()
+    );
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
+            let answer = answer.clone();
             tokio::spawn(async move {
                 let mut chunk = [0_u8; 16 * 1024];
-                let second = Duration::from_secs(1);
-                while let Ok(Ok(1..)) = tokio::time::timeout(second, socket.read(&mut chunk)).await
-                {
+                while let Ok(Ok(1..)) = tokio::time::timeout(pause, socket.read(&mut chunk)).await {
                 }
-                let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                let _ = socket.write_all(answer).await;
+                let _ = socket.write_all(answer.as_bytes()).await;
             });
         }
     });
-    Ok(ClickHouseClient::new(ClickHouseConfig::new(url))?.writing_behind())
+    Ok(ClickHouseClient::new(ClickHouseConfig::new(url))?)
+}
+
+/// A ClickHouse that takes a second for whatever it is sent, and has nothing to read.
+async fn slow_clickhouse() -> TestResult<ClickHouseClient> {
+    let slow = clickhouse_that_says(Duration::from_secs(1), "200 OK", "").await?;
+    Ok(slow.writing_behind())
 }
 
 /// Evaluates `checks` of a monitor at the same moment, each as often as the queue tries it.

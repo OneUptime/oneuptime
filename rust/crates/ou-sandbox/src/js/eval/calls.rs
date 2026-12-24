@@ -114,7 +114,9 @@ impl Evaluator {
                 return Ok((res, false));
             }
 
-            let (target, short) = self.eval_chain(object, Arc::clone(&env), depth).await?;
+            let (target, short) = self
+                .eval_chain(object, Arc::clone(&env), depth + CALLEE_LEVELS)
+                .await?;
             if short || (*mem_opt && matches!(target, JsValue::Null | JsValue::Undefined)) {
                 return Ok((JsValue::Undefined, true));
             }
@@ -225,7 +227,9 @@ impl Evaluator {
             optional: idx_opt,
         } = callee
         {
-            let (target, short) = self.eval_chain(object, Arc::clone(&env), depth).await?;
+            let (target, short) = self
+                .eval_chain(object, Arc::clone(&env), depth + CALLEE_LEVELS)
+                .await?;
             if short || (*idx_opt && matches!(target, JsValue::Null | JsValue::Undefined)) {
                 return Ok((JsValue::Undefined, true));
             }
@@ -285,7 +289,9 @@ impl Evaluator {
             return Ok((res, false));
         }
 
-        let (func_val, short) = self.eval_chain(callee, Arc::clone(&env), depth).await?;
+        let (func_val, short) = self
+            .eval_chain(callee, Arc::clone(&env), depth + CALLEE_LEVELS)
+            .await?;
         if short || (optional && matches!(func_val, JsValue::Null | JsValue::Undefined)) {
             return Ok((JsValue::Undefined, true));
         }

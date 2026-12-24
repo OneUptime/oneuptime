@@ -39,12 +39,16 @@ pub struct PgGroupingOptions {
     /// `false` so they may join an open episode or wait in a minimum-count buffer, without
     /// opening/reopening an episode that would page its own on-call policies.
     pub may_open_episode: bool,
+    /// Whether the record's create goes on after its server stopped: a record that a rule has
+    /// put in an episode already is not grouped again.
+    pub is_resumed: bool,
 }
 
 impl Default for PgGroupingOptions {
     fn default() -> Self {
         Self {
             may_open_episode: true,
+            is_resumed: false,
         }
     }
 }
@@ -69,9 +73,9 @@ pub async fn group_record_in_postgres_with_options(
     .await
 }
 
-/// The key a new episode of the group is stored with, and the keys an open one may be stored with:
-/// the canonical one first, those of earlier versions last.
-fn grouping_keys_of(
+/// The key a new episode (or incident) of the group is stored with, and the keys an open one may be
+/// stored with: the canonical one first, those of earlier versions last.
+pub(crate) fn grouping_keys_of(
     raw_key: &str,
     former_raw_keys: &[String],
     encryption_secret: &str,
@@ -116,6 +120,15 @@ pub async fn group_record_in_postgres_with_grouping_options(
     // 1. The record's lock before checking single-episode holding, so concurrent grouping of the
     //    same record cannot violate `limit*ToOneEpisode`.
     let mut locks = RuleLocks::take([record_grouping_lock(meta.rec_table, record_id)]).await;
+
+    if options.is_resumed {
+        let grouped =
+            finish_grouping(service, pool, meta, project_id, record_id, &mut locks).await?;
+        if let Some(grouped) = grouped {
+            locks.release().await;
+            return Ok(grouped);
+        }
+    }
 
     if let Some(holding) =
         find_holding_episode_if_limited(pool, meta, project_id, record_id).await?
@@ -252,9 +265,10 @@ pub async fn group_record_in_postgres_with_grouping_options(
             candidate,
         )
         .await?;
+        let post = queue_members_added_post_in_tx(&mut tx, meta, project_id, ep_id, &added).await?;
         tx.commit().await.map_err(pg_err("grouping"))?;
         locks.release().await;
-        announce_members(service, pool, meta, project_id, ep_id, &added).await;
+        announce_members(service, pool, meta, &added, post).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
         let suppress = rule.suppress_alert_notifications && !added.is_empty();
         return Ok((
@@ -296,6 +310,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
         )
         .await?;
 
+        let post = queue_members_added_post_in_tx(&mut tx, meta, project_id, ep_id, &added).await?;
         tx.commit().await.map_err(pg_err("grouping"))?;
         let created_state_id = states
             .iter()
@@ -315,7 +330,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
             .await;
         }
         locks.release().await;
-        announce_members(service, pool, meta, project_id, ep_id, &added).await;
+        announce_members(service, pool, meta, &added, post).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
         let suppress = rule.suppress_alert_notifications && !added.is_empty();
         return Ok((
@@ -357,40 +372,71 @@ pub async fn group_record_in_postgres_with_grouping_options(
     };
 
     // 6d. Allocate episode number & create new episode with all rule settings.
-    let (new_episode_id, handed_over, added, member_count) = create_pg_episode_in_tx(
-        &mut tx,
-        meta,
-        CreatePgEpisodeInput {
-            kind,
-            project_id,
-            record_id,
-            rule,
-            store_key: &store_key,
-            subject: &subject,
-            rec_extra: &rec_extra,
-            states: &states,
-            batch,
-            now,
-        },
-    )
-    .await?;
+    let input = CreatePgEpisodeInput {
+        kind,
+        project_id,
+        record_id,
+        rule,
+        store_key: &store_key,
+        subject: &subject,
+        rec_extra: &rec_extra,
+        states: &states,
+        batch,
+        now,
+    };
+    open_episode(service, pool, meta, tx, locks, &raw_node_key, input).await
+}
 
-    tx.commit().await.map_err(pg_err("grouping"))?;
-    locks.release().await;
+/// Opens an episode for the records of `input`, and ends their grouping: writes what `tx` holds,
+/// and gives back `locks`.
+async fn open_episode(
+    service: &PgService,
+    pool: &PgPool,
+    meta: PgEpisodeMeta,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    locks: RuleLocks,
+    raw_node_key: &str,
+    input: CreatePgEpisodeInput<'_>,
+) -> Result<(GroupingOutcome, bool), DomainError> {
+    let CreatePgEpisodeInput {
+        kind,
+        project_id,
+        rule,
+        subject,
+        rec_extra,
+        ..
+    } = input;
+    let (new_episode_id, handed_over, added, member_count) =
+        create_pg_episode_in_tx(&mut tx, meta, input).await?;
 
     // As Node's create of the episode: its first state, the rule's Episode Owners, its entry, its
-    // label, owner and on-call rules and its follow-up job, through its hooks; then its records.
+    // label, owner and on-call rules and its channels, through its hooks; then its records. Its
+    // follow-up job is queued with it, and goes on with them should this server stop.
     let created_entry = created_by_rule_entry(
         kind,
         rule,
-        &raw_node_key,
+        raw_node_key,
         &subject.title,
         rec_extra.is_private,
     );
     let mut create_by = CreateBy::new(PgRow::new(), InteractionProps::root());
     create_by.misc_data_props = handed_over.misc_data_props(&created_entry);
+    let episode = WorkspaceRecord::new(
+        project_id.to_string(),
+        meta.ep_type,
+        new_episode_id.to_string(),
+    );
+    if let Some(job) = record_follow_up::job_of_create(&episode, &create_by, Value::Null) {
+        job.queue_on(&mut tx).await.map_err(pg_err("grouping"))?;
+    }
+    let post =
+        queue_members_added_post_in_tx(&mut tx, meta, project_id, new_episode_id, &added).await?;
+
+    tx.commit().await.map_err(pg_err("grouping"))?;
+    locks.release().await;
+
     announce(service, meta.ep_table, new_episode_id, create_by).await;
-    announce_members(service, pool, meta, project_id, new_episode_id, &added).await;
+    announce_members(service, pool, meta, &added, post).await;
 
     Ok((
         GroupingOutcome::CreatedEpisode {
@@ -400,6 +446,110 @@ pub async fn group_record_in_postgres_with_grouping_options(
         },
         rule.suppress_alert_notifications,
     ))
+}
+
+/// What is left of grouping a record that a rule has put in an episode already, when its create
+/// goes on after its server stopped: the episode, when it was resolved before the record joined it
+/// and still is, is reopened. None for a record that no rule has put in one.
+async fn finish_grouping(
+    service: &PgService,
+    pool: &PgPool,
+    meta: PgEpisodeMeta,
+    project_id: Uuid,
+    record_id: Uuid,
+    locks: &mut RuleLocks,
+) -> Result<Option<(GroupingOutcome, bool)>, DomainError> {
+    let joined: Option<(Uuid, Uuid, DateTime<Utc>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT m."{ep_col}", m."matchedRuleId", m."addedAt"
+           FROM "{member_table}" m
+           JOIN "{ep_table}" e ON e."_id" = m."{ep_col}" AND e."deletedAt" IS NULL
+           WHERE m."{rec_col}" = $1 AND m."projectId" = $2 AND m."deletedAt" IS NULL
+             AND m."matchedRuleId" IS NOT NULL
+           ORDER BY m."addedAt" ASC, m."createdAt" ASC
+           LIMIT 1"#,
+        ep_col = meta.ep_col,
+        member_table = meta.member_table,
+        ep_table = meta.ep_table,
+        rec_col = meta.rec_col,
+    )))
+    .bind(record_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(pg_err("grouping"))?;
+    let Some((ep_id, rule_id, added_at)) = joined else {
+        return Ok(None);
+    };
+    locks
+        .take_more(episode_membership_lock(meta.ep_table, ep_id))
+        .await;
+    let is_flapping = match meta.kind {
+        EpisodeKind::Incident => "FALSE",
+        EpisodeKind::Alert => r#"COALESCE("isFlapping", FALSE)"#,
+    };
+    let (state_id, member_count, is_opened_with_it, was_resolved_before, is_flapping): (
+        Option<Uuid>,
+        i32,
+        bool,
+        bool,
+        bool,
+    ) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{state_col}", COALESCE("{count_col}", 1), "createdAt" = $2,
+                  COALESCE("resolvedAt" <= $2, TRUE), {is_flapping}
+           FROM "{ep_table}"
+           WHERE "_id" = $1"#,
+        state_col = meta.ep_state_col,
+        count_col = meta.ep_count_col,
+        ep_table = meta.ep_table,
+    )))
+    .bind(ep_id)
+    .bind(added_at)
+    .fetch_one(pool)
+    .await
+    .map_err(pg_err("grouping"))?;
+
+    let (episode_id, rule_id) = (ep_id.to_string(), rule_id.to_string());
+    let outcome = if is_opened_with_it {
+        GroupingOutcome::CreatedEpisode {
+            episode_id,
+            rule_id,
+            member_count: usize::try_from(member_count).unwrap_or(1),
+        }
+    } else {
+        let states = load_state_definitions(pool, meta.state_table, project_id).await?;
+        let is_resolved =
+            state_id.is_some_and(|state_id| is_resolved_among(&states, &state_id.to_string()));
+        let created_state_id = states
+            .iter()
+            .find(|state| state.is_created_state)
+            .and_then(|state| Uuid::parse_str(&state.id).ok());
+        match created_state_id {
+            Some(created_state_id) if is_resolved && was_resolved_before => {
+                reopen_episode(
+                    service,
+                    pool,
+                    meta,
+                    project_id,
+                    ep_id,
+                    created_state_id,
+                    !is_flapping,
+                )
+                .await;
+                GroupingOutcome::ReopenedEpisode {
+                    episode_id,
+                    rule_id,
+                    is_flapping,
+                }
+            }
+            _ => GroupingOutcome::AddedToExistingEpisode {
+                episode_id,
+                rule_id,
+            },
+        }
+    };
+    let suppress =
+        meta.kind == EpisodeKind::Alert && is_paged_by_episode(pool, project_id, record_id).await?;
+    Ok(Some((outcome, suppress)))
 }
 
 type EpisodeCandidate = (Uuid, Option<String>, Option<String>, Option<Uuid>);
@@ -1135,6 +1285,8 @@ pub async fn group_record_in_postgres(
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PgEpisodeMeta {
     pub(super) kind: EpisodeKind,
+    /// The episode as its channels know it.
+    pub(super) ep_type: WorkspaceEventType,
     pub(super) ep_table: &'static str,
     pub(super) member_table: &'static str,
     pub(super) rec_table: &'static str,
@@ -1160,6 +1312,7 @@ impl PgEpisodeMeta {
         match kind {
             EpisodeKind::Incident => Self {
                 kind,
+                ep_type: WorkspaceEventType::IncidentEpisode,
                 ep_table: "IncidentEpisode",
                 member_table: "IncidentEpisodeMember",
                 rec_table: "Incident",
@@ -1181,6 +1334,7 @@ impl PgEpisodeMeta {
             },
             EpisodeKind::Alert => Self {
                 kind,
+                ep_type: WorkspaceEventType::AlertEpisode,
                 ep_table: "AlertEpisode",
                 member_table: "AlertEpisodeMember",
                 rec_table: "Alert",

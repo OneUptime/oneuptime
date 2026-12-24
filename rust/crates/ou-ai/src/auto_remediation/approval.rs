@@ -2,14 +2,16 @@
 //!
 //! A fix runs as OneUptime, so its approval is where a person's own permissions count. They read
 //! the fix, and may start runbook executions in its project. A fix of a private incident or
-//! alert is decided only with the permissions of the teams and people that own the record. And a
-//! fix of commands is approved only by someone who may change each cluster and each resource the
-//! commands change, as an edit of it would be decided.
+//! alert is decided only with the permissions of the teams and people that own the record. A fix
+//! that runs a runbook is approved only by someone whose permission to run runbooks reaches it.
+//! And a fix of commands is approved only by someone who may change each cluster and each
+//! resource the commands change, as an edit of it would be decided.
 
 use std::collections::HashSet;
 
 use ou_db_pg::record_privacy::kind_of;
 use ou_db_pg::{DatabaseRequestType, DbError, InteractionProps, PgService};
+use ou_model_hooks::runbook_access::{check_may_start, RUNBOOK_RUN_REFUSED_MESSAGE};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -52,9 +54,7 @@ impl Decision {
     /// `FIX_DISMISS_REFUSED_MESSAGE`).
     fn refusal(self) -> &'static str {
         match self {
-            Self::Approve => {
-                "You do not have permission to start runbook executions in this project."
-            }
+            Self::Approve => RUNBOOK_RUN_REFUSED_MESSAGE,
             Self::Dismiss => "You do not have permission to dismiss this fix. Dismissing a fix needs the same permission as approving one: starting runbook executions in this project.",
         }
     }
@@ -118,6 +118,15 @@ impl Approver<'_> {
                     .assert_may_decide(Decision::Approve, project_id, id, subject)
                     .await
             }
+        }
+    }
+
+    /// Refuses the approval of a fix that runs `runbook` where the person may not run it
+    /// ([`Person::assert_may_run`]).
+    pub async fn assert_may_run(&self, project_id: Uuid, runbook: Uuid) -> Result<(), DbError> {
+        match self {
+            Self::NotSignedIn(_) => Ok(()),
+            Self::Person(person) => person.assert_may_run(project_id, runbook).await,
         }
     }
 
@@ -210,6 +219,13 @@ impl Person<'_> {
             decision.action(),
             kind.noun
         )))
+    }
+
+    /// Refuses unless their permission to run runbooks reaches `runbook`
+    /// (`RunbookRunAccess.assertMayStart`).
+    pub async fn assert_may_run(&self, project_id: Uuid, runbook: Uuid) -> Result<(), DbError> {
+        let props = self.props_in(project_id);
+        check_may_start(self.service, project_id, runbook, &props).await
     }
 
     /// Refuses unless they may change every cluster and every resource the commands of `plan`

@@ -23,6 +23,7 @@ use crate::monitor_log::ClickHouseMonitorLogWriter;
 use crate::records::steps_of_row;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_analytics_api::promql_loki::PromqlEvaluator;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_model_hooks::resource_defaults::telemetry_next_run_at;
@@ -47,13 +48,19 @@ mod metric_arrivals;
 mod metric_baselines;
 mod metric_queries;
 mod openstack_machines;
+mod promql;
 mod queries;
 mod resource_heartbeat;
 mod security_events;
+mod silent_servers;
 mod span_groups;
 mod workflow_email;
 
 pub use extra_monitors::*;
+pub use silent_servers::{
+    register_server_monitor_executor, should_process_server_monitor,
+    CheckServerOnlineStatusExecutor,
+};
 use span_groups::KeptGroups;
 pub use workflow_email::build_workflow_trigger_email;
 
@@ -161,6 +168,8 @@ pub struct TelemetryMonitorEvaluator {
     kept_counts: Arc<KeptCounts>,
     kept_exceptions: Arc<KeptExceptions>,
     kept_span_groups: Arc<KeptGroups>,
+    /// Answers the expressions of the monitors written in PromQL.
+    promql: PromqlEvaluator,
 }
 
 impl fmt::Debug for TelemetryMonitorEvaluator {
@@ -195,6 +204,7 @@ impl TelemetryMonitorEvaluator {
             )));
         }
         Self {
+            promql: PromqlEvaluator::new(clickhouse.clone(), pool.clone()),
             pool,
             clickhouse,
             evaluator,
@@ -518,7 +528,14 @@ impl WorkerJobHandler for TelemetryMonitorEvaluationJob {
                         tracing::debug!(monitor_id = %mid, "{reason} Skipping telemetry evaluation.");
                         Ok(())
                     }
-                    Err(err) => Err(HandlerError::Failed(err.to_string())),
+                    Err(err) => {
+                        let error = err.to_string();
+                        if ctx.max_attempts > 0 && ctx.attempt >= ctx.max_attempts {
+                            let evaluator = self.evaluator.evaluator();
+                            evaluator.give_up_check(Some(mid), &error).await;
+                        }
+                        Err(HandlerError::Failed(error))
+                    }
                 }
             }
             None => {

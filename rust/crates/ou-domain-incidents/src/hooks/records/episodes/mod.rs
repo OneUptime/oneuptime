@@ -1,6 +1,7 @@
 //! `IncidentEpisode`, `AlertEpisode`, and episode state timeline hooks.
 
 use super::*;
+use std::collections::HashMap;
 
 mod timelines;
 
@@ -83,7 +84,8 @@ pub(super) struct EpisodeNames {
 
 const MAX_RECORDS_NAMED_IN_REFUSAL: usize = 10;
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct EpisodeCreateCarry {
     member_ids: Vec<String>,
 }
@@ -543,6 +545,87 @@ pub(super) struct EpisodeHooks {
     pub(super) run_starter: RunStarterRelay,
 }
 
+impl EpisodeHooks {
+    /// Counts an episode just created, which notifies people, for whoever runs OneUptime
+    /// (`recordTrigger`): a grouping rule opens most of them, a person the rest.
+    fn count_trigger(&self, created: &PgRow, create_by: &CreateBy) {
+        let is_by_hand = to_stored_boolean(
+            created
+                .get("isManuallyCreated")
+                .or_else(|| create_by.data.get("isManuallyCreated")),
+        )
+        .unwrap_or(false);
+        notification::count_trigger(
+            match self.episode {
+                EpisodeRecord::Incident => TriggerType::IncidentEpisode,
+                EpisodeRecord::Alert => TriggerType::AlertEpisode,
+            },
+            !is_by_hand,
+            None,
+        );
+    }
+
+    /// Says on a founding member's record which episode it is in, where the server that added it
+    /// stopped before it did.
+    async fn name_episode_on_member(
+        &self,
+        ctx: HookContext<'_>,
+        episode: &WorkspaceRecord,
+        member_id: &str,
+        create_by: &CreateBy,
+    ) {
+        let (Ok(member), Ok(episode_id)) =
+            (Uuid::parse_str(member_id), Uuid::parse_str(&episode.id))
+        else {
+            return;
+        };
+        let named = update_record_episode_pointer_via_service(
+            ctx.service,
+            self.episode == EpisodeRecord::Incident,
+            &episode.project_id,
+            member,
+            Some(episode_id),
+            &create_by.props,
+        );
+        or_logged(
+            named.await,
+            (),
+            "Naming the episode on a founding member failed",
+        );
+    }
+}
+
+/// The records an episode has by now, for a create that goes on after its server stopped, and
+/// whether each says that this is its episode.
+async fn members_of_episode(
+    ctx: HookContext<'_>,
+    names: &EpisodeNames,
+    episode_id: &str,
+) -> Result<HashMap<String, bool>, DbError> {
+    let of_episode = object([(names.record_column, json!(episode_id))]);
+    let members = read(
+        ctx,
+        names.member_table,
+        of_episode.clone(),
+        &[names.member_record_column],
+        None,
+    )
+    .await?;
+    let saying_so = read(ctx, names.member_record_table, of_episode, &["_id"], None).await?;
+    let saying_so: HashSet<String> = saying_so
+        .iter()
+        .map(|record| id_of(record, "_id").to_ascii_lowercase())
+        .collect();
+    Ok(members
+        .iter()
+        .map(|member| id_of(member, names.member_record_column).to_ascii_lowercase())
+        .map(|id| {
+            let says_so = saying_so.contains(&id);
+            (id, says_so)
+        })
+        .collect())
+}
+
 #[async_trait]
 impl ModelHooks for EpisodeHooks {
     async fn on_before_create(
@@ -678,6 +761,21 @@ impl ModelHooks for EpisodeHooks {
         }
     }
 
+    /// The episode's follow-up job goes with it, in one write, and goes on with the create should
+    /// this server stop.
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let carried = on_create.carry_forward.get::<EpisodeCreateCarry>();
+        let handed_on = carried.map_or(Value::Null, |members| json!(members));
+        let kind = self.episode.workspace("", "").event_type;
+        queue_follow_up_with_record(on_create, kind, handed_on);
+        Ok(())
+    }
+
+    /// In a create that goes on after its server stopped, each step does what is left of it.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -685,28 +783,20 @@ impl ModelHooks for EpisodeHooks {
         mut created: PgRow,
     ) -> Result<PgRow, DbError> {
         let names = self.episode.names();
+        let carried_member_ids = on_create
+            .take_handed_on::<EpisodeCreateCarry>()
+            .map(|carried| carried.member_ids)
+            .unwrap_or_default();
+        let is_resumed = on_create.resumed.is_some();
         let create_by = &on_create.create_by;
         let record_id = id_of(&created, "_id");
         let project_id = id_of(&created, "projectId");
-        // An episode notifies people, for whoever runs OneUptime (`recordTrigger`): a grouping
-        // rule opens most of them, a person the rest.
-        let is_by_hand = to_stored_boolean(
-            created
-                .get("isManuallyCreated")
-                .or_else(|| create_by.data.get("isManuallyCreated")),
-        )
-        .unwrap_or(false);
-        notification::count_trigger(
-            match self.episode {
-                EpisodeRecord::Incident => TriggerType::IncidentEpisode,
-                EpisodeRecord::Alert => TriggerType::AlertEpisode,
-            },
-            !is_by_hand,
-            None,
-        );
+        if !is_resumed {
+            self.count_trigger(&created, create_by);
+        }
         let record = self.episode.workspace(&project_id, &record_id);
         // What the create says about the episode waits for its Created message in its channels.
-        record_follow_up::hold(self.postgres.as_ref(), &record).await;
+        let kept = record_follow_up::keep(self.postgres.as_ref(), &record);
 
         // The project's privacy rules first (`IncidentEpisodePrivacyRuleEngineService`,
         // `AlertEpisodePrivacyRuleEngineService`).
@@ -730,11 +820,6 @@ impl ModelHooks for EpisodeHooks {
         // episode exists and its privacy rules have settled (`addIncidentsCreatedWith` /
         // `addAlertsCreatedWith`). Each founding member is marked already owner-notified so the
         // episode-created notification is not duplicated.
-        let carried_member_ids = on_create
-            .carry_forward
-            .take::<EpisodeCreateCarry>()
-            .map(|c| c.member_ids)
-            .unwrap_or_default();
         let creating_user_id: Option<String> = if create_by.props.is_root {
             created
                 .get("createdByUserId")
@@ -744,6 +829,11 @@ impl ModelHooks for EpisodeHooks {
             create_by.props.user_id.clone()
         };
         let mut added_member_ids: Vec<String> = Vec::new();
+        let members_there = if is_resumed && !carried_member_ids.is_empty() {
+            members_of_episode(ctx, names, &record_id).await?
+        } else {
+            HashMap::new()
+        };
         if !carried_member_ids.is_empty() {
             if let Some(member_table) = find_table(names.member_table) {
                 let added_by_str = if creating_user_id.is_some() {
@@ -753,6 +843,14 @@ impl ModelHooks for EpisodeHooks {
                 };
                 let added_at_str = now_text();
                 for rec_id in &carried_member_ids {
+                    if let Some(says_so) = members_there.get(&rec_id.to_ascii_lowercase()) {
+                        if !says_so {
+                            self.name_episode_on_member(ctx, &record, rec_id, create_by)
+                                .await;
+                        }
+                        added_member_ids.push(rec_id.clone());
+                        continue;
+                    }
                     let mut row = PgRow::new();
                     row.insert("projectId".to_string(), Value::String(project_id.clone()));
                     row.insert(
@@ -825,7 +923,14 @@ impl ModelHooks for EpisodeHooks {
             }
         }
 
-        let first_tl = episode_first_state(ctx, self.episode, &created, &create_by.props).await;
+        let first_tl = episode_first_state(
+            ctx,
+            self.episode,
+            &created,
+            &create_by.props,
+            is_resumed.then_some(&self.feeds),
+        )
+        .await;
         or_logged(
             first_tl,
             (),
@@ -854,13 +959,18 @@ impl ModelHooks for EpisodeHooks {
         );
 
         if self.episode == EpisodeRecord::Incident {
+            let held = if is_resumed {
+                lifecycle::held_episode_roles(ctx, &record_id).await?
+            } else {
+                HashSet::new()
+            };
             lifecycle::add_incident_episode_roles_on_create(
                 ctx,
                 self.postgres.as_ref(),
-                &project_id,
-                &record_id,
+                (&project_id, &record_id),
                 misc,
                 &create_by.props,
+                &held,
             )
             .await;
         }
@@ -888,11 +998,19 @@ impl ModelHooks for EpisodeHooks {
             );
         }
 
-        self.feeds
-            .write_created(ctx.service, &record, &create_by.props)
-            .await;
+        if !is_resumed || !self.feeds.has_created_entry(ctx.service, &record).await? {
+            self.feeds
+                .write_created(ctx.service, &record, &create_by.props)
+                .await;
+        }
 
-        if !added_member_ids.is_empty() {
+        let are_members_told = is_resumed
+            && !added_member_ids.is_empty()
+            && self
+                .feeds
+                .has_told_members_added(ctx.service, &record, &added_member_ids)
+                .await?;
+        if !added_member_ids.is_empty() && !are_members_told {
             self.feeds
                 .tell_members_added(
                     ctx.service,
@@ -940,9 +1058,23 @@ impl ModelHooks for EpisodeHooks {
                 ),
             );
         }
-        record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
-
+        on_create.carry_forward = CarryForward::new(StepsDone {
+            kept,
+            is_quiet: false,
+        });
         Ok(created)
+    }
+
+    async fn after_create_owners(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: &PgRow,
+    ) {
+        let record = self
+            .episode
+            .workspace(&id_of(created, "projectId"), &id_of(created, "_id"));
+        record_follow_up::let_go_when_done(self.postgres.as_ref(), &record, on_create).await;
     }
 
     async fn on_before_update(
@@ -1204,11 +1336,13 @@ pub(super) async fn write_grouping_rule_entry(
     }
 }
 
+/// The first row of a new episode's state timeline ([`first_state`]).
 pub(super) async fn episode_first_state(
     ctx: HookContext<'_>,
     episode: EpisodeRecord,
     created: &PgRow,
     by: &InteractionProps,
+    feeds: Option<&RecordFeeds>,
 ) -> Result<(), DbError> {
     let names = episode.names();
     let [state_column, _] = names.timeline_state_keys;
@@ -1233,6 +1367,10 @@ pub(super) async fn episode_first_state(
     let in_state_already = last
         .first()
         .is_some_and(|row| id_of(row, state_column) == state_id);
+    let mut props = InteractionProps::root();
+    if episode == EpisodeRecord::Incident {
+        written_by_api_key(&mut props, by);
+    }
     if !in_state_already {
         let mut row = object([
             (names.record_column, json!(record_id)),
@@ -1267,12 +1405,13 @@ pub(super) async fn episode_first_state(
         {
             row.insert("rootCause".to_string(), root_cause.clone());
         }
-        let mut props = InteractionProps::root();
-        if episode == EpisodeRecord::Incident {
-            written_by_api_key(&mut props, by);
-        }
         ctx.service
             .create(table(names.timeline_table)?, row, &props, Vec::new())
+            .await?;
+    } else if let Some(feeds) = feeds {
+        let record = episode.workspace(&project_id, &record_id);
+        feeds
+            .go_on_with_first_state(ctx.service, &record, props)
             .await?;
     }
     Ok(())

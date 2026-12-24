@@ -540,8 +540,8 @@ fn transport_error(error: &PinnedRequestError, host: &str) -> CodeHostHttpError 
         PinnedRequestError::Aborted { .. } | PinnedRequestError::DecodeFailed { .. } => {
             unreached(None)
         }
-        PinnedRequestError::Unanswered { reason, detail } => {
-            let said = format!("{reason} {detail}").to_lowercase();
+        PinnedRequestError::Unanswered { reason } => {
+            let said = reason.to_string().to_lowercase();
             if said.contains("timed out") || said.contains("etimedout") || said.contains("timeout")
             {
                 return did_not_answer_in_time(host);
@@ -949,7 +949,6 @@ mod tests {
                 status: reqwest::StatusCode::OK,
                 headers: HeaderMap::new(),
                 received: 5,
-                detail: "cancelled".into(),
             },
             host,
         );
@@ -958,7 +957,6 @@ mod tests {
         let timed_out = transport_error(
             &PinnedRequestError::Unanswered {
                 reason: Unanswered::Other("operation timed out".into()),
-                detail: String::new(),
             },
             host,
         );
@@ -967,7 +965,6 @@ mod tests {
         let refused = transport_error(
             &PinnedRequestError::Unanswered {
                 reason: Unanswered::Refused(vec![]),
-                detail: String::new(),
             },
             host,
         );
@@ -976,7 +973,6 @@ mod tests {
         let hung_up = transport_error(
             &PinnedRequestError::Unanswered {
                 reason: Unanswered::HungUp,
-                detail: String::new(),
             },
             host,
         );
@@ -985,7 +981,6 @@ mod tests {
         let reset = transport_error(
             &PinnedRequestError::Unanswered {
                 reason: Unanswered::Reset,
-                detail: String::new(),
             },
             host,
         );
@@ -994,7 +989,6 @@ mod tests {
         let agg = transport_error(
             &PinnedRequestError::Unanswered {
                 reason: Unanswered::Aggregate(vec!["connect EHOSTUNREACH 10.0.0.1:443".into()]),
-                detail: String::new(),
             },
             host,
         );
@@ -1003,7 +997,6 @@ mod tests {
         let other = transport_error(
             &PinnedRequestError::Unanswered {
                 reason: Unanswered::HttpParseError,
-                detail: String::new(),
             },
             host,
         );

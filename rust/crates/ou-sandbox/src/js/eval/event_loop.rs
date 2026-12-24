@@ -91,6 +91,24 @@ pub(super) struct RequestAnswer {
     pub(super) result: Result<HttpBridgeResponse, SandboxError>,
 }
 
+/// Tells the script when the task that sends its request ends. One that an
+/// error in the engine's own code ended has given no answer, and the script
+/// would wait out its time for it.
+pub(super) struct Answering {
+    pub(super) place: Arc<Mutex<Option<RequestAnswer>>>,
+    pub(super) answered: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.place.lock().get_or_insert_with(|| RequestAnswer {
+            at: Instant::now(),
+            result: Err(SandboxError::EngineStopped),
+        });
+        self.answered.notify_one();
+    }
+}
+
 /// What the host brings.
 enum HostEvent {
     Timer(ScheduledTimer),

@@ -7,7 +7,9 @@ use crate::support::{keyless, AnyError, TestResult};
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_core::infra_jobs::site_rollups::{RECOMPUTE_DUE_ROLLUPS, RECOMPUTE_STALE_ROLLUPS};
+use ou_domain_core::infra_jobs::site_rollups::{
+    ProjectRollupLock, RECOMPUTE_DUE_ROLLUPS, RECOMPUTE_STALE_ROLLUPS,
+};
 use ou_domain_core::network_parity::request_network_site_rollups;
 use ou_domain_core::network_site_rollup::recompute_rollup_for_site;
 use ou_domain_core::network_site_rollup::{SiteRollupOutcome, SiteRollupWriter};
@@ -231,6 +233,28 @@ async fn timeline(pool: &PgPool, site: Uuid) -> Result<Vec<(Uuid, bool)>, sqlx::
     .await
 }
 
+/// The project's rollup jobs that wait for their turn.
+async fn waiting_jobs(pool: &PgPool, project: Uuid) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT count(*) FROM "ou_jobs"
+           WHERE "payload" ->> 'jobName' = 'NetworkSite:RecomputeDueRollups'
+             AND "payload" -> 'data' ->> 'projectId' = $1 AND "status" = 'queued'"#,
+    )
+    .bind(project.to_string())
+    .fetch_one(pool)
+    .await
+}
+
+/// What a device's last poll said of it.
+async fn device_answers(pool: &PgPool, device: Uuid, answers: bool) -> Result<(), sqlx::Error> {
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "isReachable" = $2 WHERE "_id" = $1"#)
+        .bind(device)
+        .bind(answers)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_jobs_are_node_s() -> TestResult {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
@@ -316,19 +340,15 @@ async fn a_site_rolls_up_from_its_subtree_and_its_alert_opens_and_resolves() -> 
 
     // The switch answers again: the change asks for the rollups of its site and every site
     // above it, and the project's job rolls them up.
-    sqlx::query(r#"UPDATE "NetworkDevice" SET "isReachable" = TRUE WHERE "_id" = $1"#)
-        .bind(estate.down)
-        .execute(&pool)
-        .await?;
-    request_network_site_rollups(&pool, estate.project, &[estate.child]).await;
-    let queued: i64 = sqlx::query_scalar(
-        r#"SELECT count(*) FROM "ou_jobs" WHERE "payload" ->> 'jobName' = 'NetworkSite:RecomputeDueRollups'
-             AND "payload" -> 'data' ->> 'projectId' = $1"#,
-    )
-    .bind(estate.project.to_string())
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(queued, 1, "the project's rollup job is queued");
+    device_answers(&pool, estate.down, true).await?;
+    for _ in 0..3 {
+        request_network_site_rollups(&pool, estate.project, &[estate.child]).await;
+    }
+    assert_eq!(
+        waiting_jobs(&pool, estate.project).await?,
+        1,
+        "the project's rollup job is queued, once"
+    );
     run(
         &deps,
         RECOMPUTE_DUE_ROLLUPS,
@@ -465,5 +485,109 @@ async fn a_site_nothing_reports_on_goes_back_to_no_status_and_its_alert_resolves
     assert!(root_cause
         .unwrap_or_default()
         .starts_with("No device at network site **HQ** reports a status any more"));
+    Ok(())
+}
+
+/// Issue #17026: a device goes down while its site is rolled up, once that has read its devices.
+#[tokio::test]
+async fn a_change_during_a_rollup_of_its_site_is_not_missed() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let estate = estate(&pool, &db).await?;
+    let deps = deps(&pool)?;
+    device_answers(&pool, estate.down, true).await?;
+
+    // The store's rollup reads its devices, and waits here for the project's statuses.
+    let mut statuses = pool.begin().await?;
+    sqlx::query(r#"LOCK TABLE "MonitorStatus" IN ACCESS EXCLUSIVE MODE"#)
+        .execute(&mut *statuses)
+        .await?;
+    let goes_down = async {
+        let is_waiting = r#"SELECT EXISTS (
+            SELECT 1 FROM pg_locks l JOIN pg_database d ON d."oid" = l."database"
+            WHERE d."datname" = current_database() AND NOT l."granted"
+              AND l."relation" = '"MonitorStatus"'::regclass)"#;
+        while !sqlx::query_scalar::<_, bool>(is_waiting)
+            .fetch_one(&pool)
+            .await?
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        device_answers(&pool, estate.down, false).await?;
+        request_network_site_rollups(&pool, estate.project, &[estate.child]).await;
+        statuses.commit().await?;
+        Ok::<_, AnyError>(())
+    };
+    let payload = json!({"data": {"projectId": estate.project}});
+    let (ran, went_down) = tokio::join!(run(&deps, RECOMPUTE_DUE_ROLLUPS, payload), goes_down);
+    went_down?;
+    ran?;
+
+    for site in [estate.child, estate.root] {
+        assert_eq!(site_status(&pool, site).await?.0, Some(estate.offline));
+    }
+    assert_eq!(
+        timeline(&pool, estate.child).await?,
+        vec![(estate.operational, true), (estate.offline, false)]
+    );
+    Ok(())
+}
+
+/// Issue #17026: a job that finds its project's sites being rolled up leaves them to the job that
+/// comes after it, whatever the other rollup read before they were due.
+#[tokio::test]
+async fn a_job_that_meets_another_rollup_of_its_project_comes_again() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let estate = estate(&pool, &db).await?;
+    let deps = deps(&pool)?;
+    let payload = json!({"data": {"projectId": estate.project}});
+    let other = ProjectRollupLock::try_acquire(&pool, estate.project)
+        .await?
+        .ok_or("nothing else rolls the project up")?;
+    run(&deps, RECOMPUTE_DUE_ROLLUPS, payload.clone()).await?;
+    assert_eq!(site_status(&pool, estate.child).await?, (None, None));
+    assert_eq!(waiting_jobs(&pool, estate.project).await?, 1);
+    other.release().await;
+
+    sqlx::query(r#"DELETE FROM "ou_jobs""#)
+        .execute(&pool)
+        .await?;
+    run(&deps, RECOMPUTE_DUE_ROLLUPS, payload).await?;
+    assert_eq!(
+        site_status(&pool, estate.child).await?.0,
+        Some(estate.offline)
+    );
+    assert_eq!(waiting_jobs(&pool, estate.project).await?, 0);
+    Ok(())
+}
+
+/// Issue #17026: a site whose devices went down while its server was updated does not show what it
+/// was for twelve hours.
+#[tokio::test]
+async fn after_an_update_every_site_is_worked_out_once() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    estate(&pool, &db).await?;
+    sqlx::query(
+        r#"UPDATE "NetworkSite" SET "lastRollupAt" = now(), "nextRollupDueAt" = now() + interval '11 hours'"#,
+    )
+    .execute(&pool)
+    .await?;
+    let migration = ou_db_pg::rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "NetworkSitesAreWorkedOutOnceAfterAnUpdate")
+        .ok_or("the migration is registered")?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(migration.sql))
+        .execute(&pool)
+        .await?;
+
+    let due: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "NetworkSite"
+           WHERE "nextRollupDueAt" BETWEEN now() AND now() + interval '15 minutes'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(due, 2);
     Ok(())
 }

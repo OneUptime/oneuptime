@@ -1175,7 +1175,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
     let walk_report = json!({
         "networkDeviceId": dev_id.to_string(),
         "pollMode": "snmp",
-        "pingResponse": { "isReachable": true, "avgRoundTripTimeInMs": 4.2, "packetLossPercent": 0.0 },
+        "pingResponse": { "isOnline": true, "avgRttMs": 4.2, "packetLossPercent": 0.0 },
         "snmpResponse": {
             "isOnline": true,
             "responseTimeInMs": 15.0,

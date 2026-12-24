@@ -51,6 +51,14 @@ pub(crate) async fn renew_lease(
     Ok(renewed.rows_affected() == 1)
 }
 
+/// The time by the database's clock, the one queued jobs fall due by.
+pub(crate) async fn now(pool: &PgPool) -> Result<DateTime<Utc>, WorkerError> {
+    sqlx::query_scalar("SELECT NOW()")
+        .fetch_one(pool)
+        .await
+        .map_err(queue_error)
+}
+
 /// When queue `$1`'s first queued job falls due. It reads `ou-jobs`'
 /// `idx_ou_jobs_ready`: the queue's queued jobs alone.
 const NEXT_DUE_AT_SQL: &str = r#"SELECT MIN("available_at") AS "due"
@@ -69,30 +77,35 @@ pub(crate) async fn next_due_at(
     row.try_get("due").map_err(queue_error)
 }
 
-/// Queues the run due at `due_at` unless one is queued or running for that
-/// time (the active-key index), or that time has passed by the database's
-/// clock: a run of it then has been taken, or is no longer to be queued.
+/// Queues the run of key `$4` due at `$5` unless one is queued or running for
+/// that time (the active-key index). Where that time has passed already, as
+/// it can while the run is on its way here, a run of it may be over too: only
+/// then every job the table keeps is looked through for one.
+const ENQUEUE_DUE_RUN_SQL: &str = r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "available_at")
+   SELECT $1, $2, 0, $3, $4, $5::timestamptz
+   WHERE CASE WHEN $5::timestamptz > NOW() THEN TRUE
+              ELSE NOT EXISTS (SELECT 1 FROM "ou_jobs" WHERE "queue" = $1 AND "idempotency_key" = $4)
+         END
+   ON CONFLICT DO NOTHING"#;
+
+/// Queues the run due at `due_at` once, however many servers ask and however
+/// late: `false` means that there is, or was, a run of that time.
 pub(crate) async fn enqueue_due_run(
     pool: &PgPool,
     queue: QueueName,
     job_name: &str,
     due_at: DateTime<Utc>,
 ) -> Result<bool, WorkerError> {
-    let queued = sqlx::query(
-        r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "available_at")
-           SELECT $1, $2, 0, $3, $4, $5::timestamptz
-           WHERE $5::timestamptz > NOW()
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(queue.as_str())
-    .bind(due_run_payload(job_name, due_at))
-    .bind(queue.policy().retry.max_attempts.max(1))
-    .bind(due_run_key(job_name, due_at))
-    .bind(due_at)
-    .execute(pool)
-    .await
-    .map_err(queue_error)?
-    .rows_affected()
+    let queued = sqlx::query(ENQUEUE_DUE_RUN_SQL)
+        .bind(queue.as_str())
+        .bind(due_run_payload(job_name, due_at))
+        .bind(queue.policy().retry.max_attempts.max(1))
+        .bind(due_run_key(job_name, due_at))
+        .bind(due_at)
+        .execute(pool)
+        .await
+        .map_err(queue_error)?
+        .rows_affected()
         == 1;
     if queued {
         sqlx::query("SELECT pg_notify($1, $2)")

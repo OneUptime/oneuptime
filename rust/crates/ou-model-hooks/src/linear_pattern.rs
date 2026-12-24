@@ -870,39 +870,32 @@ impl Compiler {
                 steps.saturating_add(joins.saturating_mul(2))
             }
             Node::Repeat { min, max, body } => {
+                let optional = max.map_or(1, |max| max.saturating_sub(*min));
+                if *min == 0 && optional == 0 {
+                    return Ok(0);
+                }
                 // A repetition past the minimum that may match nothing remembers where it
                 // started and checks it moved on: two steps more, in a scope of its own.
-                let register = checks_progress && is_nullable(body);
+                let register = optional > 0 && checks_progress && is_nullable(body);
+                if register && scopes >= MAX_EMPTY_REPEAT_NESTING {
+                    return Err(Refusal::Problem(PatternProblemReason::TooLarge));
+                }
                 // Each repetition forgets what the groups in it captured.
                 let forgets = u64::from(saves && has_group(body));
-                let required = if *min > 0 {
-                    let copy = self
-                        .emit(body, checks_progress, scopes)?
-                        .saturating_add(forgets);
-                    // A body with no steps, such as (?:): its copies are no-ops.
-                    copy.saturating_mul(*min)
-                } else {
-                    0
-                };
-                let optional = match max {
-                    None => Some(1),
-                    Some(max) => Some(max.saturating_sub(*min)).filter(|copies| *copies > 0),
-                };
-                let Some(copies) = optional else {
+                // Every copy has the same steps, so they are counted once. Counted again for
+                // each kind of copy, groups in groups take twice as long with every level.
+                let copy = self
+                    .emit(body, checks_progress, scopes + usize::from(register))?
+                    .saturating_add(forgets);
+                // A body with no steps, such as (?:): its copies are no-ops.
+                let required = copy.saturating_mul(*min);
+                if optional == 0 {
                     return Ok(required);
-                };
-                let checked = if register {
-                    if scopes >= MAX_EMPTY_REPEAT_NESTING {
-                        return Err(Refusal::Problem(PatternProblemReason::TooLarge));
-                    }
-                    self.emit(body, checks_progress, scopes + 1)?
-                        .saturating_add(2)
-                } else {
-                    self.emit(body, checks_progress, scopes)?
-                };
+                }
+                let checked = copy.saturating_add(if register { 2 } else { 0 });
                 // Each optional copy is a split and the body; one with no limit, a split, the
                 // body and a jump back.
-                let repeated = copies.saturating_mul(checked.saturating_add(1 + forgets));
+                let repeated = optional.saturating_mul(checked.saturating_add(1));
                 let jump = u64::from(max.is_none());
                 required.saturating_add(repeated).saturating_add(jump)
             }
@@ -984,6 +977,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_of_groups_in_groups_is_read_on_a_servers_stack() -> std::io::Result<()> {
+        for (open, close) in [("(", ")"), ("(?:b|", ")"), ("(?=", ")"), ("(?:", ")+")] {
+            for levels in [120, 256, 6_000] {
+                let pattern = format!("{}a{}", open.repeat(levels), close.repeat(levels));
+                let read = ou_testkit::on_a_server_thread(move || check(&pattern))?;
+                assert_ne!(read, Some(PatternCheck::Missing), "{open}: {levels}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn no_pattern_is_missing() {
         assert_eq!(
             check_scrub_rule_custom_regex(None),
@@ -1034,6 +1039,61 @@ mod tests {
                 Some(PatternCheck::CannotRun(PatternProblemReason::BackReference)),
                 "{pattern}"
             );
+        }
+    }
+
+    /// `levels` groups in one another, each repeated.
+    fn repeated(levels: usize, open: &str, close: &str) -> String {
+        format!("{}a{}", open.repeat(levels), close.repeat(levels))
+    }
+
+    #[test]
+    fn repeats_in_repeats_are_counted_at_once() {
+        for (open, close) in [
+            ("(?:", ")+"),
+            ("(", "){1,}"),
+            ("(?:b|", ")+"),
+            ("(?:", "?)+"),
+            ("(?:", "){2,3}"),
+        ] {
+            for levels in [40, MAX_GROUP_NESTING] {
+                let pattern = repeated(levels, open, close);
+                let (said, heard) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let read = linear_regexp_with_groups(&pattern, DEFAULT_MAX_STEPS);
+                    said.send((check(&pattern), read.err()))
+                });
+                let too_large = PatternProblemReason::TooLarge;
+                assert_eq!(
+                    heard.recv_timeout(std::time::Duration::from_secs(60)),
+                    Ok((
+                        Some(PatternCheck::CannotRun(too_large)),
+                        Some(LinearRefusal::Problem(too_large))
+                    )),
+                    "{levels} levels of {open}{close}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repeats_in_repeats_take_the_steps_node_counts() {
+        // Each level is the body twice, a split and a jump: eleven levels are 6,142 steps, twelve
+        // are 12,286.
+        assert_eq!(check(&repeated(11, "(?:", ")+")), None);
+        assert_eq!(
+            check(&repeated(12, "(?:", ")+")),
+            Some(PatternCheck::CannotRun(PatternProblemReason::TooLarge))
+        );
+        // Where the groups are read, each copy takes three more: ten levels are 9,211.
+        for (max_steps, fits) in [(9_211, true), (9_210, false)] {
+            let read = linear_regexp_with_groups(&repeated(10, "(", ")+"), max_steps);
+            assert_eq!(read.is_ok(), fits, "{max_steps} steps");
+        }
+        // Those that can match nothing are two steps more, and nest eight deep.
+        for (levels, fits) in [(8, true), (9, false)] {
+            let read = linear_regexp(&repeated(levels, "(?:", "?)+"), "");
+            assert_eq!(read.is_ok(), fits, "{levels} levels");
         }
     }
 

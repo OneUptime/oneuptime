@@ -919,6 +919,11 @@ const AFFECTED_MODELS: [(&str, &str); 21] = [
     ("services", "Service"),
 ];
 
+/// The names of these lists (`getAffectedResourceColumns`). Not every table has them all.
+pub fn affected_resource_lists() -> impl Iterator<Item = &'static str> {
+    AFFECTED_MODELS.iter().map(|(list, _)| *list)
+}
+
 /// The references of a service that checks them with `ProjectScopedReferenceValidator`, in its
 /// own subject and names.
 struct Scoped {

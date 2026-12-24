@@ -15,6 +15,7 @@ use crate::wire::ProbeMonitorResponse;
 use futures::stream::{self, StreamExt};
 use http::StatusCode;
 use ou_runtime::app_metrics::{probe, Metric};
+use ou_runtime::faults::essential;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -401,7 +402,7 @@ impl ProbeResponseBatcher {
                 break;
             }
             let this = self.clone();
-            tokio::spawn(async move {
+            tokio::spawn(essential("The report of the checks", async move {
                 this.deliver_batch(batch).await;
                 drop(permit);
                 let should_continue = {
@@ -418,7 +419,7 @@ impl ProbeResponseBatcher {
                 } else {
                     this.drain_done.notify_waiters();
                 }
-            });
+            }));
         }
     }
 
@@ -551,7 +552,9 @@ pub fn is_retryable_client_error(err: &ProbeClientError) -> bool {
                 || *status == StatusCode::SERVICE_UNAVAILABLE
                 || status.is_server_error()
         }
-        ProbeClientError::Config(_) | ProbeClientError::Json(_) => false,
+        ProbeClientError::Config(_) | ProbeClientError::Json(_) | ProbeClientError::Panicked(_) => {
+            false
+        }
     }
 }
 

@@ -10,8 +10,9 @@
 use crate::alert_episode_feed::ALERT_EPISODE_FEED;
 use crate::alert_feed::ALERT_FEED;
 use crate::feed::{
-    find_by_id, labelled_markdown_link, record_markdown_link, text_of, try_create_feed_item,
-    FeedItem, FeedTable, ON_CALL_DUTY_POLICY_FEED, SCHEDULED_MAINTENANCE_FEED,
+    find_by_id, has_feed_item, labelled_markdown_link, record_markdown_link, text_of,
+    try_create_feed_item, FeedItem, FeedTable, ON_CALL_DUTY_POLICY_FEED,
+    SCHEDULED_MAINTENANCE_FEED,
 };
 use crate::feed_posts::{entry_message, EntryAuthor};
 use crate::incident_episode_feed::INCIDENT_EPISODE_FEED;
@@ -86,6 +87,11 @@ fn kind_of(record: WorkspaceEventType) -> Option<Kind> {
         | WorkspaceEventType::SecurityHunt
         | WorkspaceEventType::ServiceLevelObjective => None,
     }
+}
+
+/// The feed of a kind of record; none for a kind that has none.
+pub(crate) fn feed_of(record: WorkspaceEventType) -> Option<FeedTable> {
+    kind_of(record).map(|kind| kind.feed)
 }
 
 /// A record as an entry names it: "Incident INC-7", and its page in the Dashboard.
@@ -407,6 +413,20 @@ impl RecordFeeds {
             number,
             link,
         })
+    }
+
+    /// Whether a record's feed holds an entry of `event_type` whose words `is_the_one` knows.
+    pub async fn has_entry(
+        &self,
+        service: &PgService,
+        record: &WorkspaceRecord,
+        event_type: &str,
+        is_the_one: impl Fn(&str) -> bool,
+    ) -> Result<bool, DbError> {
+        let Some(kind) = kind_of(record.event_type) else {
+            return Ok(false);
+        };
+        has_feed_item(service, kind.feed, &record.id, event_type, is_the_one).await
     }
 
     /// Writes `entry` in a record's feed and tells the record's channels: whether it was written.

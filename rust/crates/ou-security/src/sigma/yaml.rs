@@ -8,9 +8,12 @@ use std::collections::HashMap;
 use yaml_rust2::parser::{Event, Parser, Tag};
 use yaml_rust2::scanner::TScalarStyle;
 
-/// The most values a text may hold once its aliases are read: an alias inside another, again and
-/// again, would otherwise make a few lines into more than memory holds.
+/// The most values a text may write, and the most its anchors and aliases may copy: an alias
+/// inside another, again and again, would otherwise make a few lines into more than memory holds.
 const MAX_VALUES: usize = 100_000;
+
+/// The bytes of a text that weigh as much as a value when an alias copies it.
+const TEXT_PER_VALUE: usize = 64;
 
 /// How deep a text may nest its lists and maps, those an alias brings with them: every level is
 /// copied, compared and freed a step of the stack deeper, and a stack that runs out ends the
@@ -82,11 +85,17 @@ impl YamlValue {
         }
     }
 
+    /// How many values a copy of it is, a long text as many as it takes the room of.
     fn count(&self) -> usize {
-        match self {
-            Self::List(items) => 1 + items.iter().map(Self::count).sum::<usize>(),
-            Self::Map(entries) => 1 + entries.iter().map(|(_, v)| v.count()).sum::<usize>(),
-            _ => 1,
+        let of_text = |text: &str| text.len() / TEXT_PER_VALUE;
+        1 + match self {
+            Self::Text(text) | Self::Date(text) => of_text(text),
+            Self::List(items) => items.iter().map(Self::count).sum(),
+            Self::Map(entries) => entries
+                .iter()
+                .map(|(key, value)| of_text(key) + value.count())
+                .sum(),
+            _ => 0,
         }
     }
 
@@ -369,6 +378,7 @@ pub fn load_all(text: &str) -> Result<Vec<YamlValue>, String> {
     let mut stack: Vec<Frame> = Vec::new();
     let mut anchors: HashMap<usize, YamlValue> = HashMap::new();
     let mut values = 0_usize;
+    let mut copied = 0_usize;
     loop {
         let (event, mark) = parser.next_token().map_err(|error| error.to_string())?;
         let at = |reason: String| format!("{reason} ({}:{})", mark.line(), mark.col() + 1);
@@ -419,13 +429,17 @@ pub fn load_all(text: &str) -> Result<Vec<YamlValue>, String> {
                     .get(&anchor)
                     .cloned()
                     .ok_or_else(|| at("unidentified alias".to_owned()))?;
-                values += value.count();
+                copied += value.count();
                 fits(value.levels())?;
                 (0, value)
             }
         };
         values += 1;
-        if values > MAX_VALUES {
+        if anchor != 0 {
+            // The copy its aliases are read from.
+            copied += value.count();
+        }
+        if values > MAX_VALUES || copied > MAX_VALUES {
             return Err(at("it holds too many values".to_owned()));
         }
         if anchor != 0 {
@@ -542,6 +556,27 @@ mod tests {
         }
         let refused = load_all(&bomb).err().unwrap_or_default();
         assert!(refused.contains("too many values"), "{refused}");
+    }
+
+    #[test]
+    fn a_long_text_counts_as_the_room_it_takes_each_time_it_is_copied() {
+        let long = "x".repeat(100_000);
+        let copied = |uses: String| load_all(&format!("a: &a {long}\nb: [{uses}]\n"));
+        for uses in [
+            "*a,".repeat(1_000),
+            "{*a : 1},".repeat(1_000),
+            // A list in a list, each with a name of its own.
+            format!("{}*a{}", "&b [".repeat(90), "]".repeat(90)),
+        ] {
+            let refused = copied(uses).err().unwrap_or_default();
+            assert!(refused.contains("too many values (2:"), "{refused}");
+        }
+        assert!(copied(format!("*a, *a, {long}")).is_ok());
+
+        // Most of the values a rule may hold, in a list with a name.
+        let listed = "1,".repeat(90_000);
+        assert!(load_all(&format!("a: &a [{listed}]\n")).is_ok());
+        assert!(load_all(&format!("a: &a [{listed}]\nb: *a\n")).is_err());
     }
 
     /// The levels an alias brings count where it stands.

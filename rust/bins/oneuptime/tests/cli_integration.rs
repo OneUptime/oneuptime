@@ -177,3 +177,55 @@ async fn a_pooler_that_keeps_no_prepared_statements_is_named_with_what_to_set(
     }
     Ok(())
 }
+
+/// The server starts its own binary again to read an Oracle database.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_oracle_database_is_read_by_a_process_of_its_own() -> Result<(), Box<dyn std::error::Error>> {
+    use ou_oracle_reader::{Login, OracleReader, READ_ORACLE_FLAG};
+    use std::io::Write as _;
+
+    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let closed = free.local_addr()?;
+    drop(free);
+    let reads = || {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"));
+        command.arg(READ_ORACLE_FLAG);
+        command
+    };
+    let refused = OracleReader::connect_through(
+        reads(),
+        Login {
+            user: "reader".to_string(),
+            password: "secret".to_string(),
+            connect_string: format!("{closed}/ORCL"),
+            connect_timeout: Duration::from_secs(5),
+            statement_timeout: Duration::from_secs(5),
+        },
+    );
+    let why = refused.err().ok_or("connected")?;
+    assert!(
+        !why.is_empty() && !why.contains("ended") && !why.contains("too long"),
+        "the driver's own words: {why:?}"
+    );
+
+    // It may use only so much memory, and leaves none of it on the disk.
+    let mut process = reads()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut answer = String::new();
+    let asks = process.stdin.as_mut().ok_or("no standard input")?;
+    asks.write_all(b"{\"Query\":{\"sql\":\"\",\"binds\":[],\"max_rows\":0}}\n")?;
+    BufReader::new(process.stdout.take().ok_or("no standard output")?).read_line(&mut answer)?;
+    let limits = std::fs::read_to_string(format!("/proc/{}/limits", process.id()))?;
+    assert!(process.wait()?.success(), "it ends with its standard input");
+    assert!(answer.contains("Nobody has signed in"), "{answer}");
+    let limit = |name: &str| {
+        let line = limits.lines().find_map(|line| line.strip_prefix(name))?;
+        line.split_whitespace().next().map(String::from)
+    };
+    assert_eq!(limit("Max data size").as_deref(), Some("1073741824"));
+    assert_eq!(limit("Max core file size").as_deref(), Some("0"));
+    Ok(())
+}

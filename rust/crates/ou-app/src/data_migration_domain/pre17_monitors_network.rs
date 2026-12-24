@@ -15,9 +15,8 @@ use ou_db_pg::{CreateBy, DbError, InteractionProps};
 use ou_domain_core::monitor_status_hooks::record_monitoring_switch;
 use ou_domain_core::monitors_parity::extract_auto_resolve_templates;
 use ou_domain_core::network_manufacturer::refresh_manufacturer;
-use ou_domain_core::network_site_rollup::{
-    is_monitor_backed, request_rollups_for_sites_and_ancestors,
-};
+use ou_domain_core::network_site_rollup::is_monitor_backed;
+use ou_model_hooks::network_device_status::request_site_rollups;
 use ou_model_hooks::DashboardUrl;
 use ou_monitor::schedule::normalize_interval;
 use ou_workers::executors::monitor_status_timelines::{
@@ -187,7 +186,7 @@ async fn refresh_stamped_monitor_status(
     .map_err(|err| err.to_string())?;
 
     if let Some(site_id) = site_id {
-        request_rollups_for_sites_and_ancestors(pool, project_id, &[site_id]).await;
+        request_site_rollups(pool, project_id, &[site_id]).await;
     }
 
     Ok(true)

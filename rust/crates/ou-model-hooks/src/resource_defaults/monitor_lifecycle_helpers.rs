@@ -1,7 +1,7 @@
 //! Lifecycle helpers for `MonitorHooks` matching Node's `MonitorService`,
 //! `MonitoringIntervalValidator`, `IncomingEmailMonitorAddress`,
-//! `MonitorTemplateChangeProvenance`, `TelemetryMonitorSchedule`,
-//! `MonitorProbeService`, and `NetworkDeviceService.refreshStampedMonitorStatus`.
+//! `MonitorTemplateChangeProvenance`, `TelemetryMonitorSchedule`, and
+//! `MonitorProbeService`.
 
 use super::{
     extract_str, root_props, ChronoDuration, DateTime, Datelike, DbError, HookCache, HookContext,
@@ -1308,7 +1308,7 @@ pub(super) async fn delete_status_page_resources_of_monitors(
 pub(super) async fn find_bound_network_device_ids(
     ctx: HookContext<'_>,
     monitor_ids: &[String],
-) -> Vec<String> {
+) -> Vec<Uuid> {
     if monitor_ids.is_empty() {
         return Vec::new();
     }
@@ -1340,6 +1340,7 @@ pub(super) async fn find_bound_network_device_ids(
             .rows
             .into_iter()
             .filter_map(|row| row.get("_id").and_then(relation_id::read))
+            .filter_map(|id| Uuid::try_parse(&id).ok())
             .collect(),
         Err(err) => {
             tracing::error!(
@@ -1347,202 +1348,6 @@ pub(super) async fn find_bound_network_device_ids(
                 "Error looking up network devices bound to monitors pending deletion"
             );
             Vec::new()
-        }
-    }
-}
-
-/// Refreshes a bound `NetworkDevice`'s stamped `currentMonitorStatusId` & `isReachable` after its
-/// monitor is deleted (`NetworkDeviceService.refreshStampedMonitorStatus({ clearWhenNotMonitorBacked: false })`).
-pub(super) async fn refresh_bound_network_devices_after_monitor_delete(
-    ctx: HookContext<'_>,
-    pool: Option<&PgPool>,
-    device_ids: &[String],
-) {
-    let Some(device_table) = find_table("NetworkDevice") else {
-        return;
-    };
-    let Some(monitor_table) = find_table("Monitor") else {
-        return;
-    };
-    let Some(status_table) = find_table("MonitorStatus") else {
-        return;
-    };
-
-    for device_id in device_ids {
-        let mut dev_query = Map::new();
-        dev_query.insert("_id".to_string(), Value::String(device_id.clone()));
-        let mut dev_select = Map::new();
-        for col in [
-            "_id",
-            "projectId",
-            "siteId",
-            "monitoringMethod",
-            "monitorId",
-            "currentMonitorStatusId",
-            "isReachable",
-        ] {
-            dev_select.insert(col.to_string(), Value::Bool(true));
-        }
-        let Ok(found) = ctx
-            .service
-            .find_by(
-                device_table,
-                dev_query,
-                Some(&dev_select),
-                None,
-                0,
-                1,
-                &root_no_hooks(),
-                false,
-            )
-            .await
-        else {
-            continue;
-        };
-        let Some(device) = found.rows.first() else {
-            continue;
-        };
-        let Some(project_id) = device.get("projectId").and_then(relation_id::read) else {
-            continue;
-        };
-        let monitoring_method = extract_str(device.get("monitoringMethod")).unwrap_or_default();
-        // `clearWhenNotMonitorBacked: false`: SNMP/Probe devices are untouched.
-        if !monitoring_method.eq_ignore_ascii_case("Monitor") {
-            continue;
-        }
-
-        let mut next_status_id: Option<String> = None;
-        let mut next_reachable: Option<bool> = None;
-
-        if let Some(monitor_id) = device.get("monitorId").and_then(relation_id::read) {
-            let mut m_query = Map::new();
-            m_query.insert("_id".to_string(), Value::String(monitor_id));
-            m_query.insert("projectId".to_string(), Value::String(project_id.clone()));
-            let mut m_select = Map::new();
-            for col in [
-                "_id",
-                "currentMonitorStatusId",
-                "isArchived",
-                "disableActiveMonitoring",
-                "disableActiveMonitoringBecauseOfManualIncident",
-                "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
-            ] {
-                m_select.insert(col.to_string(), Value::Bool(true));
-            }
-            if let Ok(m_found) = ctx
-                .service
-                .find_by(
-                    monitor_table,
-                    m_query,
-                    Some(&m_select),
-                    None,
-                    0,
-                    1,
-                    &root_no_hooks(),
-                    false,
-                )
-                .await
-            {
-                if let Some(monitor) = m_found.rows.first() {
-                    let paused = PAUSE_FLAG_COLUMNS
-                        .iter()
-                        .any(|col| monitor.get(*col) == Some(&Value::Bool(true)));
-                    if !paused {
-                        if let Some(sid) = monitor
-                            .get("currentMonitorStatusId")
-                            .and_then(relation_id::read)
-                        {
-                            let mut s_query = Map::new();
-                            s_query.insert("_id".to_string(), Value::String(sid.clone()));
-                            let mut s_select = Map::new();
-                            s_select.insert("isOfflineState".to_string(), Value::Bool(true));
-                            let is_offline = ctx
-                                .service
-                                .find_by(
-                                    status_table,
-                                    s_query,
-                                    Some(&s_select),
-                                    None,
-                                    0,
-                                    1,
-                                    &root_no_hooks(),
-                                    false,
-                                )
-                                .await
-                                .ok()
-                                .and_then(|r| {
-                                    r.rows
-                                        .first()
-                                        .and_then(|row| row.get("isOfflineState"))
-                                        .and_then(Value::as_bool)
-                                })
-                                .unwrap_or(false);
-                            next_status_id = Some(sid);
-                            next_reachable = Some(!is_offline);
-                        }
-                    }
-                }
-            }
-        }
-
-        let current_status_id = device
-            .get("currentMonitorStatusId")
-            .and_then(relation_id::read);
-        let current_reachable = device.get("isReachable").and_then(Value::as_bool);
-        if same_opt_id(current_status_id.as_deref(), next_status_id.as_deref())
-            && current_reachable == next_reachable
-        {
-            continue;
-        }
-
-        let mut upd_query = Map::new();
-        upd_query.insert("_id".to_string(), Value::String(device_id.clone()));
-        let mut upd_data = PgRow::new();
-        upd_data.insert(
-            "currentMonitorStatusId".to_string(),
-            next_status_id.map_or(Value::Null, Value::String),
-        );
-        upd_data.insert(
-            "isReachable".to_string(),
-            next_reachable.map_or(Value::Null, Value::Bool),
-        );
-        if let Err(err) = ctx
-            .service
-            .update_by(
-                device_table,
-                UpdateBy::new(upd_query, upd_data, root_no_hooks()),
-            )
-            .await
-        {
-            tracing::error!(
-                device_id = %device_id,
-                error = %err,
-                "Failed refreshing stamped monitor status on NetworkDevice after Monitor delete"
-            );
-            continue;
-        }
-
-        if let (Some(pool), Some(site_id)) = (
-            pool.or_else(|| ctx.service.primary_pool()),
-            device.get("siteId").and_then(relation_id::read),
-        ) {
-            if let Ok(site_uuid) = Uuid::try_parse(&site_id) {
-                let _ = sqlx::query(
-                    r#"WITH RECURSIVE chain AS (
-                           SELECT "_id", "parentSiteId" FROM "NetworkSite"
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL
-                           UNION ALL
-                           SELECT s."_id", s."parentSiteId" FROM "NetworkSite" s
-                           JOIN chain c ON s."_id" = c."parentSiteId"
-                           WHERE s."deletedAt" IS NULL
-                       )
-                       UPDATE "NetworkSite" SET "nextRollupDueAt" = now()
-                       WHERE "_id" IN (SELECT "_id" FROM chain) AND "nextRollupDueAt" > now()"#,
-                )
-                .bind(site_uuid)
-                .execute(pool)
-                .await;
-            }
         }
     }
 }

@@ -1,7 +1,7 @@
-//! Server monitor ingest/online-status, incoming email ingest, and probe status monitors.
+//! Server monitor ingest, incoming email ingest, and probe status monitors.
 
 use super::*;
-use crate::criteria::{check_on, stored_id};
+use crate::criteria::stored_id;
 use crate::criteria_types::{is_metric_backed_monitor_type, monitor_type};
 use crate::email_addresses::{mask_inbound_addresses, OwnAddress};
 use crate::evaluation_summary::OnCallPageTiming;
@@ -9,7 +9,6 @@ use crate::evaluator::{
     refusals, Evaluation, EvaluationError, NotEvaluatedRecord, PgMonitorEvaluator,
 };
 use crate::evidence_redaction::strip_agent_credentials;
-use crate::heartbeat_state::{HeartbeatArrivalKind, MonitorHeartbeatState};
 use crate::incoming_jobs::settle;
 use crate::incoming_request::{iso_time, object_id_json};
 use crate::infra_scoping::{
@@ -23,9 +22,9 @@ use crate::ingest_jobs::{IngestError, IngestJob};
 use crate::monitor_keys::{MonitorKeyColumn, MonitorKeys, MonitorOfKey, PresentedKey};
 use crate::probe_behind::ProbeBehind;
 use crate::probe_store::{ACTIVE_SUBSCRIPTION_STATUSES, CONNECTED};
-use crate::records::{criteria_of_steps, steps_of_row};
+use crate::records::steps_of_row;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::{Expiration, SetOptions};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
@@ -254,221 +253,6 @@ impl IngestJob for ServerMonitorIngestJob {
         let monitor_id = found.map(|found| found.monitor_id);
         self.evaluator.give_up_check(monitor_id, error).await;
     }
-}
-
-/// Cron-triggered silent-server sweep executor (`ServerMonitor:CheckOnlineStatus`).
-///
-/// Queries active `Server` monitors whose `serverMonitorRequestReceivedAt` is null or
-/// older than `stale_cutoff_minutes` (default 3 minutes), checks
-/// [`MonitorHeartbeatState::get_latest_arrivals`] to avoid false offline transitions
-/// while PG heartbeat writes are fenced, filters to monitors whose criteria check
-/// `"Is Online"`, and evaluates each through [`PgMonitorEvaluator::evaluate_server_monitor`]
-/// with `onlyCheckRequestReceivedAt = true`.
-#[derive(Debug, Clone)]
-pub struct CheckServerOnlineStatusExecutor {
-    pool: PgPool,
-    evaluator: PgMonitorEvaluator,
-    heartbeat_state: Option<MonitorHeartbeatState>,
-    stale_cutoff_minutes: i64,
-}
-
-impl CheckServerOnlineStatusExecutor {
-    /// Creates a `ServerMonitor:CheckOnlineStatus` sweep executor using the default
-    /// 3-minute staleness cutoff (`SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES`).
-    pub fn new(pool: PgPool, evaluator: PgMonitorEvaluator) -> Self {
-        let heartbeat_state = evaluator.heartbeat_state().cloned();
-        Self {
-            pool,
-            evaluator,
-            heartbeat_state,
-            stale_cutoff_minutes: SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES,
-        }
-    }
-
-    /// Overrides the heartbeat state consulted for live arrivals.
-    pub fn with_heartbeat_state(mut self, state: MonitorHeartbeatState) -> Self {
-        self.heartbeat_state = Some(state);
-        self
-    }
-
-    /// Overrides the staleness cutoff in minutes (minimum 1 minute).
-    pub fn with_stale_cutoff_minutes(mut self, minutes: i64) -> Self {
-        self.stale_cutoff_minutes = minutes.max(1);
-        self
-    }
-
-    /// Evaluates up to `limit` silent active `Server` monitors at `now`.
-    pub async fn check_due_monitors(
-        &self,
-        now: DateTime<Utc>,
-        limit: i64,
-    ) -> Result<usize, EvaluationError> {
-        let stale_cutoff = match self.evaluator.receiving_coverage() {
-            Some(coverage) => {
-                coverage
-                    .get_silence_cutoff(self.stale_cutoff_minutes, now)
-                    .await
-            }
-            None => now - ChronoDuration::minutes(self.stale_cutoff_minutes),
-        };
-        let rows = sqlx::query(
-            r#"SELECT m."_id",
-                      m."projectId",
-                      m."monitorSteps",
-                      m."serverMonitorRequestReceivedAt",
-                      m."createdAt",
-                      m."serverMonitorResponse"
-               FROM "Monitor" m
-               JOIN "Project" p ON p."_id" = m."projectId"
-               WHERE m."monitorType" = $1
-                 AND m."deletedAt" IS NULL
-                 AND m."isArchived" = false
-                 AND m."disableActiveMonitoring" = false
-                 AND m."disableActiveMonitoringBecauseOfManualIncident" = false
-                 AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
-                 AND p."deletedAt" IS NULL
-                 AND p."isBlocked" = false
-                 AND (
-                     m."serverMonitorRequestReceivedAt" IS NULL
-                     OR m."serverMonitorRequestReceivedAt" <= $2
-                 )
-               ORDER BY m."serverMonitorRequestReceivedAt" ASC NULLS FIRST, m."_id" ASC
-               LIMIT $3"#,
-        )
-        .bind(monitor_type::SERVER)
-        .bind(stale_cutoff)
-        .bind(limit.max(1))
-        .fetch_all(&self.pool)
-        .await?;
-
-        struct Candidate {
-            monitor_id: Uuid,
-            project_id: Uuid,
-            row_received_at: Option<DateTime<Utc>>,
-            created_at: DateTime<Utc>,
-            stored_response: Option<Value>,
-        }
-
-        let mut candidates = Vec::new();
-        for row in rows {
-            if !should_process_server_monitor(&steps_of_row(&row)?) {
-                continue;
-            }
-            candidates.push(Candidate {
-                monitor_id: row.try_get("_id")?,
-                project_id: row.try_get("projectId")?,
-                row_received_at: row.try_get("serverMonitorRequestReceivedAt")?,
-                created_at: row.try_get("createdAt")?,
-                stored_response: row.try_get("serverMonitorResponse")?,
-            });
-        }
-
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-
-        let candidate_ids: Vec<Uuid> = candidates.iter().map(|c| c.monitor_id).collect();
-        let latest_arrivals = match &self.heartbeat_state {
-            Some(hb) => {
-                hb.get_latest_arrivals(HeartbeatArrivalKind::ServerReport, &candidate_ids)
-                    .await
-            }
-            None => std::collections::HashMap::new(),
-        };
-
-        let mut evaluated = 0usize;
-        for c in candidates {
-            let live_arrival = latest_arrivals.get(&c.monitor_id).copied();
-            if live_arrival.is_some_and(|ts| ts > stale_cutoff) {
-                // Server reported a fresher heartbeat in cache while PG write was fenced.
-                continue;
-            }
-            let stored_received_at = c
-                .stored_response
-                .as_ref()
-                .and_then(|v| parse_optional_timestamp(v.get("requestReceivedAt")));
-            let effective_received_at = live_arrival
-                .or(c.row_received_at)
-                .or(stored_received_at)
-                .unwrap_or(c.created_at);
-            let hostname = c
-                .stored_response
-                .as_ref()
-                .and_then(|v| v.get("hostname"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-
-            let payload = json!({
-                "monitorId": c.monitor_id.to_string(),
-                "projectId": c.project_id.to_string(),
-                "onlyCheckRequestReceivedAt": true,
-                "requestReceivedAt": effective_received_at.to_rfc3339(),
-                "hostname": hostname,
-                "timeNow": now.to_rfc3339(),
-            });
-
-            match self
-                .evaluator
-                .evaluate_server_monitor(&payload, None, now)
-                .await
-            {
-                Ok(_) => evaluated += 1,
-                Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
-                Err(err) => {
-                    tracing::warn!(
-                        monitor_id = %c.monitor_id,
-                        error = %err,
-                        "ServerMonitor:CheckOnlineStatus evaluation failed"
-                    );
-                }
-            }
-        }
-
-        Ok(evaluated)
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for CheckServerOnlineStatusExecutor {
-    async fn execute(
-        &self,
-        _spec: &'static JobSpec,
-        _ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        let count = self
-            .check_due_monitors(Utc::now(), 500)
-            .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
-        Ok(JobExecutionResult {
-            records_processed: count as u64,
-            summary: format!(
-                "{SERVER_MONITOR_CHECK_ONLINE_STATUS_JOB}: evaluated {count} stale server monitors"
-            ),
-        })
-    }
-}
-
-/// Registers [`CheckServerOnlineStatusExecutor`] on `registry` under
-/// `"ServerMonitor:CheckOnlineStatus"`.
-pub fn register_server_monitor_executor(
-    registry: &mut DomainExecutorRegistry,
-    executor: Arc<CheckServerOnlineStatusExecutor>,
-) {
-    registry.register_job(SERVER_MONITOR_CHECK_ONLINE_STATUS_JOB, executor);
-}
-
-/// Returns `true` when any criteria on `steps` includes an `"Is Online"` filter
-/// (`CheckOnlineStatus.shouldProcessRequest`).
-pub fn should_process_server_monitor(steps: &Value) -> bool {
-    criteria_of_steps(steps).into_iter().any(|criteria| {
-        criteria
-            .get("filters")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .any(|f| f.get("checkOn").and_then(Value::as_str) == Some(check_on::IS_ONLINE))
-    })
 }
 
 /// Processes queued Incoming Email monitor reports on `MonitorIngest`.

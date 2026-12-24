@@ -1,35 +1,38 @@
 //! What a program does when its own code panics, the one error it does not handle.
 //!
-//! **A server keeps running** ([`keep_running`]). The panic ends the work it interrupted and
-//! nothing else, as an error thrown in an async function did in Node's server
-//! (`ProcessFaults.ts`, #12922): a request is answered 500 ([`crate::requests`]), a queue job
-//! or scheduled run fails and is tried again as any failed one is ([`caught`]), a connection
-//! closes. One request can therefore never take down what every other one uses.
+//! **A server keeps running** ([`keep_running`]), and so does a **probe**
+//! ([`keep_running_as`]). The panic ends the work it interrupted and nothing else, as an error
+//! thrown in an async function did in Node's server (`ProcessFaults.ts`, #12922): a request is
+//! answered 500 ([`crate::requests`]), a queue job or scheduled run fails and is tried again as
+//! any failed one is ([`caught`]), a monitor's check says that the probe could not run it, a
+//! connection closes. One request can therefore never take down what every other one uses, nor
+//! one monitor the checks of all.
 //!
-//! The tasks a server cannot do without ([`essential`]: the loops that take jobs, write what
-//! was ingested, hear of changes) are the exception. A server that went on without one would
-//! look healthy and do less than it should, so it finishes what it can and exits with code 1
-//! ([`stopping`]), and Docker or Kubernetes starts it again: Node's answer to an uncaught
-//! exception.
+//! The tasks it cannot do without ([`essential`]: the loops that take jobs, write what was
+//! ingested, hear of changes, hand out checks) are the exception. A program that went on
+//! without one would look healthy and do less than it should, so it finishes what it can and
+//! exits with code 1 ([`stopping`]), and Docker or Kubernetes starts it again: Node's answer to
+//! an uncaught exception.
 //!
-//! **Every other program** (the agents, the probe, the Runner) stops at once
-//! ([`stop_on_panic`]), and its supervisor starts it again.
+//! **Every other program** (the agents, the Runner) stops at once ([`stop_on_panic`]), and its
+//! supervisor starts it again.
 
 use crate::app_metrics::health::{self, FaultClass};
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use std::any::Any;
+use std::cell::Cell;
 use std::fmt;
 use std::future::Future;
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Once};
+use std::sync::{LazyLock, Once, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::sync::watch;
+use tokio::task::JoinError;
 
-/// How long a server that lost an essential task takes to finish what it can
+/// How long a program that lost an essential task takes to finish what it can
 /// (`FAULT_EXIT_DEADLINE_MS`).
 pub const FAULT_EXIT_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -37,8 +40,8 @@ pub const FAULT_EXIT_DEADLINE: Duration = Duration::from_secs(10);
 /// (`FAULT_EXIT_OVERDUE_MS`).
 const FAULT_EXIT_OVERDUE: Duration = Duration::from_secs(5);
 
-/// Whether this process keeps running after a panic.
-static KEEPS_RUNNING: AtomicBool = AtomicBool::new(false);
+/// What this process is ("server"), once it keeps running after a panic.
+static KEEPS_RUNNING_AS: OnceLock<&'static str> = OnceLock::new();
 
 /// What the process counts of its panics.
 static COUNTS: Mutex<FaultCounts> = parking_lot::const_mutex(FaultCounts {
@@ -46,10 +49,15 @@ static COUNTS: Mutex<FaultCounts> = parking_lot::const_mutex(FaultCounts {
     last_at: None,
 });
 
+thread_local! {
+    /// The place in the code of this thread's last panic, for what catches it.
+    static PANICKED_AT: Cell<Option<String>> = const { Cell::new(None) };
+}
+
 /// Why the process stops, once an essential task panicked.
 static STOPPING: LazyLock<watch::Sender<Option<String>>> = LazyLock::new(|| watch::channel(None).0);
 
-/// The panics a server went on after, since it started: for the support bundle.
+/// The panics this process went on after, since it started: for the support bundle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FaultCounts {
     /// How many.
@@ -65,22 +73,22 @@ pub fn fault_counts() -> FaultCounts {
 
 /// Makes a panic anywhere in this process end it at once, by `SIGABRT`, once its message is
 /// written to standard error: the first thing a program that runs on does. Its supervisor
-/// starts it again. A server then calls [`keep_running`].
+/// starts it again. A server then calls [`keep_running`], a probe [`keep_running_as`].
 pub fn stop_on_panic() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {
         let write = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
             write(info);
-            if !KEEPS_RUNNING.load(Ordering::SeqCst) {
+            let Some(program) = KEEPS_RUNNING_AS.get().copied() else {
                 std::process::abort();
-            }
+            };
             let said = said_by(info.payload());
-            let at = info.location().map_or_else(
-                || "a place it does not say".to_string(),
-                ToString::to_string,
-            );
-            note(said, at);
+            let at = info.location().map(ToString::to_string);
+            // A thread that is ending keeps nothing more.
+            let _ = PANICKED_AT.try_with(|place| place.set(at.clone()));
+            let at = at.unwrap_or_else(|| "a place it does not say".to_string());
+            note(program, said, at);
         }));
     });
 }
@@ -88,12 +96,23 @@ pub fn stop_on_panic() {
 /// Makes this process, a server, go on after a panic: what panicked ends, and the panic is
 /// logged and counted.
 pub fn keep_running() {
-    KEEPS_RUNNING.store(true, Ordering::SeqCst);
+    keep_running_as("server");
+}
+
+/// [`keep_running`] for a process that is no server: `program` is what its logs call it. The
+/// first call names it.
+pub fn keep_running_as(program: &'static str) {
+    KEEPS_RUNNING_AS.get_or_init(|| program);
+}
+
+/// What the logs call this process.
+fn this_program() -> &'static str {
+    KEEPS_RUNNING_AS.get().copied().unwrap_or("server")
 }
 
 /// Counts and logs a panic the process goes on after. From a thread of its own: the one that
 /// panicked may hold a lock the log or the metrics need.
-fn note(said: String, at: String) {
+fn note(program: &'static str, said: String, at: String) {
     let noted = std::thread::Builder::new()
         .name("panic-noted".to_string())
         .spawn(move || {
@@ -104,8 +123,8 @@ fn note(said: String, at: String) {
             }
             health::record_fault(FaultClass::CodeFault, "Panic");
             tracing::error!(
-                "An error in OneUptime's code ended what the server was doing, and the server \
-                 keeps running. Please report it: panicked at {at}: {said}"
+                "An error in OneUptime's code ended what the {program} was doing, and the \
+                 {program} keeps running. Please report it: panicked at {at}: {said}"
             );
         });
     if let Err(err) = noted {
@@ -122,61 +141,107 @@ fn said_by(payload: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "it does not say why".to_string())
 }
 
-/// A panic that ended some work and nothing else, by what it said.
+/// A panic that ended some work and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Panicked(String);
+pub struct Panicked {
+    said: String,
+    /// The place in the code, where it is known.
+    at: Option<String>,
+}
 
 impl Panicked {
+    /// The panic that ended a task, when `error` is one: a task can also be cancelled.
+    pub fn of_task(error: JoinError) -> Option<Self> {
+        let payload = error.try_into_panic().ok()?;
+        Some(Self::from_payload(payload.as_ref()))
+    }
+
     /// The panic whose `payload` was caught.
     pub(crate) fn from_payload(payload: &(dyn Any + Send)) -> Self {
-        Self(said_by(payload))
+        if let Some(panicked) = payload.downcast_ref::<Self>() {
+            return panicked.clone();
+        }
+        Self {
+            said: said_by(payload),
+            at: None,
+        }
+    }
+
+    /// What it said and the place in the code, for a log.
+    pub fn with_place(&self) -> String {
+        match &self.at {
+            Some(at) => format!("{self}, at {at}"),
+            None => self.to_string(),
+        }
     }
 }
 
 impl fmt::Display for Panicked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "an error in OneUptime's code: {}", self.0)
+        write!(f, "an error in OneUptime's code: {}", self.said)
     }
 }
 
 impl std::error::Error for Panicked {}
 
+/// What `work` gives, or the panic that ended it, with what it panicked with.
+fn here<T>(work: impl FnOnce() -> T) -> Result<T, (Panicked, Box<dyn Any + Send>)> {
+    // Not the place of an earlier panic, which nothing here caught.
+    let _ = PANICKED_AT.try_with(Cell::take);
+    // What the work shares with others may be left as the panic found it, as an error thrown
+    // half-way through left it in Node.
+    panic::catch_unwind(AssertUnwindSafe(work)).map_err(|payload| {
+        let mut panicked = Panicked::from_payload(payload.as_ref());
+        let at = PANICKED_AT.try_with(Cell::take).ok().flatten();
+        panicked.at = panicked.at.or(at);
+        (panicked, payload)
+    })
+}
+
 /// A future whose panic is its result.
 struct Caught<F>(Pin<Box<F>>);
 
 impl<F: Future> Future for Caught<F> {
-    type Output = std::thread::Result<F::Output>;
+    type Output = Result<F::Output, (Panicked, Box<dyn Any + Send>)>;
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        // What the work shares with others may be left as the panic found it, as an error
-        // thrown half-way through left it in Node. The work itself is never polled again.
-        match panic::catch_unwind(AssertUnwindSafe(|| self.0.as_mut().poll(context))) {
+        // The work is never polled again after its panic.
+        match here(|| self.0.as_mut().poll(context)) {
             Ok(Poll::Pending) => Poll::Pending,
             Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
-            Err(payload) => Poll::Ready(Err(payload)),
+            Err(ended) => Poll::Ready(Err(ended)),
         }
     }
 }
 
 /// Runs `work`, whose panic is an error of its own and ends nothing else.
 pub async fn caught<F: Future>(work: F) -> Result<F::Output, Panicked> {
-    Caught(Box::pin(work))
-        .await
-        .map_err(|payload| Panicked::from_payload(payload.as_ref()))
+    let ended = Caught(Box::pin(work)).await;
+    ended.map_err(|(panicked, _)| panicked)
 }
 
-/// Runs `task`, called `name` in the logs, which the server cannot do without: when it
-/// panics, the server stops ([`stopping`]).
+/// Runs `part` of the caller's work on a thread that it may block (`spawn_blocking`). Its panic
+/// goes on in the caller, as if the part had run there: it is the caller's work that is
+/// [`caught`] or not. The error is a runtime that shuts down.
+pub async fn blocking<T: Send + 'static>(
+    part: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, JoinError> {
+    let ran = tokio::task::spawn_blocking(|| here(part)).await?;
+    Ok(ran.unwrap_or_else(|(panicked, _)| panic::resume_unwind(Box::new(panicked))))
+}
+
+/// Runs `task`, called `name` in the logs, which the program cannot do without: when it
+/// panics, the program stops ([`stopping`]).
 pub async fn essential<F: Future>(name: &'static str, task: F) -> F::Output {
     match Caught(Box::pin(task)).await {
         Ok(output) => output,
-        Err(payload) => {
-            let said = said_by(payload.as_ref());
+        Err((panicked, payload)) => {
+            let (program, said) = (this_program(), panicked.said);
             let first = STOPPING.send_if_modified(|reason| {
                 let is_first = reason.is_none();
                 if is_first {
                     *reason = Some(format!(
-                        "{name} ended on an error in OneUptime's code, and the server cannot do \
+                        "{name} ended on an error in OneUptime's code, and the {program} cannot do \
                          without it: {said}"
                     ));
                 }
@@ -184,7 +249,7 @@ pub async fn essential<F: Future>(name: &'static str, task: F) -> F::Output {
             });
             if first {
                 tracing::error!(
-                    "{name} ended on an error in OneUptime's code: {said}. The server cannot do \
+                    "{name} ended on an error in OneUptime's code: {said}. The {program} cannot do \
                      without it: it exits with code 1, so Docker or Kubernetes starts it again, \
                      after up to {} s finishing its work and saving its data.",
                     FAULT_EXIT_DEADLINE.as_secs()
@@ -195,7 +260,7 @@ pub async fn essential<F: Future>(name: &'static str, task: F) -> F::Output {
     }
 }
 
-/// Resolves once an [`essential`] task panicked, with why the server stops.
+/// Resolves once an [`essential`] task panicked, with why the program stops.
 pub async fn stopping() -> String {
     let mut stopping = STOPPING.subscribe();
     loop {
@@ -208,7 +273,7 @@ pub async fn stopping() -> String {
     }
 }
 
-/// Whether an [`essential`] task panicked, so the server stops.
+/// Whether an [`essential`] task panicked, so the program stops.
 pub fn is_stopping() -> bool {
     STOPPING.borrow().is_some()
 }
@@ -222,13 +287,17 @@ pub fn exit_when_overdue() {
         .spawn(move || {
             std::thread::sleep(overdue);
             eprintln!(
-                "The server did not stop within {} s of an error in its code. Exiting now.",
+                "The {} did not stop within {} s of an error in its code. Exiting now.",
+                this_program(),
                 overdue.as_secs()
             );
             std::process::exit(1);
         });
     if let Err(err) = watching {
-        tracing::error!("Nothing ends the server if it takes too long to stop: {err}");
+        tracing::error!(
+            "Nothing ends the {} if it takes too long to stop: {err}",
+            this_program()
+        );
     }
 }
 
@@ -257,12 +326,30 @@ mod tests {
             (Box::new(7_u8), "it does not say why"),
         ] {
             let caught: Result<(), Panicked> = caught(said(payload)).await;
-            assert_eq!(caught, Err(Panicked(words.to_string())));
+            let words = format!("an error in OneUptime's code: {words}");
+            let caught = caught.map_err(|panicked| panicked.to_string());
+            assert_eq!(caught, Err(words));
         }
-        assert_eq!(
-            Panicked("no".to_string()).to_string(),
-            "an error in OneUptime's code: no"
-        );
+    }
+
+    #[tokio::test]
+    async fn a_panic_on_another_thread_goes_on_in_the_work_it_is_a_part_of() -> TestResult {
+        let says = |said: &str| Panicked {
+            said: said.to_string(),
+            at: None,
+        };
+        assert_eq!(caught(blocking(|| 7)).await??, 7);
+        let ended = caught(blocking(|| panics("in a part of it"))).await;
+        assert_eq!(ended.err(), Some(says("in a part of it")));
+
+        let ended = tokio::spawn(async { panics("a loop's") }).await;
+        let ended = ended.err().and_then(Panicked::of_task);
+        assert_eq!(ended, Some(says("a loop's")));
+        let stopped = tokio::spawn(std::future::pending::<()>());
+        stopped.abort();
+        let stopped = stopped.await.err().ok_or("the task was not stopped")?;
+        assert_eq!(Panicked::of_task(stopped), None);
+        Ok(())
     }
 
     #[tokio::test]

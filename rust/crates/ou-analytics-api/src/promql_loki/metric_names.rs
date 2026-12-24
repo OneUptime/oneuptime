@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 pub(in crate::promql_loki) const METRIC_NAME_LABEL: &str = "__name__";
 
 /// Labels a histogram's and a summary's points have made for them.
-const POINT_LABELS: [&str; 2] = ["le", "quantile"];
+pub(in crate::promql_loki) const POINT_LABELS: [&str; 2] = ["le", "quantile"];
 
 /// Map of metric/log label key-value pairs.
 pub type LabelMap = BTreeMap<String, String>;
@@ -49,6 +49,11 @@ pub fn to_promql_label_name(key: &str) -> String {
         })
         .collect()
 }
+
+/// The attributes `job` and `instance` are made of.
+const SERVICE_NAME: &str = "resource.service.name";
+const SERVICE_NAMESPACE: &str = "resource.service.namespace";
+const SERVICE_INSTANCE: &str = "resource.service.instance.id";
 
 /// The attributes that say nothing about their series: the raw list of an instrumentation
 /// scope's attributes, and how many it dropped.
@@ -82,6 +87,15 @@ fn attribute<'a>(attributes: &'a Map<String, Value>, key: &str) -> Option<&'a st
 /// `instance` from the resource, as Prometheus sets them. No attribute is taken for the name, nor
 /// for the `le` and `quantile` a histogram's and a summary's points make.
 pub fn attributes_to_promql_labels(attributes: &Map<String, Value>) -> LabelMap {
+    labels_with_origins(attributes, |_, _, _| {})
+}
+
+/// [`attributes_to_promql_labels`], and tells `made_of` of each attribute a label is made of: the
+/// label, then the attribute's key and its value (`buildPromQLLabels`).
+pub(in crate::promql_loki) fn labels_with_origins<'a>(
+    attributes: &'a Map<String, Value>,
+    mut made_of: impl FnMut(&str, &'a str, &'a str),
+) -> LabelMap {
     let mut labels = LabelMap::new();
     for (key, value) in attributes {
         let Some(value) = value.as_str().filter(|value| !value.is_empty()) else {
@@ -95,6 +109,7 @@ pub fn attributes_to_promql_labels(attributes: &Map<String, Value>) -> LabelMap 
         {
             continue;
         }
+        made_of(&label, key, value);
         labels
             .entry(label)
             .and_modify(|joined| {
@@ -106,18 +121,22 @@ pub fn attributes_to_promql_labels(attributes: &Map<String, Value>) -> LabelMap 
             .or_insert_with(|| value.to_string());
     }
     if !labels.contains_key("job") {
-        if let Some(service) = attribute(attributes, "resource.service.name") {
-            let job = match attribute(attributes, "resource.service.namespace") {
-                Some(namespace) => format!("{namespace}/{service}"),
+        if let Some(service) = attribute(attributes, SERVICE_NAME) {
+            let namespace = attribute(attributes, SERVICE_NAMESPACE);
+            let job = match namespace {
+                Some(namespace) => {
+                    made_of("job", SERVICE_NAMESPACE, namespace);
+                    format!("{namespace}/{service}")
+                }
                 None => service.to_string(),
             };
+            made_of("job", SERVICE_NAME, service);
             labels.insert("job".to_string(), job);
         }
     }
     if !labels.contains_key("instance") {
-        if let Some(instance) = attribute(attributes, "resource.service.instance.id")
-            .or_else(|| attribute(attributes, "resource.host.name"))
-        {
+        if let Some(instance) = attribute(attributes, SERVICE_INSTANCE) {
+            made_of("instance", SERVICE_INSTANCE, instance);
             labels.insert("instance".to_string(), instance.to_string());
         }
     }
@@ -673,6 +692,11 @@ mod tests {
                 "instance": "10.0.0.1:9100",
                 "resource_service_name": "otel-collector",
             })
+        );
+        // A host is not the instance of a service.
+        assert_eq!(
+            labels(json!({ "resource.host.name": "web-1" })),
+            json!({ "resource_host_name": "web-1" })
         );
         // Two keys that name one label join their values, in key order.
         assert_eq!(

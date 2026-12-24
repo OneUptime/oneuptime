@@ -132,11 +132,9 @@ impl std::fmt::Debug for SessionReplayChunkStorage {
 }
 
 impl SessionReplayChunkStorage {
-    /// Writes rows of another table the recorders fill.
-    pub(crate) async fn write_rows(&self, table: &str, rows: &[Value]) -> Result<(), String> {
-        write_ch_rows(self.ingest_buffer.as_ref(), table, rows)
-            .await
-            .map_err(|error| error.to_string())
+    /// Where the rows of every table the recorders fill are written.
+    pub(crate) fn ingest_buffer(&self) -> &dyn IngestBuffer {
+        self.ingest_buffer.as_ref()
     }
 
     /// Reads `SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE` from `env`,

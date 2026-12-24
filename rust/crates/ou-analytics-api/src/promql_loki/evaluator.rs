@@ -1,0 +1,142 @@
+//! PromQL for the server itself: what a Metrics monitor written in PromQL evaluates (Node's
+//! `PromQLMetricMonitor.ts`). It is the engine of the Prometheus API, so a monitor judges what
+//! the same expression shows on the PromQL page and in Grafana.
+
+use std::str::FromStr;
+
+use ou_db_ch::ClickHouseClient;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::label_origins::LabelOrigins;
+use super::metric_sql::{MetricSource, MetricStore};
+use super::{
+    build_prom_range_timestamps, eval_rich_prom_expr, parse_promql_rich, series_of_range,
+    EvalContext, EvalSeries, PromEvalError, RichPromExpr, StoredMetricsCache,
+    TelemetryServiceFilter,
+};
+
+/// Evaluates PromQL over the metrics of any project, for nobody in particular.
+#[derive(Debug, Clone)]
+pub struct PromqlEvaluator {
+    client: ClickHouseClient,
+    pool: PgPool,
+    catalogues: StoredMetricsCache,
+}
+
+/// An expression that answers a number, or one for each of its series, at any time.
+#[derive(Debug, Clone)]
+pub struct PromqlExpression(RichPromExpr);
+
+/// Why a text is no [`PromqlExpression`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromqlProblem {
+    /// In the parser's words.
+    DoesNotParse(String),
+    /// It answers all points of a while, as `requests[5m]` does.
+    RangeVector,
+    /// It answers a text.
+    Text,
+}
+
+impl FromStr for PromqlExpression {
+    type Err = PromqlProblem;
+
+    fn from_str(written: &str) -> Result<Self, Self::Err> {
+        match parse_promql_rich(written).map_err(PromqlProblem::DoesNotParse)? {
+            RichPromExpr::MatrixSelector { .. } | RichPromExpr::Subquery { .. } => {
+                Err(PromqlProblem::RangeVector)
+            }
+            RichPromExpr::String(_) => Err(PromqlProblem::Text),
+            expression => Ok(Self(expression)),
+        }
+    }
+}
+
+/// When an expression is evaluated: every `step_ms` from the first time to the last, both in
+/// milliseconds since 1970.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromqlTimes {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub step_ms: i64,
+}
+
+/// What an expression answers.
+#[derive(Debug)]
+pub struct PromqlAnswer {
+    /// By their labels.
+    pub series: Vec<EvalSeries>,
+    /// What the labels of the series it was read from are made of.
+    pub origins: LabelOrigins,
+}
+
+impl PromqlEvaluator {
+    pub fn new(client: ClickHouseClient, pool: PgPool) -> Self {
+        Self {
+            client,
+            pool,
+            catalogues: StoredMetricsCache::default(),
+        }
+    }
+
+    /// Evaluates `expression` over the metrics of a project: those of `services`, or all when it
+    /// names none.
+    pub async fn evaluate(
+        &self,
+        project_id: Uuid,
+        services: &[String],
+        expression: &PromqlExpression,
+        times: PromqlTimes,
+    ) -> Result<PromqlAnswer, PromEvalError> {
+        let evaluated_at = build_prom_range_timestamps(times.start_ms, times.end_ms, times.step_ms)
+            .map_err(|why| PromEvalError::BadData(why.to_string()))?;
+        let project_id = project_id.to_string();
+        let service_filter = TelemetryServiceFilter {
+            service_ids: (!services.is_empty()).then(|| services.to_vec()),
+            excluded_service_ids: None,
+        };
+        let origins = LabelOrigins::default();
+        let source = MetricSource {
+            store: MetricStore {
+                client: &self.client,
+                pool: Some(&self.pool),
+                catalogues: &self.catalogues,
+            },
+            project_id: &project_id,
+            service_filter: &service_filter,
+            origins: Some(&origins),
+        };
+        let context = EvalContext::over(source, times.start_ms, times.end_ms);
+        let answer = eval_rich_prom_expr(&context, &expression.0, &evaluated_at).await?;
+        let series = series_of_range(answer)?;
+        Ok(PromqlAnswer { series, origins })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_monitor_compares_numbers_only() {
+        for (written, problem) in [
+            ("up", None),
+            ("sum(rate(http_requests_total[5m])) > 5", None),
+            ("max_over_time(rate(errors_total[5m])[1h:1m])", None),
+            ("-(1 + 2)", None),
+            ("requests[5m]", Some(PromqlProblem::RangeVector)),
+            ("(requests[5m])", Some(PromqlProblem::RangeVector)),
+            (
+                "rate(requests[5m])[1h:1m]",
+                Some(PromqlProblem::RangeVector),
+            ),
+            ("\"up\"", Some(PromqlProblem::Text)),
+        ] {
+            let found = written.parse::<PromqlExpression>().err();
+            assert_eq!(found, problem, "{written}");
+        }
+        let unfinished = "sum(rate(requests[5m])".parse::<PromqlExpression>();
+        assert!(matches!(unfinished, Err(PromqlProblem::DoesNotParse(why)) if !why.is_empty()));
+    }
+}

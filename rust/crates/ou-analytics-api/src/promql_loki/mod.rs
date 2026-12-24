@@ -3,7 +3,9 @@
 //! evaluators, answer cache, and Axum HTTP routers (`PrometheusAPI.ts`, `LokiAPI.ts`).
 
 mod answer_cache;
+mod evaluator;
 mod label_matchers;
+mod label_origins;
 mod loki;
 mod matcher_sql;
 mod metric_catalog;
@@ -17,8 +19,10 @@ mod promql_eval_ops;
 mod promql_parser;
 
 use answer_cache::*;
+pub use evaluator::{PromqlAnswer, PromqlEvaluator, PromqlExpression, PromqlProblem, PromqlTimes};
 pub use label_matchers::anchor_promql_regex;
 use label_matchers::{compile_anchored_prom_regex, simple_regex_full_match};
+pub use label_origins::{LabelOrigins, SeriesAttributes};
 pub use loki::*;
 use matcher_sql::append_label_op_sql;
 pub(crate) use metric_catalog::StoredMetricsCache;

@@ -15,6 +15,7 @@
 use crate::criteria::stored_id;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::monitor_metrics::{names, serialize_metric_points_ndjson, MonitorMetricPoint};
+use crate::network_device_ping::{failure_cause_of_poll, ping_for_monitors};
 use crate::snmp_rates::{
     attach_interface_rates, attach_oid_rates, build_rate_baseline_walk_log, FIBRE_CHANNEL_COUNTERS,
 };
@@ -30,6 +31,7 @@ use ou_domain_core::infra_jobs::inventory_items::copy_refreshed_device;
 use ou_domain_core::network_endpoints::{read_walk, write_walk, Walk};
 use ou_domain_core::network_mac_learning::{learn_from_bindings, Reader};
 use ou_domain_core::network_manufacturer::refresh_manufacturer;
+use ou_domain_core::network_parity::request_network_site_rollup;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -201,6 +203,10 @@ pub async fn process_network_device_poll(
         .unwrap_or("snmp")
         .to_ascii_lowercase();
 
+    if let Some(ping) = report.get_mut("pingResponse").filter(|v| v.is_object()) {
+        *ping = ping_for_monitors(ping);
+    }
+
     // 1. Server-side rates, table materialization, and transceiver merge on snmpResponse.
     let mut merged_table_snapshot: Option<Value> = None;
     let mut merged_transceiver_snapshot: Option<Value> = None;
@@ -252,12 +258,7 @@ pub async fn process_network_device_poll(
     // 2. Reachability & top-level `isOnline` / `responseTimeInMs` / `isTimeout`.
     let ping = report.get("pingResponse").filter(|v| v.is_object());
     let snmp = report.get("snmpResponse").filter(|v| v.is_object());
-    let ping_online = ping.and_then(|p| {
-        p.get("isReachable")
-            .and_then(Value::as_bool)
-            .or_else(|| p.get("isOnline").and_then(Value::as_bool))
-            .or_else(|| finite_f64(p.get("packetLossPercent")).map(|l| l < 100.0))
-    });
+    let ping_online = ping.and_then(|p| p.get("isReachable").and_then(Value::as_bool));
     let snmp_online = snmp.and_then(|s| s.get("isOnline").and_then(Value::as_bool));
     let is_online = report
         .get("isOnline")
@@ -564,8 +565,12 @@ async fn sync_network_device_inventory(
     let last_snmp_seen_at: Option<DateTime<Utc>> =
         (is_snmp_reachable == Some(true)).then_some(received_at);
 
-    let cas = sqlx::query(
-        r#"UPDATE "NetworkDevice"
+    // Its site, and whether this is another verdict than the one before, or its first.
+    let written: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+        r#"WITH "before" AS (
+             SELECT "_id", "isReachable" FROM "NetworkDevice" WHERE "_id" = $1
+           ), "written" AS (
+           UPDATE "NetworkDevice"
            SET "lastPolledAt" = $3,
                "lastPollReceivedAt" = $3,
                "isReachable" = $4,
@@ -596,7 +601,11 @@ async fn sync_network_device_inventory(
            WHERE "_id" = $1
              AND "probeId" = $2
              AND "deletedAt" IS NULL
-             AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" <= $3)"#,
+             AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" <= $3)
+             AND lower(btrim(COALESCE("monitoringMethod", ''))) <> 'monitor'
+           RETURNING "_id", "siteId", "isReachable")
+           SELECT w."siteId", w."isReachable" IS DISTINCT FROM b."isReachable"
+           FROM "written" w JOIN "before" b ON b."_id" = w."_id""#,
     )
     .bind(device_id)
     .bind(probe_id)
@@ -626,11 +635,14 @@ async fn sync_network_device_inventory(
     .bind(new_walk_log)
     .bind(merged_table_snapshot)
     .bind(merged_transceiver_snapshot)
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
 
-    if cas.rows_affected() > 0 {
+    if let Some((at_site, is_another_verdict)) = written {
         result.inventory_updated = true;
+        if let (Some(at_site), true) = (at_site, is_another_verdict) {
+            request_network_site_rollup(pool, project_id, at_site).await;
+        }
         if last_snmp_seen_at.is_some() {
             if let Err(err) = refresh_manufacturer(pool, &[device_id]).await {
                 tracing::error!(
@@ -734,9 +746,8 @@ async fn fan_out_network_device_monitors(
             if let Some(s) = report.get("snmpResponse") {
                 obj.insert("snmpResponse".to_string(), s.clone());
             }
-            if let Some(fc) = report.get("failureCause") {
-                obj.insert("failureCause".to_string(), fc.clone());
-            }
+            let cause = failure_cause_of_poll(report, is_online);
+            obj.insert("failureCause".to_string(), json!(cause));
         }
         match evaluator
             .evaluate_network_device(&eval_payload, received_at)

@@ -20,6 +20,7 @@
 //! and table by table, is in the log and at `/api/runtime-info` too, with
 //! the issue that tracks each gap ([`not_ported`]).
 
+mod accepted_batches;
 pub mod ai_billing;
 pub mod ai_events;
 pub mod ai_startup_backends;

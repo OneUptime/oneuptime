@@ -24,6 +24,7 @@
 //!   storage refusal / outage so KEDA pauses autoscaling into an overloaded CH.
 
 use crate::backlog::TELEMETRY_INSERT_BACKPRESSURE_KEY;
+use crate::consumers::accepted_batches::{accepted_from, no_ingest, AcceptedBatch};
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::executors::support::ExecutorDeps;
 use async_trait::async_trait;
@@ -291,8 +292,14 @@ impl WorkerJobHandler for TelemetryConsumer {
         };
 
         // 2. Dispatch: OTLP protobuf/JSON payloads run through the full `ou-telemetry`
-        //    ingest pipeline; pre-normalized row arrays resolve real project retention.
+        //    ingest pipeline; what a Node.js server read of another protocol's request goes
+        //    through this server's own ingest; pre-normalized row arrays resolve real project
+        //    retention.
         match kind {
+            TelemetryKind::LogOrRows | TelemetryKind::RowsOnly { .. }
+                if self
+                    .store_accepted(ch, pipeline, &meta, &payload_input)
+                    .await? => {}
             TelemetryKind::Otlp(signal) => {
                 self.handle_otlp_or_rows(ch, pipeline, signal, &meta, &payload_input)
                     .await?;
@@ -353,6 +360,50 @@ struct PreNormalizedInsertTarget<'a> {
 }
 
 impl TelemetryConsumer {
+    /// Stores the batch of a job in which a Node.js server left what it had read of a request:
+    /// whether the job was such a one.
+    async fn store_accepted(
+        &self,
+        ch: &ClickHouseClient,
+        pipeline: &TelemetryPipelineDeps,
+        meta: &JobMetadata<'_>,
+        input: &TelemetryPayloadInput<'_>,
+    ) -> Result<bool, HandlerError> {
+        let staged = input
+            .plain_bytes
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+        let accepted = staged
+            .as_ref()
+            .or(input.inline_value)
+            .and_then(|payload| accepted_from(meta.telemetry_type, payload));
+        let Some((source, body)) = accepted else {
+            return Ok(false);
+        };
+        let ingest = self
+            .deps
+            .accepted_batches
+            .as_ref()
+            .ok_or_else(|| no_ingest(meta.telemetry_type))?;
+        let wal_dir = EphemeralWalDir::create();
+        let wal_writer = open_job_wal(&wal_dir, meta)?;
+        let batch = AcceptedBatch {
+            source,
+            project_id: meta.project_id.to_string(),
+            pinned_service_name: meta.pinned_service_name.clone(),
+            service_name: meta.service_name_header.clone(),
+            body,
+        };
+        let otlp = Arc::new(pipeline.build_otlp_service(Arc::clone(&wal_writer)));
+        ingest.store(batch, otlp).await.map_err(|err| {
+            HandlerError::Failed(format!(
+                "Telemetry ({}): the batch could not be stored: {err}",
+                meta.telemetry_type
+            ))
+        })?;
+        drain_job_wal(&self.deps, ch, &wal_writer, meta).await?;
+        Ok(true)
+    }
+
     async fn handle_otlp_or_rows(
         &self,
         ch: &ClickHouseClient,
@@ -448,17 +499,7 @@ async fn ingest_otlp_payload(
     }
 
     let wal_dir = EphemeralWalDir::create();
-    let mut wal_cfg = WalConfig::new(wal_dir.path());
-    wal_cfg.fsync_on_write = false;
-    let mut batcher_cfg = WalBatcherConfig::new(wal_cfg);
-    batcher_cfg.durable_commit_on_accept = false;
-    let wal_writer = Arc::new(WalBatchWriter::open(batcher_cfg).map_err(|err| {
-        HandlerError::Failed(format!(
-            "Telemetry ({}): failed to open ephemeral job WAL: {err}",
-            meta.telemetry_type
-        ))
-    })?);
-
+    let wal_writer = open_job_wal(&wal_dir, meta)?;
     let otlp_service = pipeline.build_otlp_service(Arc::clone(&wal_writer));
     let authorized = AuthorizedIngest {
         policy: TelemetryIngestionKeyPolicy {
@@ -499,6 +540,34 @@ async fn ingest_otlp_payload(
         )));
     }
 
+    drain_job_wal(deps, ch, &wal_writer, meta).await
+}
+
+/// The WAL of one job, in `wal_dir`.
+fn open_job_wal(
+    wal_dir: &EphemeralWalDir,
+    meta: &JobMetadata<'_>,
+) -> Result<Arc<WalBatchWriter>, HandlerError> {
+    let mut wal_cfg = WalConfig::new(wal_dir.path());
+    wal_cfg.fsync_on_write = false;
+    let mut batcher_cfg = WalBatcherConfig::new(wal_cfg);
+    batcher_cfg.durable_commit_on_accept = false;
+    let wal_writer = WalBatchWriter::open(batcher_cfg).map_err(|err| {
+        HandlerError::Failed(format!(
+            "Telemetry ({}): failed to open ephemeral job WAL: {err}",
+            meta.telemetry_type
+        ))
+    })?;
+    Ok(Arc::new(wal_writer))
+}
+
+/// Stores in ClickHouse what a job's ingest wrote to its WAL.
+async fn drain_job_wal(
+    deps: &ExecutorDeps,
+    ch: &ClickHouseClient,
+    wal_writer: &WalBatchWriter,
+    meta: &JobMetadata<'_>,
+) -> Result<(), HandlerError> {
     if let Err(err) = wal_writer.flush_and_drain(ch).await {
         if is_wal_storage_refusal(&err) {
             record_clickhouse_backpressure(deps).await;
@@ -688,6 +757,10 @@ fn resolve_content_encoding(data: &Value, raw: &[u8]) -> Result<ContentEncoding,
         .filter(|s| !s.is_empty());
 
     if let Some(enc) = explicit {
+        // What a Node.js server says of a body that is not coded.
+        if enc.eq_ignore_ascii_case("none") {
+            return Ok(ContentEncoding::Identity);
+        }
         return parse_single_encoding(enc).map_err(|err| {
             HandlerError::Failed(format!(
                 "Telemetry: unsupported contentEncoding '{enc}': {err}"
