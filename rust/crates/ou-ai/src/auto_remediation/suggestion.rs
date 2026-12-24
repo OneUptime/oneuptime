@@ -11,6 +11,8 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::round_name::parse_round_number;
+
 /// How long a fix's verification waits for the service to recover when the fix does not say
 /// (`DEFAULT_VERIFICATION_WINDOW_MINUTES`).
 pub const DEFAULT_VERIFICATION_WINDOW_MINUTES: i32 = 15;
@@ -172,6 +174,15 @@ impl Suggestion {
         self.incident_id
             .map(Subject::Incident)
             .or_else(|| self.alert_id.map(Subject::Alert))
+    }
+
+    /// Which round of its incident or alert on its cluster or resource it is; 1 for a fix that is
+    /// not such a round. A rule can be named like one.
+    pub fn round(&self) -> u32 {
+        if self.kubernetes_cluster_id.is_none() && self.resource_id.is_none() {
+            return 1;
+        }
+        parse_round_number(self.rule_name_snapshot.as_deref())
     }
 
     /// What its runbook is called.
