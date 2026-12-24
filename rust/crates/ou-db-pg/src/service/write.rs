@@ -169,6 +169,8 @@ impl PgService {
             )?;
             refuse_nothing_to_change(&taken_out, &update_by)?;
             refuse_values_no_switch_stores(table, &update_by.data)?;
+            boxed(|| self.refuse_new_unknown_time_zones(table, &update_by, &pre_query.branches))
+                .await?;
             self.config.rbac.check_update_system_columns(
                 table,
                 &update_by.data,
@@ -252,6 +254,8 @@ impl PgService {
             )?;
             refuse_nothing_to_change(&taken_out, &update_by)?;
             refuse_values_no_switch_stores(table, &update_by.data)?;
+            boxed(|| self.refuse_new_unknown_time_zones(table, &update_by, &checked.branches))
+                .await?;
             // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
             // through its owners.
             boxed(|| self.check_moved_private_parent(table, &update_by, &checked.branches)).await?;

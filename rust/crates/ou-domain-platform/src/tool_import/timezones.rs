@@ -785,3 +785,17 @@ pub fn canonical_timezone(name: &str) -> String {
 pub fn is_listed_timezone(name: &str) -> bool {
     TIMEZONE_NAMES.contains(&name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::TIMEZONE_NAMES;
+    use ou_tz::Tz;
+
+    /// The forms offer these zones, and a record is refused with one the server does not know.
+    #[test]
+    fn the_server_knows_every_zone_the_forms_offer() {
+        let mut unknown = TIMEZONE_NAMES.to_vec();
+        unknown.retain(|name| name.parse::<Tz>().is_err());
+        assert!(unknown.is_empty(), "{unknown:?}");
+    }
+}

@@ -2178,11 +2178,20 @@ const Layers: FunctionComponent<ComponentProps> = (
   );
 
   const timezoneCard: GetReactElementFunction = (): ReactElement => {
+    // One saved before the API checked timezones: its times are read in UTC.
+    const isUnknownTimezone: boolean = Boolean(
+      scheduleTimezone && !OneUptimeDate.isKnownTimezone(scheduleTimezone),
+    );
+
     return (
       <div className="mb-5">
         <Card
           title="Schedule timezone"
-          description={"Every time on the layers below is in this timezone."}
+          description={
+            isUnknownTimezone
+              ? undefined
+              : "Every time on the layers below is in this timezone."
+          }
           rightElement={
             isTimezoneChanged && marksUnsavedChanges ? (
               <Pill
@@ -2211,7 +2220,16 @@ const Layers: FunctionComponent<ComponentProps> = (
                 stageScheduleTimezone(timezone);
               }}
             />
-            {scheduleTimezone ? (
+            {isUnknownTimezone ? (
+              <span
+                className="text-xs text-amber-600"
+                data-testid="schedule-timezone-unknown"
+              >
+                {translator.translateText(
+                  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.",
+                )}
+              </span>
+            ) : scheduleTimezone ? (
               <span className="text-xs text-gray-500">
                 {translator.translateText(
                   "Everything below is in this timezone.",

@@ -1,14 +1,33 @@
 //! Row decoders and schedule layer JSON helpers for [`PgOnCallStore`].
 
 use super::*;
+use parking_lot::Mutex;
+use std::sync::LazyLock;
 
 // ---------------------------------------------------------------------------------------
 // Layers as Node keeps them
 // ---------------------------------------------------------------------------------------
 
 pub(super) fn parse_tz(name: Option<&str>) -> Tz {
-    name.and_then(|name| name.parse::<Tz>().ok())
+    name.and_then(|name| name.trim().parse::<Tz>().ok())
         .unwrap_or(Tz::UTC)
+}
+
+/// Says in the log, once for each schedule while the server runs, that its hours are read in UTC
+/// because nobody knows its time zone. Only one saved before zones were checked has such a zone.
+fn say_when_zone_is_unknown(schedule_id: &str, timezone: Option<&str>) {
+    static SAID: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    let zone = timezone.map(str::trim).unwrap_or_default();
+    if zone.is_empty() || zone.parse::<Tz>().is_ok() {
+        return;
+    }
+    if SAID.lock().insert(schedule_id.to_string()) {
+        tracing::warn!(
+            schedule_id = %schedule_id,
+            timezone = %zone,
+            "The time zone of an on-call schedule is none, so its hours are read in UTC; choose one on its Layers page"
+        );
+    }
 }
 
 pub(super) fn unit_name(unit: RotationUnit) -> &'static str {
@@ -223,6 +242,7 @@ pub(super) struct ScheduleRow {
 impl ScheduleRow {
     pub(super) fn into_record(self) -> Result<OnCallScheduleRecord, DomainError> {
         let tz = parse_tz(self.timezone.as_deref());
+        say_when_zone_is_unknown(&self.id, self.timezone.as_deref());
         let layers = self
             .layers
             .into_iter()

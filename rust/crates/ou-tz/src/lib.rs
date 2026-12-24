@@ -110,12 +110,23 @@ impl fmt::Debug for Tz {
 impl FromStr for Tz {
     type Err = ParseError;
 
-    /// The zone named exactly `name`, in the database's case, as chrono-tz's `Tz` parsed it:
-    /// "America/New_York" and "US/Eastern" are zones, "america/new_york" is not.
+    /// The zone `name` names, in any case, with `_` for `/` and with white space around it:
+    /// "America/New_York", " america/new_york" and "US/Eastern" are zones. The API keeps a zone as
+    /// it was sent, so the stored ones are spelled in every way.
     fn from_str(name: &str) -> Result<Tz, ParseError> {
-        DATABASE.by_name.get(name).copied().ok_or(ParseError(()))
+        let zones = &DATABASE.by_name;
+        zones.get(&key_of(name)).copied().ok_or(ParseError(()))
     }
 }
+
+/// What a zone is looked up by (moment-timezone's `normalizeName`, padding aside).
+fn key_of(name: &str) -> String {
+    name.trim().to_lowercase().replace('/', "_")
+}
+
+/// Names the database had once, each with the name of the zone it was: the Dashboard offered them,
+/// and still shows them as that zone.
+const FORMER_NAMES: &[(&str, &str)] = &[("US/Pacific-New", "America/Los_Angeles")];
 
 /// A name that is no zone of the database.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,10 +297,10 @@ struct Zone {
     rules: jiff::tz::TimeZone,
 }
 
-/// Every zone, [`Tz::UTC`] first, each found by its name.
+/// Every zone, [`Tz::UTC`] first, each found by its name ([`key_of`]).
 struct Database {
     zones: Vec<Zone>,
-    by_name: HashMap<&'static str, Tz>,
+    by_name: HashMap<String, Tz>,
     variants: Vec<Tz>,
 }
 
@@ -315,13 +326,18 @@ impl Database {
                 zones.push(Zone { name, rules });
             }
         }
-        let by_name: HashMap<&'static str, Tz> = zones
+        let mut by_name: HashMap<String, Tz> = zones
             .iter()
             .enumerate()
-            .filter_map(|(index, zone)| Some((zone.name, Tz(u16::try_from(index).ok()?))))
+            .filter_map(|(index, zone)| Some((key_of(zone.name), Tz(u16::try_from(index).ok()?))))
             .collect();
+        for (former, name) in FORMER_NAMES {
+            if let Some(zone) = by_name.get(&key_of(name)).copied() {
+                by_name.entry(key_of(former)).or_insert(zone);
+            }
+        }
         let variants = jiff_tzdb::available()
-            .filter_map(|name| by_name.get(name).copied())
+            .filter_map(|name| by_name.get(&key_of(name)).copied())
             .collect();
         Database {
             zones,
