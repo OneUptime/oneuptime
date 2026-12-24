@@ -539,6 +539,7 @@ fn transport_error(error: &PinnedRequestError, host: &str) -> CodeHostHttpError 
             CodeHostHttpErrorKind::TooLarge,
             format!("{host} answered with more than OneUptime reads at once."),
         ),
+        PinnedRequestError::NoMemory { .. } => unavailable(error.to_string()),
         PinnedRequestError::Aborted { .. } | PinnedRequestError::DecodeFailed { .. } => {
             unreached(None)
         }
@@ -956,6 +957,19 @@ mod tests {
             host,
         );
         assert_eq!(too_many_values, too_large);
+        let no_memory = transport_error(
+            &PinnedRequestError::NoMemory {
+                status: reqwest::StatusCode::OK,
+                headers: HeaderMap::new(),
+                received: 20,
+            },
+            host,
+        );
+        assert_eq!(no_memory.kind, CodeHostHttpErrorKind::Unavailable);
+        assert_eq!(
+            no_memory.message,
+            "OneUptime is answering many large requests right now. Try again in a moment."
+        );
 
         let aborted = transport_error(
             &PinnedRequestError::Aborted {

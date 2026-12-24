@@ -21,6 +21,7 @@ use ou_config::TextRoom;
 use ou_connect::{
     ending_before, in_nodes_order, time_left, NotConnected, TunnelRefused, Unreached,
 };
+use ou_runtime::answer_memory;
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::{redirect, Client};
 use rustls::pki_types::ServerName;
@@ -117,6 +118,14 @@ impl BoundedResponse {
                 headers: self.headers,
                 received: self.body.len(),
                 megabytes,
+            });
+        }
+        // The body stays beside the values that are read from it.
+        if answer_memory::hold(self.body.len() + room.taken()).is_err() {
+            return Err(PinnedRequestError::NoMemory {
+                status: self.status,
+                headers: self.headers,
+                received: self.body.len(),
             });
         }
         Ok(self)
@@ -384,6 +393,16 @@ pub enum PinnedRequestError {
         received: usize,
         /// What its values may take.
         megabytes: usize,
+    },
+    /// A response came back for a request to this server while others held the memory for it.
+    #[error("OneUptime is answering many large requests right now. Try again in a moment.")]
+    NoMemory {
+        /// The response's status.
+        status: StatusCode,
+        /// The response's headers.
+        headers: HeaderMap,
+        /// The bytes of the body read before reading stopped.
+        received: usize,
     },
 }
 
@@ -1023,6 +1042,7 @@ pub async fn read_answer(
 
 /// The response's body, up to `max_bytes`: a body over that is refused by its
 /// `Content-Length` before any of it is read, else once the bytes read pass it.
+/// What is read for a request to this server counts towards the memory that all share.
 /// One that shares a `budget` with others may hold what is left of it when its
 /// reading starts, and is read no further than the others leave it (Node's
 /// `HTTPResponseBodyReader`).
@@ -1070,6 +1090,13 @@ async fn read_bounded_body(
                     return Err(budget_spent(body.len()));
                 }
                 body.extend_from_slice(&chunk);
+                if answer_memory::hold(body.len()).is_err() {
+                    return Err(PinnedRequestError::NoMemory {
+                        status,
+                        headers: headers.clone(),
+                        received: body.len(),
+                    });
+                }
             }
             Ok(None) => return Ok(Bytes::from(body)),
             Err(error) => {

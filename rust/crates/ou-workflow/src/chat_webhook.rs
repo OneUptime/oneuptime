@@ -196,7 +196,7 @@ pub(crate) fn failure_code(error: &PinnedRequestError) -> &str {
         | PinnedRequestError::BudgetSpent { .. }
         | PinnedRequestError::TooManyValues { .. } => return ANSWER_TOO_LARGE,
         PinnedRequestError::DecodeFailed { .. } => return "Z_DATA_ERROR",
-        PinnedRequestError::Ssrf(_) => return "",
+        PinnedRequestError::Ssrf(_) | PinnedRequestError::NoMemory { .. } => return "",
     };
     match reason {
         Unanswered::Refused(_) => "ECONNREFUSED",
