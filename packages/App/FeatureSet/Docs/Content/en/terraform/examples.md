@@ -1,6 +1,6 @@
 # Examples
 
-Ready-to-use configurations for the resources most projects start with. Each block applies as it is on top of the provider setup below, and most come from the provider's end-to-end tests, which apply them to a real OneUptime on every change.
+Ready-to-use configurations for the resources most projects start with. Each block applies as it is on top of the provider setup below, except for _A custom domain_, where the domain is verified between two applies. Most come from the provider's end-to-end tests, which apply them to a real OneUptime on every change.
 
 :::cards
 - [Monitors](#monitors): Website, API, ping, port, SSL certificate, heartbeat and manual monitors.
@@ -474,13 +474,22 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### A custom domain
 
-Three resources work together: a domain of your project, the status page, and the status page's domain that joins them. The server fills in `full_domain` and the CNAME verification token: do not set them. The end-to-end tests `12-status-page-domain` and `25-status-page-with-domain` apply this setup:
+Three resources work together: a domain of your project, the status page, and the status page's domain that joins them. The server fills in `full_domain` and the CNAME verification token: do not set them. A status page takes only a verified domain, so the setup takes two applies. The first creates the domain and prints the text that verifies it:
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
 }
 
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+Add a TXT record with that text to the domain's DNS. Then open **Project Settings** > **Advanced** > **Domains** in the dashboard and click **Verify Domain** on the domain's row. Once the domain is verified, add the status page's domain and apply again:
+
+```hcl
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -493,7 +502,7 @@ output "status_page_address" {
 }
 ```
 
-A new domain must pass DNS verification before the status page answers on it.
+The status page answers on the address once its CNAME record is there too: see [Status Page Branding & Domains](/docs/status-pages/branding-and-domains).
 
 ## Teams and on-call
 

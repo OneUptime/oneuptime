@@ -230,7 +230,7 @@ Att slå på det öppnar **inte** loopback, link-local eller slutpunkten för mo
 > [!WARNING]
 > Låt det vara av på sonder som du driver åt andra personer.
 
-Bakom en utgående proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) skickar en sond sina monitorers HTTP-förfrågningar genom den, utom till värdarna som dess `NO_PROXY` anger, och en proxy utanför ditt nätverk kan oftast inte nå en privat adress. Lista de värdarna i sondens `NO_PROXY` på samma sätt som du listar dem för servern: med namn, med ett suffix som `.corp.example` eller med ett adressintervall som `10.0.0.0/8`.
+Bakom en utgående proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) skickar en sond sina monitorers HTTP-förfrågningar genom den, utom till värdarna som dess `NO_PROXY` anger, och en proxy utanför ditt nätverk kan oftast inte nå en privat adress. Lista de värdarna i sondens `NO_PROXY` på samma sätt som du listar dem för servern: med namn, med ett suffix som `.corp.example` eller med ett adressintervall som `10.0.0.0/8`. Custom Code-monitorers förfrågningar går direkt, utan proxyn.
 
 ## Kontrollera att det fungerar
 

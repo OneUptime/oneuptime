@@ -1,6 +1,6 @@
 # 範例
 
-適用於大多數專案最先建立的資源的現成設定。每個區塊都可以直接在下面的提供者設定之上套用，其中大多數來自提供者的端到端測試，這些測試在每次變更時都會把它們套用到真實的 OneUptime 上。
+適用於大多數專案最先建立的資源的現成設定。每個區塊都可以直接在下面的提供者設定之上套用，但「自訂網域」除外：它需要在兩次套用之間驗證網域。其中大多數來自提供者的端到端測試，這些測試在每次變更時都會把它們套用到真實的 OneUptime 上。
 
 :::cards
 - [監測器](#監測器): 網站、API、ping、連接埠、SSL 憑證、heartbeat 和手動監測器。
@@ -474,13 +474,22 @@ resource "oneuptime_status_page_resource" "website" {
 
 ### 自訂網域
 
-三個資源協同工作：專案的網域、狀態頁面，以及把兩者連接起來的狀態頁面網域。`full_domain` 和 CNAME 驗證權杖由伺服器填寫：不要設定它們。端到端測試 `12-status-page-domain` 和 `25-status-page-with-domain` 會套用這套設定：
+三個資源協同工作：專案的網域、狀態頁面，以及把兩者連接起來的狀態頁面網域。`full_domain` 和 CNAME 驗證權杖由伺服器填寫：不要設定它們。狀態頁面只接受已驗證的網域，因此這套設定分兩次套用。第一次建立網域，並輸出用來驗證它的文字：
 
 ```hcl
 resource "oneuptime_domain" "company" {
   domain = "example.com"
 }
 
+output "domain_txt_record" {
+  # The value of the TXT record to add to the DNS of example.com.
+  value = oneuptime_domain.company.domain_verification_text
+}
+```
+
+在該網域的 DNS 中新增一筆值為該文字的 TXT 記錄。然後在儀表板中開啟 **專案設定** > **進階** > **網域**，在該網域所在列按一下 **驗證網域**。網域通過驗證後，新增狀態頁面的網域並再次套用：
+
+```hcl
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -493,7 +502,7 @@ output "status_page_address" {
 }
 ```
 
-新網域必須先通過 DNS 驗證，狀態頁面才會在該網域上回應。
+新增 CNAME 記錄後，狀態頁面才會在該位址上回應：請參閱[狀態頁品牌與網域](/docs/status-pages/branding-and-domains)。
 
 ## 團隊和待命
 

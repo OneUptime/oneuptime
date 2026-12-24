@@ -230,7 +230,7 @@ Hver sonde logger ved oppstart sin gjeldende policy for private nettverk: om ove
 > [!WARNING]
 > La den være av på sonder du drifter på vegne av andre.
 
-Bak en utgående proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) sender en sonde HTTP-forespørslene til monitorene sine gjennom den, bortsett fra vertene som `NO_PROXY` nevner, og en proxy utenfor nettverket ditt kan vanligvis ikke nå en privat adresse. List de vertene i sondens `NO_PROXY` slik du lister dem for serveren: med navn, med et suffiks som `.corp.example` eller med et adresseområde som `10.0.0.0/8`. Et område treffer en monitor der URL-en har en adresse i det, ikke et vertsnavn som slås opp til det. Hver monitor på sonden leser listen på samme måte: se [Koble til gjennom en proxy](/docs/probe/custom-probe#koble-til-gjennom-en-proxy).
+Bak en utgående proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) sender en sonde HTTP-forespørslene til monitorene sine gjennom den, bortsett fra vertene som `NO_PROXY` nevner, og en proxy utenfor nettverket ditt kan vanligvis ikke nå en privat adresse. List de vertene i sondens `NO_PROXY` slik du lister dem for serveren: med navn, med et suffiks som `.corp.example` eller med et adresseområde som `10.0.0.0/8`. Et område treffer en monitor der URL-en har en adresse i det, ikke et vertsnavn som slås opp til det. Hver monitor på sonden leser listen på samme måte: se [Koble til gjennom en proxy](/docs/probe/custom-probe#koble-til-gjennom-en-proxy). Forespørslene fra Custom Code-monitorer går direkte, utenom proxyen.
 
 ## Kontroller at det virker
 
