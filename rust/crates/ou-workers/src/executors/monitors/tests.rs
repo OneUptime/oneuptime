@@ -832,6 +832,31 @@ impl AutoImportRuleMonitors for NoMonitorsLeft {
     }
 }
 
+/// The change goes on later: it does not say that a template was kept or a rule left as it was
+/// for a reason it does not know.
+#[tokio::test]
+async fn a_template_or_a_rule_that_cannot_be_read_does_not_end_a_change(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(32));
+    let deps = ExecutorDeps::new(pool.clone(), service, cache);
+    let [project, template, rule] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let actor = TemplateChangeActor::load(&deps, project, None, Some(Uuid::new_v4())).await?;
+    pool.close().await;
+
+    let template_end = delete_unlinked_template(&deps, &actor, project, template).await;
+    assert!(template_end.is_err(), "{template_end:?}");
+    let rule_move = point_auto_import_rule(&deps, &actor, project, rule, template).await;
+    assert!(rule_move.is_err(), "{rule_move:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_auto_import_rules(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1033,7 +1058,19 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     .await;
     assert_eq!(r_un_ok["outcome"], "changed");
 
-    // 3. try_delete_unlinked_template blocked by remaining monitor, then NetworkDeviceAutoImportRule, then succeeds.
+    // 3. A template that a monitor is linked to is kept.
+    let link = |template: Option<Uuid>| {
+        sqlx::query(r#"UPDATE "Monitor" SET "monitorTemplateId" = $1 WHERE "_id" = $2"#)
+            .bind(template)
+            .bind(mon_unlinked)
+            .execute(&pool)
+    };
+    link(Some(tpl_a)).await?;
+    assert_eq!(
+        delete_unlinked_template(&deps, &root_actor, pid, tpl_a).await?,
+        TemplateEnd::StillLinked(1)
+    );
+    link(None).await?;
     let rule_id = Uuid::new_v4();
     crate::test_helpers::seed_row(
         &pool,
@@ -1042,7 +1079,6 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         json!({ "_id": rule_id, "name": "Rule 1", "monitorTemplateId": tpl_a }),
     )
     .await?;
-    assert!(!try_delete_unlinked_template(&deps, &root_actor, pid, tpl_a).await);
 
     // 4. point_auto_import_rule: missing rule, already pointing, 0 monitors left -> repointed, cleared template.
     let deps = deps.with_auto_import_rules(Arc::new(NoMonitorsLeft));
@@ -1055,8 +1091,14 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     assert_eq!(point(rule_id, tpl_a).await?, RuleMove::Pointed);
     // Re-point rule_id from tpl_a -> tpl_b when 0 auto-provisioned monitors remain on tpl_a!
     assert_eq!(point(rule_id, tpl_b).await?, RuleMove::Pointed);
-    // Now tpl_a has no monitors, policies, or rules -> delete succeeds!
-    assert!(try_delete_unlinked_template(&deps, &root_actor, pid, tpl_a).await);
+    // Now tpl_a has no monitors, policies, or rules -> delete succeeds, and a change that goes
+    // on after it finds it gone.
+    for _ in 0..2 {
+        assert_eq!(
+            delete_unlinked_template(&deps, &root_actor, pid, tpl_a).await?,
+            TemplateEnd::Deleted
+        );
+    }
     // Clear rule's monitorTemplateId -> the rule is left as it is.
     sqlx::query(
         r#"UPDATE "NetworkDeviceAutoImportRule" SET "monitorTemplateId" = NULL WHERE "_id" = $1"#,
