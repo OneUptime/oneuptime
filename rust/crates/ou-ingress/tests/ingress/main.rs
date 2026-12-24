@@ -14,5 +14,6 @@ mod from_database;
 mod host_certificate;
 mod log;
 mod nginx;
+mod own_telemetry;
 mod status;
 mod support;
