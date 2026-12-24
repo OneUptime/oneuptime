@@ -5,7 +5,8 @@
 
 use super::{node_project, node_user, pool, TestResult, PROJECT, USER};
 use chrono::{DateTime, Utc};
-use ou_domain_core::pg_store::{PgCoreStore, REFERS_TO_NOTHING_MESSAGE, STORE_UNAVAILABLE_MESSAGE};
+use ou_db_pg::InteractionProps;
+use ou_domain_core::pg_store::{PgCoreStore, STORE_UNAVAILABLE_MESSAGE};
 use ou_domain_core::{
     CustomFieldCopier, CustomFieldOptionCount, DomainError, DomainRecord, GitHubConnectStateRecord,
     SettingsStore,
@@ -559,51 +560,42 @@ async fn a_dropdowns_options_are_counted_and_its_copiers_named(pool: &PgPool) ->
     Ok(())
 }
 
-async fn domain_row(
-    pool: &PgPool,
-) -> Result<(String, bool, String, i32), Box<dyn std::error::Error>> {
-    Ok(sqlx::query_as(
-        r#"SELECT "domainVerificationText", "isVerified", "createdByActorType", "version"
-           FROM "Domain" WHERE "_id" = $1"#,
-    )
-    .bind(id(APEX)?)
-    .fetch_one(pool)
-    .await?)
+/// Every domain's name, and whether it is verified.
+async fn domain_rows(pool: &PgPool) -> Result<Vec<(String, bool)>, sqlx::Error> {
+    sqlx::query_as(r#"SELECT "domain", "isVerified" FROM "Domain""#)
+        .fetch_all(pool)
+        .await
 }
 
-/// A project's domain is `DomainService`'s row, a new one with its slug,
-/// made by OneUptime itself; an ACME challenge is the newest the orderer
-/// left for its token.
+/// A project's domain is `DomainService`'s row, which is marked as verified
+/// while it is the one that was looked up, and only the mark is written; an
+/// ACME challenge is the newest the orderer left for its token.
 async fn a_projects_domains_and_acme_challenges_are_nodes_rows(pool: &PgPool) -> TestResult {
     let store = store(pool);
-    let mut domain = DomainRecord {
-        id: APEX.to_string(),
-        project_id: PROJECT.to_string(),
-        domain: "acme.test".to_string(),
-        verification_token: "oneuptime-verification-acme".to_string(),
-        is_verified: false,
-    };
-    store.upsert_domain(domain.clone()).await?;
-    assert_eq!(
-        domain_row(pool).await?,
-        (
-            "oneuptime-verification-acme".to_string(),
-            false,
-            "System".to_string(),
-            1
-        )
-    );
-    let slug: String = sqlx::query_scalar(r#"SELECT "slug" FROM "Domain" WHERE "_id" = $1"#)
-        .bind(id(APEX)?)
-        .fetch_one(pool)
-        .await?;
-    assert!(slug.starts_with("acmetest-"), "{slug}");
-    domain.is_verified = true;
-    store.upsert_domain(domain.clone()).await?;
-    store.upsert_domain(domain.clone()).await?;
-    let (_, is_verified, _, version) = domain_row(pool).await?;
-    assert!(is_verified);
-    assert_eq!(version, 2);
+    sqlx::query(
+        r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "domainVerificationText", "slug",
+           "isVerified", "version") VALUES ($1, $2, 'acme.test', 'oneuptime-verification-acme',
+           'acmetest-1', false, 1)"#,
+    )
+    .bind(id(APEX)?)
+    .bind(id(PROJECT)?)
+    .execute(pool)
+    .await?;
+    let person = InteractionProps::for_user(USER, Some(PROJECT));
+    let looked_up = store.get_domain(APEX).await?.ok_or("no domain")?;
+    assert!(!looked_up.is_verified);
+    let mut before_the_rename = looked_up.clone();
+    before_the_rename.domain = "old.acme.test".to_string();
+    let mut with_another_text = looked_up.clone();
+    with_another_text.verification_token = "oneuptime-verification-old".to_string();
+    let mut deleted = looked_up.clone();
+    deleted.id = MISSING.to_string();
+    for gone in [before_the_rename, with_another_text, deleted] {
+        assert!(!store.mark_domain_verified(&gone, &person).await?);
+    }
+    assert_eq!(domain_rows(pool).await?, [("acme.test".to_string(), false)]);
+    assert!(store.mark_domain_verified(&looked_up, &person).await?);
+    assert_eq!(domain_rows(pool).await?, [("acme.test".to_string(), true)]);
     let read = store
         .get_domain(&APEX.to_uppercase())
         .await?
@@ -627,17 +619,6 @@ async fn a_projects_domains_and_acme_challenges_are_nodes_rows(pool: &PgPool) ->
     for missing in [MISSING, "not-a-uuid"] {
         assert!(store.get_domain(missing).await?.is_none());
     }
-    let orphan = DomainRecord {
-        id: MISSING.to_string(),
-        project_id: "33333333-3333-4333-8333-333333333333".to_string(),
-        domain: String::new(),
-        verification_token: "orphan".to_string(),
-        is_verified: false,
-    };
-    assert!(matches!(
-        store.upsert_domain(orphan).await,
-        Err(DomainError::BadData(m)) if m == REFERS_TO_NOTHING_MESSAGE
-    ));
 
     for (challenge, created, deleted) in [
         ("first.thumbprint", "2026-01-01T00:00:00Z", false),
@@ -803,16 +784,16 @@ async fn a_database_that_cannot_be_reached_is_said_so(pool: &PgPool) -> TestResu
             .map(|_| ())
     ));
     assert!(unavailable(store.get_domain(APEX).await.map(|_| ())));
+    let domain = DomainRecord {
+        id: APEX.to_string(),
+        project_id: PROJECT.to_string(),
+        domain: "acme.test".to_string(),
+        verification_token: "token".to_string(),
+        is_verified: false,
+    };
+    let root = InteractionProps::root();
     assert!(unavailable(
-        store
-            .upsert_domain(DomainRecord {
-                id: APEX.to_string(),
-                project_id: PROJECT.to_string(),
-                domain: "acme.test".to_string(),
-                verification_token: "token".to_string(),
-                is_verified: true,
-            })
-            .await
+        store.mark_domain_verified(&domain, &root).await.map(|_| ())
     ));
     assert!(unavailable(
         store.get_acme_challenge("acme-token").await.map(|_| ())

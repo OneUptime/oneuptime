@@ -27,13 +27,15 @@ pub use users::{
     SIGN_IN_SETTINGS_CLEARED_REASON,
 };
 
+use crate::shown_image_access::build_pg_service;
 use crate::state::GitHubConnectStateRecord;
 use crate::DomainError;
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{AccessChangeAnnouncer, AuditEmitter, PgService, RehashOnUse};
+use ou_db_pg::{find_table, AccessChangeAnnouncer, AuditEmitter, DbError, PgService, RehashOnUse};
+use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -228,9 +230,10 @@ impl PgCoreStore {
         self
     }
 
-    /// This store, telling through `records`, the server's own, who follows a
-    /// monitor it puts in another status or a repository the GitHub App
-    /// changes, as every other write of a record tells them.
+    /// This store, writing through `records`, the server's own, what the GitHub
+    /// App changes and that a domain was verified, and telling through them who
+    /// follows a monitor it puts in another status, as every other write of a
+    /// record tells them.
     #[must_use]
     pub fn with_records(mut self, records: Arc<PgService>) -> Self {
         self.records = Some(records);
@@ -256,6 +259,29 @@ impl PgCoreStore {
     pub const fn pool(&self) -> &PgPool {
         &self.pool
     }
+
+    /// The server's records; without them, as in a test, the same tables and nothing that
+    /// follows a write.
+    fn written_through(&self) -> Arc<PgService> {
+        self.records.clone().unwrap_or_else(|| {
+            Arc::new(build_pg_service(
+                self.pool(),
+                self.encryption_secret.as_deref().unwrap_or_default(),
+                self.previous_encryption_secret.as_deref(),
+                false,
+            ))
+        })
+    }
+}
+
+fn table(name: &str) -> Result<&'static PgTableDescriptor, DomainError> {
+    find_table(name).ok_or_else(|| DomainError::Internal(format!("There is no table {name}.")))
+}
+
+/// A write through the server's records that failed, as the caller hears of it.
+fn not_written(error: DbError) -> DomainError {
+    tracing::warn!(%error, "ou-domain-core could not write a record");
+    DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
 }
 
 /// The UUID `text` names; `None` when it names none, as no row's ID can be.

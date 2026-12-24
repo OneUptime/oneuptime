@@ -16,8 +16,8 @@
 //! that started it.
 
 use super::{
-    failed, flag, id_of, nonempty, required_id, text, uuid_text, PgCoreStore,
-    GITHUB_CONNECT_STATE_KEY_PREFIX, STORE_UNAVAILABLE_MESSAGE, SYSTEM_ACTOR,
+    failed, flag, id_of, nonempty, not_written, required_id, table, text, uuid_text, PgCoreStore,
+    GITHUB_CONNECT_STATE_KEY_PREFIX, STORE_UNAVAILABLE_MESSAGE,
 };
 use crate::shown_image_access;
 use crate::state::{
@@ -30,7 +30,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_config::each_once;
 use ou_db_pg::{list_order_spec, InteractionProps, CUSTOM_FIELD_RECORD_KINDS};
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::time::Duration;
@@ -133,19 +133,6 @@ const COUNT_VALUES: &str = r#"SELECT "held"."value" AS "value", COUNT(*)::int AS
   GROUP BY "held"."value"
   ORDER BY COUNT(*) DESC, "held"."value" ASC
   LIMIT $3"#;
-
-/// A project's domain written as given, a new one with Node's slug; nothing
-/// when nothing changed.
-const UPSERT_DOMAIN: &str = r#"
-    INSERT INTO "Domain" AS d ("_id", "projectId", "domain", "domainVerificationText",
-      "isVerified", "slug", "createdByActorType", "version", "createdAt", "updatedAt")
-    VALUES ($1, $2, $3, $4, $5, $6, $7, 1, now(), now())
-    ON CONFLICT ("_id") DO UPDATE SET "domain" = EXCLUDED."domain",
-      "domainVerificationText" = EXCLUDED."domainVerificationText",
-      "isVerified" = EXCLUDED."isVerified", "version" = d."version" + 1, "updatedAt" = now()
-    WHERE (d."domain", d."domainVerificationText", d."isVerified")
-      IS DISTINCT FROM (EXCLUDED."domain", EXCLUDED."domainVerificationText",
-      EXCLUDED."isVerified")"#;
 
 /// `text` as Node's `ObjectID.isValidUUID` takes an ID a value holds: the
 /// hyphenated form only, trimmed and lowercased.
@@ -525,22 +512,26 @@ impl SettingsStore for PgCoreStore {
         .map_err(failed)
     }
 
-    async fn upsert_domain(&self, domain: DomainRecord) -> Result<(), DomainError> {
-        sqlx::query(UPSERT_DOMAIN)
-            .bind(required_id(&domain.id)?)
-            .bind(required_id(&domain.project_id)?)
-            .bind(&domain.domain)
-            .bind(&domain.verification_token)
-            .bind(domain.is_verified)
-            .bind(ou_db_pg::Slug::get_slug(
-                nonempty(domain.domain.trim()).unwrap_or("domain"),
-                Some(100),
-            ))
-            .bind(SYSTEM_ACTOR)
-            .execute(self.pool())
-            .await
-            .map_err(failed)?;
-        Ok(())
+    /// As OneUptime, in the caller's name: their right to verify it was checked, and an update of
+    /// their own would look its record up again.
+    async fn mark_domain_verified(
+        &self,
+        looked_up: &DomainRecord,
+        caller: &InteractionProps,
+    ) -> Result<bool, DomainError> {
+        let as_looked_up = Map::from_iter([
+            ("_id".to_string(), json!(required_id(&looked_up.id)?)),
+            ("domain".to_string(), json!(looked_up.domain)),
+            (
+                "domainVerificationText".to_string(),
+                json!(looked_up.verification_token),
+            ),
+        ]);
+        let verified = Map::from_iter([("isVerified".to_string(), json!(true))]);
+        let (domains, props) = (table("Domain")?, caller.on_behalf_of());
+        let service = self.written_through();
+        let written = service.update_one_by(domains, as_looked_up, verified, &props);
+        Ok(written.await.map_err(not_written)? > 0)
     }
 
     async fn get_acme_challenge(

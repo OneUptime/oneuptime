@@ -168,12 +168,19 @@ impl SettingsStore for InMemoryCoreStore {
             .cloned())
     }
 
-    async fn upsert_domain(&self, domain: DomainRecord) -> Result<(), DomainError> {
-        self.inner
-            .write()
-            .domains
-            .insert(domain.id.to_ascii_lowercase(), domain);
-        Ok(())
+    async fn mark_domain_verified(
+        &self,
+        looked_up: &DomainRecord,
+        _caller: &InteractionProps,
+    ) -> Result<bool, DomainError> {
+        let mut inner = self.inner.write();
+        let Some(kept) = inner.domains.get_mut(&looked_up.id.to_ascii_lowercase()) else {
+            return Ok(false);
+        };
+        let is_as_looked_up = kept.domain == looked_up.domain
+            && kept.verification_token == looked_up.verification_token;
+        kept.is_verified |= is_as_looked_up;
+        Ok(is_as_looked_up)
     }
 
     async fn get_acme_challenge(
