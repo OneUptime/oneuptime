@@ -134,7 +134,15 @@ impl ProjectLlm for ScriptedProjectLlm {
             AI_INVESTIGATION_TLDR_FEATURE => (TLDR.to_string(), None),
             AI_CONFIDENCE_CLASSIFICATION_FEATURE => (self.verdict.to_string(), None),
             _ => {
-                let next = self.script.lock().pop_front().unwrap_or(Reply::Report);
+                let next = {
+                    let mut script = self.script.lock();
+                    // Offered no tools, it goes on to its report.
+                    while request.tools.is_none() && matches!(script.front(), Some(Reply::Tool(..)))
+                    {
+                        script.pop_front();
+                    }
+                    script.pop_front().unwrap_or(Reply::Report)
+                };
                 if matches!(next, Reply::LoseTheRun) {
                     sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Queued' WHERE "_id" = $1"#)
                         .bind(request.ai_run_id)
@@ -289,6 +297,46 @@ impl Fixture {
         .fetch_all(&self.pool)
         .await?)
     }
+}
+
+/// `#16996`: a model that asks for the same rows again and again is told so, then has to report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_investigation_that_goes_in_circles_ends_within_seven_model_calls() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool).await?;
+    let llm = ScriptedProjectLlm::new(&f.pool, vec![Reply::Tool("query_incidents", json!({})); 20]);
+    f.investigate(&llm).await?;
+
+    let calls = llm.calls_of(AI_INCIDENT_INVESTIGATION_FEATURE);
+    assert_eq!(calls.len(), 7);
+    let told = |call: usize| {
+        calls[call]
+            .messages
+            .last()
+            .map(|last| last.content.as_str())
+            .unwrap_or_default()
+    };
+    assert!(
+        told(4).starts_with("Your last 3 rounds of tool calls returned only results"),
+        "{}",
+        told(4)
+    );
+    assert!(calls[5].tools.is_some() && calls[6].tools.is_none());
+    assert!(
+        told(6).contains("this run is going in circles. Answer now"),
+        "{}",
+        told(6)
+    );
+    let posted = f.posted().await?;
+    assert_eq!(posted.len(), 1);
+    assert!(
+        posted[0].contains(
+            "_This run stopped early: it kept repeating calls that showed it nothing new._"
+        ),
+        "{}",
+        posted[0]
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

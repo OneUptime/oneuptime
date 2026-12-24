@@ -128,11 +128,16 @@ impl ProjectLlm for ScriptedModel {
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
         self.asked.lock().push(request.clone());
-        let answer = self
-            .answers
-            .lock()
-            .pop_front()
-            .unwrap_or_else(|| Answer::Text("SelectedRunbook: none".to_string()));
+        let answer = {
+            let mut answers = self.answers.lock();
+            // Offered no tools, it goes on to what it writes.
+            while request.tools.is_none() && matches!(answers.front(), Some(Answer::Tool(..))) {
+                answers.pop_front();
+            }
+            answers
+                .pop_front()
+                .unwrap_or_else(|| Answer::Text("SelectedRunbook: none".to_string()))
+        };
         let (content, tool_calls) = match answer {
             Answer::Text(text) => (text, None),
             Answer::Tool(name, arguments) => (
@@ -957,5 +962,36 @@ async fn a_rule_without_an_llm_provider_or_runbooks_starts_no_pick() -> TestResu
         .fetch_one(&world.pool)
         .await?;
     assert_eq!(made, 0);
+    Ok(())
+}
+
+/// `#16996`: a model that asks for the same rows again and again is told so, then has to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fix_that_goes_in_circles_is_proposed_within_seven_model_calls() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.llm_provider().await?;
+    let restart = world
+        .described_runbook("Restart checkout", "Rolls the checkout pods.", true)
+        .await?;
+    world
+        .picking_rule("Fix checkout", "Suggest", &[restart])
+        .await?;
+    evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
+    let fix_id = world.only_fix().await?;
+    let mut answers = vec![Answer::Tool("query_incidents", json!({})); 20];
+    answers.push(picks(restart));
+    let model = ScriptedModel::answering(answers);
+    world.work(world.run_of(fix_id).await?, &model).await?;
+
+    assert_eq!(model.times_asked(), 7);
+    let fix = world.fix(fix_id).await?;
+    assert_eq!(fix["runbookId"], json!(restart.to_string()));
+    let rationale = fix["rationaleMarkdown"].as_str().unwrap_or_default();
+    assert!(
+        rationale.contains(
+            "This run stopped early: it kept repeating calls that showed it nothing new."
+        ),
+        "{rationale}"
+    );
     Ok(())
 }

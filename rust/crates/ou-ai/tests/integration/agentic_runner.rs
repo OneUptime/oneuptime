@@ -5,11 +5,13 @@
 //! refusals in Node's words, redaction, and the structured-output repair loop.
 
 use async_trait::async_trait;
+use ou_ai::tool_frame::frame;
 use ou_ai::*;
 use ou_runtime::app_metrics::automation::{AI_TOOL_CALL_COUNT, AI_TOOL_CALL_DURATION};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -543,6 +545,75 @@ async fn a_step_going_in_circles_is_nudged_then_wraps_up() -> TestResult {
         AIAgentRunLimits::default().wrap_up_instruction(AIRunStopReason::Loop)
     );
     assert!(asked[5].tools.is_some() && asked[6].tools.is_none());
+    Ok(())
+}
+
+/// A tool that answers under a new citation each time, as every run's tools do: how far a rollout
+/// is, which stands still or moves on.
+#[derive(Debug, Default)]
+struct Rollout {
+    moves_on: bool,
+    reads: AtomicUsize,
+}
+
+#[async_trait]
+impl ObservabilityToolExecutor for Rollout {
+    async fn execute_observability_tool(
+        &self,
+        _project_id: &str,
+        _tool_name: &str,
+        _arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        let ready = if self.moves_on { read } else { 0 };
+        Ok(ToolExecutionOutcome {
+            success: true,
+            text: frame(
+                &format!("C{read}"),
+                1,
+                &format!("{ready} of 20 pods are ready"),
+            ),
+            row_count: Some(1),
+            error_message: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_step_that_reads_the_same_again_is_stopped_and_one_that_watches_a_rollout_is_not(
+) -> TestResult {
+    for (moves_on, stopped, model_calls) in
+        [(false, Some(AIRunStopReason::Loop), 7), (true, None, 13)]
+    {
+        let script = Arc::new(Script::default());
+        for _ in 0..12 {
+            script
+                .replies
+                .lock()
+                .push_back(calling("search_logs", json!({"q": "ready"}), None));
+        }
+        script
+            .replies
+            .lock()
+            .push_back(answer("All pods are ready."));
+        let run = AgenticStepRunner::new(
+            Arc::clone(&script) as Arc<dyn LlmCompletionBackend>,
+            Arc::new(Rollout {
+                moves_on,
+                ..Rollout::default()
+            }),
+        );
+        let mut request = toolbox_step();
+        request.max_steps = Some(20);
+        let result = run.run(&request).await?;
+        assert_eq!(result.stop_reason, stopped, "moves on: {moves_on}");
+        let asked = script.asked.lock();
+        assert_eq!(asked.len(), model_calls, "moves on: {moves_on}");
+        let nudged = asked
+            .iter()
+            .any(|call| last_message(call).contains("3 rounds"));
+        assert_eq!(nudged, !moves_on);
+    }
     Ok(())
 }
 
