@@ -35,6 +35,9 @@ pub use sla_reminders::*;
 use crate::grouping::EpisodeGroupingKey;
 pub(super) use crate::pg::pg_failed;
 use crate::record_locks::{LockName, LockTimes, RecordLock};
+use crate::rule_entries::{
+    tell_labels_added, tell_owners_added, OwnerSources, RuleOccasion, RulesThatRan,
+};
 use crate::sla::{
     IncidentSlaEngine, IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStart,
     IncidentSlaStatus,
@@ -45,6 +48,7 @@ use crate::state::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{CreateBy, InteractionProps, PgService};
+use ou_model_hooks::resource_rules::{OwnerNotAdded, OwnersAdded};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -75,6 +79,8 @@ pub struct RuleApplication {
     /// What the changes are written with: root, carrying who ran the rule, whose they are in
     /// the audit log; OneUptime's own when `None`.
     pub written_as: Option<InteractionProps>,
+    /// What has the rules run.
+    pub(crate) occasion: RuleOccasion,
 }
 
 impl RuleApplication {

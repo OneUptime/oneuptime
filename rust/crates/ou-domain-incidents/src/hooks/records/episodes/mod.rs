@@ -970,7 +970,7 @@ impl ModelHooks for EpisodeHooks {
                 EpisodeRecord::Alert => RuleRecordKind::AlertEpisode,
             };
             or_logged(
-                apply_label_rules(pool, rule_kind, proj_uuid, rec_uuid).await,
+                apply_label_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
                 0,
                 &format!("Label rules failed in {}.onCreateSuccess", names.service),
             );
@@ -1024,6 +1024,8 @@ impl ModelHooks for EpisodeHooks {
                     &scheduled.immediate_execution_log_ids,
                 )
                 .await;
+                let (kind, did) = (names.triggered_kind, &scheduled.rules_did);
+                tell_on_call_rules(pool, ctx.service, kind, (proj_uuid, rec_uuid), did).await;
                 tell_runs_created(
                     run_feed(pool, ctx, &self.feeds, self.cache.as_deref()),
                     &scheduled.execution_log_ids,
@@ -1200,8 +1202,10 @@ impl ModelHooks for EpisodeHooks {
                                 "Failed to re-evaluate waiting on-call runs on episode update"
                             ),
                         }
+                        let record = (proj_uuid, rec_id);
                         if let Err(err) =
-                            apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_id).await
+                            apply_owner_rules_again(pool, ctx.service, rule_kind, record, None)
+                                .await
                         {
                             tracing::error!(
                                 episode_id = %rec_id,

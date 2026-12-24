@@ -146,6 +146,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             ) {
                 if let Err(err) = apply_label_rules(
                     pool,
+                    ctx.service,
                     RuleRecordKind::ScheduledMaintenance,
                     proj_uuid,
                     ev_uuid,
@@ -328,12 +329,12 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 Uuid::parse_str(&id),
             ) {
                 if affects_rules {
-                    if let Err(err) = apply_owner_rules(
+                    if let Err(err) = apply_owner_rules_again(
                         pool,
                         ctx.service,
                         RuleRecordKind::ScheduledMaintenance,
-                        proj_uuid,
-                        ev_uuid,
+                        (proj_uuid, ev_uuid),
+                        None,
                     )
                     .await
                     {
