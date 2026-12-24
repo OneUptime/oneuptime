@@ -1,10 +1,11 @@
 //! Provisioning and lifecycle for Admin Dashboard > Settings > Monitor This OneUptime
 //! (#12833, matching Node's `SelfMonitoringSetup.ts` & `SelfMonitoringAlertRules.ts`).
 
-use std::time::{Duration, Instant};
+use std::future::Future;
+use std::time::Duration;
 
 use chrono::Utc;
-use ou_cache::{DistributedLock, LockLease, ValkeyCacheBackend};
+use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_model_hooks::dashboard::template_view_config;
 use serde_json::{json, Map, Value};
@@ -31,11 +32,12 @@ pub const SELF_MONITORING_ON_CLOUD_MESSAGE: &str =
 pub const SELF_MONITORING_BUSY_MESSAGE: &str =
     "Monitor This OneUptime is being turned on or off by another master admin right now. Try again in a minute.";
 
-/// Distributed lock key in Valkey (`self-monitoring:setup`).
-pub const SELF_MONITORING_LOCK_KEY: &str = "self-monitoring:setup";
-const LOCK_TTL: Duration = Duration::from_secs(120);
-const LOCK_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
-const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(75);
+/// What only one change of the setup at a time holds (Node's `LOCK_NAMESPACE` and `LOCK_KEY`).
+const LOCK_NAMESPACE: &str = "self-monitoring";
+const LOCK_KEY: &str = "setup";
+/// Making a project and its monitors takes seconds; a lock never given back runs out.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(120);
+const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Audit sentence templates matching Node's `SELF_MONITORING_AUDIT_WORDS`.
 const AUDIT_TURNED_ON_TEMPLATE: &str = "Master admin {{userId}} turned on Monitor This OneUptime: OneUptime's own services send their metrics, traces and logs (INFO and above) to project {{projectId}} within a minute.";
@@ -122,49 +124,40 @@ const STARTER_ALERT_RULES: &[StarterAlertRule] = &[
     },
 ];
 
-struct HeldSetupLock<'a> {
-    valkey: &'a ValkeyCacheBackend,
-    lease: LockLease,
-}
-
-async fn acquire_setup_lock(
+/// Runs `change` while nobody else changes the setup, so nothing is made twice (`whileHeld`).
+async fn while_held(
     state: &AdminState,
-    timeout: Duration,
-) -> Result<Option<HeldSetupLock<'_>>, SelfMonitoringError> {
-    let Some(valkey) = state.cache_backend().and_then(|c| c.as_valkey()) else {
-        return Ok(None);
+    change: impl Future<Output = Result<(), SelfMonitoringError>>,
+) -> Result<(), SelfMonitoringError> {
+    let locks = Semaphore::from_backend(state.cache_backend().and_then(|cache| cache.as_valkey()));
+    let request = LockRequest {
+        lock_timeout: Some(LOCK_TIMEOUT),
+        acquire_timeout: Some(LOCK_WAIT),
+        ..LockRequest::new(LOCK_NAMESPACE, LOCK_KEY)
     };
-    let deadline = Instant::now() + timeout;
-    loop {
-        match valkey.acquire(SELF_MONITORING_LOCK_KEY, LOCK_TTL).await {
-            Ok(Some(lease)) => return Ok(Some(HeldSetupLock { valkey, lease })),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    return Err(SelfMonitoringError::BadData(
-                        SELF_MONITORING_BUSY_MESSAGE.to_string(),
-                    ));
-                }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                tokio::time::sleep(LOCK_RETRY_INTERVAL.min(remaining)).await;
-            }
-            Err(err) => {
-                // Valkey unreachable: proceed without lock rather than blocking setup (matching Node).
-                tracing::warn!(
-                    error = %err,
-                    "Monitor This OneUptime: could not acquire setup lock, proceeding without it."
-                );
-                return Ok(None);
-            }
+    let lock: Option<HeldLock> = match locks.lock(request).await {
+        Ok(lock) => Some(lock),
+        Err(error) if error.is_timeout() => {
+            return Err(SelfMonitoringError::BadData(
+                SELF_MONITORING_BUSY_MESSAGE.to_string(),
+            ))
+        }
+        // Valkey unreachable: set up without the lock rather than not at all.
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "Monitor This OneUptime: could not take the lock on its setup, so it is set up without it."
+            );
+            None
+        }
+    };
+    let changed = change.await;
+    if let Some(lock) = lock {
+        if let Err(error) = locks.release(&lock).await {
+            tracing::debug!(%error, "Monitor This OneUptime: the lock on its setup runs out by itself");
         }
     }
-}
-
-async fn release_setup_lock(lock: Option<HeldSetupLock<'_>>) {
-    if let Some(held) = lock {
-        if let Err(err) = held.valkey.release(&held.lease).await {
-            tracing::debug!(error = %err, "failed to release self-monitoring setup lock");
-        }
-    }
+    changed
 }
 
 fn settings_to_json(settings: &StoredSelfMonitoringSettings) -> Value {
@@ -847,10 +840,7 @@ pub(super) async fn turn_on(
         ));
     }
 
-    let lock = acquire_setup_lock(state, LOCK_ACQUIRE_TIMEOUT).await?;
-    let result = turn_on_locked(state, pool, user_id).await;
-    release_setup_lock(lock).await;
-    result
+    while_held(state, turn_on_locked(state, pool, user_id)).await
 }
 
 async fn turn_on_locked(
@@ -951,10 +941,7 @@ pub(super) async fn turn_off(
     pool: &PgPool,
     user_id: Option<&str>,
 ) -> Result<(), SelfMonitoringError> {
-    let lock = acquire_setup_lock(state, LOCK_ACQUIRE_TIMEOUT).await?;
-    let result = turn_off_locked(pool, user_id).await;
-    release_setup_lock(lock).await;
-    result
+    while_held(state, turn_off_locked(pool, user_id)).await
 }
 
 async fn turn_off_locked(pool: &PgPool, user_id: Option<&str>) -> Result<(), SelfMonitoringError> {

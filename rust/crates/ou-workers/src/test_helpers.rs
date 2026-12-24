@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use axum::Router;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheError, LocalCacheBackend};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_db_pg::{find_column, find_table, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -207,6 +207,17 @@ pub(crate) fn unreachable_ch_client() -> Result<ClickHouseClient, ClickHouseErro
     let mut cfg = ClickHouseConfig::new("http://127.0.0.1:1");
     cfg.request_timeout = Duration::from_millis(250);
     ClickHouseClient::new(cfg)
+}
+
+/// The server has been up for a while: the jobs that look for what went silent ran a minute ago
+/// too. In the first minutes after a downtime they call nothing offline.
+pub(crate) async fn has_been_up(deps: &ExecutorDeps) -> Result<(), CacheError> {
+    for job in ["probe-connection-status", "runner-connection-status"] {
+        let ran = format!("{job}-ticked-recently");
+        let minute = Duration::from_secs(60);
+        deps.cache.set(&ran, "1".to_string(), minute).await?;
+    }
+    Ok(())
 }
 
 /// Builds an [`ExecutorDeps`] backed by `pool`, a fresh `PgService`, and an in-memory cache.
