@@ -50,10 +50,9 @@ pub(super) use axum::http::{header, StatusCode};
 pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::routing::get;
 pub(super) use axum::{Json, Router};
-pub(super) use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
+pub(super) use chrono::{Datelike, TimeZone, Timelike, Utc};
 pub(super) use ou_db_ch::{
-    format_clickhouse_datetime64, parse_datetime_str, ChParamType, ClickHouseError, ParamOptions,
-    QuerySettings, Statement,
+    parse_datetime_str, ClickHouseError, ParamOptions, QuerySettings, Statement,
 };
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use std::collections::{BTreeMap, BTreeSet};

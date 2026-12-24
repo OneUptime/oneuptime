@@ -53,6 +53,17 @@ impl From<ClickHouseError> for PromEvalError {
     }
 }
 
+/// The most samples a query may read or answer.
+pub(in crate::promql_loki) const MAX_SAMPLES: usize = 5_000_000;
+
+pub(in crate::promql_loki) fn too_many_samples() -> PromEvalError {
+    PromEvalError::Execution(
+        "The query needs more than 5,000,000 samples. Shorten the time range, add label \
+         matchers, or use a larger step."
+            .to_string(),
+    )
+}
+
 /// Typed PromQL evaluation value preserving Prometheus `resultType` (`scalar` / `vector` / `matrix`).
 #[derive(Debug, Clone)]
 pub(in crate::promql_loki) enum EvalValue {
