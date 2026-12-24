@@ -300,6 +300,54 @@ async fn an_off_hours_schedule_reads_its_hours_one_way() -> TestResult {
     Ok(())
 }
 
+/// A time written alone is checked with the other one that the schedule keeps: hours that begin
+/// when they end would stop nothing (#20684).
+#[tokio::test]
+async fn an_off_hours_schedule_never_starts_and_stops_at_the_same_time() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = seeded(&pool).await?;
+    let schedules = table("CloudOffHoursSchedule")?;
+    let schedule = json!({"name": "Days", "tagKey": "env", "tagValue": "dev"});
+    let days = create(&service, schedules, of_project(schedule)).await?;
+    let schedule = json!({
+        "name": "Mornings", "tagKey": "env", "tagValue": "test",
+        "startTime": "05:00", "stopTime": "12:00",
+    });
+    create(&service, schedules, of_project(schedule)).await?;
+
+    let both = json!({ "projectId": PROJECT });
+    for (changed, edit) in [
+        (by_id(days), json!({"startTime": "19:00"})),
+        (by_id(days), json!({"stopTime": " 08:00 "})),
+        (both, json!({"stopTime": "05:00"})),
+    ] {
+        assert_eq!(
+            update_refusal(&service, schedules, changed, edit).await?,
+            "Resources must stop at a different time than they start."
+        );
+    }
+
+    let hours = || {
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT "startTime" || ' to ' || "stopTime" FROM "CloudOffHoursSchedule"
+               ORDER BY "name""#,
+        )
+        .fetch_all(&pool)
+    };
+    assert_eq!(hours().await?, ["08:00 to 19:00", "05:00 to 12:00"]);
+    for (edit, saved) in [
+        (json!({"stopTime": "08:30"}), "08:00 to 08:30"),
+        (
+            json!({"startTime": "08:30", "stopTime": "08:00"}),
+            "08:30 to 08:00",
+        ),
+    ] {
+        update(&service, schedules, by_id(days), edit).await?;
+        assert_eq!(hours().await?, [saved, "05:00 to 12:00"]);
+    }
+    Ok(())
+}
+
 /// A schedule that is switched on, or picks others from then on, has no last run, so that its
 /// next run is its first. Any other change leaves it one, and so does a save of what stands there.
 #[tokio::test]

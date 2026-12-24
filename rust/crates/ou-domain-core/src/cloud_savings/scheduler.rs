@@ -14,13 +14,14 @@
 //! has no last run from then on (`CloudOffHoursScheduleHooks`): its next run is its first.
 
 use super::environment::{self, HoldReason};
-use super::hours::{is_within_working_hours, next_change, OffHours, DEFAULT_TIMEZONE};
+use super::hours::{is_within_working_hours, next_change, OffHours};
 use super::runner::{
     clamp_text, is_kind_allowed, savings_access, Engine, LONG_TEXT, ORIGIN_SCHEDULE, SHORT_TEXT,
     STATUS_APPLIED, STATUS_APPLYING, STATUS_EXPIRED, STATUS_FAILED, STEP_LEASE,
 };
 use super::target::{read_resource_target, Target, AWS, AZURE, GCP};
 use chrono::{DateTime, Datelike, TimeZone, Utc};
+use ou_model_hooks::off_hours::DEFAULT_TIMEZONE;
 use ou_workers::execution::JobDeadline;
 use serde::Serialize;
 use serde_json::{json, Map, Value};

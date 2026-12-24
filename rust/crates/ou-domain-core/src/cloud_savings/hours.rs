@@ -8,14 +8,12 @@
 //! belongs to the day it starts on.
 
 use chrono::{DateTime, Datelike, Days, LocalResult, NaiveDate, TimeZone, Timelike, Utc};
-use ou_tz::{Tz, TZ_VARIANTS};
+use ou_model_hooks::off_hours::{read_clock, read_timezone};
+use ou_tz::Tz;
 use serde_json::Value;
 
-/// The zone a schedule's hours are read in when it names none.
-pub const DEFAULT_TIMEZONE: &str = "UTC";
-
 /// The days resources run on when a schedule names none: Monday to Friday (`0` is Sunday).
-pub const DEFAULT_WORKING_DAYS: [u32; 5] = [1, 2, 3, 4, 5];
+const DEFAULT_WORKING_DAYS: [u32; 5] = [1, 2, 3, 4, 5];
 
 /// A schedule's hours, as its row holds them.
 #[derive(Debug, Clone, Copy)]
@@ -30,21 +28,8 @@ pub struct OffHours<'a> {
     pub stop_time: &'a str,
 }
 
-/// `"08:00"` as minutes after midnight, or `None` when it is not one (Node's
-/// `readCloudOffHoursClock`: `^([01]\d|2[0-3]):([0-5]\d)$` after trimming).
-pub fn read_clock(value: &str) -> Option<u32> {
-    let bytes = value.trim().as_bytes();
-    if bytes.len() != 5 || bytes[2] != b':' {
-        return None;
-    }
-    let digit = |b: u8| -> Option<u32> { b.is_ascii_digit().then(|| u32::from(b - b'0')) };
-    let hours = digit(bytes[0])? * 10 + digit(bytes[1])?;
-    let minutes = digit(bytes[3])? * 10 + digit(bytes[4])?;
-    (hours <= 23 && minutes <= 59).then_some(hours * 60 + minutes)
-}
-
 /// A day's number as Node's `DayOfWeekUtil` gives it: `0` for Sunday to `6` for Saturday.
-pub fn day_number(name: &str) -> Option<u32> {
+fn day_number(name: &str) -> Option<u32> {
     match name {
         "Sunday" => Some(0),
         "Monday" => Some(1),
@@ -58,7 +43,7 @@ pub fn day_number(name: &str) -> Option<u32> {
 }
 
 /// The days a schedule's resources run on: the ones it names, else Monday to Friday.
-pub fn read_days(value: Option<&Value>) -> Vec<u32> {
+fn read_days(value: Option<&Value>) -> Vec<u32> {
     let days: Vec<u32> = value
         .and_then(Value::as_array)
         .map(|items| {
@@ -74,20 +59,6 @@ pub fn read_days(value: Option<&Value>) -> Vec<u32> {
     } else {
         days
     }
-}
-
-/// The zone a schedule names, as moment-timezone knows it (case aside), or `None`.
-pub fn read_timezone(value: &str) -> Option<Tz> {
-    let name = value.trim();
-    if name.is_empty() {
-        return None;
-    }
-    name.parse::<Tz>().ok().or_else(|| {
-        TZ_VARIANTS
-            .iter()
-            .copied()
-            .find(|tz| tz.name().eq_ignore_ascii_case(name))
-    })
 }
 
 /// The hours as the clock reads them: start, stop and zone, or `None` for hours that do
@@ -188,16 +159,6 @@ mod tests {
     }
 
     #[test]
-    fn clock_reads_only_24_hour_times() {
-        assert_eq!(read_clock("08:00"), Some(480));
-        assert_eq!(read_clock(" 23:59 "), Some(1439));
-        assert_eq!(read_clock("24:00"), None);
-        assert_eq!(read_clock("8:00"), None);
-        assert_eq!(read_clock("08:60"), None);
-        assert_eq!(read_clock(""), None);
-    }
-
-    #[test]
     fn days_default_to_the_working_week() {
         assert_eq!(read_days(None), vec![1, 2, 3, 4, 5]);
         assert_eq!(read_days(Some(&json!(["Saturday", "nope"]))), vec![6]);
@@ -265,16 +226,6 @@ mod tests {
             stop_time: "08:00",
         };
         assert!(is_within_working_hours(&same, utc("2026-12-19T23:00:00Z")));
-    }
-
-    #[test]
-    fn timezone_is_matched_without_case() {
-        assert_eq!(
-            read_timezone("europe/berlin").map(Tz::name),
-            Some("Europe/Berlin")
-        );
-        assert_eq!(read_timezone(" UTC "), Some(ou_tz::UTC));
-        assert_eq!(read_timezone("Mars/Base"), None);
     }
 
     #[test]
