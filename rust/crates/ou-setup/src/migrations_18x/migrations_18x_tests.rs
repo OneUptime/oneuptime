@@ -1163,6 +1163,8 @@ async fn postgres_18x_edge_cases_and_refusal_paths() -> TestResult {
         });
         let read = read_stored_hours(&raw, Some("UTC"));
         assert!(read.is_some());
+        // A zone the API took in lower case is read as well.
+        assert!(read_stored_hours(&raw, Some("europe/paris")).is_some());
         if let Some(r) = read {
             let _ = describe_windows(&r.repair, StoredWindowState::MovedOntoItsDays);
             let _ = describe_windows(&r.repair, StoredWindowState::DaysFilledIn);

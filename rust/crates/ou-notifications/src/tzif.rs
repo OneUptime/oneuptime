@@ -7,7 +7,7 @@
 use chrono::{DateTime, NaiveDateTime, Offset, TimeZone, Utc};
 use ou_tz::Tz;
 
-/// The zone `timezone` names: an IANA zone by its exact name, padding aside, or `"Z"`,
+/// The zone `timezone` names: an IANA zone by its name, in any case, padding aside, or `"Z"`,
 /// read as UTC.
 fn zone(timezone: &str) -> Option<Tz> {
     match timezone.trim() {

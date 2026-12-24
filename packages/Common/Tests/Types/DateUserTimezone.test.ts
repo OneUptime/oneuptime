@@ -411,6 +411,33 @@ describe("OneUptimeDate user timezone", () => {
     });
   });
 
+  describe("isKnownTimezone", () => {
+    it("knows a zone in any case, padded, and by a name it had once", () => {
+      for (const name of [
+        NY,
+        "america/new_york",
+        " Europe/Paris ",
+        "US/Pacific",
+        "US/Pacific-New",
+        "UTC",
+      ]) {
+        expect([name, OneUptimeDate.isKnownTimezone(name)]).toEqual([
+          name,
+          true,
+        ]);
+      }
+    });
+
+    it("does not know a zone that is none", () => {
+      for (const name of ["Nope/Zone", "GMT+25", "", " "]) {
+        expect([name, OneUptimeDate.isKnownTimezone(name)]).toEqual([
+          name,
+          false,
+        ]);
+      }
+    });
+  });
+
   describe("schedule-zone wall-clock bridge", () => {
     it("reads the entered wall-clock in the user timezone before anchoring it to the schedule zone", () => {
       OneUptimeDate.setUserTimezone(NY);

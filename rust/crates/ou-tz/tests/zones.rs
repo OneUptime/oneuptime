@@ -67,26 +67,27 @@ fn utc_is_the_zone_named_utc_and_the_default() -> TestResult {
 }
 
 #[test]
-fn a_zone_is_found_by_its_exact_name_as_chrono_tz_found_it() -> TestResult {
-    for name in [
-        "America/New_York",
-        "Asia/Kolkata",
-        "Europe/Berlin",
-        "Pacific/Chatham",
-    ] {
-        assert_eq!(zone(name)?.name(), name);
-        assert_eq!(zone(name)?.to_string(), name);
-        assert_eq!(format!("{:?}", zone(name)?), name);
+fn a_zone_is_found_however_its_name_is_spelled_and_writes_itself_as_the_database_does() -> TestResult
+{
+    for known in TZ_VARIANTS.iter() {
+        let name = known.name();
+        for spelled in [
+            name.to_string(),
+            name.to_lowercase(),
+            name.to_uppercase(),
+            name.replace('/', "_"),
+            format!(" {name}\n"),
+        ] {
+            assert_eq!(zone(&spelled)?, *known, "{spelled}");
+        }
     }
-    // In another case, padded, or no zone at all, it is not one.
-    for name in [
-        "america/new_york",
-        "AMERICA/NEW_YORK",
-        " UTC",
-        "utc",
-        "",
-        "Mars/Olympus_Mons",
-    ] {
+    let new_york = zone("america/new_york")?;
+    assert_eq!(new_york.name(), "America/New_York");
+    assert_eq!(new_york.to_string(), "America/New_York");
+    assert_eq!(format!("{new_york:?}"), "America/New_York");
+    // A name of the past, which the Dashboard offered.
+    assert_eq!(zone("US/Pacific-New")?, zone("America/Los_Angeles")?);
+    for name in ["", "Nope/Zone", "Mars/Olympus_Mons"] {
         let error = name
             .parse::<Tz>()
             .err()
