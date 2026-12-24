@@ -16,6 +16,9 @@ use ou_i18n::dates::{write_digits, write_month, DateShape};
 use ou_i18n::figures::{write_duration, write_percent};
 use ou_i18n::ServerTranslator;
 use ou_kubernetes::js_builtins::to_fixed;
+use ou_model_hooks::report_schedule::{
+    known_zone, occurrence, occurrence_index_after, read_stored_recurring, IntervalType, Recurring,
+};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
@@ -25,6 +28,12 @@ use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// How often a report goes out when its page does not say: what saving the page fills in.
+const EVERY_MONTH: Recurring = Recurring {
+    interval_type: IntervalType::Month,
+    interval_count: 1.0,
+};
 
 /// Computes the earliest reminder time strictly after `now` from `starts_at` minus
 /// each `Recurring` interval entry (`sendSubscriberNotificationsOnBeforeTheEvent`).
@@ -226,62 +235,33 @@ pub(super) fn parse_recurring_spec(interval_json: Option<&Value>) -> (&str, i64)
     (interval_type, count)
 }
 
-/// Computes the next calendar-aware, DST-preserving report send time strictly
-/// after `now` in `tz_name` (matching Node's `Recurring.getNextDateAfter`).
-pub fn compute_next_report_date(
-    current: DateTime<Utc>,
-    interval_json: Option<&Value>,
-    tz_name: Option<&str>,
+/// When a page's next report goes out, once the one due at `due` is sent: the first date of its
+/// schedule after `now`, counted from its first report as saving the page counts it, or from
+/// `due` when the page names none.
+///
+/// An earlier version counted from the date before, so a report for the 31st went out on the 28th
+/// from March on. Such a date stands for the date of the schedule it comes shortly before: after
+/// March 28 the next is April 30, and not March 31.
+pub(super) fn next_report_date(
+    first_report: Option<DateTime<Utc>>,
+    interval: Option<&Value>,
+    timezone: Option<&str>,
+    due: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> DateTime<Utc> {
-    let tz: Tz = tz_name
-        .and_then(|s| s.trim().parse::<Tz>().ok())
-        .unwrap_or(ou_tz::UTC);
-    let (interval_type, count) = parse_recurring_spec(interval_json);
-
-    let anchor = current.with_timezone(&tz);
-    let now_tz = now.with_timezone(&tz);
-    if anchor > now_tz {
-        return anchor.with_timezone(&Utc);
+    let zone = known_zone(timezone.unwrap_or_default());
+    let every = read_stored_recurring(interval).unwrap_or(EVERY_MONTH);
+    let start = first_report.unwrap_or(due);
+    let date = |index: i64| occurrence(start, &every, index, zone);
+    if date(1) <= start {
+        // An interval longer than the calendar: no report follows.
+        return ou_tz::latest();
     }
-
-    for step in 1..=2000i64 {
-        let candidate = match interval_type {
-            "Hour" | "Hours" => ou_tz::later(
-                anchor,
-                ChronoDuration::try_hours(count.saturating_mul(step)),
-            ),
-            "Day" | "Days" => add_calendar_days_tz(anchor, count.saturating_mul(step)),
-            "Week" | "Weeks" => {
-                add_calendar_days_tz(anchor, count.saturating_mul(step).saturating_mul(7))
-            }
-            "Month" | "Months" => add_months_tz(
-                anchor,
-                i32::try_from(count.saturating_mul(step)).unwrap_or(1),
-            ),
-            "Year" | "Years" => add_months_tz(
-                anchor,
-                i32::try_from(count.saturating_mul(step).saturating_mul(12)).unwrap_or(12),
-            ),
-            _ => add_calendar_days_tz(anchor, step.saturating_mul(7)),
-        };
-        if candidate > now_tz {
-            return candidate.with_timezone(&Utc);
-        }
-    }
-    add_calendar_days_tz(now_tz, 7).with_timezone(&Utc)
-}
-
-/// Computes `sendNextReportBy` when a status page enables or reschedules reports
-/// (for use by StatusPage create/update hooks, matching Node's `StatusPageService.ts`).
-pub fn compute_initial_next_report_date(
-    report_start_date_time: Option<DateTime<Utc>>,
-    interval_json: Option<&Value>,
-    tz_name: Option<&str>,
-    now: DateTime<Utc>,
-) -> DateTime<Utc> {
-    let anchor = report_start_date_time.unwrap_or(now);
-    compute_next_report_date(anchor, interval_json, tz_name, now)
+    let next = occurrence_index_after(start, &every, now, zone);
+    let stands_for_next = next > 0
+        && occurrence_index_after(start, &every, due, zone) == next
+        && date(next) - due < due - date(next - 1);
+    date(if stands_for_next { next + 1 } else { next })
 }
 
 pub(super) fn add_months_tz(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
@@ -638,7 +618,7 @@ pub async fn send_status_page_reports(
     }
     let now = Utc::now();
     let rows = sqlx::query(
-        r#"SELECT sp."_id", sp."projectId", sp."sendNextReportBy",
+        r#"SELECT sp."_id", sp."projectId", sp."sendNextReportBy", sp."reportStartDateTime",
                   sp."reportRecurringInterval", sp."reportDataInDays",
                   sp."reportPeriodType", sp."reportTimezone",
                   COALESCE(sp."sendSubscriberNotifications", TRUE) AS "sendSubNotif"
@@ -676,13 +656,20 @@ pub async fn send_status_page_reports(
         let page_id: Uuid = row.try_get("_id").map_err(failed)?;
         let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
         let current_due: DateTime<Utc> = row.try_get("sendNextReportBy").unwrap_or(now);
+        let first_report: Option<DateTime<Utc>> =
+            row.try_get("reportStartDateTime").map_err(failed)?;
         let interval: Option<Value> = row.try_get("reportRecurringInterval").ok().flatten();
         let data_in_days: Option<i32> = row.try_get("reportDataInDays").ok().flatten();
         let period_type: Option<String> = row.try_get("reportPeriodType").ok().flatten();
         let tz_name: Option<String> = row.try_get("reportTimezone").ok().flatten();
         let send_sub_notif: bool = row.try_get("sendSubNotif").unwrap_or(true);
-        let next_due =
-            compute_next_report_date(current_due, interval.as_ref(), tz_name.as_deref(), now);
+        let next_due = next_report_date(
+            first_report,
+            interval.as_ref(),
+            tz_name.as_deref(),
+            current_due,
+            now,
+        );
 
         let updated = sqlx::query(
             r#"UPDATE "StatusPage"
