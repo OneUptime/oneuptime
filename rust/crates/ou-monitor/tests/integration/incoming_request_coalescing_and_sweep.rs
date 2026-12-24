@@ -4,6 +4,7 @@
 //! (#14140, #14207, #14216). What waits for its turn does so on a server without
 //! Valkey as well (#17510).
 
+use crate::silent_servers::look_for_silent_servers;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use fred::interfaces::KeysInterface;
@@ -41,6 +42,7 @@ use ou_monitor::ingest_jobs::{incoming_request_pending_job, jobs, register, Inge
 use ou_monitor::lock_renewal::LockLeaseRenewer;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::records::MonitorRecords;
+use ou_monitor::telemetry_monitor::CheckServerOnlineStatusExecutor;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
@@ -250,6 +252,42 @@ fn heartbeat_steps(minutes: i64) -> Value {
                                         "monitorStatusId": UP
                                     }
                                 }
+                            ]
+                        }
+                    }
+                }
+            }]
+        }
+    })
+}
+
+fn server_steps() -> Value {
+    let criteria = |criteria_id: &str, is_online: &str, status: &str| {
+        json!({
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+                "id": criteria_id,
+                "name": status,
+                "filterCondition": "All",
+                "filters": [{ "checkOn": "Is Online", "filterType": is_online }],
+                "changeMonitorStatus": true,
+                "monitorStatusId": status
+            }
+        })
+    };
+    json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [
+                                criteria(OFFLINE_CRITERIA, "False", DOWN),
+                                criteria(ONLINE_CRITERIA, "True", UP),
                             ]
                         }
                     }
@@ -1292,6 +1330,115 @@ async fn heartbeat_sweep_uses_valkey_arrivals_skip_cache_grace_lock_renewal_and_
         .collect();
     if !del_keys.is_empty() {
         let _: i64 = valkey.client().del(del_keys).await?;
+    }
+    Ok(())
+}
+
+/// The evaluator of a server without Valkey as it starts: it remembers nothing yet.
+fn just_started(
+    pool: &PgPool,
+    domain_state: &Arc<CoreDomainState>,
+) -> Result<(PgMonitorEvaluator, Arc<LocalCacheBackend>), Box<dyn Error>> {
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+    let status = Arc::new(CoreStatusWriter::new(Arc::clone(domain_state)));
+    let evaluator = build_evaluator(
+        pool,
+        status,
+        Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+    )?;
+    Ok((evaluator, cache))
+}
+
+#[tokio::test]
+async fn a_server_that_reported_until_a_restart_is_not_offline_after_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (project, _, _) = seed_project_with_statuses(&pool).await?;
+    let (store, domain_state) = build_domain(&pool);
+
+    for (seconds_ago, status) in [(185, UP), (290, UP), (301, DOWN)] {
+        let (monitor, _) =
+            seed_monitor_with_key(&pool, project, &server_steps(), UP, "secret").await?;
+        sqlx::query(r#"UPDATE "Monitor" SET "monitorType" = 'Server' WHERE "_id" = $1"#)
+            .bind(monitor)
+            .execute(&pool)
+            .await?;
+
+        // Its agent reports every minute, and only the first of these reports is written to its
+        // row.
+        let (before, _) = just_started(&pool, &domain_state)?;
+        let first_report = Utc::now() - ChronoDuration::seconds(seconds_ago);
+        for seconds in [0, 59, 118] {
+            let at = first_report + ChronoDuration::seconds(seconds);
+            let report = json!({
+                "monitorId": monitor.to_string(),
+                "projectId": project.to_string(),
+                "hostname": "web-1",
+                "requestReceivedAt": iso(at),
+            });
+            before.evaluate_server_monitor(&report, None, at).await?;
+        }
+        let written: DateTime<Utc> = sqlx::query_scalar(
+            r#"SELECT "serverMonitorRequestReceivedAt" FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(iso(written), iso(first_report));
+
+        let (after, cache) = just_started(&pool, &domain_state)?;
+        let check = CheckServerOnlineStatusExecutor::new(
+            pool.clone(),
+            after,
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            cache,
+        );
+        look_for_silent_servers(&check, JobDeadline::none()).await?;
+        assert_eq!(status_of(&store, monitor).await?, status, "{seconds_ago} s");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_overdue_heartbeat_is_noticed_right_after_a_restart() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (project, _, _) = seed_project_with_statuses(&pool).await?;
+    let (store, domain_state) = build_domain(&pool);
+    let (evaluator, cache) = just_started(&pool, &domain_state)?;
+    let sweep = CheckHeartbeat::new(
+        pool.clone(),
+        evaluator,
+        Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        cache,
+    )
+    .with_received_at_store(IncomingRequestReceivedAtStore::in_memory())
+    .with_inline_only(true);
+
+    // A request every 10 minutes is expected, and what comes is written every 2 minutes.
+    let now = Utc::now();
+    let mut monitors = Vec::new();
+    for seconds_ago in [721, 719] {
+        let (monitor, _) =
+            seed_monitor_with_key(&pool, project, &heartbeat_steps(10), UP, "secret").await?;
+        let received_at = now - ChronoDuration::seconds(seconds_ago);
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "incomingMonitorRequestAsReceived" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .bind(json!({ "incomingRequestReceivedAt": iso(received_at) }))
+        .execute(&pool)
+        .await?;
+        monitors.push(monitor);
+    }
+    for (seconds, statuses) in [(0, [DOWN, UP]), (2, [DOWN, DOWN])] {
+        sweep
+            .sweep(
+                &sweep_context(JobDeadline::none()),
+                now + ChronoDuration::seconds(seconds),
+            )
+            .await?;
+        for (monitor, status) in monitors.iter().zip(statuses) {
+            assert_eq!(status_of(&store, *monitor).await?, status, "{seconds} s");
+        }
     }
     Ok(())
 }

@@ -508,6 +508,12 @@ impl IncomingRequestReceivedAtStore {
         }
     }
 
+    /// Whether the requests that wait for their turn are lost with the arrivals: they are in the
+    /// same Valkey. A server without one keeps them in PostgreSQL (#17510).
+    pub(crate) fn is_lost_with_waiting_requests(&self) -> bool {
+        matches!(self.backend, ReceivedAtBackend::Valkey(_))
+    }
+
     /// Since when the arrival store has kept every arrival, or `None` when Valkey
     /// cannot say (`getKeepingSince`).
     ///
