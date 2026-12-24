@@ -1006,6 +1006,7 @@
   "{{record}} in {{project}}": "{{record}} في {{project}}",
   "{{record}} in {{project}} is still not resolved": "{{record}} في {{project}} لم يُحل بعد",
   "{{record}} is still not resolved": "{{record}} لم يُحل بعد",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} من {{amount}}، من {{start}} إلى {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} من {{amount}} في {{month}}",
   "{{startDate}} - {{endDate}}": "{{startDate}} - {{endDate}}",
   "{{statusPageName}} - Manage Subscription": "{{statusPageName}} - إدارة الاشتراك",

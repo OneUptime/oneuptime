@@ -1006,6 +1006,7 @@
   "{{record}} in {{project}}": "{{project}}의 {{record}}",
   "{{record}} in {{project}} is still not resolved": "{{project}}의 {{record}} 아직 미해결",
   "{{record}} is still not resolved": "{{record}} 아직 미해결",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{start}}~{{end}}: {{amount}} 중 {{spent}}",
   "{{spent}} of {{amount}} in {{month}}": "{{month}}: {{amount}} 중 {{spent}}",
   "{{startDate}} - {{endDate}}": "{{startDate}} ~ {{endDate}}",
   "{{statusPageName}} - Manage Subscription": "{{statusPageName}} - 구독 관리",

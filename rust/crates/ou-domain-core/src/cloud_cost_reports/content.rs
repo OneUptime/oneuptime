@@ -5,21 +5,23 @@
 //! Every figure is the Costs page's own - the breakdown by service against
 //! the period before, in the report's currency and on its cost basis, over
 //! the report's days - and the report adds the services that rose and fell
-//! the most, each budget it counts towards (its month through the report's
-//! last day, on the budget's own basis), the period's unusual days against
-//! the 14 days before each, the largest savings waiting and how much of the
-//! spend commitments cover.
+//! the most, the budgets for what it is of (as their own pages say them on
+//! the report's last day), the period's unusual days against the 14 days
+//! before each, the largest savings waiting and how much of the spend
+//! commitments cover.
 //!
 //! A report of a cost view says what each of its groups is charged and what
 //! none takes, beside the services; a cost group's section, what the group
 //! is charged - its share of shared costs included - against the period
-//! before, its services that moved the most and its unusual days. Both are
-//! read through the view's allocation, as their pages are.
+//! before, its services that moved the most, its budgets and its unusual
+//! days. Both are read through the view's allocation, as their pages are.
 
 use super::figures::{
     coverage_percent, day_anomalies, read_savings_summary, saving_action_text, total_commitments,
     total_savings, utilization_percent, DailyServiceTotals, ANOMALY_BASELINE_DAYS,
 };
+use crate::cloud_budgets::budget::BudgetScope;
+use crate::cloud_budgets::stored::{spent_of, StoredBudget, SPEND_SELECT};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_analytics_api::cloud_cost::accounts::{
     accounts_currency, read_cost_accounts, refused_by_store, CostAccount,
@@ -34,7 +36,7 @@ use ou_analytics_api::cloud_cost::breakdown::{
 };
 use ou_analytics_api::cloud_cost::csv::{allocation_csv, comparison_csv, CsvContext, FileName};
 use ou_analytics_api::cloud_cost::days::{
-    day_start, day_text, month_start, previous_window, report_window, CostWindow, ReportPeriod,
+    day_start, previous_window, report_window, CostWindow, ReportPeriod,
 };
 use ou_analytics_api::cloud_cost::numbers::locale_compare;
 use ou_analytics_api::cloud_cost::reader::{
@@ -45,6 +47,7 @@ use ou_analytics_api::AnalyticsApiError;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_schema_ir::find_pg_table;
+use ou_wire::LIMIT_PER_PROJECT;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -61,7 +64,7 @@ pub const REPORT_SAVINGS: u32 = 5;
 /// The most groups of a cost view a report lists (`CLOUD_COST_REPORT_GROUPS`).
 pub const REPORT_GROUPS: usize = 15;
 /// The most budgets a report lists.
-const REPORT_BUDGETS: u32 = 10;
+const REPORT_BUDGETS: usize = 10;
 
 /// What a report holds of the report row (`REPORT_SELECT`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -225,18 +228,24 @@ pub struct ReportLine {
     pub previous_amount: f64,
 }
 
-/// A budget the spend counts towards (`CloudCostReportBudgetLine`).
+/// A budget for what the report is of, or for a group of the cost view it is of, as its own
+/// page says it on the report's last day (`CloudCostReportBudgetLine`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetLine {
     /// Its name.
     pub name: String,
-    /// Its monthly amount.
+    /// The group it is for, in a cost view's report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
+    /// What its period may cost, or - of a year split by month - this month's share.
     pub amount: f64,
-    /// What its month came to through the report's last day.
+    /// What that came to through the report's last day.
     pub spent: f64,
-    /// Its month, "2026-11".
+    /// The first of its months, "2026-10".
     pub month: String,
+    /// The last of them, "2026-12": the same as the first for a month's.
+    pub last_month: String,
     /// The basis it is watched on.
     pub basis: String,
 }
@@ -330,7 +339,7 @@ pub struct ReportSection {
     /// What no group of a view takes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unallocated: Option<Unallocated>,
-    /// The budgets the spend counts towards.
+    /// The budgets for what the section is of, then those for a view's groups.
     pub budgets: Vec<BudgetLine>,
     /// The period's unusual days.
     pub unusual_days: Vec<UnusualDay>,
@@ -640,7 +649,7 @@ pub async fn build(
             .ok_or_else(|| {
                 AnalyticsApiError::BadData("The report names no cost group.".to_string())
             })?;
-        group_section(&allocations, group_id, &figures).await?
+        group_section(sources, &request, &allocations, group_id, &figures).await?
     } else {
         summary_section(sources, &request, &figures, &in_scope, &allocations).await?
     };
@@ -746,15 +755,7 @@ async fn summary_section(
         falls: to_lines(&falls, service_name),
         groups: None,
         unallocated: None,
-        budgets: read_budgets(
-            sources.pool,
-            &reader,
-            request.props,
-            report,
-            figures.window,
-            figures.currency,
-        )
-        .await?,
+        budgets: Vec::new(),
         unusual_days: read_unusual_days(&reader, &costs, figures.window, in_scope).await?,
         savings: read_savings(
             sources.pool,
@@ -767,6 +768,11 @@ async fn summary_section(
         commitments: commitments_of(in_scope, figures.currency),
     };
     if report.scope() != "CostView" {
+        let covered = match report.cloud_account_id.as_deref() {
+            Some(account) if report.scope() == "Account" => Covered::Account(account),
+            _ => Covered::EveryAccount,
+        };
+        section.budgets = read_budgets(sources, request, allocations, &covered, figures).await?;
         return Ok(BuiltSection {
             section,
             view: None,
@@ -803,6 +809,8 @@ async fn summary_section(
         amount: allocation.unallocated.total,
         previous_amount: allocation.unallocated.previous_total.unwrap_or(0.0),
     });
+    let covered = Covered::View(&names);
+    section.budgets = read_budgets(sources, request, allocations, &covered, figures).await?;
     Ok(BuiltSection {
         section,
         csv: allocation_csv(&allocation),
@@ -811,8 +819,10 @@ async fn summary_section(
 }
 
 /// One cost group's section (`buildGroupSection`): what it is charged against the period
-/// before, its services that rose and fell the most, and its unusual days.
+/// before, its services that rose and fell the most, its budgets and its unusual days.
 async fn group_section(
+    sources: Sources<'_>,
+    request: &BuildRequest<'_>,
     allocations: &AllocationReader<'_>,
     group_id: &str,
     figures: &Figures<'_>,
@@ -880,6 +890,8 @@ async fn group_section(
     }
     unusual_days.sort_by(|a, b| increase_of(b).total_cmp(&increase_of(a)));
     unusual_days.truncate(REPORT_UNUSUAL_DAYS);
+    let covered = Covered::Group(group_id);
+    let budgets = read_budgets(sources, request, allocations, &covered, figures).await?;
 
     Ok(BuiltSection {
         csv: figures.services_csv(&services),
@@ -893,7 +905,7 @@ async fn group_section(
             falls: to_lines(&falls, service_name),
             groups: None,
             unallocated: None,
-            budgets: Vec::new(),
+            budgets,
             unusual_days,
             savings: None,
             commitments: None,
@@ -902,86 +914,116 @@ async fn group_section(
     })
 }
 
-/// The budgets the report's spend counts towards - every account's, or the
-/// account's - in its currency, each against its month through the
-/// report's last day, on the budget's own basis (`readBudgets`).
+/// What a section is of, and so whose budgets it names.
+enum Covered<'a> {
+    /// Every account.
+    EveryAccount,
+    /// One account.
+    Account(&'a str),
+    /// One cost group.
+    Group(&'a str),
+    /// A cost view: every account, and its groups - their names by their IDs.
+    View(&'a HashMap<&'a str, &'a str>),
+}
+
+impl Covered<'_> {
+    /// Whether `budget` is for all of what is covered.
+    fn is_budget_of_all(&self, budget: &StoredBudget) -> bool {
+        let read = &budget.read;
+        let is = |id: Option<Uuid>, covered: &str| {
+            id.is_some_and(|id| id.to_string().eq_ignore_ascii_case(covered))
+        };
+        match (self, read.scope) {
+            (Self::EveryAccount | Self::View(_), BudgetScope::AllAccounts) => true,
+            (Self::Account(id), BudgetScope::Account) => is(read.cloud_account_id, id),
+            (Self::Group(id), BudgetScope::CostGroup) => is(read.cloud_cost_group_id, id),
+            _ => false,
+        }
+    }
+
+    /// The name of the group of a covered view that `budget` is for.
+    fn budgeted_group(&self, budget: &StoredBudget) -> Option<String> {
+        match self {
+            Self::View(names) if budget.read.scope == BudgetScope::CostGroup => {
+                let id = budget.read.cloud_cost_group_id?.to_string();
+                names.get(id.as_str()).map(|name| (*name).to_string())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The budgets for what is covered, in the figures' currency, by name, and after them those
+/// for the groups of a cost view: each on its own basis over its own period, up to the
+/// report's last day, as its own page says it on that day (`readBudgets`).
 async fn read_budgets(
-    pool: &PgPool,
-    reader: &CloudCostReader<'_>,
-    props: &InteractionProps,
-    report: &StoredReport,
-    window: CostWindow,
-    currency: &str,
+    sources: Sources<'_>,
+    request: &BuildRequest<'_>,
+    allocations: &AllocationReader<'_>,
+    covered: &Covered<'_>,
+    figures: &Figures<'_>,
 ) -> Result<Vec<BudgetLine>, AnalyticsApiError> {
     let table = find_pg_table("CloudBudget").ok_or_else(|| {
         AnalyticsApiError::Internal("CloudBudget missing from Schema-IR".to_string())
     })?;
-    let account = report
-        .cloud_account_id
-        .clone()
-        .filter(|_| report.scope() == "Account");
-    let mut query = Map::new();
-    query.insert("projectId".to_string(), json!(report.project_id));
-    query.insert("isEnabled".to_string(), json!(true));
-    query.insert("currency".to_string(), json!(currency));
-    query.insert(
-        "cloudAccountId".to_string(),
-        account
-            .as_ref()
-            .map_or_else(|| json!({"_type": "IsNull"}), |id| json!(id)),
-    );
-    let select = json!({"_id": true, "name": true, "monthlyAmount": true, "costBasis": true});
+    let project_id = &request.report.project_id;
+    let query = json!({"projectId": project_id, "isEnabled": true});
+    let select: Map<String, Value> = SPEND_SELECT
+        .into_iter()
+        .chain(["name"])
+        .map(|column| (column.to_string(), json!(true)))
+        .collect();
     let sort = json!({"name": "ASC"});
-    let budgets = store_of(pool)
+    let rows = store_of(sources.pool)
         .find_by(
             table,
-            query,
-            select.as_object(),
+            query.as_object().cloned().unwrap_or_default(),
+            Some(&select),
             sort.as_object(),
             0,
-            REPORT_BUDGETS,
-            props,
+            LIMIT_PER_PROJECT,
+            request.props,
             false,
         )
         .await
         .map_err(refused_by_store)?
         .rows;
-    if budgets.is_empty() {
+    if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let project_basis = project_cost_basis(pool, &report.project_id).await?;
-    let month = month_start(window.last_day);
-    let mut spent_by_basis: HashMap<Basis, f64> = HashMap::new();
-    let mut lines = Vec::new();
-    for budget in budgets {
-        let basis = Basis::parse(&text_of(&budget, "costBasis")).unwrap_or(project_basis);
-        let spent = match spent_by_basis.get(&basis) {
-            Some(spent) => *spent,
-            None => {
-                let spent = reader
-                    .total(&CostScope {
-                        cloud_account_ids: account.clone().map(|id| vec![id]),
-                        resource_id: None,
-                        services: None,
-                        currency: currency.to_string(),
-                        start: day_start(month),
-                        end: window.end_at(),
-                        basis,
-                    })
-                    .await?;
-                spent_by_basis.insert(basis, spent);
-                spent
-            }
-        };
-        lines.push(BudgetLine {
-            name: text_of(&budget, "name"),
-            amount: number_of(&budget, "monthlyAmount"),
-            spent,
-            month: day_text(month).chars().take(7).collect(),
-            basis: basis.as_str().to_string(),
-        });
+    let project_basis = project_cost_basis(sources.pool, project_id).await?;
+    let mut named: Vec<(Option<String>, String, StoredBudget)> = Vec::new();
+    for row in &rows {
+        let basis = StoredBudget::own_basis(row).unwrap_or(project_basis);
+        let budget = StoredBudget::of_row(row, basis, figures.window.last_day);
+        if !budget.read.currency.eq_ignore_ascii_case(figures.currency) {
+            continue;
+        }
+        let group = covered.budgeted_group(&budget);
+        if group.is_some() || covered.is_budget_of_all(&budget) {
+            named.push((group, text_of(row, "name"), budget));
+        }
     }
-    Ok(lines)
+    named.sort_by_key(|(group, _, _)| group.is_some());
+    named.truncate(REPORT_BUDGETS);
+    let budgets: Vec<StoredBudget> = named.iter().map(|(_, _, budget)| budget.clone()).collect();
+    let spent = spent_of(allocations, &budgets).await?;
+    Ok(named
+        .into_iter()
+        .zip(spent)
+        .map(|((group_name, name, budget), spent)| {
+            let months = &budget.window.window.months;
+            BudgetLine {
+                name,
+                group_name,
+                amount: budget.window.amount,
+                spent,
+                month: months.first().cloned().unwrap_or_default(),
+                last_month: months.last().cloned().unwrap_or_default(),
+                basis: budget.read.basis.as_str().to_string(),
+            }
+        })
+        .collect())
 }
 
 /// The period's unusual days, by the rule budgets alert on: each day of it
@@ -1536,8 +1578,29 @@ mod tests {
                 start: day("2026-12-01"),
                 last_day: day("2026-12-07"),
             };
+            let request = BuildRequest {
+                report: &loaded,
+                project_name: "Acme",
+                props: &scoped_props,
+                at: Utc::now(),
+                group_id: None,
+                dashboard_url: "https://oneuptime.example/dashboard",
+            };
+            let figures = Figures {
+                window,
+                previous: previous_window(window),
+                currency: "USD",
+                basis: Basis::Amortized,
+                at: request.at,
+            };
+            let sources = Sources {
+                pool: &pool,
+                clickhouse: &ch,
+            };
+            let allocations = AllocationReader::new(&ch, &pool, &scoped_props, pid);
+            let every_account = Covered::EveryAccount;
             let budgets =
-                read_budgets(&pool, &reader, &scoped_props, &loaded, window, "USD").await?;
+                read_budgets(sources, &request, &allocations, &every_account, &figures).await?;
             assert_eq!(budgets.len(), 1);
             let scope = CostScope {
                 cloud_account_ids: Some(vec![aid.to_string()]),

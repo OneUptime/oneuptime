@@ -13,18 +13,18 @@
 //! Someone who may not read costs is refused by the costs' own read scope, in its words.
 
 use super::budget::{
-    check_window, project_window, read_fiscal_year_start_month, BudgetPeriod, BudgetScope,
-    PlanSplit, WindowSpend,
+    check_window, project_window, BudgetPeriod, BudgetScope, PlanSplit, WindowSpend,
 };
 use super::costs::{
-    add_days, project_month_cost, start_of_month, CostBasis, DailyTotals, MonthProjection,
+    add_days, project_month_cost, start_of_month, DailyTotals, MonthProjection,
     CLOUD_COST_HISTORY_DAYS,
 };
 use super::evaluator::{checked_days, days_window};
 use super::forecast::{apply_growth, forecast, Current, Forecast, MONTHS_AHEAD};
 use super::page::{page_days, page_months, planned_to_date, read_forecast_request, scope_text};
-use super::rules::{read_rules, Facts};
+use super::rules::Facts;
 use super::spend_reader::{history_window, ScopeRead};
+use super::stored::{StoredBudget, SPEND_SELECT};
 use super::words::{to_day, to_month};
 use crate::cloud_cost_reports::routes::domain_error;
 use crate::{
@@ -59,24 +59,6 @@ pub const COST_GROUP_GONE: &str =
 
 /// The services a budget's page names, at most (`readTopServices(…, 5)`).
 const TOP_SERVICES: usize = 5;
-
-/// The columns a budget's spend is worked out from (`CLOUD_BUDGET_SPEND_SELECT`): its scope,
-/// amount, period and basis, and nothing else.
-const SPEND_SELECT: [&str; 13] = [
-    "_id",
-    "projectId",
-    "scope",
-    "cloudAccountId",
-    "cloudCostGroupId",
-    "filterRules",
-    "monthlyAmount",
-    "currency",
-    "costBasis",
-    "period",
-    "fiscalYearStartMonth",
-    "planSplit",
-    "monthlyPlan",
-];
 
 /// What the budget routes read with.
 #[derive(Clone)]
@@ -239,34 +221,6 @@ async fn find_budget(
         .ok_or_else(|| DomainError::NotFound(BUDGET_NOT_FOUND.to_string()))
 }
 
-fn text<'a>(row: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    row.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-}
-
-fn id_of(row: &Map<String, Value>, key: &str) -> Option<Uuid> {
-    match row.get(key) {
-        Some(Value::String(text)) => Uuid::parse_str(text.trim()).ok(),
-        Some(Value::Object(object)) => object
-            .get("_id")
-            .or_else(|| object.get("value"))
-            .and_then(Value::as_str)
-            .and_then(|text| Uuid::parse_str(text.trim()).ok()),
-        _ => None,
-    }
-}
-
-fn number(row: &Map<String, Value>, key: &str) -> f64 {
-    let value = row.get(key).map_or(f64::NAN, ou_model_hooks::js::to_number);
-    if value.is_finite() {
-        value
-    } else {
-        0.0
-    }
-}
-
 /// A window's spend so far and on course.
 fn window_json(spend: &WindowSpend) -> (f64, f64) {
     (spend.spent, spend.projected)
@@ -298,10 +252,19 @@ async fn spend_route(
         .map(|id| id.to_string())
         .map_err(|_| DomainError::BadData("The budget's ID is not valid.".to_string()))?;
     let row = find_budget(&state, &props, &project_id, &budget_id).await?;
-    let account_id = id_of(&row, "cloudAccountId");
-    let scope = BudgetScope::read(text(&row, "scope"), account_id.is_some());
-    let cost_group_id = id_of(&row, "cloudCostGroupId");
-    if scope == BudgetScope::CostGroup && cost_group_id.is_none() {
+    let basis = match StoredBudget::own_basis(&row) {
+        Some(basis) => basis,
+        None => project_cost_basis(&state.pool, &project_id)
+            .await
+            .map_err(domain_error)?,
+    };
+    let today = Utc::now().date_naive();
+    let StoredBudget {
+        amount,
+        window,
+        read,
+    } = StoredBudget::of_row(&row, basis, today);
+    if read.scope == BudgetScope::CostGroup && read.cloud_cost_group_id.is_none() {
         return Err(DomainError::NotFound(COST_GROUP_GONE.to_string()));
     }
     let reader = AllocationReader::new(
@@ -310,42 +273,11 @@ async fn spend_route(
         &props,
         project_uuid(&project_id)?,
     );
-    let basis = match CostBasis::read(text(&row, "costBasis")) {
-        Some(basis) => basis,
-        None => project_cost_basis(&state.pool, &project_id)
-            .await
-            .map_err(domain_error)?,
-    };
-    let currency = text(&row, "currency").unwrap_or("USD").to_uppercase();
-    let today = Utc::now().date_naive();
-    let amount = number(&row, "monthlyAmount");
-    let window = check_window(
-        BudgetPeriod::read(text(&row, "period")),
-        read_fiscal_year_start_month(row.get("fiscalYearStartMonth").and_then(Value::as_i64)),
-        amount,
-        PlanSplit::read(text(&row, "planSplit")),
-        row.get("monthlyPlan"),
-        today,
-    );
-    // Node reads rules it cannot read as none (`readFilterRules`).
-    let rules = if scope == BudgetScope::Filter {
-        read_rules(row.get("filterRules")).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let read = ScopeRead {
-        scope,
-        cloud_account_id: account_id,
-        cloud_cost_group_id: cost_group_id,
-        rules,
-        facts: Facts::default(),
-        currency: currency.clone(),
-        basis,
-        today,
-    }
-    .with_facts(&reader, checked_days(&window, today))
-    .await
-    .map_err(domain_error)?;
+    let currency = read.currency.clone();
+    let read = read
+        .with_facts(&reader, checked_days(&window, today))
+        .await
+        .map_err(domain_error)?;
     let (daily_totals, past_months) =
         read_history(&reader, &read, today, Some(window.period.window.start)).await?;
     let (month, forecast) = to_forecast(&daily_totals, &past_months, today, MONTHS_AHEAD);
@@ -530,26 +462,6 @@ mod coverage_push_tests {
     #[tokio::test]
     async fn cloud_budget_routes_forecast_and_spend_cover_all_paths(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Pure helpers: id_of, number, period_text, text
-        let u = Uuid::new_v4();
-        let row = Map::from_iter([
-            ("a".into(), json!(u.to_string())),
-            ("b".into(), json!({"_id": u.to_string()})),
-            ("c".into(), json!({"value": u.to_string()})),
-            ("d".into(), json!(42)),
-            ("n1".into(), json!(12.5)),
-            ("n2".into(), json!("bad")),
-            ("t1".into(), json!("  USD  ")),
-            ("t2".into(), json!("   ")),
-        ]);
-        assert_eq!(id_of(&row, "a"), Some(u));
-        assert_eq!(id_of(&row, "b"), Some(u));
-        assert_eq!(id_of(&row, "c"), Some(u));
-        assert_eq!(id_of(&row, "d"), None);
-        assert_eq!(number(&row, "n1"), 12.5);
-        assert_eq!(number(&row, "n2"), 0.0);
-        assert_eq!(text(&row, "t1"), Some("USD"));
-        assert_eq!(text(&row, "t2"), None);
         assert_eq!(period_text(BudgetPeriod::Month), "month");
         assert_eq!(period_text(BudgetPeriod::Quarter), "quarter");
         assert_eq!(period_text(BudgetPeriod::Year), "year");
