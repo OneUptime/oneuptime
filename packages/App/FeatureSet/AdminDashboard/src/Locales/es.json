@@ -6567,6 +6567,7 @@
   "Every replica": "Todas las réplicas",
   "An error reference, such as 1a2b3c4d, or words in a line": "Una referencia de error, como 1a2b3c4d, o palabras de una línea",
   "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.": "No se pudo leer Valkey, así que estas son solo las líneas recientes del proceso de la aplicación que respondió, {{replica}}. Las líneas de todos los procesos vuelven en cuanto vuelva Valkey.",
+  "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.": "Este OneUptime funciona sin Valkey, así que estas son las advertencias y los errores que {{replica}} registró desde que arrancó, y los que le enviaron sus sondas globales.",
   "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.": "Las advertencias y los errores del último día de todos los procesos de OneUptime: la aplicación, los workers, la ingesta, los writers de telemetría, las páginas de estado, las sondas globales y el Runner global.",
   "No lines match these filters.": "Ninguna línea coincide con estos filtros.",
   "{{count}} lines, newest first.": "{{count}} líneas, las más recientes primero.",

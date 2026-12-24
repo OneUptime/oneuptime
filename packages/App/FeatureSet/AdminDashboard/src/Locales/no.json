@@ -6567,6 +6567,7 @@
   "Every replica": "Alle replikaer",
   "An error reference, such as 1a2b3c4d, or words in a line": "En feilreferanse, for eksempel 1a2b3c4d, eller ord i en linje",
   "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.": "Valkey kunne ikke leses, så dette er bare de siste linjene fra app-prosessen som svarte, {{replica}}. Linjene fra alle prosessene er tilbake når Valkey er det.",
+  "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.": "Denne OneUptime kjører uten Valkey, så dette er advarslene og feilene {{replica}} har logget siden den startet, og de som de globale sondene har sendt den.",
   "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.": "Advarslene og feilene fra det siste døgnet fra hver OneUptime-prosess: appen, workerne, inntaket, telemetriskriverne, statussidene, de globale sondene og den globale Runneren.",
   "No lines match these filters.": "Ingen linjer samsvarer med disse filtrene.",
   "{{count}} lines, newest first.": "{{count}} linjer, nyeste først.",
