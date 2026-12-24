@@ -1,7 +1,7 @@
-//! What Twilio's error codes mean, and a refusal of Twilio's in words (Node's
-//! `Common/Types/CallAndSMS/TwilioErrorCode.ts` and `TwilioSendFailure.describeCode`): what
-//! the alerts to master admins say of a failing SMS or call, and what a check of the server's
-//! Twilio credentials says when Twilio refuses them.
+//! What Twilio's error codes mean, whose fault each is, and a refusal of Twilio's in words
+//! (Node's `Common/Types/CallAndSMS/TwilioErrorCode.ts` and `TwilioSendFailure.ts`): what the
+//! alerts to master admins say of a failing SMS or call, and what a check of the server's Twilio
+//! credentials says when Twilio refuses them.
 
 use regex_automata::meta::Regex;
 use serde_json::Value;
@@ -10,6 +10,32 @@ use std::sync::LazyLock;
 /// What Twilio's error codes mean (`TWILIO_ERROR_CODE_MEANINGS`), and what one code means: the
 /// Delivery page's words too, so they live below every sender (`ou_delivery_ledger`).
 pub use ou_delivery_ledger::reason::{twilio_error_code_meaning, TWILIO_ERROR_CODE_MEANINGS};
+
+use crate::delivery_health::DeliveryFailureKind;
+
+/// Twilio's refusals of one number (`TWILIO_RECIPIENT_CODES`): not a number that can be reached,
+/// a landline, a country the account may not send or call to, a number that a trial account has
+/// not verified, or somebody who replied STOP. Every other SMS and call still goes out.
+const REFUSED_NUMBER_CODES: [&str; 10] = [
+    "21211", "21214", "21215", "21217", "21219", "21408", "21608", "21610", "21612", "21614",
+];
+
+/// Why an SMS that Twilio took did not reach one phone (`TWILIO_DELIVERY_RECIPIENT_CODES`): it is
+/// off or out of reach, blocked, unknown, or a landline.
+const UNREACHED_PHONE_CODES: [&str; 4] = ["30003", "30004", "30005", "30006"];
+
+/// What is the account's or the sending number's (`TWILIO_SERVER_CODES`,
+/// `TWILIO_DELIVERY_SENDER_CODES`): credentials refused, an account that is not active or was
+/// suspended, a number that may not send, a queue that overflowed, and a sender the carriers ask
+/// to be verified or registered.
+const SENDER_CODES: [&str; 8] = [
+    "20003", "20005", "21606", "21659", "30001", "30002", "30032", "30034",
+];
+
+/// What the carriers of one country refuse, which says nothing of SMS to other countries
+/// (`TWILIO_DELIVERY_DESTINATION_CODES`): an SMS filtered as spam, a toll-free number that is not
+/// verified, and a number that is not registered for A2P 10DLC.
+const CARRIERS_THERE_CODES: [&str; 3] = ["30007", "30032", "30034"];
 
 /// What stands for a phone number taken out of a provider's words (`HIDDEN_PHONE_NUMBER`).
 pub const HIDDEN_PHONE_NUMBER: &str = "[number]";
@@ -38,6 +64,24 @@ pub fn read_twilio_code(value: Option<&Value>) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whose fault it is that an SMS or a call that Twilio took did not arrive, by the code it
+/// reported (`TwilioSendFailure.getDeliveryKind`). Without a code, or with one that is not listed,
+/// only a pattern across several people makes it the server's.
+pub(crate) fn delivery_failure_kind(code: Option<&str>) -> DeliveryFailureKind {
+    match code {
+        Some(code) if REFUSED_NUMBER_CODES.contains(&code) => DeliveryFailureKind::Recipient,
+        Some(code) if UNREACHED_PHONE_CODES.contains(&code) => DeliveryFailureKind::Recipient,
+        Some(code) if SENDER_CODES.contains(&code) => DeliveryFailureKind::Sender,
+        _ => DeliveryFailureKind::Unclear,
+    }
+}
+
+/// Whether it was the carriers where an SMS was going that refused it
+/// (`TwilioSendFailure.isBoundToDestination`).
+pub(crate) fn is_refused_by_carriers_there(code: Option<&str>) -> bool {
+    code.is_some_and(|code| CARRIERS_THERE_CODES.contains(&code))
 }
 
 /// A provider's words without the phone numbers in them (`TwilioSendFailure.withoutPhoneNumbers`).
@@ -73,5 +117,42 @@ pub fn describe_twilio_code(code: Option<&Value>, message: &str) -> String {
         None => words,
         Some(code) if words.is_empty() => format!("Twilio error {code}"),
         Some(code) => format!("Twilio error {code}: {words}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use DeliveryFailureKind::{Recipient, Sender, Unclear};
+
+    /// Node's `TwilioSendFailure.test.ts`.
+    #[test]
+    fn a_code_says_whose_fault_an_undelivered_sms_is() {
+        for (codes, kind) in [
+            (
+                &["30003", "30004", "30005", "30006", "21610", "21614"][..],
+                Recipient,
+            ),
+            (
+                &["30001", "30002", "30032", "30034", "20003", "20005"],
+                Sender,
+            ),
+            (&["30007", "30008", "12345"], Unclear),
+        ] {
+            for code in codes {
+                assert_eq!(delivery_failure_kind(Some(code)), kind, "{code}");
+            }
+        }
+        assert_eq!(delivery_failure_kind(None), Unclear);
+        for (code, is_theirs) in [
+            (Some("30007"), true),
+            (Some("30032"), true),
+            (Some("30034"), true),
+            (Some("30002"), false),
+            (Some("30008"), false),
+            (None, false),
+        ] {
+            assert_eq!(is_refused_by_carriers_there(code), is_theirs, "{code:?}");
+        }
     }
 }

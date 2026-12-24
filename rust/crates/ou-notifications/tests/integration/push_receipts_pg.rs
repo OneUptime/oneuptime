@@ -21,6 +21,9 @@ use ou_notifications::push_receipts::{
     PendingExpoPushReceipt,
 };
 use ou_notifications::push_support::{build_expo_push_client, SinglePushDispatchResult};
+use ou_notifications::sending_health::{
+    record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -113,9 +116,19 @@ impl Relay {
         })
     }
 
-    /// The receipt to read of a push to the phone of the same name, which the relay took at
+    /// The receipt to read of a push to the iPhone of the same name, which the relay took at
     /// `sent_at`.
     fn took(&self, push: &str, sent_at: DateTime<Utc>) -> Result<PendingExpoPushReceipt, BoxError> {
+        self.took_for("ios", push, sent_at)
+    }
+
+    /// The same for a phone of the kind `device_type`.
+    fn took_for(
+        &self,
+        device_type: &str,
+        push: &str,
+        sent_at: DateTime<Utc>,
+    ) -> Result<PendingExpoPushReceipt, BoxError> {
         let sent = SinglePushDispatchResult {
             accepted: true,
             provider_label: "OneUptime Push Relay",
@@ -128,7 +141,9 @@ impl Relay {
             another_try: AnotherTry::Never,
         };
         let client = build_expo_push_client(None, Some(&self.url));
-        let receipt = PendingExpoPushReceipt::of(&sent, &client, &phone(push), sent_at);
+        let phone = phone(push);
+        let phone = (Some(device_type), phone.as_str());
+        let receipt = PendingExpoPushReceipt::of(&sent, &client, phone, sent_at);
         Ok(receipt.ok_or("a push the relay took has a receipt")?)
     }
 
@@ -638,6 +653,64 @@ async fn what_became_of_each_push_is_written_down() -> TestResult {
     let read = server.reads(&queue, now + Duration::hours(2)).await?;
     assert_eq!((read.delivered, read.again), (2, 0));
     assert!(!relay.asked().contains(&"yesterday-s".to_owned()));
+    Ok(())
+}
+
+/// Expo takes every push while Apple refuses the credentials they are signed with. That is over
+/// with the first one that reaches an iPhone: neither one that was taken nor one that reached an
+/// Android phone says anything of it.
+#[tokio::test]
+async fn refused_credentials_are_over_with_a_push_that_reaches_that_kind_of_phone() -> TestResult {
+    let Some((_database, server)) = Server::new().await? else {
+        return Ok(());
+    };
+    server
+        .run(&format!(
+            r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ('{}', 1)
+               ON CONFLICT ("_id") DO NOTHING"#,
+            Uuid::nil()
+        ))
+        .await?;
+    let relay = Relay::start().await?;
+    let queue = ExpoPushReceiptQueue::new(OwnCache::new());
+    {
+        let mut refused = relay.known.refused.lock();
+        refused.insert("refused".to_owned(), "InvalidCredentials");
+        refused.insert("gone".to_owned(), "DeviceNotRegistered");
+    }
+    let first = Utc::now() - Duration::hours(3);
+    let mut failing_since = None;
+    for (minutes, device_type, push, is_failing) in [
+        // A phone without the app is that phone's.
+        (0, "ios", "gone", false),
+        (20, "ios", "refused", true),
+        (40, "android", "to-android", true),
+        (60, "ios", "to-an-iphone", false),
+    ] {
+        let sent_at = first + Duration::minutes(minutes);
+        let taken = ServerSendingOutcome::success(ServerSendingChannel::Push);
+        record_server_sending_outcome(&server.pool, &taken).await?;
+        queue
+            .add(&[relay.took_for(device_type, push, sent_at)?])
+            .await;
+        let read = server
+            .reads(&queue, sent_at + Duration::minutes(15))
+            .await?;
+        assert_eq!(read.checked, 1, "{push}");
+        let health: Value =
+            sqlx::query_scalar(r#"SELECT "serverSendingHealth" -> 'push' FROM "GlobalConfig""#)
+                .fetch_one(&server.pool)
+                .await?;
+        let since = health["deliveryFailingSince"].as_str().map(str::to_owned);
+        assert_eq!(since.is_some(), is_failing, "{push}: {health}");
+        if is_failing {
+            assert_eq!(*failing_since.get_or_insert(since.clone()), since);
+            let why = "Apple or Google refused the push credentials of the OneUptime push relay \
+                 (InvalidCredentials). Contact OneUptime support.";
+            assert_eq!(health["lastDeliveryFailure"], why, "{push}");
+        }
+        assert!(health["lastSucceededAt"].is_string(), "{push}: {health}");
+    }
     Ok(())
 }
 
