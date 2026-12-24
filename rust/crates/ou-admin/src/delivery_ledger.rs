@@ -39,6 +39,12 @@ use crate::status_health::InstallationHealthLevel;
 pub const NOTIFICATION_DELIVERY_CHECK: &str = "notification-delivery";
 /// The finding of on-call pages that fail (`OnCallPagesFailing`).
 pub const ON_CALL_PAGES_FAILING: &str = "on-call-pages-failing";
+/// The finding of policy runs that did not start (`OnCallPolicyRunsNotStarted`).
+pub const ON_CALL_POLICY_RUNS_NOT_STARTED: &str = "on-call-policy-runs-not-started";
+/// The finding of too many emails marked as spam (`EmailComplaintRateHigh`).
+pub const EMAIL_COMPLAINT_RATE_HIGH: &str = "email-complaint-rate-high";
+/// The finding of too many emails that bounce (`EmailBounceRateHigh`).
+pub const EMAIL_BOUNCE_RATE_HIGH: &str = "email-bounce-rate-high";
 /// At least this many failed in the last hour (`ON_CALL_PAGES_FAILING_MIN_COUNT`).
 pub const ON_CALL_PAGES_FAILING_MIN_COUNT: u64 = 5;
 /// And at least this share of those handed to a provider
@@ -498,29 +504,27 @@ pub struct PageFailures {
     pub count: u64,
 }
 
-/// What OneUptime Health reads of the last hour (`NotificationDeliveryFacts`).
+/// What OneUptime Health reads of delivery (`NotificationDeliveryFacts`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeliveryFacts {
     pub on_call_pages_last_hour: DeliveryCounts,
     /// By channel and reason, the most first.
     pub on_call_failures_last_hour: Vec<PageFailures>,
+    /// The policy runs that did not start, and paged nobody.
+    pub policy_runs_not_started_last_hour: u64,
+    /// The server's own emails of the last 24 hours.
+    pub email_reputation: EmailReputation,
 }
 
-/// The facts of the minutes counted, at `now` (`getFacts`): the last hour's.
-pub fn facts(minutes: &[MinuteCount], now: DateTime<Utc>) -> DeliveryFacts {
+/// The facts of what was counted, at `now` (`getFacts`).
+pub fn facts(read: &LedgerRead, now: DateTime<Utc>) -> DeliveryFacts {
     let now_ms = now.timestamp_millis();
-    let from_ms = window_start_ms(now_ms, HOUR_MS);
+    let hour = last_hour(&read.minutes, now_ms);
     let mut pages = DeliveryCounts::default();
     let mut failures: Vec<PageFailures> = Vec::new();
     let mut index: HashMap<(DeliveryChannel, String), usize> = HashMap::new();
-    for entry in minutes.iter().filter(|entry| {
-        // A server whose clock is ahead may have counted the next minute already.
-        entry.minute_ms >= from_ms && entry.minute_ms <= now_ms + MINUTE_MS
-    }) {
-        let key = &entry.key;
-        if !key.is_on_call_page || key.channel == DeliveryChannel::OnCallPolicy {
-            continue;
-        }
+    for entry in hour.iter().filter(|entry| is_on_call_page(entry.key)) {
+        let key = entry.key;
         pages.add(key.outcome, entry.count);
         if !key.outcome.is_failure() {
             continue;
@@ -547,6 +551,8 @@ pub fn facts(minutes: &[MinuteCount], now: DateTime<Utc>) -> DeliveryFacts {
     DeliveryFacts {
         on_call_pages_last_hour: pages,
         on_call_failures_last_hour: failures,
+        policy_runs_not_started_last_hour: policy_runs_not_started(&hour),
+        email_reputation: email_reputation(&last_day(read, now_ms)),
     }
 }
 
@@ -595,27 +601,100 @@ pub fn describe_failures(facts: &DeliveryFacts) -> String {
     }
 }
 
-/// What the last hour's on-call pages say is wrong (`notificationDeliveryFindings`).
+/// What is wrong with delivery (`notificationDeliveryFindings`): on-call pages that fail, policy
+/// runs that paged nobody, and the server's own emails marked as spam or bouncing too often.
 pub fn notification_delivery_findings(
     facts: &DeliveryFacts,
     install_kind: InstallKind,
 ) -> Vec<HealthFinding> {
-    if !is_on_call_pages_failing(facts) {
+    let catalogue = catalogue();
+    let mut findings = Vec::new();
+    if is_on_call_pages_failing(facts) {
+        let failed = facts.on_call_pages_last_hour.failures();
+        findings.push(
+            finding(
+                ON_CALL_PAGES_FAILING,
+                InstallationHealthLevel::Fix,
+                install_kind,
+            )
+            .value("reasons", describe_failures(facts))
+            .plural("pages", catalogue.plural("onCallPages", failed))
+            .admin_path(catalogue.admin_path("delivery"))
+            .build(),
+        );
+    }
+    let runs = facts.policy_runs_not_started_last_hour;
+    if runs > 0 {
+        findings.push(
+            finding(
+                ON_CALL_POLICY_RUNS_NOT_STARTED,
+                InstallationHealthLevel::Warn,
+                install_kind,
+            )
+            .plural("runs", catalogue.plural("onCallPolicyRuns", runs))
+            .admin_path(catalogue.admin_path("delivery"))
+            .build(),
+        );
+    }
+    findings.extend(email_reputation_findings(
+        facts.email_reputation,
+        install_kind,
+    ));
+    findings
+}
+
+/// What a mail service may review the server's account for, or stop it for (`EmailReputation`):
+/// Amazon SES reviews one from 5% bounces and above 0.1% complaints, and may pause it from 10%
+/// and 0.5%, and the other services hold accounts to rates like these. Fewer than five bounces
+/// are no rate that one of them acts on.
+fn email_reputation_findings(
+    emails: EmailReputation,
+    install_kind: InstallKind,
+) -> Vec<HealthFinding> {
+    let EmailReputation {
+        sent,
+        bounced,
+        complained,
+    } = emails;
+    // An email that bounced or was marked as spam was sent, if more than a day ago.
+    let sent = sent.max(bounced + complained);
+    if sent == 0 {
         return Vec::new();
     }
-    let catalogue = catalogue();
-    vec![finding(
-        ON_CALL_PAGES_FAILING,
-        InstallationHealthLevel::Fix,
-        install_kind,
-    )
-    .value("reasons", describe_failures(facts))
-    .plural(
-        "pages",
-        catalogue.plural("onCallPages", facts.on_call_pages_last_hour.failures()),
-    )
-    .admin_path(catalogue.admin_path("delivery"))
-    .build()]
+    let percent = |count: u64| count as f64 / sent as f64 * 100.0;
+    let found = |id: &str, counted: &str, count: u64, pause_from: f64| {
+        let level = if percent(count) >= pause_from {
+            InstallationHealthLevel::Fix
+        } else {
+            InstallationHealthLevel::Warn
+        };
+        let catalogue = catalogue();
+        finding(id, level, install_kind)
+            .value("rate", rate(percent(count)))
+            .plural(counted, catalogue.plural("emails", count))
+            .plural("sent", catalogue.plural("emails", sent))
+            .admin_path(catalogue.admin_path("serverSetup.email"))
+            .build()
+    };
+    let mut findings = Vec::new();
+    if percent(complained) > 0.1 {
+        findings.push(found(
+            EMAIL_COMPLAINT_RATE_HIGH,
+            "complaints",
+            complained,
+            0.5,
+        ));
+    }
+    if bounced >= 5 && percent(bounced) >= 5.0 {
+        findings.push(found(EMAIL_BOUNCE_RATE_HIGH, "bounces", bounced, 10.0));
+    }
+    findings
+}
+
+/// A rate as the findings say it (`formatRate`): "6.3", "10", and below one percent "0.25".
+fn rate(percent: f64) -> String {
+    let steps = if percent < 1.0 { 100.0 } else { 10.0 };
+    ((percent * steps).round() / steps).to_string()
 }
 
 #[cfg(test)]
@@ -636,6 +715,15 @@ mod tests {
             outcome,
             reason: reason.to_string(),
         }
+    }
+
+    /// The facts of the last hour alone.
+    fn of_minutes(minutes: Vec<MinuteCount>) -> DeliveryFacts {
+        let read = LedgerRead {
+            minutes,
+            ..LedgerRead::default()
+        };
+        facts(&read, now())
     }
 
     fn minute(key: LedgerKey, minutes_ago: i64, count: u64) -> MinuteCount {
@@ -711,7 +799,7 @@ mod tests {
                 2,
             ),
         ];
-        let read = facts(&minutes, now());
+        let read = of_minutes(minutes);
         assert_eq!(
             read.on_call_pages_last_hour,
             DeliveryCounts {
@@ -747,7 +835,8 @@ mod tests {
             "SMS: Twilio 20003 (9); Email: SMTP 535 (3); Phone call: no error code (1)"
         );
         let found = notification_delivery_findings(&read, InstallKind::DockerCompose);
-        assert_eq!(found.len(), 1);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[1].id, "on-call-policy-runs-not-started");
         assert_eq!(found[0].id, "on-call-pages-failing");
         assert_eq!(found[0].level, InstallationHealthLevel::Fix);
         assert_eq!(
@@ -763,31 +852,25 @@ mod tests {
     #[test]
     fn a_few_failures_on_a_busy_server_are_not_the_server_failing() {
         // Four failures: fewer than five.
-        let few = facts(
-            &[minute(
-                page(DeliveryChannel::Sms, DeliveryOutcome::Failed, ""),
-                5,
-                4,
-            )],
-            now(),
-        );
+        let few = of_minutes(vec![minute(
+            page(DeliveryChannel::Sms, DeliveryOutcome::Failed, ""),
+            5,
+            4,
+        )]);
         assert!(!is_on_call_pages_failing(&few));
         // Six of 100 handed over: under a fifth.
-        let busy = facts(
-            &[
-                minute(
-                    page(DeliveryChannel::Sms, DeliveryOutcome::Failed, ""),
-                    5,
-                    6,
-                ),
-                minute(page(DeliveryChannel::Sms, DeliveryOutcome::Sent, ""), 5, 94),
-            ],
-            now(),
-        );
+        let busy = of_minutes(vec![
+            minute(
+                page(DeliveryChannel::Sms, DeliveryOutcome::Failed, ""),
+                5,
+                6,
+            ),
+            minute(page(DeliveryChannel::Sms, DeliveryOutcome::Sent, ""), 5, 94),
+        ]);
         assert!(!is_on_call_pages_failing(&busy));
         assert!(notification_delivery_findings(&busy, InstallKind::Kubernetes).is_empty());
         // Nothing counted: nothing said.
-        assert!(!is_on_call_pages_failing(&facts(&[], now())));
+        assert!(!is_on_call_pages_failing(&of_minutes(Vec::new())));
     }
 
     #[test]
@@ -803,9 +886,133 @@ mod tests {
         .map(|(channel, count)| minute(page(channel, DeliveryOutcome::Failed, ""), 5, count))
         .collect();
         assert_eq!(
-            describe_failures(&facts(&minutes, now())),
+            describe_failures(&of_minutes(minutes)),
             "SMS: no error code (5); Email: no error code (4); Phone call: no error code (3); other reasons (3)"
         );
+    }
+
+    #[test]
+    fn a_policy_run_that_did_not_start_is_a_finding_for_an_hour() {
+        let run = page(
+            DeliveryChannel::OnCallPolicy,
+            DeliveryOutcome::NotStarted,
+            "",
+        );
+        let found = |minutes_ago, count| {
+            let read = of_minutes(vec![minute(run.clone(), minutes_ago, count)]);
+            notification_delivery_findings(&read, InstallKind::Kubernetes)
+        };
+        for (count, sentence) in [
+            (
+                1,
+                "1 on-call policy run did not start in the last hour, and paged nobody.",
+            ),
+            (
+                3,
+                "3 on-call policy runs did not start in the last hour, and paged nobody.",
+            ),
+        ] {
+            let found = found(59, count);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].id, "on-call-policy-runs-not-started");
+            assert_eq!(found[0].level, InstallationHealthLevel::Warn);
+            assert_eq!(found[0].sentence, sentence);
+            let page = found[0].admin_path.as_deref();
+            assert_eq!(page, Some("/admin/health/delivery"));
+        }
+        assert_eq!(found(61, 3), Vec::new());
+    }
+
+    #[test]
+    fn emails_are_judged_by_the_rates_that_mail_services_judge_an_account_by() {
+        use InstallationHealthLevel::{Fix, Warn};
+        // How many were sent, bounced and marked as spam, and what is said of it.
+        for ((sent, bounced, complained), expected) in [
+            ((80, 4, 0), vec![]),
+            ((100, 5, 0), vec![("email-bounce-rate-high", Warn, "5")]),
+            ((101, 5, 0), vec![]),
+            (
+                (1_000, 63, 0),
+                vec![("email-bounce-rate-high", Warn, "6.3")],
+            ),
+            (
+                (1_000, 99, 0),
+                vec![("email-bounce-rate-high", Warn, "9.9")],
+            ),
+            ((50, 5, 0), vec![("email-bounce-rate-high", Fix, "10")]),
+            (
+                (500, 0, 1),
+                vec![("email-complaint-rate-high", Warn, "0.2")],
+            ),
+            (
+                (800, 0, 1),
+                vec![("email-complaint-rate-high", Warn, "0.13")],
+            ),
+            ((1_000, 0, 1), vec![]),
+            ((5_000, 0, 1), vec![]),
+            ((400, 0, 2), vec![("email-complaint-rate-high", Fix, "0.5")]),
+            (
+                (100, 6, 1),
+                vec![
+                    ("email-complaint-rate-high", Fix, "1"),
+                    ("email-bounce-rate-high", Warn, "6"),
+                ],
+            ),
+            // They were sent more than a day ago.
+            ((0, 0, 1), vec![("email-complaint-rate-high", Fix, "100")]),
+            ((0, 0, 0), vec![]),
+        ] {
+            let emails = EmailReputation {
+                sent,
+                bounced,
+                complained,
+            };
+            let found = email_reputation_findings(emails, InstallKind::DockerCompose);
+            let said: Vec<_> = found
+                .iter()
+                .map(|found| {
+                    (
+                        found.id.as_str(),
+                        found.level,
+                        found.values["rate"].as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(said, expected, "{emails:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_server_s_own_emails_of_the_last_day_are_judged() {
+        let email = |outcome| LedgerKey {
+            is_on_call_page: false,
+            ..page(DeliveryChannel::Email, outcome, "")
+        };
+        let read = LedgerRead {
+            hours: vec![
+                hour_count(email(DeliveryOutcome::Sent), 3, 60),
+                hour_count(email(DeliveryOutcome::Undelivered), 3, 6),
+                hour_count(email(DeliveryOutcome::Complained), 2, 1),
+                // Through a project's own mail server, and more than a day ago.
+                hour_count(of_project(email(DeliveryOutcome::Sent)), 2, 900),
+                hour_count(of_project(email(DeliveryOutcome::Undelivered)), 2, 90),
+                hour_count(email(DeliveryOutcome::Undelivered), 30, 90),
+            ],
+            ..LedgerRead::default()
+        };
+        let found =
+            notification_delivery_findings(&facts(&read, now()), InstallKind::DockerCompose);
+        let said: Vec<_> = found.iter().map(|found| found.sentence.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "Recipients marked 1 email as spam in the last 24 hours, 1.7% of the 60 emails the server sent. Mail services review an account whose complaint rate passes 0.1%.",
+                "6 emails bounced for good in the last 24 hours, 10% of the 60 emails the server sent. Mail services review an account whose bounce rate reaches 5%.",
+            ]
+        );
+        for found in &found {
+            assert_eq!(found.admin_path.as_deref(), Some("/admin/settings/smtp"));
+        }
     }
 
     fn hour_count(key: LedgerKey, hours_ago: i64, count: u64) -> HourCount {

@@ -727,10 +727,9 @@ fn what_a_server_counted_and_how_it_ended_is_known_to_the_next_one() -> TestResu
         let next = server(&services, "default", "all").await?;
         let _routes = next.mount().await?;
         let cache = next.datastores.app_cache();
-        let pages = DeliveryLedger::new(cache.clone())
-            .read_last_hour(Utc::now())
-            .await?;
-        assert_eq!(pages.iter().map(|minute| minute.count).sum::<u64>(), 1);
+        let read = DeliveryLedger::new(cache.clone()).read(Utc::now()).await?;
+        let pages = read.minutes.iter().map(|minute| minute.count);
+        assert_eq!(pages.sum::<u64>(), 1);
         let keys = ProcessRegistryKeys::default();
         let ends = cache.list_range(&keys.boots, 0, -1).await?;
         let stopped = json!(runs.identity().boot_id);

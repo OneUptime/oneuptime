@@ -49,7 +49,7 @@ use crate::state::{
 };
 use chrono::{DateTime, Utc};
 use ou_db_pg::PgService;
-use ou_runtime::app_metrics::notification::TriggerType;
+use ou_runtime::app_metrics::notification::{count_policy_start_failure, TriggerType};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -178,6 +178,16 @@ fn trigger_type_of(kind: TriggeredRecordKind) -> Option<TriggerType> {
         TriggeredRecordKind::IncidentEpisode => Some(TriggerType::IncidentEpisode),
         TriggeredRecordKind::AlertEpisode => Some(TriggerType::AlertEpisode),
         TriggeredRecordKind::TestPage => None,
+    }
+}
+
+/// Counts a run that never started, which pages nobody, once nothing tries it again: for OneUptime
+/// Health > Delivery and Admin Health, and for whoever runs OneUptime
+/// (`OnCallPolicyStartFailures.report`).
+fn count_run_not_started(project_id: Uuid, is_observer_page: bool, about: Option<TriggerType>) {
+    if ou_delivery_ledger::is_last_attempt() {
+        ou_delivery_ledger::count_policy_run_not_started(Some(project_id.to_string()));
+        count_policy_start_failure(is_observer_page, about);
     }
 }
 
@@ -722,19 +732,21 @@ async fn schedule_single_candidate_policy(
             }
             Ok(PolicyScheduled::NotStarted)
         }
-        Err(err) => {
+        Err(error) => {
+            // OneUptime Health and its documentation have people look for this line.
+            let is_final = ou_delivery_ledger::is_last_attempt();
             tracing::error!(
                 project_id = %ctx.project_id,
                 record_id = %ctx.record_id,
                 policy_id = %pid,
-                error = %err,
-                "Failed to schedule on-call duty policy execution for record"
+                "On-call policy {pid} could not be started{} for {} {}: it paged nobody about it{}. {error}",
+                if is_observer_page { " as observers" } else { "" },
+                ctx.spec.pending_kind.noun(),
+                ctx.record_id,
+                if is_final { "" } else { " yet, and is tried again" },
             );
-            // A run that never started pages nobody: counted for OneUptime Health >
-            // Delivery and Admin Health, and for whoever runs OneUptime
-            // (`OnCallPolicyStartFailures.report`).
-            ou_delivery_ledger::count_policy_run_not_started(Some(ctx.project_id.to_string()));
-            ou_runtime::app_metrics::notification::count_policy_start_failure(
+            count_run_not_started(
+                ctx.project_id,
                 is_observer_page,
                 trigger_type_of(ctx.spec.kind),
             );
