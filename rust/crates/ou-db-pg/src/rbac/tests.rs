@@ -1117,6 +1117,47 @@ fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
     Ok(())
 }
 
+/// An action with permissions of its own reaches the records that the caller's grants of them
+/// reach: all of them by one on the whole project, by the others those their labels or their
+/// owners name, and none without a grant.
+#[test]
+fn the_grants_of_an_action_reach_records_as_far_as_they_go(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let assets = find_table("DataAsset").ok_or("DataAsset")?;
+    let action = ["DataObservabilityAdmin", "EditDataAsset"];
+    let reach = |rows: Vec<UserPermission>| {
+        rbac.reach_of_grants(assets, &user_with_perms(P1, rows), &action)
+    };
+    let reads = UserPermission::allow("ReadDataAsset");
+    assert_eq!(reach(vec![reads.clone()]), vec![ScopePredicate::False]);
+    let labelled = UserPermission::allow("DataObservabilityAdmin").with_labels([L1]);
+    let owned = UserPermission::allow("EditDataAsset").with_scope(PermissionScope::Owned);
+    let every = UserPermission::allow("EditDataAsset");
+    assert!(reach(vec![labelled.clone(), owned.clone(), every]).is_empty());
+    assert!(rbac
+        .reach_of_grants(assets, &InteractionProps::root(), &action)
+        .is_empty());
+
+    let of_owner = ScopePredicate::OwnedByGrant {
+        owner_user_table: "DataAssetOwnerUser".to_string(),
+        owner_team_table: "DataAssetOwnerTeam".to_string(),
+        fk_column: "dataAssetId".to_string(),
+        user_id: Some(uuid(U1)?),
+        grant_team_ids: Vec::new(),
+    };
+    assert_eq!(reach(vec![reads.clone(), owned]), vec![of_owner]);
+    // A table carries its database's labels.
+    let by_label = reach(vec![reads, labelled]);
+    let of_database = format!("{:?}", by_label);
+    assert_eq!(by_label.len(), 1, "{of_database}");
+    assert!(
+        of_database.contains("DataStoreLabel") && of_database.contains(L1),
+        "{of_database}"
+    );
+    Ok(())
+}
+
 /// Every column a filter names is one the caller may read, inside the composite filters too;
 /// what is not a column of the table is left to the compiler, which refuses it.
 #[test]

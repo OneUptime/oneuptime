@@ -19,6 +19,10 @@
 //!   relies on it, only someone who may delete Data Security's stores deletes it, through Data
 //!   Security's own delete.
 //!
+//! A caller reads and changes only the databases they reach ([`DatabaseReach`]): any other answers
+//! as one the project does not have. Removing or deleting one takes every table of it along, so
+//! it asks for grants that reach each of them.
+//!
 //! Each change is recorded in the audit log as the person who made it.
 
 use crate::caller_guard::caller_holds_any;
@@ -33,7 +37,9 @@ use crate::data_observability::dataverse_tables::{
     normalize_watched_dataverse_tables, read_watched_dataverse_tables, tables_named_in_connection,
 };
 use crate::data_observability::js::js_trim;
-use crate::data_observability::read_scope::{db, iso, query, table};
+use crate::data_observability::read_scope::{
+    db, is_refusal, iso, query, table, DatabaseReach, DatabaseUse,
+};
 use crate::data_observability::stores::{alert_monitor_count_by_store, text_or_none, Collector};
 use crate::data_security::kinds::{kind, kind_info, provider};
 use chrono::{DateTime, Utc};
@@ -54,6 +60,8 @@ const ADDED_BY_HAND: &str = "Manual";
 pub const CONNECTION_CHANGE_REFUSAL: &str = "Data Security samples this database's content with its connection, so only someone who may edit Data Security's data stores can change it. Read it through a Database Agent instead, which leaves Data Security's connection as it is.";
 /// Why a database Data Security relies on is not deleted.
 pub const DELETE_REFUSAL: &str = "Data Security relies on this database, so only someone who may delete Data Security's data stores can delete it. Remove it from Data Observability instead, or ask one of them.";
+/// Why a database holding tables the caller's grants do not reach is neither removed nor deleted.
+pub const TABLES_OUT_OF_REACH_REFUSAL: &str = "Removing or deleting this database takes every one of its tables with it, and your permission does not reach all of them. Ask someone whose permission does.";
 /// What a database that is not the project's, or not one read here, answers.
 pub const DATABASE_NOT_FOUND: &str = "Database not found.";
 /// What a connection with no way in answers.
@@ -85,6 +93,8 @@ pub struct StoreDesk<'a> {
     pub project_id: Uuid,
     /// The caller.
     pub props: &'a InteractionProps,
+    /// The databases the caller reaches.
+    pub databases: DatabaseReach<'a>,
     /// The secrets a saved connection string is read with.
     pub secrets: (&'a str, Option<&'a str>),
     /// Now.
@@ -280,19 +290,28 @@ impl StoreDesk<'_> {
         };
         match found {
             Ok(row) => Ok(row.is_some()),
-            Err(
-                DbError::NotAuthorized(_)
-                | DbError::Forbidden(_)
-                | DbError::PaymentRequired(_)
-                | DbError::NotFound(_),
-            ) => Ok(false),
+            Err(error) if is_refusal(&error) => Ok(false),
             Err(error) => Err(error),
         }
     }
 
+    /// Refuses to remove or delete a database whose tables the caller's grants do not all reach.
+    async fn assert_reaches_every_table(&self, id: Uuid) -> Result<(), DbError> {
+        if self.databases.reaches_every_table_of(id).await? {
+            Ok(())
+        } else {
+            Err(DbError::NotAuthorized(
+                TABLES_OUT_OF_REACH_REFUSAL.to_string(),
+            ))
+        }
+    }
+
     /// The store a route names, of the project, that Data Observability reads and has not removed
-    /// (`readStore`).
-    async fn store(&self, id: Uuid) -> Result<Store, DbError> {
+    /// (`readStore`), when the caller reaches it to do this with it.
+    async fn store(&self, id: Uuid, to: DatabaseUse) -> Result<Store, DbError> {
+        if !self.databases.reaches(id, to).await? {
+            return refuse(DATABASE_NOT_FOUND);
+        }
         let kinds: Vec<String> = DATA_OBSERVABILITY_KINDS
             .iter()
             .chain(OBJECT_STORE_KINDS.iter())
@@ -457,10 +476,18 @@ impl StoreDesk<'_> {
 
     /// A database's settings, as its Settings page shows them (`read`).
     pub async fn settings(&self, id: Uuid) -> Result<Value, DbError> {
-        let store = self.store(id).await?;
+        let store = self.store(id, DatabaseUse::Read).await?;
         let uses = self.uses(id).await?;
         let is_relied_on = is_relied_on(&store, &uses);
-        let can_edit = self.may_connect();
+        let can_edit =
+            self.may_connect() && self.databases.reaches(id, DatabaseUse::Connect).await?;
+        let refusal = if !can_edit {
+            Some("NotPermitted")
+        } else if !self.databases.reaches_every_table_of(id).await? {
+            Some("TablesOutOfReach")
+        } else {
+            None
+        };
         let may_change_connection =
             !(can_edit && store.is_sampled()) || self.may_data_security(id, false).await?;
         let may_delete = !(can_edit && is_relied_on) || self.may_data_security(id, true).await?;
@@ -485,14 +512,9 @@ impl StoreDesk<'_> {
             "isDataSecurityRelyingOnIt": is_relied_on,
             "canEdit": can_edit,
             "connectionRefusal": (!may_change_connection).then_some("DataSecuritySamplesIt"),
-            "canRemove": can_edit,
-            "deleteRefusal": if !can_edit {
-                Some("NotPermitted")
-            } else if !may_delete {
-                Some("DataSecurityReliesOnIt")
-            } else {
-                None
-            },
+            "canRemove": refusal.is_none(),
+            "removeRefusal": refusal,
+            "deleteRefusal": refusal.or((!may_delete).then_some("DataSecurityReliesOnIt")),
             "dataverseTables": self.dataverse_tables(&store),
         }))
     }
@@ -548,7 +570,17 @@ impl StoreDesk<'_> {
             .map_err(db)?,
             None => None,
         };
-        let Some((server_id, system)) = server else {
+        let told = match &server {
+            Some((id, _)) => {
+                let servers = [*id];
+                self.databases
+                    .readable_servers(self.pool, &servers)
+                    .await?
+                    .is_none_or(|told| told.contains(id))
+            }
+            None => false,
+        };
+        let Some((server_id, system)) = server.filter(|_| told) else {
             return refuse("Choose the database server whose Database Agent reads this database.");
         };
         if database_agent_engine_of_system(system.as_deref()).is_some_and(|of| of != engine) {
@@ -636,7 +668,7 @@ impl StoreDesk<'_> {
         if !self.may_connect() {
             return Err(not_permitted());
         }
-        let store = self.store(id).await?;
+        let store = self.store(id, DatabaseUse::Connect).await?;
         let (name, connection, watched_tables) = (
             body.get("name"),
             body.get("connection"),
@@ -725,7 +757,8 @@ impl StoreDesk<'_> {
         if !self.may_connect() {
             return Err(not_permitted());
         }
-        let store = self.store(id).await?;
+        let store = self.store(id, DatabaseUse::Connect).await?;
+        self.assert_reaches_every_table(id).await?;
         let stores = table("DataStore")?;
         let told: &'static [&'static str] = &["isTableHealthEnabled", "tableHealthRemovedAt"];
         let before = self.service.row_for_audit_log(stores, store.id, told).await;
@@ -786,7 +819,8 @@ impl StoreDesk<'_> {
         if !self.may_connect() {
             return Err(not_permitted());
         }
-        let store = self.store(id).await?;
+        let store = self.store(id, DatabaseUse::Connect).await?;
+        self.assert_reaches_every_table(id).await?;
         let uses = self.uses(id).await?;
         let stores = table("DataStore")?;
         if is_relied_on(&store, &uses) {
@@ -944,6 +978,9 @@ impl StoreDesk<'_> {
             return refuse(DATABASE_NOT_FOUND);
         };
         let id: Uuid = row.try_get("_id").map_err(db)?;
+        if !self.databases.reaches(id, DatabaseUse::Connect).await? {
+            return refuse(DATABASE_NOT_FOUND);
+        }
         let kind: Option<String> = row.try_get("kind").map_err(db)?;
         let has_connection: bool = row.try_get("hasConnection").map_err(db)?;
         let scan_probe_id: Option<Uuid> = row.try_get("scanProbeId").map_err(db)?;
@@ -1005,7 +1042,8 @@ impl StoreDesk<'_> {
         .fetch_optional(self.pool)
         .await
         .map_err(db)?;
-        let Some(bucket) = bucket else {
+        let reaches = self.databases.reaches(id, DatabaseUse::Connect).await?;
+        let Some(bucket) = bucket.filter(|_| reaches) else {
             return refuse("Bucket not found.");
         };
         let mut data = query([("watchedPaths", paths.clone())]);

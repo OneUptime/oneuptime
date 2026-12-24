@@ -9,7 +9,9 @@
 //! who own them.
 //!
 //! Only the tables and pipelines its reader may read are told (#9526, #9562), matching the alert's
-//! Lineage card beside it. Every server-worded cause carries its English `title` plus its
+//! Lineage card beside it; and an alert, an exception, a change of a service or a database server
+//! that a cause names is told by its name and words only to who may read that record, and to
+//! everybody else in general words ("An alert upstream"). Every server-worded cause carries its English `title` plus its
 //! `titleWords` (`code` + `values`) so the Dashboard can render it in the reader's language
 //! (#8343), while a record's own words (an upstream alert's title, a deploy's change, a schema
 //! feed line) carry no `titleWords`.
@@ -18,14 +20,18 @@ use crate::data_observability::js::{clamp_utf16, is_js_white_space, js_trim};
 use crate::data_observability::lineage::columns::compare_js;
 use crate::data_observability::lineage::readable::{keep_readable_writes, Readable, ScopeReadable};
 use crate::data_observability::lineage::reader::EdgeRow;
-use crate::data_observability::read_scope::{db, iso, query, table, ReadScope};
+use crate::data_observability::read_scope::{
+    db, is_refusal, iso, query, readable_ids, table, DatabaseUse, ReadScope,
+};
 use crate::data_observability::table_reads::table_dashboards;
+use crate::telemetry_reads::readable_services;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime64, parse_datetime_value, ChParamType, ClickHouseClient,
     QuerySettings, Statement,
 };
 use ou_db_pg::{DbError, FindBy, InteractionProps, PgService};
+use ou_telemetry::otlp_codec::TABLE_CHANGE_EVENT_V1;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -34,6 +40,8 @@ use uuid::Uuid;
 const CHANGES_BEFORE_IN_HOURS: i64 = 24;
 const CHANGES_AFTER_IN_HOURS: i64 = 1;
 const MAX_CAUSES_OF_A_KIND: usize = 3;
+/// The exceptions read to tell that many of those the reader may open.
+const MAX_EXCEPTIONS_READ: i64 = 20;
 const LINEAGE_DEPTH: usize = 3;
 const MAX_DOWNSTREAM_TABLES: usize = 100;
 const MAX_LISTED: usize = 10;
@@ -95,6 +103,8 @@ impl CauseKind {
 pub enum CauseTitleCode {
     /// `A private alert upstream`
     PrivateUpstreamAlert,
+    /// `An alert upstream`
+    UnnamedUpstreamAlert,
     /// `{{pipeline}} failed`
     PipelineFailed,
     /// `A pipeline failed`
@@ -111,6 +121,8 @@ pub enum CauseTitleCode {
     WritesFailed,
     /// `A service: {{failed}} of {{total}} writes failed`
     UnnamedServiceWritesFailed,
+    /// `A change to a service that writes this table`
+    UnnamedServiceChanged,
     /// `A column changed`
     ColumnChanged,
     /// `{{database}} could not be read`
@@ -132,6 +144,7 @@ impl CauseTitleCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::PrivateUpstreamAlert => "PrivateUpstreamAlert",
+            Self::UnnamedUpstreamAlert => "UnnamedUpstreamAlert",
             Self::PipelineFailed => "PipelineFailed",
             Self::UnnamedPipelineFailed => "UnnamedPipelineFailed",
             Self::ServiceRaisesError => "ServiceRaisesError",
@@ -140,6 +153,7 @@ impl CauseTitleCode {
             Self::UnnamedServiceRaisesAnError => "UnnamedServiceRaisesAnError",
             Self::WritesFailed => "WritesFailed",
             Self::UnnamedServiceWritesFailed => "UnnamedServiceWritesFailed",
+            Self::UnnamedServiceChanged => "UnnamedServiceChanged",
             Self::ColumnChanged => "ColumnChanged",
             Self::DatabaseUnreadable => "DatabaseUnreadable",
             Self::UnnamedDatabaseUnreadable => "UnnamedDatabaseUnreadable",
@@ -154,6 +168,7 @@ impl CauseTitleCode {
     pub const fn template(self) -> &'static str {
         match self {
             Self::PrivateUpstreamAlert => "A private alert upstream",
+            Self::UnnamedUpstreamAlert => "An alert upstream",
             Self::PipelineFailed => "{{pipeline}} failed",
             Self::UnnamedPipelineFailed => "A pipeline failed",
             Self::ServiceRaisesError => "{{service}} keeps raising {{error}} naming this table",
@@ -166,6 +181,7 @@ impl CauseTitleCode {
             }
             Self::WritesFailed => "{{service}}: {{failed}} of {{total}} writes failed",
             Self::UnnamedServiceWritesFailed => "A service: {{failed}} of {{total}} writes failed",
+            Self::UnnamedServiceChanged => "A change to a service that writes this table",
             Self::ColumnChanged => "A column changed",
             Self::DatabaseUnreadable => "{{database}} could not be read",
             Self::UnnamedDatabaseUnreadable => "The database could not be read",
@@ -232,6 +248,12 @@ impl LikelyCause {
             detail,
             at,
         }
+    }
+
+    /// A cause whose record its reader may not open: counted, without its name, its words or its
+    /// time.
+    fn in_general_words(kind: CauseKind, title: CauseTitle) -> Self {
+        Self::new(kind, title, None, None)
     }
 
     /// Serializes to the JSON shape expected by the Dashboard (`DataAlertLikelyCause`).
@@ -679,11 +701,18 @@ pub async fn read_alert_explanation(
     let window_end = alerted_at + Duration::hours(CHANGES_AFTER_IN_HOURS);
 
     let (upstream, failed_runs, writers, schema_changes, database) = tokio::join!(
-        read_upstream(pool, project_id, &row),
+        read_upstream(service, pool, scope, &row),
         read_failed_runs(pool, project_id, &row, window_start, readable),
-        read_writers(pool, clickhouse, project_id, &row, window_start, window_end),
+        read_writers(
+            service,
+            pool,
+            clickhouse,
+            scope,
+            &row,
+            (window_start, window_end)
+        ),
         read_schema_changes(pool, project_id, &row, window_start, window_end),
-        read_database(pool, project_id, &row),
+        read_database(service, pool, scope, &row),
     );
 
     let mut causes = Vec::new();
@@ -736,11 +765,33 @@ async fn keep_readable_subject(
     Ok(kept)
 }
 
+/// Of these records of `table_name`, the ones the reader may open.
+async fn openable(
+    service: &PgService,
+    scope: &ReadScope<'_>,
+    table_name: &str,
+    ids: &[Uuid],
+) -> HashSet<Uuid> {
+    match readable_ids(service, table_name, scope.project_id, ids, scope.reader()).await {
+        Ok(ids) => ids,
+        Err(error) => {
+            if !is_refusal(&error) {
+                tracing::debug!(
+                    "Data Observability alert explanation {table_name} permission read failed: {error}"
+                );
+            }
+            HashSet::new()
+        }
+    }
+}
+
 async fn read_upstream(
+    service: &PgService,
     pool: &PgPool,
-    project_id: Uuid,
+    scope: &ReadScope<'_>,
     row: &DataAlertSubject,
 ) -> Vec<LikelyCause> {
+    let project_id = scope.project_id;
     let Some(cause_alert_id) = row.cause_alert_id else {
         return Vec::new();
     };
@@ -770,6 +821,16 @@ async fn read_upstream(
         .ok()
         .flatten()
         .unwrap_or(false);
+    let is_openable = is_private
+        || openable(service, scope, "Alert", &[cause_alert_id])
+            .await
+            .contains(&cause_alert_id);
+    if !is_openable {
+        return vec![LikelyCause::in_general_words(
+            CauseKind::UpstreamAlert,
+            word_cause_title(CauseTitleCode::UnnamedUpstreamAlert, BTreeMap::new()),
+        )];
+    }
     vec![LikelyCause::new(
         CauseKind::UpstreamAlert,
         upstream_alert_cause_title(is_private, number.as_deref(), title.as_deref()),
@@ -947,13 +1008,14 @@ pub(super) fn change_events_statement(
 }
 
 async fn read_writers(
+    service: &PgService,
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
-    project_id: Uuid,
+    scope: &ReadScope<'_>,
     row: &DataAlertSubject,
-    window_start: DateTime<Utc>,
-    window_end: DateTime<Utc>,
+    window: (DateTime<Utc>, DateTime<Utc>),
 ) -> Vec<LikelyCause> {
+    let project_id = scope.project_id;
     let Some(asset_id) = row.data_asset_id else {
         return Vec::new();
     };
@@ -1010,66 +1072,7 @@ async fn read_writers(
         }
     }
 
-    // Open exceptions in writing services that name the table (same Postgres query as
-    // `table_reads::table_errors`, without requiring ClickHouse logs).
-    if !service_ids.is_empty() {
-        let table_name: String = sqlx::query_scalar::<_, Option<String>>(
-            r#"SELECT "name" FROM "DataAsset"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(asset_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-        .unwrap_or_default();
-
-        if table_name.encode_utf16().count() >= MIN_TABLE_NAME_FOR_EXCEPTIONS {
-            match sqlx::query(
-                r#"SELECT "exceptionType", "message", "lastSeenAt", "primaryEntityId"
-                   FROM "TelemetryException"
-                   WHERE "projectId" = $1 AND "primaryEntityId" = ANY($2) AND "message" ILIKE $3
-                     AND "isResolved" = false AND "isArchived" = false AND "deletedAt" IS NULL
-                     AND "mergedIntoTelemetryExceptionId" IS NULL
-                   ORDER BY "lastSeenAt" DESC NULLS LAST, "_id" ASC
-                   LIMIT $4"#,
-            )
-            .bind(project_id)
-            .bind(&service_ids)
-            .bind(holding_like(&table_name))
-            .bind(i64::try_from(MAX_CAUSES_OF_A_KIND).unwrap_or(3))
-            .fetch_all(pool)
-            .await
-            {
-                Ok(exceptions) => {
-                    for exc in exceptions {
-                        let exc_type: Option<String> = exc.try_get("exceptionType").ok().flatten();
-                        let message: Option<String> = exc.try_get("message").ok().flatten();
-                        let last_seen_at: Option<DateTime<Utc>> =
-                            exc.try_get("lastSeenAt").ok().flatten();
-                        let entity_id: Option<Uuid> = exc.try_get("primaryEntityId").ok().flatten();
-                        let service_name = entity_id
-                            .and_then(|id| service_names.get(&id))
-                            .map(String::as_str);
-                        causes.push(LikelyCause::new(
-                            CauseKind::FailingWrites,
-                            raised_error_cause_title(service_name, exc_type.as_deref()),
-                            clip(message.as_deref()),
-                            last_seen_at.map(iso),
-                        ));
-                    }
-                }
-                Err(error) => {
-                    tracing::debug!(
-                        "Data Observability alert explanation exceptions read failed: {error}"
-                    );
-                }
-            }
-        }
-    }
+    causes.extend(read_exceptions(service, pool, scope, asset_id, &service_names).await);
 
     for writer in &writers {
         if writer.error_count > 0 {
@@ -1086,53 +1089,182 @@ async fn read_writers(
         }
     }
 
-    if let Some(ch) = clickhouse.filter(|_| !service_ids.is_empty()) {
-        let statement = change_events_statement(
-            project_id,
-            &service_ids,
-            window_start,
-            window_end,
-            MAX_CAUSES_OF_A_KIND,
+    if let Some(clickhouse) = clickhouse.filter(|_| !service_ids.is_empty()) {
+        causes.extend(
+            read_changes(
+                pool,
+                clickhouse,
+                scope,
+                &service_names,
+                &service_ids,
+                window,
+            )
+            .await,
         );
-        match ch
+    }
+
+    causes
+}
+
+/// The open exceptions in the services that write the table, that name it: the latest the reader
+/// may open, and one cause in general words for the ones they may not.
+async fn read_exceptions(
+    service: &PgService,
+    pool: &PgPool,
+    scope: &ReadScope<'_>,
+    asset_id: Uuid,
+    service_names: &HashMap<Uuid, String>,
+) -> Vec<LikelyCause> {
+    if service_names.is_empty() {
+        return Vec::new();
+    }
+    let table_name: String = sqlx::query_scalar::<_, Option<String>>(
+        r#"SELECT "name" FROM "DataAsset"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(asset_id)
+    .bind(scope.project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .unwrap_or_default();
+    if table_name.encode_utf16().count() < MIN_TABLE_NAME_FOR_EXCEPTIONS {
+        return Vec::new();
+    }
+    type ExceptionRow = (
+        Uuid,
+        Option<String>,
+        Option<String>,
+        Option<DateTime<Utc>>,
+        Option<Uuid>,
+    );
+    let services: Vec<Uuid> = service_names.keys().copied().collect();
+    let exceptions: Vec<ExceptionRow> = match sqlx::query_as(
+        r#"SELECT "_id", "exceptionType", "message", "lastSeenAt", "primaryEntityId"
+           FROM "TelemetryException"
+           WHERE "projectId" = $1 AND "primaryEntityId" = ANY($2) AND "message" ILIKE $3
+             AND "isResolved" = false AND "isArchived" = false AND "deletedAt" IS NULL
+             AND "mergedIntoTelemetryExceptionId" IS NULL
+           ORDER BY "lastSeenAt" DESC NULLS LAST, "_id" ASC
+           LIMIT $4"#,
+    )
+    .bind(scope.project_id)
+    .bind(&services)
+    .bind(holding_like(&table_name))
+    .bind(MAX_EXCEPTIONS_READ)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(exceptions) => exceptions,
+        Err(error) => {
+            tracing::debug!("Data Observability alert explanation exceptions read failed: {error}");
+            return Vec::new();
+        }
+    };
+    let ids: Vec<Uuid> = exceptions.iter().map(|(id, ..)| *id).collect();
+    let open = openable(service, scope, "TelemetryException", &ids).await;
+    let mut causes: Vec<LikelyCause> = exceptions
+        .iter()
+        .filter(|(id, ..)| open.contains(id))
+        .take(MAX_CAUSES_OF_A_KIND)
+        .map(|(_, error_type, message, last_seen_at, raised_by)| {
+            let service_name = raised_by
+                .and_then(|id| service_names.get(&id))
+                .map(String::as_str);
+            LikelyCause::new(
+                CauseKind::FailingWrites,
+                raised_error_cause_title(service_name, error_type.as_deref()),
+                clip(message.as_deref()),
+                last_seen_at.map(iso),
+            )
+        })
+        .collect();
+    if open.len() < ids.len() {
+        causes.push(LikelyCause::in_general_words(
+            CauseKind::FailingWrites,
+            raised_error_cause_title(None, None),
+        ));
+    }
+    causes
+}
+
+/// The changes, around the alert, of the services that write the table: the latest of the services
+/// whose changes the reader may read, and one cause in general words when another changed too.
+async fn read_changes(
+    pool: &PgPool,
+    clickhouse: &ClickHouseClient,
+    scope: &ReadScope<'_>,
+    service_names: &HashMap<Uuid, String>,
+    services: &[Uuid],
+    window: (DateTime<Utc>, DateTime<Utc>),
+) -> Vec<LikelyCause> {
+    let readable =
+        match readable_services(pool, scope.reader(), TABLE_CHANGE_EVENT_V1, services).await {
+            Ok(readable) => readable,
+            Err(error) => {
+                tracing::debug!(
+                    "Data Observability alert explanation change permission read failed: {error}"
+                );
+                HashSet::new()
+            }
+        };
+    let (told, others): (Vec<Uuid>, Vec<Uuid>) = services
+        .iter()
+        .partition(|service| readable.contains(*service));
+    let changes = |services: Vec<Uuid>, limit: usize| async move {
+        if services.is_empty() {
+            return Vec::new();
+        }
+        let statement =
+            change_events_statement(scope.project_id, &services, window.0, window.1, limit);
+        clickhouse
             .query_statement_json_values(&statement, &QuerySettings::interactive())
             .await
-        {
-            Ok(changes) => {
-                for change in changes {
-                    let entity = change
-                        .get("primaryEntityId")
-                        .and_then(Value::as_str)
-                        .and_then(|id| Uuid::parse_str(id).ok());
-                    let service_name = entity
-                        .and_then(|id| service_names.get(&id))
-                        .map(String::as_str)
-                        .filter(|s| !s.is_empty());
-                    let title = change
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty());
-                    let combined: Vec<&str> = [service_name, title].into_iter().flatten().collect();
-                    let at = change
-                        .get("time")
-                        .and_then(|t| parse_datetime_value(t).ok())
-                        .map(iso);
-                    causes.push(LikelyCause::new(
-                        CauseKind::Deploy,
-                        title_as_written(combined.join(": ")),
-                        None,
-                        at,
-                    ));
-                }
-            }
-            Err(error) => {
+            .unwrap_or_else(|error| {
                 tracing::debug!(
                     "Data Observability alert explanation change events read failed: {error}"
                 );
-            }
-        }
+                Vec::new()
+            })
+    };
+    let (changes, of_others) =
+        tokio::join!(changes(told, MAX_CAUSES_OF_A_KIND), changes(others, 1));
+    let mut causes: Vec<LikelyCause> = changes
+        .iter()
+        .map(|change| {
+            let service_name = change
+                .get("primaryEntityId")
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .and_then(|id| service_names.get(&id))
+                .map(String::as_str)
+                .filter(|name| !name.is_empty());
+            let title = change
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.is_empty());
+            let combined: Vec<&str> = [service_name, title].into_iter().flatten().collect();
+            let at = change
+                .get("time")
+                .and_then(|time| parse_datetime_value(time).ok())
+                .map(iso);
+            LikelyCause::new(
+                CauseKind::Deploy,
+                title_as_written(combined.join(": ")),
+                None,
+                at,
+            )
+        })
+        .collect();
+    if !of_others.is_empty() {
+        causes.push(LikelyCause::in_general_words(
+            CauseKind::Deploy,
+            word_cause_title(CauseTitleCode::UnnamedServiceChanged, BTreeMap::new()),
+        ));
     }
-
     causes
 }
 
@@ -1191,10 +1323,12 @@ async fn read_schema_changes(
 }
 
 async fn read_database(
+    service: &PgService,
     pool: &PgPool,
-    project_id: Uuid,
+    scope: &ReadScope<'_>,
     row: &DataAlertSubject,
 ) -> Vec<LikelyCause> {
+    let project_id = scope.project_id;
     let mut store_id = row.data_store_id;
     if store_id.is_none() {
         if let Some(asset_id) = row.data_asset_id {
@@ -1244,12 +1378,29 @@ async fn read_database(
 
     let mut causes = Vec::new();
     if status.as_deref() == Some("Failed") {
-        causes.push(LikelyCause::new(
-            CauseKind::Database,
-            unreadable_database_cause_title(store_name.as_deref()),
-            clip(message.as_deref()),
-            collected_at.map(iso),
-        ));
+        let reads_it = scope
+            .databases(service)
+            .reaches(store_id, DatabaseUse::Read)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(
+                    "Data Observability alert explanation database permission read failed: {error}"
+                );
+                false
+            });
+        causes.push(if reads_it {
+            LikelyCause::new(
+                CauseKind::Database,
+                unreadable_database_cause_title(store_name.as_deref()),
+                clip(message.as_deref()),
+                collected_at.map(iso),
+            )
+        } else {
+            LikelyCause::in_general_words(
+                CauseKind::Database,
+                unreadable_database_cause_title(None),
+            )
+        });
     }
 
     if let Some(server_id) = server_id {
@@ -1273,12 +1424,20 @@ async fn read_database(
                     .as_deref()
                     .filter(|h| !h.is_empty() && *h != "healthy")
                 {
-                    causes.push(LikelyCause::new(
-                        CauseKind::Database,
-                        unwell_server_cause_title(server_name.as_deref(), health),
-                        None,
-                        readings_at.map(iso),
-                    ));
+                    let open = openable(service, scope, "DatabaseServer", &[server_id]).await;
+                    causes.push(if open.contains(&server_id) {
+                        LikelyCause::new(
+                            CauseKind::Database,
+                            unwell_server_cause_title(server_name.as_deref(), health),
+                            None,
+                            readings_at.map(iso),
+                        )
+                    } else {
+                        LikelyCause::in_general_words(
+                            CauseKind::Database,
+                            unwell_server_cause_title(None, health),
+                        )
+                    });
                 }
             }
             Ok(None) => {}
@@ -1700,6 +1859,7 @@ mod tests {
         // Every CauseTitleCode wire string, template, and CauseTitleWords::to_json.
         let all_codes = [
             CauseTitleCode::PrivateUpstreamAlert,
+            CauseTitleCode::UnnamedUpstreamAlert,
             CauseTitleCode::PipelineFailed,
             CauseTitleCode::UnnamedPipelineFailed,
             CauseTitleCode::ServiceRaisesError,
@@ -1708,6 +1868,7 @@ mod tests {
             CauseTitleCode::UnnamedServiceRaisesAnError,
             CauseTitleCode::WritesFailed,
             CauseTitleCode::UnnamedServiceWritesFailed,
+            CauseTitleCode::UnnamedServiceChanged,
             CauseTitleCode::ColumnChanged,
             CauseTitleCode::DatabaseUnreadable,
             CauseTitleCode::UnnamedDatabaseUnreadable,
