@@ -602,14 +602,16 @@ impl World {
         self.run(RUN_SCHEDULED_HUNTS_JOB, json!({})).await
     }
 
-    /// Runs `job` with `data` as the server's registry resolves it: its summary.
+    /// Runs `job` with `data`, handed over as the queue does, as the server's registry resolves
+    /// it: its summary.
     async fn run(&self, job: &str, data: Value) -> TestResult<String> {
         let mut registry = DomainExecutorRegistry::ported_only();
         ou_workers::register_executors(&mut registry, &self.deps);
         ou_domain_platform::register_executors(&mut registry, &self.deps);
         let spec = find_job_spec(job, false).ok_or("the job is in the catalog")?;
         assert!(registry.runs(spec), "{job} runs on the server");
-        let ctx = WorkerJobContext::new(job, spec.queue, data, JobDeadline::none());
+        let entry = json!({ "jobName": job, "data": data });
+        let ctx = WorkerJobContext::new(job, spec.queue, entry, JobDeadline::none());
         Ok(registry.resolve(spec).execute(spec, &ctx).await?.summary)
     }
 
@@ -1473,6 +1475,6 @@ async fn only_a_recorded_run_that_found_events_tells_anybody_and_only_while_its_
     let mut no_count = queued[0].clone();
     no_count["eventCount"] = json!(0);
     let summary = w.run(SECURITY_HUNT_NOTIFICATION_JOB, no_count).await?;
-    assert!(summary.contains("Told 0 people"), "{summary}");
+    assert!(summary.contains("was dropped"), "{summary}");
     Ok(())
 }

@@ -1,15 +1,21 @@
 //! A server over databases of the test's own, and the products it is connected to.
 
+use crate::common::stored_jobs::StoredJobs;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::security_connections::platform_health::SCHEDULER_JOB;
+use ou_domain_platform::security_connections::run_executor::RUN_JOB;
+use ou_domain_platform::security_connections::source_alerts::SECURITY_CASE_SOURCE_ALERTS_JOB;
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_platform::security_detection::SecurityDetectionAndOpsExecutor;
 use ou_jobs::PgJobQueue;
 use ou_security_connectors::testing::{answer, path_of, FakeApi};
 use ou_security_connectors::{iso, HttpRequest, HttpResponse};
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
+use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -96,6 +102,19 @@ impl Server {
     /// Its connections, whose products are all `api`.
     pub fn connections(&self, api: &Arc<FakeApi>) -> SecurityConnections {
         SecurityConnections::new(self.deps.clone()).with_transport(api.clone())
+    }
+
+    /// Its worker, for the jobs of its connections, whose products are all `api`.
+    pub async fn worker(&self, api: &Arc<FakeApi>) -> TestResult<StoredJobs> {
+        let executor = Arc::new(
+            SecurityDetectionAndOpsExecutor::new(self.deps.clone())
+                .with_connector_transport(api.clone()),
+        );
+        let mut executors = DomainExecutorRegistry::ported_only();
+        for job in [SCHEDULER_JOB, RUN_JOB, SECURITY_CASE_SOURCE_ALERTS_JOB] {
+            executors.register_job(job, executor.clone());
+        }
+        StoredJobs::with(executors, &self.deps).await
     }
 
     /// A connection to `provider`, made an hour ago.

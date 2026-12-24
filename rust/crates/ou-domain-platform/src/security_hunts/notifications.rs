@@ -426,17 +426,6 @@ impl SecurityHuntNotifications {
         &self.deps.pool
     }
 
-    /// The job (`runJob`): tells the hunt's people of `data`'s run; who was told. A job without
-    /// its project, hunt, window or count is dropped, said in the log.
-    pub async fn run_job(&self, data: &Value) -> Result<Vec<HuntRecipient>, String> {
-        let data = data.get("data").unwrap_or(data);
-        let Some(found) = HuntFound::read(data) else {
-            tracing::warn!("SecurityHuntNotifications: a notification job without its project, hunt, window or count was dropped.");
-            return Ok(Vec::new());
-        };
-        self.notify_hunt_found(&found).await
-    }
-
     /// Tells the people a hunt names, and its teams' members, who can read it, that a run found
     /// events, and posts it to the channels of the Security Hunt rules the hunt matches
     /// (`notifyHuntFound`): who was told.

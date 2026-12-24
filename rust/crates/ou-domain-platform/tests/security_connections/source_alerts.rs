@@ -329,6 +329,42 @@ async fn bad_ids_in_the_job_are_nothing_to_do() -> TestResult {
     Ok(())
 }
 
+/// From the queue to the product and the case's timeline, each job as the queue holds it (#17444).
+#[tokio::test]
+async fn the_worker_closes_a_closed_cases_alerts_at_the_product() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let case = closed_case(&server, true).await?;
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let worker = server.worker(&chronicle(200, Arc::clone(&updates))).await?;
+    PgJobQueue::new(server.pool.clone())
+        .enqueue(&case_closed_job(
+            &server.project.to_string(),
+            &case.id.to_string(),
+        ))
+        .await?;
+
+    // The case's job, then the one it queued for the connection.
+    let ends = worker.run(SECURITY_CASE_SOURCE_ALERTS_JOB).await?;
+    assert!(matches!(ends.as_slice(), [Ok(_), Ok(_)]), "{ends:?}");
+    let mut ids: Vec<String> = updates
+        .lock()
+        .iter()
+        .map(|update| text(update, "alertId").to_string())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["de_1111", "de_2222"]);
+    let feed = server.rows(FEED).await?;
+    let said: Vec<&str> = feed
+        .iter()
+        .map(|entry| text(entry, "feedInfoInMarkdown"))
+        .collect();
+    assert_eq!(
+        said,
+        ["Closed 2 alerts in **Google SecOps** through the connection **Production**."]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn closing_a_case_queues_the_closing_of_its_alerts_and_any_other_change_does_not(
 ) -> TestResult {

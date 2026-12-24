@@ -4,6 +4,7 @@
 mod blocks_case_facts_and_runner_pg_ch;
 mod product_readback_and_aws_pg;
 
+use crate::common::stored_jobs::StoredJobs;
 use crate::common::TestResult;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -51,6 +52,7 @@ use ou_domain_platform::security_case_step_checks::{
     CHECK_RESPONSE_STEPS_NOW_JOB,
 };
 use ou_domain_platform::security_connections::crowdsec_own_address::CROWDSEC_OWN_ADDRESS_RULE_NAME;
+use ou_domain_platform::security_data_hooks::security_case_step_checks::request_check;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_signals::security_case_grouping_key;
 use ou_jobs::PgJobQueue;
@@ -302,6 +304,112 @@ pub(super) async fn seed_security_case(pool: &PgPool, spec: CaseSeed<'_>) -> Tes
     Ok(id)
 }
 
+/// An active block of `ip` for `case_id`, applied at Cloudflare: its own confirmation is stale,
+/// its destination's fresh (#12499).
+async fn seed_confirmed_block(
+    pool: &PgPool,
+    project_id: Uuid,
+    case_id: Uuid,
+    ip: &str,
+    now: DateTime<Utc>,
+) -> TestResult {
+    let block_id = Uuid::new_v4();
+    let applied_at = now - Duration::minutes(50);
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlock" (
+               "_id", "version", "projectId", "securityCaseId", "indicatorType", "value",
+               "action", "state", "reach", "source", "reason", "createdByActorType",
+               "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, 'IpAddress', $4, 'Block', 'Active', 'Edge', 'Person', 'Block attacker', 'System', $5, $5)"#,
+    )
+    .bind(block_id)
+    .bind(project_id)
+    .bind(case_id)
+    .bind(ip)
+    .bind(applied_at)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlockEnforcement" (
+               "_id", "version", "projectId", "securityBlockId", "provider", "destinationKey",
+               "destinationName", "state", "appliedAt", "lastConfirmedAt", "providerRef",
+               "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, $3, 'Cloudflare', 'Cloudflare:zone-1',
+               'Cloudflare Edge', 'Applied', $4, $5, 'cf-rule-123', $4, $4
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(block_id)
+    .bind(applied_at)
+    .bind(now - Duration::hours(2))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlockDestinationConfirmation" ("projectId", "destinationKey", "confirmedAt", "version")
+           VALUES ($1, 'Cloudflare:zone-1', $2, 1)"#,
+    )
+    .bind(project_id)
+    .bind(now - Duration::minutes(2))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// What an event on a case asks for, done from what the queue holds of it (#17444).
+#[tokio::test]
+async fn a_check_asked_for_at_once_checks_the_cases_steps() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(CH_TABLES).await?);
+    let service = build_service(&pool).await?;
+    let seeded = seed_project_with_statuses(&pool, false).await?;
+    let now = Utc::now();
+    let ip = "198.51.100.78";
+    // Not due: only the request brings its check.
+    let case_id = seed_security_case(
+        &pool,
+        CaseSeed {
+            project_id: seeded.project_id,
+            status_id: seeded.open_status_id,
+            priority_id: seeded.priority_id,
+            number: 1,
+            grouping_key: "ip:198.51.100.78",
+            entities: json!([{ "type": "IP Address", "value": ip }]),
+            mitre_tactics: json!([]),
+            mitre_techniques: json!([]),
+            opened_at: now - Duration::minutes(60),
+            next_step_check_at: Some(now + Duration::hours(1)),
+            closed_at: None,
+            ai_response_state: None,
+        },
+    )
+    .await?;
+    seed_confirmed_block(&pool, seeded.project_id, case_id, ip, now).await?;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        service,
+        Arc::new(ou_cache::LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch)
+    .with_env(EnvSource::from_pairs([("ENCRYPTION_SECRET", TEST_SECRET)]));
+    let worker = StoredJobs::new(&deps).await?;
+
+    let (project, case) = (seeded.project_id.to_string(), case_id.to_string());
+    request_check(Some(&pool), &project, &case).await;
+    let ends = worker.run(CHECK_RESPONSE_STEPS_NOW_JOB).await?;
+    assert!(matches!(ends.as_slice(), [Ok(_)]), "{ends:?}");
+    let state: Option<String> = sqlx::query_scalar(
+        r#"SELECT "state" FROM "SecurityCaseStepCheck" WHERE "securityCaseId" = $1 AND "stepKey" = $2"#,
+    )
+    .bind(case_id)
+    .bind(format!("contain:block-ip:{ip}"))
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(state.as_deref(), Some("Verified"), "{ends:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn check_due_cases_verifies_block_with_destination_confirmation_caches_in_valkey_auto_contains_and_nudges_ai(
 ) -> TestResult {
@@ -377,51 +485,8 @@ async fn check_due_cases_verifies_block_with_destination_confirmation_caches_in_
     )
     .await?;
 
-    // Active SecurityBlock + Cloudflare enforcement with stale own lastConfirmedAt
-    // made fresh by SecurityBlockDestinationConfirmation (#12499)!
-    let block_id = Uuid::new_v4();
-    let applied_at = now - Duration::minutes(50);
-    sqlx::query(
-        r#"INSERT INTO "SecurityBlock" (
-               "_id", "version", "projectId", "securityCaseId", "indicatorType", "value",
-               "action", "state", "reach", "source", "reason", "createdByActorType",
-               "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, $3, 'IpAddress', $4, 'Block', 'Active', 'Edge', 'Person', 'Block attacker', 'System', $5, $5)"#,
-    )
-    .bind(block_id)
-    .bind(seeded.project_id)
-    .bind(open_case)
-    .bind(ip)
-    .bind(applied_at)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "SecurityBlockEnforcement" (
-               "_id", "version", "projectId", "securityBlockId", "provider", "destinationKey",
-               "destinationName", "state", "appliedAt", "lastConfirmedAt", "providerRef",
-               "createdAt", "updatedAt"
-           ) VALUES (
-               $1, 1, $2, $3, 'Cloudflare', 'Cloudflare:zone-1',
-               'Cloudflare Edge', 'Applied', $4, $5, 'cf-rule-123', $4, $4
-           )"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(seeded.project_id)
-    .bind(block_id)
-    .bind(applied_at)
-    .bind(now - Duration::hours(2)) // stale on enforcement row alone
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "SecurityBlockDestinationConfirmation" ("projectId", "destinationKey", "confirmedAt", "version")
-           VALUES ($1, 'Cloudflare:zone-1', $2, 1)"#,
-    )
-    .bind(seeded.project_id)
-    .bind(now - Duration::minutes(2)) // fresh confirmation on destination!
-    .execute(&pool)
-    .await?;
+    // An active block whose Cloudflare enforcement is made fresh by its destination's confirmation.
+    seed_confirmed_block(&pool, seeded.project_id, open_case, ip, now).await?;
 
     // Insert Cloudflare stopped request in ClickHouse + historical SpanItemV3 in a settled
     // quarter-hour bucket (>60m settled window so it gets cached in Valkey).
@@ -1128,13 +1193,14 @@ async fn executor_dispatches_both_jobs_and_validates_payload() -> TestResult {
     let ok_ctx = WorkerJobContext::new(
         CHECK_RESPONSE_STEPS_NOW_JOB,
         now_spec.queue,
-        json!({
+        json!({ "jobName": CHECK_RESPONSE_STEPS_NOW_JOB, "data": {
             "projectId": Uuid::new_v4().to_string(),
             "securityCaseId": Uuid::new_v4().to_string()
-        }),
+        }}),
         JobDeadline::none(),
     );
-    executor.execute(now_spec, &ok_ctx).await?;
+    let checked = executor.execute(now_spec, &ok_ctx).await?;
+    assert!(!checked.summary.contains("Dropped"), "{}", checked.summary);
     Ok(())
 }
 

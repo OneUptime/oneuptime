@@ -1043,7 +1043,7 @@ async fn live_evidence_memoization_missing_ch_and_runner_edge_cases() -> TestRes
             &WorkerJobContext::new(
                 CHECK_RESPONSE_STEPS_NOW_JOB,
                 now_spec.queue,
-                json!({ "projectId": seeded.project_id.to_string() }),
+                json!({ "data": { "projectId": seeded.project_id.to_string() } }),
                 JobDeadline::none(),
             ),
         )
