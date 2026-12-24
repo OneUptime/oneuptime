@@ -1117,6 +1117,66 @@ async fn a_body_is_inflated_when_its_encoding_includes_gzip_as_node_reads_it() -
     Ok(())
 }
 
+/// body-parser unpacks a body whose `Content-Encoding` is the one word `deflate`, in any case,
+/// and refuses one that is not what the word says. A route reads it with its own length, held to
+/// the route's limit as any other. (Each answer but the last is body-parser 1.20.9's own.)
+#[tokio::test]
+async fn a_body_is_unpacked_when_its_encoding_is_deflate_as_body_parser_reads_it() -> TestResult {
+    use flate2::{write::DeflateEncoder, write::ZlibEncoder, Compression};
+    use std::io::Write as _;
+    let json = br#"{"state":"alerting"}"#;
+    let mut packed = ZlibEncoder::new(Vec::new(), Compression::default());
+    packed.write_all(json)?;
+    let packed = packed.finish()?;
+    let mut bare = DeflateEncoder::new(Vec::new(), Compression::default());
+    bare.write_all(json)?;
+    let bare = bare.finish()?;
+    let mut large = ZlibEncoder::new(Vec::new(), Compression::default());
+    large.write_all(&[b' '; 2048])?;
+    let large = large.finish()?;
+
+    let guard = GzipRequestBody::new(RequestBodyLimit {
+        bytes: 1024,
+        ..RequestBodyLimit::ordinary()
+    });
+    let app = Router::new()
+        .route(
+            "/hook",
+            post(
+                |headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+                    let length = headers.get("content-length").cloned();
+                    let encoding = headers.get("content-encoding").cloned();
+                    format!("{length:?} {encoding:?} {}", String::from_utf8_lossy(&body))
+                },
+            ),
+        )
+        .layer(from_fn(move |req, next| guard.handle(req, next)));
+    let read = format!(
+        "Some(\"{}\") None {}",
+        json.len(),
+        String::from_utf8_lossy(json)
+    );
+    let not_deflate = "The request body is not the gzip or deflate data its Content-Encoding header says it is, so this did not finish.";
+    let too_large = "What was sent is larger than the 1\u{a0}KB OneUptime takes in one request";
+    for (encoding, body, status, expected) in [
+        ("deflate", packed.as_slice(), 200, read.as_str()),
+        ("Deflate", &packed, 200, &read),
+        ("deflate", &bare, 400, not_deflate),
+        ("deflate", &packed[..packed.len() - 1], 400, not_deflate),
+        ("deflate", &large, 413, too_large),
+    ] {
+        let request = Request::post("/hook")
+            .header("content-type", "application/json")
+            .header("content-encoding", encoding)
+            .body(Body::from(body.to_vec()))?;
+        let response = app.clone().oneshot(request).await?;
+        assert_eq!(response.status().as_u16(), status, "{encoding} {body:?}");
+        let answer = String::from_utf8(to_bytes(response.into_body(), 1 << 20).await?.to_vec())?;
+        assert!(answer.contains(expected), "{encoding} {body:?}: {answer}");
+    }
+    Ok(())
+}
+
 /// Node's HTTP parser keeps a request's first `Content-Type` and drops the
 /// rest, so `SameOriginRequest.isJsonContentType` reads only the first.
 #[test]
