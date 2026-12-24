@@ -711,7 +711,14 @@ async fn owners_line(
         return Ok(None);
     }
     let line = executed_line("🛡️", "OpenStack Owner Rule", &matched.owner_rule_names);
-    let what = owner_outcome(service, &project_id.to_string(), record.noun(), outcome).await?;
+    let what = owner_outcome(
+        service,
+        &project_id.to_string(),
+        record.noun(),
+        outcome,
+        &MarkdownText::default(),
+    )
+    .await?;
     let mut their_own: Vec<MarkdownText> = matched
         .owners_projects
         .iter()

@@ -1,7 +1,7 @@
 //! The pages of a new record that its follow-up job starts, where the record's create did not.
 
 use super::quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
-use super::schedule_on_call_policies_for_record;
+use super::{schedule_on_call_policies_for_record, tell_on_call_rules};
 use crate::escalation::TriggeredRecordKind;
 use async_trait::async_trait;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
@@ -58,6 +58,8 @@ impl RecordOnCallPolicyStarter for FollowUpPaging {
             schedule_on_call_policies_for_record(&self.pool, kind, project_id, record_id)
                 .await
                 .map_err(|err| err.to_string())?;
+        let (record, did) = ((project_id, record_id), &scheduled.rules_did);
+        tell_on_call_rules(&self.pool, &self.service, kind, record, did).await;
         for run_id in scheduled.execution_log_ids {
             self.run_feed
                 .tell_run(run_id, OnCallRunFeedNews::Created)

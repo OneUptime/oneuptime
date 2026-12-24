@@ -42,6 +42,7 @@ pub mod readiness;
 pub mod record_access;
 pub mod record_locks;
 pub mod record_on_call;
+mod rule_entries;
 pub mod rule_run;
 pub mod rules;
 pub mod schedule_layers_save;

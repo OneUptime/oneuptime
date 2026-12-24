@@ -138,38 +138,50 @@ struct OwnerRuleRow {
 
 /// The resources an incident, alert or maintenance owner rule can inherit owners from, one
 /// switch each, by slot (in Node's `OWNER_RULE_INHERIT_SOURCES` order): the switch's column
-/// alias, the source's owner tables and the column they name a resource by.
-const INHERITED_OWNER_SOURCES: [(&str, &str, &str, &str); 6] = [
+/// alias, the source's owner tables, the column they name a resource by, and what a record's
+/// feed calls the resources.
+const INHERITED_OWNER_SOURCES: [(&str, &str, &str, &str, &str); 6] = [
     (
         "inhMon",
         "MonitorOwnerUser",
         "MonitorOwnerTeam",
         "monitorId",
+        "monitors",
     ),
-    ("inhHost", "HostOwnerUser", "HostOwnerTeam", "hostId"),
+    (
+        "inhHost",
+        "HostOwnerUser",
+        "HostOwnerTeam",
+        "hostId",
+        "hosts",
+    ),
     (
         "inhK8s",
         "KubernetesClusterOwnerUser",
         "KubernetesClusterOwnerTeam",
         "kubernetesClusterId",
+        "Kubernetes clusters",
     ),
     (
         "inhDocker",
         "DockerHostOwnerUser",
         "DockerHostOwnerTeam",
         "dockerHostId",
+        "Docker hosts",
     ),
     (
         "inhPodman",
         "PodmanHostOwnerUser",
         "PodmanHostOwnerTeam",
         "podmanHostId",
+        "Podman hosts",
     ),
     (
         "inhSvc",
         "ServiceOwnerUser",
         "ServiceOwnerTeam",
         "serviceId",
+        "services",
     ),
 ];
 
@@ -351,6 +363,31 @@ pub struct OwnerRulePlan {
     pub users_to_add: HashMap<Uuid, bool>,
     /// Every team the rules add, and whether it is told.
     pub teams_to_add: HashMap<Uuid, bool>,
+    /// The people and teams the rules pass on from the record's resources, by slot of
+    /// [`INHERITED_OWNER_SOURCES`].
+    inherited: [(Vec<Uuid>, Vec<Uuid>); 6],
+}
+
+impl OwnerRulePlan {
+    /// Where owners of the plan come from beside the rules' own lists, as the record's feed says
+    /// it: only what brought one of the owners `added`.
+    fn sources_of(&self, added: &OwnersAdded) -> OwnerSources {
+        let is_added = |ids: &[String], id: &Uuid| ids.contains(&id.to_string());
+        let inherited = INHERITED_OWNER_SOURCES
+            .iter()
+            .zip(&self.inherited)
+            .filter(|(_, (users, teams))| {
+                users.iter().any(|user| is_added(&added.user_ids, user))
+                    || teams.iter().any(|team| is_added(&added.team_ids, team))
+            })
+            .map(|((.., resources), _)| *resources)
+            .collect();
+        let mut creator_teams = self.entries.iter().flat_map(|rule| &rule.creator_team_ids);
+        OwnerSources {
+            inherited,
+            has_creator_teams: creator_teams.any(|team| is_added(&added.team_ids, team)),
+        }
+    }
 }
 
 /// Which of `rules` match `subject`, and whom each of them adds - read, never written. The
@@ -456,7 +493,7 @@ async fn plan_owner_rules(
     ];
     let notify_inherited = inherit_notify.unwrap_or(false);
     let mut inherited: [(Vec<Uuid>, Vec<Uuid>); 6] = Default::default();
-    for (slot, (_, user_tbl, team_tbl, fk_col)) in INHERITED_OWNER_SOURCES.iter().enumerate() {
+    for (slot, (_, user_tbl, team_tbl, fk_col, _)) in INHERITED_OWNER_SOURCES.iter().enumerate() {
         if !inherited_sources[slot] {
             continue;
         }
@@ -536,6 +573,7 @@ async fn plan_owner_rules(
             creator_team_ids: picked_creator_teams,
         });
     }
+    plan.inherited = inherited;
     Ok(plan)
 }
 
@@ -553,7 +591,8 @@ pub async fn plan_owner_rules_for_subject(
 }
 
 /// Evaluates all enabled `*OwnerRule` rules for `record_id` and adds matching owner users
-/// and teams through `service` (honoring `notifyOwners` and resource owner inheritance).
+/// and teams through `service` (honoring `notifyOwners` and resource owner inheritance). The
+/// record's feed says which rules did, and whom they could not add.
 pub async fn apply_owner_rules(
     pool: &PgPool,
     service: &PgService,
@@ -563,6 +602,23 @@ pub async fn apply_owner_rules(
 ) -> Result<usize, DomainError> {
     let rules = RuleApplication::on_create();
     let record = (project_id, record_id);
+    let outcome = apply_chosen_owner_rules(pool, service, kind, record, &rules).await?;
+    Ok(outcome.added)
+}
+
+/// [`apply_owner_rules`] once more, on a record that changed. `what_changed` is what its feed says
+/// about it ([`changed_in_words`](crate::rule_entries::changed_in_words)).
+pub(crate) async fn apply_owner_rules_again(
+    pool: &PgPool,
+    service: &PgService,
+    kind: RuleRecordKind,
+    record: (Uuid, Uuid),
+    what_changed: Option<&'static str>,
+) -> Result<usize, DomainError> {
+    let rules = RuleApplication {
+        occasion: RuleOccasion::Changed(what_changed),
+        ..RuleApplication::on_create()
+    };
     let outcome = apply_chosen_owner_rules(pool, service, kind, record, &rules).await?;
     Ok(outcome.added)
 }
@@ -587,150 +643,142 @@ pub(crate) async fn apply_chosen_owner_rules(
         return Ok(outcome);
     };
 
-    let OwnerRulePlan {
-        any_rule_matched,
-        entries: _,
-        users_to_add,
-        teams_to_add,
-    } = plan_owner_rules(pool, &spec, &rules, &subject).await?;
-    outcome.matched = any_rule_matched;
+    let plan = plan_owner_rules(pool, &spec, &rules, &subject).await?;
+    outcome.matched = plan.any_rule_matched;
 
-    if users_to_add.is_empty() && teams_to_add.is_empty() {
-        return Ok(outcome);
+    let record = (project_id, record_id);
+    let mut owners = OwnersAdded::default();
+    for of_teams in [true, false] {
+        let whom = (&plan, of_teams);
+        outcome.has_failed |=
+            add_owners_of_plan(pool, service, &spec, record, chosen, whom, &mut owners).await?;
     }
+    outcome.added = owners.added();
+    if !owners.not_added.is_empty() {
+        // A run that could add nobody has not done what it was asked (`OwnerRuleFeed.getResult`).
+        outcome.has_failed |= outcome.added == 0;
+        let skipped = owners.not_added.iter();
+        let skipped: Vec<String> = skipped
+            .map(|owner| format!("{} {}", owner.column, owner.id))
+            .collect();
+        tracing::warn!(
+            table = spec.rule_table,
+            %project_id,
+            %record_id,
+            "Owner rules name people or teams who are not the project's; they were not added: {}",
+            skipped.join(", ")
+        );
+    }
+    let names = plan.entries.iter().map(|rule| rule.rule_name.clone());
+    let ran = RulesThatRan::new(kind, record, chosen.occasion, names.collect());
+    tell_owners_added(service, &ran, &owners, &plan.sources_of(&owners)).await;
+    Ok(outcome)
+}
+
+/// Adds the teams of `plan`, or its people, that the record has not yet, and puts down in
+/// `owners` whom it added and whom it skipped: a team that is not the project's, and a person who
+/// is not a member of it. Answers whether one could not be written; the rest are added all the
+/// same.
+async fn add_owners_of_plan(
+    pool: &PgPool,
+    service: &PgService,
+    spec: &OwnerRuleTableSpec,
+    (project_id, record_id): (Uuid, Uuid),
+    chosen: &RuleApplication,
+    (plan, of_teams): (&OwnerRulePlan, bool),
+    owners: &mut OwnersAdded,
+) -> Result<bool, DomainError> {
+    let (column, owner_table, told, project_owners) = if of_teams {
+        (
+            "teamId",
+            spec.record_owner_team_table,
+            &plan.teams_to_add,
+            r#"SELECT "_id" FROM "Team"
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+    } else {
+        (
+            "userId",
+            spec.record_owner_user_table,
+            &plan.users_to_add,
+            r#"SELECT DISTINCT "userId" FROM "TeamMember"
+               WHERE "projectId" = $1 AND "userId" = ANY($2)
+                 AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL"#,
+        )
+    };
+    let record_fk = spec.record_fk;
+    let named = plan.entries.iter().flat_map(|rule| {
+        if of_teams {
+            &rule.team_ids
+        } else {
+            &rule.user_ids
+        }
+    });
+    let mut left: Vec<Uuid> = Vec::new();
+    for &owner in named {
+        if !left.contains(&owner) {
+            left.push(owner);
+        }
+    }
+    if left.is_empty() {
+        return Ok(false);
+    }
+    let table = ou_db_pg::metadata::find_table(owner_table)
+        .ok_or_else(|| DomainError::Internal(format!("{owner_table} is no table")))?;
+    let has_already: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{column}" FROM "{owner_table}"
+           WHERE "{record_fk}" = $1 AND "deletedAt" IS NULL AND "{column}" IS NOT NULL"#
+    )))
+    .bind(record_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| pg_failed(owner_table, e))?;
+    left.retain(|owner| !has_already.contains(owner));
+    let of_project: Vec<Uuid> = sqlx::query_scalar(project_owners)
+        .bind(project_id)
+        .bind(&left)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| pg_failed(owner_table, e))?;
 
     let written_as = chosen
         .written_as
         .clone()
         .unwrap_or_else(InteractionProps::root);
-    let tells = |asked: Option<&bool>| chosen.may_tell_owners && asked.copied().unwrap_or(true);
-
-    // Add owner teams (only existing teams in this project not already assigned).
-    if !teams_to_add.is_empty() {
-        let existing_teams: HashSet<Uuid> =
-            sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "teamId"
-                   FROM "{tbl}"
-                   WHERE "{fk}" = $1 AND "deletedAt" IS NULL"#,
-                tbl = spec.record_owner_team_table,
-                fk = spec.record_fk,
-            )))
-            .bind(record_id)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| pg_failed(spec.record_owner_team_table, e))?
-            .into_iter()
-            .collect();
-        let candidate_teams: Vec<Uuid> = teams_to_add
-            .keys()
-            .copied()
-            .filter(|tid| !existing_teams.contains(tid))
-            .collect();
-        if !candidate_teams.is_empty() {
-            let valid_teams: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT "_id"
-                   FROM "Team"
-                   WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .bind(&candidate_teams)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| pg_failed("apply_owner_rules.valid_teams", e))?;
-            if let Some(team_table) = ou_db_pg::metadata::find_table(spec.record_owner_team_table) {
-                for tid in valid_teams {
-                    let notify = tells(teams_to_add.get(&tid));
-                    let mut row = Map::new();
-                    row.insert("projectId".to_string(), json!(project_id.to_string()));
-                    row.insert(spec.record_fk.to_string(), json!(record_id.to_string()));
-                    row.insert("teamId".to_string(), json!(tid.to_string()));
-                    row.insert("isOwnerNotified".to_string(), json!(!notify));
-                    match service
-                        .create(team_table, row, &written_as, Vec::new())
-                        .await
-                    {
-                        Ok(_) => outcome.added += 1,
-                        Err(err) => {
-                            outcome.has_failed = true;
-                            tracing::warn!(
-                                table = spec.record_owner_team_table,
-                                record_id = %record_id,
-                                team_id = %tid,
-                                error = %err,
-                                "Failed adding rule-matched owner team"
-                            );
-                        }
-                    }
-                }
+    let mut has_failed = false;
+    for owner in left {
+        let owner_id = owner.to_string();
+        if !of_project.contains(&owner) {
+            owners.not_added.push(OwnerNotAdded {
+                column,
+                id: owner_id,
+                refusal: None,
+            });
+            continue;
+        }
+        let is_told = chosen.may_tell_owners && told.get(&owner).copied().unwrap_or(true);
+        let row = Map::from_iter([
+            ("projectId".to_string(), json!(project_id.to_string())),
+            (record_fk.to_string(), json!(record_id.to_string())),
+            (column.to_string(), json!(owner_id)),
+            ("isOwnerNotified".to_string(), json!(!is_told)),
+        ]);
+        match service.create(table, row, &written_as, Vec::new()).await {
+            Ok(_) if of_teams => owners.team_ids.push(owner_id),
+            Ok(_) => owners.user_ids.push(owner_id),
+            Err(error) => {
+                has_failed = true;
+                tracing::warn!(
+                    table = owner_table,
+                    %record_id,
+                    %owner_id,
+                    %error,
+                    "Failed adding an owner a rule names"
+                );
             }
         }
     }
-
-    // Add owner users (only accepted project members not already assigned).
-    if !users_to_add.is_empty() {
-        let existing_users: HashSet<Uuid> =
-            sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "userId"
-                   FROM "{tbl}"
-                   WHERE "{fk}" = $1 AND "deletedAt" IS NULL"#,
-                tbl = spec.record_owner_user_table,
-                fk = spec.record_fk,
-            )))
-            .bind(record_id)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| pg_failed(spec.record_owner_user_table, e))?
-            .into_iter()
-            .collect();
-        let candidate_users: Vec<Uuid> = users_to_add
-            .keys()
-            .copied()
-            .filter(|uid| !existing_users.contains(uid))
-            .collect();
-        if !candidate_users.is_empty() {
-            let valid_users: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT DISTINCT "userId"
-                   FROM "TeamMember"
-                   WHERE "projectId" = $1
-                     AND "userId" = ANY($2)
-                     AND "hasAcceptedInvitation" = TRUE
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .bind(&candidate_users)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| pg_failed("apply_owner_rules.valid_users", e))?;
-            if let Some(user_table) = ou_db_pg::metadata::find_table(spec.record_owner_user_table) {
-                for uid in valid_users {
-                    let notify = tells(users_to_add.get(&uid));
-                    let mut row = Map::new();
-                    row.insert("projectId".to_string(), json!(project_id.to_string()));
-                    row.insert(spec.record_fk.to_string(), json!(record_id.to_string()));
-                    row.insert("userId".to_string(), json!(uid.to_string()));
-                    row.insert("isOwnerNotified".to_string(), json!(!notify));
-                    match service
-                        .create(user_table, row, &written_as, Vec::new())
-                        .await
-                    {
-                        Ok(_) => outcome.added += 1,
-                        Err(err) => {
-                            outcome.has_failed = true;
-                            tracing::warn!(
-                                table = spec.record_owner_user_table,
-                                record_id = %record_id,
-                                user_id = %uid,
-                                error = %err,
-                                "Failed adding rule-matched owner user"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(outcome)
+    Ok(has_failed)
 }
 
 // ============================================================================

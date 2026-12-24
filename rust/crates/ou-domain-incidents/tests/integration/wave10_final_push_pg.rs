@@ -2417,8 +2417,14 @@ async fn wave10_who_is_told_rules_sla_and_custom_channel_actions_pg() -> TestRes
         .execute(&pool)
         .await?;
 
-    let lbl_added =
-        apply_label_rules(&pool, RuleRecordKind::Incident, s.project_id, rule_inc).await?;
+    let lbl_added = apply_label_rules(
+        &pool,
+        &svc,
+        RuleRecordKind::Incident,
+        s.project_id,
+        rule_inc,
+    )
+    .await?;
     assert!(lbl_added >= 1);
     let own_added = apply_owner_rules(
         &pool,
@@ -2458,8 +2464,14 @@ async fn wave10_who_is_told_rules_sla_and_custom_channel_actions_pg() -> TestRes
     .bind(s.label1)
     .execute(&pool)
     .await?;
-    let aep_lbl_added =
-        apply_label_rules(&pool, RuleRecordKind::AlertEpisode, s.project_id, aep_id).await?;
+    let aep_lbl_added = apply_label_rules(
+        &pool,
+        &svc,
+        RuleRecordKind::AlertEpisode,
+        s.project_id,
+        aep_id,
+    )
+    .await?;
     assert!(aep_lbl_added >= 1);
 
     // AlertIncidentRule with incidentSeverityId = NULL -> matches alert_sev_minor (order 2) to inc_sev_minor (order 2)!
