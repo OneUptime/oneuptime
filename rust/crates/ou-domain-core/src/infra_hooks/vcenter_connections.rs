@@ -18,9 +18,9 @@
 
 use super::connection_rules::{
     as_text, collect_again, collect_no_more, id_in, is_given, is_true,
-    normalize_fingerprint_and_interval, normalize_trimmed_text_field, presented_fingerprint,
-    project_of, record_in_feed, refuse, select_of, text, uuid_in, wake, wake_probe_of,
-    write_server_columns, ServerValue, COLLECTION_PROBE_KEYS,
+    normalize_fingerprint_and_interval, normalize_trimmed_text_field, plan_collection_anew,
+    presented_fingerprint, project_of, record_in_feed, refuse, select_of, text, uuid_in, wake,
+    wake_probe_of, write_server_columns, ServerValue, COLLECTION_PROBE_KEYS, NEXT_COLLECTION,
 };
 use super::vmware_connection_tests::{
     normalize_vcenter_address, vcenter_binding, vcenter_rebind_refusal, MAX_VMWARE_PASSWORD_LENGTH,
@@ -512,6 +512,7 @@ impl ModelHooks for VCenterConnectionHooks {
                 ))
             }
         };
+        plan_collection_anew(&mut update_by);
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(change),
@@ -532,7 +533,11 @@ impl ModelHooks for VCenterConnectionHooks {
         let Some(vcenter) = change.vcenter.filter(|id| updated_ids.contains(id)) else {
             return Ok(());
         };
-        let is_due = change.is_connection_changed && !change.is_switched_to_agent;
+        let is_due = change.is_connection_changed && !change.is_switched_to_agent
+            || on_update
+                .update_by
+                .row_write_sql
+                .contains_key(NEXT_COLLECTION);
         after_write(ctx, change, on_update.update_by.props.user_id.clone()).await?;
         if is_due {
             wake_probe_of(

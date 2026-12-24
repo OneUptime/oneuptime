@@ -3,10 +3,18 @@
 //! columns and the cloud's feed following a saved write, the saved credential used only where it
 //! was entered for and never handed back, and the probe told.
 
-use crate::api::{id_of, message_of, ok, Api, Res};
+use crate::api::{id_of, message_of, ok, Api, ProbeHints, Res};
+use async_trait::async_trait;
 use axum::http::StatusCode;
+use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_testkit::or_skip;
+use ou_workers::consumers::probe_ingest_queues::{ProbeIngestQueueConsumer, ProbeIngestQueueKind};
+use ou_workers::{ExecutorDeps, TelemetryImporter};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 type TestResult = Res<()>;
@@ -399,5 +407,252 @@ async fn a_clouds_checks_are_held_to_its_connection_and_recorded() -> TestResult
             "**Checks from outside changed:** API checks were turned off; the lifecycle check was turned off.",
         ]
     );
+    Ok(())
+}
+
+/// The checks of a cloud that a probe collects, with a lifecycle check of a project of its own.
+struct Checked {
+    api: Api,
+    hints: ProbeHints,
+    probe: Uuid,
+    check: String,
+}
+
+impl Checked {
+    async fn new() -> Res<Option<Self>> {
+        let Some((api, hints)) = Api::start_infra().await? else {
+            return Ok(None);
+        };
+        let probe = api.own_probe().await?;
+        let cloud = id_of(&ok(api.create(CLOUDS, collected_by(probe)).await?));
+        let check = json!({
+            "openStackCloudId": cloud, "isLifecycleCheckEnabled": true,
+            "applicationCredentialId": "canary-id", "credentialSecret": "canary-secret",
+            "lifecycleProjectName": "canary",
+        });
+        let check = id_of(&ok(api.create(CHECKS, check).await?));
+        Ok(Some(Self {
+            api,
+            hints,
+            probe,
+            check,
+        }))
+    }
+
+    async fn save(&self, data: Value) -> TestResult {
+        ok(self.api.update(CHECKS, &self.check, data).await?);
+        Ok(())
+    }
+
+    async fn row(&self) -> Res<Value> {
+        self.api.saved("OpenStackCloudCheck", &self.check).await
+    }
+
+    /// Leaves the check as it is once its probe was handed a run of each kind at `handed_out`,
+    /// and the last run of its lifecycle check came to a verdict at `verdict`.
+    async fn ran(
+        &self,
+        every: i32,
+        handed_out: DateTime<Utc>,
+        verdict: DateTime<Utc>,
+    ) -> TestResult {
+        let records = json!({ "RegionOne": {
+            "regionName": "RegionOne", "phaseVerdicts": {}, "recent": [],
+            "lastVerdict": {
+                "runId": "last", "regionName": "RegionOne", "status": "Failed",
+                "startedAt": handed_out, "finishedAt": verdict,
+            },
+        } });
+        sqlx::query(
+            r#"UPDATE "OpenStackCloudCheck"
+               SET "apiCheckIntervalInMinutes" = 5, "nextApiCheckAt" = $2 + interval '5 minutes',
+                   "lifecycleCheckIntervalInMinutes" = $3,
+                   "nextLifecycleCheckAt" = $2 + make_interval(mins => $3),
+                   "lastLifecycleCheckAt" = $2, "lifecycleRecords" = $4
+               WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&self.check)?)
+        .bind(handed_out)
+        .bind(every)
+        .bind(records)
+        .execute(&self.api.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+fn time(value: &Value) -> Res<DateTime<Utc>> {
+    Ok(value.as_str().ok_or("no time")?.parse()?)
+}
+
+/// A run is planned as it is handed to its probe, by the interval of that moment.
+#[tokio::test]
+async fn another_interval_of_a_check_counts_from_its_last_run() -> TestResult {
+    let checked = or_skip!(Checked::new().await?);
+    let version = checked.row().await?["settingsVersion"].take();
+    let day = 24 * 60;
+    // How often it runs, how many minutes ago it last did, how often it is to run, and when it
+    // then runs next, in minutes from now.
+    for (every, minutes_ago, new, next) in [
+        (day, 120, 15, -105),
+        (day, 5, 15, 10),
+        (15, 10, day, day - 10),
+        // Due already, and perhaps because somebody asked for it.
+        (15, 20, 60, -5),
+    ] {
+        let now = Utc::now().trunc_subsecs(3);
+        let handed_out = now - TimeDelta::minutes(minutes_ago);
+        let verdict = handed_out + TimeDelta::minutes(1);
+        checked.ran(every as i32, handed_out, verdict).await?;
+        checked
+            .save(json!({ "lifecycleCheckIntervalInMinutes": new }))
+            .await?;
+        let row = checked.row().await?;
+        let case = format!("{every} to {new}, last {minutes_ago} minutes ago: {row}");
+        let next = now + TimeDelta::minutes(next);
+        assert_eq!(time(&row["nextLifecycleCheckAt"])?, next, "{case}");
+        // What the last run found counts from an interval before that, or before now.
+        let from = time(&row["lifecycleRecords"]["RegionOne"]["countsFrom"])?;
+        let planned = from + TimeDelta::minutes(new);
+        assert!(
+            (next.max(now)..=next.max(Utc::now())).contains(&planned),
+            "{case}"
+        );
+        assert_eq!(row["settingsVersion"], version, "{case}");
+        assert!(
+            checked.hints.told(checked.probe, "openStackChecks").await?,
+            "{case}"
+        );
+    }
+
+    // Too old to count at the interval it had: another one does not make it new.
+    let long_ago = Utc::now().trunc_subsecs(3) - TimeDelta::minutes(40);
+    checked.ran(15, long_ago, long_ago).await?;
+    checked
+        .save(json!({ "lifecycleCheckIntervalInMinutes": 60 }))
+        .await?;
+    let records = checked.row().await?["lifecycleRecords"].take();
+    assert_eq!(records["RegionOne"]["countsFrom"], Value::Null, "{records}");
+
+    // The API checks', which leaves the other's plan and what it found alone.
+    let handed_out = Utc::now().trunc_subsecs(3) - TimeDelta::minutes(1);
+    checked.ran(30, handed_out, handed_out).await?;
+    let before = checked.row().await?;
+    checked
+        .save(json!({ "apiCheckIntervalInMinutes": 2 }))
+        .await?;
+    let row = checked.row().await?;
+    let next = handed_out + TimeDelta::minutes(2);
+    assert_eq!(time(&row["nextApiCheckAt"])?, next, "{row}");
+    for column in [
+        "nextLifecycleCheckAt",
+        "lifecycleRecords",
+        "settingsVersion",
+    ] {
+        assert_eq!(row[column], before[column], "{column}");
+    }
+    Ok(())
+}
+
+/// What the worker stores as the checks' readings.
+#[derive(Debug, Default)]
+struct Stored(Mutex<Vec<Value>>);
+
+#[async_trait]
+impl TelemetryImporter for Stored {
+    async fn import_metrics(&self, _: Uuid, _: &str, payload: &Value) -> Result<usize, String> {
+        self.0.lock().push(payload.clone());
+        Ok(1)
+    }
+
+    async fn import_logs(&self, _: Uuid, _: &str, _: &Value) -> Result<usize, String> {
+        Ok(0)
+    }
+
+    async fn admit(&self, _: Uuid) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+impl Stored {
+    /// Whether the last run passed, as it was said since this was asked last.
+    fn has_passed(&self) -> Vec<Value> {
+        let exports = std::mem::take(&mut *self.0.lock());
+        let metrics = exports.iter().filter_map(|export| {
+            export["resourceMetrics"][0]["scopeMetrics"][0]["metrics"].as_array()
+        });
+        metrics
+            .flatten()
+            .filter(|metric| metric["name"] == "openstack_check_lifecycle_success")
+            .map(|metric| metric["gauge"]["dataPoints"][0]["asDouble"].clone())
+            .collect()
+    }
+}
+
+/// From a day to a quarter of an hour, through the API and the worker: the series goes on until
+/// the next run, and a run that is going counts. One of another project does not.
+#[tokio::test]
+async fn a_check_does_not_fall_silent_while_its_new_interval_takes_effect() -> TestResult {
+    let checked = or_skip!(Checked::new().await?);
+    let stored = Arc::new(Stored::default());
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(checked.api.pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let cache = Arc::new(LocalCacheBackend::new(16));
+    let deps = ExecutorDeps::new(checked.api.pool.clone(), Arc::new(service), cache)
+        .with_telemetry_importer(stored.clone());
+    let worker = ProbeIngestQueueConsumer::new(deps, ProbeIngestQueueKind::OpenStackChecks);
+    let report = |version: &Value, found: Value| {
+        let of = json!({ "openStackCloudCheckId": checked.check, "settingsVersion": version });
+        json!({ "probeId": checked.probe, "report": with(of, found) })
+    };
+    let api_checks = json!({ "kind": "api", "api": {
+        "startedAt": Utc::now(), "durationInMs": 500, "regionNames": ["RegionOne"],
+        "token": { "status": "Passed", "durationInMs": 500 },
+        "services": [], "certificates": [], "warnings": [],
+    } });
+    let run = |id: &str| {
+        json!({ "kind": "lifecycle", "lifecycle": [{
+            "runId": id, "regionName": "RegionOne", "status": "Succeeded",
+            "startedAt": Utc::now(), "finishedAt": Utc::now(), "steps": [], "phases": {},
+        }] })
+    };
+
+    let two_hours_ago = Utc::now() - TimeDelta::hours(2);
+    checked.ran(24 * 60, two_hours_ago, two_hours_ago).await?;
+    let version = checked.row().await?["settingsVersion"].take();
+    // As the form sends it: every field it has, and another interval.
+    checked
+        .save(json!({
+            "isLifecycleCheckEnabled": true, "lifecycleCheckIntervalInMinutes": 15,
+            "lifecycleProjectName": "canary", "lifecycleCheckOptions": {}, "authUrl": "",
+            "probeId": null, "regions": [], "trustedCertificateFingerprints": [],
+            "credentialSecret": "", "osProfilerKey": "",
+        }))
+        .await?;
+    worker
+        .process_payload(&report(&version, api_checks))
+        .await?;
+    assert_eq!(stored.has_passed(), [json!(0.0)]);
+
+    // A run that its probe was handed before that.
+    worker
+        .process_payload(&report(&version, run("going")))
+        .await?;
+    assert_eq!(stored.has_passed(), [json!(1.0)]);
+    let known = checked.row().await?["lifecycleRecords"]["RegionOne"].take();
+    assert_eq!(known["lastVerdict"]["runId"], "going");
+    assert_eq!(known["countsFrom"], Value::Null, "{known}");
+
+    checked
+        .save(json!({ "lifecycleProjectName": "nightly" }))
+        .await?;
+    worker
+        .process_payload(&report(&version, run("of canary")))
+        .await?;
+    assert_eq!(stored.has_passed(), Vec::<Value>::new());
+    let known = checked.row().await?["lifecycleRecords"]["RegionOne"].take();
+    assert_eq!(known["lastVerdict"]["runId"], "going");
     Ok(())
 }

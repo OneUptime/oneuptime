@@ -17,8 +17,9 @@
 //! write of the table gets (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    id_in, is_true, normalize_dedup_fingerprints, project_of, read_one, record_in_feed, refuse,
-    select_of, text, uuid_in, words_in, write_server_columns, ServerValue,
+    id_in, is_true, normalize_dedup_fingerprints, plan_anew, planned_anew, project_of, read_one,
+    record_in_feed, refuse, select_of, text, uuid_in, wake, words_in, write_server_columns,
+    ServerValue,
 };
 use super::openstack_clouds::{CLOUD_FEED, UPDATED_EVENT};
 use super::openstack_settings::{
@@ -27,8 +28,10 @@ use super::openstack_settings::{
     MAX_CREDENTIAL_FIELD_LENGTH, MAX_REGIONS, MAX_REGION_NAME_LENGTH, MAX_SECRET_LENGTH,
     MAX_TRUSTED_CERTIFICATES, PROBE, SECRET_AGAIN_MESSAGE,
 };
+use crate::probe_pending_work::feature;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_cache::CacheBackend;
 use ou_db_pg::relation_id;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
@@ -37,6 +40,7 @@ use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{BLUE_500, GRAY_500};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// `OPENSTACK_API_CHECK_INTERVALS_IN_MINUTES`: offered as a choice, not typed.
@@ -70,15 +74,32 @@ const SETTING_COLUMNS: &[&str] = &[
     "credentialProjectDomainName",
     "credentialSecret",
     "isApiCheckEnabled",
-    "apiCheckIntervalInMinutes",
+    API_INTERVAL,
     "isLifecycleCheckEnabled",
-    "lifecycleCheckIntervalInMinutes",
+    LIFECYCLE_INTERVAL,
     "lifecycleProjectName",
     "lifecycleCheckOptions",
     RUN_REQUESTED,
     "osProfilerKey",
 ];
+const API_INTERVAL: &str = "apiCheckIntervalInMinutes";
+const LIFECYCLE_INTERVAL: &str = "lifecycleCheckIntervalInMinutes";
 const RUN_REQUESTED: &str = "lifecycleRunRequestedAt";
+const NEXT_API_CHECK: &str = "nextApiCheckAt";
+const NEXT_LIFECYCLE_CHECK: &str = "nextLifecycleCheckAt";
+
+/// The columns that say where the checks go and what they do there. With others, what a run finds
+/// says nothing of the check any more. The credential, the key and what is turned on are the rest
+/// of it, and each change of these is one that the cloud's feed names.
+const REPORTED_ON: &[&str] = &[
+    "probeId",
+    "authUrl",
+    "endpointInterface",
+    "regions",
+    "trustedCertificateFingerprints",
+    "lifecycleProjectName",
+    "lifecycleCheckOptions",
+];
 
 /// `CREDENTIAL_NAME_COLUMNS`.
 const CREDENTIAL_NAME_COLUMNS: &[&str] = &[
@@ -109,7 +130,9 @@ const SAVED_COLUMNS: &[&str] = &[
     "credentialBinding",
     "isApiCheckEnabled",
     "isLifecycleCheckEnabled",
+    LIFECYCLE_INTERVAL,
     "lifecycleProjectName",
+    "lifecycleCheckOptions",
     "lastLifecycleCheckAt",
     "isSweepPending",
     "isOsProfilerKeySet",
@@ -379,7 +402,7 @@ fn normalize_settings(values: &mut PgRow) -> Result<(), DbError> {
         )?;
         values.insert("trustedCertificateFingerprints".to_string(), json!(kept));
     }
-    if let Some(minutes) = values.get("apiCheckIntervalInMinutes") {
+    if let Some(minutes) = values.get(API_INTERVAL) {
         if minutes
             .as_i64()
             .is_none_or(|minutes| !API_INTERVALS.contains(&minutes))
@@ -387,7 +410,7 @@ fn normalize_settings(values: &mut PgRow) -> Result<(), DbError> {
             return Err(refuse("Run the API checks every 1, 2, 5 minutes."));
         }
     }
-    if let Some(minutes) = values.get("lifecycleCheckIntervalInMinutes") {
+    if let Some(minutes) = values.get(LIFECYCLE_INTERVAL) {
         let (min, max) = LIFECYCLE_INTERVAL_BOUNDS;
         if minutes
             .as_i64()
@@ -458,14 +481,28 @@ fn write_credential(values: &mut PgRow, saved: &PgRow, secret: &str) -> Result<(
     Ok(())
 }
 
+/// What `row` holds in `column`. An empty text, list or object is nothing, as null is.
+fn held<'a>(row: &'a PgRow, column: &str) -> Option<&'a Value> {
+    row.get(column).filter(|value| match value {
+        Value::Null => false,
+        Value::String(text) => !js::trim(text).is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        Value::Bool(_) | Value::Number(_) => true,
+    })
+}
+
 /// `OpenStackCheckWriteDecision`: what a write leaves for the server to write once it is saved.
 #[derive(Debug, Clone, Default)]
 struct Decision {
     server: Vec<(&'static str, ServerValue)>,
     /// What a feed line says of the write. Empty when nobody would want to know.
     changes: Vec<&'static str>,
-    /// The check's settings changed, so an older report no longer speaks for it.
+    /// What the checks report on changed, so an older report no longer speaks for them. A form
+    /// sends all of its fields, and how often a check runs changes nothing of what it finds.
     is_settings_changed: bool,
+    /// The probe that runs the checks from now on.
+    probe: Option<String>,
 }
 
 /// `prepareOpenStackCheckWrite`: one write of a check, against the row it changes (empty for a
@@ -501,12 +538,17 @@ fn prepare_write(
         // A new credential can be for another project, and that has to be verified again.
         server.push(("pinnedLifecycleProjectId", ServerValue::Null));
         changes.push("the credential was changed");
-    } else if CREDENTIAL_NAME_COLUMNS.iter().any(|column| {
-        values
-            .get(*column)
-            .is_some_and(|name| words_in(Some(name)) != words_in(saved.get(*column)))
-    }) {
-        return Err(refuse(SECRET_AGAIN_MESSAGE));
+    } else {
+        // A saved one is read as its kind says.
+        let kind = is_true(saved, "isCredentialSet").then_some(&"credentialKind");
+        let mut names = CREDENTIAL_NAME_COLUMNS.iter().chain(kind);
+        if names.any(|column| {
+            values
+                .get(*column)
+                .is_some_and(|name| words_in(Some(name)) != words_in(saved.get(*column)))
+        }) {
+            return Err(refuse(SECRET_AGAIN_MESSAGE));
+        }
     }
 
     let mut merged = saved.clone();
@@ -564,14 +606,14 @@ fn prepare_write(
         server.push(("pinnedLifecycleProjectId", ServerValue::Null));
     }
     if is_api_on && !was_api_on {
-        server.push(("nextApiCheckAt", ServerValue::At(now)));
+        server.push((NEXT_API_CHECK, ServerValue::At(now)));
         changes.push("API checks were turned on");
     }
     if !is_api_on && was_api_on {
         changes.push("API checks were turned off");
     }
     if is_lifecycle_on && !was_lifecycle_on {
-        server.push(("nextLifecycleCheckAt", ServerValue::At(now)));
+        server.push((NEXT_LIFECYCLE_CHECK, ServerValue::At(now)));
         server.push(("isSweepPending", ServerValue::Bool(false)));
         changes.push("the lifecycle check was turned on");
     }
@@ -586,7 +628,7 @@ fn prepare_write(
         !is_lifecycle_on && (is_true(saved, "isSweepPending") || was_lifecycle_on && has_run);
     if was_lifecycle_on && is_sweep_pending {
         server.push(("isSweepPending", ServerValue::Bool(true)));
-        server.push(("nextLifecycleCheckAt", ServerValue::At(now)));
+        server.push((NEXT_LIFECYCLE_CHECK, ServerValue::At(now)));
     }
 
     // A run someone asked for runs next, if it can run at all.
@@ -598,11 +640,11 @@ fn prepare_write(
             RUN_REQUESTED.to_string(),
             json!(now.to_rfc3339_opts(SecondsFormat::Millis, true)),
         );
-        server.push(("nextLifecycleCheckAt", ServerValue::At(now)));
+        server.push((NEXT_LIFECYCLE_CHECK, ServerValue::At(now)));
     }
 
     match values.get("osProfilerKey") {
-        Some(Value::Null) => {
+        Some(Value::Null) if is_true(saved, "isOsProfilerKeySet") => {
             server.push(("isOsProfilerKeySet", ServerValue::Bool(false)));
             changes.push("the OSProfiler key was removed");
         }
@@ -636,10 +678,31 @@ fn prepare_write(
         }
     }
     server.push(("checkError", ServerValue::Null));
-    decision.is_settings_changed = SETTING_COLUMNS
-        .iter()
-        .any(|column| *column != RUN_REQUESTED && values.contains_key(*column));
+    decision.is_settings_changed = !decision.changes.is_empty()
+        || REPORTED_ON.iter().any(|column| {
+            values.contains_key(*column) && held(values, column) != held(saved, column)
+        });
+    decision.probe = connection.probe;
     Ok(decision)
+}
+
+/// What is kept of the runs where the lifecycle check runs every `minutes` from now on, in the
+/// SQL of that write. A verdict counts for two and a half intervals. So that the last one counts
+/// until the run that is next now has had its time, it counts as one that came a new interval
+/// before that run is due. One that was too old to count stays so.
+fn records_from_now_on(minutes: i64) -> String {
+    let next = planned_anew(NEXT_LIFECYCLE_CHECK, LIFECYCLE_INTERVAL, minutes);
+    format!(
+        r#"COALESCE((
+             SELECT jsonb_object_agg(region, CASE
+                 WHEN GREATEST((found #>> '{{lastVerdict,finishedAt}}')::timestamptz,
+                               (found ->> 'countsFrom')::timestamptz)
+                      >= now() - "{LIFECYCLE_INTERVAL}" * interval '150 seconds'
+                 THEN found || jsonb_build_object('countsFrom', date_trunc('milliseconds',
+                      GREATEST({next}, now()) - make_interval(mins => {minutes})))
+                 ELSE found END)
+             FROM jsonb_each("lifecycleRecords") AS known(region, found)), "lifecycleRecords")"#
+    )
 }
 
 /// What a write's before-hook hands its success hook.
@@ -665,7 +728,10 @@ async fn decide(
     saved: &PgRow,
     (cloud, project): (String, String),
 ) -> Result<Change, DbError> {
-    relation_id::read_into_id_column(values, PROBE_KEYS, "Probe")?;
+    if let Some(probe) = relation_id::read_into_id_column(values, PROBE_KEYS, "Probe")? {
+        // In the form in which the saved one is read.
+        values.insert("probeId".to_string(), Value::String(probe));
+    }
     let facts = read_cloud(ctx, &cloud, &project).await?;
     let decision = prepare_write(values, saved, &facts, Utc::now())?;
     let cloud = uuid_in(&facts, "_id").ok_or_else(|| refuse("OpenStack cloud not found."))?;
@@ -676,10 +742,11 @@ async fn decide(
     })
 }
 
-/// `afterWrite`: what only the server writes, then the feed line, which fails no write: the
-/// checks are set either way.
+/// `afterWrite`: what only the server writes, then the word to the probe, for which a check can be
+/// due now, and the feed line. Neither of these two fails a write: the checks are set either way.
 async fn after_write(
     ctx: HookContext<'_>,
+    cache: Option<&Arc<dyn CacheBackend>>,
     check: Uuid,
     change: Change,
     user: Option<String>,
@@ -688,6 +755,7 @@ async fn after_write(
         server,
         changes,
         is_settings_changed,
+        probe,
     } = change.decision;
     write_server_columns(
         ctx,
@@ -697,6 +765,7 @@ async fn after_write(
         is_settings_changed.then_some("settingsVersion"),
     )
     .await?;
+    wake(cache, probe, feature::OPENSTACK_CHECKS).await;
     if changes.is_empty() {
         return Ok(());
     }
@@ -736,8 +805,25 @@ fn last_of_each(values: Vec<(&'static str, ServerValue)>) -> Vec<(&'static str, 
 }
 
 /// The hooks of `OpenStackCloudCheck`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct OpenStackCloudCheckHooks;
+#[derive(Clone, Default)]
+pub struct OpenStackCloudCheckHooks {
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for OpenStackCloudCheckHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenStackCloudCheckHooks")
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl OpenStackCloudCheckHooks {
+    /// The hooks, waking probes through `cache` (the server's Valkey) when there is one.
+    pub fn new(cache: Option<Arc<dyn CacheBackend>>) -> Self {
+        Self { cache }
+    }
+}
 
 #[async_trait]
 impl ModelHooks for OpenStackCloudCheckHooks {
@@ -777,13 +863,8 @@ impl ModelHooks for OpenStackCloudCheckHooks {
             uuid_in(&created, "_id"),
             on_create.carry_forward.take::<Change>(),
         ) {
-            after_write(
-                ctx,
-                check,
-                change,
-                on_create.create_by.props.user_id.clone(),
-            )
-            .await?;
+            let user = on_create.create_by.props.user_id.clone();
+            after_write(ctx, self.cache.as_ref(), check, change, user).await?;
         }
         for column in ["credentialSecret", "osProfilerKey"] {
             created.remove(column);
@@ -817,6 +898,15 @@ impl ModelHooks for OpenStackCloudCheckHooks {
             return Ok(OnUpdate::new(update_by));
         };
         let change = decide(ctx, &mut update_by.data, saved, (cloud, project)).await?;
+        plan_anew(&mut update_by, NEXT_API_CHECK, API_INTERVAL);
+        plan_anew(&mut update_by, NEXT_LIFECYCLE_CHECK, LIFECYCLE_INTERVAL);
+        let interval = |row: &PgRow| row.get(LIFECYCLE_INTERVAL).and_then(Value::as_i64);
+        if let Some(minutes) = interval(&update_by.data).filter(|new| interval(saved) != Some(*new))
+        {
+            update_by
+                .row_write_sql
+                .insert("lifecycleRecords".to_string(), records_from_now_on(minutes));
+        }
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(change),
@@ -831,7 +921,7 @@ impl ModelHooks for OpenStackCloudCheckHooks {
     ) -> Result<(), DbError> {
         let user = on_update.update_by.props.user_id.clone();
         if let (Some(change), [check]) = (on_update.carry_forward.take::<Change>(), updated_ids) {
-            after_write(ctx, *check, change, user).await?;
+            after_write(ctx, self.cache.as_ref(), *check, change, user).await?;
         }
         Ok(())
     }
@@ -890,6 +980,78 @@ mod tests {
         assert_eq!(
             written(json!({ "isApiCheckEnabled": true }), &PgRow::new(), &agents).err(),
             Some(refuse("Give these checks Keystone's address and a credential: this cloud's agent has them, and no probe does."))
+        );
+        Ok(())
+    }
+
+    /// A report that was on its way as a check was saved is of what it still does.
+    #[test]
+    fn an_older_report_is_worthless_only_once_the_checks_do_something_else() -> Result<(), DbError>
+    {
+        let saved = row(json!({
+            "credentialKind": "applicationCredential",
+            "applicationCredentialId": "id",
+            "isCredentialSet": true,
+            "credentialBinding": { "endpointKey": "keystone.example.com:5000", "probeId": "p1", "trustedCertificateFingerprints": [] },
+            "isOsProfilerKeySet": true,
+            "isApiCheckEnabled": true,
+            "isLifecycleCheckEnabled": true,
+            "lifecycleCheckIntervalInMinutes": 30,
+            "lifecycleProjectName": "canary",
+            "lifecycleCheckOptions": { "flavor": "m1.tiny" },
+        }));
+        // Every field that the form has, as it is saved or as nobody filled it in.
+        let form = json!({
+            "isApiCheckEnabled": true, "isLifecycleCheckEnabled": true, "authUrl": "",
+            "probeId": null, "regions": [], "endpointInterface": null,
+            "trustedCertificateFingerprints": [], "credentialKind": "applicationCredential",
+            "applicationCredentialId": " id ", "keystoneUsername": "", "credentialSecret": "",
+            "lifecycleProjectName": " canary ", "osProfilerKey": " ",
+            "lifecycleCheckOptions": { "flavor": " m1.tiny ", "image": "" },
+        });
+        for (change, is_changed) in [
+            (json!({}), false),
+            (json!({ "apiCheckIntervalInMinutes": 5 }), false),
+            (json!({ "lifecycleCheckIntervalInMinutes": 15 }), false),
+            (json!({ RUN_REQUESTED: "now" }), false),
+            (json!({ "lifecycleProjectName": "nightly" }), true),
+            (
+                json!({ "lifecycleCheckOptions": { "flavor": "m1.small" } }),
+                true,
+            ),
+            (json!({ "lifecycleCheckOptions": {} }), true),
+            (json!({ "regions": ["RegionOne"] }), true),
+            (json!({ "endpointInterface": "internal" }), true),
+            (json!({ "probeId": "p1" }), true),
+            (json!({ "credentialSecret": "another" }), true),
+            (json!({ "osProfilerKey": "key" }), true),
+            (json!({ "osProfilerKey": null }), true),
+            (json!({ "isLifecycleCheckEnabled": false }), true),
+        ] {
+            let mut write = row(form.clone());
+            write.extend(row(change.clone()));
+            for write in [Value::Object(write), change] {
+                let (_, decision) = written(write.clone(), &saved, &collected())?;
+                assert_eq!(decision.is_settings_changed, is_changed, "{write}");
+            }
+        }
+        // A key that was never there is none that is taken away.
+        let mut without_key = saved.clone();
+        without_key.remove("isOsProfilerKeySet");
+        let (_, decision) = written(json!({ "osProfilerKey": null }), &without_key, &collected())?;
+        assert_eq!(
+            (decision.is_settings_changed, decision.changes.len()),
+            (false, 0)
+        );
+        // The saved secret goes with a credential of its own kind only.
+        assert_eq!(
+            written(
+                json!({ "credentialKind": "password" }),
+                &saved,
+                &collected()
+            )
+            .err(),
+            Some(refuse(SECRET_AGAIN_MESSAGE))
         );
         Ok(())
     }

@@ -738,7 +738,7 @@ Hver tjeneste kan rapportere frisk mens ingen kan starte en instans. `oslo.middl
 
 En livssyklus-kjøring rapporterer én gang hvert 30. minutt, og en mal leser flere innsamlinger. Så det den siste kjøringen fant, sies på nytt med hvert minutts API-sjekk, så lenge den er den siste. En hendelse åpnes i løpet av minutter etter en mislykket kjøring, og lukkes i løpet av minutter etter neste kjøring som består, uansett intervall. En mislykket kjørings hendelse navngir steget og feilen Nova eller Cinder ga, lest fra det kjøringen rapporterte. En feil er fri tekst, så den er ikke en etikett: en oppstart som feiler på en annen måte neste gang, er fortsatt den samme hendelsen.
 
-Stillhet er ikke gjenoppretting. En dom som er eldre enn to og et halvt intervall, sies ikke lenger, og det samme gjelder alt når sonden stopper, så en åpen hendelse forblir åpen i stedet for å leses som løst.
+Stillhet er ikke gjenoppretting. En dom som er eldre enn to og et halvt intervall, sies ikke lenger, og det samme gjelder alt når sonden stopper, så en åpen hendelse forblir åpen i stedet for å leses som løst. Et nytt intervall regnes fra den siste kjøringen, og det den fant, sies til den neste har hatt tid til å bli ferdig.
 
 Så lenge Keystone ikke utsteder et token, kan en sjekk ikke lese katalogen, som er det som nevner skyens regioner og tjenester. `openstack_check_token_success` er da 0 for hver region katalogen sist nevnte eller, hvis ingen sjekk har hatt et token ennå, for hver region i skyens inventar. Inntil en region er kjent, er det én serie uten `openstack.region.name`, og den oppretter én hendelse. En tjeneste som ikke svarte, viser fortsatt 0, og et sertifikat teller fortsatt ned, så det som er åpent for dem, forblir åpent til en sjekk har et token igjen.
 

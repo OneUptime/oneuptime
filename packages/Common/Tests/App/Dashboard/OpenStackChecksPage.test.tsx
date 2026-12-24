@@ -879,6 +879,28 @@ describe("what the page works out", () => {
     expect(stale!.tone).toBe("warning");
   });
 
+  test("a verdict from before the check was set to run more often speaks until the next run has had its time", () => {
+    const records: OpenStackLifecycleRecords = recordsOf(
+      failedRun({ finishedAt: "2026-11-05T08:00:00.000Z" }),
+    );
+    const isStaleAt: (now: Date) => boolean = (now: Date): boolean => {
+      return getOpenStackLifecycleRegionViews({
+        records: records,
+        intervalInMinutes: 15,
+        now: now,
+      })[0]!.isStale;
+    };
+
+    expect(isStaleAt(NOW)).toBe(true);
+
+    // Saved at 09:58, when the next run was due at once.
+    records["RegionOne"]!.countsFrom = "2026-11-05T09:43:00.000+00:00";
+
+    expect(isStaleAt(NOW)).toBe(false);
+    expect(isStaleAt(new Date("2026-11-05T10:20:30.000Z"))).toBe(false);
+    expect(isStaleAt(new Date("2026-11-05T10:20:31.000Z"))).toBe(true);
+  });
+
   test("a boot past the template's line is called slow, and a failed one is not", () => {
     const passed: OpenStackLifecycleRun = {
       ...failedRun(),

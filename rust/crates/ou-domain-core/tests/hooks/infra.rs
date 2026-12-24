@@ -1,7 +1,8 @@
 //! Infrastructure tables written through the generic CRUD API with the server's hooks.
 
-use crate::api::{id_of, message_of, Api, Res};
+use crate::api::{id_of, message_of, ok, Api, Res};
 use axum::http::StatusCode;
+use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
 use ou_domain_core::infra_hooks::register_infra_hooks;
 use ou_testkit::or_skip;
 use serde_json::json;
@@ -248,5 +249,84 @@ async fn an_android_log_session_is_asked_for_once_with_a_note_the_device_may_sho
     .fetch_one(&api.pool)
     .await?;
     assert_eq!(expired, 1);
+    Ok(())
+}
+
+/// A collection is planned as it is handed to its probe, by the interval of that moment. One that
+/// is going is not disturbed: its report is of the settings that the connection still has.
+#[tokio::test]
+async fn another_interval_of_a_connection_counts_from_its_last_collection() -> TestResult {
+    let (api, hints) = or_skip!(Api::start_infra().await?);
+    let probe = api.own_probe().await?;
+    let vcenter = json!({
+        "collectionMethod": "Probe", "vcenterUrl": "vcsa.example.com",
+        "vcenterUsername": "oneuptime@vsphere.local", "vcenterPassword": "secret",
+        "collectionProbeId": probe,
+    });
+    let pool = json!({
+        "name": "Lab XO", "connectionType": "XenOrchestra", "address": "https://xo.example.com",
+        "openMetricsSecret": "secret", "collectionProbeId": probe,
+    });
+    let cloud = json!({
+        "name": "Lab", "collectionMethod": "Probe", "authUrl": "https://keystone.example.com:5000",
+        "applicationCredentialId": "app-id", "credentialSecret": "app-secret",
+        "collectionProbeId": probe,
+    });
+    let array = json!({
+        "address": "unisphere.example.com", "username": "monitor", "password": "secret",
+        "collectionProbeId": probe,
+    });
+    for (path, table, feature, connection) in [
+        ("vmware-vcenter", "VMwareVCenter", "vmware", vcenter),
+        ("xcp-ng-connection", "XcpNgConnection", "xcpNg", pool),
+        ("openstack-cloud", "OpenStackCloud", "openStackWork", cloud),
+        (
+            "storage-array-connection",
+            "StorageArrayConnection",
+            "storageArray",
+            array,
+        ),
+    ] {
+        let id = id_of(&ok(api.create(path, connection).await?));
+        let before = api.saved(table, &id).await?;
+        // How often it is collected, how many minutes ago it last was, how often it is to be, and
+        // when it then is next, in minutes from now.
+        for (every, minutes_ago, new, next) in [
+            (10, Some(2), 5, Some(3)),
+            (10, Some(7), 5, Some(-2)),
+            (5, Some(2), 10, Some(8)),
+            // Due already.
+            (5, Some(6), 10, Some(-1)),
+            // Not collected until somebody changes what was refused.
+            (10, None, 5, None),
+        ] {
+            let now = Utc::now().trunc_subsecs(3);
+            let planned = minutes_ago.map(|ago| now + TimeDelta::minutes(every - ago));
+            let sql = format!(
+                r#"UPDATE "{table}" SET "collectionIntervalInMinutes" = $2, "nextCollectionAt" = $3
+                   WHERE "_id" = $1"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(Uuid::parse_str(&id)?)
+                .bind(every as i32)
+                .bind(planned)
+                .execute(&api.pool)
+                .await?;
+            ok(api
+                .update(path, &id, json!({ "collectionIntervalInMinutes": new }))
+                .await?);
+            let row = api.saved(table, &id).await?;
+            let case = format!("{every} to {new}, last {minutes_ago:?} minutes ago: {row}");
+            let due = row["nextCollectionAt"]
+                .as_str()
+                .map(str::parse::<DateTime<Utc>>);
+            let expected = next.map(|minutes| now + TimeDelta::minutes(minutes));
+            assert_eq!(due.transpose()?, expected, "{case}");
+            for column in ["collectionSettingsVersion", "collectionStatus"] {
+                assert_eq!(row[column], before[column], "{case}");
+            }
+            assert!(hints.told(probe, feature).await?, "{case}");
+        }
+    }
     Ok(())
 }

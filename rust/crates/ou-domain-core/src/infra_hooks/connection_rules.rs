@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_config::each_once;
 use ou_db_pg::relation_id;
-use ou_db_pg::{find_table, DbError, HookContext, InteractionProps, PgRow};
+use ou_db_pg::{find_table, DbError, HookContext, InteractionProps, PgRow, UpdateBy};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
@@ -24,6 +24,9 @@ use uuid::Uuid;
 
 /// The keys a connection names the probe that collects it under.
 pub(super) const COLLECTION_PROBE_KEYS: &[&str] = &["collectionProbeId", "collectionProbe"];
+
+/// When a connection's probe collects it next.
+pub(super) const NEXT_COLLECTION: &str = "nextCollectionAt";
 
 /// The status a connection waits under until its probe has tried its settings
 /// (`<Kind>CollectionStatus.Pending`).
@@ -605,7 +608,7 @@ pub(super) fn collect_again(now: DateTime<Utc>) -> Vec<(&'static str, ServerValu
         ("collectionErrorCode", ServerValue::Null),
         ("collectionError", ServerValue::Null),
         ("presentedCertificate", ServerValue::Null),
-        ("nextCollectionAt", ServerValue::At(now)),
+        (NEXT_COLLECTION, ServerValue::At(now)),
     ]
 }
 
@@ -616,8 +619,31 @@ pub(super) fn collect_no_more() -> Vec<(&'static str, ServerValue)> {
         ("collectionErrorCode", ServerValue::Null),
         ("collectionError", ServerValue::Null),
         ("presentedCertificate", ServerValue::Null),
-        ("nextCollectionAt", ServerValue::Null),
+        (NEXT_COLLECTION, ServerValue::Null),
     ]
+}
+
+/// When the run that the column `next` plans is due once `interval` is `minutes`, in the SQL of
+/// that write: as long after the last run as the new interval says, and at once when that has
+/// passed. What is due already stays so. It can have been asked for.
+pub(super) fn planned_anew(next: &str, interval: &str, minutes: i64) -> String {
+    format!(
+        r#"CASE WHEN "{next}" > now()
+             THEN "{next}" + make_interval(mins => {minutes} - "{interval}") ELSE "{next}" END"#
+    )
+}
+
+/// Plans the run in the column `next` anew where `update_by` writes its `interval`.
+pub(super) fn plan_anew(update_by: &mut UpdateBy, next: &str, interval: &str) {
+    if let Some(minutes) = update_by.data.get(interval).and_then(Value::as_i64) {
+        let plan = planned_anew(next, interval, minutes);
+        update_by.row_write_sql.insert(next.to_string(), plan);
+    }
+}
+
+/// Plans the next collection anew where `update_by` writes how often there is one.
+pub(super) fn plan_collection_anew(update_by: &mut UpdateBy) {
+    plan_anew(update_by, NEXT_COLLECTION, "collectionIntervalInMinutes");
 }
 
 /// Tells `probe` that `feature` has work for it, so it polls within seconds rather than at its

@@ -96,7 +96,9 @@ pub fn register_infra_hooks(
     )?;
     registry.register(
         "OpenStackCloudCheck",
-        Arc::new(openstack_checks::OpenStackCloudCheckHooks),
+        Arc::new(openstack_checks::OpenStackCloudCheckHooks::new(
+            cache.clone(),
+        )),
     )?;
     registry.register(
         "Host",
