@@ -768,6 +768,13 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         .single()
         .ok_or("dt")?;
     clock.set(t0);
+    ou_domain_incidents::testing::open_incident(
+        inc_store.as_ref(),
+        (PROJ_ID, INC_1),
+        "API 5xx",
+        t0,
+    )
+    .await?;
 
     // Seed schedule, team, policy, rules, readiness, time logs, override, holiday calendar.
     let base_start = Utc
