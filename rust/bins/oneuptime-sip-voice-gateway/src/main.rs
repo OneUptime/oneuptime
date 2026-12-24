@@ -11,6 +11,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ou_config::EnvSource;
+use ou_runtime::printing::{self, print_last, Printer};
+use ou_runtime::LogStream;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -60,6 +62,8 @@ async fn run_command(args: &[String], env: &EnvSource) -> ExitCode {
         };
     }
 
+    // What runs on does not wait for whoever reads its log.
+    printing::start_thread();
     // Warnings (a NODE_EXTRA_CA_CERTS file that cannot be read) go to stderr,
     // as Node printed them; RUST_LOG says more when it is set.
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -68,13 +72,17 @@ async fn run_command(args: &[String], env: &EnvSource) -> ExitCode {
         .with_env_filter(filter)
         // No colours in a container's log.
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .with_writer(std::io::stderr)
+        .with_writer(|| Printer(LogStream::Stderr))
         .try_init();
 
     match ou_sip_gateway::run(env).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            printing::finish();
+            ExitCode::SUCCESS
+        }
         Err(error) => {
-            eprintln!("The SIP voice gateway stopped: {error}");
+            let said = format!("The SIP voice gateway stopped: {error}");
+            print_last(LogStream::Stderr, &said);
             ExitCode::FAILURE
         }
     }

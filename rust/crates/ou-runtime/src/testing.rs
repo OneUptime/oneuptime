@@ -1,5 +1,5 @@
-//! What a process prints to its log, for a test that reads it as an operator does, and what it
-//! answers a request with (`ou_runtime::testing`).
+//! What a process prints to its log, for a test that reads it as an operator does, what it
+//! answers a request with, and a program whose log nobody reads (`ou_runtime::testing`).
 
 use crate::log_lines::LogLines;
 use crate::{build_runtime_router, RuntimeState};
@@ -13,8 +13,11 @@ use ou_wire::{build_error_response, ErrorField, ExceptionCode, HEADER_REQUEST_ID
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::future::ready;
-use std::io;
-use std::sync::Arc;
+use std::io::{self, PipeReader, PipeWriter, Read as _, Write as _};
+use std::net::TcpStream;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 use tower::ServiceExt as _;
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::DefaultGuard;
@@ -113,4 +116,78 @@ where
 pub fn unexplained(field: ErrorField) -> Value {
     let code = ExceptionCode::ServerException;
     Value::Object(build_error_response(code, "", field, None, Some(REQUEST_ID), None).body)
+}
+
+/// Longer than a program takes to start, or to stop.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// Runs `program` while nobody reads what it prints, as in a container whose node is too busy to
+/// keep its log (#18362). Once it answers `path` on `port` with 200, it is told to stop, with
+/// SIGTERM. Returns how it ended.
+pub fn run_unread(mut program: Command, port: u16, path: &str) -> io::Result<ExitStatus> {
+    let (_reader, output) = full_pipe()?;
+    program.stdin(Stdio::null());
+    program.stdout(output.try_clone()?).stderr(output);
+    let mut running = Running(program.spawn()?);
+    until("an answer", || match running.0.try_wait()? {
+        Some(status) => Err(io::Error::other(format!("the program ended: {status}"))),
+        None => Ok(is_answered(port, path).unwrap_or(false).then_some(())),
+    })?;
+    let told = Command::new("kill")
+        .args(["-TERM", &running.0.id().to_string()])
+        .status()?;
+    if !told.success() {
+        return Err(io::Error::other("the program could not be told to stop"));
+    }
+    until("its end", || running.0.try_wait())
+}
+
+/// Ends a program that a test gives up on.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A pipe that takes nothing more until somebody reads it.
+fn full_pipe() -> io::Result<(PipeReader, PipeWriter)> {
+    let (reader, writer) = io::pipe()?;
+    let mut fills = writer.try_clone()?;
+    let (wrote, written) = mpsc::channel();
+    // What finds no room waits for it until the reader is gone.
+    std::thread::spawn(
+        move || {
+            while fills.write_all(&[b'.'; 4096]).is_ok() && wrote.send(()).is_ok() {}
+        },
+    );
+    while written.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    Ok((reader, writer))
+}
+
+/// Whether `path` is answered with 200 on `port`.
+fn is_answered(port: u16, path: &str) -> io::Result<bool> {
+    let mut asks = TcpStream::connect(("127.0.0.1", port))?;
+    asks.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write!(
+        asks,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut answer = String::new();
+    asks.read_to_string(&mut answer)?;
+    Ok(answer.starts_with("HTTP/1.1 200 "))
+}
+
+/// Tries until `found` has something, [`LIMIT`] at most.
+fn until<T>(what: &str, mut found: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+    let started = Instant::now();
+    while started.elapsed() < LIMIT {
+        if let Some(value) = found()? {
+            return Ok(value);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(io::Error::other(format!("waited too long for {what}")))
 }

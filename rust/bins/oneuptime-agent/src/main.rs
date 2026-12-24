@@ -32,6 +32,9 @@ use ou_agent::resource_ai::{
 };
 use ou_config::EnvSource;
 use ou_runtime::listen::address;
+use ou_runtime::printing;
+#[cfg(not(test))]
+use ou_runtime::LogStream;
 use serde_json::json;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -117,12 +120,11 @@ impl Write for ConsoleAndLogFile {
             // A log file that cannot be written must not stop the agent.
             let _ = append_rotated_log_bytes(path, bytes, MAX_LOG_FILE_BYTES);
         }
-        std::io::stderr().write_all(bytes)?;
-        Ok(bytes.len())
+        printing::Printer(LogStream::Stderr).write(bytes)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        std::io::stderr().flush()
+        Ok(())
     }
 }
 
@@ -899,6 +901,8 @@ pub(crate) async fn resolve_and_run_daemon(
     if collectors.is_empty() {
         return Err("at least one collector must be specified".to_string());
     }
+    // What runs on does not wait for whoever reads its log.
+    printing::start_thread();
     let mut runtime =
         AgentRuntimeConfig::from_env(collectors.clone(), &env).map_err(|e| e.to_string())?;
     let explicit_health = cli.health_host.is_some() || cli.health_port.is_some();
@@ -963,6 +967,7 @@ pub(crate) fn main() -> ExitCode {
             let code = runtime.block_on(run_command());
             // What still runs is given up: a name lookup nobody answers would hold it back.
             runtime.shutdown_timeout(Duration::from_millis(500));
+            printing::finish();
             code
         }
         Err(err) => {
@@ -1006,7 +1011,7 @@ pub(crate) async fn run_command() -> ExitCode {
             if let Some((name, _)) = &logged_as {
                 log(format!("{name}: {out}"));
             }
-            println!("{out}");
+            printing::print_last(LogStream::Stdout, &out);
             ExitCode::SUCCESS
         }
         Ok(None) => ExitCode::SUCCESS,
@@ -1017,7 +1022,7 @@ pub(crate) async fn run_command() -> ExitCode {
             if HOST_LOG_FILE.get().is_some() {
                 error!(error = %err, "oneuptime-agent failed");
             } else {
-                eprintln!("{err}");
+                printing::print_last(LogStream::Stderr, &err);
             }
             ExitCode::FAILURE
         }

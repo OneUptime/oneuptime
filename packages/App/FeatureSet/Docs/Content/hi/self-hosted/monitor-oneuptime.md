@@ -437,6 +437,7 @@ The names are those of the Node.js releases, so dashboards and alerts made with 
 | `status.live.failed` | काउंटर | `1` | — | `/status/live` के वे जवाब जिन्होंने कहा कि चालू नहीं है |
 | `status.dependency.check.count` | काउंटर | `1` | `dependency`, `outcome` | `/status/database`, `/status/analytics-database` और `/status/global-cache` के जवाब, `dependency` और `outcome` के हिसाब से |
 | `oneuptime.log.count` | काउंटर | `1` | `severity` | OneUptime ने जो पंक्तियाँ लॉग कीं, `severity` के हिसाब से |
+| `oneuptime.log.dropped.count` | Counter | `1` | — | Lines OneUptime did not print, because its output was read more slowly than it logged |
 | `oneuptime.fault.count` | काउंटर | `1` | `error.class`, `error.type` | OneUptime को मिली त्रुटियाँ, `error.class` और `error.type` के हिसाब से, उनमें वे भी शामिल हैं जिन्हें उसकी "समस्याएं" सूची से बाहर रखा गया |
 | `otel.sdk.processor.log.processed` | काउंटर | `1` | `error.type` | OTLP पर भेजी गई लॉग पंक्तियाँ; खोई गई पंक्तियों के लिए `error.type` में `queue_full` या `export_failed` होता है |
 | `otel.sdk.processor.log.queue.size` | गेज | `1` | — | भेजे जाने की प्रतीक्षा कर रही लॉग पंक्तियाँ |
