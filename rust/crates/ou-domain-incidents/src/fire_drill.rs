@@ -512,28 +512,21 @@ pub fn build_who_is_told_from_monitor(
                     }
                 }
             }
+            // A policy that is deleted or another project's pages nobody, so it is left out, as
+            // the card leaves it out.
             ordered
                 .into_iter()
-                .map(|id| {
-                    // Only include policies that actually exist in this project (or retain foreign IDs
-                    // as hidden so cross-project policy references are never silently leaked).
-                    let name = ctx.policy_names.get(&id).cloned();
-                    match name {
-                        Some(policy_name) => WhoIsToldPolicy {
-                            id,
-                            name: if ctx.can_read_policies {
-                                policy_name
-                            } else {
-                                String::new()
-                            },
-                            is_hidden: !ctx.can_read_policies,
+                .filter_map(|id| {
+                    let policy_name = ctx.policy_names.get(&id)?;
+                    Some(WhoIsToldPolicy {
+                        name: if ctx.can_read_policies {
+                            policy_name.clone()
+                        } else {
+                            String::new()
                         },
-                        None => WhoIsToldPolicy {
-                            id,
-                            name: String::new(),
-                            is_hidden: true,
-                        },
-                    }
+                        is_hidden: !ctx.can_read_policies,
+                        id,
+                    })
                 })
                 .collect()
         };

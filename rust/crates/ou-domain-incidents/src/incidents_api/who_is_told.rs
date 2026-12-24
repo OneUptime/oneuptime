@@ -1038,19 +1038,7 @@ pub(super) async fn who_is_told_draft(
     // `WhoIsToldService.getDraftMonitor`: a saved monitor is read with the caller's props;
     // seeing who a new one tells takes what creating it takes (`checkCallerMayCreate`).
     let existing_monitor = if let Some(ref monitor_id) = saved_monitor_id {
-        MONITOR_READ.assert_held(&props, &project_id, "read")?;
-        assert_record_readable_via_pg(&state, &props, &project_id, "Monitor", monitor_id, || {
-            DomainError::BadData("Monitor not found.".to_string())
-        })
-        .await?;
-        Some(
-            state
-                .incidents_store
-                .get_monitor(monitor_id)
-                .await?
-                .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
-                .ok_or_else(|| DomainError::BadData("Monitor not found.".to_string()))?,
-        )
+        Some(read_monitor_as_caller(&state, &props, &project_id, monitor_id).await?)
     } else {
         assert_credential_can_write(&props)?;
         MONITOR_CREATE.assert_held(&props, &project_id, "create")?;
@@ -1114,20 +1102,7 @@ pub(super) async fn who_is_told_monitor(
     .await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
     let monitor_id = parse_uuid(&monitor_id_raw, "Name the monitor by its ID.")?;
-
-    // `WhoIsToldService.getForMonitor` reads the monitor with the caller's props: refused
-    // without a permission to read monitors, and bad data when it is none of the project's.
-    MONITOR_READ.assert_held(&props, &project_id, "read")?;
-    assert_record_readable_via_pg(&state, &props, &project_id, "Monitor", &monitor_id, || {
-        DomainError::BadData("Monitor not found.".to_string())
-    })
-    .await?;
-    let monitor = state
-        .incidents_store
-        .get_monitor(&monitor_id)
-        .await?
-        .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::BadData("Monitor not found.".to_string()))?;
+    let monitor = read_monitor_as_caller(&state, &props, &project_id, &monitor_id).await?;
 
     let refreshed = query
         .get("refresh")
@@ -1146,27 +1121,36 @@ pub(super) async fn who_is_told_monitor(
     Ok(json_no_cache(&result))
 }
 
+/// The monitor `monitor_id` as `props` may read it: refused without a permission to read
+/// monitors, and not found when it is none of the project's or one they may not read.
+pub(crate) async fn read_monitor_as_caller(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    monitor_id: &str,
+) -> Result<MonitorSummary, DomainError> {
+    let not_found = || DomainError::BadData("Monitor not found.".to_string());
+    MONITOR_READ.assert_held(props, project_id, "read")?;
+    assert_record_readable_via_pg(state, props, project_id, "Monitor", monitor_id, not_found)
+        .await?;
+    state
+        .incidents_store
+        .get_monitor(monitor_id)
+        .await?
+        .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(not_found)
+}
+
 /// Who the monitor `monitor_id` tells when it goes down, as `props` may see it - the answer the
-/// monitor's page is handed (`WhoIsToldService.getForMonitor`): refused without a permission
-/// to read monitors, and bad data when it is none of the project's. OneUptime AI's
-/// `who_is_told` reads it ([`crate::ai_tool_reads`]).
+/// monitor's page is handed (`WhoIsToldService.getForMonitor`). OneUptime AI's `who_is_told`
+/// ([`crate::ai_tool_reads`]) and a fire drill of the monitor read it.
 pub(crate) async fn monitor_who_is_told(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,
     monitor_id: &str,
 ) -> Result<Value, DomainError> {
-    MONITOR_READ.assert_held(props, project_id, "read")?;
-    assert_record_readable_via_pg(state, props, project_id, "Monitor", monitor_id, || {
-        DomainError::BadData("Monitor not found.".to_string())
-    })
-    .await?;
-    let monitor = state
-        .incidents_store
-        .get_monitor(monitor_id)
-        .await?
-        .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
-        .ok_or_else(|| DomainError::BadData("Monitor not found.".to_string()))?;
+    let monitor = read_monitor_as_caller(state, props, project_id, monitor_id).await?;
     let (result, _, _, _, _) =
         build_full_who_is_told_json(state, props, project_id, &monitor, false, false, None).await?;
     Ok(result)
