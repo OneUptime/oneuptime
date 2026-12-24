@@ -13,8 +13,9 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use fred::prelude::Client as ValkeyClient;
 use ou_cache::{valkey_hash_delete, valkey_hash_entries, valkey_hash_set_with_expiry};
 use ou_config::js;
+use ou_monitor::device_names::resolve_hostnames;
 use ou_monitor::snmp_trap_routing::{
-    canonicalize_ip_or_host, displayable_engine_id, displayable_user_name, resolve_hostnames,
+    canonicalize_ip_or_host, displayable_engine_id, displayable_user_name, POLLED_ADDRESS_SQL,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -512,8 +513,9 @@ impl PgProbeWorkStore {
         let anywhere: Vec<String> = sources.iter().map(|source| format!("%{source}%")).collect();
         let sources: Vec<&str> = sources.into_iter().collect();
         // An IPv6 address has many spellings: those are compared when they are read.
-        let rows = sqlx::query(
-            r#"SELECT nd."_id", nd."projectId", nd."hostname", nd."otherAddresses"
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT nd."_id", nd."projectId", nd."hostname", nd."otherAddresses",
+                      {POLLED_ADDRESS_SQL} AS "polledAddress"
                FROM "NetworkDevice" nd
                INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
                INNER JOIN "Project" p ON nd."projectId" = p."_id"
@@ -533,8 +535,8 @@ impl PgProbeWorkStore {
                       OR nd."otherAddresses" LIKE ANY($4::text[])
                       OR strpos(nd."otherAddresses", ':') > 0)
                ORDER BY "host"."isName", nd."_id"
-               LIMIT $5"#,
-        )
+               LIMIT $5"#
+        )))
         .bind(probe_id)
         .bind(active_statuses())
         .bind(sources)
@@ -573,6 +575,7 @@ mod tests {
                         project_id: text("projectId").parse().unwrap_or_default(),
                         hostname: canonicalize_ip_or_host(text("hostname")),
                         other_addresses: Some(text("otherAddresses").to_string()),
+                        polled_address: None,
                     }
                 })
                 .collect();
