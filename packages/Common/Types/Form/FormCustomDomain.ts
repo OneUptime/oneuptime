@@ -30,8 +30,9 @@ export const FORM_CUSTOM_DOMAIN_CNAME_VERIFICATION_ROUTE: string =
 /*
  * The same routes as the browser and the ingress see them: under /api, on
  * the form's own domain. The ingress lets a submission's files through on
- * this path - about 27 MB of JSON for 10 files of 20 MB together - where
- * every other path of a custom domain keeps nginx's 1 MB
+ * this path - about 27 MB of JSON for 10 files of 20 MB together - and those
+ * of a message to the request it became (FORM_FOLLOW_UP_REPLY_ROUTE), where
+ * every other path of the form keeps nginx's 1 MB
  * (packages/Nginx/default.conf.template).
  */
 export const FORM_CUSTOM_DOMAIN_API_PATH: string = `/api/form${FORM_CUSTOM_DOMAIN_ROUTE}`;

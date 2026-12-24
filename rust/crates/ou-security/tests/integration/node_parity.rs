@@ -1693,7 +1693,8 @@ async fn a_wrong_cluster_key_count_that_takes_too_long_lets_the_key_be_compared(
 
 /// Port of Node's `RequestBodyLimit.test.ts` + `IngestRequestPath.ts`: ordinary routes take
 /// `REQUEST_BODY_MAX_BYTES` (default 1 MiB), listed large routes take 50 MiB, small routes keep
-/// their tighter caps regardless of `REQUEST_BODY_MAX_BYTES`, and ingest paths are bypassed.
+/// their tighter caps regardless of `REQUEST_BODY_MAX_BYTES`, and ingest paths are bypassed. What
+/// is sent to a form takes files wherever the form is, which Node listed for two of six (#17786).
 #[tokio::test]
 async fn request_body_limit_route_table_and_json_413_match_node() -> TestResult {
     let ordinary = RequestBodyLimit::ordinary();
@@ -1710,6 +1711,9 @@ async fn request_body_limit_route_table_and_json_413_match_node() -> TestResult 
         "/api/identity/login",
         "/login",
         "/api/status-page/overview/0b5b3b9e-1e8f-4c3a-9a9e-0b5b3b9e1e8f",
+        "/api/status-page/forms/page-1/form-1/follow-up/people",
+        "/api/form/public/share-key/follow-up/people",
+        "/api/form/custom-domain/follow-up",
         "/api/file-anything",
         "/api/filex",
         "/probe-ingestx/probe/response/ingest",
@@ -1868,7 +1872,27 @@ async fn request_body_limit_route_table_and_json_413_match_node() -> TestResult 
             false,
         ),
         (
+            "/api/form/public/share-key/follow-up/reply",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
             "/api/form/custom-domain/submit",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/form/custom-domain/follow-up/reply",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/status-page/forms/page-1/form-1/submit",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/status-page/forms/page-1/form-1/follow-up/reply",
             RequestBodyLimit::large(),
             false,
         ),

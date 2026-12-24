@@ -1,5 +1,6 @@
 /**
- * A form on its owner's own domain, at the ingress (FormDomain).
+ * What is sent to a form, at the ingress: on its owner's own domain
+ * (FormDomain) and on a status page.
  *
  * A custom domain - a status page's, a dashboard's or a form's - lands in
  * the two default servers (7849 and 7850), which forward every path to the
@@ -7,26 +8,31 @@
  * locations. A form's page on its domain sends its answers to
  * /api/form/custom-domain/submit, and since forms take files (#5436) a
  * submission carries them: up to 10 files and 20 MB together, about 27 MB of
- * JSON once they are base64. On the 1M default, every submission with a file
- * of more than about 700 KB got a bare nginx 413 on the form's domain, while
- * the same form took it at its link, where the primary ingress's /api allows
- * 50M.
+ * JSON once they are base64. A message to the request it became carries as
+ * many, and so does a form on a status page, under /status-page-api/ on the
+ * page's domain and on OneUptime's own address (#17786). On the 1M default,
+ * each of these with a file of more than about 700 KB got a bare nginx 413,
+ * while the same form took it at its link, where the primary ingress's /api
+ * allows 50M.
  *
- * So both default servers raise that one path to the primary's /api limit,
- * and keep 1M everywhere else. The plain-HTTP server also answers the form
- * domain sweeps' CNAME check, /api/form/custom-domain/cname-verification/,
- * without the redirect to HTTPS that `location /` makes with billing on: a
- * domain is checked over plain HTTP before it has a certificate.
+ * So the servers raise those paths to the primary's /api limit, and keep 1M
+ * everywhere else. The plain-HTTP server also answers the form domain
+ * sweeps' CNAME check, /api/form/custom-domain/cname-verification/, without
+ * the redirect to HTTPS that `location /` makes with billing on: a domain is
+ * checked over plain HTTP before it has a certificate.
  *
  * Read twice: in the template, and in the server blocks the container really
  * generates from it - the real envsubst-on-templates.sh, run over the real
  * template, with billing on and with billing off (skipped without sh and
  * envsubst on PATH). The paths and the limits are read from the source of
- * Common and the App, so the test breaks when either side drifts.
+ * Common and the App, so the test breaks when either side drifts. Then a
+ * real nginx is sent 2 MB on each of them (skipped without one).
  */
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
@@ -42,7 +48,9 @@ const {
   stripComments,
   withoutOtlpGrpcPort,
 } = require("./NginxConfigParser");
+const { nginxSkipReason, startNginx } = require("./RealNginx");
 const { scriptPath } = require("./StubNginx");
+const { hasOpenssl, makeTestCertificates } = require("./TestCertificates");
 
 const { describe } = test;
 
@@ -58,6 +66,15 @@ const FORM_CUSTOM_DOMAIN_SOURCE = path.join(
   "Types",
   "Form",
   "FormCustomDomain.ts",
+);
+
+const FORM_FOLLOW_UP_SOURCE = path.join(
+  REPOSITORY_ROOT,
+  "packages",
+  "Common",
+  "Types",
+  "Form",
+  "FormFollowUp.ts",
 );
 
 const FORM_FILE_ANSWER_SOURCE = path.join(
@@ -106,6 +123,11 @@ const FORWARDING_HEADERS = [
 ];
 
 const BILLING_REDIRECT = "return 301 https://$host$request_uri;";
+
+// The locations of what is sent to a form.
+const OWN_DOMAIN_SPEC = "~ ^/api/form/custom-domain/(submit|follow-up/reply)$";
+const STATUS_PAGE_SPEC =
+  "~ ^/status-page-api/forms/[^/]+/[^/]+/(submit|follow-up/reply)$";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -300,6 +322,31 @@ const CNAME_VERIFICATION_PATH =
     "FORM_CUSTOM_DOMAIN_CNAME_VERIFICATION_ROUTE",
   );
 
+// A message to the request a submission became, on the form's own domain.
+const REPLY_ROUTE = readStringConstant(
+  fs.readFileSync(FORM_FOLLOW_UP_SOURCE, "utf8"),
+  "FORM_FOLLOW_UP_REPLY_ROUTE",
+);
+const REPLY_PATH = `${READ_PATH}${REPLY_ROUTE}`;
+
+/*
+ * The same two of a form on a status page. The page calls /status-page-api,
+ * which the ingress rewrites to the App's /api/status-page.
+ */
+const STATUS_PAGE_FORM =
+  "/forms/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002";
+const STATUS_PAGE_FORM_PATH = `/status-page-api${STATUS_PAGE_FORM}`;
+const STATUS_PAGE_PATHS = ["/submit", REPLY_ROUTE].map((route) => {
+  return `${STATUS_PAGE_FORM_PATH}${route}`;
+});
+
+// Beside them, on every server: what is not sent with files.
+const ORDINARY_PATHS = [
+  "/status-page-api/subscribe/email",
+  STATUS_PAGE_FORM_PATH,
+  `${STATUS_PAGE_FORM_PATH}/follow-up/people`,
+];
+
 // The largest a submission's files come to, together (FormFileAnswer.ts).
 function readSubmissionFilesLimitBytes() {
   const source = fs.readFileSync(FORM_FILE_ANSWER_SOURCE, "utf8");
@@ -333,19 +380,25 @@ function readSubmissionFilesLimitBytes() {
 /*
  * The most bytes the App takes in the body of a large-body request
  * (`ou-security`'s `LARGE_REQUEST_BODY_BYTES`, 50 MiB), together with
- * confirming the custom-domain submit route is mounted under `/api` in
- * `ou-domain-platform`.
+ * confirming that `route`, as `ou-domain-platform` mounts it under `/api`, is
+ * among those `ou-security` lists.
  */
-function readAppBodyLimitBytes(appPath) {
+function readAppBodyLimitBytes(route) {
   const formRoutes = fs.readFileSync(FORM_ROUTES_SOURCE, "utf8");
-  const routeWithoutApi = appPath.replace(/^\/api/, "");
 
   assert.ok(
-    formRoutes.includes(`"${routeWithoutApi}"`),
-    `${appPath} is no longer mounted in ou-domain-platform/src/status_pages_forms.rs`,
+    formRoutes.includes(`"${route}"`),
+    `${route} is no longer mounted in ou-domain-platform/src/status_pages_forms`,
   );
 
   const source = fs.readFileSync(REQUEST_BODY_LIMIT_SOURCE, "utf8");
+  const listed = `"/api${route.replace(/\{(\w+)\}/g, ":$1")}"`;
+
+  assert.ok(
+    source.includes(listed),
+    `${listed} is not in ou-security/src/http_guards.rs`,
+  );
+
   const match =
     /pub const LARGE_REQUEST_BODY_BYTES:\s*usize\s*=\s*([^;]+);/.exec(source);
 
@@ -392,33 +445,35 @@ function checkConfig(source, label, { billingEnabled }) {
 
     assert.ok(rootLocation, `${where}: location / is gone`);
 
-    // The submission lands in its own location, raised like the primary's /api.
-    const submit = resolveLocation(locations, SUBMIT_PATH);
+    for (const sent of [SUBMIT_PATH, REPLY_PATH]) {
+      // It lands in its own location, raised like the primary's /api.
+      const location = resolveLocation(locations, sent);
 
-    assert.ok(submit, `${where}: nothing answers ${SUBMIT_PATH}`);
-    assert.equal(submit.spec, SUBMIT_PATH, where);
-    assert.equal(bodyLimitOf(submit), primaryApiLimit, where);
-    assert.equal(bodyLimitOf(submit), 50 * MIB, where);
+      assert.ok(location, `${where}: nothing answers ${sent}`);
+      assert.equal(location.spec, OWN_DOMAIN_SPEC, `${where}: ${sent}`);
+      assert.equal(bodyLimitOf(location), primaryApiLimit, `${where}: ${sent}`);
+      assert.equal(bodyLimitOf(location), 50 * MIB, `${where}: ${sent}`);
 
-    // It reaches the App with the request's own Host: the App finds the form by it.
-    for (const header of FORWARDING_HEADERS) {
+      // It reaches the App with the request's own Host: the App finds the form by it.
+      for (const header of FORWARDING_HEADERS) {
+        assert.ok(
+          getDirectives(location.body, "proxy_set_header").includes(header),
+          `${where}: ${sent} must send "${header}" like location /`,
+        );
+        assert.ok(
+          getDirectives(rootLocation.body, "proxy_set_header").includes(header),
+          `${where}: premise - location / sends "${header}"`,
+        );
+      }
+
       assert.ok(
-        getDirectives(submit.body, "proxy_set_header").includes(header),
-        `${where}: ${SUBMIT_PATH} must send "${header}" like location /`,
+        directivesOf(location.body).some((directive) => {
+          return directive.startsWith("proxy_pass ");
+        }),
+        `${where}: ${sent} must forward to the App`,
       );
-      assert.ok(
-        getDirectives(rootLocation.body, "proxy_set_header").includes(header),
-        `${where}: premise - location / sends "${header}"`,
-      );
+      assert.deepEqual(getDirectives(location.body, "rewrite"), [], where);
     }
-
-    assert.ok(
-      directivesOf(submit.body).some((directive) => {
-        return directive.startsWith("proxy_pass ");
-      }),
-      `${where}: ${SUBMIT_PATH} must forward to the App`,
-    );
-    assert.deepEqual(getDirectives(submit.body, "rewrite"), [], where);
 
     // Reading the form is a GET with no body: it stays on location /.
     assert.equal(resolveLocation(locations, READ_PATH).spec, "/", where);
@@ -427,20 +482,58 @@ function checkConfig(source, label, { billingEnabled }) {
     for (const otherPath of [
       "/",
       READ_PATH,
+      `${READ_PATH}/follow-up/people`,
       "/api/form/public/00000000-0000-4000-8000-000000000000/submit",
       "/api/form/custom-domain/cname-verification/token",
-      "/status-page-api/subscribe/email",
       "/accounts/form/00000000-0000-4000-8000-000000000000",
     ]) {
       const location = resolveLocation(locations, otherPath);
 
-      assert.notEqual(location.spec, SUBMIT_PATH, `${where}: ${otherPath}`);
       assert.equal(
         bodyLimitOf(location),
         NGINX_DEFAULT_BODY_LIMIT_BYTES,
         `${where}: ${otherPath} (location ${location.spec})`,
       );
     }
+  }
+
+  /*
+   * A form on a status page, on a custom domain and on OneUptime's own
+   * address: as every other address of the page, but for the limit.
+   */
+  for (const server of [plain, tls, primary]) {
+    const locations = getLocationBlocks(server.body);
+    const where = `${label}, ${serverLabel(server)}`;
+    const statusPageApi = locations.find((location) => {
+      return location.spec === "/status-page-api/";
+    });
+
+    assert.ok(statusPageApi, `${where}: /status-page-api/ is gone`);
+
+    for (const sent of STATUS_PAGE_PATHS) {
+      const location = resolveLocation(locations, sent);
+
+      assert.equal(location.spec, STATUS_PAGE_SPEC, `${where}: ${sent}`);
+      assert.deepEqual(
+        directivesOf(location.body),
+        [...directivesOf(statusPageApi.body), "client_max_body_size 50M;"],
+        `${where}: ${sent}`,
+      );
+    }
+
+    for (const otherPath of ORDINARY_PATHS) {
+      assert.equal(
+        resolveLocation(locations, otherPath),
+        statusPageApi,
+        `${where}: ${otherPath}`,
+      );
+    }
+
+    assert.equal(
+      bodyLimitOf(statusPageApi),
+      NGINX_DEFAULT_BODY_LIMIT_BYTES,
+      where,
+    );
   }
 
   /*
@@ -498,10 +591,100 @@ function checkConfig(source, label, { billingEnabled }) {
 }
 
 // ---------------------------------------------------------------------------
+// The real nginx
+// ---------------------------------------------------------------------------
+
+const PRIMARY_HOST = "oneuptime.example.com";
+const CUSTOMER_HOST = "status.example.org";
+
+/*
+ * The certificate of CUSTOMER_HOST as the App keeps one of a custom domain,
+ * where nginx's workers may read it.
+ */
+function customerCertificate() {
+  const certificates = makeTestCertificates();
+
+  fs.chmodSync(certificates.directory, 0o755);
+
+  for (const [file, ending] of [
+    [certificates.elsewhere.certificate, "crt"],
+    [certificates.elsewhere.key, "key"],
+  ]) {
+    const kept = certificates.path(`${CUSTOMER_HOST}.${ending}`);
+
+    fs.copyFileSync(file, kept);
+    fs.chmodSync(kept, 0o644);
+  }
+
+  return certificates;
+}
+
+/** An App that reads what it is sent: `seen` holds each request's path and size. */
+function startApp() {
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    let bytes = 0;
+
+    request.on("data", (chunk) => {
+      bytes += chunk.length;
+    });
+    request.on("end", () => {
+      seen.push([request.url, bytes]);
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end("{}");
+    });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      resolve({
+        port: server.address().port,
+        seen,
+        stop: () => {
+          return new Promise((done) => {
+            server.close(done);
+          });
+        },
+      });
+    });
+  });
+}
+
+/** The status `host` answers a POST of `bytes` to `pathname` with. */
+function post(client, port, host, pathname, bytes) {
+  return new Promise((resolve, reject) => {
+    const request = client.request(
+      {
+        host: "127.0.0.1",
+        port,
+        servername: host,
+        rejectUnauthorized: false,
+        agent: false,
+        method: "POST",
+        path: pathname,
+        headers: {
+          Host: host,
+          "Content-Type": "application/json",
+          "Content-Length": bytes,
+        },
+      },
+      (response) => {
+        // nginx answers 413 before it has the body: what is left is not sent.
+        resolve(response.statusCode);
+        request.destroy();
+      },
+    );
+
+    request.on("error", reject);
+    request.end(Buffer.alloc(bytes, "a"));
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
-describe("a form on its own domain at the ingress", () => {
+describe("what is sent to a form at the ingress", () => {
   test("the paths are the ones the form's page calls (Common's FormCustomDomain)", () => {
     assert.equal(SUBMIT_PATH, "/api/form/custom-domain/submit");
     assert.equal(READ_PATH, "/api/form/custom-domain");
@@ -539,20 +722,29 @@ describe("a form on its own domain at the ingress", () => {
     assert.ok(largestSubmission < 50 * MIB, String(largestSubmission));
 
     // What nginx lets through, the App reads: the limits agree.
-    assert.equal(readAppBodyLimitBytes(SUBMIT_PATH), 50 * MIB);
-    assert.ok(largestSubmission <= readAppBodyLimitBytes(SUBMIT_PATH));
+    for (const form of [
+      "/form/public/{shareKey}",
+      "/form/custom-domain",
+      "/status-page/forms/{statusPageId}/{formId}",
+    ]) {
+      for (const route of ["/submit", REPLY_ROUTE]) {
+        assert.equal(readAppBodyLimitBytes(`${form}${route}`), 50 * MIB);
+      }
+    }
+
+    assert.ok(largestSubmission <= 50 * MIB);
 
     // And it was a real gap: 1M holds no file of a megabyte.
     assert.ok(largestSubmission > NGINX_DEFAULT_BODY_LIMIT_BYTES);
   });
 
-  test("the template raises the submission on both custom domain servers, and nothing else", () => {
+  test("the template raises what is sent to a form, and nothing beside it", () => {
     checkConfig(readTemplate(), "template", { billingEnabled: undefined });
   });
 
   for (const billing of [true, false]) {
     test(
-      `the generated server blocks raise it the same way with billing ${billing ? "on" : "off"}`,
+      `the generated server blocks raise them the same way with billing ${billing ? "on" : "off"}`,
       { skip: scriptSkipReason },
       () => {
         const generated = generateConfig({
@@ -572,12 +764,108 @@ describe("a form on its own domain at the ingress", () => {
 
   test("the primary ingress keeps sending the form's link to /api, with its 50M", () => {
     const { primary } = readServers(readTemplate());
-    const linkSubmit = resolveLocation(
-      getLocationBlocks(primary.body),
-      "/api/form/public/00000000-0000-4000-8000-000000000000/submit",
-    );
 
-    assert.equal(linkSubmit.spec, "/api");
-    assert.equal(bodyLimitOf(linkSubmit), 50 * MIB);
+    for (const route of ["/submit", REPLY_ROUTE]) {
+      const location = resolveLocation(
+        getLocationBlocks(primary.body),
+        `/api/form/public/00000000-0000-4000-8000-000000000000${route}`,
+      );
+
+      assert.equal(location.spec, "/api");
+      assert.equal(bodyLimitOf(location), 50 * MIB);
+    }
   });
+
+  test(
+    "a real nginx passes 2 MB on to each of them over HTTP and HTTPS, and to nothing beside them",
+    {
+      skip: nginxSkipReason || (hasOpenssl ? false : "openssl not on PATH"),
+    },
+    async () => {
+      const app = await startApp();
+      const certificates = customerCertificate();
+      let nginx;
+
+      try {
+        nginx = await startNginx(
+          {
+            APP_PORT: String(app.port),
+            HOME_PORT: String(app.port),
+            HOST: PRIMARY_HOST,
+            BILLING_ENABLED: "false",
+            NGINX_RESOLVER: "127.0.0.11",
+            NGINX_UPSTREAM_KEEPALIVE: "false",
+            SERVER_APP_HOSTNAME: "127.0.0.1",
+            SERVER_HOME_HOSTNAME: "127.0.0.1",
+            NGINX_LISTEN_ADDRESS: "",
+            NGINX_LISTEN_OPTIONS: "",
+            NGINX_IPV6_SUPPORT_FILE: certificates.path("no-ipv6-absent"),
+          },
+          {
+            editRendered: (config) => {
+              return config.replaceAll(
+                "/etc/nginx/certs/StatusPageCerts",
+                certificates.directory,
+              );
+            },
+          },
+        );
+
+        const ownDomain = [SUBMIT_PATH, REPLY_PATH];
+
+        for (const [label, client, port, host, sent] of [
+          [
+            "a custom domain over HTTP",
+            http,
+            nginx.port,
+            CUSTOMER_HOST,
+            [...ownDomain, ...STATUS_PAGE_PATHS],
+          ],
+          [
+            "a custom domain over HTTPS",
+            https,
+            nginx.tlsPort,
+            CUSTOMER_HOST,
+            [...ownDomain, ...STATUS_PAGE_PATHS],
+          ],
+          [
+            "OneUptime's own address",
+            http,
+            nginx.port,
+            PRIMARY_HOST,
+            STATUS_PAGE_PATHS,
+          ],
+        ]) {
+          const send = (pathname) => {
+            return post(client, port, host, pathname, 2 * MIB);
+          };
+
+          for (const pathname of sent) {
+            assert.equal(await send(pathname), 200, `${label}: ${pathname}`);
+            assert.deepEqual(
+              app.seen.pop(),
+              [
+                pathname.replace(/^\/status-page-api/, "/api/status-page"),
+                2 * MIB,
+              ],
+              label,
+            );
+          }
+
+          for (const pathname of ORDINARY_PATHS) {
+            assert.equal(await send(pathname), 413, `${label}: ${pathname}`);
+          }
+
+          assert.deepEqual(app.seen, [], label);
+        }
+      } finally {
+        if (nginx) {
+          await nginx.stop();
+        }
+
+        await app.stop();
+        certificates.cleanUp();
+      }
+    },
+  );
 });
