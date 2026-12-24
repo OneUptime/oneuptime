@@ -21,10 +21,12 @@ mod exceptions_and_traces;
 mod logs_metrics_incidents_deploys;
 #[cfg(test)]
 mod tests;
+mod toolbox_reads;
 
 use exceptions_and_traces::*;
 pub(crate) use logs_metrics_incidents_deploys::QueryClientChangeTelemetry;
 use logs_metrics_incidents_deploys::*;
+use toolbox_reads::{QUERY_METRICS, QUERY_TRACES, SEARCH_LOGS};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -33,7 +35,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::read_audience::ReadAudience;
 use ou_db_pg::read_audience_reader::read_readable_ids;
 use ou_db_pg::PgService;
@@ -90,14 +92,8 @@ pub(super) const MAX_LISTED_SERVICE_CHOICES: usize = 20;
 /// Timeout for checking which services have uploaded source maps.
 pub(super) const SOURCE_MAP_PRESENCE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Maximum attribute filters in `query_metrics`.
-pub(super) const MAX_ATTRIBUTE_FILTERS: usize = 10;
 /// Maximum `groupBy` keys in `query_metrics`.
 pub(super) const MAX_GROUP_BY_KEYS: usize = 3;
-/// Maximum attribute key length.
-pub(super) const MAX_ATTRIBUTE_KEY_LENGTH: usize = 256;
-/// Maximum attribute value length.
-pub(super) const MAX_ATTRIBUTE_VALUE_LENGTH: usize = 1_024;
 /// Maximum series returned by a grouped metric query.
 pub(super) const MAX_METRIC_SERIES: usize = 10;
 
@@ -423,9 +419,9 @@ pub fn prepare_tool(
 ) -> Result<PreparedTelemetryRead, String> {
     match tool_name {
         "find_production_exceptions" => prepare_find_production_exceptions(args, scope),
-        "query_traces" => prepare_query_traces(args, scope),
+        "query_traces" => QUERY_TRACES.prepare(args, scope),
         "get_trace" => prepare_get_trace(args, scope),
-        "search_logs" => prepare_search_logs(args, scope),
+        "search_logs" => SEARCH_LOGS.prepare(args, scope),
         "query_metrics" => prepare_query_metrics(args, scope),
         "find_production_incidents" => prepare_find_production_incidents(args, scope),
         "recent_deploys" => prepare_recent_deploys(args, scope),
@@ -510,15 +506,6 @@ pub(super) fn arg_number(
     };
     let value = parsed.map_or(default_value, |num| num.floor() as i64);
     value.clamp(min, max)
-}
-
-pub(super) fn arg_bool(args: &Map<String, Value>, key: &str) -> Option<bool> {
-    match args.get(key) {
-        Some(Value::Bool(flag)) => Some(*flag),
-        Some(Value::String(text)) if text == "true" => Some(true),
-        Some(Value::String(text)) if text == "false" => Some(false),
-        _ => None,
-    }
 }
 
 /// The one service a read is for (`pickScopedService`).
@@ -852,37 +839,6 @@ pub(super) fn clickhouse_time(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-pub(super) fn parse_time_range(
-    args: &Map<String, Value>,
-    default_hours: i64,
-    max_days: i64,
-) -> Result<(DateTime<Utc>, DateTime<Utc>), String> {
-    let end_time = match arg_string(args, "endTime") {
-        Some(raw) => DateTime::parse_from_rfc3339(raw)
-            .map(|dt| dt.with_timezone(&Utc))
-            .map_err(|_| {
-                format!("endTime \"{raw}\" is not a valid ISO 8601 timestamp (e.g. 2024-01-31T14:00:00Z).")
-            })?,
-        None => Utc::now(),
-    };
-    let mut start_time = match arg_string(args, "startTime") {
-        Some(raw) => DateTime::parse_from_rfc3339(raw)
-            .map(|dt| dt.with_timezone(&Utc))
-            .map_err(|_| {
-                format!("startTime \"{raw}\" is not a valid ISO 8601 timestamp (e.g. 2024-01-31T13:00:00Z).")
-            })?,
-        None => end_time - ChronoDuration::hours(default_hours),
-    };
-    if start_time >= end_time {
-        return Err("startTime must be before endTime.".to_string());
-    }
-    let max_window = ChronoDuration::days(max_days);
-    if end_time - start_time > max_window {
-        start_time = end_time - max_window;
-    }
-    Ok((start_time, end_time))
-}
-
 pub(super) fn require_pool(stores: &TelemetryToolStores) -> Result<&PgPool, String> {
     stores.pool.as_ref().ok_or_else(|| {
         "PostgreSQL pool is not configured for telemetry tool execution.".to_string()
@@ -926,13 +882,6 @@ pub(super) fn json_number_as_i64(value: Option<&Value>) -> i64 {
         Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
         _ => 0,
     }
-}
-
-pub(super) fn round_two(value: f64) -> f64 {
-    if !value.is_finite() {
-        return 0.0;
-    }
-    (value * 100.0).round() / 100.0
 }
 
 /// Filters candidate IDs through `ReadAudience` when the scope has an audience and `PgService`.
