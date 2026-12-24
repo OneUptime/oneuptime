@@ -1,5 +1,6 @@
 //! A server of this release that starts beside those of a Node release, as in a rolling upgrade:
-//! it leaves the scheduled jobs to them until they have stopped (#17073).
+//! it leaves the scheduled jobs to them until they have stopped (#17073). And what it leaves in
+//! Valkey for one that comes back (#17074).
 
 use crate::support::{
     backend_on, booted, config, drive, eventually, queue_db, quick, runtime, schedule, Driving,
@@ -9,8 +10,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use chrono::{DateTime, Timelike, Utc};
 use fred::clients::Client;
-use fred::interfaces::ClientLike;
-use fred::prelude::{Builder, Config};
+use fred::interfaces::{ClientLike, KeysInterface};
+use fred::prelude::{Builder, Config, Expiration};
 use fred::types::{ClusterHash, CustomCommand};
 use ou_cache::ValkeyCacheBackend;
 use ou_jobs::EnqueueJob;
@@ -116,5 +117,31 @@ async fn a_node_server_that_does_not_stop_keeps_the_scheduled_jobs_only_so_long(
     driving.stop(WITHIN).await?;
     assert!(probe.payloads()[0].get("isLate").is_none());
     node.quit().await?;
+    Ok(())
+}
+
+/// After a rollback within the hour, a Node server reads the workflows' schedules again.
+#[tokio::test]
+async fn a_node_server_that_comes_back_does_not_take_its_old_schedules_for_the_current_ones(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let valkey = ou_testkit::or_skip!(std::env::var("OU_TEST_VALKEY_URL").ok());
+    let valkey = format!("{valkey}/11");
+    let client = Builder::from_config(Config::from_url(&valkey)?).build()?;
+    client.init().await?;
+    let mark = "queue:schedules-reconciled:Workflow:18.7.6";
+    for key in ["bull:Workflow:meta", mark] {
+        let an_hour = Some(Expiration::PX(60 * 60 * 1000));
+        let _: () = client.set(key, "of Node", an_hour, None, false).await?;
+    }
+
+    let driving = beside_node(&pool, &valkey, WITHIN, &[], &Probe::new()).await?;
+    eventually("forget Node's mark", WITHIN, || async {
+        Ok(client.exists::<i64, _>(mark).await? == 0)
+    })
+    .await?;
+    driving.stop(WITHIN).await?;
+    assert_eq!(client.del::<i64, _>("bull:Workflow:meta").await?, 1);
+    client.quit().await?;
     Ok(())
 }

@@ -22,6 +22,13 @@ const NODE_SCHEDULE_QUEUES: [&str; 4] = [
 /// What a Node worker sets at each of its checks for stalled jobs, for as long as until the next.
 const NODE_WORKER_CHECK_KEY: &str = "bull:Worker:stalled-check";
 
+/// What the queue of Node's scheduled workflows leaves in Valkey.
+const NODE_WORKFLOW_QUEUE_KEY: &str = "bull:Workflow:meta";
+
+/// Under these, by its release, a Node server notes for an hour that the workflows' schedules in
+/// Valkey are those of the database.
+const NODE_SCHEDULES_READ_KEYS: &str = "queue:schedules-reconciled:*";
+
 /// How often to look whether Node's workers have stopped.
 const LOOK_FOR_NODE_EVERY: Duration = Duration::from_secs(5);
 
@@ -78,6 +85,37 @@ impl NodeWorkers {
         }
         warn!("Servers of OneUptime {named} still run after {minutes} minutes. This server runs the scheduled jobs beside them now, so each workflow on a schedule runs twice. Stop those servers.");
         false
+    }
+
+    /// Has a Node release that comes back read the workflows' schedules from the database as it
+    /// starts. Within an hour of its last look there it would go by what it left in Valkey, and
+    /// run no workflow made on this server, and the others when they were due before (#17074).
+    pub async fn forget_schedules(&self) {
+        if let Err(err) = self.try_forget_schedules().await {
+            debug!(error = %err, "The mark on Node's workflow schedules stays in Valkey");
+        }
+    }
+
+    async fn try_forget_schedules(&self) -> Result<(), fred::error::Error> {
+        let client = self.valkey.client();
+        let left: i64 = client.exists(NODE_WORKFLOW_QUEUE_KEY).await?;
+        if left == 0 {
+            return Ok(());
+        }
+        let mut cursor = "0".to_owned();
+        loop {
+            let scan = CustomCommand::new_static("SCAN", ClusterHash::Random, false);
+            let page = ["MATCH", NODE_SCHEDULES_READ_KEYS, "COUNT", "1000"].map(str::to_owned);
+            let arguments = std::iter::once(cursor).chain(page).collect::<Vec<_>>();
+            let (next, keys): (String, Vec<String>) = client.custom(scan, arguments).await?;
+            if !keys.is_empty() {
+                let _: i64 = client.del(keys).await?;
+            }
+            if next == "0" {
+                return Ok(());
+            }
+            cursor = next;
+        }
     }
 
     /// The releases of those that run now, as far as they name one, or `None` where none runs.
