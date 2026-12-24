@@ -42,6 +42,8 @@ ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform", featu
 # A CA made as the tests run, for the CA certificate a Send Webhook step holds.
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true
+# The tools OneUptime AI reads with, as the server's app installs them.
+ou-mcp.workspace = true
 ou-testkit.workspace = true
 parking_lot.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -20,7 +20,7 @@ use super::targets;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime64, parse_datetime_str, to_array_text, ChParamType, ClickHouseClient,
-    QuerySettings, Statement,
+    ParamOptions, QuerySettings, Statement,
 };
 use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
@@ -1141,8 +1141,9 @@ impl StepContext<'_> {
         stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
         stmt.push_sql(" AND (traceId != '' OR sessionId != '') AND (");
         if !values.is_empty() {
+            // No record ClickHouse keeps of the query may hold the case's people and addresses.
             stmt.push_sql("hasAny(observables, ");
-            stmt.push_param(ChParamType::ArrayString, to_array_text(&values));
+            stmt.push_text_array_param(&values, ParamOptions::read_by_index());
             stmt.push_sql(")");
         }
         if !values.is_empty() && !event_uids.is_empty() {

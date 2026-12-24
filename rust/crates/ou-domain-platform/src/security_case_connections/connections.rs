@@ -1694,7 +1694,7 @@ async fn find_log_resources_naming(
             format_clickhouse_datetime64(window.end),
         )
         .push_sql(" AND hasAny(observables, ")
-        .push_text_array_param(values, ParamOptions::plain())
+        .push_text_array_param(values, ParamOptions::read_by_index())
         .push_sql(") AND has(attributeKeys, ")
         .push_param(ChParamType::String, SECURITY_LOG_RESOURCE_ID_ATTRIBUTE)
         .push_sql(")");
@@ -1767,7 +1767,7 @@ async fn find_log_owners_naming(
             format_clickhouse_datetime64(window.end),
         )
         .push_sql(" AND hasAny(observables, ")
-        .push_text_array_param(values, ParamOptions::plain())
+        .push_text_array_param(values, ParamOptions::read_by_index())
         .push_sql(") AND (has(attributeKeys, ")
         .push_param(ChParamType::String, SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE)
         .push_sql(") OR has(attributeKeys, ")

@@ -8,7 +8,7 @@ use crate::common;
 use crate::common::{member_headers, send_json, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
 use chrono::{Duration, Utc};
-use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_db_ch::testing::{fresh_clickhouse_tables, logged_queries};
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -625,7 +625,21 @@ async fn connections_and_telemetry_mentions_resolve_records_facts_and_mentions_l
         json!([service_id.to_string()])
     );
 
-    // 5. Validation errors match Node verbatim
+    // 5. ClickHouse's own log of these queries holds none of the values they looked for (#18724)
+    let log = logged_queries(&ch).await?;
+    let looked_for = |text: &str| {
+        log.iter()
+            .filter(|logged| logged.query.contains(text))
+            .count()
+    };
+    // The resources and the owners the case's events lead to, and the events of the host.
+    assert!(looked_for("hasAny(observables, ") >= 3, "{log:#?}");
+    for value in ["web-1.acme.internal", "198.51.100.10", "alice@acme.example"] {
+        let named: Vec<_> = (log.iter().filter(|logged| logged.query.contains(value))).collect();
+        assert!(named.is_empty(), "{value} is in {named:#?}");
+    }
+
+    // 6. Validation errors match Node verbatim
     let bad_kind = post_as(
         &state,
         project_id,
