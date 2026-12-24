@@ -14,8 +14,8 @@ use ou_domain_incidents::state::{
 use ou_domain_incidents::who_is_told::context::{read_project_context, ServerSettings};
 use ou_domain_incidents::who_is_told::model::{
     get_breaks, BreakChannel, BreakKind, Channel, Channels, Criteria, EscalationLevel, Event,
-    NotPagedCode, OwnerAddedBy, OwnerProblem, Person, PersonProblem, ProjectFacts, RecordKind,
-    RepeatPolicy, ServerChannel,
+    OwnerAddedBy, OwnerProblem, Person, PersonProblem, ProjectFacts, RecordKind, RepeatPolicy,
+    ServerChannel,
 };
 use ou_domain_incidents::who_is_told::paging::{Paging, PagingRule};
 use ou_domain_incidents::who_is_told::record_rules::{
@@ -25,6 +25,7 @@ use ou_domain_incidents::who_is_told::resolve::{read_chain_monitors, resolve_pro
 use ou_domain_incidents::who_is_told::resources::{
     configured_resources, linked_resources, ResourcesRead,
 };
+use ou_domain_incidents::who_is_told::targets::{NotPaged, ReachedThrough};
 use serde_json::json;
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -430,15 +431,17 @@ async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_
             is_broken: true,
         })
     );
-    // Platform's accepted member, who covers for Bob, and who is on call - not Pat, who has not
-    // joined, nor Eve, who left.
+    // Platform's accepted member, who covers for Bob, and who is on call, each with what brings
+    // the page to them - not Pat, who has not joined, nor Eve, who left.
     assert_eq!(
         paged.people,
         vec![
             Person {
                 user_id: ana.to_string(),
                 name: "Ana".to_string(),
+                reached_through: Some(ReachedThrough::Team("Platform".to_string())),
                 channels: vec![Channel::Sms],
+                channels_at_once: vec![Channel::Sms],
                 is_fallback: false,
                 is_reachable: true,
                 problem: None,
@@ -446,7 +449,9 @@ async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_
             Person {
                 user_id: cid.to_string(),
                 name: "Cid".to_string(),
+                reached_through: Some(ReachedThrough::CoveringFor("Bob".to_string())),
                 channels: vec![Channel::Email],
+                channels_at_once: vec![Channel::Email],
                 is_fallback: true,
                 is_reachable: true,
                 problem: None,
@@ -454,20 +459,26 @@ async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_
             Person {
                 user_id: dee.to_string(),
                 name: "Dee".to_string(),
+                reached_through: Some(ReachedThrough::Schedule("Primary".to_string())),
                 channels: vec![Channel::Call],
+                channels_at_once: Vec::new(),
                 is_fallback: false,
                 is_reachable: false,
                 problem: Some(PersonProblem::ChannelsOff),
             },
         ]
     );
-    assert_eq!(paged.not_paged, vec![NotPagedCode::NotProjectMember]);
+    assert_eq!(
+        paged.not_paged,
+        vec![NotPaged::NotProjectMember("Eve".to_string())]
+    );
     assert_eq!(
         paged.later_levels,
         vec![EscalationLevel {
             order: 2,
+            escalate_after_in_minutes: None,
             people: Vec::new(),
-            not_paged: vec![NotPagedCode::TeamHasNoMembers],
+            not_paged: vec![NotPaged::TeamHasNoMembers("Nobody yet".to_string())],
         }]
     );
 
@@ -624,7 +635,11 @@ async fn a_policy_with_no_levels_and_one_whose_schedule_is_in_its_off_hours() ->
     );
     assert_eq!(office.level_count, 1);
     assert_eq!(office.people, Vec::new());
-    assert_eq!(office.not_paged, vec![NotPagedCode::OffHours]);
+    let hours_begin = today + Duration::days(1) + Duration::hours(8);
+    assert_eq!(
+        office.not_paged,
+        vec![NotPaged::OffHours("Office".to_string(), hours_begin)]
+    );
     let criteria = [Criteria {
         status_name: None,
         events: vec![Event {

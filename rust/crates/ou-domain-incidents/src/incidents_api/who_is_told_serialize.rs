@@ -8,11 +8,15 @@ use super::who_is_told_pg::{
 use super::*;
 use crate::who_is_told::criteria::MonitorOfChain;
 use crate::who_is_told::model::{
-    break_message, breaks_for_reader, Break, BreakChannel, BreakKind, Channels, NotPagedCode,
-    OwnerNotReached, Person, Policy, RecordKind, Rule,
+    break_message, breaks_for_reader, can_channel_send_now, Break, BreakChannel, BreakKind,
+    Channels, OwnerNotReached, OwnersSource, Person, Policy, RecordKind, Rule,
 };
 use crate::who_is_told::reader::HiddenFromCaller;
 use crate::who_is_told::resolve::{ResolvedCardCriteria, ResolvedCardEvent, ResolvedMonitorCard};
+use crate::who_is_told::targets::NotPaged;
+
+/// People by ID, each with their name.
+type NamedPeople = Vec<(String, String)>;
 
 #[derive(Default)]
 pub(super) struct ReadableIdSets {
@@ -109,21 +113,42 @@ pub(crate) async fn find_readable_ids_via_pg(
     }
 }
 
+/// The tables a card's rules of one kind of record are kept in.
+struct RuleTables {
+    owner: &'static str,
+    on_call: &'static str,
+    privacy: &'static str,
+    label: &'static str,
+    grouping: &'static str,
+    episode_on_call: &'static str,
+    episode_label: &'static str,
+}
+
+fn rule_tables(kind: RecordKind) -> RuleTables {
+    match kind {
+        RecordKind::Incident => RuleTables {
+            owner: "IncidentOwnerRule",
+            on_call: "IncidentOnCallRule",
+            privacy: "IncidentPrivacyRule",
+            label: "IncidentLabelRule",
+            grouping: "IncidentGroupingRule",
+            episode_on_call: "IncidentEpisodeOnCallRule",
+            episode_label: "IncidentEpisodeLabelRule",
+        },
+        RecordKind::Alert => RuleTables {
+            owner: "AlertOwnerRule",
+            on_call: "AlertOnCallRule",
+            privacy: "AlertPrivacyRule",
+            label: "AlertLabelRule",
+            grouping: "AlertGroupingRule",
+            episode_on_call: "AlertEpisodeOnCallRule",
+            episode_label: "AlertEpisodeLabelRule",
+        },
+    }
+}
+
 fn collect_event_ref_ids(ev: &ResolvedCardEvent, tables: &mut HashMap<&'static str, Vec<String>>) {
-    let (owner_tbl, oncall_tbl, priv_tbl, group_tbl) = match ev.event.kind {
-        RecordKind::Incident => (
-            "IncidentOwnerRule",
-            "IncidentOnCallRule",
-            "IncidentPrivacyRule",
-            "IncidentGroupingRule",
-        ),
-        RecordKind::Alert => (
-            "AlertOwnerRule",
-            "AlertOnCallRule",
-            "AlertPrivacyRule",
-            "AlertGroupingRule",
-        ),
-    };
+    let of = rule_tables(ev.event.kind);
     let pols = tables.entry("OnCallDutyPolicy").or_default();
     for p in &ev.event.policies {
         pols.push(p.id.clone());
@@ -134,25 +159,33 @@ fn collect_event_ref_ids(ev: &ResolvedCardEvent, tables: &mut HashMap<&'static s
                 pols.push(p.id.clone());
             }
         }
-        tables.entry(group_tbl).or_default().push(gr.id.clone());
+        tables.entry(of.grouping).or_default().push(gr.id.clone());
     }
+    let mut named: Vec<(&'static str, &[Rule])> = vec![
+        (of.owner, &ev.owner_rules),
+        (of.on_call, &ev.on_call_rules),
+        (of.privacy, &ev.privacy_rules),
+        (of.label, &ev.label_rules),
+    ];
     if let Some(ref meta) = ev.grouping_rule_meta {
-        for p in &meta.episode_policies {
-            tables
-                .entry("OnCallDutyPolicy")
-                .or_default()
-                .push(p.id.clone());
-        }
+        named.extend([
+            ("OnCallDutyPolicy", meta.episode_policies.as_slice()),
+            (of.episode_on_call, &meta.episode_rules),
+            (of.episode_label, &meta.label_rules),
+        ]);
     }
-    for r in &ev.owner_rules {
-        tables.entry(owner_tbl).or_default().push(r.id.clone());
+    for (table, rules) in named {
+        tables
+            .entry(table)
+            .or_default()
+            .extend(rules.iter().map(|rule| rule.id.clone()));
     }
-    for r in &ev.on_call_rules {
-        tables.entry(oncall_tbl).or_default().push(r.id.clone());
-    }
-    for r in &ev.privacy_rules {
-        tables.entry(priv_tbl).or_default().push(r.id.clone());
-    }
+    // A rule that adds only owners no email reaches is named beside them.
+    let adding = ev.event.owners_not_reached.iter();
+    tables
+        .entry(of.owner)
+        .or_default()
+        .extend(adding.filter_map(|owner| Some(owner.rule.as_ref()?.id.clone())));
     if let Some(ref decl) = ev.declares {
         tables
             .entry("AlertIncidentRule")
@@ -214,9 +247,11 @@ pub(super) struct SerializeCtx<'a> {
     pub(super) hidden: &'a HiddenFromCaller,
     pub(super) readable: &'a ReadableIdSets,
     pub(super) status_colors: &'a HashMap<String, String>,
-    pub(super) project_owner_names: &'a [String],
-    pub(super) monitor_owner_users: &'a [String],
-    pub(super) monitor_owner_teams: &'a [String],
+    pub(super) channels: &'a Channels,
+    /// The project's owners, by id and name.
+    pub(super) project_owners: &'a [(String, String)],
+    /// The people who own the monitor, by name: themselves, or as members of a team that does.
+    pub(super) monitor_owners: &'a [String],
     pub(super) user_names: &'a HashMap<String, String>,
     pub(super) team_names: &'a HashMap<String, String>,
     pub(super) status_pages: &'a [LoadedStatusPage],
@@ -266,23 +301,16 @@ pub(super) fn serialize_criteria(
                 );
             }
         }
-        let (src, users, teams) =
-            if !ctx.monitor_owner_users.is_empty() || !ctx.monitor_owner_teams.is_empty() {
-                (
-                    "MonitorOwners",
-                    ctx.monitor_owner_users,
-                    ctx.monitor_owner_teams,
-                )
-            } else {
-                ("ProjectOwners", ctx.project_owner_names, &[][..])
-            };
+        let (source, names) = if ctx.monitor_owners.is_empty() {
+            let names = ctx.project_owners.iter().map(|(_, name)| name.as_str());
+            (OwnersSource::ProjectOwners, names_once(names))
+        } else {
+            let names = ctx.monitor_owners.iter().map(String::as_str);
+            (OwnersSource::MonitorOwners, names_once(names))
+        };
         obj.insert(
             "statusOwners".to_string(),
-            json!({
-                "source": src,
-                "userNames": users,
-                "teamNames": teams,
-            }),
+            json!({ "source": source.as_str(), "userNames": names, "teamNames": [] }),
         );
     }
     let events: Vec<Value> = crit
@@ -312,18 +340,32 @@ fn serialize_rule_list(
         .collect()
 }
 
+/// Names, each once, in their order; empty ones left out.
+fn names_once<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut once: Vec<&str> = Vec::new();
+    for name in names {
+        if !name.is_empty() && !once.contains(&name) {
+            once.push(name);
+        }
+    }
+    once
+}
+
 fn serialize_person(person: &Person) -> Value {
     let mut obj = Map::new();
     obj.insert("userId".to_string(), json!(person.user_id));
     obj.insert("name".to_string(), json!(person.name));
-    obj.insert(
-        "channels".to_string(),
-        json!(person
-            .channels
-            .iter()
-            .map(|c| c.as_str())
-            .collect::<Vec<_>>()),
-    );
+    if let Some(through) = &person.reached_through {
+        obj.insert("reachedThrough".to_string(), json!(through.text()));
+        obj.insert("reachedThroughCode".to_string(), through.to_json());
+    }
+    for (key, channels) in [
+        ("channels", &person.channels),
+        ("channelsAtOnce", &person.channels_at_once),
+    ] {
+        let channels: Vec<&str> = channels.iter().map(|channel| channel.as_str()).collect();
+        obj.insert(key.to_string(), json!(channels));
+    }
     obj.insert("isFallback".to_string(), json!(person.is_fallback));
     obj.insert("isReachable".to_string(), json!(person.is_reachable));
     if let Some(problem) = person.problem {
@@ -332,17 +374,15 @@ fn serialize_person(person: &Person) -> Value {
     Value::Object(obj)
 }
 
-fn not_paged_label(code: NotPagedCode) -> &'static str {
-    match code {
-        NotPagedCode::PolicyHasNoLevels => "Policy has no escalation levels.",
-        NotPagedCode::LevelNamesNobody => "Escalation level names nobody.",
-        NotPagedCode::TeamHasNoMembers => "Team has no members.",
-        NotPagedCode::NobodyNextInRotation => "Schedule has nobody next in rotation.",
-        NotPagedCode::NobodyOnCall => "Schedule has nobody on call right now.",
-        NotPagedCode::OffHours => "Schedule is in off-hours right now.",
-        NotPagedCode::AwayWithNobodyCovering => "Responder is away with nobody covering.",
-        NotPagedCode::NotProjectMember => "Target is not a member of this project.",
-    }
+/// Whom a level reaches, and why each of its targets that reaches nobody does: in sentences, and
+/// as codes a page words in its reader's language.
+fn insert_reach(obj: &mut Map<String, Value>, people: &[Person], not_paged: &[NotPaged]) {
+    let people = people.iter().map(serialize_person).collect();
+    let messages = not_paged.iter().map(|reason| json!(reason.message()));
+    let codes = not_paged.iter().map(NotPaged::to_json).collect();
+    obj.insert("people".to_string(), Value::Array(people));
+    obj.insert("notPaged".to_string(), Value::Array(messages.collect()));
+    obj.insert("notPagedCodes".to_string(), Value::Array(codes));
 }
 
 fn serialize_policy(
@@ -362,6 +402,7 @@ fn serialize_policy(
             "levelCount": 0,
             "people": [],
             "notPaged": [],
+            "notPagedCodes": [],
         });
     }
     if acc.seen_policy_names.insert(policy.id.to_lowercase()) && !policy.name.is_empty() {
@@ -382,16 +423,14 @@ fn serialize_policy(
     let later_levels: Vec<Value> = policy
         .later_levels
         .iter()
-        .map(|lvl| {
-            json!({
-                "order": lvl.order,
-                "people": lvl.people.iter().map(serialize_person).collect::<Vec<_>>(),
-                "notPaged": lvl.not_paged.iter().map(|c| not_paged_label(*c)).collect::<Vec<_>>(),
-                "notPagedCodes": lvl.not_paged.iter().map(|c| json!({
-                    "code": c.as_str(),
-                    "message": not_paged_label(*c),
-                })).collect::<Vec<_>>(),
-            })
+        .map(|level| {
+            let mut obj = Map::new();
+            obj.insert("order".to_string(), json!(level.order));
+            if let Some(minutes) = level.escalate_after_in_minutes {
+                obj.insert("escalateAfterInMinutes".to_string(), json!(minutes));
+            }
+            insert_reach(&mut obj, &level.people, &level.not_paged);
+            Value::Object(obj)
         })
         .collect();
     let mut obj = Map::new();
@@ -403,28 +442,12 @@ fn serialize_policy(
         json!(policy.is_named_by_criteria),
     );
     obj.insert("ruleIds".to_string(), json!(policy.rule_ids));
+    obj.insert("pagesAtOnce".to_string(), json!(policy.pages_at_once));
     obj.insert("levelCount".to_string(), json!(policy.level_count));
-    obj.insert(
-        "people".to_string(),
-        Value::Array(policy.people.iter().map(serialize_person).collect()),
-    );
-    obj.insert(
-        "notPaged".to_string(),
-        json!(policy
-            .not_paged
-            .iter()
-            .map(|c| not_paged_label(*c))
-            .collect::<Vec<_>>()),
-    );
-    obj.insert(
-        "notPagedCodes".to_string(),
-        json!(policy
-            .not_paged
-            .iter()
-            .map(|c| json!({ "code": c.as_str(), "message": not_paged_label(*c) }))
-            .collect::<Vec<_>>()),
-    );
-    obj.insert("laterLevels".to_string(), Value::Array(later_levels));
+    insert_reach(&mut obj, &policy.people, &policy.not_paged);
+    if !later_levels.is_empty() {
+        obj.insert("laterLevels".to_string(), Value::Array(later_levels));
+    }
     if let Some(rp) = policy.repeat_policy {
         obj.insert(
             "repeatPolicy".to_string(),
@@ -463,6 +486,105 @@ fn serialize_owner_not_reached(
     Value::Object(obj)
 }
 
+/// Whom the Created email of a record tells, as its reader may see it (`getWhoIsToldOwnersAsTold`,
+/// #8860). The email leaves out each owner a page has reached by the time it is sent, so one whom
+/// a policy pages as the record opens, by something that goes out now, is said to be paged and not
+/// to be emailed; a team stays while the email reaches a member of it. Whom a policy pages that the
+/// reader may not read is not said.
+fn serialize_owners(ev: &ResolvedCardEvent, ctx: &SerializeCtx<'_>) -> Value {
+    let paged_at_once: HashSet<String> = ev
+        .event
+        .policies
+        .iter()
+        .filter(|policy| {
+            policy.pages_at_once && ctx.readable.can_read("OnCallDutyPolicy", &policy.id)
+        })
+        .flat_map(|policy| &policy.people)
+        .filter(|person| {
+            let mut at_once = person.channels_at_once.iter();
+            person.is_reachable
+                && at_once.any(|channel| can_channel_send_now(*channel, ctx.channels))
+        })
+        .map(|person| person.user_id.to_lowercase())
+        .collect();
+    let is_paged = |id: &str| paged_at_once.contains(&id.to_lowercase());
+    let named = |id: &'_ String| {
+        let name = ctx.user_names.get(&id.to_lowercase()).cloned();
+        (id.clone(), name.unwrap_or_default())
+    };
+    let emailed = &ev.emailed;
+    // Everyone the email is addressed to, and those of them it names.
+    let (recipients, owners): (NamedPeople, NamedPeople) =
+        if emailed.source == OwnersSource::ProjectOwners {
+            (ctx.project_owners.to_vec(), ctx.project_owners.to_vec())
+        } else {
+            let recipients = emailed.recipients.iter().map(|owner| named(&owner.user_id));
+            (
+                recipients.collect(),
+                emailed.user_ids.iter().map(named).collect(),
+            )
+        };
+    let user_names = names_once(
+        owners
+            .iter()
+            .filter(|(id, _)| !is_paged(id))
+            .map(|(_, name)| name.as_str()),
+    );
+    let team_names = names_once(
+        emailed
+            .team_ids
+            .iter()
+            .filter(|team| {
+                emailed
+                    .recipients
+                    .iter()
+                    .any(|owner| owner.team_ids.contains(team) && !is_paged(&owner.user_id))
+            })
+            .filter_map(|team| ctx.team_names.get(&team.to_lowercase()))
+            .map(String::as_str),
+    );
+    let mut obj = Map::new();
+    obj.insert("source".to_string(), json!(emailed.source.as_str()));
+    obj.insert("userNames".to_string(), json!(user_names));
+    obj.insert("teamNames".to_string(), json!(team_names));
+    let paged_owners: Vec<Value> = recipients
+        .iter()
+        .filter(|(id, _)| is_paged(id))
+        .map(|(id, name)| json!({ "userId": id, "name": name }))
+        .collect();
+    if !paged_owners.is_empty() {
+        obj.insert("pagedOwners".to_string(), Value::Array(paged_owners));
+    }
+    let not_reached = &ev.event.owners_not_reached;
+    if !not_reached.is_empty() {
+        let owner_rules = rule_tables(ev.event.kind).owner;
+        let not_reached = not_reached
+            .iter()
+            .map(|owner| serialize_owner_not_reached(owner, owner_rules, ctx.readable))
+            .collect();
+        obj.insert("notReached".to_string(), Value::Array(not_reached));
+    }
+    Value::Object(obj)
+}
+
+/// The owners of an alert that make its on-call rules match, by name (`getOwnerMatches`): what a
+/// rule asks is said only to who may read the rule.
+fn serialize_owner_matches(ev: &ResolvedCardEvent, ctx: &SerializeCtx<'_>) -> Vec<Value> {
+    let on_call_rules = rule_tables(ev.event.kind).on_call;
+    ev.owner_matches
+        .iter()
+        .filter(|found| ctx.readable.can_read(on_call_rules, &found.rule_id))
+        .filter_map(|found| {
+            let names = names_once(found.owner_ids.iter().filter_map(|id| {
+                let id = id.to_lowercase();
+                let name = ctx.team_names.get(&id).or_else(|| ctx.user_names.get(&id));
+                name.map(String::as_str)
+            }));
+            (!names.is_empty()).then(|| json!({ "ruleId": found.rule_id, "ownerNames": names }))
+        })
+        .collect()
+}
+
 fn serialize_event(
     ev: &ResolvedCardEvent,
     ctx: &SerializeCtx<'_>,
@@ -471,21 +593,8 @@ fn serialize_event(
     let is_hidden = ctx.hidden.is_hidden(&ev.event);
     let mut obj = Map::new();
     obj.insert("kind".to_string(), json!(ev.event.kind.as_str()));
-    let (owner_tbl, oncall_tbl, priv_tbl, group_tbl) = match ev.event.kind {
-        RecordKind::Incident => (
-            "IncidentOwnerRule",
-            "IncidentOnCallRule",
-            "IncidentPrivacyRule",
-            "IncidentGroupingRule",
-        ),
-        RecordKind::Alert => (
-            "AlertOwnerRule",
-            "AlertOnCallRule",
-            "AlertPrivacyRule",
-            "AlertGroupingRule",
-        ),
-    };
-    let privacy_rules = || serialize_rule_list(&ev.privacy_rules, priv_tbl, ctx.readable);
+    let of = rule_tables(ev.event.kind);
+    let privacy_rules = || serialize_rule_list(&ev.privacy_rules, of.privacy, ctx.readable);
     if is_hidden {
         // That it opens, how bad it is and what makes it private: nothing of whom it tells.
         obj.insert("title".to_string(), json!(""));
@@ -504,68 +613,29 @@ fn serialize_event(
         return Value::Object(obj);
     }
 
-    if !ev.template_id.is_empty() {
-        obj.insert("id".to_string(), json!(ev.template_id));
-    }
+    obj.insert("id".to_string(), json!(ev.template_id));
     if !ev.severity_id.is_empty() {
         obj.insert("severityId".to_string(), json!(ev.severity_id));
     }
     obj.insert("title".to_string(), json!(ev.title));
     obj.insert("severityName".to_string(), json!(ev.severity_name));
 
-    let (owner_users, owner_teams): (Vec<String>, Vec<String>) =
-        if ev.owners_source == "ProjectOwners" {
-            (ctx.project_owner_names.to_vec(), Vec::new())
-        } else {
-            let users = ev
-                .event
-                .owner_ids
-                .user_ids
-                .iter()
-                .filter_map(|id| ctx.user_names.get(&id.to_lowercase()).cloned())
-                .collect();
-            let teams = ev
-                .event
-                .owner_ids
-                .team_ids
-                .iter()
-                .filter_map(|id| ctx.team_names.get(&id.to_lowercase()).cloned())
-                .collect();
-            (users, teams)
-        };
-    let mut owners_obj = Map::new();
-    owners_obj.insert("source".to_string(), json!(ev.owners_source));
-    owners_obj.insert("userNames".to_string(), json!(owner_users));
-    owners_obj.insert("teamNames".to_string(), json!(owner_teams));
-    if !ev.event.owners_not_reached.is_empty() {
-        owners_obj.insert(
-            "notReached".to_string(),
-            Value::Array(
-                ev.event
-                    .owners_not_reached
-                    .iter()
-                    .map(|nr| serialize_owner_not_reached(nr, owner_tbl, ctx.readable))
-                    .collect(),
-            ),
-        );
+    obj.insert("owners".to_string(), serialize_owners(ev, ctx));
+    let owner_matches = serialize_owner_matches(ev, ctx);
+    if !owner_matches.is_empty() {
+        obj.insert("ownerMatches".to_string(), Value::Array(owner_matches));
     }
-    obj.insert("owners".to_string(), Value::Object(owners_obj));
-    obj.insert(
-        "ownerRules".to_string(),
-        Value::Array(serialize_rule_list(
-            &ev.owner_rules,
-            owner_tbl,
-            ctx.readable,
-        )),
-    );
-    obj.insert(
-        "rules".to_string(),
-        Value::Array(serialize_rule_list(
-            &ev.on_call_rules,
-            oncall_tbl,
-            ctx.readable,
-        )),
-    );
+    for (key, table, rules) in [
+        ("ownerRules", of.owner, &ev.owner_rules),
+        ("rules", of.on_call, &ev.on_call_rules),
+    ] {
+        let rules = serialize_rule_list(rules, table, ctx.readable);
+        obj.insert(key.to_string(), Value::Array(rules));
+    }
+    if !ev.label_rules.is_empty() {
+        let rules = serialize_rule_list(&ev.label_rules, of.label, ctx.readable);
+        obj.insert("labelRules".to_string(), Value::Array(rules));
+    }
     let policies_json: Vec<Value> = ev
         .event
         .policies
@@ -612,9 +682,7 @@ fn serialize_event(
 
     if ev.event.is_private {
         obj.insert("isPrivate".to_string(), json!(true));
-        if !ev.privacy_rules.is_empty() {
-            obj.insert("privacyRules".to_string(), Value::Array(privacy_rules()));
-        }
+        obj.insert("privacyRules".to_string(), Value::Array(privacy_rules()));
         if ev.shows_on_status_pages && !ctx.status_pages.is_empty() {
             obj.insert("isPrivateOffStatusPages".to_string(), json!(true));
         }
@@ -631,26 +699,31 @@ fn serialize_event(
     }
 
     if let (Some(gr), Some(meta)) = (&ev.event.grouping_rule, &ev.grouping_rule_meta) {
-        let gr_name = if ctx.readable.can_read(group_tbl, &gr.id) {
+        let gr_name = if ctx.readable.can_read(of.grouping, &gr.id) {
             meta.name.as_str()
         } else {
             ""
         };
         let ep_named =
             serialize_rule_list(&meta.episode_policies, "OnCallDutyPolicy", ctx.readable);
-        let ep_rules_tbl = match ev.event.kind {
-            RecordKind::Incident => "IncidentEpisodeOnCallRule",
-            RecordKind::Alert => "AlertEpisodeOnCallRule",
-        };
         let ep_obj = gr.episode.as_ref().map(|ep| {
-            json!({
-                "rules": serialize_rule_list(&meta.episode_rules, ep_rules_tbl, ctx.readable),
-                "policies": ep
-                    .policies
-                    .iter()
-                    .map(|p| serialize_policy(p, ctx.readable, acc))
-                    .collect::<Vec<_>>(),
-            })
+            let mut obj = Map::new();
+            let rules = serialize_rule_list(&meta.episode_rules, of.episode_on_call, ctx.readable);
+            obj.insert("rules".to_string(), Value::Array(rules));
+            let policies = ep
+                .policies
+                .iter()
+                .map(|p| serialize_policy(p, ctx.readable, acc))
+                .collect();
+            obj.insert("policies".to_string(), Value::Array(policies));
+            if !meta.label_rules.is_empty() {
+                let rules = serialize_rule_list(&meta.label_rules, of.episode_label, ctx.readable);
+                obj.insert("labelRules".to_string(), Value::Array(rules));
+            }
+            if meta.records_to_open > 1 {
+                obj.insert("recordsToOpen".to_string(), json!(meta.records_to_open));
+            }
+            Value::Object(obj)
         });
         let mut gr_obj = Map::new();
         gr_obj.insert("id".to_string(), json!(gr.id));
