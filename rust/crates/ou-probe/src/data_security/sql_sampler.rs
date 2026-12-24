@@ -72,16 +72,6 @@ pub(super) fn is_sql_column_excluded(
         || excluded.contains(&format!("{table_name}.{col_name}"))
 }
 
-pub(super) fn without_mariadb_scheme(value: &str) -> String {
-    let trimmed = value.trim();
-    match trimmed.get(..10) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("mariadb://") => {
-            format!("mysql://{}", &trimmed[10..])
-        }
-        _ => trimmed.to_string(),
-    }
-}
-
 pub(super) enum SqlSamplerSession {
     Postgres(PgConnection),
     Mysql(MySqlConnection),
@@ -92,7 +82,8 @@ impl SqlSamplerSession {
     async fn open(engine: &str, connection_string: &str) -> Result<Self, String> {
         match engine {
             "postgresql" => {
-                let options = PgConnectOptions::from_str(connection_string.trim())
+                let options = postgres_options(connection_string)
+                    .await
                     .map_err(|e| e.to_string())?
                     .application_name(APPLICATION_NAME)
                     .statement_cache_capacity(0);
@@ -100,7 +91,7 @@ impl SqlSamplerSession {
                 let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
                     .await
                     .map_err(|_| "Connecting to PostgreSQL timed out.".to_string())?
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| postgres_error(e).to_string())?;
                 if let Err(err) = tokio::time::timeout(
                     STATEMENT_TIMEOUT,
                     conn.execute(sqlx::raw_sql(
@@ -117,14 +108,14 @@ impl SqlSamplerSession {
                 Ok(Self::Postgres(conn))
             }
             "mysql" => {
-                let normalized = without_mariadb_scheme(connection_string);
-                let options = MySqlConnectOptions::from_str(&normalized)
+                let options = mysql_options(connection_string)
+                    .await
                     .map_err(|e| e.to_string())?
                     .statement_cache_capacity(0);
-                let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, options.connect())
+                let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, connect_mysql(&options))
                     .await
                     .map_err(|_| "Connecting to MySQL timed out.".to_string())?
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| mysql_error(e).to_string())?;
                 let setup = async {
                     conn.execute(sqlx::raw_sql("SET SESSION TRANSACTION READ ONLY"))
                         .await?;
