@@ -1,5 +1,5 @@
 {
-  "about": "What the schema migrations of the releases before 18.8 (typeorm_migrations.tsv) drop, rename or retype, each by the name a database has it under: a release from before one of these may still use it. Every other migration of that list takes nothing away. Made once from the tag of the last of those releases, 18.7.6, with Scripts/Postgres/MigrationContract.js, which reads in their source what a type was before, and from the SQL they ran (typeorm_bridge.json.gz), which has what a loop wrote. The list is finished, so this file does not change. Scripts/Install/RollbackCheck.js reads it before going back to an older release.",
+  "about": "What the schema migrations of the releases before 18.8 (typeorm_migrations.tsv) drop, rename or retype, each by the name a database has it under: a release from before one of these may still use it. Every other migration of that list takes nothing away. Made once from the tag of the last of those releases, 18.7.6, with Scripts/Postgres/MigrationContract.js, which reads in their source what a type was before, and from the SQL they ran (typeorm_bridge.json.gz), which has what a loop wrote. alsoRan are those that 18.7.4 to 18.7.6 ran and the list lacks. The list is finished, so this file does not change. Scripts/Install/RollbackCheck.js and oneuptime rollback read it before going back to an older release.",
   "filesNamedOtherwise": {
     "1754671483948-MigrationName.ts": "RenameSubscriberNotificationFailedReasonToStatusMessage1754484441976",
     "1759234532998-MigrationName.ts": "RenameUserTwoFactorAuthToUserTotpAuth1759234532998",
@@ -8,6 +8,7 @@
     "1778785741500-AddRunbookOwnerLabelRules.ts": "MigrationName1778785741500",
     "1778791942334-AddDashboardWorkflowOwnerLabelRules.ts": "MigrationName1778791942334"
   },
+  "alsoRan": ["AddGlobalConfigBlockedEmailDomains1809351500000"],
   "takeAway": {
     "MigrationName1719228104620": "drops the table \"CopilotEvent\"",
     "MigrationName1719247426296": "drops the column \"enterpriseAnnualContractValue\" of \"Project\" and adds it back, which empties it",
