@@ -138,7 +138,7 @@ Elk serverproces van OneUptime (de app, en de worker, ingest en telemetry writer
 Het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` zeggen wanneer:
 
 - een container of pod in een uur 3 keer of vaker opnieuw is gestart na runs die eindigden zonder netjes af te sluiten, crashten of niet startten. Vanaf 10 keer is het iets om op te lossen. Een rolling upgrade, een scale-out en `docker compose restart` tellen niet mee: die stoppen elk proces netjes, of starten nieuwe pods;
-- een proces in elk van zijn laatste drie meldingen meer dan 90% van zijn heap gebruikte;
+- een proces van een oudere release, die op Node.js draait, in elk van zijn laatste drie meldingen meer dan 90% van zijn heap gebruikte;
 - de event loop van een proces in elk van zijn laatste drie meldingen een seconde of langer geblokkeerd was;
 - geen enkel proces van een rol zich al een tijd heeft gemeld, en de laatste niet netjes stopten.
 

@@ -138,7 +138,7 @@ Chaque processus serveur de OneUptime (l'application, et le worker, l'ingestion 
 Le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` signalent quand :
 
 - un conteneur ou un pod a redémarré 3 fois ou plus en une heure après des exécutions qui se sont terminées sans arrêt propre, ont planté ou n'ont pas démarré. À partir de 10 fois, c'est un point à corriger. Une mise à niveau progressive, un scale-out et `docker compose restart` ne sont pas comptés : ils arrêtent proprement chaque processus, ou démarrent de nouveaux pods ;
-- un processus a utilisé plus de 90 % de son tas dans chacun de ses trois derniers rapports ;
+- un processus d'une version plus ancienne, qui exécute Node.js, a utilisé plus de 90 % de son tas dans chacun de ses trois derniers rapports ;
 - la boucle d'événements d'un processus a été bloquée une seconde ou plus dans chacun de ses trois derniers rapports ;
 - aucun processus d'un rôle n'a rendu compte depuis un moment, et les derniers ne se sont pas arrêtés proprement.
 
