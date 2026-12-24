@@ -6,6 +6,7 @@ mod connection_counts;
 mod dashboard_client;
 mod database_type_wire;
 mod events;
+mod nested_documents;
 mod postmortem;
 mod postmortem_join_room;
 mod postmortem_note_writes;

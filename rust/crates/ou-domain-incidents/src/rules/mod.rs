@@ -9,7 +9,7 @@
 //! - Owner rule engine (`IncidentOwnerRule`, `AlertOwnerRule`, `IncidentEpisodeOwnerRule`,
 //!   `AlertEpisodeOwnerRule`, `ScheduledMaintenanceOwnerRule`) with resource owner inheritance.
 //! - Runbook rule engine (`RunbookRule`) creating `RunbookExecution` rows and enqueuing
-//!   `Runbook:Execute` onto PostgreSQL `"ou_jobs"` (`QueueName::Runbook`).
+//!   `Runbook:Execute` onto PostgreSQL `"ou_jobs"` (the `Runbook` queue).
 //! - Incident SLA lifecycle (`start_sla_for_incident`, `on_incident_state_changed_sla`,
 //!   `recalculate_sla_for_incident`).
 //! - Alert-to-incident rule engine (`evaluate_alert_incident_rules`) with wait scheduling,
@@ -38,8 +38,6 @@ use crate::state::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{CreateBy, InteractionProps, PgService};
-use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
-use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -47,9 +45,6 @@ use uuid::Uuid;
 
 /// Legacy never-match regex sentinel written by Node's `RuleCriteria.ts`.
 pub(super) const LEGACY_NEVER_MATCH_PATTERN: &str = "(?!)";
-
-/// Job name dispatched on `QueueName::Runbook` matching `ou_runbook::engine::RUNBOOK_EXECUTION_JOB_NAME`.
-pub(super) const RUNBOOK_EXECUTION_JOB_NAME: &str = "Runbook:Execute";
 
 /// Default grouping window when an alert-to-incident rule leaves `groupingTimeWindowMinutes` unset.
 pub(super) const DEFAULT_ALERT_INCIDENT_GROUPING_WINDOW_MINUTES: i64 = 60;

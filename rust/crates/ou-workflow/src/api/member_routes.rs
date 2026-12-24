@@ -10,6 +10,7 @@ use super::step_samples::{
     STEP_SAMPLES_PAGE_SIZE,
 };
 use super::*;
+use crate::scheduler::tell_if_not_scheduled;
 
 // ============================================================================
 // POST /api/workflow-variable/{id}/refresh-oauth-token [member]
@@ -111,9 +112,9 @@ pub(super) async fn handle_update_workflow(
     answer(update_workflow(&state, &workflow_id, raw_query.as_deref(), &headers, peer).await)
 }
 
-/// `WorkflowAPI.updateWorkflow`: the workflow's schedule is reconciled first, then the
-/// answer says what was found: no workflow, no trigger, a trigger that is no component,
-/// or `Updated`.
+/// `WorkflowAPI.updateWorkflow`: the workflow's schedule is reconciled first - its logs say so
+/// when it cannot be read - then the answer says what was found: no workflow, no trigger, a
+/// trigger that is no component, or `Updated`.
 pub(super) async fn update_workflow(
     state: &WorkflowState,
     workflow_id: &str,
@@ -147,6 +148,10 @@ pub(super) async fn update_workflow(
         .schedule_reconciler
         .lock()
         .insert(wf.id.clone(), active_cron);
+    // The save is made by now, so what fails here is not the save's to answer with.
+    if let Err(err) = tell_if_not_scheduled(state.store.as_ref(), &wf).await {
+        tracing::error!(workflow_id = %wf.id, %err, "Could not check a workflow's schedule");
+    }
 
     let Some(trigger_id) = wf.trigger_id.as_deref().filter(|id| !id.is_empty()) else {
         return Ok(update_status("Trigger not found in workflow"));

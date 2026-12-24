@@ -34,15 +34,11 @@ async fn held_bash_job(
         steps: vec![RunbookStep {
             id: "rotate".to_string(),
             name: "Rotate".to_string(),
-            step_type: RunbookStepType::Bash,
+            step_type: RunbookStepType::Bash.into(),
             script: "rotate {{variables.DB_PASSWORD}} {{variables.PIN}} {{variables.KEY}}"
                 .to_string(),
             payload: json!({}),
             runner_id: Some(runner),
-            resource_ai_agent_id: None,
-            cluster_identifier: None,
-            resource_identifier: None,
-            external_mcp_server_id: None,
             secret_variable_names: secret_names.iter().map(|name| name.to_string()).collect(),
             claim_timeout_ms: None,
             timeout_in_ms: 0,

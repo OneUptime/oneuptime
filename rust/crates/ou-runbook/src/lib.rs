@@ -42,6 +42,8 @@ pub mod worker_executor;
 use ou_kubectl_policy::js_json;
 pub use ou_kubectl_policy::{kubectl_policy, kubectl_write_scope};
 
+pub use ou_jobs::{RUNBOOK_EXECUTION_JOB_NAME, RUNBOOK_QUEUE_NAME};
+
 pub use code_agent::{
     agent_loop_result_key, build_repair_prompt, code_fix_command_environment, fingerprint_text,
     is_runner_own_env_name, is_same_server_redirect, memory_brief_section, run_build_verification,
@@ -90,17 +92,17 @@ pub use code_task_outcome::{
 pub use engine::{
     can_step_type_require_approval, clamp_claim_timeout_ms, get_approval_after_last_step_id,
     get_runbook_step_wait, has_approval_after_step, is_approval_needed_before_running,
-    is_step_a_stop_for_a_person, move_approvals_before_their_steps,
+    is_step_a_stop_for_a_person, move_approvals_before_their_steps, read_runbook_steps,
     step_requires_approval_before_running, truncate_step_output, AiStepExecutionContext,
-    DefaultWorkerStepExecutor, EngineError, HttpStepExecutionContext, InMemoryRunbookQueue,
-    ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob, ResolvedJobSecrets, Runbook,
-    RunbookAuditEntry, RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus,
-    RunbookQueueDispatcher, RunbookStep, RunbookStepExecutionState, RunbookStepExecutionStatus,
-    RunbookStepWait, RunbookTriggerType, RunnerConnectionStatus, StartRunbookRequest,
-    SweeperSummary, WorkerStepExecutor, APPROVAL_AFTER_LAST_STEP_DESCRIPTION,
+    AuthoredStepType, DefaultWorkerStepExecutor, EngineError, HttpStepExecutionContext,
+    InMemoryRunbookQueue, ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob,
+    ResolvedJobSecrets, Runbook, RunbookAuditEntry, RunbookExecution, RunbookExecutionEngine,
+    RunbookExecutionStatus, RunbookQueueDispatcher, RunbookStep, RunbookStepExecutionState,
+    RunbookStepExecutionStatus, RunbookStepWait, RunbookTriggerType, RunnerConnectionStatus,
+    StartRunbookRequest, SweeperSummary, WorkerStepExecutor, APPROVAL_AFTER_LAST_STEP_DESCRIPTION,
     APPROVAL_AFTER_LAST_STEP_FALLBACK_ID, APPROVAL_AFTER_LAST_STEP_ID_SUFFIX,
     APPROVAL_AFTER_LAST_STEP_TITLE, DEFAULT_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS,
-    MIN_CLAIM_TIMEOUT_MS, RUNBOOK_EXECUTION_JOB_NAME, RUNBOOK_QUEUE_NAME, RUNNER_ALIVE_WINDOW_MS,
+    MIN_CLAIM_TIMEOUT_MS, RUNNER_ALIVE_WINDOW_MS,
 };
 pub use governance::{
     build_runbook_input_env, evaluate_kubectl_argv, generate_webhook_secret_key, glob_match,
@@ -174,4 +176,4 @@ pub use variables::{
     KUBECONFIG_CREDENTIAL_TYPE, LEGACY_RUNBOOK_SECRET_PREFIX, REMOVED_CREDENTIAL_COMMAND_REFUSAL,
     REMOVED_CREDENTIAL_STEP_REFUSAL, RUNBOOK_VARIABLE_NAME_MAX_LENGTH, SSH_CREDENTIAL_TYPE,
 };
-pub use worker_executor::{RunbookJobExecutor, DEFAULT_RUNBOOK_JOB_TIMEOUT_MS};
+pub use worker_executor::RunbookJobExecutor;

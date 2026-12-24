@@ -1033,8 +1033,8 @@ pub(super) fn read_vlun_statistics(
         write_iops: tot_wi,
         read_bytes_per_sec: tot_rb,
         write_bytes_per_sec: tot_wb,
-        read_latency_usec: (tot_ri > 0.0).then(|| arr_rl_w / tot_ri),
-        write_latency_usec: (tot_wi > 0.0).then(|| arr_wl_w / tot_wi),
+        read_latency_usec: (tot_ri > 0.0).then_some(arr_rl_w / tot_ri),
+        write_latency_usec: (tot_wi > 0.0).then_some(arr_wl_w / tot_wi),
     });
     (by_volume, array_perf)
 }

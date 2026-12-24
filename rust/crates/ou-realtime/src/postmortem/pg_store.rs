@@ -680,7 +680,8 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         editor_user_id: Option<&str>,
         known: Option<&PostmortemDocumentKnownState>,
     ) -> Result<bool, PostmortemDocumentRefusal> {
-        if !self.limits.check_edit(update, known)? {
+        let edit = self.limits.check_edit(update, known)?;
+        if !edit.is_new {
             return Ok(false);
         }
         let incident_id = Uuid::try_parse(incident_id).map_err(failed)?;
@@ -692,17 +693,25 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         let mentioned_ids = get_mentioned_ids_inserted_by(update);
         let mentioned_by = to_mentioned_by_user_ids_json(&mentioned_ids, editor);
 
-        let mut connection = self.pool.acquire().await.map_err(failed)?;
-        let added = self
-            .add_edit(
-                &mut connection,
-                incident_id,
-                update,
-                editor,
-                mentioned_by.as_deref(),
-            )
-            .await?;
-        drop(connection);
+        let mentioned_by = mentioned_by.as_deref();
+        let added = if edit.brings_elements {
+            // With its row locked, so that no two edits, each fine without the other, are added.
+            let mut tx = self.pool.begin().await.map_err(failed)?;
+            let document = Self::lock_document(&mut tx, incident_id).await?;
+            let state = STANDARD.decode(&document.state).map_err(failed)?;
+            let edits = Self::read_edit_log(&mut tx, incident_id).await?;
+            let (_, edits): (Vec<Uuid>, Vec<Vec<u8>>) = edits.into_iter().unzip();
+            check_nesting_with(&state, &edits, update)?;
+            let added = self
+                .add_edit(&mut tx, incident_id, update, editor, mentioned_by)
+                .await?;
+            tx.commit().await.map_err(failed)?;
+            added
+        } else {
+            let mut connection = self.pool.acquire().await.map_err(failed)?;
+            self.add_edit(&mut connection, incident_id, update, editor, mentioned_by)
+                .await?
+        };
 
         let (count, bytes) = match added {
             Some(pending) => pending,
@@ -712,14 +721,8 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
                 let document = Self::lock_document(&mut tx, incident_id).await?;
                 let added = match Self::fold_edit_log(&mut tx, incident_id, &document).await? {
                     true => {
-                        self.add_edit(
-                            &mut tx,
-                            incident_id,
-                            update,
-                            editor,
-                            mentioned_by.as_deref(),
-                        )
-                        .await?
+                        self.add_edit(&mut tx, incident_id, update, editor, mentioned_by)
+                            .await?
                     }
                     false => None,
                 };

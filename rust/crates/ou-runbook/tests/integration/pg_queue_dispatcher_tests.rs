@@ -23,11 +23,10 @@ async fn job_queue() -> Result<Option<(TestPgDatabase, PgJobQueue)>, Box<dyn std
     }
 }
 
-fn queued(id: Uuid, delay: Duration, key: Option<&str>) -> QueuedRunbookJob {
+fn queued(id: Uuid, delay: Duration) -> QueuedRunbookJob {
     QueuedRunbookJob {
         runbook_execution_id: id,
         delay,
-        idempotency_key: key.map(str::to_string),
         enqueued_at: Utc
             .with_ymd_and_hms(2026, 3, 4, 5, 6, 7)
             .single()
@@ -43,11 +42,7 @@ async fn a_queued_run_lands_on_the_runbook_queue_with_its_execution() -> TestRes
 
     let execution_id = Uuid::new_v4();
     dispatcher
-        .enqueue(queued(
-            execution_id,
-            Duration::ZERO,
-            Some("runbook-start-1"),
-        ))
+        .enqueue(queued(execution_id, Duration::ZERO))
         .await?;
 
     // Nothing lands on any other queue.
@@ -67,55 +62,52 @@ async fn a_queued_run_lands_on_the_runbook_queue_with_its_execution() -> TestRes
     Ok(())
 }
 
+/// The run whose job is there to be worked on, if one is: the job and the run.
+async fn next_run(queue: &PgJobQueue) -> Result<Option<(i64, Uuid)>, Box<dyn std::error::Error>> {
+    let Some(job) = queue.claim_next("Runbook", "w", LEASE).await? else {
+        return Ok(None);
+    };
+    let run = job.payload["runbookExecutionId"]
+        .as_str()
+        .ok_or("a job without its run")?;
+    Ok(Some((job.id, Uuid::parse_str(run)?)))
+}
+
 #[tokio::test]
-async fn a_delayed_run_waits_and_a_repeated_key_adds_nothing() -> TestResult {
+async fn a_run_has_one_job_and_never_two_at_work() -> TestResult {
     let (_db, queue) = ou_testkit::or_skip!(job_queue().await?);
     queue.ensure_schema().await?;
     let dispatcher = PgRunbookQueueDispatcher::new(queue.clone());
+    let run = Uuid::new_v4();
+    let now = Duration::ZERO;
+    let next_look = Duration::from_secs(3_600);
 
-    // A step's next look an hour from now is not there to run yet.
-    dispatcher
-        .enqueue(queued(
-            Uuid::new_v4(),
-            Duration::from_secs(3_600),
-            Some("runbook-park-1"),
-        ))
-        .await?;
-    assert!(queue.claim_next("Runbook", "w", LEASE).await?.is_none());
+    // A run that looks at its Runner's job an hour from now is not there to run yet. The Runner's
+    // answer has it go on now, as the same one job, and a look asked for later does not put that
+    // off.
+    dispatcher.enqueue(queued(run, next_look)).await?;
+    assert_eq!(next_run(&queue).await?, None);
+    dispatcher.enqueue(queued(run, now)).await?;
+    dispatcher.enqueue(queued(run, next_look)).await?;
+    let (at_work, taken) = next_run(&queue).await?.ok_or("the run is not queued")?;
+    assert_eq!(taken, run);
 
-    // The same key queued again while the first waits adds no second run.
-    let execution_id = Uuid::new_v4();
-    dispatcher
-        .enqueue(queued(
-            execution_id,
-            Duration::ZERO,
-            Some("manual-resume-1"),
-        ))
-        .await?;
-    dispatcher
-        .enqueue(queued(
-            execution_id,
-            Duration::ZERO,
-            Some("manual-resume-1"),
-        ))
-        .await?;
-    let first = queue.claim_next("Runbook", "w", LEASE).await?;
-    assert_eq!(
-        first.map(|job| job.payload["runbookExecutionId"].clone()),
-        Some(execution_id.to_string().into())
-    );
-    assert!(queue.claim_next("Runbook", "w", LEASE).await?.is_none());
+    // While it is worked on, whatever else asks for it is one job that waits until that is done:
+    // a Runner's answer, the end of a window, a person's approval, the sweep for lost runs.
+    for delay in [now, next_look, now, now] {
+        dispatcher.enqueue(queued(run, delay)).await?;
+    }
+    assert_eq!(next_run(&queue).await?, None);
+    // It holds up no other run.
+    let other = Uuid::new_v4();
+    dispatcher.enqueue(queued(other, now)).await?;
+    assert_eq!(next_run(&queue).await?.map(|(_, taken)| taken), Some(other));
 
-    // Runs queued without a key are each kept.
-    let unkeyed = Uuid::new_v4();
-    dispatcher
-        .enqueue(queued(unkeyed, Duration::ZERO, None))
-        .await?;
-    dispatcher
-        .enqueue(queued(unkeyed, Duration::ZERO, None))
-        .await?;
-    assert!(queue.claim_next("Runbook", "w", LEASE).await?.is_some());
-    assert!(queue.claim_next("Runbook", "w", LEASE).await?.is_some());
+    assert!(queue.ack(at_work, "w").await?);
+    let (again, taken) = next_run(&queue).await?.ok_or("the run is not queued")?;
+    assert_eq!(taken, run);
+    assert!(queue.ack(again, "w").await?);
+    assert_eq!(next_run(&queue).await?, None);
     Ok(())
 }
 
@@ -125,11 +117,7 @@ async fn a_run_that_fails_is_not_tried_again() -> TestResult {
     queue.ensure_schema().await?;
     let dispatcher = PgRunbookQueueDispatcher::new(queue.clone());
     dispatcher
-        .enqueue(queued(
-            Uuid::new_v4(),
-            Duration::ZERO,
-            Some("runbook-wake-1"),
-        ))
+        .enqueue(queued(Uuid::new_v4(), Duration::ZERO))
         .await?;
 
     let claimed = queue
@@ -159,7 +147,7 @@ async fn queueing_fails_where_the_job_tables_are_missing() -> TestResult {
     // No `ensure_schema`: the database has no `ou_jobs` table.
     let dispatcher = PgRunbookQueueDispatcher::new(queue);
     let refused = dispatcher
-        .enqueue(queued(Uuid::new_v4(), Duration::ZERO, None))
+        .enqueue(queued(Uuid::new_v4(), Duration::ZERO))
         .await;
     let message = refused.err().ok_or("queueing without a job table worked")?;
     assert!(

@@ -44,7 +44,7 @@ pub fn short_host_name(host_name: Option<&str>) -> String {
 /// `percentOf`: a share of a whole in percent, or `None` with no whole to share.
 pub fn percent_of(part: Option<f64>, whole: Option<f64>) -> Option<f64> {
     let (part, whole) = (part?, whole?);
-    (part.is_finite() && whole.is_finite() && whole > 0.0).then(|| (part / whole) * 100.0)
+    (part.is_finite() && whole.is_finite() && whole > 0.0).then_some((part / whole) * 100.0)
 }
 
 #[cfg(test)]

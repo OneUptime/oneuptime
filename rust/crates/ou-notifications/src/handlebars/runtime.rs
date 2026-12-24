@@ -14,7 +14,7 @@ impl Template {
     /// `source` parsed as Handlebars parses a template.
     pub fn compile(source: &str) -> Result<Self, HandlebarsError> {
         let tokens = Lexer::new(source).tokens()?;
-        let mut program = Parser { tokens, at: 0 }.parse_root()?;
+        let mut program = Parser::new(tokens).parse_root()?;
         control_program(&mut program, true);
         Ok(Self { program })
     }

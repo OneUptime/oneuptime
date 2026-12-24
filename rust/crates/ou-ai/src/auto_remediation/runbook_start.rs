@@ -6,14 +6,17 @@
 //! once, saying so: it never starts long after whoever asked was told that it did not.
 
 use std::fmt;
+use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_jobs::runbook_execution_job;
 use serde_json::{json, Map, Value};
+use sqlx::types::Json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::remediation::enqueue_ou_job;
+use crate::remediation::enqueue_job;
 
 /// What a run that could not be queued says (`RUNBOOK_RUN_NOT_QUEUED_REASON`).
 const RUN_NOT_QUEUED_REASON: &str =
@@ -36,8 +39,8 @@ pub struct RunbookStart<'a> {
     pub alert_id: Option<Uuid>,
     /// What starts it (`RunbookTriggerType`).
     pub trigger_type: &'a str,
-    /// More about that, as the run keeps it.
-    pub trigger_details: Value,
+    /// More about that, as the run keeps it; empty where the run itself says it all.
+    pub trigger_details: Map<String, Value>,
     /// The person who started it, or who approved what did.
     pub triggered_by_user_id: Option<Uuid>,
     /// The values it starts with.
@@ -133,7 +136,12 @@ pub async fn start_runbook(
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Runbook".to_string());
     let execution_id = write_run(pool, &start, &name, steps, now).await?;
-    if let Err(error) = queue_run(pool, execution_id, now).await {
+    if let Err(error) = enqueue_job(
+        pool,
+        &runbook_execution_job(execution_id, now, StdDuration::ZERO),
+    )
+    .await
+    {
         tracing::error!(%execution_id, %error, "a runbook's run could not be queued; failing it");
         fail_run(pool, execution_id, now).await?;
         return Ok(Err(StartRefusal::NotQueued(execution_id)));
@@ -164,33 +172,13 @@ async fn write_run(
     .bind(name.chars().take(MAX_NAME_CHARS).collect::<String>())
     .bind(waiting_steps(steps))
     .bind(start.trigger_type)
-    .bind(&start.trigger_details)
+    .bind((!start.trigger_details.is_empty()).then_some(Json(&start.trigger_details)))
     .bind(Value::Object(start.inputs.clone()))
     .bind(now + Duration::minutes(STUCK_AFTER_MINUTES))
     .bind(start.incident_id)
     .bind(start.alert_id)
     .bind(start.triggered_by_user_id)
     .fetch_one(pool)
-    .await
-}
-
-async fn queue_run(pool: &PgPool, execution_id: Uuid, now: DateTime<Utc>) -> Result<(), String> {
-    enqueue_ou_job(
-        pool,
-        "Runbook",
-        &format!("runbook-execution:{execution_id}"),
-        json!({
-            "jobName": "Runbook:Execute",
-            "isScheduledRun": false,
-            "dueAt": now,
-            "runbookExecutionId": execution_id.to_string(),
-            "enqueuedAt": now,
-            "data": {
-                "runbookExecutionId": execution_id.to_string(),
-                "enqueuedAt": now,
-            },
-        }),
-    )
     .await
 }
 

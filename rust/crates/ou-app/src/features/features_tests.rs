@@ -292,7 +292,7 @@ async fn ai_backed_runbook_step_executor_calls_real_project_llm_instead_of_echoi
     let prev_step: RunbookStep = serde_json::from_value(serde_json::json!({
         "id": "step-1",
         "title": "Inspect pod logs",
-        "type": "Kubectl",
+        "type": "Kubernetes",
         "order": 1,
         "script": "kubectl logs deploy/api"
     }))?;

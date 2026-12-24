@@ -22,6 +22,7 @@ pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
+mod call_sms_providers;
 pub mod card_facts;
 pub mod cloud_account;
 pub mod cloud_cost_report;
@@ -210,7 +211,8 @@ fn cloud_account_and_platform_hooks(
                     deps.cache.clone(),
                     deps.access_changes.clone(),
                 )
-                .with_change_log(deps.postgres.clone(), deps.app_version.clone()),
+                .with_change_log(deps.postgres.clone(), deps.app_version.clone())
+                .with_webhook_addresses(deps.webhook_addresses.clone()),
             ),
         ),
         (

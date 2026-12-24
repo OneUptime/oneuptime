@@ -142,6 +142,8 @@ pub(super) struct Close {
 pub(super) struct Parser {
     pub(super) tokens: Vec<Token>,
     pub(super) at: usize,
+    /// How many blocks, `{{else if}}`s and sub-expressions the one being read is in.
+    depth: usize,
 }
 
 /// A head as a path (`transformLiteralToPath`): `{{"name"}}` reads `name`, `{{1}}`
@@ -171,6 +173,31 @@ pub(super) fn head_path(head: Expr, loc: Loc) -> PathExpr {
 }
 
 impl Parser {
+    pub(super) fn new(tokens: Vec<Token>) -> Self {
+        Self {
+            tokens,
+            at: 0,
+            depth: 0,
+        }
+    }
+
+    /// Reads what is nested in what is being read, refusing it past [`MAX_DEPTH`]: every level is
+    /// read, rendered and freed a step of the stack deeper, and a stack that runs out ends the
+    /// process.
+    fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> HbResult<T>) -> HbResult<T> {
+        if self.depth >= MAX_DEPTH {
+            let loc = self.tokens.get(self.at).map_or(Loc::default(), |t| t.loc);
+            return Err(error_at(
+                "This text nests its blocks and expressions too deeply",
+                loc,
+            ));
+        }
+        self.depth += 1;
+        let found = read(self);
+        self.depth -= 1;
+        found
+    }
+
     pub(super) fn peek(&self) -> Kind {
         self.tokens.get(self.at).map_or(Kind::Eof, |t| t.kind)
     }
@@ -232,7 +259,7 @@ impl Parser {
                 }
                 Kind::Open | Kind::OpenUnescaped => body.push(self.mustache()?),
                 Kind::OpenBlock | Kind::OpenInverse => {
-                    body.push(Stmt::Block(Box::new(self.block()?)));
+                    body.push(Stmt::Block(Box::new(self.nested(Self::block)?)));
                 }
                 Kind::OpenPartial => body.push(self.partial()?),
                 Kind::OpenPartialBlock => return Err(unsupported("Partial blocks")),
@@ -311,7 +338,7 @@ impl Parser {
     fn param(&mut self) -> HbResult<Expr> {
         if self.peek() == Kind::OpenSexpr {
             self.bump();
-            let call = self.call()?;
+            let call = self.nested(Self::call)?;
             self.expect(Kind::CloseSexpr)?;
             return Ok(Expr::Sub(Box::new(call)));
         }
@@ -406,7 +433,7 @@ impl Parser {
             chained: false,
         };
         let inverse = match self.peek() {
-            Kind::OpenInverseChain if !inverted => Some(self.inverse_chain()?),
+            Kind::OpenInverseChain if !inverted => Some(self.nested(Self::inverse_chain)?),
             Kind::Inverse => Some(self.inverse_and_program()?),
             _ => None,
         };
@@ -436,7 +463,7 @@ impl Parser {
             chained: false,
         };
         let next = match self.peek() {
-            Kind::OpenInverseChain => Some(self.inverse_chain()?),
+            Kind::OpenInverseChain => Some(self.nested(Self::inverse_chain)?),
             Kind::Inverse => Some(self.inverse_and_program()?),
             _ => None,
         };

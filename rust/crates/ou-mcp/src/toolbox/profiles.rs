@@ -23,6 +23,10 @@ const NOISE_FLOOR_POINTS: f64 = 0.5;
 /// The fewest samples two windows are compared with confidence on.
 const MIN_WINDOW_SAMPLES: f64 = 50.0;
 
+/// How many frames away from a function its callers and callees are asked for: each is two levels
+/// of JSON, of which an answer is read 127 deep.
+const MAX_FRAMES: usize = 60;
+
 const SHARES_EXPLAINED: &str = "self = time in the function's own code, total = the function and everything it calls, ownCode (the application's own functions only) = the function with the library, runtime and system code it calls down to the next function of the application's own - the time a change to it can win back - each as a share of the whole window.";
 
 fn window_text(window: TimeRange) -> String {
@@ -576,6 +580,7 @@ async fn focus(
     body.insert("functionName".to_owned(), json!(function_name));
     body.insert("fileName".to_owned(), json!(file_name));
     body.insert("profileTypes".to_owned(), json!(kind.types));
+    body.insert("maxFrames".to_owned(), json!(MAX_FRAMES));
     let answer = read
         .post(
             "/api/telemetry/profiles/function-focus",

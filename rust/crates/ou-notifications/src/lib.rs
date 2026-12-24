@@ -13,6 +13,7 @@ pub mod custom_channel;
 pub mod delivery_reports;
 pub mod email;
 pub mod email_address;
+pub mod email_address_list;
 pub mod email_color;
 pub mod email_log;
 pub mod email_mime;

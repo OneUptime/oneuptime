@@ -21,7 +21,7 @@ use yrs::updates::decoder::Decode as _;
 use yrs::updates::encoder::Encode as _;
 use yrs::{
     Doc, GetString as _, ReadTxn as _, StateVector, Text as _, Transact as _, Update,
-    XmlFragment as _, XmlOut, XmlTextPrelim,
+    XmlElementPrelim, XmlFragment as _, XmlOut, XmlTextPrelim,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -90,6 +90,7 @@ scenarios!(
     settle_due_documents_sweeps_pending_and_idle_documents,
     a_page_is_handed_what_it_lacks,
     the_rows_node_writes_are_read_and_written_alike,
+    elements_nested_further_with_every_edit_are_refused_in_the_end,
     a_document_that_cannot_be_read_is_a_failure,
 );
 
@@ -523,6 +524,29 @@ impl Page {
             _ => {
                 block.insert(&mut txn, 0, XmlTextPrelim::new(text));
             }
+        }
+        drop(txn);
+        Ok(self.doc.transact().encode_state_as_update_v1(&before))
+    }
+
+    /// Puts `levels` quotes in each other into the innermost element of the document's last
+    /// block: the edit.
+    fn nest_quotes(&self, levels: usize) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let before = self.doc.transact().state_vector();
+        let fragment = self
+            .doc
+            .get_or_insert_xml_fragment(COLLABORATIVE_DOCUMENT_FIELD);
+        let mut txn = self.doc.transact_mut();
+        let last = fragment.len(&txn).checked_sub(1).ok_or("no block")?;
+        let Some(XmlOut::Element(mut innermost)) = fragment.get(&txn, last) else {
+            return Err("the last block is no element".into());
+        };
+        while let Some(XmlOut::Element(inner)) = innermost.get(&txn, 0) {
+            innermost = inner;
+        }
+        for _ in 0..levels {
+            let quote = XmlElementPrelim::empty(node_type::BLOCKQUOTE);
+            innermost = innermost.insert(&mut txn, 0, quote);
         }
         drop(txn);
         Ok(self.doc.transact().encode_state_as_update_v1(&before))
@@ -1473,6 +1497,37 @@ fn a_document_s_limits_are_node_s() {
 }
 
 /// The last scenario over Node's tables: it leaves the database out of reach.
+/// Each edit puts a few quotes into the innermost one there is, until a document would nest
+/// further than it can be read: that one is refused, and others are kept as before.
+async fn elements_nested_further_with_every_edit_are_refused_in_the_end(
+    world: &World,
+) -> TestResult {
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    let incident = documents.incident("").await?;
+    let page = documents.page(&incident).await?;
+    // The paragraph they are in, and nineteen times ten quotes.
+    for _ in 0..19 {
+        let edit = page.nest_quotes(10)?;
+        assert_eq!(documents.edit(&incident, &edit, None).await, Ok(true));
+    }
+    let edit = page.nest_quotes(10)?;
+    assert_eq!(
+        documents.edit(&incident, &edit, None).await,
+        Err(PostmortemDocumentRefusal::InvalidRequest)
+    );
+
+    let page = documents.page(&incident).await?;
+    let edit = page.apply_markdown("The disk was full.");
+    assert_eq!(documents.edit(&incident, &edit, None).await, Ok(true));
+    let written = documents
+        .store
+        .write_back(&incident)
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert_eq!(written.markdown.as_deref(), Some("The disk was full."));
+    Ok(())
+}
+
 async fn a_document_that_cannot_be_read_is_a_failure(world: &World) -> TestResult {
     let Some(pool) = &world.pool else {
         return Ok(());

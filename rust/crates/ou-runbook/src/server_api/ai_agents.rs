@@ -484,7 +484,6 @@ pub(super) async fn handle_k8s_ai_claim_next_job(
                     .await
                 {
                     Ok(Some(job)) => {
-                        state.engine.upsert_job(job.clone(), Some(agent.id));
                         let refusal = match state.ai_command_claim_refusal(&job, agent.id).await {
                             Ok(refusal) => refusal,
                             Err(response) => return response,
@@ -1116,7 +1115,6 @@ pub(super) async fn handle_resource_ai_claim_next_job(
                     .await
                 {
                     Ok(Some(job)) => {
-                        state.engine.upsert_job(job.clone(), Some(agent.id));
                         let refusal = match state.ai_command_claim_refusal(&job, agent.id).await {
                             Ok(refusal) => refusal,
                             Err(response) => return response,

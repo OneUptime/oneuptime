@@ -296,7 +296,7 @@ fn render_template(
     };
     let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
     render
-        .render_each_loops(template, &scope, &mut budget, true)
+        .render_each_loops(template, &scope, &mut budget, 0)
         .fill(empty_as_blank)
 }
 
@@ -340,19 +340,22 @@ impl Render<'_> {
     /// its path names, and the text around the blocks is filled in; nothing
     /// written is read again. At most `budget` blocks are expanded; a loop
     /// over objects or lists gives each element a budget of its own, one
-    /// over plain values shares this one.
+    /// over plain values shares this one. `loops_around` loops hold the
+    /// template: each is a step of the stack, so within as many as one
+    /// budget expands, those further in stay as they are written.
     fn render_each_loops<'a>(
         &mut self,
         template: &str,
         scope: &EachLoopScope<'a>,
         budget: &mut usize,
-        is_root: bool,
+        loops_around: usize,
     ) -> Rendered<'a> {
+        let is_root = loops_around == 0;
         let mut output = Rendered::default();
         let mut pending_text = String::new();
         let mut position = 0;
 
-        while *budget > 0 {
+        while *budget > 0 && loops_around < MAX_EACH_BLOCKS_PER_EXPANSION {
             let Some(open) = find_each_opening(template, position) else {
                 break;
             };
@@ -398,7 +401,12 @@ impl Render<'_> {
                             this_element: scope.this_element,
                         };
                         let mut element_budget = MAX_EACH_BLOCKS_PER_EXPANSION;
-                        self.render_each_loops(&body, &element_scope, &mut element_budget, false)
+                        self.render_each_loops(
+                            &body,
+                            &element_scope,
+                            &mut element_budget,
+                            loops_around + 1,
+                        )
                     }
                     // A plain value is what `{{this}}` stands for, unless a
                     // loop over plain values around this one set it already.
@@ -407,7 +415,7 @@ impl Render<'_> {
                             this_element: scope.this_element.or(Some(element)),
                             ..scope.clone()
                         };
-                        self.render_each_loops(&body, &plain_scope, budget, false)
+                        self.render_each_loops(&body, &plain_scope, budget, loops_around + 1)
                     }
                 };
                 expanded.append(rendered);
@@ -512,23 +520,20 @@ fn find_each_closing(template: &str, body_start: usize) -> Option<(usize, usize)
     const CLOSING: &str = "{{/each}}";
     let mut depth = 1;
     let mut search = body_start;
-    while search < template.len() {
-        let close = search + template[search..].find(CLOSING)?;
-        match template[search..].find(NESTED_OPENING) {
-            Some(open) if search + open < close => {
-                depth += 1;
-                search += open + NESTED_OPENING.len();
-            }
-            _ => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((close, close + CLOSING.len()));
-                }
-                search = close + CLOSING.len();
-            }
+    let mut close = search + template[search..].find(CLOSING)?;
+    loop {
+        if let Some(open) = template[search..close].find(NESTED_OPENING) {
+            depth += 1;
+            search += open + NESTED_OPENING.len();
+            continue;
         }
+        depth -= 1;
+        if depth == 0 {
+            return Some((close, close + CLOSING.len()));
+        }
+        search = close + CLOSING.len();
+        close = search + template[search..].find(CLOSING)?;
     }
-    None
 }
 
 // ============================================================================

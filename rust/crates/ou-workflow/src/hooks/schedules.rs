@@ -1,11 +1,16 @@
-//! The live schedules that name a workflow variable (Node's `WorkflowScheduleVariables`): a
-//! saved variable moves them now, rather than within the hour the schedule reconciler takes.
+//! The live schedules a save touches (Node's `WorkflowService.notifyWorkflowService` and
+//! `WorkflowScheduleVariables`): the workflow service is told of a saved workflow's own, and of
+//! those that name a saved variable, and checks that each can be read. One that cannot starts
+//! nothing, and the workflow's logs say why.
 
-use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
+use async_trait::async_trait;
+use ou_db_pg::{
+    DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate, PgRow, PgService,
+};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use super::{id_in, table, WorkflowServiceNotice};
+use super::{id_in, table, WorkflowHookDeps, WorkflowServiceNotice};
 use crate::template::schedule_names_variable;
 
 /// The most workflows of a project one read takes (`LIMIT_PER_PROJECT`).
@@ -25,18 +30,103 @@ enum Named {
     Project(String),
 }
 
-/// Whether `workflow` runs on a schedule, on and not archived, that names the variable `name`
-/// of `scope` (`isLiveScheduleNaming`).
+/// Whether `workflow` is started by a schedule, on and not archived (`isScheduleLive`).
+fn is_live_schedule(workflow: &PgRow) -> bool {
+    workflow.get("triggerId").and_then(Value::as_str) == Some("schedule")
+        && workflow.get("isEnabled").is_some_and(crate::js::is_truthy)
+        && !workflow.get("isArchived").is_some_and(crate::js::is_truthy)
+}
+
+/// Whether `workflow` runs on a schedule that names the variable `name` of `scope`
+/// (`isLiveScheduleNaming`).
 fn is_live_schedule_naming(workflow: &PgRow, scope: &str, name: &str) -> bool {
     let schedule = workflow
         .get("triggerArguments")
         .and_then(|arguments| arguments.get("schedule"));
-    workflow.get("triggerId").and_then(Value::as_str) == Some("schedule")
-        && workflow.get("isEnabled").is_some_and(crate::js::is_truthy)
-        && !workflow.get("isArchived").is_some_and(crate::js::is_truthy)
+    is_live_schedule(workflow)
         && schedule
             .and_then(Value::as_str)
             .is_some_and(|schedule| schedule_names_variable(schedule, scope, name))
+}
+
+/// The hooks that have a saved workflow's schedule checked.
+#[derive(Debug)]
+pub(super) struct WorkflowScheduleHooks {
+    deps: WorkflowHookDeps,
+}
+
+impl WorkflowScheduleHooks {
+    pub(super) fn new(deps: WorkflowHookDeps) -> Self {
+        Self { deps }
+    }
+
+    /// Tells the workflow service of each of the workflows `ids`, just saved, that runs on a
+    /// schedule. They are saved whether or not it hears of them: a failure is logged.
+    async fn check_schedules(&self, ctx: &HookContext<'_>, ids: Vec<String>) {
+        let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        let query =
+            json!({ "_id": { "_type": "Includes", "value": ids }, "triggerId": "schedule" });
+        let query = query.as_object().cloned().unwrap_or_default();
+        let (select, root) = (schedule_select(), InteractionProps::root());
+        let service = ctx.service;
+        let saved = service
+            .find_by(
+                ctx.table,
+                query,
+                Some(&select),
+                None,
+                0,
+                limit,
+                &root,
+                false,
+            )
+            .await;
+        let saved = match saved {
+            Ok(saved) => saved.rows,
+            Err(error) => {
+                tracing::error!(
+                    "Could not check the schedules of the workflows just saved: {error}"
+                );
+                return;
+            }
+        };
+        let live = saved.iter().filter(|workflow| is_live_schedule(workflow));
+        for id in live.filter_map(|workflow| id_in(workflow, "_id")) {
+            if let Err(error) = self.deps.notice.workflow_changed(&id).await {
+                tracing::error!(
+                    "Could not check the schedule of workflow {id}, just saved: {error}"
+                );
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for WorkflowScheduleHooks {
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(id) = id_in(&created, "_id") {
+            self.check_schedules(&ctx, vec![id]).await;
+        }
+        Ok(created)
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if !updated_ids.is_empty() {
+            let ids = updated_ids.iter().map(Uuid::to_string).collect();
+            self.check_schedules(&ctx, ids).await;
+        }
+        Ok(())
+    }
 }
 
 /// The workflows whose live schedules name one of `variables`, each once, as first found

@@ -33,14 +33,10 @@ fn step(step_type: RunbookStepType, runner_id: Option<Uuid>) -> RunbookStep {
     RunbookStep {
         id: "work".to_string(),
         name: "Do the work".to_string(),
-        step_type,
+        step_type: step_type.into(),
         script: "echo working".to_string(),
         payload: json!({}),
         runner_id,
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 0,
@@ -211,20 +207,19 @@ async fn a_global_runner_is_handed_only_what_global_runners_run() -> TestResult 
 }
 
 #[tokio::test]
-async fn a_kubectl_step_goes_only_to_a_runner_of_its_cluster() -> TestResult {
+async fn a_kubectl_command_goes_only_to_a_runner_of_its_cluster() -> TestResult {
     let j = jobs();
     let runner = Uuid::new_v4();
-    let mut kubectl = step(RunbookStepType::Kubectl, Some(runner));
-    kubectl.cluster_identifier = Some("prod".to_string());
-    let job = j.park(kubectl, j.now).await?;
+    let job = j.ai_command(RunbookStepType::Kubectl, Some(runner), None, j.now)?;
+    let origins = [RunnerJobOrigin::AiRemediation];
     let types = [RunbookStepType::Kubectl];
     assert_eq!(
-        j.claim(runner, false, RUNBOOK_ONLY, &types, Some("staging")),
+        j.claim(runner, false, &origins, &types, Some("staging")),
         None
     );
-    assert_eq!(j.claim(runner, false, RUNBOOK_ONLY, &types, None), None);
+    assert_eq!(j.claim(runner, false, &origins, &types, None), None);
     assert_eq!(
-        j.claim(runner, false, RUNBOOK_ONLY, &types, Some("prod")),
+        j.claim(runner, false, &origins, &types, Some("prod")),
         Some(job)
     );
     Ok(())
@@ -323,7 +318,8 @@ async fn an_agent_whose_run_was_cancelled_is_refused_and_its_result_ignored() ->
         .and_then(|held| held.runbook_execution_id)
         .ok_or("job has no run")?;
     j.engine
-        .cancel_execution(execution_id, j.project_id, None, j.now)?;
+        .cancel_execution(execution_id, j.project_id, None, j.now)
+        .await?;
     assert_eq!(
         j.engine.get_job(job).map(|held| held.status),
         Some(RunnerJobStatus::Cancelled)

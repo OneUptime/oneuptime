@@ -27,6 +27,7 @@ use chrono::{DateTime, Utc};
 use ou_base_api::{AuthResolver, ProjectPlan, SubscriptionPlan};
 use ou_db_pg::{find_table, DbError, FindBy, InteractionProps, PgRow, PgService, PlanType};
 use ou_schema_ir::PgTableDescriptor;
+use ou_workers::executors::data_migration_markers::{read_markers, record_marker};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -904,6 +905,16 @@ impl WorkflowStore for PgWorkflowStore {
         Ok(blocked.flatten() == Some(true))
     }
 
+    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError> {
+        let recorded = read_markers(&self.pool, &[name.to_string()]).await;
+        Ok(recorded.map_err(stored)?.contains_key(name))
+    }
+
+    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError> {
+        let recorded = record_marker(&self.pool, name, Utc::now()).await;
+        recorded.map_err(stored)
+    }
+
     async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
         let query = json!({
             "triggerId": "schedule",
@@ -1489,7 +1500,7 @@ pub fn workflow_graph(graph: &Value) -> WorkflowGraph {
             .iter()
             .filter(|edge| edge.get("source") == node.get("id"))
         {
-            let target = edge.get("target").and_then(&step_of);
+            let target = edge.get("target").and_then(step_of);
             let port = edge.get("sourceHandle").and_then(Value::as_str);
             if let (Some(target), Some(port)) = (target, port) {
                 workflow.edges.push(WorkflowEdge {

@@ -105,31 +105,43 @@ pub(super) fn upsert_json_object_entry(entries: &mut Vec<(String, Json)>, key: S
     }
 }
 
+/// The most parts a label's name is taken apart in: each is an object in an object, read and freed
+/// a step of the stack deeper. A name of more is placed only as it is written.
+const MAX_LABEL_NAME_PARTS: usize = 64;
+
+/// Places `val` under a label's name taken apart at its dots, when it has some.
+fn upsert_by_name_parts(entries: &mut Vec<(String, Json)>, name: &str, val: &Json) {
+    let parts: Vec<&str> = name.split('.').filter(|part| !part.is_empty()).collect();
+    if (2..=MAX_LABEL_NAME_PARTS).contains(&parts.len()) {
+        upsert_nested_json_path(entries, &parts, val.clone());
+    }
+}
+
 pub(super) fn upsert_nested_json_path(
     entries: &mut Vec<(String, Json)>,
     segments: &[&str],
     val: Json,
 ) {
-    let Some((first, rest)) = segments.split_first() else {
+    let Some((last, parents)) = segments.split_last() else {
         return;
     };
-    if rest.is_empty() {
-        upsert_json_object_entry(entries, (*first).to_string(), val);
-        return;
-    }
-    if let Some((_, existing)) = entries.iter_mut().find(|(ek, _)| ek == first) {
-        if let Json::Object(child_entries) = existing {
-            upsert_nested_json_path(child_entries, rest, val);
-            return;
+    let mut entries = entries;
+    for parent in parents {
+        let at = entries.iter().position(|(key, _)| key == parent);
+        let at = at.unwrap_or_else(|| {
+            entries.push(((*parent).to_string(), Json::Null));
+            entries.len() - 1
+        });
+        let child = &mut entries[at].1;
+        if !matches!(child, Json::Object(_)) {
+            *child = Json::Object(Vec::new());
         }
-        let mut child_entries = Vec::new();
-        upsert_nested_json_path(&mut child_entries, rest, val);
-        *existing = Json::Object(child_entries);
-    } else {
-        let mut child_entries = Vec::new();
-        upsert_nested_json_path(&mut child_entries, rest, val);
-        entries.push(((*first).to_string(), Json::Object(child_entries)));
+        let Json::Object(child_entries) = child else {
+            return;
+        };
+        entries = child_entries;
     }
+    upsert_json_object_entry(entries, (*last).to_string(), val);
 }
 
 /// Injects per-series labels into a template storage map both flat AND nested
@@ -158,20 +170,10 @@ pub(super) fn inject_series_labels_into_storage_map(
         if let Some(v) = labels.get(*k) {
             let converted = Json::from(v);
             upsert_json_object_entry(entries, (*k).clone(), converted.clone());
-            if k.contains('.') {
-                let segs: Vec<&str> = k.split('.').filter(|s| !s.is_empty()).collect();
-                if segs.len() > 1 {
-                    upsert_nested_json_path(entries, &segs, converted.clone());
-                }
-            }
+            upsert_by_name_parts(entries, k, &converted);
             if let Some(stripped) = k.strip_prefix("resource.") {
                 upsert_json_object_entry(entries, stripped.to_string(), converted.clone());
-                if stripped.contains('.') {
-                    let segs: Vec<&str> = stripped.split('.').filter(|s| !s.is_empty()).collect();
-                    if segs.len() > 1 {
-                        upsert_nested_json_path(entries, &segs, converted.clone());
-                    }
-                }
+                upsert_by_name_parts(entries, stripped, &converted);
             }
             label_obj_entries.push(((*k).clone(), converted));
             let val_text = match v {
@@ -267,6 +269,23 @@ pub(super) fn strip_screenshots_from_state_log(mut value: Value) -> Value {
 mod formatting_unit_tests {
     use super::*;
     use serde_json::json;
+
+    /// A label's name is the key of an attribute, whose length nothing limits where it comes in.
+    #[test]
+    fn a_label_of_a_hundred_thousand_parts_is_placed() -> std::io::Result<()> {
+        let is_placed = ou_testkit::on_a_server_thread(|| {
+            let name = format!("a{}", ".b".repeat(100_000));
+            let mut labels = Map::new();
+            labels.insert(name.clone(), json!("web-1"));
+            let mut map = Json::Object(Vec::new());
+            inject_series_labels_into_storage_map(&mut map, "Metrics", &labels);
+            matches!(&map, Json::Object(entries) if entries.iter().any(|(key, value)| {
+                *key == name && matches!(value, Json::String(host) if host == "web-1")
+            }))
+        })?;
+        assert!(is_placed);
+        Ok(())
+    }
 
     #[test]
     fn nested_json_injection_and_owner_merge_cover_all_branches() {

@@ -37,6 +37,7 @@ mod resource_defaults;
 mod resource_feeds;
 mod resource_rules_on_create;
 mod scim_team_locks;
+mod server_providers;
 mod service_reference_hooks;
 mod settings_change_log;
 mod state_guards;
