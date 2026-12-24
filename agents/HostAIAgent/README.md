@@ -146,7 +146,7 @@ curl -s http://127.0.0.1:3877/status     # registered or not, the Host it serves
 | `this agent runs as uid …` | Run the container as root: `user: "0:0"`. |
 | `this agent may not open pid 1's namespaces` / `nsenter could not enter the host's namespaces` | Run it with `privileged: true`, on the system (rootful) Docker or Podman engine. |
 | `systemctl is not installed on this host …, so this host does not seem to run systemd` | This host has no systemd: `systemctl` and `journalctl` cannot work here; the other tools still do. |
-| `HOST_NAME is not set, and the agent could not read this Host's name itself` | The agent could not reach the host (the log line before it says why), or the host has no hostname. Fix that, or set `HOST_NAME`. |
+| `HOST_NAME is not set, and the agent could not read this Host's name itself` | The agent could not reach the host, or the host has no hostname: the log line says which. Fix that, or set `HOST_NAME`. |
 | The agent is registered, but incidents on this host say no AI agent is connected, and an empty Host of the agent's name appeared under **Hosts** | The agent's name is not the collector's `host.name`, so OneUptime created a Host for it. Set `HOST_NAME` to the name shown under **Hosts**, `sudo docker compose up -d`, and delete the empty Host. |
 | `Waiting for this Host's previous AI agent to go offline` | The old container did not sign off (it crashed or was killed), so OneUptime lets the new one in once the old one has sent nothing for 40 seconds; a clean stop lets the new one in at once. If it lasts longer than that, another agent uses the same `HOST_NAME`. |
 | A fix is refused: `… this agent is read-only` | Set `ONEUPTIME_AI_ALLOW_WRITES=true` in `.env` and `sudo docker compose up -d`. |
