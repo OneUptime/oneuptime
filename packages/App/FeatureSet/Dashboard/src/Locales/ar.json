@@ -58527,7 +58527,7 @@
   "We will ask Let's Encrypt for a brand new certificate for this domain, and replace the one we currently serve with it. Your status page stays online on the existing certificate while this happens, and the new certificate is served within 15 minutes.": "سنطلب من Let's Encrypt شهادة جديدة كليًا لهذا النطاق، ونستبدل بها الشهادة التي نقدّمها حاليًا. تبقى صفحة الحالة متاحة بالشهادة الحالية أثناء ذلك، وتُقدَّم الشهادة الجديدة خلال 15 دقيقة.",
   "We will be launching this feature very soon. Stay Tuned!": "سنطلق هذه الميزة قريبًا جدًا. ترقّبوا!",
   "We will evaluate exceptions generated within this time window.": "سنقيّم الاستثناءات الناشئة ضمن هذه النافذة الزمنية.",
-  "We will fetch all the security events that were generated in the last X time.": "سنجلب كل الأحداث الأمنية التي نشأت خلال آخر مدة زمنية محددة.",
+  "Counts the security events that arrived within this time, even if they happened earlier.": "يعدّ الأحداث الأمنية التي وصلت خلال هذه المدة، حتى لو وقعت قبلها.",
   "We will read the profiles sent within this time window.": "سنقرأ الملفات التعريفية المرسلة خلال هذه النافذة الزمنية.",
   "We will send a new verification code to {{identifier}}. Only {{name}} can read it and enter it.": "سنرسل رمز تحقق جديدًا إلى {{identifier}}. ولا يمكن إلا لـ {{name}} قراءته وإدخاله.",
   "We're sorry, but no on-call engineer is currently available.": "نأسف، لا يوجد مهندس مناوب متاح حاليًا.",

@@ -1,6 +1,10 @@
 //! What a Security Events monitor counts: the events its step asks for, counted as a search on
 //! the Events page counts them (`MonitorStepSecurityEventsMonitorUtil.toQuery`), so a watchlist
 //! it reads holds what it holds there.
+//!
+//! An event counts from when it was stored, as detection rules and hunts read events (#17729): a
+//! connection imports what a product found every few minutes, so most of it happened before the
+//! last minute by then.
 
 use super::attribute_filters::{attribute_clauses, attributes_of};
 use super::TelemetryMonitorEvaluator;
@@ -14,6 +18,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_analytics_api::reads::{count_rows_as, CountAsError};
 use ou_db_pg::InteractionProps;
 use ou_security::sigma::watchlists::is_watchlist_name;
+use ou_telemetry::security_event_rows::MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -31,16 +36,23 @@ const WATCHLIST_FIELDS: [&str; 8] = [
     "observables",
 ];
 
-/// The events a step asks for, from `start` up to `end`, as the query of a search names them.
+/// The events a step asks for that were stored after `start` and up to `end`, as the query of a
+/// search names them. One that happened more than a day before is history somebody imports, and
+/// does not count.
 fn events_asked_for(
     asked: &Map<String, Value>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Map<String, Value> {
-    let window = json!({
-        "_type": "InBetween", "startValue": start, "endValue": end, "includesEnd": false,
-    });
-    let mut query = Map::from_iter([("time".to_string(), window)]);
+    // The table is sorted by when events happened, which this leaves out nothing of.
+    let ahead = ChronoDuration::minutes(MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES + 1);
+    let (earliest, latest) = (start - ChronoDuration::days(1), end + ahead);
+    let happened = json!({ "_type": "InBetween", "startValue": earliest, "endValue": latest });
+    let arrived = json!({ "arrivedAfter": start, "arrivedUntil": end });
+    let mut query = Map::from_iter([
+        ("time".to_string(), happened),
+        ("securityEventArrival".to_string(), arrived),
+    ]);
     for (column, key) in [
         ("primaryEntityId", "telemetryServiceIds"),
         ("severityName", "severityNames"),
@@ -146,7 +158,9 @@ mod tests {
         let end = DateTime::from_timestamp(1_781_524_800, 0).ok_or("no time")?;
         let step = step.as_object().cloned().unwrap_or_default();
         let mut query = events_asked_for(&step, end - ChronoDuration::minutes(5), end);
-        query.remove("time").ok_or("no window")?;
+        for window in ["time", "securityEventArrival"] {
+            query.remove(window).ok_or(window)?;
+        }
         Ok(Value::Object(query))
     }
 

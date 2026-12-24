@@ -12,7 +12,8 @@ use ou_model_hooks::resource_defaults::telemetry_next_run_at;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::telemetry_monitor::{
-    TelemetryMonitorEvaluator, TELEMETRY_EVALUATION_QUEUE, TELEMETRY_MONITOR_EVALUATION_JOB,
+    telemetry_evaluation_job, TelemetryMonitorEvaluator, TELEMETRY_EVALUATION_QUEUE,
+    TELEMETRY_MONITOR_EVALUATION_JOB,
 };
 use ou_workers::{JobProcessOutcome, WorkerRuntime};
 use serde_json::{json, Value};
@@ -56,8 +57,15 @@ impl Server {
     }
 
     async fn monitor(&self, interval: Option<&str>) -> Result<Uuid, TestError> {
+        self.monitor_over(60, interval).await
+    }
+
+    /// A monitor that looks at the last `seconds`.
+    async fn monitor_over(&self, seconds: i64, interval: Option<&str>) -> Result<Uuid, TestError> {
         let any_error = json!({ "checkOn": "Log Count", "filterType": "Greater Than", "value": 0 });
-        let of_service = json!({ "telemetryServiceIds": [self.service.to_string()] });
+        let of_service = json!({
+            "telemetryServiceIds": [self.service.to_string()], "lastXSecondsOfLogs": seconds,
+        });
         let monitor = self
             .project
             .monitor(monitor_type::LOGS, ("logMonitor", of_service), any_error)
@@ -95,6 +103,44 @@ impl Server {
             ran += 1;
         }
         Ok(ran)
+    }
+
+    /// A worker that looks anew, at each check, for what waits to be stored.
+    async fn worker_without_cache(&self) -> Result<WorkerRuntime, TestError> {
+        let project = &self.project;
+        let coverage = ReceivingCoverage::new(project.pool.clone()).without_cache();
+        let evaluator = project.telemetry.evaluator().clone();
+        let telemetry = TelemetryMonitorEvaluator::new(
+            project.pool.clone(),
+            project.clickhouse.clone(),
+            evaluator.with_receiving_coverage(coverage),
+        );
+        worker_of(Arc::new(telemetry)).await
+    }
+
+    /// Leaves in the queue what a server received at `since` and has not stored yet, if anything,
+    /// and nothing else.
+    async fn waits_to_be_stored(&self, since: Option<DateTime<Utc>>) -> TestResult {
+        sqlx::query(r#"DELETE FROM "ou_jobs""#)
+            .execute(&self.project.pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "created_at", "updated_at")
+               SELECT 'Telemetry', '{}'::jsonb, 'queued', $1, $1 WHERE $1 IS NOT NULL"#,
+        )
+        .bind(since)
+        .execute(&self.project.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Queues the check of a monitor that was due at `due_at`.
+    async fn queue_check(&self, monitor: Uuid, due_at: DateTime<Utc>) -> TestResult {
+        let queue = PgJobQueue::new(self.project.pool.clone());
+        let queued = queue
+            .enqueue(&telemetry_evaluation_job(monitor, due_at))
+            .await?;
+        queued.map(|_| ()).ok_or_else(|| "a job".into())
     }
 
     /// The checks that wait in the queue: the end of the window of each, by its monitor.
@@ -168,6 +214,15 @@ fn succeeded(outcome: &JobProcessOutcome) -> bool {
             ..
         }
     )
+}
+
+/// How long the check still waits, or `None` when it judged.
+fn wait_of(outcome: Option<JobProcessOutcome>) -> Result<Option<Duration>, TestError> {
+    match outcome {
+        Some(JobProcessOutcome::WaitsItsTurn { wait, .. }) => Ok(Some(wait)),
+        Some(outcome) if succeeded(&outcome) => Ok(None),
+        outcome => Err(format!("a check failed: {outcome:?}").into()),
+    }
 }
 
 fn time_in(check: &Value, place: &str) -> Result<DateTime<Utc>, TestError> {
@@ -415,14 +470,7 @@ async fn a_window_ends_where_the_stored_logs_end() -> TestResult {
         return Ok(());
     };
     let project = &server.project;
-    let coverage = ReceivingCoverage::new(project.pool.clone()).without_cache();
-    let evaluator = project.telemetry.evaluator().clone();
-    let telemetry = TelemetryMonitorEvaluator::new(
-        project.pool.clone(),
-        project.clickhouse.clone(),
-        evaluator.with_receiving_coverage(coverage),
-    );
-    let worker = worker_of(Arc::new(telemetry)).await?;
+    let worker = server.worker_without_cache().await?;
     let due_at = server.now - MINUTE * 5;
     let seconds = ChronoDuration::seconds;
     let errors: Vec<DateTime<Utc>> = (0..20).map(|n| due_at - seconds(10 * n + 1)).collect();
@@ -432,16 +480,7 @@ async fn a_window_ends_where_the_stored_logs_end() -> TestResult {
         (due_at - seconds(30), due_at),
         (due_at - seconds(90), due_at - seconds(90)),
     ] {
-        sqlx::query(r#"DELETE FROM "ou_jobs""#)
-            .execute(&project.pool)
-            .await?;
-        sqlx::query(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "created_at", "updated_at")
-               VALUES ('Telemetry', '{}'::jsonb, 'queued', $1, $1)"#,
-        )
-        .bind(waiting_since)
-        .execute(&project.pool)
-        .await?;
+        server.waits_to_be_stored(Some(waiting_since)).await?;
         let monitor = server.monitor(None).await?;
         assert_eq!(server.look(due_at).await?, 1);
         let before = Utc::now().trunc_subsecs(3);
@@ -465,6 +504,90 @@ async fn a_window_ends_where_the_stored_logs_end() -> TestResult {
         .fetch_one(&project.pool)
         .await?;
         assert!(declared_at >= before, "{declared_at}");
+    }
+    Ok(())
+}
+
+/// Agents send what they gathered every ten seconds, so the last lines of a window arrive after it
+/// has ended. A monitor that looks at the last minute every minute reads them only once: its check
+/// waits for them (#17730).
+#[tokio::test]
+async fn a_line_that_arrives_late_is_counted() -> TestResult {
+    let Some(server) = Server::open().await? else {
+        return Ok(());
+    };
+    let monitor = server.monitor(None).await?;
+    let seconds = ChronoDuration::seconds;
+    let due_at = Utc::now().trunc_subsecs(3) - seconds(14);
+    server.queue_check(monitor, due_at).await?;
+    let wait = wait_of(run_one(&server.worker).await?)?.ok_or("it judged at once")?;
+    assert!(wait <= Duration::from_secs(6), "{wait:?}");
+    assert_eq!(server.waiting().await?, [(monitor, due_at)]);
+
+    server.log_errors(&[due_at - seconds(1)]).await?;
+    let mut has_judged = false;
+    for _ in 0..100 {
+        let outcome = run_one(&server.worker).await?;
+        if outcome.is_some() && wait_of(outcome)?.is_none() {
+            has_judged = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(has_judged);
+    let check = server.only_check(monitor).await?;
+    assert_eq!(window_of(&check)?, (due_at - MINUTE, due_at));
+    assert_eq!(check["logCount"], 1);
+    Ok(())
+}
+
+/// A check waits only when the one after it does not read the end of its window again.
+#[tokio::test]
+async fn only_a_check_that_no_later_one_makes_up_for_waits() -> TestResult {
+    let Some(server) = Server::open().await? else {
+        return Ok(());
+    };
+    let every_five_minutes = Some("*/5 * * * *");
+    for (window, interval, waits) in [
+        (30, None, true),
+        (60, None, true),
+        (120, None, false),
+        (300, None, false),
+        (300, every_five_minutes, true),
+        (900, every_five_minutes, false),
+    ] {
+        let monitor = server.monitor_over(window, interval).await?;
+        let due_at = Utc::now() - ChronoDuration::seconds(5);
+        server.waits_to_be_stored(None).await?;
+        server.queue_check(monitor, due_at).await?;
+        let wait = wait_of(run_one(&server.worker).await?)?;
+        assert_eq!(wait.is_some(), waits, "{window} {interval:?}: {wait:?}");
+    }
+    Ok(())
+}
+
+/// Logs that a server had received ten seconds after the end of a window are stored before its
+/// check judges, unless that takes more than a minute.
+#[tokio::test]
+async fn a_check_waits_for_what_is_still_being_stored() -> TestResult {
+    let Some(server) = Server::open().await? else {
+        return Ok(());
+    };
+    let worker = server.worker_without_cache().await?;
+    let seconds = ChronoDuration::seconds;
+    for (late, received, waits) in [
+        (30, Some(5), true),
+        (30, Some(15), false),
+        (30, None, false),
+        (70, Some(5), false),
+    ] {
+        let monitor = server.monitor(None).await?;
+        let due_at = Utc::now() - seconds(late);
+        let received_at = received.map(|after| due_at + seconds(after));
+        server.waits_to_be_stored(received_at).await?;
+        server.queue_check(monitor, due_at).await?;
+        let wait = wait_of(run_one(&worker).await?)?;
+        assert_eq!(wait.is_some(), waits, "{late} {received:?}: {wait:?}");
     }
     Ok(())
 }

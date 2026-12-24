@@ -826,6 +826,17 @@ impl ReceivingCoverage {
         get_receiving_window_start(&gaps, now, receiving_ms, None)
     }
 
+    /// Whether something that a server had received by `at` still waits to be stored.
+    pub(crate) async fn is_storing_what_came_by(
+        &self,
+        at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> bool {
+        self.read_backlog(now)
+            .await
+            .is_some_and(|oldest| oldest < at)
+    }
+
     /// Plans whether a telemetry monitor check over `window_in_ms` can be judged
     /// now and up to what timestamp (`ReceivingCoverage.planTelemetryEvaluation`).
     pub async fn plan_telemetry_evaluation(
