@@ -320,7 +320,7 @@ pub async fn limit_public_dashboard(
 }
 
 /// Unified wire-compliant HTTP error type for `ou-domain-platform`.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum PlatformError {
     /// HTTP 400 Bad Data.
     #[error("{0}")]
