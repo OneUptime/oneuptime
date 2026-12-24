@@ -1112,15 +1112,8 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         }
     }
 
-    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
-        self.records.start_video_calls_for_record(record).await;
-    }
-
-    async fn start_video_calls_of_new_record(
-        &self,
-        record: &WorkspaceRecord,
-    ) -> Result<(), String> {
-        let started = self.records.start_video_calls_now(record).await;
+    async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) -> Result<(), String> {
+        let started = self.records.start_video_calls_for_record(record).await;
         started.map_err(|why| why.to_string())
     }
 

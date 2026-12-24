@@ -224,20 +224,13 @@ impl ModelHooks for RecordHooks {
         }
 
         // A state the update wrote is a change of the record's state, recorded on its timeline.
-        let moved_state_ids = self
-            .record
+        self.record
             .state_written_by_update()
             .record_move(ctx, &on_update.update_by, updated_ids)
             .await?;
 
-        self.apply_post_update_rules_and_reminders(
-            ctx,
-            &on_update.update_by,
-            &before,
-            updated_ids,
-            &moved_state_ids,
-        )
-        .await;
+        self.apply_post_update_rules_and_reminders(ctx, &on_update.update_by, &before, updated_ids)
+            .await;
         self.emit_post_update_analytics(ctx, &on_update.update_by, &before, updated_ids)
             .await;
         // An open record that OneUptime AI found linked to nothing gets its fix once it is linked.
@@ -908,7 +901,6 @@ impl RecordHooks {
         update_by: &UpdateBy,
         before: &[PgRow],
         updated_ids: &[Uuid],
-        moved_state_ids: &[Uuid],
     ) {
         let affects_on_call_rules =
             writes_rule_input(&update_by.data, &severity_keys_for(self.record));
@@ -942,19 +934,6 @@ impl RecordHooks {
                 };
                 let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
                 page_for_update(feed, &self.run_starter, change, update_by).await;
-            }
-            if affects_on_call_rules
-                && self.record == Record::Incident
-                && !moved_state_ids.contains(&rec_id)
-                && !lifecycle::is_incident_resolved(pool, proj_uuid, rec_id).await
-            {
-                let ws_record = self
-                    .record
-                    .workspace(&proj_uuid.to_string(), &rec_id.to_string());
-                self.feeds
-                    .workspace_messaging
-                    .start_video_calls_for_record(&ws_record)
-                    .await;
             }
             if affects_on_call_rules {
                 let project_llm = self.project_llm.get();

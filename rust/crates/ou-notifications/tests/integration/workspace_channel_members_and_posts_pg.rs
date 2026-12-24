@@ -1509,9 +1509,9 @@ async fn workspace_posted_messages_delete_and_teams_team_lookup_and_rule_test_pg
         WorkspaceEventType::Incident,
         inc_id.to_string(),
     );
-    messaging.start_video_calls_for_record(&vc_record).await;
+    messaging.start_video_calls_for_record(&vc_record).await?;
     // Running a second time deduplicates against the existing Slack huddle.
-    messaging.start_video_calls_for_record(&vc_record).await;
+    messaging.start_video_calls_for_record(&vc_record).await?;
 
     let huddle_calls: Vec<String> = sqlx::query_scalar(
         r#"SELECT "joinUrl" FROM "IncidentVideoCall" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,

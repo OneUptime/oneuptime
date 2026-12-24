@@ -1,8 +1,9 @@
 //! What a change of a record sets off besides its first pages (#17757): the clock of a policy that
-//! pages again, the records that move with it, its SLA, its owners, its reminders, the entry in its
-//! feed and the email to whoever follows its form's request. Here each change is made on a server
-//! whose connection to PostgreSQL breaks at one statement of it, at each in turn. Once the change is
-//! saved, all is a minute later as it is where nothing broke, and nothing is there twice.
+//! pages again, the records that move with it, its SLA, its owners, its reminders, the video calls
+//! that a rule asks for, the entry in its feed and the email to whoever follows its form's request.
+//! Here each change is made on a server whose connection to PostgreSQL breaks at one statement of
+//! it, at each in turn. Once the change is saved, all is a minute later as it is where nothing
+//! broke, and nothing is there twice.
 
 use crate::failed_starts_pg::run_sql;
 use crate::on_call_world::{
@@ -59,7 +60,7 @@ impl World {
         let label = json!({ "projectId": PROJECT, "name": "Shop", "color": "#dc2626" });
         let label = w.create_row("Label", label).await?;
         let critical = Kind::Incident.severity(Severity::Critical);
-        let [sla, any_sla, reminders, bobs, dans] = [(); 5].map(|()| Uuid::new_v4());
+        let [sla, any_sla, reminders, bobs, dans, calls] = [(); 6].map(|()| Uuid::new_v4());
         run_sql(
             &w,
             &format!(
@@ -89,6 +90,10 @@ impl World {
                    VALUES ('{dans}', '{label}');
                    INSERT INTO "IncidentOwnerRuleOwnerUser" ("incidentOwnerRuleId", "userId")
                    VALUES ('{bobs}', '{BOB}'), ('{dans}', '{DAN}');
+                   INSERT INTO "WorkspaceNotificationRule" ("_id", "version", "projectId", "name",
+                       "eventType", "workspaceType", "notificationRule")
+                   VALUES ('{calls}', 1, '{PROJECT}', 'War room', 'Incident', 'Slack',
+                       '{{"shouldStartVideoCall": true}}');
                    {FUNCTIONS}"#
             ),
         )
@@ -133,7 +138,13 @@ const FUNCTIONS: &str = r#"
     CREATE FUNCTION is_at(this timestamptz, that timestamptz) RETURNS boolean LANGUAGE sql AS
     $$ SELECT abs(extract(epoch FROM this - that)) < 1 $$;
     CREATE FUNCTION without_numbers(words text) RETURNS text LANGUAGE sql AS
-    $$ SELECT regexp_replace(regexp_replace(words, '\]\([^)]*\)', ']', 'g'), '[0-9]+', '#', 'g') $$;"#;
+    $$ SELECT regexp_replace(regexp_replace(words, '\]\([^)]*\)', ']', 'g'), '[0-9]+', '#', 'g') $$;
+    CREATE TABLE asked_calls (record uuid);
+    CREATE FUNCTION note_asked_calls() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN INSERT INTO asked_calls VALUES ((NEW."payload"->'data'->>'recordId')::uuid);
+       RETURN NEW; END $$;
+    CREATE TRIGGER note_asked_calls AFTER INSERT ON "ou_jobs" FOR EACH ROW
+    WHEN (NEW."payload"->>'jobName' = 'RecordVideoCalls') EXECUTE FUNCTION note_asked_calls();"#;
 
 /// What is to be seen of a record, but for what tells it from others of its kind. A time says only
 /// whether it is that of the record's last change of state.
@@ -184,7 +195,9 @@ async fn seen(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Value> {
                    SELECT entry."{event}" || ': ' || without_numbers(entry."feedInfoInMarkdown") AS entry
                    FROM "{table}Feed" entry WHERE entry."{record_column}" = $1) entries),
                'slas', {slas},
-               'isRemindedOf', {is_reminded_of})
+               'isRemindedOf', {is_reminded_of},
+               'areCallsAskedFor', EXISTS (
+                   SELECT 1 FROM asked_calls WHERE asked_calls.record = record."_id"))
            FROM "{table}" record, (
                SELECT max("createdAt") AS "at" FROM "{timeline}"
                WHERE "{record_column}" = $1 AND "deletedAt" IS NULL) moved
@@ -340,9 +353,10 @@ fn statements_that_fail(change: Change, statements: usize) -> impl Iterator<Item
     (1..=statements).step_by(apart.max(1))
 }
 
-/// How many jobs are not done.
+/// How many jobs are not done, but for those that start the calls, which nobody waits for.
 async fn jobs_left(w: &OnCallWorld) -> TestResult<i64> {
-    let sql = r#"SELECT count(*) FROM "ou_jobs" WHERE "status" IN ('queued', 'running')"#;
+    let sql = r#"SELECT count(*) FROM "ou_jobs" WHERE "status" IN ('queued', 'running')
+                 AND "payload"->>'jobName' <> 'RecordVideoCalls'"#;
     Ok(sqlx::query_scalar(sql).fetch_one(&w.pool).await?)
 }
 
