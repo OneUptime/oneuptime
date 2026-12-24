@@ -9,8 +9,12 @@
 //! `INGEST_JOB_QUEUES` and persists results directly into PostgreSQL scoped to the
 //! authenticating `probeId` so no probe can mutate another probe's resources.
 
+#[cfg(test)]
+mod collection_tests;
+mod collections;
 mod handlers;
 mod helpers;
+mod readings;
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +25,7 @@ use crate::executors::support::ExecutorDeps;
 use crate::queues::QueueName;
 use crate::WorkerRuntime;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use collections::{HOSTS, OPENSTACK_CLOUDS, STORAGE_ARRAYS, VCENTERS};
 use ou_model_hooks::packet_capture::{
     self, PacketCaptureDbError, PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH,
 };
@@ -170,55 +174,21 @@ impl ProbeIngestQueueConsumer {
             }
             ProbeIngestQueueKind::PacketCapture => self.handle_packet_capture(probe_id, body).await,
             ProbeIngestQueueKind::HostCollection => {
-                self.handle_agentless_collection(
-                    probe_id,
-                    body,
-                    CollectionTarget {
-                        table: "Host",
-                        id_field: "hostId",
-                        error_col: "collectionErrorMessage",
-                    },
-                )
-                .await
+                self.handle_collection(probe_id, body, &HOSTS).await
             }
             ProbeIngestQueueKind::VmwareCollection => {
-                self.handle_agentless_collection(
-                    probe_id,
-                    body,
-                    CollectionTarget {
-                        table: "VMwareVCenter",
-                        id_field: "vmwareVCenterId",
-                        error_col: "collectionError",
-                    },
-                )
-                .await
+                self.handle_collection(probe_id, body, &VCENTERS).await
             }
             ProbeIngestQueueKind::XcpNgCollection => {
                 self.handle_xcp_ng_collection(probe_id, body).await
             }
             ProbeIngestQueueKind::StorageArrayCollection => {
-                self.handle_agentless_collection(
-                    probe_id,
-                    body,
-                    CollectionTarget {
-                        table: "StorageArrayConnection",
-                        id_field: "storageArrayConnectionId",
-                        error_col: "collectionError",
-                    },
-                )
-                .await
+                self.handle_collection(probe_id, body, &STORAGE_ARRAYS)
+                    .await
             }
             ProbeIngestQueueKind::OpenStackCollection => {
-                self.handle_agentless_collection(
-                    probe_id,
-                    body,
-                    CollectionTarget {
-                        table: "OpenStackCloud",
-                        id_field: "openStackCloudId",
-                        error_col: "collectionError",
-                    },
-                )
-                .await
+                self.handle_collection(probe_id, body, &OPENSTACK_CLOUDS)
+                    .await
             }
             ProbeIngestQueueKind::HostTest => {
                 self.handle_connection_test(
@@ -454,96 +424,6 @@ impl ProbeIngestQueueConsumer {
             }
             Err(PacketCaptureDbError::Database(err)) => Err(db_err(err)),
         }
-    }
-
-    async fn handle_agentless_collection(
-        &self,
-        probe_id: Uuid,
-        body: &Value,
-        target: CollectionTarget,
-    ) -> Result<(), HandlerError> {
-        let collection = body.get("collection").unwrap_or(body);
-        let Some(resource_id) = parse_uuid_field(collection, target.id_field) else {
-            return Ok(());
-        };
-        let (status, counts_as_successful) =
-            resolve_agentless_collection_status(self.kind, collection);
-        let clear_error = status == "Succeeded";
-        let is_halted = matches!(status, "AuthFailed" | "UntrustedIdentity");
-        let error_code = if clear_error {
-            None
-        } else {
-            collection
-                .get("errorCode")
-                .and_then(Value::as_str)
-                .map(|s| clip_chars(s, 100))
-        };
-        let error_message = if clear_error {
-            None
-        } else {
-            collection
-                .get("errorMessage")
-                .and_then(Value::as_str)
-                .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS))
-        };
-        let summary: Option<Value> =
-            collection
-                .get("summary")
-                .filter(|v| !v.is_null())
-                .map(|v| match v {
-                    Value::String(s) => {
-                        json!({ "message": clip_chars(s, MAX_STATUS_MESSAGE_CHARS) })
-                    }
-                    other => other.clone(),
-                });
-        let settings_version = collection
-            .get("settingsVersion")
-            .and_then(Value::as_i64)
-            .and_then(|v| i32::try_from(v).ok());
-        let collected_at = collection
-            .get("collectedAt")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
-
-        let next_collection_expr = if is_halted {
-            "NULL"
-        } else {
-            r#"$7 + make_interval(mins => GREATEST(COALESCE("collectionIntervalInMinutes", 2), 1)::int)"#
-        };
-
-        let sql = format!(
-            r#"UPDATE "{table}"
-               SET "collectionStatus" = $3,
-                   "collectionErrorCode" = $4,
-                   "{error_col}" = $5,
-                   "collectionSummary" = COALESCE($6, "collectionSummary"),
-                   "lastCollectionAt" = $7,
-                   "lastSuccessfulCollectionAt" = CASE WHEN $8 THEN $7 ELSE "lastSuccessfulCollectionAt" END,
-                   "nextCollectionAt" = {next_collection_expr},
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "collectionProbeId" = $2
-                 AND "deletedAt" IS NULL
-                 AND ($9::int IS NULL OR "collectionSettingsVersion" IS NULL OR "collectionSettingsVersion" = $9)"#,
-            table = target.table,
-            error_col = target.error_col,
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(resource_id)
-            .bind(probe_id)
-            .bind(status)
-            .bind(error_code)
-            .bind(error_message)
-            .bind(summary)
-            .bind(collected_at)
-            .bind(counts_as_successful)
-            .bind(settings_version)
-            .execute(&self.deps.pool)
-            .await
-            .map_err(db_err)?;
-        Ok(())
     }
 }
 
