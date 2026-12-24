@@ -77,17 +77,14 @@ fn list_of(stored: Option<Value>) -> Vec<Value> {
     }
 }
 
-/// The device's transceivers after a walk, or `None` where neither it nor one before it read any.
-fn transceivers_of_walk(
-    snmp: &mut Value,
-    before: Option<&Value>,
-    received_at: DateTime<Utc>,
-) -> Option<Value> {
-    let were_read = snmp
-        .get("transceiverResults")
-        .or_else(|| snmp.get("transceivers"))
-        .is_some_and(Value::is_array);
-    (were_read || before.is_some()).then(|| merge_transceiver_snapshot(snmp, before, received_at))
+/// The ports of the optics that a poll read, sorted. The criteria judge the stored ones too, and
+/// those would be charted again as if they were new.
+fn ports_of_optics_read(snmp: &Value) -> Vec<i32> {
+    let results = snmp.get("transceiverResults").and_then(Value::as_array);
+    let results = results.into_iter().flatten();
+    let mut ports: Vec<i32> = results.filter_map(iface_index).collect();
+    ports.sort_unstable();
+    ports
 }
 
 fn finite_f64(v: Option<&Value>) -> Option<f64> {
@@ -262,7 +259,7 @@ pub async fn process_network_device_poll(
         }
 
         merged_transceiver_snapshot =
-            transceivers_of_walk(snmp_val, prev_transceiver_snapshot.as_ref(), received_at);
+            merge_transceiver_snapshot(snmp_val, prev_transceiver_snapshot.as_ref(), received_at);
     }
 
     // 2. Reachability & top-level `isOnline` / `responseTimeInMs` / `isTimeout`.
@@ -1149,10 +1146,13 @@ pub fn build_walk_metric_points(input: &WalkMetricPointsInput<'_>) -> Vec<Monito
         }
 
         // Transceiver DOM readings (cap 2048).
+        let read_now = ports_of_optics_read(snmp);
         let mut tx_emitted = 0usize;
         if let Some(txs) = snmp.get("transceivers").and_then(Value::as_array) {
             for tx in txs {
-                if tx.get("isPresent") != Some(&Value::Bool(true)) {
+                if tx.get("isPresent") != Some(&Value::Bool(true))
+                    || iface_index(tx).is_none_or(|index| read_now.binary_search(&index).is_err())
+                {
                     continue;
                 }
                 let idx_str = iface_index(tx).map(|i| i.to_string()).unwrap_or_default();
