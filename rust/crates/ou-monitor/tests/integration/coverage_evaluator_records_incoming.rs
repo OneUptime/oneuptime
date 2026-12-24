@@ -220,7 +220,11 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
         "longField": "x".repeat(200),
         "a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6
     });
-    let smap = build_expression_storage_map("API", &check_for_js);
+    let smap = build_expression_storage_map(
+        "API",
+        &check_for_js,
+        "{{responseStatusCode}} === {{requestBody.items[1]}}",
+    );
     assert_eq!(
         deep_find(&smap, "responseStatusCode"),
         Some(Json::Number(200.0))
