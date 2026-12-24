@@ -1266,6 +1266,8 @@ fn judge_external_status_page_filter(
     }
 }
 
+mod optics;
+
 mod anomalies;
 mod infra_and_network;
 mod snmp_table_rows;

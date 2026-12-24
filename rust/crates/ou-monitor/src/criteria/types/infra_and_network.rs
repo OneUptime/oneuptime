@@ -1,3 +1,4 @@
+use super::optics::judge_optics;
 use super::snmp_value::{asked_in_words, asked_text, SnmpValue};
 use super::*;
 use ou_config::js;
@@ -384,21 +385,19 @@ pub fn normalize_snmp_oid(oid: &str) -> String {
     oid.trim().trim_start_matches('.').to_string()
 }
 
+/// Whether a port, or the optic in it, is one that a filter names: by its name or its alias,
+/// whatever the capitals and the blanks around them. Without a name, or with "*", every one is.
 pub(crate) fn interface_matches_scope(iface: &Value, scope: Option<&str>) -> bool {
     let Some(wanted) = scope.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
         return true;
     };
-    let name = iface
-        .get("name")
-        .or_else(|| iface.get("interfaceName"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let alias = iface
-        .get("alias")
-        .or_else(|| iface.get("interfaceAlias"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    name.eq_ignore_ascii_case(wanted) || alias.eq_ignore_ascii_case(wanted)
+    let wanted = wanted.to_lowercase();
+    let is_wanted = |field: &str, field_of_optic: &str| {
+        let name = iface.get(field).or_else(|| iface.get(field_of_optic));
+        name.and_then(Value::as_str)
+            .is_some_and(|name| name.trim().to_lowercase() == wanted)
+    };
+    is_wanted("name", "interfaceName") || is_wanted("alias", "interfaceAlias")
 }
 
 pub(super) fn interface_is_down(iface: &Value) -> Option<bool> {
@@ -587,7 +586,7 @@ pub(super) fn judge_network_device_filter(
         | extra_check_on::SNMP_TRANSCEIVER_WARNING
         | extra_check_on::SNMP_TRANSCEIVER_READING
         | extra_check_on::SNMP_TRANSCEIVER_RX_DROP => {
-            judge_snmp_transceiver_filter(snmp, filter, check_on, ft, threshold)
+            judge_optics(snmp, filter, check_on, ft, threshold)
         }
         extra_check_on::SNMP_TRAP_RECEIVED => {
             let trap = trap?;
@@ -776,199 +775,6 @@ fn judge_snmp_interface_filter(
                 .max_by(|a, b| a.1.total_cmp(&b.1))?;
             cmp_num(check_on, Some(worst.1), parse_float(threshold), ft)
                 .map(|res| format!("Interface {}: {res}", worst.0))
-        }
-        _ => None,
-    }
-}
-
-fn judge_snmp_transceiver_filter(
-    snmp: Option<&Value>,
-    filter: &Map<String, Value>,
-    check_on: &str,
-    ft: &str,
-    threshold: Option<&Value>,
-) -> Option<String> {
-    let opts = filter.get("snmpMonitorOptions");
-    let iface_scope = opts
-        .and_then(|o| o.get("interfaceName"))
-        .and_then(Value::as_str);
-    let transceivers = snmp
-        .and_then(|s| s.get("transceivers"))
-        .and_then(Value::as_array)?;
-    let in_scope: Vec<&Value> = transceivers
-        .iter()
-        .filter(|t| interface_matches_scope(t, iface_scope))
-        .collect();
-    if in_scope.is_empty() {
-        return None;
-    }
-    match check_on {
-        extra_check_on::SNMP_TRANSCEIVER_NOT_DETECTED => {
-            // Confirmed missing iff !isPresent && missingPolls >= 3 (`TRANSCEIVER_MISSING_CONFIRMATION_POLLS = 3`).
-            let missing: Vec<&str> = in_scope
-                .iter()
-                .filter(|t| {
-                    t.get("isPresent") == Some(&Value::Bool(false))
-                        && t.get("missingPolls").and_then(Value::as_u64).unwrap_or(0) >= 3
-                })
-                .map(|t| {
-                    t.get("interfaceName")
-                        .and_then(Value::as_str)
-                        .unwrap_or("transceiver")
-                })
-                .collect();
-            let any_missing = !missing.is_empty();
-            let msg = cmp_bool(check_on, Some(any_missing), ft)?;
-            if any_missing {
-                Some(format!("Transceiver {}: {msg}", missing.join(", ")))
-            } else {
-                Some(msg)
-            }
-        }
-        extra_check_on::SNMP_TRANSCEIVER_ALARM | extra_check_on::SNMP_TRANSCEIVER_WARNING => {
-            let judged: Vec<&Value> = in_scope
-                .into_iter()
-                .filter(|t| {
-                    let h = t.get("health").and_then(Value::as_str).unwrap_or("").trim();
-                    t.get("isPresent") != Some(&Value::Bool(false))
-                        && !h.is_empty()
-                        && !h.eq_ignore_ascii_case("portDisabled")
-                        && !h.eq_ignore_ascii_case("notJudged")
-                })
-                .collect();
-            if judged.is_empty() {
-                return None;
-            }
-            let tripped: Vec<&str> = judged
-                .iter()
-                .filter(|t| {
-                    let h = t.get("health").and_then(Value::as_str).unwrap_or("").trim();
-                    if check_on == extra_check_on::SNMP_TRANSCEIVER_ALARM {
-                        h.eq_ignore_ascii_case("alarm")
-                    } else {
-                        h.eq_ignore_ascii_case("alarm") || h.eq_ignore_ascii_case("warning")
-                    }
-                })
-                .map(|t| {
-                    t.get("interfaceName")
-                        .and_then(Value::as_str)
-                        .unwrap_or("transceiver")
-                })
-                .collect();
-            let any_tripped = !tripped.is_empty();
-            let msg = cmp_bool(check_on, Some(any_tripped), ft)?;
-            if any_tripped {
-                Some(format!("Transceiver {}: {msg}", tripped.join(", ")))
-            } else {
-                Some(msg)
-            }
-        }
-        extra_check_on::SNMP_TRANSCEIVER_READING => {
-            let kind = opts
-                .and_then(|o| o.get("transceiverReading"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?;
-            let mut vals: Vec<(&str, f64)> = Vec::new();
-            for t in &in_scope {
-                if t.get("isPresent") == Some(&Value::Bool(false))
-                    || t.get("health")
-                        .and_then(Value::as_str)
-                        .is_some_and(|h| h.trim().eq_ignore_ascii_case("portDisabled"))
-                {
-                    continue;
-                }
-                let iname = t
-                    .get("interfaceName")
-                    .and_then(Value::as_str)
-                    .unwrap_or("transceiver");
-                if let Some(readings) = t
-                    .get("measurements")
-                    .and_then(|m| m.get(kind))
-                    .and_then(|k| k.get("readings"))
-                    .and_then(Value::as_array)
-                {
-                    for r in readings {
-                        if let Some(v) = r.get("value").and_then(Value::as_f64) {
-                            if v.is_finite() {
-                                vals.push((iname, v));
-                            }
-                        }
-                    }
-                }
-            }
-            if vals.is_empty() {
-                return None;
-            }
-            let pick_min = matches!(
-                ft,
-                filter_type::LESS_THAN | filter_type::LESS_THAN_OR_EQUAL_TO
-            );
-            let chosen = if pick_min {
-                vals.into_iter().min_by(|a, b| a.1.total_cmp(&b.1))?
-            } else {
-                vals.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?
-            };
-            cmp_num(check_on, Some(chosen.1), parse_float(threshold), ft)
-                .map(|res| format!("Transceiver {} ({kind}): {res}", chosen.0))
-        }
-        extra_check_on::SNMP_TRANSCEIVER_RX_DROP => {
-            let mut drops: Vec<(&str, f64)> = Vec::new();
-            for t in &in_scope {
-                if t.get("isPresent") == Some(&Value::Bool(false))
-                    || t.get("health")
-                        .and_then(Value::as_str)
-                        .is_some_and(|h| h.trim().eq_ignore_ascii_case("portDisabled"))
-                {
-                    continue;
-                }
-                let iname = t
-                    .get("interfaceName")
-                    .and_then(Value::as_str)
-                    .unwrap_or("transceiver");
-                let current_dbm = t
-                    .pointer("/measurements/rxPower/readings")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| {
-                        arr.iter()
-                            .filter_map(|r| r.get("value").and_then(Value::as_f64))
-                            .filter(|v| v.is_finite())
-                            .min_by(|a, b| a.total_cmp(b))
-                    });
-                // Canonical `TransceiverRxPowerHistory` object `{ firstDay, dailyAverageDbm, lastDaySamples }`
-                // excludes today's slot (the final element) from the baseline peak (`TransceiverHealthUtil.ts:525-565`).
-                // Legacy array shape `[{ date, avgDbm, sampleCount }]` is also accepted for backward compatibility.
-                let best_daily = match t.get("rxPowerHistory") {
-                    Some(Value::Object(obj)) => obj
-                        .get("dailyAverageDbm")
-                        .and_then(Value::as_array)
-                        .filter(|arr| arr.len() > 1)
-                        .and_then(|arr| {
-                            arr[..arr.len() - 1]
-                                .iter()
-                                .filter_map(Value::as_f64)
-                                .filter(|v| v.is_finite())
-                                .max_by(|a, b| a.total_cmp(b))
-                        }),
-                    Some(Value::Array(hist)) => hist
-                        .iter()
-                        .filter_map(|d| {
-                            d.get("avgDbm")
-                                .or_else(|| d.get("averageDbm"))
-                                .or_else(|| d.get("value"))
-                                .and_then(Value::as_f64)
-                                .filter(|v| v.is_finite())
-                        })
-                        .max_by(|a, b| a.total_cmp(b)),
-                    _ => None,
-                };
-                if let (Some(curr), Some(best)) = (current_dbm, best_daily) {
-                    drops.push((iname, best - curr));
-                }
-            }
-            let worst = drops.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-            cmp_num(check_on, Some(worst.1), parse_float(threshold), ft)
-                .map(|res| format!("Transceiver {}: {res}", worst.0))
         }
         _ => None,
     }
