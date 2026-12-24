@@ -309,7 +309,7 @@ Skanningen säger varför: "Innehållsskanning kräver anslutningens innehållsb
 :::
 
 :::details En kontroll säger att den inte kan avgöra
-Ett faktum som läsaren inte kunde läsa - en behörighet som rollen inte har, ett API som inte är påslaget - är okänt, aldrig gissat. Dess kontroll rapporterar att den inte kan avgöra, och ett problem som den öppnade förblir öppet: ingen får dra slutsatsen att ett problem är åtgärdat för att OneUptime inte kunde titta. Konfigurationsläsningens varningar säger vad den inte kunde läsa. Kör anslutningens kommando igen för att bevilja det som saknas.
+Ett faktum som läsaren inte kunde läsa - en behörighet som rollen inte har, ett API som inte är påslaget - är okänt, aldrig gissat. Dess kontroll rapporterar att den inte kan avgöra, och ett problem som den öppnade förblir öppet: ingen får dra slutsatsen att ett problem är åtgärdat för att OneUptime inte kunde titta. Konfigurationsläsningens varningar säger vad den inte kunde läsa, och det gör även problemets **Tidslinje**. Kör anslutningens kommando igen för att bevilja det som saknas.
 :::
 
 :::details Ett datalagers exponering visar Kan inte kontrolleras

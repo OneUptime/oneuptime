@@ -309,7 +309,7 @@ El escaneo dice por qué: «El escaneo de contenido necesita el permiso de conte
 :::
 
 :::details Una comprobación dice que no puede saberlo
-Un dato que el lector no pudo leer (un permiso que el rol no tiene, una API que no está activada) es desconocido, nunca supuesto. Su comprobación informa de que no puede saberlo, y un problema que abrió sigue abierto: nadie puede concluir que un problema está corregido porque OneUptime no pudo mirar. Las advertencias de la lectura de la configuración dicen qué no pudo leer. Vuelve a ejecutar el comando de la conexión para conceder lo que falta.
+Un dato que el lector no pudo leer (un permiso que el rol no tiene, una API que no está activada) es desconocido, nunca supuesto. Su comprobación informa de que no puede saberlo, y un problema que abrió sigue abierto: nadie puede concluir que un problema está corregido porque OneUptime no pudo mirar. Las advertencias de la lectura de la configuración dicen qué no pudo leer, y también la **Cronología** del problema. Vuelve a ejecutar el comando de la conexión para conceder lo que falta.
 :::
 
 :::details La exposición de un almacén indica No se puede comprobar

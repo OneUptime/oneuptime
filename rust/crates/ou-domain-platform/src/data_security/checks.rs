@@ -666,8 +666,12 @@ pub struct CheckInput<'a> {
     pub last_activity_at: Option<DateTime<Utc>>,
     /// How many identities can read it, when access was read.
     pub reader_count: Option<usize>,
+    /// Whether these are all of them: no part of who can reach it was left unread.
+    pub is_every_reader_known: bool,
     /// The identities not used in 90 days that can reach it, by name, when access was read.
     pub unused_reader_names: Option<Vec<String>>,
+    /// Whether it is known of each reader when it last used its access.
+    pub is_every_use_known: bool,
     /// A production store this one holds copies of.
     pub copied_from_production_store_name: Option<&'a str>,
     /// For telemetry: the confident data types no scrub rule covers.
@@ -680,6 +684,8 @@ pub struct CheckInput<'a> {
     pub is_ai_data: bool,
     /// The residency rules its region or replicas break.
     pub residency_violations: Vec<ResidencyViolation>,
+    /// Whether every region its data is in is known, or no residency rule asks.
+    pub is_every_region_known: bool,
     /// The password columns whose values are no password hashes.
     pub plaintext_password_fields: Vec<String>,
     /// The columns added lately whose names say they hold personal data; none when the store's
@@ -960,11 +966,7 @@ pub fn evaluate(check: &DataSecurityCheck, input: &CheckInput<'_>) -> CheckResul
             false,
             "Object-level access rules are allowed.",
         ),
-        "many-readers" => match input.reader_count {
-            None => CheckResult::Unknown,
-            Some(count) if count > 25 => fail(format!("{count} identities can read it.")),
-            Some(_) => CheckResult::Pass,
-        },
+        "many-readers" => many_readers(input),
         "unused-access" => unused_access(input),
         "secrets-stored" => secrets_stored(input),
         "card-security-codes-stored" => holds(
@@ -1026,7 +1028,8 @@ pub fn evaluate(check: &DataSecurityCheck, input: &CheckInput<'_>) -> CheckResul
             ["kind of secret is", "kinds of secret are"],
         ),
         "residency-violation" => match input.residency_violations.first() {
-            None => CheckResult::Pass,
+            None if input.is_every_region_known => CheckResult::Pass,
+            None => CheckResult::Unknown,
             Some(violation) => fail(format!(
                 "{} is outside what \"{}\" allows.",
                 violation.region, violation.rule_name
@@ -1049,9 +1052,12 @@ pub fn evaluate(check: &DataSecurityCheck, input: &CheckInput<'_>) -> CheckResul
     }
 }
 
+/// Fails when the list under `key` names somebody, cannot tell when nobody could read it, and
+/// does not apply when the store's kind has no such list.
 fn shared_with(posture: &Posture, key: &str) -> CheckResult {
     match posture.list(key) {
-        None => CheckResult::NotApplicable,
+        None if posture.fact(key) == Fact::Absent => CheckResult::NotApplicable,
+        None => CheckResult::Unknown,
         Some(names) if names.is_empty() => CheckResult::Pass,
         Some(names) => fail(format!("Shared with {}.", first(&names, 5))),
     }
@@ -1099,18 +1105,48 @@ fn no_backups(posture: &Posture) -> CheckResult {
     if enabled == Fact::Absent && retention == Fact::Absent {
         return CheckResult::NotApplicable;
     }
-    if posture.is_null("backupsEnabled") && posture.is_null("backupRetentionDays") {
+    // On, for nobody knows how long, or kept for days while nobody knows whether they are on.
+    if posture.is_null("backupsEnabled") || posture.is_null("backupRetentionDays") {
         return CheckResult::Unknown;
     }
     CheckResult::Pass
+}
+
+/// The most identities a store of Restricted data is read by.
+const MAX_READERS: usize = 25;
+
+/// How evidence names a number that is only what could be read: the few that are left when a part
+/// could not be read are never told as all of them.
+fn at_least(is_whole: bool) -> &'static str {
+    if is_whole {
+        ""
+    } else {
+        "At least "
+    }
+}
+
+fn many_readers(input: &CheckInput<'_>) -> CheckResult {
+    match input.reader_count {
+        Some(count) if count > MAX_READERS => fail(format!(
+            "{}{count} identities can read it.",
+            at_least(input.is_every_reader_known)
+        )),
+        Some(_) if input.is_every_reader_known => CheckResult::Pass,
+        _ => CheckResult::Unknown,
+    }
 }
 
 fn unused_access(input: &CheckInput<'_>) -> CheckResult {
     let Some(names) = &input.unused_reader_names else {
         return CheckResult::Unknown;
     };
+    let is_whole = input.is_every_reader_known && input.is_every_use_known;
     if names.is_empty() {
-        return CheckResult::Pass;
+        return if is_whole {
+            CheckResult::Pass
+        } else {
+            CheckResult::Unknown
+        };
     }
     let more = names.len().saturating_sub(MAX_UNUSED_NAMED);
     let rest = if more > 0 {
@@ -1119,7 +1155,8 @@ fn unused_access(input: &CheckInput<'_>) -> CheckResult {
         String::new()
     };
     fail(format!(
-        "{} {} not used in 90 days can reach it: {}{rest}.",
+        "{}{} {} not used in 90 days can reach it: {}{rest}.",
+        at_least(is_whole),
         names.len(),
         if names.len() == 1 {
             "identity"

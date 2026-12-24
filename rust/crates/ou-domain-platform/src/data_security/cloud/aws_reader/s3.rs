@@ -4,7 +4,8 @@ use super::*;
 use crate::data_security::access::{level, AccessEntry};
 use crate::data_security::cloud::aws_policy::is_account_id;
 use crate::data_security::cloud::{
-    fact_all_of, fact_any_of, fact_not, principal_type, set_fact, set_string_list, unique_sorted,
+    fact_all_of, fact_any_of, fact_not, found_or_unknown, note_read_in_part, principal_type,
+    set_fact, set_string_list, unique_sorted, COPIES_REGION_UNREAD,
 };
 use crate::data_security::discovery::CloudStoreRead;
 use crate::data_security::kinds::kind;
@@ -20,10 +21,18 @@ use std::collections::HashMap;
 // S3
 // ---------------------------------------------------------------------
 
+/// What a bucket's policy grants is named so.
+const BUCKET_POLICY: &str = "Bucket policy";
+/// What a bucket's access list grants is named so.
+const ACL: &str = "ACL";
+
 #[derive(Debug, Clone)]
 pub(super) struct BucketTarget {
     pub(super) name: String,
+    /// Where it is, or where to ask for it first.
     pub(super) region: String,
+    /// Whether AWS said that it is there.
+    pub(super) is_region_known: bool,
 }
 
 pub(super) enum BucketPart {
@@ -135,12 +144,18 @@ pub(super) async fn read_bucket_part(
             })
             .await;
 
+        // Any region says where a bucket is; the rest is answered where the bucket is.
+        let is_answered_there = subresource != "location";
         match res {
-            Ok(ans) => return Ok(BucketPart::Set(ans.text())),
+            Ok(ans) => {
+                bucket.is_region_known |= is_answered_there;
+                return Ok(BucketPart::Set(ans.text()));
+            }
             Err(err) => {
                 if let CallErr::Cloud(ref ce) = err {
                     let code = error_code(&ce.body);
                     if S3_NOT_SET_CODES.contains(&code.as_str()) {
+                        bucket.is_region_known |= is_answered_there;
                         return Ok(BucketPart::Unset);
                     }
                 }
@@ -148,6 +163,7 @@ pub(super) async fn read_bucket_part(
                     let moved = region_of_redirect(&err);
                     if !moved.is_empty() && moved != bucket.region {
                         bucket.region = moved;
+                        bucket.is_region_known = true;
                         continue;
                     }
                 }
@@ -192,11 +208,8 @@ pub(super) async fn list_buckets(
                 if !name.is_empty() {
                     buckets.push(BucketTarget {
                         name,
-                        region: if is_aws_region(&region) {
-                            region
-                        } else {
-                            String::new()
-                        },
+                        is_region_known: is_aws_region(&region),
+                        region,
                     });
                 }
             }
@@ -211,28 +224,30 @@ pub(super) async fn list_buckets(
     .await
 }
 
-pub(super) async fn locate_bucket(ctx: &AccountContext<'_>, name: &str) -> Result<String, CallErr> {
+/// Asks where a bucket is that the listing names no region of; the account's own region is where
+/// to ask first when AWS does not say.
+pub(super) async fn locate_bucket(
+    ctx: &AccountContext<'_>,
+    name: String,
+) -> Result<BucketTarget, CallErr> {
     let mut target = BucketTarget {
-        name: name.to_string(),
+        name,
         region: ctx.home_region.clone(),
+        is_region_known: false,
     };
     let part = read_bucket_part(ctx, &mut target, "location", "s3:GetBucketLocation").await?;
-    let BucketPart::Set(text) = part else {
-        return Ok(ctx.home_region.clone());
-    };
-    let constraint = xml_first(&text, "LocationConstraint");
-    if constraint.is_empty() {
-        return Ok("us-east-1".to_string());
+    if let BucketPart::Set(text) = part {
+        let region = match xml_first(&text, "LocationConstraint").as_str() {
+            "" => "us-east-1".to_string(),
+            "EU" => "eu-west-1".to_string(),
+            named => named.to_lowercase(),
+        };
+        if is_aws_region(&region) {
+            target.region = region;
+            target.is_region_known = true;
+        }
     }
-    if constraint == "EU" {
-        return Ok("eu-west-1".to_string());
-    }
-    let lowered = constraint.to_lowercase();
-    if is_aws_region(&lowered) {
-        Ok(lowered)
-    } else {
-        Ok(ctx.home_region.clone())
-    }
+    Ok(target)
 }
 
 pub(super) async fn read_account_public_access_block(
@@ -336,7 +351,7 @@ pub(super) fn analyze_acl(xml: &str) -> AclAnalysis {
                 );
             }
             analysis.entries.push(public_entry(
-                "ACL".to_string(),
+                ACL.to_string(),
                 access_level,
                 if everyone {
                     "AllUsers"
@@ -352,7 +367,7 @@ pub(super) fn analyze_acl(xml: &str) -> AclAnalysis {
                 principal_name: Some("S3 log delivery".to_string()),
                 principal_type: principal_type::SERVICE.to_string(),
                 access_level: access_level.to_string(),
-                granted_via: "ACL".to_string(),
+                granted_via: ACL.to_string(),
                 is_external: false,
                 is_public: false,
                 last_used_at: None,
@@ -378,7 +393,7 @@ pub(super) fn analyze_acl(xml: &str) -> AclAnalysis {
             principal_name: (!display_name.is_empty()).then_some(display_name),
             principal_type: principal_type::ACCOUNT.to_string(),
             access_level: access_level.to_string(),
-            granted_via: "ACL".to_string(),
+            granted_via: ACL.to_string(),
             is_external: true,
             is_public: false,
             last_used_at: None,
@@ -386,6 +401,32 @@ pub(super) fn analyze_acl(xml: &str) -> AclAnalysis {
         });
     }
     analysis
+}
+
+/// Whom outside the organization a bucket's policy and its ACL let in, and nobody only when both
+/// are known.
+fn shared_outside(
+    policy: Option<&PolicyAnalysis>,
+    acl: Option<&AclAnalysis>,
+    is_acl_off: bool,
+) -> Option<Vec<String>> {
+    let mut external = Vec::new();
+    if let Some(policy) = policy {
+        // The ACL names the owner: without it, a canonical user may be the owner itself.
+        let is_proven = |grant: &PolicyGrant| acl.is_some() || !grant.account_id.is_empty();
+        let grants: Vec<PolicyGrant> = policy
+            .grants
+            .iter()
+            .filter(|g| is_proven(g))
+            .cloned()
+            .collect();
+        external.extend(external_principals(&grants));
+    }
+    if let Some(acl) = acl.filter(|_| !is_acl_off) {
+        external.extend(acl.external.clone());
+    }
+    let is_whole = policy.is_some() && (acl.is_some() || is_acl_off);
+    found_or_unknown(unique_sorted(external), is_whole)
 }
 
 pub(super) fn is_aws_s3_managed_key(key: &str) -> bool {
@@ -422,13 +463,19 @@ pub(super) async fn read_bucket(
         kind::AWS_S3_BUCKET,
         bucket.name.clone(),
         format!("arn:{}:s3:::{}", ctx.partition, bucket.name),
-        Some(bucket.region.clone()),
+        bucket.is_region_known.then(|| bucket.region.clone()),
     );
 
     for &(subresource, action) in BUCKET_PARTS {
         if let Some(BucketPart::Unknown(unread, _)) = parts.get(subresource) {
             add_store_warning(&mut store, ctx.notes.describe(unread, action));
         }
+    }
+    if !bucket.is_region_known {
+        add_store_warning(
+            &mut store,
+            "Could not tell which region it is in.".to_string(),
+        );
     }
 
     let bucket_block = match parts.get("publicAccessBlock") {
@@ -550,21 +597,17 @@ pub(super) async fn read_bucket(
         );
     }
 
-    let mut external = Vec::new();
-    if let Some(ref p) = policy {
-        external.extend(external_principals(&p.grants));
+    let is_acl_off = owner_enforced == Some(true);
+    set_string_list(
+        &mut store.posture,
+        "sharedWithExternal",
+        shared_outside(policy.as_ref(), acl.as_ref(), is_acl_off),
+    );
+    if policy.is_none() {
+        store.unread_access.add(&[BUCKET_POLICY]);
     }
-    if owner_enforced != Some(true) {
-        if let Some(ref a) = acl {
-            external.extend(a.external.clone());
-        }
-    }
-    if policy.is_some() || !external.is_empty() {
-        set_string_list(
-            &mut store.posture,
-            "sharedWithExternal",
-            Some(unique_sorted(external)),
-        );
+    if acl.is_none() && !is_acl_off {
+        store.unread_access.add(&[ACL]);
     }
 
     if let Some(ref p) = policy {
@@ -575,16 +618,16 @@ pub(super) async fn read_bucket(
             {
                 continue;
             }
-            add_access(&mut store, grant_entry(grant, "Bucket policy"));
+            add_access(&mut store, grant_entry(grant, BUCKET_POLICY));
         }
     }
     if public_by_verdict && policy_public_read != Some(false) {
         add_access(
             &mut store,
-            public_entry("Bucket policy".to_string(), level::READ, "*"),
+            public_entry(BUCKET_POLICY.to_string(), level::READ, "*"),
         );
     }
-    if owner_enforced != Some(true) {
+    if !is_acl_off {
         if let Some(ref a) = acl {
             for entry in &a.entries {
                 if entry.is_public && acl_counts == Some(false) {
@@ -600,18 +643,19 @@ pub(super) async fn read_bucket(
         "encryptionInTransitEnforced",
         policy.as_ref().map(|p| p.secure_transport_denied),
     );
-    if let Some(ref p) = policy {
-        if !p.minimum_tls_version.is_empty() {
-            store.posture.insert(
-                "minimumTlsVersion".to_string(),
-                Value::String(p.minimum_tls_version.clone()),
-            );
-        }
+    let minimum_tls_version = match policy {
+        // It asks for none.
+        Some(ref p) if p.minimum_tls_version.is_empty() => None,
+        Some(ref p) => Some(Value::String(p.minimum_tls_version.clone())),
+        None => Some(Value::Null),
+    };
+    if let Some(version) = minimum_tls_version {
+        store
+            .posture
+            .insert("minimumTlsVersion".to_string(), version);
     }
 
     apply_bucket_storage_settings(&mut store, &bucket, &parts, regions_by_bucket);
-
-    store.region = Some(bucket.region);
     Ok(store)
 }
 
@@ -667,6 +711,7 @@ fn apply_bucket_storage_settings(
     match parts.get("replication") {
         Some(BucketPart::Set(text)) => {
             let mut regions = Vec::new();
+            let mut is_every_region_known = true;
             for rule in read_tags(text, "Rule") {
                 if xml_field(&rule, "Status") != "Enabled" {
                     continue;
@@ -677,10 +722,11 @@ fn apply_bucket_storage_settings(
                 } else {
                     dest.as_str()
                 };
-                if let Some(r) = regions_by_bucket.get(name) {
-                    if !r.is_empty() && r != &bucket.region {
-                        regions.push(r.clone());
-                    }
+                match regions_by_bucket.get(name) {
+                    Some(region) if *region == bucket.region => {}
+                    Some(region) => regions.push(region.clone()),
+                    // A bucket of another account, or one AWS did not say the region of.
+                    None => is_every_region_known = false,
                 }
             }
             set_string_list(
@@ -688,22 +734,22 @@ fn apply_bucket_storage_settings(
                 "replicationRegions",
                 Some(unique_sorted(regions)),
             );
+            if !is_every_region_known {
+                note_read_in_part(&mut store.posture, "replicationRegions");
+                add_store_warning(store, COPIES_REGION_UNREAD.to_string());
+            }
         }
         Some(BucketPart::Unset) => {
             set_string_list(&mut store.posture, "replicationRegions", Some(Vec::new()));
         }
-        _ => {}
+        _ => set_string_list(&mut store.posture, "replicationRegions", None),
     }
 
-    match parts.get("tagging") {
-        Some(BucketPart::Set(text)) => {
-            store.tags = read_xml_tag_set(text);
-        }
-        Some(BucketPart::Unset) => {
-            store.tags = Map::new();
-        }
-        _ => {}
-    }
+    store.tags = match parts.get("tagging") {
+        Some(BucketPart::Set(text)) => Some(read_xml_tag_set(text)),
+        Some(BucketPart::Unset) => Some(Map::new()),
+        _ => None,
+    };
 }
 
 pub(super) async fn read_s3(ctx: &AccountContext<'_>) -> Result<Vec<CloudStoreRead>, CallErr> {
@@ -721,19 +767,16 @@ pub(super) async fn read_s3(ctx: &AccountContext<'_>) -> Result<Vec<CloudStoreRe
 
     let mut buckets = Vec::with_capacity(raw_buckets.len());
     for bucket in raw_buckets {
-        if !bucket.region.is_empty() {
-            buckets.push(bucket);
+        buckets.push(if bucket.is_region_known {
+            bucket
         } else {
-            let region = locate_bucket(ctx, &bucket.name).await?;
-            buckets.push(BucketTarget {
-                name: bucket.name,
-                region,
-            });
-        }
+            locate_bucket(ctx, bucket.name).await?
+        });
     }
 
     let regions_by_bucket: HashMap<String, String> = buckets
         .iter()
+        .filter(|b| b.is_region_known)
         .map(|b| (b.name.clone(), b.region.clone()))
         .collect();
     let named: Vec<BucketTarget> = if ctx.regions_named {
