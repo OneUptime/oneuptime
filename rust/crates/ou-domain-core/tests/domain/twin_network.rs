@@ -596,7 +596,6 @@ impl TwinStore {
             .written()
             .and_then(|w| w.network.devices.get(&key(&device.id)).cloned())
         {
-            device.latency_ms = seeded.latency_ms;
             if device.status == "Unknown" && seeded.status != "Unknown" {
                 device.status = seeded.status;
             }
@@ -775,27 +774,6 @@ impl NetworkInventoryStore for TwinStore {
                 .await;
         };
         pg.delete_empty_network_sites(project_id, site_ids).await
-    }
-
-    async fn get_network_latency_matrix(&self, project_id: &str) -> Result<Value, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self.memory().get_network_latency_matrix(project_id).await;
-        };
-        let res = pg.get_network_latency_matrix(project_id).await?;
-        let has_pg_monitors = res
-            .get("monitors")
-            .and_then(Value::as_array)
-            .is_some_and(|m| !m.is_empty());
-        if has_pg_monitors {
-            return Ok(res);
-        }
-        // Fallback for route tests that seed NetworkDevice.latency_ms without MonitorProbe rows.
-        let devices = self.list_network_devices(project_id).await?;
-        let monitors: Vec<Value> = devices
-            .iter()
-            .map(|d| json!({ "id": d.id, "name": d.name, "latencyMs": d.latency_ms }))
-            .collect();
-        Ok(json!({ "monitors": monitors, "probes": [], "cells": [] }))
     }
 
     async fn list_controller_connection_names(

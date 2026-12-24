@@ -1010,19 +1010,6 @@ pub trait NetworkInventoryStore: Send + Sync {
         }
         Ok(deleted)
     }
-    /// Computes Node's probe-to-monitor latency matrix from `MonitorProbe.lastMonitoringLog` (`#14156`).
-    async fn get_network_latency_matrix(&self, project_id: &str) -> Result<Value, DomainError> {
-        let devices = self.list_network_devices(project_id).await?;
-        let monitors: Vec<Value> = devices
-            .iter()
-            .map(|d| json!({ "id": d.id, "name": d.name, "latencyMs": d.latency_ms }))
-            .collect();
-        Ok(json!({
-            "monitors": monitors,
-            "probes": [],
-            "cells": [],
-        }))
-    }
     /// Maps `NetworkControllerConnection._id` -> `name` for `project_id` (`#14157`).
     async fn list_controller_connection_names(
         &self,
