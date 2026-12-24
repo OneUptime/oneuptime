@@ -126,7 +126,7 @@ npm run upgrade
 
 | 升級 | 您需要做什麼 |
 | --- | --- |
-| [17 → 18](#從-oneuptime-17-18-升級) | 讓為您網路內的應用程式執行合成監測器的探測器能夠存取私有位址。修改表示地址未經驗證的 OpenID Connect 提供者。為寫入運行手冊、程式碼儲存庫、Runner 或專案機密的 API 金鑰、Terraform 設定和工作流程授予這些寫入現在所需的權限。 |
+| [17 → 18](#從-oneuptime-17-18-升級) | 讓為您網路內的應用程式執行合成監測器的探測器能夠存取私有位址。修改表示地址未經驗證的 OpenID Connect 提供者。為寫入運行手冊、程式碼儲存庫、Runner 或專案機密的 API 金鑰、Terraform 設定和工作流程授予這些寫入現在所需的權限。從 18.8.0 起：在檢查合成監測器的自有探測器旁啟動一個 browser runner，確認您的 connection pooler 會保留 prepared statement，變更 Kubernetes 備份用來回報的指令，並依新名稱放行您的探測器。 |
 | [16 → 17](#從-oneuptime-16-17-升級) | 在 API 指令碼中，用移動請求來移動一列，而不是寫入它的 `order`；要在清單中間新增一列，先建立它，再移動它。Terraform 和 OpenTofu 無需任何變更。 |
 | [15 → 16](#從-oneuptime-15-16-升級) | 將 Terraform 提供者與伺服器一起升級，並從 API 讀取中移除 16 不再提供的 SCIM Bearer 權杖、Webhook 地址和 SNMP 憑證。更新您的 Runner。盡快替換每台 15 的伺服器，並且只在一天之內回復版本。 |
 | [14 → 15](#從-oneuptime-14-15-升級) | 如果您在管理員儀表板上查看主 API 金鑰，請先複製它。將 Terraform 提供者與伺服器一起升級，並從 API 讀取中移除 15 不再提供的憑證。位於代理伺服器之後時，讓代理伺服器能夠連線到您的身分提供者、行事曆、MCP 伺服器和備份儲存空間。檢查接收純文字的傳入請求監測器。盡快替換每台 14 的伺服器。 |
@@ -319,6 +319,8 @@ helm rollback my-oneuptime
 - **切換前最後一分鐘內的事件**，可能在宣告後最多 6 分鐘才呼叫待命人員。
 - **依排程執行的工作流程可能執行兩次**：在 Kubernetes 上，兩個版本的 Pod 同時執行的那一分鐘裡會發生這種情況。
 - **升級以來建立或變更的工作流程排程**，如果較舊的版本把佇列放在獨立的 Valkey 中（`VALKEY_QUEUE_HOST`），最多可能晚一小時開始。要讓它準時開始，請在回到舊版本之前刪除該 Valkey 中的鍵 `queue:schedules-reconciled:*`。
+- **正在進行的運行手冊執行**不會有任何程序接手，每一個都會在其步驟的時間用完後以失敗結束。請在回復之前讓它們結束，或手動重新執行這些運行手冊。**運行手冊 → 執行次數** 會列出它們。
+- **ClickHouse 尚未接收的遙測資料**在 Docker Compose 中會留在 `telemetry-wal` 磁碟區裡，而舊版本不讀取這個磁碟區。請在 ClickHouse 有回應時回復：這樣應用程式會在幾秒內寫入它所保存的內容。仍留在磁碟區中的內容會在您再次升級後寫入。
 
 #### 升級前建立的備份
 
@@ -405,6 +407,8 @@ OneUptime 18 可以監控 XCP-ng：在 Xen Orchestra 旁執行的代理程式會
    ```
 
    Three things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block is not read in these settings: write it anew, with `openssl x509 -in old.pem -out new.pem`. A certificate for `localhost` is not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address: make one that names the address, with `IP:10.0.0.5` in place of `DNS:db.example.com` above. And a CA that may sign only for certain names (`nameConstraints`) is held to them whatever way the certificate names the datastore: make one that may sign for it.
+7. **如果您的 Kubernetes 備份會把結果告訴 OneUptime，請在升級後立即變更它們所用的指令。** 從 18.8.0 起，映像檔中沒有 Node.js。在您的備份工作中，把 `node scripts/backup-check-in.js` 改為 `oneuptime backup-check-in`，後面的內容保持不變。在 Velero 的 hook 中，把 `node` 和 `/usr/src/app/scripts/backup-check-in.js` 改為 `/usr/local/bin/oneuptime` 和 `backup-check-in`。在變更之前，即使備份已經完成，備份工作也會失敗，記錄中會出現 `exec: "node": executable file not found in $PATH`。Velero 不會提示任何內容，7 天後 **伺服器初始設定** 會把您的備份顯示為過期。Chart 對 CloudNativePG 備份的回報無需變更。請參閱 [告訴 OneUptime 你的備份狀況](/docs/installation/kubernetes#告訴-oneuptime-你的備份狀況)。
+8. **如果防火牆或機器人過濾器依名稱放行您的探測器，請在升級前放行新名稱。** 從 18.8.0 起，網站監測器和 API 監測器的檢查攜帶的 `User-Agent` 是 `OneUptime-Probe/<version>`，例如 `OneUptime-Probe/18.8.0`。在 18.7 及之前，它是 `axios/<version>`。只認得舊名稱的規則會在探測器更新後立即拒絕這些檢查，即使網站正常運作，監測器也會變為離線。設定了自己的 `User-Agent` 標頭的 API 監測器會繼續傳送該標頭。
 
 ### 18 中的其他變更
 

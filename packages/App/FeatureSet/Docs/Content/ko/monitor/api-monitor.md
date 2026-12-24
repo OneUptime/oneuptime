@@ -35,7 +35,7 @@ sequenceDiagram
 ## 시작하기 전에
 
 - **모니터를 만들 수 있는 역할**: 프로젝트 소유자, 프로젝트 관리자, 프로젝트 구성원, 모니터 관리자 또는 모니터 구성원, 또는 Create Monitor 권한이 있는 사용자 지정 역할.
-- **API에 연결할 수 있는 프로브.** 모든 새 모니터에는 프로젝트의 기본 프로브가 선택됩니다. API 앞에 방화벽이 있으면 [OneUptime Cloud의 프로브 IP 주소](/docs/configuration/ip-addresses)를 허용합니다. 프라이빗 네트워크의 API에는 그 네트워크 안에서 실행되고 프라이빗 주소에 연결하도록 허용된 [사용자 지정 프로브](/docs/probe/custom-probe)가 필요합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참고하세요.
+- **API에 연결할 수 있는 프로브.** 모든 새 모니터에는 프로젝트의 기본 프로브가 선택됩니다. API 앞에 방화벽이 있으면 [OneUptime Cloud의 프로브 IP 주소](/docs/configuration/ip-addresses)를 허용합니다. 모니터가 자체 값을 설정하지 않는 한 검사는 `User-Agent`로 `OneUptime-Probe/<version>`을 보내므로, 봇 필터가 `OneUptime-Probe`라는 이름으로 통과시킬 수 있습니다. 이 이름은 어떤 클라이언트든 보낼 수 있으니, 주소를 아는 곳에서는 주소를 기준으로 하세요. 프라이빗 네트워크의 API에는 그 네트워크 안에서 실행되고 프라이빗 주소에 연결하도록 허용된 [사용자 지정 프로브](/docs/probe/custom-probe)가 필요합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참고하세요.
 - **모니터 시크릿으로 저장한 자격 증명.** API에 키나 토큰이 필요하면 먼저 [모니터 시크릿](/docs/monitor/monitor-secrets)으로 저장해, 모니터가 그것에 대한 참조만 갖게 합니다.
 
 ## API 모니터 만들기
@@ -232,7 +232,7 @@ OneUptime이 이 기본값을 바꾸기 전에 만든 모니터는 만들 때의
 ## 문제 해결
 
 :::details API는 내 요청에 응답하는데 모니터는 오프라인임
-프로브가 여러분과 다른 응답을 받았습니다. 인시던트의 근본 원인과 모니터의 **모니터링 로그**에 프로브가 본 내용이 표시됩니다. 프로브가 API가 기대하는 것을 보내는지 확인하세요: 메서드, `Authorization` 헤더, 본문. API 앞의 방화벽이나 속도 제한기가 프로브를 차단할 수도 있습니다. [OneUptime Cloud의 프로브 IP 주소](/docs/configuration/ip-addresses)를 허용하세요.
+프로브가 여러분과 다른 응답을 받았습니다. 인시던트의 근본 원인과 모니터의 **모니터링 로그**에 프로브가 본 내용이 표시됩니다. 프로브가 API가 기대하는 것을 보내는지 확인하세요: 메서드, `Authorization` 헤더, 본문. API 앞의 방화벽이나 속도 제한기가 프로브를 차단할 수도 있습니다. [OneUptime Cloud의 프로브 IP 주소](/docs/configuration/ip-addresses)를 허용하세요. 봇 필터는 검사가 보내는 `User-Agent`인 `OneUptime-Probe/<version>`으로 통과시킬 수도 있습니다.
 :::
 
 :::details 모니터가 `{{monitorSecrets.NAME}}`을 글자 그대로 보냄

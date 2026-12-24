@@ -659,6 +659,12 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
         },
     )
     .await;
+    if let Some(notice) = ou_app::changed_command_notice(pool).await {
+        tracing::warn!(
+            operator_notice = true,
+            "{notice} The Helm chart's own report of CloudNativePG's backups needs no change."
+        );
+    }
     recorder.finish_job().await;
 
     Ok(json!({

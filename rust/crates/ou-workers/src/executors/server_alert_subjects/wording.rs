@@ -9,6 +9,7 @@ use crate::executors::finding_alerts::{
 use crate::executors::server_sending_states::ServerChannelState;
 use chrono::{DateTime, Duration, Utc};
 use ou_admin::custom_channels::CustomChannelFact;
+use ou_admin::health_catalogue::catalogue;
 use ou_admin::own_work::GlobalRunner;
 use ou_admin::probe_work_refusals::{refused_probe_count, refusing_since, ProbeWorkRefusals};
 use ou_admin::server_setup_backups::{
@@ -365,7 +366,8 @@ pub struct BackupsSignal {
     /// Out of date: no backup for longer than [`BACKUP_STALE_AFTER_DAYS`],
     /// or scheduled backups that stopped ([`Self::schedule_stop`]).
     pub is_stale: bool,
-    /// Why the last backup failed, in OneUptime's own words.
+    /// Why the last backup failed, in OneUptime's own words, or the command the backups of a
+    /// Kubernetes install need since 18.8.0, when they said nothing since (#18753).
     pub reason: Option<String>,
     /// When the last backup the step read finished.
     pub last_backup_at: Option<DateTime<Utc>>,
@@ -402,6 +404,11 @@ pub fn backups_signal(facts: &BackupFacts, now: DateTime<Utc>) -> Option<Backups
         BackupsStatus::Stale => Some(BackupsSignal {
             is_failing: true,
             is_stale: true,
+            reason: check.is_command_changed.then(|| {
+                catalogue()
+                    .word("setupKubernetesBackups.commandChanged")
+                    .to_string()
+            }),
             schedule_stop: check.schedule_stop,
             ..signal
         }),
@@ -521,7 +528,14 @@ pub(super) fn backups_text(
             format!("{said} {BACKUPS_SEE_WHY}"),
         );
     }
-    if stale.is_some() {
+    if let Some(stale) = stale {
+        // They may well run: the server is only told nothing of them.
+        if let (Some(what_to_change), Some(ago)) = (&stale.reason, &ago) {
+            return (
+                format!("Backups of {server} stopped reporting"),
+                format!("OneUptime has heard of no backup of {server} for {ago}. {what_to_change} {BACKUPS_SEE_WHY}"),
+            );
+        }
         let body = match &ago {
             Some(ago) => format!(
                 "Nothing has backed up {server} for {ago}: its last backup is more than {BACKUP_STALE_AFTER_DAYS} days old. {BACKUPS_SEE_WHY}"

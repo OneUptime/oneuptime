@@ -126,7 +126,7 @@ npm run upgrade
 
 | アップグレード | 必要な作業 |
 | --- | --- |
-| [17 → 18](#oneuptime-17-18-へのアップグレード) | ネットワーク内のアプリの合成モニターを実行するプローブが、プライベートアドレスに到達できるようにします。メールアドレスが確認されていないと言う OpenID Connect プロバイダーを変更します。Runbook、コードリポジトリ、Runner、プロジェクトのシークレットに書き込む API キー、Terraform の構成、ワークフローに、今後それらの書き込みに必要な権限を付与します。 |
+| [17 → 18](#oneuptime-17-18-へのアップグレード) | ネットワーク内のアプリの合成モニターを実行するプローブが、プライベートアドレスに到達できるようにします。メールアドレスが確認されていないと言う OpenID Connect プロバイダーを変更します。Runbook、コードリポジトリ、Runner、プロジェクトのシークレットに書き込む API キー、Terraform の構成、ワークフローに、今後それらの書き込みに必要な権限を付与します。18.8.0 以降は、合成モニターをチェックする自前のプローブの横で browser runner を起動し、自前の connection pooler が prepared statement を保持することを確かめ、Kubernetes のバックアップが報告に使うコマンドを変更し、プローブを新しい名前で通します。 |
 | [16 → 17](#oneuptime-16-17-へのアップグレード) | API スクリプトでは、行を移動するときは `order` を書き込まずに移動リクエストを使い、リストの途中に行を追加するときは、行を作成してから移動します。Terraform と OpenTofu は変更不要です。 |
 | [15 → 16](#oneuptime-15-16-へのアップグレード) | Terraform プロバイダーをサーバーと一緒にアップグレードし、16 が返さなくなった SCIM ベアラートークン、Webhook のアドレス、SNMP の認証情報を API の読み取りから外します。Runner を更新します。15 のサーバーはすべて早めに置き換え、ロールバックは 1 日以内に限ります。 |
 | [14 → 15](#oneuptime-14-15-へのアップグレード) | 管理者ダッシュボードでマスター API キーを確認している場合は、先にコピーします。Terraform プロバイダーをサーバーと一緒にアップグレードし、15 が返さなくなった認証情報を API の読み取りから外します。プロキシの背後では、プロキシが ID プロバイダー、カレンダー、MCP サーバー、バックアップストレージに到達できるようにします。プレーンテキストを受け取る受信リクエスト モニターを確認します。14 のサーバーはすべて早めに置き換えます。 |
@@ -319,6 +319,8 @@ CloudNativePG では、`helm.sh/resource-policy: keep` によって、チャー�
 - **切り替え直前の 1 分間のインシデント**は、宣言されてから最大 6 分後にオンコールの担当者を呼び出すことがあります。
 - **スケジュールされたワークフローが 2 回実行される**ことがあります。Kubernetes で、両方のリリースの Pod が動いている 1 分間に起こります。
 - **アップグレード以降に作成または変更したワークフローのスケジュール**は、古いリリースがキューを専用の Valkey に置いている場合（`VALKEY_QUEUE_HOST`）、最大 1 時間遅れて始まることがあります。時間どおりに始めるには、戻す前にその Valkey のキー `queue:schedules-reconciled:*` を削除してください。
+- **実行中の Runbook** は、どこにも引き継がれず、それぞれのステップの時間が過ぎると失敗として終わります。戻す前に終わらせるか、それらの Runbook を手動でもう一度実行してください。**Runbook → 実行** に一覧があります。
+- **ClickHouse がまだ受け取っていなかったテレメトリー**は、Docker Compose では `telemetry-wal` ボリュームに残りますが、古いリリースはこれを読みません。ClickHouse が応答している間に戻してください。その場合、アプリは保持しているものを数秒以内に書き込みます。ボリュームにまだ残っているものは、もう一度アップグレードしたときに書き込まれます。
 
 #### アップグレードの前に取るバックアップ
 
@@ -405,6 +407,8 @@ OneUptime 18 は XCP-ng を監視します。Xen Orchestra の隣で動くエー
    ```
 
    Three things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block is not read in these settings: write it anew, with `openssl x509 -in old.pem -out new.pem`. A certificate for `localhost` is not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address: make one that names the address, with `IP:10.0.0.5` in place of `DNS:db.example.com` above. And a CA that may sign only for certain names (`nameConstraints`) is held to them whatever way the certificate names the datastore: make one that may sign for it.
+7. **Kubernetes のバックアップが結果を OneUptime に知らせている場合は、アップグレードの直後にそのコマンドを変更してください。** 18.8.0 以降、イメージに Node.js は含まれません。バックアップのジョブで `node scripts/backup-check-in.js` を `oneuptime backup-check-in` に変更し、その後に続く部分はそのままにします。Velero のフックでは、`node` と `/usr/src/app/scripts/backup-check-in.js` を `/usr/local/bin/oneuptime` と `backup-check-in` に変更します。変更するまでは、バックアップが作成されていてもジョブは失敗し、ログに `exec: "node": executable file not found in $PATH` と出ます。Velero は何も知らせず、7 日後に **サーバーの設定** がバックアップを古いものとして表示します。CloudNativePG のバックアップについてチャートが行う報告は、変更する必要がありません。[バックアップを OneUptime に知らせる](/docs/installation/kubernetes#バックアップを-oneuptime-に知らせる) を参照してください。
+8. **ファイアウォールやボットフィルターがプローブを名前で通している場合は、アップグレードの前に新しい名前を通してください。** 18.8.0 以降、ウェブサイトモニターと API モニターのチェックは、`User-Agent` として `OneUptime-Probe/<version>` を送ります。たとえば `OneUptime-Probe/18.8.0` です。18.7 までは `axios/<version>` でした。古い名前しか知らないルールは、プローブが更新されるとすぐにチェックを拒否し、ウェブサイトが動いていてもモニターはオフラインになります。独自の `User-Agent` ヘッダーを設定している API モニターは、引き続きそれを送ります。
 
 ### 18 のその他の変更
 

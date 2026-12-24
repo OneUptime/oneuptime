@@ -37,7 +37,7 @@ Una sonda que ha perdido su propia conexión de red no informa de ningún result
 ## Antes de empezar
 
 - **Un rol que pueda crear monitores**: Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de monitores o Miembro de monitores, o un rol personalizado con el permiso Create Monitor.
-- **Una sonda que pueda llegar al sitio.** Las sondas predeterminadas de su proyecto se eligen para cada monitor nuevo. Si un cortafuegos protege el sitio, permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses). Un sitio en una red privada necesita una [sonda personalizada](/docs/probe/custom-probe) dentro de esa red, con permiso para llegar a direcciones privadas: consulte [Acceso a red privada](/docs/self-hosted/private-network-access).
+- **Una sonda que pueda llegar al sitio.** Las sondas predeterminadas de su proyecto se eligen para cada monitor nuevo. Si un cortafuegos protege el sitio, permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses). Las comprobaciones llevan el `User-Agent` `OneUptime-Probe/<version>`, así que un filtro de bots puede dejarlas pasar por el nombre `OneUptime-Probe`. Cualquier cliente puede enviar ese nombre, así que guíate por las direcciones donde las conozcas. Un sitio en una red privada necesita una [sonda personalizada](/docs/probe/custom-probe) dentro de esa red, con permiso para llegar a direcciones privadas: consulte [Acceso a red privada](/docs/self-hosted/private-network-access).
 
 ## Crear un monitor de sitio web
 
@@ -219,7 +219,7 @@ Para superar un reinicio, active **Evaluar estos criterios durante un periodo de
 :::details El monitor está sin conexión, pero el sitio carga en mi navegador
 La sonda recibió una respuesta distinta a la de su navegador. La causa raíz del incidente, y **Registros de monitoreo** en el monitor, muestran lo que vio la sonda. Causas habituales:
 
-- Un cortafuegos o un filtro de bots bloquea las sondas. Permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses).
+- Un cortafuegos o un filtro de bots bloquea las sondas. Permita las [direcciones IP de las sondas de OneUptime Cloud](/docs/configuration/ip-addresses). Un filtro de bots también puede dejar pasar las comprobaciones por el `User-Agent` que llevan, `OneUptime-Probe/<version>`.
 - El sitio solo es accesible en su red. Use una [sonda personalizada](/docs/probe/custom-probe) dentro de ella.
 - El certificado es autofirmado o de una autoridad privada. Active **Permitir certificados autofirmados**, o vigile el certificado por separado con un [monitor de certificado SSL](/docs/monitor/ssl-certificate-monitor).
 :::

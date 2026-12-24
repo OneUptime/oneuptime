@@ -29,7 +29,9 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   Change an OpenID Connect provider that says addresses are not verified.
   Give the API keys, Terraform configurations and workflows that write
   runbooks, code repositories, Runners or the project's secrets the
-  permissions these take now.
+  permissions these take now. From 18.8.0, change the command with which
+  your backup jobs and Velero's hook report to OneUptime. See the notes
+  after 18.7.0 below.
 - **[16 → 17](https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-16-17)** —
   Nothing in your values. API scripts move a row with its move request
   instead of writing its `order`, and add one in the middle of a list by
@@ -75,6 +77,17 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.7.0)** — **Backups report to OneUptime with another
+  command.** The image has no Node.js any more. If your backup jobs tell
+  OneUptime how a backup went, change `node scripts/backup-check-in.js` to
+  `oneuptime backup-check-in` in them right after the upgrade. What follows it
+  stays as it is. In Velero's hook, change `node` and
+  `/usr/src/app/scripts/backup-check-in.js` to `/usr/local/bin/oneuptime` and
+  `backup-check-in`. Until then such a job fails, though the backup was made,
+  with `exec: "node": executable file not found in $PATH` in its log, Velero
+  says nothing, and after 7 days the Backups item calls your backups out of
+  date. The chart's own report of CloudNativePG's backups needs nothing. See
+  [Tell OneUptime about your backups](https://oneuptime.com/docs/installation/kubernetes#tell-oneuptime-about-your-backups).
 - **Unreleased (after 18.7.0)** — **Website and API monitors name themselves
   `OneUptime-Probe`.** Their requests carry the `User-Agent`
   `OneUptime-Probe/<version>`, such as `OneUptime-Probe/18.8.0`, where they
