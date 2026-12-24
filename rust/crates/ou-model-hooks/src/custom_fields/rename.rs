@@ -1,11 +1,10 @@
 //! A renamed custom field takes along what is known by its name.
 
-use super::{saved_views, CustomFieldKind, MONITOR_FIELDS};
+use super::{id_in, name_of, saved_views, CustomFieldKind, MONITOR_FIELDS};
 use crate::wave4_defaults_and_checks::rename_copied_monitor_field;
 use async_trait::async_trait;
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{DbError, PgRow};
-use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
@@ -37,7 +36,7 @@ impl WritesWithRecord for Rename {
         after: &PgRow,
     ) -> Result<(), DbError> {
         let (Some(project_id), Some(from), Some(to)) =
-            (project_of(after), name_of(before), name_of(after))
+            (id_in(after, "projectId"), name_of(before), name_of(after))
         else {
             return Ok(());
         };
@@ -70,17 +69,6 @@ impl Rename {
         }
         saved_views::rename_field(connection, self.0.lists, renamed).await
     }
-}
-
-/// The project of a field.
-fn project_of(field: &PgRow) -> Option<Uuid> {
-    Uuid::parse_str(field.get("projectId")?.as_str()?).ok()
-}
-
-/// The name a field has, if it has one.
-fn name_of(field: &PgRow) -> Option<&str> {
-    let name = field.get("name").and_then(Value::as_str)?;
-    (!name.trim().is_empty()).then_some(name)
 }
 
 /// Moves the field's value to its new name in every row of `table`, deleted ones too. What a row
