@@ -109,6 +109,27 @@ pub fn find_openstack_endpoint(
     None
 }
 
+/// The regions that the catalog has `service` for at the address it has for `region_name`, by
+/// name, that one among them: one service that several regions share. None where the catalog has
+/// no such service for the region.
+pub fn get_openstack_regions_sharing_service(
+    catalog: &[OpenStackCatalogService],
+    service: OpenStackServiceType,
+    region_name: &str,
+    endpoint_interface: &str,
+) -> Vec<String> {
+    let address_of = |region: &str| {
+        find_openstack_endpoint(catalog, service, region, endpoint_interface)
+            .map(|url| to_openstack_service_base_url(service, &url))
+    };
+    let Some(address) = address_of(region_name) else {
+        return Vec::new();
+    };
+    let mut regions = get_openstack_catalog_regions(catalog);
+    regions.retain(|region| address_of(region).as_ref() == Some(&address));
+    regions
+}
+
 /// Normalizes a catalog service URL to the base URL expected by its collector
 /// (`toOpenStackServiceBaseUrl` in `OpenStackCatalog.ts`).
 pub fn to_openstack_service_base_url(service: OpenStackServiceType, catalog_url: &str) -> String {

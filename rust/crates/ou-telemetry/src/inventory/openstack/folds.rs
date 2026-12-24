@@ -988,7 +988,9 @@ impl CloudSnapshot {
         }
     }
 
-    /// `foldRated`: what CloudKitty rated a project's use at, over one period.
+    /// `foldRated`: what CloudKitty rated a project's use at, over one period. One that several
+    /// regions share names them (`regions`), and is kept for the region it was read for alone:
+    /// what an earlier reading kept for another of them goes away, so that it counts once.
     fn fold_rated(&mut self, point: &Point<'_, '_>) {
         let (Some(id), Some(period)) = (point.label("project_id"), point.label("period")) else {
             return;
@@ -997,10 +999,20 @@ impl CloudSnapshot {
             return;
         }
         let part = self.project(point, id);
+        let region = point.region.unwrap_or("");
+        let sharing = point.label("regions").unwrap_or("").split(',');
+        for other in sharing.map(crate::pipelines::trim_js) {
+            if !other.is_empty() && other != region {
+                part.facts.insert(format!("rated:{other}"), Value::Null);
+            }
+        }
         let rated = part
             .facts
-            .entry(format!("rated:{}", point.region.unwrap_or("")))
-            .or_insert_with(|| Value::Object(Map::new()));
+            .entry(format!("rated:{region}"))
+            .or_insert(Value::Null);
+        if rated.is_null() {
+            *rated = Value::Object(Map::new());
+        }
         if let Value::Object(rated) = rated {
             rated.insert(
                 period.to_string(),

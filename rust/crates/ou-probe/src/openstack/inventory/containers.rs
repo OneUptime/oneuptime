@@ -137,6 +137,8 @@ pub struct OpenStackDnsInventory {
 #[derive(Debug, Clone, Default)]
 pub struct OpenStackRatingInventory {
     pub rated: Option<Vec<RatingRowRecord>>,
+    /// The regions the catalog lists the CloudKitty that was asked for, by name.
+    pub regions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]

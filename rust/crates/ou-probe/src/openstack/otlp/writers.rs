@@ -793,11 +793,17 @@ pub(super) fn write_database(w: &mut SeriesWriter<'_, '_>, inv: &OpenStackDataba
     }
 }
 
+/// What CloudKitty rated. One that several regions share says so (`regions`), for OneUptime to
+/// count it once, whatever region it was read for before.
 pub(super) fn write_rating(w: &mut SeriesWriter<'_, '_>, inv: &OpenStackRatingInventory) {
+    let regions = inv.regions.join(",");
     for r in inv.rated.as_deref().unwrap_or(&[]) {
         let mut l = LabelList::new();
         l.push_str("project_id", &r.project_id);
         l.push_str("period", &r.period);
+        if inv.regions.len() > 1 {
+            l.push_str("regions", &regions);
+        }
         w.add("rated", &l, Some(r.rate));
     }
 }
