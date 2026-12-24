@@ -215,7 +215,7 @@ impl Fixture {
             .ok_or("the catalog has no get_setup_health")?;
         let arguments: Map<String, Value> = arguments.as_object().cloned().unwrap_or_default();
         self.backend
-            .execute_tool_reporting_status(&catalog, tool, &arguments, &self.signed_in())
+            .execute_tool_reporting_status(tool, &arguments, &self.signed_in())
             .await
             .map_err(|failure: McpToolFailure| {
                 format!("get_setup_health failed: {failure:?}").into()
@@ -391,7 +391,7 @@ async fn without_an_api_to_read_through_nothing_is_read_and_the_call_says_so() -
         ..ToolExecutionContext::default()
     };
     let failure = backend
-        .execute_tool_reporting_status(&catalog, tool, &Map::new(), &signed_in)
+        .execute_tool_reporting_status(tool, &Map::new(), &signed_in)
         .await
         .err()
         .ok_or("a backend without an API answered get_setup_health")?;
@@ -404,7 +404,7 @@ async fn without_an_api_to_read_through_nothing_is_read_and_the_call_says_so() -
     // Nor without a credential to read as, which is checked first (`validateCredential`).
     let anonymous = ToolExecutionContext::default();
     let failure = backend
-        .execute_tool_reporting_status(&catalog, tool, &Map::new(), &anonymous)
+        .execute_tool_reporting_status(tool, &Map::new(), &anonymous)
         .await
         .err()
         .ok_or("get_setup_health answered without a credential")?;
