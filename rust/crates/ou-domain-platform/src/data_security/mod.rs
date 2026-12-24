@@ -52,6 +52,7 @@ pub mod feed;
 pub mod field_suggestion_state;
 pub mod finding_verdict;
 pub mod fix_not_applied_notice;
+pub mod fix_pull_requests;
 pub mod fix_verification;
 pub mod flows;
 pub mod group_fix;
