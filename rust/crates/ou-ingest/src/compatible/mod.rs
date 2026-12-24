@@ -11,7 +11,7 @@ use crate::auth::{
     ingestion_disabled_ok_response, refused_key, shed_refusal_with_message, stamp_key_use,
     IngestSignal, TelemetryIngestSurface, TelemetryKeyPolicy, TelemetryState,
 };
-use crate::compatible_decoders::{decode_prometheus_remote_write, is_prometheus_v2_content_type};
+use crate::compatible_decoders::{decode_prometheus_remote_write, is_prometheus_v2};
 use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics,
     ingest_otlp_profiles, ingest_otlp_traces, kv_str, materialize_otlp_logs_to_json,
@@ -421,6 +421,22 @@ fn basic_key(headers: &HeaderMap) -> Option<String> {
 // 1. Prometheus Remote Write (`POST /prometheus/api/v1/write`)
 // ============================================================================
 
+/// The messages of remote write that are read, for a sender whose own is not.
+const PROMETHEUS_ACCEPT: HeaderValue = HeaderValue::from_static(
+    "application/x-protobuf;proto=prometheus.WriteRequest, application/x-protobuf;proto=io.prometheus.write.v2.Request",
+);
+
+/// A refusal of remote write. That of a message or a coding that is not read says which are, as
+/// version 2.0 asks.
+fn prometheus_refusal(mut refusal: Response) -> Response {
+    if refusal.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+        let headers = refusal.headers_mut();
+        headers.insert(header::ACCEPT, PROMETHEUS_ACCEPT);
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("snappy"));
+    }
+    refusal
+}
+
 async fn prometheus_remote_write(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
@@ -458,6 +474,16 @@ async fn prometheus_remote_write(
         return Ok(resp);
     }
 
+    let content_type = header_str(&headers, "content-type").unwrap_or("");
+    let Some(is_v2) = is_prometheus_v2(content_type) else {
+        let refusal = (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            "Unsupported remote write proto. Send prometheus.WriteRequest (remote write 1.0) or io.prometheus.write.v2.Request (2.0).",
+        );
+        return Ok(prometheus_refusal(refusal.into_response()));
+    };
+
     let encoding = header_str(&headers, "content-encoding")
         .unwrap_or("")
         .trim()
@@ -466,11 +492,11 @@ async fn prometheus_remote_write(
         // Prometheus Remote Write defaults to snappy unless raw protobuf is sent directly.
         read_snappy_or_raw_http(&body, LARGE_BODY_LIMIT).await?
     } else {
-        read_body_http(&headers, &body, LARGE_BODY_LIMIT, true).await?
+        read_body_http(&headers, &body, LARGE_BODY_LIMIT, true)
+            .await
+            .map_err(prometheus_refusal)?
     };
 
-    let content_type = header_str(&headers, "content-type").unwrap_or("");
-    let is_v2 = is_prometheus_v2_content_type(content_type);
     let write = decode_prometheus_remote_write(&proto_bytes, is_v2).map_err(|err| {
         let refusal = match err {
             WireCodecError::UnpackedTooLarge(err) => BodyRefusal::TooLarge(err),
@@ -529,17 +555,24 @@ async fn prometheus_remote_write(
     } else {
         StatusCode::NO_CONTENT.into_response()
     };
-    if let Ok(v) = HeaderValue::from_str(&write.samples_written.to_string()) {
-        resp.headers_mut()
-            .insert("x-prometheus-remote-write-written-samples", v);
-    }
-    if let Ok(v) = HeaderValue::from_str(&write.histograms_written.to_string()) {
-        resp.headers_mut()
-            .insert("x-prometheus-remote-write-written-histograms", v);
-    }
-    if let Ok(v) = HeaderValue::from_str(&write.exemplars_written.to_string()) {
-        resp.headers_mut()
-            .insert("x-prometheus-remote-write-written-exemplars", v);
+    // Without these, a sender of version 2.0 takes it that nothing was written.
+    if is_v2 {
+        for (name, written) in [
+            (
+                "x-prometheus-remote-write-samples-written",
+                write.samples_written,
+            ),
+            (
+                "x-prometheus-remote-write-histograms-written",
+                write.histograms_written,
+            ),
+            (
+                "x-prometheus-remote-write-exemplars-written",
+                write.exemplars_written,
+            ),
+        ] {
+            resp.headers_mut().insert(name, HeaderValue::from(written));
+        }
     }
     Ok(resp)
 }
