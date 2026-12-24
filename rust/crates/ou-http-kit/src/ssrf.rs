@@ -311,8 +311,13 @@ pub fn is_forbidden_hostname(hostname: &str) -> bool {
         || lower.ends_with(".google.internal")
         || lower == "instance-data"
         || lower == "instance-data.ec2.internal"
-        || lower == "host.docker.internal"
-        || lower == "gateway.docker.internal"
+        || is_docker_host(&lower)
+}
+
+/// Whether `hostname` is what Docker calls the machine that runs the containers.
+fn is_docker_host(hostname: &str) -> bool {
+    let lower = hostname.trim_end_matches('.').to_ascii_lowercase();
+    lower == "host.docker.internal" || lower == "gateway.docker.internal"
 }
 
 /// Returns `true` if `hostname` names a cluster-internal or single-label local
@@ -345,6 +350,10 @@ pub struct SsrfPolicy {
     pub allowlist: Vec<AllowlistEntry>,
     /// When `true`, suppresses DNS/block detail to avoid internal DNS oracle leaks.
     pub opaque_errors: bool,
+    /// Whether the machine that runs the containers may be reached by the names Docker gives it
+    /// (`host.docker.internal`) wherever a private address may be. Otherwise those names are
+    /// refused like `localhost`: so for a webhook, which any member of a project can write.
+    pub docker_host_is_private: bool,
 }
 
 impl Default for SsrfPolicy {
@@ -354,11 +363,39 @@ impl Default for SsrfPolicy {
             allow_private_networks: false,
             allowlist: Vec::new(),
             opaque_errors: false,
+            docker_host_is_private: false,
         }
     }
 }
 
 impl SsrfPolicy {
+    /// What may be reached of the servers that the people of an installation connect it to, such
+    /// as a data source, an LLM provider or a mail server (Node's `DataSourceEgressGuard`, as
+    /// [`crate::egress`]): also those of its own network, unless private addresses are blocked
+    /// for everyone (`should_block_private_addresses`). Then a refusal does not say either what
+    /// became of a name.
+    pub fn egress(block_private_addresses: bool) -> Self {
+        Self {
+            allow_private_networks: !block_private_addresses,
+            opaque_errors: block_private_addresses,
+            docker_host_is_private: true,
+            ..Self::default()
+        }
+    }
+
+    /// How far from the internet a host (brackets already stripped) is by its name alone.
+    pub fn tier_of_name(&self, bare_host: &str) -> AddressTier {
+        if self.docker_host_is_private && is_docker_host(bare_host) {
+            AddressTier::Private
+        } else if is_forbidden_hostname(bare_host) {
+            AddressTier::Forbidden
+        } else if is_private_hostname(bare_host) {
+            AddressTier::Private
+        } else {
+            AddressTier::Public
+        }
+    }
+
     /// Checks a bare hostname (brackets already stripped) against forbidden and
     /// private hostname rules before any DNS resolution occurs.
     pub fn validate_hostname(&self, bare_host: &str) -> Result<(), SsrfError> {
@@ -366,13 +403,15 @@ impl SsrfPolicy {
         if host_allowlisted {
             return Ok(());
         }
-        if is_forbidden_hostname(bare_host) {
-            return Err(self.blocked_err(format!("forbidden host '{bare_host}'")));
+        match self.tier_of_name(bare_host) {
+            AddressTier::Forbidden => {
+                Err(self.blocked_err(format!("forbidden host '{bare_host}'")))
+            }
+            AddressTier::Private if !self.allow_private_networks => {
+                Err(self.blocked_err(format!("private host '{bare_host}' is blocked")))
+            }
+            AddressTier::Private | AddressTier::Public => Ok(()),
         }
-        if !self.allow_private_networks && is_private_hostname(bare_host) {
-            return Err(self.blocked_err(format!("private host '{bare_host}' is blocked")));
-        }
-        Ok(())
     }
 
     /// Checks a bare hostname and resolved IPs against this policy (scheme already validated).
@@ -599,6 +638,57 @@ mod tests {
         assert_eq!(found.map(|at| at.ip()).collect::<Vec<_>>(), [approved]);
         for other in ["other.example.com", "localhost"] {
             assert!(direct.resolve(other.parse()?).await.is_err(), "{other}");
+        }
+        Ok(())
+    }
+
+    /// `#17558`: the docs give `host.docker.internal` for a server on the machine that runs the
+    /// containers. What an installation connects to is reached there as at any private address; a
+    /// webhook is not, whatever private networks it may reach.
+    #[test]
+    fn the_docker_host_is_a_private_name_to_what_an_installation_connects_to(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let own = SsrfPolicy::egress(false);
+        let blocked = SsrfPolicy {
+            opaque_errors: false,
+            ..SsrfPolicy::egress(true)
+        };
+        let webhooks = SsrfPolicy {
+            allow_private_networks: true,
+            ..SsrfPolicy::default()
+        };
+        // Where Docker Desktop has it, over IPv4 and IPv6, and Docker on Linux.
+        let found_at = ["192.168.65.254", "fdc4:f303:9324::254", "172.17.0.1"];
+        for name in [
+            "host.docker.internal",
+            "Host.Docker.Internal.",
+            "gateway.docker.internal",
+        ] {
+            let url = format!("http://{name}:11434/api/chat");
+            for address in found_at {
+                let address = [address.parse()?];
+                own.validate_url_and_ips(&url, &address)?;
+                assert!(webhooks.validate_url_and_ips(&url, &address).is_err());
+            }
+            assert_eq!(
+                webhooks.validate_hostname(name),
+                Err(SsrfError::Blocked(format!("forbidden host '{name}'")))
+            );
+            // Refused before it is looked up, as every private name is.
+            assert_eq!(
+                blocked.validate_hostname(name),
+                Err(SsrfError::Blocked(format!(
+                    "private host '{name}' is blocked"
+                )))
+            );
+            // A name that leads to this server itself, or to a cloud's metadata, is refused there.
+            for address in ["127.0.0.1", "::1", "169.254.169.254"] {
+                let address = [address.parse()?];
+                assert!(own.validate_url_and_ips(&url, &address).is_err());
+            }
+        }
+        for name in ["localhost", "metadata.google.internal"] {
+            assert_eq!(own.tier_of_name(name), AddressTier::Forbidden, "{name}");
         }
         Ok(())
     }

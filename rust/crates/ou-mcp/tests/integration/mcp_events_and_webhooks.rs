@@ -493,10 +493,9 @@ async fn outbound_webhook_delivery_signs_dedups_retries_and_blocks_ssrf_rebindin
     let project_id = format!("proj-wh-{}", Uuid::new_v4());
     let dynamic_dns = Arc::new(DynamicDns::new(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]));
     let loopback_policy = SsrfPolicy {
-        allowed_protocols: vec!["http".to_string(), "https".to_string()],
         allow_private_networks: true,
         allowlist: vec![AllowlistEntry::ExactHost("receiver.test".to_string())],
-        opaque_errors: false,
+        ..SsrfPolicy::default()
     };
 
     let mut broadcaster = McpEventBroadcaster::new()
@@ -1101,10 +1100,9 @@ async fn sse_and_webhook_deliveries_redact_truncated_pem_private_keys() -> TestR
 
     let dynamic_dns = Arc::new(DynamicDns::new(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]));
     let loopback_policy = SsrfPolicy {
-        allowed_protocols: vec!["http".to_string(), "https".to_string()],
         allow_private_networks: true,
         allowlist: vec![AllowlistEntry::ExactHost("receiver.test".to_string())],
-        opaque_errors: false,
+        ..SsrfPolicy::default()
     };
 
     let broadcaster = Arc::new(
@@ -1445,10 +1443,9 @@ async fn slow_webhook_does_not_head_of_line_block_fast_sibling_webhook() -> Test
 
     let port = addr.port();
     let ssrf = SsrfPolicy {
-        allowed_protocols: vec!["http".to_string(), "https".to_string()],
         allow_private_networks: true,
         allowlist: vec![AllowlistEntry::ExactHost("receiver.test".to_string())],
-        opaque_errors: false,
+        ..SsrfPolicy::default()
     };
     let dns = Arc::new(DynamicDns::new(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]));
     let broadcaster = McpEventBroadcaster::new()

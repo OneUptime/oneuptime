@@ -560,11 +560,7 @@ impl PgGovernanceStore {
         let mut warnings = Vec::new();
         let block_private =
             ou_config::should_block_private_addresses(env, is_billing_enabled, &mut warnings);
-        SsrfPolicy {
-            allow_private_networks: !block_private,
-            opaque_errors: block_private,
-            ..SsrfPolicy::default()
-        }
+        SsrfPolicy::egress(block_private)
     }
 
     /// Returns the effective [`SsrfPolicy`] for an audit log export:
@@ -573,12 +569,14 @@ impl PgGovernanceStore {
     ///   still blocking loopback, link-local, and metadata addresses. A refusal says why.
     /// - Project exports inherit the store's configured SSRF policy.
     pub fn audit_export_ssrf_policy(&self, is_instance_export: bool) -> SsrfPolicy {
-        let mut policy = self.ssrf_policy.read().clone();
-        if is_instance_export {
-            policy.allow_private_networks = true;
-            policy.opaque_errors = false;
+        let policy = self.ssrf_policy.read().clone();
+        if !is_instance_export {
+            return policy;
         }
-        policy
+        SsrfPolicy {
+            allowlist: policy.allowlist,
+            ..SsrfPolicy::egress(false)
+        }
     }
 
     /// Where an export goes, as its settings say, and as what this installation sends it.

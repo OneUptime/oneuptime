@@ -68,9 +68,8 @@ impl EgressPolicy {
     /// The same, as a policy of the HTTP clients, which [`addresses_allowed_by`] reads back.
     pub(crate) fn ssrf_policy(self) -> SsrfPolicy {
         SsrfPolicy {
-            allow_private_networks: !self.block_private_addresses,
             opaque_errors: !self.include_resolution_detail,
-            ..SsrfPolicy::default()
+            ..SsrfPolicy::egress(self.block_private_addresses)
         }
     }
 }
