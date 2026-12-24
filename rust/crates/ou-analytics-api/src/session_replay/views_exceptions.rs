@@ -296,13 +296,10 @@ pub(crate) async fn rum_replay_for_exception(
 
     let limit = read_limit(&body, MAX_FOR_EXCEPTION_LIMIT, MAX_FOR_EXCEPTION_LIMIT)?;
 
-    let no_sessions = || {
-        let answer = json!({ "sessions": [], "isApplicationScopeTruncated": false });
-        Ok((StatusCode::OK, Json(answer)).into_response())
-    };
     // An exception names no application, so the sessions are held to those the reader may list.
     let Some(listable) = reader.listable_applications(&state).await? else {
-        return no_sessions();
+        let answer = json!({ "sessions": [], "isApplicationScopeTruncated": false });
+        return Ok((StatusCode::OK, Json(answer)).into_response());
     };
 
     let fingerprints = resolve_exception_group_fingerprints(
@@ -313,48 +310,8 @@ pub(crate) async fn rum_replay_for_exception(
     )
     .await;
 
-    // Look up sessionIds from ExceptionItemV3 side-index matching this exception + entity.
-    let mut inst_stmt = Statement::from_sql("SELECT DISTINCT sessionId FROM ");
-    inst_stmt.push_identifier(state.client.database());
-    inst_stmt.push_sql(".ExceptionItemV3 WHERE projectId = ");
-    inst_stmt.push_param(ChParamType::String, project_id.to_string());
-    inst_stmt.push_sql(" AND fingerprint IN ");
-    inst_stmt.push_param(ChParamType::ArrayString, to_array_text(&fingerprints));
-    inst_stmt.push_sql(" AND sessionId != '' AND time >= ");
-    inst_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    inst_stmt.push_sql(" AND time <= ");
-    inst_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-    inst_stmt.push_sql(" AND retentionDate >= now()");
-    if let Some(ref eid) = primary_entity_id {
-        inst_stmt.push_sql(" AND primaryEntityId = ");
-        inst_stmt.push_param(ChParamType::String, eid.clone());
-    }
-    if let Some(ref sid) = pinned_session_id {
-        inst_stmt.push_sql(" AND sessionId = ");
-        inst_stmt.push_param(ChParamType::String, sid.clone());
-    }
-    inst_stmt.push_sql(" LIMIT 200");
-
-    let instance_session_ids: Vec<String> = state
-        .client
-        .query_statement_json_values(&inst_stmt, &QuerySettings::interactive())
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|r| {
-            r.get("sessionId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        })
-        .collect();
-
     let is_scoped_rum = primary_entity_type.as_deref() == Some("RealUserMonitor");
     let is_scoped_non_rum = primary_entity_id.is_some() && !is_scoped_rum;
-
-    if is_scoped_non_rum && instance_session_ids.is_empty() {
-        return no_sessions();
-    }
 
     let requested_rum_app = if is_scoped_rum {
         primary_entity_id.as_ref().map(|id| vec![id.clone()])
@@ -398,26 +355,35 @@ pub(crate) async fn rum_replay_for_exception(
         stmt.push_param(ChParamType::String, sid.clone());
     }
 
-    if is_scoped_non_rum {
-        stmt.push_sql(" AND sessionId IN ");
-        stmt.push_param(
-            ChParamType::ArrayString,
-            to_array_text(&instance_session_ids),
-        );
-    } else if !instance_session_ids.is_empty() {
-        stmt.push_sql(" AND (hasAny(exceptionFingerprints, ");
+    // The recording of a session tells of the exceptions of its own application only, so the
+    // sessions are looked for by the exceptions too: ClickHouse compares every one of them, and
+    // the newest recordings are taken of those that match.
+    stmt.push_sql(" AND (");
+    if !is_scoped_non_rum {
+        stmt.push_sql("hasAny(exceptionFingerprints, ");
         stmt.push_param(ChParamType::ArrayString, to_array_text(&fingerprints));
-        stmt.push_sql(") OR sessionId IN ");
-        stmt.push_param(
-            ChParamType::ArrayString,
-            to_array_text(&instance_session_ids),
-        );
-        stmt.push_sql(")");
-    } else {
-        stmt.push_sql(" AND hasAny(exceptionFingerprints, ");
-        stmt.push_param(ChParamType::ArrayString, to_array_text(&fingerprints));
-        stmt.push_sql(")");
+        stmt.push_sql(") OR ");
     }
+    stmt.push_sql("sessionId GLOBAL IN (SELECT sessionId FROM ");
+    stmt.push_identifier(state.client.database());
+    stmt.push_sql(".ExceptionItemV3 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string());
+    stmt.push_sql(" AND fingerprint IN ");
+    stmt.push_param(ChParamType::ArrayString, to_array_text(&fingerprints));
+    stmt.push_sql(" AND sessionId != '' AND time >= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    stmt.push_sql(" AND time <= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+    stmt.push_sql(" AND retentionDate >= now()");
+    if let Some(ref eid) = primary_entity_id {
+        stmt.push_sql(" AND primaryEntityId = ");
+        stmt.push_param(ChParamType::String, eid.clone());
+    }
+    if let Some(ref sid) = pinned_session_id {
+        stmt.push_sql(" AND sessionId = ");
+        stmt.push_param(ChParamType::String, sid.clone());
+    }
+    stmt.push_sql("))");
 
     stmt.push_sql(&format!(
         " GROUP BY sessionId, rumApplicationId ORDER BY sessionStartTime DESC LIMIT {limit}"

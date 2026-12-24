@@ -2366,9 +2366,6 @@ async fn session_replay_validation_cursors_manifest_flow_and_target_edge_branche
                 })]),
             );
         }
-        if raw.contains("ExceptionItemV3") && raw.contains("DISTINCT sessionId") {
-            return (200, ndjson(&[json!({ "sessionId": "sess-exc-1" })]));
-        }
         (200, String::new())
     })
     .await?;
@@ -2593,9 +2590,6 @@ async fn session_replay_for_exception_views_target_and_hashed_address_edge_branc
                 })]),
             );
         }
-        if raw.contains("ExceptionItemV3") && raw.contains("DISTINCT sessionId") {
-            return (200, ndjson(&[json!({ "sessionId": "sess-exc-1" })]));
-        }
         (200, String::new())
     })
     .await?;
@@ -2663,7 +2657,7 @@ async fn session_replay_for_exception_views_target_and_hashed_address_edge_branc
         assert_eq!(v["sessions"].as_array().map(Vec::len), Some(1));
     }
 
-    // Service scope with empty side-index short-circuits to empty sessions
+    // No session of a service had the exception
     mock.set_responder(|_| (200, String::new()));
     let (st_empty, body_empty) = send_json(
         &router,
