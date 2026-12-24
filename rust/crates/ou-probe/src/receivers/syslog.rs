@@ -531,7 +531,7 @@ impl SyslogReceiver {
     pub async fn run_on(
         self,
         udp: Vec<UdpSocket>,
-        tcp: Vec<TcpListener>,
+        mut tcp: Vec<TcpListener>,
         flush_interval: Duration,
         shutdown: ShutdownSignal,
     ) {
@@ -549,7 +549,7 @@ impl SyslogReceiver {
                             take_one("A syslog message", peer, take).await;
                         }
                     }
-                    accepted = accept_any(&tcp) => self.on_tcp_accept(accepted),
+                    (stream, peer) = accept_any(&mut tcp) => self.on_tcp_accept(stream, peer),
                 }
             }
         };
@@ -562,18 +562,14 @@ impl SyslogReceiver {
         self.forwarder.say_lost_at_the_end(&self);
     }
 
-    /// Serves an accepted TCP syslog connection on its own task. A failed accept
-    /// is skipped.
+    /// Serves an accepted TCP syslog connection on its own task.
     ///
     /// As each of Node's two servers' `maxConnections` held them, at most
     /// [`MAX_SYSLOG_TCP_CONNECTIONS`] are open at once from IPv4 addresses and as many from IPv6
     /// ones: one past them is closed at once, so a sender that opens connections and leaves them
     /// idle cannot take every file descriptor the probe's checks need. Each is kept alive as Node
     /// kept it, so a peer that went away frees its slot.
-    fn on_tcp_accept(&self, res: std::io::Result<(TcpStream, SocketAddr)>) {
-        let Ok((stream, peer)) = res else {
-            return;
-        };
+    fn on_tcp_accept(&self, stream: TcpStream, peer: SocketAddr) {
         let slots = if peer.is_ipv4() {
             &self.ipv4_tcp_connections
         } else {
@@ -657,12 +653,13 @@ mod tests {
     use crate::config::ProbeConfig;
     use crate::receivers::{bind_tcp, bind_udp, ListenAddresses};
     use crate::test_support::{
-        failing_socket, joined, probe_client, spawn_changing_collector, spawn_ingest_collector,
-        wait_until,
+        capture_logs, failing_socket, joined, probe_client, spawn_changing_collector,
+        spawn_ingest_collector, wait_until,
     };
     use axum::http::StatusCode;
     use ou_config::EnvSource;
     use ou_runtime::ShutdownController;
+    use ou_testkit::FailingListener;
     use tokio::io::AsyncWriteExt;
 
     const SYSLOG_ROUTE: &str = "/probe-ingest/probe/syslog";
@@ -900,7 +897,7 @@ mod tests {
     #[test]
     fn the_oldest_message_is_evicted_once_the_buffer_is_full(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (logs, _guard) = crate::test_support::capture_logs();
+        let (logs, _guard) = capture_logs();
         let receiver = SyslogReceiver::new(probe_client("http://127.0.0.1:9")?, u32::MAX);
         let peer: SocketAddr = "10.0.0.1:514".parse()?;
         for i in 0..=MAX_BUFFERED_SYSLOG_MESSAGES {
@@ -983,7 +980,7 @@ mod tests {
         }
         assert_eq!(receiver.buffered_count(), SYSLOG_FLUSH_BATCH_SIZE - 1);
         let (udp, address, refused_at) = failing_socket().await?;
-        let tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let (_failing, tcp) = FailingListener::new()?;
         let shutdown = ShutdownController::new();
         let running = receiver.clone().run_udp_and_tcp(
             udp,
@@ -992,13 +989,43 @@ mod tests {
             shutdown.subscribe(),
         );
         let running = tokio::spawn(running);
-        receiver.on_tcp_accept(Err(std::io::Error::other("accept failed")));
 
         let sender = UdpSocket::bind(refused_at).await?;
         let last = b"<14>the batch-completing message";
         sender.send_to(last, address).await?;
         wait_until(&|| received.lock().len() == SYSLOG_FLUSH_BATCH_SIZE).await?;
         assert_eq!(receiver.buffered_count(), 0);
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(running).await?;
+        Ok(())
+    }
+
+    /// The system can fail to hand a connection over, as while the probe has too many files open.
+    /// That is said once and waited out, and the devices that connect after it are heard.
+    #[tokio::test]
+    async fn a_connection_that_cannot_be_accepted_is_not_the_last(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (logs, _guard) = capture_logs();
+        let (base_url, received) =
+            spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
+        let receiver = SyslogReceiver::new(probe_client(&base_url)?, 100);
+        let (failing, tcp) = FailingListener::new()?;
+        let shutdown = ShutdownController::new();
+        let running = receiver.run_on(
+            Vec::new(),
+            vec![tcp],
+            Duration::from_millis(40),
+            shutdown.subscribe(),
+        );
+        let running = tokio::spawn(running);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(logs.count("accept error"), 1, "{logs:?}");
+
+        failing.recovers()?;
+        let mut device = TcpStream::connect(failing.address()).await?;
+        let line = b"<131>Dec 11 22:00:01 fw-1 kernel: after the failure\n";
+        device.write_all(line).await?;
+        wait_until(&|| !received.lock().is_empty()).await?;
         shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
         joined(running).await?;
         Ok(())
@@ -1282,7 +1309,7 @@ mod tests {
         let accepted = accepted.into_std()?;
         // The same socket, to read its options once the receiver serves the connection.
         let same_socket = accepted.try_clone()?;
-        receiver.on_tcp_accept(Ok((TcpStream::from_std(accepted)?, peer)));
+        receiver.on_tcp_accept(TcpStream::from_std(accepted)?, peer);
 
         let socket = SockRef::from(&same_socket);
         assert!(socket.keepalive()?);

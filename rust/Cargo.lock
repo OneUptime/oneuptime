@@ -4572,6 +4572,7 @@ dependencies = [
 name = "ou-mongodb-relay"
 version = "18.8.0"
 dependencies = [
+ "axum",
  "mongodb",
  "ou-http-kit",
  "ou-mongodb-relay",
@@ -5160,6 +5161,7 @@ name = "ou-sip-gateway"
 version = "18.8.0"
 dependencies = [
  "aes 0.8.4",
+ "axum",
  "base64 0.22.1",
  "bytes",
  "chrono",
@@ -5308,6 +5310,7 @@ dependencies = [
  "ou-sqlx",
  "reqwest",
  "serde_json",
+ "socket2 0.6.7",
  "thiserror",
  "tokio",
  "tokio-rustls",

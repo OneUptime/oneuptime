@@ -4264,6 +4264,7 @@ dependencies = [
 name = "ou-mongodb-relay"
 version = "18.8.0"
 dependencies = [
+ "axum",
  "mongodb",
  "ou-http-kit",
  "parking_lot",
@@ -4888,6 +4889,7 @@ dependencies = [
  "ou-sqlx",
  "reqwest",
  "serde_json",
+ "socket2 0.6.7",
  "thiserror",
  "tokio",
  "tokio-rustls",
