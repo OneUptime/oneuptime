@@ -831,6 +831,11 @@ impl FixProductionVerifier {
         &self.clickhouse
     }
 
+    /// The server's cache, when the verifier was given it.
+    pub fn cache(&self) -> Option<&dyn ou_cache::CacheBackend> {
+        self.cache.as_deref()
+    }
+
     /// A regressed fix gets its second round on its own - in a project that opted in for its
     /// lane - started with Code's tasks `code_tasks` within the project's AI limits
     /// `project_llm` reads.
