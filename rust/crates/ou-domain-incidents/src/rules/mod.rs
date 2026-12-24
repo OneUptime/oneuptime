@@ -19,12 +19,14 @@
 //!   `refresh_reminder_schedule`, `refresh_open_records_for_reminder_rule`).
 
 mod alert_incident;
+mod conditions;
 mod label_privacy;
 mod owner_runbook;
 mod patterns;
 mod sla_reminders;
 
 pub use alert_incident::*;
+pub(crate) use conditions::{conditions_hold, AskedRecord, OWNERS_FIELD};
 pub use label_privacy::*;
 pub use owner_runbook::*;
 pub(crate) use patterns::{columns_match, texts_meet};
@@ -230,7 +232,7 @@ pub fn matches_rule(filter: &LegacyRuleFilter, subject: &RuleSubject) -> bool {
 /// gave an answer ([`patterns`]).
 fn ask_rule(filter: &LegacyRuleFilter, subject: &RuleSubject) -> Option<bool> {
     if let Some(criteria) = filter.criteria.as_ref().filter(|v| !v.is_null()) {
-        return evaluate_criteria_json(criteria, subject);
+        return conditions_hold(criteria, &AskedRecord::from(subject));
     }
     matches_legacy_filter(filter, subject)
 }
@@ -336,119 +338,6 @@ pub(crate) fn wanted_monitor_type(column: Option<&str>) -> Option<&str> {
 /// case.
 pub(crate) fn is_of_monitor_type(monitor_type: &str, wanted: &str) -> bool {
     monitor_type.eq_ignore_ascii_case(wanted)
-}
-
-fn evaluate_criteria_json(criteria: &Value, subject: &RuleSubject) -> Option<bool> {
-    let filters = criteria.get("filters").and_then(Value::as_array);
-    let Some(filters) = filters else {
-        return Some(false);
-    };
-    let answers = filters
-        .iter()
-        .map(|filter| evaluate_single_filter(filter, subject));
-    match criteria.get("filterCondition").and_then(Value::as_str) {
-        Some("All") => patterns::all(answers),
-        Some("Any") if !filters.is_empty() => patterns::any(answers),
-        Some("Any") => Some(true),
-        _ => Some(false),
-    }
-}
-
-fn evaluate_single_filter(filter: &Value, subject: &RuleSubject) -> Option<bool> {
-    let part = |name: &str| filter.get(name).and_then(Value::as_str);
-    let (Some(field), Some(operator), Some(value)) =
-        (part("field"), part("operator"), filter.get("value"))
-    else {
-        return Some(false);
-    };
-
-    match field {
-        "monitors" => {
-            let actual: HashSet<Uuid> = subject.monitors.iter().map(|m| m.id).collect();
-            Some(match_relation_operator(operator, &actual, value))
-        }
-        "incidentSeverities" | "alertSeverities" => {
-            let mut actual = HashSet::new();
-            if let Some(sev) = subject.severity_id {
-                actual.insert(sev);
-            }
-            Some(match_relation_operator(operator, &actual, value))
-        }
-        "incidentLabels" | "alertLabels" | "episodeLabels" | "eventLabels" | "labels" => {
-            Some(match_relation_operator(operator, &subject.label_ids, value))
-        }
-        "monitorLabels" => {
-            let actual: HashSet<Uuid> = subject
-                .monitors
-                .iter()
-                .flat_map(|m| m.label_ids.iter().copied())
-                .collect();
-            Some(match_relation_operator(operator, &actual, value))
-        }
-        "creatorTeams" => Some(match_relation_operator(
-            operator,
-            &subject.creator_team_ids,
-            value,
-        )),
-        "owningTeams" => Some(match_relation_operator(
-            operator,
-            &subject.owning_team_ids,
-            value,
-        )),
-        // The type as a text: Node compared the pattern a condition stands for with the type as
-        // written, so "Monitor type is Website" never held (#15374).
-        "monitorType" => {
-            let types: Vec<&str> = subject
-                .monitors
-                .iter()
-                .map(|m| m.monitor_type.as_str())
-                .collect();
-            texts_meet(operator, &types, value)
-        }
-        "incidentTitlePattern"
-        | "alertTitlePattern"
-        | "episodeTitlePattern"
-        | "titlePattern"
-        | "title" => texts_meet(operator, &[&subject.title], value),
-        "incidentDescriptionPattern"
-        | "alertDescriptionPattern"
-        | "episodeDescriptionPattern"
-        | "descriptionPattern"
-        | "description" => texts_meet(operator, &[&subject.description], value),
-        "monitorNamePattern" => {
-            let names: Vec<&str> = subject.monitors.iter().map(|m| m.name.as_str()).collect();
-            texts_meet(operator, &names, value)
-        }
-        "monitorDescriptionPattern" => {
-            let descs: Vec<&str> = subject
-                .monitors
-                .iter()
-                .map(|m| m.description.as_str())
-                .collect();
-            texts_meet(operator, &descs, value)
-        }
-        _ => Some(false),
-    }
-}
-
-fn match_relation_operator(operator: &str, actual: &HashSet<Uuid>, value: &Value) -> bool {
-    let Some(arr) = value.as_array() else {
-        return false;
-    };
-    let expected: Vec<Uuid> = arr
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-        .collect();
-    if expected.is_empty() {
-        return false;
-    }
-    match operator {
-        "HasAnyOf" => expected.iter().any(|id| actual.contains(id)),
-        "HasAllOf" => expected.iter().all(|id| actual.contains(id)),
-        "HasNoneOf" => expected.iter().all(|id| !actual.contains(id)),
-        _ => false,
-    }
 }
 
 // ============================================================================
@@ -788,7 +677,8 @@ pub(super) async fn load_join_uuids(
     .map_err(|e| pg_failed(join_table, e))
 }
 
-pub(super) async fn hydrate_monitor_infos(
+/// The monitors of `rows`, each with its labels.
+pub(crate) async fn hydrate_monitor_infos(
     pool: &PgPool,
     rows: Vec<sqlx::postgres::PgRow>,
 ) -> Result<Vec<MonitorRuleInfo>, DomainError> {

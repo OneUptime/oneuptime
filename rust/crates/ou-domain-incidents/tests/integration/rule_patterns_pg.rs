@@ -157,6 +157,54 @@ pub(crate) async fn a_project(pool: &PgPool) -> TestResult<HashMap<&'static str,
     Ok(rows)
 }
 
+/// A rule of a project for a kind of record, which `asks` what its columns or its conditions say.
+/// The episode it opens has `text` for a title and a description.
+async fn add_rule(
+    service: &PgService,
+    project: &HashMap<&'static str, Uuid>,
+    (kind, rule): (&str, &str),
+    asks: Value,
+    text: &str,
+) -> TestResult {
+    // One table holds the runbook rules of every kind.
+    let table = match rule {
+        "Runbook" => "RunbookRule".to_string(),
+        rule => format!("{kind}{rule}Rule"),
+    };
+    let does = match rule {
+        "Grouping" => json!({ "priority": 1, "episodeTitleTemplate": text,
+            "episodeDescriptionTemplate": text }),
+        "Incident" => {
+            json!({ "order": 1, "incidentSeverityId": project["IncidentSeverity"] })
+        }
+        "Label" => json!({ "labelsToAdd": [project["Label"]] }),
+        "OnCall" => json!({ "onCallDutyPolicies": [project["OnCallDutyPolicy"]] }),
+        "Owner" => json!({ "ownerTeams": [project["Team"]] }),
+        "Runbook" => json!({ "triggerEntityType": kind, "runbooks": [project["Runbook"]] }),
+        "Sla" => json!({ "order": 1, "responseTimeInMinutes": 15 }),
+        _ => json!({}),
+    };
+    let mut data = json!({ "projectId": project["Project"], "name": rule, "isEnabled": true });
+    for more in [does, asks] {
+        for (column, value) in more.as_object().into_iter().flatten() {
+            data[column] = value.clone();
+        }
+    }
+    create(service, &table, data).await?;
+    Ok(())
+}
+
+/// The conditions of a rule that must all hold, each a field, an operator and a value.
+fn all_of(conditions: &[(&str, &str, Value)]) -> Value {
+    let filters: Vec<Value> = conditions
+        .iter()
+        .map(|(field, operator, value)| {
+            json!({ "field": field, "operator": operator, "value": value })
+        })
+        .collect();
+    json!({ "criteria": { "schemaVersion": 1, "filterCondition": "All", "filters": filters } })
+}
+
 /// Every rule of these kinds of records of a project, asking the same of the title and the
 /// description. The episodes they open have `text` for both.
 async fn add_rules(
@@ -168,43 +216,16 @@ async fn add_rules(
 ) -> TestResult {
     for (kind, columns, rules) in kinds {
         for rule in *rules {
-            // One table holds the runbook rules of every kind.
-            let (table, columns) = match *rule {
-                "Runbook" => (
-                    "RunbookRule".to_string(),
-                    ["titlePattern", "descriptionPattern"],
-                ),
-                rule => (format!("{kind}{rule}Rule"), *columns),
+            let columns = match *rule {
+                "Runbook" => ["titlePattern", "descriptionPattern"],
+                _ => *columns,
             };
-            let does = match *rule {
-                "Grouping" => json!({ "priority": 1, "episodeTitleTemplate": text,
-                    "episodeDescriptionTemplate": text }),
-                "Incident" => {
-                    json!({ "order": 1, "incidentSeverityId": project["IncidentSeverity"] })
-                }
-                "Label" => json!({ "labelsToAdd": [project["Label"]] }),
-                "OnCall" => json!({ "onCallDutyPolicies": [project["OnCallDutyPolicy"]] }),
-                "Owner" => json!({ "ownerTeams": [project["Team"]] }),
-                "Runbook" => json!({ "triggerEntityType": kind, "runbooks": [project["Runbook"]] }),
-                "Sla" => json!({ "order": 1, "responseTimeInMinutes": 15 }),
-                _ => json!({}),
-            };
-            let mut data =
-                json!({ "projectId": project["Project"], "name": rule, "isEnabled": true });
-            for (column, value) in does.as_object().into_iter().flatten() {
-                data[column] = value.clone();
-            }
-            if operator.is_empty() {
-                for column in columns {
-                    data[column] = json!(value);
-                }
+            let asks = if operator.is_empty() {
+                json!({ columns[0]: value, columns[1]: value })
             } else {
-                let filters = columns
-                    .map(|field| json!({ "field": field, "operator": operator, "value": value }));
-                data["criteria"] =
-                    json!({ "schemaVersion": 1, "filterCondition": "All", "filters": filters });
-            }
-            create(service, &table, data).await?;
+                all_of(&columns.map(|column| (column, operator, json!(value))))
+            };
+            add_rule(service, project, (kind, rule), asks, text).await?;
         }
     }
     Ok(())
@@ -215,9 +236,13 @@ async fn add_record(
     project: &HashMap<&'static str, Uuid>,
     kind: &str,
     (title, description): (&str, &str),
+    more: Value,
 ) -> TestResult<String> {
     let mut data =
         json!({ "projectId": project["Project"], "title": title, "description": description });
+    for (column, value) in more.as_object().into_iter().flatten() {
+        data[column] = value.clone();
+    }
     match kind {
         "Incident" | "IncidentEpisode" => {
             data["incidentSeverityId"] = json!(project["IncidentSeverity"]);
@@ -319,7 +344,7 @@ async fn every_rule_reads_a_pattern_as_javascript() -> TestResult {
 
         // What the rules do.
         for (at, (kind, _, rules)) in KINDS.into_iter().enumerate() {
-            let record = add_record(&service, &project, kind, (text, text)).await?;
+            let record = add_record(&service, &project, kind, (text, text), json!({})).await?;
             let mut did = did(&pool, (kind, rules), &record).await?;
             let expected = if is_for_it { rules } else { &[] };
             assert_eq!(did, expected, "{kind} {line:?}");
@@ -354,10 +379,117 @@ async fn a_stopped_pattern() -> TestResult {
     add_rules(&service, &project, incidents, slow, "Checkout").await?;
     let (kind, _, rules) = incidents[0];
     let long = format!("b{}", "a".repeat(6_000));
-    let hidden = add_record(&service, &project, kind, ("ba", &long)).await?;
+    let hidden = add_record(&service, &project, kind, ("ba", &long), json!({})).await?;
     assert_eq!(did(&pool, (kind, rules), &hidden).await?, ["Privacy"]);
     // One it is read on to the end.
-    let read = add_record(&service, &project, kind, ("ba", "ba")).await?;
+    let read = add_record(&service, &project, kind, ("ba", "ba"), json!({})).await?;
     assert_eq!(did(&pool, (kind, rules), &read).await?, rules);
+    Ok(())
+}
+
+/// A rule for an API in production is for a record of one monitor that is both, not for one of an
+/// API and of something else in production (#17648): each kind of rule that reads a record's monitors
+/// is asked here, and none did anything for the wrong one.
+#[test]
+fn what_a_rule_asks_of_a_monitor_is_asked_of_one_monitor_pg() -> TestResult {
+    on_a_deep_stack(rules_about_one_monitor)
+}
+
+async fn rules_about_one_monitor() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let service = service(&pool, &Arc::default(), &Arc::default())?;
+    let project = a_project(&pool).await?;
+    let of_project = project.get("Project");
+    let color = json!({ "color": "#00ff00" });
+    let production = row(&pool, "Label", of_project, color.clone()).await?;
+    let payments = row(&pool, "Label", of_project, color).await?;
+    let mut monitors = Vec::new();
+    for (name, labels) in [
+        ("api-staging", vec![payments]),
+        ("web", vec![production]),
+        ("api", vec![production, payments]),
+    ] {
+        let monitor = json!({ "name": name, "monitorType": "Website",
+            "currentMonitorStatusId": project["MonitorStatus"] });
+        let monitor = row(&pool, "Monitor", of_project, monitor).await?;
+        for label in labels {
+            execute(
+                &pool,
+                &format!(
+                    r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ('{monitor}', '{label}')"#
+                ),
+            )
+            .await?;
+        }
+        monitors.push(monitor);
+    }
+
+    for (kind, _, rules) in [KINDS[0], KINDS[4]] {
+        for rule in rules {
+            let asks = match *rule {
+                // An SLA rule asks nothing of a monitor but its labels.
+                "Sla" => all_of(&[("monitorLabels", "HasAllOf", json!([production, payments]))]),
+                _ => all_of(&[
+                    ("monitorNamePattern", "Contains", json!("api")),
+                    ("monitorLabels", "HasAnyOf", json!([production])),
+                ]),
+            };
+            add_rule(&service, &project, (kind, rule), asks, "Checkout").await?;
+        }
+        for (of, applies) in [(&monitors[..2], false), (&monitors[1..], true)] {
+            let more = json!({ "monitors": of });
+            let record = add_record(&service, &project, kind, ("Down", "Down"), more).await?;
+            let expected = if applies { rules } else { &[] };
+            assert_eq!(
+                did(&pool, (kind, rules), &record).await?,
+                expected,
+                "{kind}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A rule for maintenance events that asks for the event's labels reads them (#17656).
+#[test]
+fn a_maintenance_rule_reads_the_labels_of_the_event_pg() -> TestResult {
+    on_a_deep_stack(rules_about_the_labels_of_an_event)
+}
+
+async fn rules_about_the_labels_of_an_event() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let service = service(&pool, &Arc::default(), &Arc::default())?;
+    for (operator, applies_with_it) in [("HasAnyOf", true), ("HasNoneOf", false)] {
+        let project = a_project(&pool).await?;
+        let color = json!({ "color": "#00ff00" });
+        let asked = row(&pool, "Label", project.get("Project"), color).await?;
+        let kind = "ScheduledMaintenance";
+        for rule in ["Label", "Owner"] {
+            let asks = all_of(&[("scheduledMaintenanceLabels", operator, json!([asked]))]);
+            add_rule(&service, &project, (kind, rule), asks, "").await?;
+        }
+        for (labels, applies) in [(vec![asked], applies_with_it), (vec![], !applies_with_it)] {
+            let more = json!({ "labels": labels });
+            let event = add_record(&service, &project, kind, ("Upgrade", "Upgrade"), more).await?;
+            let (is_labelled, is_owned): (bool, bool) = sqlx::query_as(
+                r#"SELECT EXISTS (SELECT 1 FROM "ScheduledMaintenanceLabel"
+                                  WHERE "scheduledMaintenanceId" = $1::uuid AND "labelId" = $2),
+                          EXISTS (SELECT 1 FROM "ScheduledMaintenanceOwnerTeam"
+                                  WHERE "scheduledMaintenanceId" = $1::uuid AND "teamId" = $3)"#,
+            )
+            .bind(&event)
+            .bind(project["Label"])
+            .bind(project["Team"])
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                (is_labelled, is_owned),
+                (applies, applies),
+                "{operator} {labels:?}"
+            );
+        }
+    }
     Ok(())
 }

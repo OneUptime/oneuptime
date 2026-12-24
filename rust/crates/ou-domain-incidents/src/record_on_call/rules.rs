@@ -1,11 +1,7 @@
 //! Record snapshot loading, rule criteria evaluation, and responder policy attachment.
 
 use super::*;
-use crate::rules::{columns_match, texts_meet};
-use crate::who_is_told::record_rules::matches_owner_condition;
-
-/// The field of an alert rule's condition on who owns the alert.
-const OWNERS_FIELD: &str = "alertOwners";
+use crate::rules::{columns_match, conditions_hold, hydrate_monitor_infos, OWNERS_FIELD};
 
 pub(super) async fn load_record_snapshot(
     pool: &PgPool,
@@ -102,9 +98,9 @@ async fn load_alert_owner_ids(pool: &PgPool, alert_id: Uuid) -> Result<Vec<Strin
 async fn load_incident_monitors(
     pool: &PgPool,
     incident_id: Uuid,
-) -> Result<Vec<MonitorInfo>, DomainError> {
+) -> Result<Vec<MonitorRuleInfo>, DomainError> {
     let rows = sqlx::query(
-        r#"SELECT m."_id", m."name", m."description"
+        r#"SELECT m."_id", m."name", m."description", m."monitorType"
            FROM "IncidentMonitor" im
            JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
            WHERE im."incidentId" = $1"#,
@@ -113,15 +109,15 @@ async fn load_incident_monitors(
     .fetch_all(pool)
     .await
     .map_err(pg_err("record_on_call"))?;
-    hydrate_monitor_labels(pool, rows).await
+    hydrate_monitor_infos(pool, rows).await
 }
 
 async fn load_alert_monitors(
     pool: &PgPool,
     alert_id: Uuid,
-) -> Result<Vec<MonitorInfo>, DomainError> {
+) -> Result<Vec<MonitorRuleInfo>, DomainError> {
     let rows = sqlx::query(
-        r#"SELECT m."_id", m."name", m."description"
+        r#"SELECT m."_id", m."name", m."description", m."monitorType"
            FROM "Alert" a
            JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
            WHERE a."_id" = $1 AND a."deletedAt" IS NULL"#,
@@ -130,53 +126,7 @@ async fn load_alert_monitors(
     .fetch_all(pool)
     .await
     .map_err(pg_err("record_on_call"))?;
-    hydrate_monitor_labels(pool, rows).await
-}
-
-async fn hydrate_monitor_labels(
-    pool: &PgPool,
-    rows: Vec<sqlx::postgres::PgRow>,
-) -> Result<Vec<MonitorInfo>, DomainError> {
-    if rows.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut monitors = Vec::with_capacity(rows.len());
-    let mut ids = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id: Uuid = row.try_get("_id").map_err(pg_err("record_on_call"))?;
-        let name: String = row
-            .try_get::<Option<String>, _>("name")
-            .map_err(pg_err("record_on_call"))?
-            .unwrap_or_default();
-        let description: String = row
-            .try_get::<Option<String>, _>("description")
-            .map_err(pg_err("record_on_call"))?
-            .unwrap_or_default();
-        ids.push(id);
-        monitors.push(MonitorInfo {
-            id,
-            name,
-            description,
-            label_ids: HashSet::new(),
-        });
-    }
-    let label_pairs: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT "monitorId", "labelId" FROM "MonitorLabel" WHERE "monitorId" = ANY($1)"#,
-    )
-    .bind(&ids)
-    .fetch_all(pool)
-    .await
-    .map_err(pg_err("record_on_call"))?;
-    let mut by_monitor: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
-    for (mid, lid) in label_pairs {
-        by_monitor.entry(mid).or_default().insert(lid);
-    }
-    for monitor in &mut monitors {
-        if let Some(labels) = by_monitor.remove(&monitor.id) {
-            monitor.label_ids = labels;
-        }
-    }
-    Ok(monitors)
+    hydrate_monitor_infos(pool, rows).await
 }
 
 pub(super) async fn load_attached_policy_ids(
@@ -404,7 +354,7 @@ impl LoadedOnCallRule {
 
 pub(super) fn rule_matches_record(rule: &LoadedOnCallRule, snapshot: &RecordSnapshot) -> bool {
     if let Some(criteria) = rule.criteria.as_ref().filter(|v| !v.is_null()) {
-        return evaluate_criteria_json(criteria, snapshot);
+        return conditions_hold(criteria, &snapshot.asked()) == Some(true);
     }
     rule_matches_legacy(rule, snapshot)
 }
@@ -476,126 +426,6 @@ fn rule_matches_legacy(rule: &LoadedOnCallRule, snapshot: &RecordSnapshot) -> bo
         (&snapshot.title, rule.title_pattern.as_deref()),
         (&snapshot.description, rule.description_pattern.as_deref()),
     ]) == Some(true)
-}
-
-fn evaluate_criteria_json(criteria: &Value, snapshot: &RecordSnapshot) -> bool {
-    let Some(obj) = criteria.as_object() else {
-        return false;
-    };
-    let Some(condition) = obj.get("filterCondition").and_then(Value::as_str) else {
-        return false;
-    };
-    let is_all = match condition {
-        "All" => true,
-        "Any" => false,
-        _ => return false,
-    };
-    let Some(filters) = obj.get("filters").and_then(Value::as_array) else {
-        return false;
-    };
-    if filters.is_empty() {
-        return true;
-    }
-
-    for filter in filters {
-        let matched = evaluate_single_filter(filter, snapshot);
-        if is_all && !matched {
-            return false;
-        }
-        if !is_all && matched {
-            return true;
-        }
-    }
-    is_all
-}
-
-/// Whether one condition holds of the record. One whose pattern was stopped does not.
-fn evaluate_single_filter(filter: &Value, snapshot: &RecordSnapshot) -> bool {
-    let Some(obj) = filter.as_object() else {
-        return false;
-    };
-    let Some(field) = obj.get("field").and_then(Value::as_str) else {
-        return false;
-    };
-    let Some(operator) = obj.get("operator").and_then(Value::as_str) else {
-        return false;
-    };
-    let Some(value) = obj.get("value") else {
-        return false;
-    };
-    let one_meets = |texts: &[&str]| texts_meet(operator, texts, value) == Some(true);
-
-    match field {
-        "monitors" => {
-            let actual: HashSet<Uuid> = snapshot.monitors.iter().map(|m| m.id).collect();
-            match_relation_operator(operator, &actual, value)
-        }
-        "incidentSeverities" | "alertSeverities" => {
-            let mut actual = HashSet::new();
-            if let Some(sev) = snapshot.severity_id {
-                actual.insert(sev);
-            }
-            match_relation_operator(operator, &actual, value)
-        }
-        "incidentLabels" | "alertLabels" | "episodeLabels" => {
-            match_relation_operator(operator, &snapshot.label_ids, value)
-        }
-        "monitorLabels" => {
-            let actual: HashSet<Uuid> = snapshot
-                .monitors
-                .iter()
-                .flat_map(|m| m.label_ids.iter().copied())
-                .collect();
-            match_relation_operator(operator, &actual, value)
-        }
-        "incidentTitlePattern" | "alertTitlePattern" | "episodeTitlePattern" => {
-            one_meets(&[&snapshot.title])
-        }
-        "incidentDescriptionPattern" | "alertDescriptionPattern" | "episodeDescriptionPattern" => {
-            one_meets(&[&snapshot.description])
-        }
-        "monitorNamePattern" => {
-            let names: Vec<&str> = snapshot.monitors.iter().map(|m| m.name.as_str()).collect();
-            one_meets(&names)
-        }
-        "monitorDescriptionPattern" => {
-            let descs: Vec<&str> = snapshot
-                .monitors
-                .iter()
-                .map(|m| m.description.as_str())
-                .collect();
-            one_meets(&descs)
-        }
-        OWNERS_FIELD => snapshot
-            .owner_ids
-            .as_ref()
-            .is_some_and(|owners| matches_owner_condition(operator, value, owners)),
-        _ => false,
-    }
-}
-
-pub(super) fn match_relation_operator(
-    operator: &str,
-    actual: &HashSet<Uuid>,
-    value: &Value,
-) -> bool {
-    let Some(arr) = value.as_array() else {
-        return false;
-    };
-    let expected: Vec<Uuid> = arr
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-        .collect();
-    if expected.is_empty() {
-        return false;
-    }
-    match operator {
-        "HasAnyOf" => expected.iter().any(|id| actual.contains(id)),
-        "HasAllOf" => expected.iter().all(|id| actual.contains(id)),
-        "HasNoneOf" => expected.iter().all(|id| !actual.contains(id)),
-        _ => false,
-    }
 }
 
 /// Puts the policies on the record, and answers which of them were not on it already. One that

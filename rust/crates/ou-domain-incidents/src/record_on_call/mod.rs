@@ -39,7 +39,7 @@ use crate::policy_runs::ai_holds::{
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
-use crate::rules::load_state_definitions;
+use crate::rules::{load_state_definitions, AskedRecord, MonitorRuleInfo};
 use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainClock, DomainError, ManualClock,
     NotificationDispatcher, OnCallRuleKind, OnCallRuleRecord, OnCallStore,
@@ -219,23 +219,31 @@ impl RecordOnCallSpec {
 }
 
 #[derive(Debug, Clone)]
-struct MonitorInfo {
-    id: Uuid,
-    name: String,
-    description: String,
-    label_ids: HashSet<Uuid>,
-}
-
-#[derive(Debug, Clone)]
 struct RecordSnapshot {
     title: String,
     description: String,
     severity_id: Option<Uuid>,
     is_created_by_person: bool,
     label_ids: HashSet<Uuid>,
-    monitors: Vec<MonitorInfo>,
+    monitors: Vec<MonitorRuleInfo>,
     /// The people and teams that own an alert; none for other records, whose rules do not ask.
     owner_ids: Option<Vec<String>>,
+}
+
+impl RecordSnapshot {
+    /// The record as the conditions of its on-call rules ask about it, without what none can ask.
+    fn asked(&self) -> AskedRecord<'_> {
+        AskedRecord {
+            title: &self.title,
+            description: &self.description,
+            severity_id: self.severity_id,
+            label_ids: &self.label_ids,
+            monitors: &self.monitors,
+            creator_team_ids: None,
+            owning_team_ids: None,
+            owner_ids: self.owner_ids.as_deref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
