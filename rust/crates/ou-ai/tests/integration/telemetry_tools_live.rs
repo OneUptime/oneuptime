@@ -472,16 +472,17 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
             "type",
             "Deployment",
         ),
+        (
+            "baseline_anomaly",
+            json!({ "metricName": "http.server.duration" }),
+            "verdict",
+            "insufficient baseline data",
+        ),
     ] {
         let read = told(&tools, project, tool, arguments).await?;
         assert_eq!(fields(&read, field), [wanted], "{tool}: {read}");
     }
     for (tool, arguments, key) in [
-        (
-            "baseline_anomaly",
-            json!({ "metricName": "http.server.duration" }),
-            "observations",
-        ),
         (
             "query_network_transceivers",
             json!({ "networkDeviceId": dev_id.to_string() }),

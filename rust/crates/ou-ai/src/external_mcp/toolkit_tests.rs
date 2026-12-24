@@ -505,6 +505,20 @@ async fn a_conversation_calls_what_may_change_something_only_on_a_card() -> Test
     for tool in &tools {
         assert!(lists_without_items(&tool.input_schema).is_empty());
     }
+    // A run is offered the two that read, in words that name the servers too.
+    let run = toolkit_for(McpPurpose::Investigation).await?;
+    let offered: Vec<String> = run
+        .tools()
+        .into_iter()
+        .map(|tool| tool.description)
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            tools[0].description.as_str(),
+            "Call one tool of one of the project's external MCP servers (kagent). Pass the server's name, the tool's name exactly as list_mcp_tools gives it, and its arguments as a JSON object that follows the tool's schema.",
+        ]
+    );
     let listed = chat.execute(LIST_MCP_TOOLS, &Map::new()).await.text;
     for line in [
         "- read_pods [reads only: call_mcp_tool] - Read pod status\n",

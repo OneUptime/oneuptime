@@ -29,7 +29,7 @@ pub(crate) use transceivers::format_transceiver_rows;
 
 use crate::llm::LLMToolDefinition;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use std::time::Duration;
 
 /// Per-tool execution timeout matching Node `Toolbox/Index.ts` (45 seconds).
@@ -198,53 +198,6 @@ impl AiToolMetadata {
     }
 }
 
-pub(super) fn schema_obj(properties: Value, required: &[&str]) -> Value {
-    let mut map = Map::new();
-    map.insert("type".to_string(), json!("object"));
-    map.insert("properties".to_string(), properties);
-    if !required.is_empty() {
-        map.insert("required".to_string(), json!(required));
-    }
-    map.insert("additionalProperties".to_string(), json!(true));
-    Value::Object(map)
-}
-
-pub(super) fn read_tool(
-    name: &str,
-    description: &str,
-    properties: Value,
-    required: &[&str],
-) -> AiToolMetadata {
-    AiToolMetadata {
-        name: name.to_string(),
-        description: description.to_string(),
-        is_mutation: false,
-        setup_action: false,
-        always_asks_approval: false,
-        run_only: false,
-        input_schema: schema_obj(properties, required),
-    }
-}
-
-pub(super) fn write_tool(
-    name: &str,
-    description: &str,
-    setup_action: bool,
-    always_asks_approval: bool,
-    properties: Value,
-    required: &[&str],
-) -> AiToolMetadata {
-    AiToolMetadata {
-        name: name.to_string(),
-        description: description.to_string(),
-        is_mutation: true,
-        setup_action,
-        always_asks_approval: always_asks_approval || setup_action,
-        run_only: false,
-        input_schema: schema_obj(properties, required),
-    }
-}
-
 /// One of OneUptime AI's actions, as Node offered it: its description and schema
 /// (`crate::setup_actions`). A setup action asks for approval in every mode.
 pub(super) fn setup_tool(action: &dyn crate::setup_actions::SetupAction) -> AiToolMetadata {
@@ -256,47 +209,5 @@ pub(super) fn setup_tool(action: &dyn crate::setup_actions::SetupAction) -> AiTo
         always_asks_approval: action.is_setup_action(),
         run_only: false,
         input_schema: action.input_schema(),
-    }
-}
-
-/// One of the reads OneUptime AI writes a workflow's draft with, as Node offered it
-/// (`crate::setup_actions::workflow`).
-pub(super) fn workflow_read_tool(name: &str) -> AiToolMetadata {
-    let definition = crate::setup_actions::workflow::read_definitions()
-        .into_iter()
-        .find(|definition| definition.name == name);
-    AiToolMetadata {
-        name: name.to_string(),
-        description: definition
-            .as_ref()
-            .map(|definition| definition.description.clone())
-            .unwrap_or_default(),
-        is_mutation: false,
-        setup_action: false,
-        always_asks_approval: false,
-        run_only: false,
-        input_schema: definition.map_or_else(
-            || json!({ "type": "object", "properties": {} }),
-            |definition| definition.input_schema,
-        ),
-    }
-}
-
-pub(super) fn run_only_tool(
-    name: &str,
-    description: &str,
-    is_mutation: bool,
-    always_asks_approval: bool,
-    properties: Value,
-    required: &[&str],
-) -> AiToolMetadata {
-    AiToolMetadata {
-        name: name.to_string(),
-        description: description.to_string(),
-        is_mutation,
-        setup_action: false,
-        always_asks_approval,
-        run_only: true,
-        input_schema: schema_obj(properties, required),
     }
 }

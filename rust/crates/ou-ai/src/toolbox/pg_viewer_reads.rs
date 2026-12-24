@@ -9,7 +9,6 @@
 
 use super::action_tools::format_db_error;
 use super::*;
-use chrono::{DateTime, Utc};
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -56,31 +55,6 @@ pub(super) fn pg_str(row: &PgRow, key: &str) -> Option<String> {
 
 pub(super) fn pg_uuid(row: &PgRow, key: &str) -> Option<Uuid> {
     pg_str(row, key).and_then(|s| Uuid::parse_str(s.trim()).ok())
-}
-
-pub(super) fn pg_bool(row: &PgRow, key: &str) -> Option<bool> {
-    match pg_plain(row, key)? {
-        Value::Bool(b) => Some(*b),
-        Value::String(s) if s.eq_ignore_ascii_case("true") => Some(true),
-        Value::String(s) if s.eq_ignore_ascii_case("false") => Some(false),
-        _ => None,
-    }
-}
-
-pub(super) fn pg_i64(row: &PgRow, key: &str) -> Option<i64> {
-    match pg_plain(row, key)? {
-        Value::Number(n) => n.as_i64(),
-        Value::String(s) => s.trim().parse::<i64>().ok(),
-        _ => None,
-    }
-}
-
-pub(super) fn pg_timestamp(row: &PgRow, key: &str) -> Option<String> {
-    let raw = pg_str(row, key)?;
-    if let Ok(dt) = DateTime::parse_from_rfc3339(raw.trim()) {
-        return Some(dt.with_timezone(&Utc).to_rfc3339());
-    }
-    Some(raw)
 }
 
 impl PgClickHouseToolExecutor {

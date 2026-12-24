@@ -1,8 +1,8 @@
 //! Live PostgreSQL + ClickHouse integration tests for `#16120`:
 //! 1. Structured ClickHouse query scoping (`ChSelectQuery` / `run_ch_select`) works even when
 //!    caller search text contains `" FROM "` and `projectId = '<uuid>'`, while still enforcing
-//!    `telemetry_scopes` and `without_company_ai_chats` (and mapping `MetricBaselineHourly` ->
-//!    `MetricItemV3`, `ProfileSampleItemV3` -> `ProfileItemV3`).
+//!    `telemetry_scopes` and `without_company_ai_chats` (and a profile's samples by
+//!    the scope of `ProfileItemV3`).
 //! 2. `ILIKE` wildcard characters (`%`, `_`, `\`) in `search_incidents`, `search_alerts`, and
 //!    `query_monitors` match literally (`ESCAPE '\'`).
 //! 3. PostgreSQL failures in `list_command_targets`, `query_telemetry_resources`,
@@ -67,11 +67,9 @@ async fn structured_ch_scoping_handles_from_and_project_id_in_search_literals() 
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    const CH_TABLES: [&str; 7] = [
+    const CH_TABLES: [&str; 5] = [
         "LogItemV3",
         "SpanItemV3",
-        "MetricItemV3",
-        "MetricBaselineHourly",
         "ProfileSampleItemV3",
         "ProfileItemV3",
         "ProfileStackV1",
@@ -245,61 +243,7 @@ async fn structured_ch_scoping_handles_from_and_project_id_in_search_literals() 
     ch.insert_json_each_row_bytes("SpanItemV3", span_ndjson.as_bytes())
         .await?;
 
-    // Seed MetricItemV3 and ProfileSampleItemV3 rows for scope-table mapping checks.
-    let metric_ndjson = [
-        json!({
-            "projectId": pid,
-            "primaryEntityId": allowed_svc.to_string(),
-            "primaryEntityType": "Service",
-            "name": "checkout.latency",
-            "time": ch_time_str(now - ChronoDuration::minutes(3)),
-            "timeUnixNano": 1_u64,
-            "value": 100.0_f64,
-            "attributes": {},
-            "attributeKeys": [],
-            "entityKeys": [],
-            "retentionDate": retention,
-            "_id": Uuid::new_v4().to_string(),
-            "createdAt": ch_date_str(now),
-        }),
-        json!({
-            "projectId": pid,
-            "primaryEntityId": allowed_svc.to_string(),
-            "primaryEntityType": "Service",
-            "name": "checkout.latency",
-            "time": ch_time_str(now - ChronoDuration::hours(2)),
-            "timeUnixNano": 2_u64,
-            "value": 10.0_f64,
-            "attributes": {},
-            "attributeKeys": [],
-            "entityKeys": [],
-            "retentionDate": retention,
-            "_id": Uuid::new_v4().to_string(),
-            "createdAt": ch_date_str(now),
-        }),
-        json!({
-            "projectId": pid,
-            "primaryEntityId": allowed_svc.to_string(),
-            "primaryEntityType": "Service",
-            "name": "checkout.latency",
-            "time": ch_time_str(now - ChronoDuration::hours(3)),
-            "timeUnixNano": 3_u64,
-            "value": 12.0_f64,
-            "attributes": {},
-            "attributeKeys": [],
-            "entityKeys": [],
-            "retentionDate": retention,
-            "_id": Uuid::new_v4().to_string(),
-            "createdAt": ch_date_str(now),
-        }),
-    ]
-    .iter()
-    .map(Value::to_string)
-    .collect::<Vec<_>>()
-    .join("\n");
-    ch.insert_json_each_row_bytes("MetricItemV3", metric_ndjson.as_bytes())
-        .await?;
-
+    // Seed a ProfileSampleItemV3 row for the scope-table mapping check.
     let profile_ndjson = json!({
         "projectId": pid,
         "primaryEntityId": allowed_svc.to_string(),
@@ -372,39 +316,17 @@ async fn structured_ch_scoping_handles_from_and_project_id_in_search_literals() 
         "{traces}"
     );
 
-    let mut scopes = BTreeMap::new();
-    for table in ["MetricItemV3", "ProfileItemV3"] {
-        scopes.insert(
-            table.to_string(),
-            TelemetryScope {
-                readable_ids: Some(vec![allowed_svc.to_string()]),
-                blocked_ids: Vec::new(),
-            },
-        );
-    }
+    let scopes = BTreeMap::from([(
+        "ProfileItemV3".to_string(),
+        TelemetryScope {
+            readable_ids: Some(vec![allowed_svc.to_string()]),
+            blocked_ids: Vec::new(),
+        },
+    )]);
     let exec = PgClickHouseToolExecutor::new(pool.clone(), Some(ch_client), caller(project_id))
         .with_telemetry_scopes(scopes);
 
-    // 3. baseline_anomaly succeeds under MetricItemV3 scope (MetricBaselineHourly maps to MetricItemV3).
-    let baseline = exec
-        .execute_observability_tool(
-            &pid,
-            "baseline_anomaly",
-            &args_map(json!({
-                "metricName": "checkout.latency",
-                "entityId": allowed_svc.to_string(),
-            })),
-        )
-        .await?;
-    let baseline_json: Value = serde_json::from_str(&baseline.text)?;
-    assert_eq!(
-        baseline_json["isAnomalous"],
-        json!(true),
-        "{}",
-        baseline.text
-    );
-
-    // 4. get_profile_hotspots succeeds under ProfileItemV3 scope (ProfileSampleItemV3 maps to ProfileItemV3).
+    // 3. get_profile_hotspots succeeds under ProfileItemV3 scope (ProfileSampleItemV3 maps to ProfileItemV3).
     let prof = exec
         .execute_observability_tool(
             &pid,

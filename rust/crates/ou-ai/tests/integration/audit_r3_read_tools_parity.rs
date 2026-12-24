@@ -168,12 +168,11 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .bind(format!("alice-{}", Uuid::new_v4().simple()))
     .fetch_one(&pool)
     .await?;
-    // Bob has not accepted his invitation yet, so Alice is shown his address, not his name.
-    let bob_address = format!("bob-{}@example.com", Uuid::new_v4().simple());
+    // Bob has not accepted his invitation yet, so Alice is not told his name.
     let bob_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "User" (version, name, email, slug) VALUES (1, 'Bob Backup', $1, $2) RETURNING "_id""#,
     )
-    .bind(&bob_address)
+    .bind(format!("bob-{}@example.com", Uuid::new_v4().simple()))
     .bind(format!("bob-{}", Uuid::new_v4().simple()))
     .fetch_one(&pool)
     .await?;
@@ -668,54 +667,77 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     // --- Assertions across all upgraded PG tools ---
     install();
 
-    // get_on_call_status: active schedule roster, layer fallback, and policy resolution
-    let oc_sched = call_json(
+    // get_on_call_status: the person a schedule's roster names, and whom a policy pages
+    install();
+    let on_call = told(
         &exec,
         project_id,
         "get_on_call_status",
         json!({ "scheduleId": sched_active_id.to_string() }),
     )
     .await?;
-    assert_eq!(oc_sched["rows"][0]["onCallNow"], json!("Alice OnCall"));
-    assert_eq!(oc_sched["rows"][0]["nextUp"], json!(bob_address));
+    assert_eq!(fields(&on_call, "onCallNow"), ["Alice OnCall"], "{on_call}");
+    assert_eq!(
+        fields(&on_call, "nextUp"),
+        [bob_id.to_string()],
+        "{on_call}"
+    );
 
-    let oc_fallback = call_json(
+    // Nobody is on call in it now: whoever is first in its layer is not said to be.
+    let uncovered = told(
         &exec,
         project_id,
         "get_on_call_status",
         json!({ "scheduleId": sched_layer_id.to_string() }),
     )
     .await?;
-    assert_eq!(oc_fallback["rows"][0]["onCallNow"], json!("Carol Layer"));
+    assert_eq!(
+        fields(&uncovered, "onCallNow"),
+        ["No one is on call"],
+        "{uncovered}"
+    );
 
-    let oc_policy = call_json(
+    let of_policy = told(
         &exec,
         project_id,
         "get_on_call_status",
         json!({ "onCallPolicyId": policy_id.to_string() }),
     )
     .await?;
-    assert_eq!(oc_policy["policyName"], json!("Tier 1 Pager"));
-    let policy_text = oc_policy.to_string();
-    assert!(policy_text.contains("Alice OnCall"), "{policy_text}");
-    assert!(policy_text.contains(&bob_address), "{policy_text}");
-    assert!(!policy_text.contains("Bob Backup"), "{policy_text}");
-    assert!(policy_text.contains("Core SRE"), "{policy_text}");
+    assert!(
+        of_policy.starts_with("On-call now for 'Tier 1 Pager' ("),
+        "{of_policy}"
+    );
+    assert_eq!(
+        fields(&of_policy, "onCallNow"),
+        [
+            bob_id.to_string().as_str(),
+            "All members of 'Core SRE'",
+            "Alice OnCall"
+        ],
+        "{of_policy}"
+    );
 
     // query_on_call_policies: ordered escalation chain
-    let policies = call_json(
+    let policies = told(
         &exec,
         project_id,
         "query_on_call_policies",
         json!({ "onCallPolicyId": policy_id.to_string() }),
     )
     .await?;
-    assert_eq!(policies["rows"][0]["escalationRuleCount"], json!(1));
-    let chain = policies["rows"][0]["escalationChain"].to_string();
-    assert!(chain.contains("Primary Weekly"), "{chain}");
-    assert!(chain.contains(&bob_address), "{chain}");
-    assert!(!chain.contains("Bob Backup"), "{chain}");
-    assert!(chain.contains("Core SRE"), "{chain}");
+    assert_eq!(
+        fields(&policies, "escalationRuleCount"),
+        ["1"],
+        "{policies}"
+    );
+    assert_eq!(
+        fields(&policies, "escalationChain"),
+        [format!(
+            "1. Level 1: users [{bob_id}], teams [Core SRE], schedules [Primary Weekly] (escalates after 15m)"
+        )],
+        "{policies}"
+    );
 
     // query_on_call_pages: excludes Test Page, includes notifiedUsers, and hides private incidents on shared report
     let pages = told(
@@ -845,18 +867,15 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     assert_eq!(fields(&anns, "title"), ["Scheduled DB Migration"], "{anns}");
 
     // query_runbooks & query_workflows (with steps + recentRuns)
-    let rbs = call_json(
+    let runbook = told(
         &exec,
         project_id,
         "query_runbooks",
         json!({ "runbookId": runbook_id.to_string() }),
     )
     .await?;
-    assert_eq!(rbs["rows"][0]["stepCount"], json!(1));
-    assert_eq!(
-        rbs["rows"][0]["recentRuns"][0]["status"],
-        json!("Completed")
-    );
+    assert_eq!(fields(&runbook, "stepCount"), ["1"], "{runbook}");
+    assert_eq!(fields(&runbook, "status"), ["Completed"], "{runbook}");
 
     let wfs = told(
         &exec,
@@ -899,14 +918,14 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     assert_eq!(fields(&playbooks, "steps"), ["Add a note"], "{playbooks}");
 
     // RUM, Code Repositories, SLOs, AI Insights, Top Exceptions, Telemetry Resources
-    let rums = call_json(
+    let rums = told(
         &exec,
         project_id,
         "query_rum_applications",
         json!({ "nameSearch": "checkout" }),
     )
     .await?;
-    assert_eq!(rums["rows"][0]["id"], json!(rum_id.to_string()));
+    assert_eq!(fields(&rums, "id"), [rum_id.to_string()], "{rums}");
 
     let repos = call_json(&exec, project_id, "list_code_repositories", json!({})).await?;
     assert_eq!(repos["rows"][0]["organizationName"], json!("acme"));
@@ -946,47 +965,47 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         "stale 10-day exception must be filtered: {excs}"
     );
 
-    let resources = call_json(
+    let resources = told(
         &exec,
         project_id,
         "query_telemetry_resources",
         json!({ "resourceType": "Host", "search": "prod-web", "includeArchived": false }),
     )
     .await?;
-    assert_eq!(resources["count"], json!(1));
-    assert_eq!(resources["resources"][0]["id"], json!(host_id.to_string()));
+    assert_eq!(
+        fields(&resources, "id"),
+        [host_id.to_string()],
+        "{resources}"
+    );
 
-    let with_archived = call_json(
+    let with_archived = told(
         &exec,
         project_id,
         "query_telemetry_resources",
         json!({ "resourceType": "Host", "includeArchived": true }),
     )
     .await?;
-    assert_eq!(with_archived["count"], json!(2));
+    assert_eq!(fields(&with_archived, "id").len(), 2, "{with_archived}");
 
     // Additional list/filter/not-found parity branches across all upgraded PG read tools
-    let all_policies = call_json(&exec, project_id, "query_on_call_policies", json!({})).await?;
-    assert_eq!(all_policies["count"], json!(1));
-    let missing_policy = call_json(
-        &exec,
-        project_id,
-        "query_on_call_policies",
-        json!({ "onCallPolicyId": Uuid::new_v4().to_string() }),
-    )
-    .await?;
-    assert_eq!(missing_policy["count"], json!(0));
-
-    let all_oc = call_json(&exec, project_id, "get_on_call_status", json!({})).await?;
-    assert_eq!(all_oc["count"], json!(2));
-    let missing_oc_pol = call_json(
-        &exec,
-        project_id,
-        "get_on_call_status",
-        json!({ "onCallPolicyId": Uuid::new_v4().to_string() }),
-    )
-    .await?;
-    assert_eq!(missing_oc_pol["count"], json!(0));
+    let all_policies = told(&exec, project_id, "query_on_call_policies", json!({})).await?;
+    assert_eq!(
+        fields(&all_policies, "name"),
+        ["Tier 1 Pager"],
+        "{all_policies}"
+    );
+    let schedules = told(&exec, project_id, "get_on_call_status", json!({})).await?;
+    assert_eq!(fields(&schedules, "source").len(), 2, "{schedules}");
+    for tool in ["query_on_call_policies", "get_on_call_status"] {
+        let missing = told(
+            &exec,
+            project_id,
+            tool,
+            json!({ "onCallPolicyId": Uuid::new_v4().to_string() }),
+        )
+        .await?;
+        assert!(missing.contains("(no rows found)"), "{tool}: {missing}");
+    }
 
     let pages_by_inc = told(
         &exec,
@@ -1046,9 +1065,11 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .await?;
     assert!(fields(&anns_by_sp, "title").is_empty(), "{anns_by_sp}");
 
+    let runbooks = told(&exec, project_id, "query_runbooks", json!({})).await?;
     assert_eq!(
-        call_json(&exec, project_id, "query_runbooks", json!({})).await?["count"],
-        json!(1)
+        fields(&runbooks, "id"),
+        [runbook_id.to_string()],
+        "{runbooks}"
     );
     let workflows = told(&exec, project_id, "query_workflows", json!({})).await?;
     assert!(
@@ -1067,14 +1088,18 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .await?;
     assert!(no_case.contains(" - 0 found"), "{no_case}");
 
-    let rum_by_id = call_json(
+    let rum_by_id = told(
         &exec,
         project_id,
         "query_rum_applications",
         json!({ "rumApplicationId": rum_id.to_string() }),
     )
     .await?;
-    assert_eq!(rum_by_id["count"], json!(1));
+    assert_eq!(
+        fields(&rum_by_id, "id"),
+        [rum_id.to_string()],
+        "{rum_by_id}"
+    );
 
     let repos_search = call_json(
         &exec,
@@ -1126,30 +1151,23 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .await?;
     assert_eq!(fields(&excs_skip, "type"), ["TimeoutError"], "{excs_skip}");
 
-    let res_by_id = call_json(
+    let host = told(
         &exec,
         project_id,
         "query_telemetry_resources",
         json!({ "resourceType": "Host", "resourceId": host_id.to_string() }),
     )
     .await?;
-    assert_eq!(res_by_id["count"], json!(1));
-    let res_all_kinds = call_json(
-        &exec,
-        project_id,
-        "query_telemetry_resources",
-        json!({ "skip": 0, "limit": 50 }),
-    )
-    .await?;
-    assert!(res_all_kinds["count"].as_u64().unwrap_or(0) >= 2);
-    let unknown_kind = call_json(
-        &exec,
-        project_id,
-        "query_telemetry_resources",
-        json!({ "resourceType": "UnknownKind" }),
-    )
-    .await?;
-    assert_eq!(unknown_kind["count"], json!(0));
+    assert_eq!(fields(&host, "id"), [host_id.to_string()], "{host}");
+    // No kind, or one there is none of, is a mistake and no empty answer.
+    for no_kind in [json!({}), json!({ "resourceType": "UnknownKind" })] {
+        let refused = told(&exec, project_id, "query_telemetry_resources", no_kind).await;
+        let why = refused.err().ok_or("a kind of resource is needed")?;
+        assert!(
+            why.starts_with("resourceType must be one of Host, DockerHost,"),
+            "{why}"
+        );
+    }
 
     // Filters that no SLO, insight or security case matches
     for (tool, asked) in [
