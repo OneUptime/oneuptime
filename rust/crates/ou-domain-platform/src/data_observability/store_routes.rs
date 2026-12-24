@@ -56,7 +56,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use ou_crypto::timing_safe_equal;
+use ou_crypto::{read_stored_value, timing_safe_equal};
 use ou_database_agent::js::is_js_uuid;
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::server_products::ProductKey;
@@ -755,7 +755,7 @@ route!(
         )
         .bind(id)
         .bind(call.project_id)
-        .bind(&token)
+        .bind(ou_crypto::encrypt(&token, &call.secrets.0))
         .execute(&call.pool)
         .await
         .map_err(db)?;
@@ -1006,7 +1006,15 @@ async fn product_badge(
     };
     let shown = product.filter(|(kept, ..)| {
         kept.as_deref()
-            .is_some_and(|kept| !kept.is_empty() && timing_safe_equal(kept, token))
+            .filter(|kept| !kept.is_empty())
+            .and_then(|kept| {
+                read_stored_value(
+                    kept,
+                    &state.config.encryption_secret,
+                    state.config.previous_encryption_secret.as_deref(),
+                )
+            })
+            .is_some_and(|kept| timing_safe_equal(&kept, token))
     });
     let Some((_, status, data_as_of)) = shown else {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();

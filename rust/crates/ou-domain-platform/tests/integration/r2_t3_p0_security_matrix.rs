@@ -1519,7 +1519,7 @@ async fn r2_t3_06_calendar_feeds_enforce_rbac_label_scoping_and_cross_project_is
         );
     }
 
-    // 4. Form-encoded POST (CSRF Content-Type) is rejected with 400!
+    // 4. Form-encoded POST (CSRF Content-Type) is rejected with 415 Unsupported Media Type (A5-T3-12)!
     let form_post = send(
         &router,
         Method::POST,
@@ -1532,7 +1532,7 @@ async fn r2_t3_06_calendar_feeds_enforce_rbac_label_scoping_and_cross_project_is
         Some(b"foo=bar".to_vec()),
     )
     .await?;
-    assert_eq!(form_post.status, StatusCode::BAD_REQUEST);
+    assert_eq!(form_post.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
     pool.close().await;
     Ok(())

@@ -145,9 +145,17 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         &self,
         slo_id: &str,
     ) -> StoreResult<Vec<SloErrorBudgetPolicyTierRecord>>;
-    /// Adds error budget policy tiers to an SLO.
-    async fn add_policy_tiers(&self, tiers: Vec<SloErrorBudgetPolicyTierRecord>)
-        -> StoreResult<()>;
+    /// Adds error budget policy tiers to an SLO kept in memory. The database's are created
+    /// through its service (`slo::recommended_policy`), so that the table's hooks, the audit log
+    /// and the workflows hear of each: a store over it has no way round them.
+    async fn add_policy_tiers(
+        &self,
+        _tiers: Vec<SloErrorBudgetPolicyTierRecord>,
+    ) -> StoreResult<()> {
+        Err(crate::PlatformError::Internal(
+            "Error budget policy tiers are created through the database service.".to_string(),
+        ))
+    }
 
     // -- Status Pages & Subscribers -----------------------------------------
     /// Looks up a status page by UUID or custom domain.

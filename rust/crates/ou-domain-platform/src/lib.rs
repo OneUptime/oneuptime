@@ -19,6 +19,7 @@ pub mod calendar_feed_cache;
 pub mod calendar_feed_urls;
 pub mod caller;
 pub mod caller_guard;
+mod canary_gate;
 pub mod cloud_audit_security_events;
 pub mod connect_callback;
 pub mod custom_domain_readiness;
@@ -344,6 +345,10 @@ pub enum PlatformError {
     /// (used by `release-check` when `failWithStatusCode = true` and `!isSafeToContinue`).
     #[error("Precondition failed")]
     PreconditionFailed(Value),
+    /// HTTP 415 Unsupported Media Type, thrown by a Node route (`UnsupportedMediaTypeException`),
+    /// so its message is `error`, as in [`PlatformError::Thrown`].
+    #[error("{0}")]
+    UnsupportedMediaType(String),
     /// HTTP 422 Not Authorized (OneUptime `NotAuthorizedException` convention).
     #[error("{0}")]
     NotAuthorized(String),
@@ -392,6 +397,11 @@ impl IntoResponse for PlatformError {
             Self::PreconditionFailed(payload) => {
                 (StatusCode::PRECONDITION_FAILED, Json(payload)).into_response()
             }
+            Self::UnsupportedMediaType(message) => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response(),
             Self::MethodNotAllowed { message, allow } => {
                 let mut headers = HeaderMap::new();
                 headers.insert(header::ALLOW, HeaderValue::from_static(allow));
@@ -616,6 +626,7 @@ pub fn build_api_router(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> 
 fn api_routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
         .merge(slo::routes())
+        .merge(canary_gate::routes())
         .merge(status_pages_forms::api_routes())
         .merge(security_data::routes())
         .merge(dashboards_integrations::api_routes())

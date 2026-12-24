@@ -791,13 +791,6 @@ impl PlatformStore for PgPlatformStore {
         self.pg_list_policy_tiers(slo_id).await
     }
 
-    async fn add_policy_tiers(
-        &self,
-        tiers: Vec<SloErrorBudgetPolicyTierRecord>,
-    ) -> StoreResult<()> {
-        self.pg_add_policy_tiers(tiers).await
-    }
-
     async fn find_status_page(&self, id_or_domain: &str) -> StoreResult<Option<StatusPageRecord>> {
         let needle = id_or_domain.trim();
         let found = if id_of(needle).is_some() {

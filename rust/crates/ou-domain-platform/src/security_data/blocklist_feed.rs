@@ -1,20 +1,21 @@
 //! Firewall blocklist feed formatting, secret hashing/rotation, and unauthenticated fetch routes.
 
 use super::*;
-use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
+use crate::dashboards_integrations::dashboard_pg_service;
+use crate::security_data_hooks::common::date_text;
 use crate::security_data_hooks::network_address_block::{
     self, contains_block, parse as parse_address_block, AddressFamily, NetworkAddressBlock,
 };
-use crate::security_data_hooks::security_blocklist_jobs::queue_reconcile;
 use crate::security_data_hooks::security_record_hooks::{
-    blocklist_feed_secret_hint, generate_blocklist_feed_secret,
+    blocklist_feed_secret_hint, generate_blocklist_feed_secret, revoke_blocklist_feed_secret,
+    rotate_blocklist_feed_secret, MadeBlocklistFeedSecret,
 };
-use crate::state::{
-    BlocklistFeedEntry, CallerPrincipal, PlatformDomainState, SecurityBlocklistFeedRecord,
-};
+use crate::served_route::failed;
+use crate::service_map_details::request_id_of;
+use crate::state::{BlocklistFeedEntry, PlatformDomainState, SecurityBlocklistFeedRecord};
 use crate::{
-    assert_authenticated_project_member, assert_can_write, assert_table_permission, PlatformError,
-    RequestHeaders,
+    assert_authenticated_project_principal, assert_can_write, assert_credentials_present,
+    assert_table_permission, PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -26,11 +27,11 @@ use chrono::{DateTime, Duration, Utc};
 use md5::{Digest as _, Md5};
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{find_table, DatabaseRequestType};
+use ou_db_pg::{DatabaseRequestType, PgService};
 use ou_security::{
     RateLimitDecision, SecurityBlocklistFeedRateLimit, SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use sha2::Sha256;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -892,234 +893,117 @@ fn blocklist_401_response() -> Response {
     resp
 }
 
-/// A feed's secret is changed as the feed is (Node's `SecurityBlocklistFeedService.rotateSecret`
-/// and `revokeSecret` write with the caller's props): by a person whose role may edit blocklist
-/// feeds - Project Owner, Project Admin, Security Admin or Edit Security Blocklist Feed.
-fn assert_may_change_blocklist_feed_secret(
-    principal: &CallerPrincipal,
-) -> Result<(), PlatformError> {
+/// The feed's record in a store without PostgreSQL, as tests run on, for a caller of its project
+/// who may change it. Over PostgreSQL the database's service asks all of it of the caller.
+async fn changeable_feed_in_store(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    feed_id: Uuid,
+) -> Result<SecurityBlocklistFeedRecord, PlatformError> {
+    let (principal, project_id) = assert_authenticated_project_principal(headers)?;
+    assert_can_write(&principal)?;
     assert_table_permission(
-        principal,
+        &principal,
         "SecurityBlocklistFeed",
         DatabaseRequestType::Update,
         "Changing a blocklist feed's secret takes a role that can edit blocklist feeds.",
+    )?;
+    state
+        .store
+        .get_blocklist_feed(&feed_id.to_string())
+        .await?
+        .filter(|feed| feed.project_id == project_id)
+        .ok_or_else(|| PlatformError::NotFound("Blocklist Feed not found.".to_string()))
+}
+
+/// The database's service, hooks and all; `None` in a store without PostgreSQL.
+fn feed_service(state: &PlatformDomainState) -> Option<Arc<PgService>> {
+    let pool = state.store.pg_pool()?;
+    Some(
+        state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state))),
     )
 }
 
-fn parse_blocklist_feed_id(feed_id: &str) -> Result<Uuid, PlatformError> {
+/// What Node's two routes ask before the feed's service is: somebody signed in or a key, the
+/// product on, and a feed named by its id.
+async fn feed_to_change(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    feed_id: &str,
+) -> Result<Uuid, PlatformError> {
+    assert_credentials_present(headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     Uuid::parse_str(feed_id.trim())
         .map_err(|_| PlatformError::BadData("Name the feed by its ID.".to_string()))
 }
 
+/// `POST /security-blocklist-feed/:id/rotate-secret`: a new secret, answered once, for whoever
+/// may change the feed - a session, a project's API key or the master API key.
 pub(super) async fn blocklist_feed_rotate_secret(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(feed_id): Path<String>,
 ) -> Result<Response, PlatformError> {
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    state
-        .assert_product_is_on(ProductKey::SecurityEvents)
-        .await?;
-    assert_can_write(&principal)?;
-    assert_may_change_blocklist_feed_secret(&principal)?;
-    let feed_uuid = parse_blocklist_feed_id(&feed_id)?;
-
+    let feed_id = feed_to_change(&state, &headers, &feed_id).await?;
     let now = state.config.now();
-    let new_secret = mint_blocklist_secret();
-    let new_hash = hash_blocklist_secret(&new_secret, &state.config.encryption_secret);
-    let new_hint = blocklist_feed_secret_hint(&new_secret);
-
-    let expires_at = if let Some(pool) = state.store.pg_pool() {
-        let project_uuid = Uuid::parse_str(project_id.trim())
-            .map_err(|_| PlatformError::BadData("Invalid project ID.".to_string()))?;
-        let table = find_table("SecurityBlocklistFeed").ok_or_else(|| {
-            PlatformError::Internal("SecurityBlocklistFeed table descriptor unavailable.".into())
-        })?;
-        let service = state
-            .hooked_service
-            .clone()
-            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
-        let props = headers.props()?;
-        let select = serde_json::Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-        ]);
-        let visible = service
-            .find_one_by_id(table, feed_uuid, Some(&select), props)
-            .await
-            .map_err(map_db_error)?;
-        let matches_project = visible.as_ref().is_some_and(|row| {
-            row.get("projectId")
-                .and_then(Value::as_str)
-                .is_some_and(|pid| pid.eq_ignore_ascii_case(&project_id))
-        });
-        if !matches_project {
-            return Err(PlatformError::NotFound(
-                "Blocklist feed not found.".to_string(),
-            ));
+    let made = if let Some(service) = feed_service(&state) {
+        match rotate_blocklist_feed_secret(&service, feed_id, headers.props()?, now).await {
+            Ok(made) => made,
+            Err(error) => return Ok(failed(error, request_id_of(&headers))),
         }
-
-        let grace_expires_at = now + Duration::hours(BLOCKLIST_FEED_ROTATION_GRACE_HOURS);
-        let updated: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(
-            r#"UPDATE "SecurityBlocklistFeed"
-               SET "previousSecret" = CASE WHEN "secret" IS NOT NULL THEN "secret" ELSE NULL END,
-                   "previousSecretExpiresAt" = CASE WHEN "secret" IS NOT NULL THEN $3 ELSE NULL END,
-                   "secret" = $2,
-                   "secretHint" = $4,
-                   "secretMadeAt" = $5,
-                   "revokedAt" = NULL,
-                   "version" = "version" + 1,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "projectId" = $6 AND "deletedAt" IS NULL
-               RETURNING "previousSecretExpiresAt""#,
-        )
-        .bind(feed_uuid)
-        .bind(&new_hash)
-        .bind(grace_expires_at)
-        .bind(&new_hint)
-        .bind(now)
-        .bind(project_uuid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| {
-            PlatformError::Internal(format!("Could not rotate blocklist feed secret: {error}"))
-        })?;
-        let Some((expires_at,)) = updated else {
-            return Err(PlatformError::NotFound(
-                "Blocklist feed not found.".to_string(),
-            ));
-        };
-        service
-            .record_update_in_audit_log(table, feed_uuid, project_uuid, props)
-            .await;
-        queue_reconcile(
-            Some(pool),
-            Some(state.workspace_cache.as_ref()),
-            &project_id,
-        )
-        .await;
-        expires_at
     } else {
-        let mut feed = state
-            .store
-            .get_blocklist_feed(&feed_id)
-            .await?
-            .filter(|f| f.project_id == project_id)
-            .ok_or_else(|| PlatformError::NotFound("Blocklist feed not found.".to_string()))?;
-
-        let exp = if let Some(old_hash) = feed.secret_hash.take() {
-            let exp = now + Duration::hours(BLOCKLIST_FEED_ROTATION_GRACE_HOURS);
-            feed.previous_secret_hash = Some(old_hash);
-            feed.previous_secret_expires_at = Some(exp);
-            Some(exp)
-        } else {
-            None
-        };
-        feed.secret_hash = Some(new_hash);
+        let mut feed = changeable_feed_in_store(&state, &headers, feed_id).await?;
+        let secret = mint_blocklist_secret();
+        let expires_at = now + Duration::hours(BLOCKLIST_FEED_ROTATION_GRACE_HOURS);
+        feed.previous_secret_hash = feed.secret_hash.take();
+        feed.previous_secret_expires_at = feed.previous_secret_hash.as_ref().map(|_| expires_at);
+        feed.secret_hash = Some(hash_blocklist_secret(
+            &secret,
+            &state.config.encryption_secret,
+        ));
+        let previous_secret_expires_at = feed.previous_secret_expires_at;
         state.store.upsert_blocklist_feed(feed).await?;
-        exp
+        MadeBlocklistFeedSecret {
+            secret_hint: blocklist_feed_secret_hint(&secret),
+            secret,
+            previous_secret_expires_at,
+        }
     };
 
+    // The one answer that holds the new secret: nothing may keep it.
     Ok((
-        StatusCode::OK,
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(json!({
-            "feedId": feed_id,
-            "secret": new_secret,
-            "secretHint": new_hint,
-            "previousSecretExpiresAt": expires_at.map(|d| d.to_rfc3339()),
+            "secret": made.secret,
+            "secretHint": made.secret_hint,
+            "previousSecretExpiresAt": made.previous_secret_expires_at.map(date_text),
         })),
     )
         .into_response())
 }
 
+/// `POST /security-blocklist-feed/:id/revoke-secret`: every secret of the feed ends now, for the
+/// callers of [`blocklist_feed_rotate_secret`].
 pub(super) async fn blocklist_feed_revoke_secret(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(feed_id): Path<String>,
 ) -> Result<Response, PlatformError> {
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
-    state
-        .assert_product_is_on(ProductKey::SecurityEvents)
-        .await?;
-    assert_can_write(&principal)?;
-    assert_may_change_blocklist_feed_secret(&principal)?;
-    let feed_uuid = parse_blocklist_feed_id(&feed_id)?;
-
-    if let Some(pool) = state.store.pg_pool() {
-        let project_uuid = Uuid::parse_str(project_id.trim())
-            .map_err(|_| PlatformError::BadData("Invalid project ID.".to_string()))?;
-        let table = find_table("SecurityBlocklistFeed").ok_or_else(|| {
-            PlatformError::Internal("SecurityBlocklistFeed table descriptor unavailable.".into())
-        })?;
-        let service = state
-            .hooked_service
-            .clone()
-            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, &state)));
-        let props = headers.props()?;
-        let select = serde_json::Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-        ]);
-        let visible = service
-            .find_one_by_id(table, feed_uuid, Some(&select), props)
-            .await
-            .map_err(map_db_error)?;
-        let matches_project = visible.as_ref().is_some_and(|row| {
-            row.get("projectId")
-                .and_then(Value::as_str)
-                .is_some_and(|pid| pid.eq_ignore_ascii_case(&project_id))
-        });
-        if !matches_project {
-            return Err(PlatformError::NotFound(
-                "Blocklist feed not found.".to_string(),
-            ));
-        }
-
+    let feed_id = feed_to_change(&state, &headers, &feed_id).await?;
+    if let Some(service) = feed_service(&state) {
         let now = state.config.now();
-        let updated: Option<(Uuid,)> = sqlx::query_as(
-            r#"UPDATE "SecurityBlocklistFeed"
-               SET "secret" = NULL,
-                   "secretHint" = NULL,
-                   "secretMadeAt" = NULL,
-                   "previousSecret" = NULL,
-                   "previousSecretExpiresAt" = NULL,
-                   "revokedAt" = COALESCE("revokedAt", $2),
-                   "version" = "version" + 1,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "projectId" = $3 AND "deletedAt" IS NULL
-               RETURNING "_id""#,
-        )
-        .bind(feed_uuid)
-        .bind(now)
-        .bind(project_uuid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| {
-            PlatformError::Internal(format!("Could not revoke blocklist feed secret: {error}"))
-        })?;
-        if updated.is_none() {
-            return Err(PlatformError::NotFound(
-                "Blocklist feed not found.".to_string(),
-            ));
+        if let Err(error) =
+            revoke_blocklist_feed_secret(&service, feed_id, headers.props()?, now).await
+        {
+            return Ok(failed(error, request_id_of(&headers)));
         }
-        service
-            .record_update_in_audit_log(table, feed_uuid, project_uuid, props)
-            .await;
-        queue_reconcile(
-            Some(pool),
-            Some(state.workspace_cache.as_ref()),
-            &project_id,
-        )
-        .await;
     } else {
-        let mut feed = state
-            .store
-            .get_blocklist_feed(&feed_id)
-            .await?
-            .filter(|f| f.project_id == project_id)
-            .ok_or_else(|| PlatformError::NotFound("Blocklist feed not found.".to_string()))?;
-
+        let mut feed = changeable_feed_in_store(&state, &headers, feed_id).await?;
         feed.secret_hash = None;
         feed.previous_secret_hash = None;
         feed.previous_secret_expires_at = None;
@@ -1127,12 +1011,8 @@ pub(super) async fn blocklist_feed_revoke_secret(
     }
 
     Ok((
-        StatusCode::OK,
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-        Json(json!({
-            "feedId": feed_id,
-            "revoked": true,
-        })),
+        Json(json!({})),
     )
         .into_response())
 }

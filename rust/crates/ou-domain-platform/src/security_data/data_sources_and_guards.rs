@@ -4,22 +4,23 @@ use super::*;
 use crate::caller_guard::{first_refusal, CallerGuard, Check, Holding, Model, Permissions};
 use crate::custom_domain_readiness::no_cache_json;
 use crate::dashboards_integrations::dashboard_pg_service;
+use crate::security_data_hooks::common::{date_of, id_of, select};
 use crate::security_protected_addresses::ProtectedAddressGroup;
 use crate::state::{DataSourceQueryRequest, DataSourceRecord, PlatformDomainState};
 use crate::telemetry_reads::service_filter_of;
-use crate::{assert_authenticated_project_member, PlatformError, RequestHeaders};
+use crate::{assert_credentials_present, PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, Utc};
 use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_analytics_api::AnalyticsApiError;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
-use ou_db_pg::{find_table, DatabaseRequestType};
+use ou_db_pg::{find_table, DatabaseRequestType, DbError};
+use ou_security::log_parsers::js::{js_date_parse, js_len, js_string_to_number};
 use ou_wire::ExceptionCode;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -41,63 +42,81 @@ const DATA_SOURCE_NOT_FOUND: &str = "Data source not found, or you do not have a
 /// What a caller who may not read metrics is told (`PROJECT_METRICS_NOT_ALLOWED_MESSAGE`).
 const PROJECT_METRICS_NOT_ALLOWED: &str = "You do not have permission to read this project's metrics. Ask a Project Owner or Project Admin for a role that reads telemetry.";
 
+/// What a request for a project's own metrics that names no project is told
+/// (`PROJECT_METRICS_NO_PROJECT_MESSAGE`).
+const PROJECT_METRICS_NO_PROJECT: &str =
+    "This request names no project. Open the dashboard from its project, and try again.";
+
+/// What a query without a window it can read is told.
+const QUERY_WINDOW_REQUIRED: &str =
+    "A valid startDate and endDate are required (startDate must be before endDate).";
+
+/// What a route threw of the request, as Express's error handler answers it.
+fn thrown_bad_data(message: &str) -> PlatformError {
+    PlatformError::Thrown {
+        code: ExceptionCode::BadDataException,
+        message: message.to_string(),
+    }
+}
+
+/// A refusal of the database's service, as Express's error handler answers it; the detail of a
+/// failure of the database is the server's, and is kept in the log.
+fn thrown(refused: DbError) -> PlatformError {
+    let code = refused.exception_code();
+    let message = match refused {
+        DbError::Database(detail) => {
+            tracing::error!(error = %detail, "a data source request failed in the database");
+            String::new()
+        }
+        refused => refused.to_string(),
+    };
+    PlatformError::Thrown { code, message }
+}
+
 /// The data source a request names, with its credentials, once the caller's own
-/// permissions, its labels included, have read it (`DataSourceAPI.getAccessibleDataSource`).
+/// permissions, its labels included, have read it (`DataSourceAPI.getAccessibleDataSource`):
+/// a session's, a project API key's or the master API key's, in the project the request names
+/// when it names one.
 async fn accessible_data_source(
     state: &PlatformDomainState,
     headers: &RequestHeaders,
-    project_id: &str,
     data_source_id: Option<&Value>,
 ) -> Result<DataSourceRecord, PlatformError> {
-    let bad_data = |message: &str| PlatformError::Thrown {
-        code: ExceptionCode::BadDataException,
-        message: message.to_string(),
-    };
     let id = data_source_id
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| bad_data("dataSourceId is required"))?;
-    let id = Uuid::parse_str(id).map_err(|_| bad_data(DATA_SOURCE_NOT_FOUND))?;
-    let is_readable = match (state.store.pg_pool(), find_table("DataSource")) {
-        (Some(pool), Some(table)) => {
-            let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-            dashboard_pg_service(pool, state)
-                .find_one_by_id(table, id, Some(&select), headers.props()?)
-                .await
-                .map_err(|refused| PlatformError::Thrown {
-                    code: refused.exception_code(),
-                    message: refused.to_string(),
-                })?
-                .is_some()
-        }
+        .ok_or_else(|| thrown_bad_data("dataSourceId is required"))?;
+    let id = Uuid::parse_str(id).map_err(|_| thrown_bad_data(DATA_SOURCE_NOT_FOUND))?;
+    let project_id = match (state.store.pg_pool(), find_table("DataSource")) {
+        (Some(pool), Some(table)) => dashboard_pg_service(pool, state)
+            .find_one_by_id(table, id, Some(&select(&["projectId"])), headers.props()?)
+            .await
+            .map_err(thrown)?
+            .and_then(|source| id_of(&source, "projectId")),
         _ => headers
             .principal()
-            .is_some_and(|caller| caller.may("DataSource", DatabaseRequestType::Read)),
+            .filter(|caller| caller.may("DataSource", DatabaseRequestType::Read))
+            .and_then(|caller| caller.project_id),
     };
-    if !is_readable {
-        return Err(bad_data(DATA_SOURCE_NOT_FOUND));
-    }
+    let project_id = project_id.ok_or_else(|| thrown_bad_data(DATA_SOURCE_NOT_FOUND))?;
     let source = state
         .store
-        .get_data_source(project_id, &id.to_string())
+        .get_data_source(&project_id, &id.to_string())
         .await?
-        .ok_or_else(|| bad_data(DATA_SOURCE_NOT_FOUND))?;
+        .ok_or_else(|| thrown_bad_data(DATA_SOURCE_NOT_FOUND))?;
     // Testing or querying a data source connects to its host: held back from
     // a trial without a card (`ou_db_pg::trial_features`), for sources saved
     // before that was asked too. The project's own metrics, answered without
     // connecting anywhere, never come here.
     assert_may_use(
         state.trial_gate.as_ref(),
-        Some(project_id),
+        Some(&project_id),
         TrialHeldBackFeature::DataSources,
         headers.props()?,
     )
     .await
-    .map_err(|refused| PlatformError::Thrown {
-        code: refused.exception_code(),
-        message: refused.to_string(),
-    })?;
+    .map_err(thrown)?;
     Ok(source)
 }
 
@@ -123,15 +142,15 @@ async fn readable_metric_services(
     })
 }
 
+/// `POST /data-source/test`: whether a data source the caller may read answers.
 pub(super) async fn data_source_test(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    assert_credentials_present(&headers)?;
     state.assert_product_is_on(ProductKey::Dashboards).await?;
-    let source =
-        accessible_data_source(&state, &headers, &project_id, body.get("dataSourceId")).await?;
+    let source = accessible_data_source(&state, &headers, body.get("dataSourceId")).await?;
 
     match state.data_source_executor.test_connection(&source).await {
         Ok(()) => Ok(Json(json!({
@@ -145,18 +164,20 @@ pub(super) async fn data_source_test(
     }
 }
 
+/// `POST /data-source/query`: a query of a data source the caller may read, or of the project's
+/// own metrics for one who may read those.
 pub(super) async fn data_source_query(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    assert_credentials_present(&headers)?;
 
     let query = body.get("query").and_then(Value::as_str).unwrap_or("");
     if query.trim().is_empty() {
         return Err(PlatformError::BadData("query is required".to_string()));
     }
-    if query.chars().count() > DATA_SOURCE_MAX_QUERY_LENGTH {
+    if js_len(query) > DATA_SOURCE_MAX_QUERY_LENGTH {
         return Err(PlatformError::BadData("query is too long".to_string()));
     }
 
@@ -165,64 +186,43 @@ pub(super) async fn data_source_query(
         _ => "TimeSeries",
     };
 
-    let start_str = body
-        .get("startDate")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            PlatformError::BadData(
-                "A valid startDate and endDate are required (startDate must be before endDate)."
-                    .to_string(),
-            )
-        })?;
-    let end_str = body.get("endDate").and_then(Value::as_str).ok_or_else(|| {
-        PlatformError::BadData(
-            "A valid startDate and endDate are required (startDate must be before endDate)."
-                .to_string(),
-        )
-    })?;
-
-    let start_date = DateTime::parse_from_rfc3339(start_str)
-        .map(|d| d.with_timezone(&Utc))
-        .map_err(|_| {
-            PlatformError::BadData(
-                "A valid startDate and endDate are required (startDate must be before endDate)."
-                    .to_string(),
-            )
-        })?;
-    let end_date = DateTime::parse_from_rfc3339(end_str)
-        .map(|d| d.with_timezone(&Utc))
-        .map_err(|_| {
-            PlatformError::BadData(
-                "A valid startDate and endDate are required (startDate must be before endDate)."
-                    .to_string(),
-            )
-        })?;
+    let date_in = |name: &str| match body.get(name)? {
+        Value::String(text) => js_date_parse(text),
+        other => date_of(other),
+    };
+    let (Some(start_date), Some(end_date)) = (date_in("startDate"), date_in("endDate")) else {
+        return Err(PlatformError::BadData(QUERY_WINDOW_REQUIRED.to_string()));
+    };
     if start_date >= end_date {
-        return Err(PlatformError::BadData(
-            "A valid startDate and endDate are required (startDate must be before endDate)."
-                .to_string(),
-        ));
+        return Err(PlatformError::BadData(QUERY_WINDOW_REQUIRED.to_string()));
     }
 
-    let step_in_seconds = body
-        .get("stepInSeconds")
-        .and_then(Value::as_f64)
-        .filter(|s| s.is_finite() && *s > 0.0)
-        .map(|s| (s.floor() as u64).max(1));
-
-    let service_ids = validate_narrowing_service_ids(body.get("serviceIds"))?;
-    let series_labels = validate_narrowing_series_labels(body.get("seriesLabels"))?;
+    let step_in_seconds = match body.get("stepInSeconds") {
+        Some(Value::String(text)) => Some(js_string_to_number(text)),
+        step => step.and_then(Value::as_f64),
+    }
+    .filter(|s| s.is_finite() && *s > 0.0)
+    .map(|s| (s.floor() as u64).max(1));
 
     let data_source_id = body.get("dataSourceId");
     let is_project_metrics = data_source_id
         .and_then(Value::as_str)
         .is_some_and(|id| PROJECT_METRICS_DATA_SOURCE_IDS.contains(&id));
-    let (source, services) = if is_project_metrics {
+    // The project's own metrics are those of the project the request names; a data source has a
+    // project of its own, and nothing of it is narrowed.
+    let (project_id, source, services, series_labels) = if is_project_metrics {
+        let service_ids = validate_narrowing_service_ids(body.get("serviceIds"))?;
+        let series_labels = validate_narrowing_series_labels(body.get("seriesLabels"))?;
+        let project_id = headers
+            .props()?
+            .normalized_tenant_id()
+            .ok_or_else(|| thrown_bad_data(PROJECT_METRICS_NO_PROJECT))?;
         let services = readable_metric_services(&state, &headers, service_ids.as_deref()).await?;
-        (None, services)
+        (project_id, None, services, series_labels)
     } else {
-        let source = accessible_data_source(&state, &headers, &project_id, data_source_id).await?;
-        (Some(source), TelemetryServiceFilter::default())
+        let source = accessible_data_source(&state, &headers, data_source_id).await?;
+        let services = TelemetryServiceFilter::default();
+        (source.project_id.clone(), Some(source), services, None)
     };
 
     let result = state
