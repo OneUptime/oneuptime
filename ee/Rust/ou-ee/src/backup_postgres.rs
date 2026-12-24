@@ -366,6 +366,28 @@ async fn rename(connection: &mut PgConnection, from: &str, to: &str) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_testkit::{or_skip, TestPgDatabase, TestPgRole};
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+    /// A backup or a restore that runs while PostgreSQL's password is rotated (#17484) goes on
+    /// with the new one, which the pool has by then.
+    #[tokio::test]
+    async fn a_run_logs_in_with_the_password_the_pool_has_by_then(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let role = or_skip!(TestPgRole::create("the-first-password").await?);
+        let db = or_skip!(TestPgDatabase::create_empty().await?);
+        let options: PgConnectOptions = db.url().parse()?;
+        let options = options.username(role.name());
+        let pool =
+            PgPoolOptions::new().connect_lazy_with(options.clone().password("the-first-password"));
+        let databases = PostgresDatabases::of(&pool);
+        assert_eq!(databases.server_info().await?.user, role.name());
+
+        role.rotate("the-second-password").await?;
+        pool.set_connect_options(options.password("the-second-password"));
+        assert_eq!(databases.server_info().await?.user, role.name());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn the_switch_waits_for_the_connections_until_its_deadline() {
