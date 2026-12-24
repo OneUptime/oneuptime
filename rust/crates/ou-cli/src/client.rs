@@ -3,7 +3,7 @@
 
 use crate::error::CliError;
 use crate::js_value::JsValue;
-use ou_http_kit::trusting_process_roots;
+use ou_http_kit::with_process_roots;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use serde_json::{json, Value};
@@ -157,7 +157,7 @@ fn native_ca_certs() -> &'static [Vec<u8>] {
 
 /// Builds a `reqwest::Client` enforcing `sameServerRedirectsOnly` (max 10 hops), trusting
 /// Mozilla roots, OS native CA roots (`SSL_CERT_FILE`/`SSL_CERT_DIR`), process
-/// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::trusting_process_roots`), and what `settings` names,
+/// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::with_process_roots`), and what `settings` names,
 /// that gives up on a connection after [`CONNECT_TIMEOUT`] and, when `answer_timeout` is
 /// given, on an answer that does not come.
 pub fn build_same_server_client(
@@ -185,7 +185,7 @@ pub fn build_same_server_client(
         .iter()
         .filter_map(|der| reqwest::Certificate::from_der(der).ok())
         .fold(
-            trusting_process_roots(reqwest::Client::builder()),
+            with_process_roots(reqwest::Client::builder()),
             reqwest::ClientBuilder::add_root_certificate,
         )
         .redirect(policy)
@@ -1312,7 +1312,7 @@ mod tests {
                 }
             }
         });
-        let http = trusting_process_roots(reqwest::Client::builder())
+        let http = with_process_roots(reqwest::Client::builder())
             .redirect(reqwest::redirect::Policy::limited(2))
             .build()?;
         let redir_err = http
