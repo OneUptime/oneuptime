@@ -11,7 +11,9 @@ use axum::extract::State;
 use axum::http::Uri;
 use axum::routing::any;
 use axum::{Json, Router};
-use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
+use ou_http_kit::testing::{
+    is_behind_a_proxy, run_behind_a_proxy, run_behind_a_proxy_set_as, TestError, THE_PROXY,
+};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workflow::{InMemoryBaseModelStore, LiveIntegrationBackend};
@@ -167,6 +169,45 @@ async fn what_a_step_sends_goes_through_the_proxy() -> TestResult {
             "POST http://zabbix.example.com/api_jsonrpc.php",
         ]
     );
+    Ok(())
+}
+
+// #18621
+#[tokio::test]
+async fn a_message_in_connected_teams_asks_nobody_while_the_setting_names_no_cloud() -> TestResult {
+    if is_behind_a_proxy() {
+        let steps = steps(
+            Ipv4Addr::new(93, 184, 216, 34),
+            "http://mattermost.example.com",
+        );
+        let channel = "19:ops@thread.tacv2";
+        let message = json!({ "channel-id": channel, "text": "Deploy finished" });
+        let approval = json!({ "kind": "teams", "channel": channel });
+        let why = "Microsoft Teams Bot Framework token acquisition failed: \
+                   MICROSOFT_TEAMS_CLOUD is \"gcc-hihg\", which names no Microsoft cloud. \
+                   Set it to gcc, gcc-high or dod, or leave it unset for the commercial cloud.";
+        for (step, args) in [
+            ("microsoft-teams-send-message-to-channel", message),
+            ("request-approval-notify", approval),
+        ] {
+            let said = run(&steps, step, args).await?;
+            assert_eq!(said, ("error".to_owned(), json!(why)), "{step}");
+        }
+        return Ok(());
+    }
+    let settings = [
+        ("HTTPS_PROXY", THE_PROXY),
+        ("HTTP_PROXY", THE_PROXY),
+        ("MICROSOFT_TEAMS_CLOUD", "gcc-hihg"),
+        ("MICROSOFT_TEAMS_APP_CLIENT_ID", "app-1"),
+        ("MICROSOFT_TEAMS_APP_CLIENT_SECRET", "made-up-app-secret"),
+    ];
+    let (asked, _) = run_behind_a_proxy_set_as(
+        "behind_a_proxy::a_message_in_connected_teams_asks_nobody_while_the_setting_names_no_cloud",
+        &settings,
+    )
+    .await?;
+    assert_eq!(asked, Vec::<String>::new());
     Ok(())
 }
 
