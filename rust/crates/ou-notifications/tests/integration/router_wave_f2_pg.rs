@@ -18,7 +18,9 @@ use ou_notifications::router::alt_callbacks::{
 };
 use ou_notifications::router::{NotificationRouterState, PgNotificationDataStore};
 use ou_notifications::smpp_session::SmppDeliveryReceipt;
-use ou_notifications::voice_sms::{compute_twilio_signature, TwilioClient, TwimlStep};
+use ou_notifications::voice_sms::{
+    compute_twilio_signature, AlternativeTelephonyDispatcher, TwilioClient, TwimlStep,
+};
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -206,8 +208,17 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
     let auth_fix = TestAuthFixture::build()?;
     let ma_hdrs = auth_fix.master_admin_headers();
     let ma_refs: Vec<(&str, &str)> = ma_hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    // The gateway of the test runs on this machine.
+    let this_machine = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
 
     let state = NotificationRouterState {
+        alternative_dispatcher: Arc::new(
+            AlternativeTelephonyDispatcher::new().with_ssrf_policy(this_machine.clone()),
+        ),
         twilio_client: Some(Arc::new(TwilioClient::new(
             TWILIO_SID,
             "tw-srv-tok",
@@ -220,11 +231,7 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
             vonage_signature_secrets: vec!["vonage-sec".to_owned()],
             ..AltProviderCallbackSecrets::default()
         },
-        webhook_ssrf_policy: SsrfPolicy {
-            allow_private_networks: true,
-            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-            ..SsrfPolicy::default()
-        },
+        webhook_ssrf_policy: this_machine,
         ..NotificationRouterState::default()
     }
     .with_auth_resolver(Arc::clone(&auth_fix.resolver) as Arc<dyn ou_base_api::AuthResolver>)

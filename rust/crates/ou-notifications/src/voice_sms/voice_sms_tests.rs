@@ -392,8 +392,6 @@ fn telephony_configs_redact_secrets_in_debug() {
         api_key: "telnyx-key-secret".into(),
         api_secret: Some("telnyx-secondary-secret".into()),
         from: "+15550000000".into(),
-        region_or_plan: None,
-        body_template: None,
         ..AlternativeProviderConfig::default()
     };
     let alt_dbg = format!("{alt:?}");
