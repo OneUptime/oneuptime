@@ -1,6 +1,6 @@
 # Meldingslogboeken
 
-Meldingslogboeken tonen elk bericht dat OneUptime voor je project heeft verzonden, met een tabblad per kanaal, en wat er van elk bericht is geworden: of het is vertrokken, of het is aangekomen en, zo niet, waarom. Open ze via **Projectinstellingen → Meldingen → Meldingslogboeken**, of via **Meldingslogboeken** bij een incident, een waarschuwing, een onderhoudsgebeurtenis, een statuspagina of een bereikbaarheidsbeleid, voor wat erover is verzonden.
+Meldingslogboeken tonen elk bericht dat OneUptime voor je project heeft verzonden, met een tabblad per kanaal, en wat er van elk bericht is geworden: of het is vertrokken, of het is aangekomen en, zo niet, waarom. Open ze via **Projectinstellingen → Meldingen → Meldingslogboeken**, of via **Meldingslogboeken** bij een incident, een waarschuwing, een onderhoudsgebeurtenis, een statuspagina of een bereikbaarheidsbeleid, voor wat erover is verzonden. In het bericht van een oproep staat `[link]` in plaats van de links die hem bevestigen en escaleren: die zijn alleen voor de persoon aan wie hij is verzonden.
 
 :::cards
 - [Een status lezen](#een-status-lezen): De kleur zegt waar het bericht is, en wie ernaar wijst, ziet wat het betekent.

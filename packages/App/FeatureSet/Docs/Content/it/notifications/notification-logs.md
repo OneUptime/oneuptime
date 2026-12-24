@@ -1,6 +1,6 @@
 # Log di notifica
 
-I log di notifica elencano ogni messaggio che OneUptime ha inviato per il tuo progetto, una scheda per canale, e che fine ha fatto ciascuno: se è partito, se è arrivato e, se no, perché. Aprili in **Impostazioni del progetto → Notifiche → Log di notifica**, oppure in **Log di notifica** di un incidente, un avviso, un evento di manutenzione, una pagina di stato o una policy di reperibilità, per ciò che è stato inviato al riguardo.
+I log di notifica elencano ogni messaggio che OneUptime ha inviato per il tuo progetto, una scheda per canale, e che fine ha fatto ciascuno: se è partito, se è arrivato e, se no, perché. Aprili in **Impostazioni del progetto → Notifiche → Log di notifica**, oppure in **Log di notifica** di un incidente, un avviso, un evento di manutenzione, una pagina di stato o una policy di reperibilità, per ciò che è stato inviato al riguardo. Nel messaggio di una chiamata, `[link]` sta al posto dei link che la riconoscono e la escalano, che sono solo per la persona a cui è stata inviata.
 
 :::cards
 - [Leggere uno stato](#leggere-uno-stato): Il suo colore dice dove si trova il messaggio, e puntarlo dice cosa significa.

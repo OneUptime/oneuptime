@@ -1,6 +1,6 @@
 # Aviseringsloggar
 
-Aviseringsloggar visar varje meddelande som OneUptime har skickat för ditt projekt, med en flik per kanal, och vad som hände med vart och ett: om det gick ut, om det kom fram och, om inte, varför. Öppna dem under **Projektinställningar → Aviseringar → Aviseringsloggar**, eller under **Aviseringsloggar** på en incident, ett larm, en underhållshändelse, en statussida eller en jourpolicy, för det som skickades om den.
+Aviseringsloggar visar varje meddelande som OneUptime har skickat för ditt projekt, med en flik per kanal, och vad som hände med vart och ett: om det gick ut, om det kom fram och, om inte, varför. Öppna dem under **Projektinställningar → Aviseringar → Aviseringsloggar**, eller under **Aviseringsloggar** på en incident, ett larm, en underhållshändelse, en statussida eller en jourpolicy, för det som skickades om den. I ett larms meddelande står `[link]` i stället för länkarna som bekräftar och eskalerar det: de är bara till för personen det skickades till.
 
 :::cards
 - [Så läser du en status](#så-läser-du-en-status): Färgen visar var meddelandet är, och pekar du på den säger den vad den betyder.

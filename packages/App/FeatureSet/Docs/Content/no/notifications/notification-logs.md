@@ -1,6 +1,6 @@
 # Varslingslogger
 
-Varslingslogger viser hver melding OneUptime har sendt for prosjektet ditt, med én fane per kanal, og hva som ble av hver: om den gikk ut, om den kom frem og, hvis ikke, hvorfor. Åpne dem under **Prosjektinnstillinger → Varslinger → Varslingslogger**, eller under **Varslingslogger** på en hendelse, et varsel, en vedlikeholdshendelse, en statusside eller en vaktpolicy, for det som ble sendt om den.
+Varslingslogger viser hver melding OneUptime har sendt for prosjektet ditt, med én fane per kanal, og hva som ble av hver: om den gikk ut, om den kom frem og, hvis ikke, hvorfor. Åpne dem under **Prosjektinnstillinger → Varslinger → Varslingslogger**, eller under **Varslingslogger** på en hendelse, et varsel, en vedlikeholdshendelse, en statusside eller en vaktpolicy, for det som ble sendt om den. I meldingen om en tilkalling står `[link]` i stedet for lenkene som bekrefter og eskalerer den: de er bare for personen den ble sendt til.
 
 :::cards
 - [Slik leser du en status](#slik-leser-du-en-status): Fargen viser hvor meldingen er, og peker du på den, sier den hva den betyr.

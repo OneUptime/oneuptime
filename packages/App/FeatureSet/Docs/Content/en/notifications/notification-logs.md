@@ -1,6 +1,6 @@
 # Notification Logs
 
-Notification logs list every message OneUptime sent for your project, one tab per channel, and what became of each: whether it went out, whether it arrived, and if not, why. Open them under **Project Settings → Notifications → Notification Logs**, or under **Notification Logs** on an incident, an alert, a maintenance event, a status page or an on-call policy, for what was sent about it.
+Notification logs list every message OneUptime sent for your project, one tab per channel, and what became of each: whether it went out, whether it arrived, and if not, why. Open them under **Project Settings → Notifications → Notification Logs**, or under **Notification Logs** on an incident, an alert, a maintenance event, a status page or an on-call policy, for what was sent about it. In a page's message, `[link]` stands in place of the links that acknowledge and escalate it, which are only for the person it was sent to.
 
 :::cards
 - [How to read a status](#how-to-read-a-status): Its colour says where the message is, and pointing at it says what it means.

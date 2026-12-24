@@ -253,7 +253,7 @@ impl ChannelDispatcher {
         .bind(workspace_type)
         .bind(clip_text(target_channel_or_user, 500))
         .bind(thread_id.as_deref())
-        .bind(markdown_message)
+        .bind(logged_text(markdown_message, about))
         .bind(log_status)
         .bind(clip_text(&status_message, MAX_STATUS_MSG_LEN))
         .bind(about.incident_id)
