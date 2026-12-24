@@ -229,6 +229,19 @@ impl World {
             .collect()
     }
 
+    /// When the one entry `event` of a record's feed says that it happened.
+    async fn filed_at(&self, kind: &str, record: Uuid, event: &str) -> TestResult<DateTime<Utc>> {
+        let sql = format!(
+            r#"SELECT "postedAt" FROM "{kind}Feed" WHERE "{of}Id" = $1 AND "{of}FeedEventType" = $2"#,
+            of = kind.to_lowercase(),
+        );
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(record)
+            .bind(event)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     /// What the bot said, with the conversation it said it in.
     fn said(&self) -> Vec<(String, String)> {
         self.teams
@@ -472,6 +485,14 @@ async fn a_pin_and_a_megaphone_save_the_message_once_by_whoever_reacted() -> Tes
             from
         )]
     );
+    // A private note stands in the timeline where its message was posted, the public one where it
+    // was saved.
+    for (kind, record) in [("Incident", w.incident), ("Alert", w.alert)] {
+        let filed_at = w.filed_at(kind, record, "PrivateNote").await?;
+        assert_eq!(at(filed_at), at(posted), "{kind}");
+    }
+    let filed_at = w.filed_at("Incident", w.incident, "PublicNote").await?;
+    assert!(filed_at > now - Duration::minutes(1), "{filed_at}");
     // Each is confirmed in the thread of its message.
     let said = w.said();
     let thread = format!("{INCIDENT_CHANNEL};messageid=100");
