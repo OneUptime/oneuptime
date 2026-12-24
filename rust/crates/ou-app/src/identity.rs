@@ -49,6 +49,7 @@ use sqlx::PgPool;
 
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 
+use crate::database::subscription_plans_from_env;
 use crate::enterprise::{self, EnterpriseContext, EnterpriseModule};
 use crate::features::{Context, WiringParts};
 use crate::keys::encryption_secret;
@@ -267,6 +268,7 @@ fn identity_store(parts: WiringParts<'_>, auth: &AuthConfig) -> PgIdentityStore 
     PgIdentityStore::new(parts.datastores.postgres.clone(), auth)
         .with_first_account_setup_token(first_account_setup_token(parts.env, auth))
         .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(parts.env))
+        .with_subscription_plans(subscription_plans_from_env(parts.env, parts.env_names))
         .with_access_changes(parts.auth.clone())
         .with_account_created_observer(Arc::new(SaasAccountCreatedObserver {
             pool: parts.datastores.postgres.clone(),
