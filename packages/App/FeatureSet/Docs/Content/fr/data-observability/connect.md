@@ -191,7 +191,7 @@ Chaque base de données a une page **Paramètres** : choisissez **Paramètres** 
 
 - **Modifier les détails** la renomme. Sécurité des données affiche le même nom.
 - **Modifier la connexion** lui donne un nouveau compte, une autre sonde ou un Database Agent. Une chaîne de connexion enregistrée n'est plus jamais affichée : laissez le champ vide pour la conserver. Passer une base de données à un Database Agent supprime sa chaîne de connexion enregistrée, sauf si Sécurité des données s'en sert pour échantillonner le contenu de la base.
-- **Arrêter la surveillance**, dans sa **Vue d'ensemble**, cesse de la lire pendant un temps et conserve ses tables et leur historique. **Surveiller à nouveau** reprend la lecture.
+- **Arrêter la surveillance**, dans sa **Vue d'ensemble**, cesse de la lire pendant un temps et conserve ses tables et leur historique. **Surveiller à nouveau** reprend la lecture. Jusqu'à ce qu'elle soit relue, ses tables affichent **Non surveillée** à la place de leur fraîcheur : aucune n'est dite en retard, et un produit de données est jugé sur ses autres tables.
 - **Retirer de l'Observabilité des données** cesse de la lire et oublie ses tables, leurs contrôles et leur historique. Sécurité des données conserve la base de données, sa connexion et ce que ses analyses ont trouvé, et elle est de nouveau proposée sous **Bases de données que vous pourriez connecter**.
 - **Supprimer la base de données** la supprime de OneUptime, avec ce qu'Observabilité des données et Sécurité des données en conservent. La confirmation liste d'abord ce qui disparaît.
 

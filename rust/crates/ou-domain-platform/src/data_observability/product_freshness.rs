@@ -4,8 +4,9 @@
 //! A product promises fresh data by a time of day (UTC), "fresh by 07:00",
 //! by a maximum age, "never older than 2 hours", or both. It is late when any
 //! of its tables is; its data is as of the oldest last change among them. A
-//! table never seen changing says nothing either way, and a product none of
-//! whose tables says anything is unknown.
+//! table never seen changing says nothing either way, nor does one whose
+//! database is not watched, and a product none of whose tables says anything
+//! is unknown.
 
 use crate::data_observability::js::js_trim;
 use chrono::{DateTime, Utc};
@@ -107,6 +108,9 @@ pub struct DataProductTable {
     pub data_asset_id: String,
     /// When it was last seen changing.
     pub last_changed_at: Option<DateTime<Utc>>,
+    /// Whether its database is watched and has read it since: nothing is known of one that is not,
+    /// and the product is judged by the others.
+    pub is_watched: bool,
 }
 
 /// A product's freshness (`DataProductFreshness`).
@@ -132,7 +136,7 @@ pub fn data_product_freshness(
     let mut data_as_of: Option<DateTime<Utc>> = None;
     let mut unknown_count = 0;
     let mut known_count = 0;
-    for table in tables {
+    for table in tables.iter().filter(|table| table.is_watched) {
         let Some(changed_at) = table.last_changed_at else {
             unknown_count += 1;
             continue;

@@ -15,6 +15,7 @@ use super::common::{date_text, id_of, now, select, text_of, truthy_text_of, Secu
 use super::data_rows::{project_ids_of, rows_deleted};
 use super::data_security_jobs::queue_data_security_evaluations;
 use super::probe_stores::{make_due_now, tell_probes, DueColumn, ProbeStores};
+use crate::data_observability::watched_tables::stop_judging_tables;
 use crate::data_security::feed::{store_markdown_link, BLUE_500, DATA_STORE_FEED, GRAY_500};
 use crate::data_security::issue_alerts::jobs_of_deleted_issues;
 use crate::data_security::kinds::{environment, kind, kind_info, provider, SEARCH_ENGINE_KINDS};
@@ -353,6 +354,13 @@ fn changes_on_the_timeline(data: &PgRow) -> Vec<MarkdownText> {
         .collect()
 }
 
+/// Whether an update leaves its stores unwatched: Data Observability reads neither a store whose
+/// switch is off nor an archived one.
+fn stops_the_watching(data: &PgRow) -> bool {
+    data.get("isTableHealthEnabled") == Some(&Value::Bool(false))
+        || data.get("isArchived") == Some(&Value::Bool(true))
+}
+
 /// `getDueColumnsMadeClaimable`: which of a probe store's collections an update may make
 /// claimable again. The probes' claims set a store aside for up to a quarter of an hour at a
 /// time while nothing may collect or scan it, and turning it back on must not wait for that.
@@ -683,6 +691,12 @@ impl ModelHooks for DataStoreHooks {
         let due = due_columns_made_claimable(&on_update.update_by.data)?;
         if !updated_ids.is_empty() && !due.is_empty() {
             self.make_due(updated_ids, &due).await;
+        }
+        if let (true, Some(pool)) = (
+            stops_the_watching(&on_update.update_by.data),
+            self.deps.postgres.as_ref(),
+        ) {
+            stop_judging_tables(pool, updated_ids).await?;
         }
         let projects: Vec<String> = on_update.carry_forward.take().unwrap_or_default();
         queue_data_security_evaluations(

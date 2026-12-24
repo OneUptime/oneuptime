@@ -11,6 +11,7 @@ mod scrub_rule_keys;
 
 use ou_db_ch::ClickHouseClient;
 use ou_domain_core::device_management;
+use ou_domain_platform::data_observability::watched_tables::stop_judging_tables_nobody_reads;
 use ou_domain_platform::security_data_hooks::slo_left_open;
 use ou_domain_platform::security_event_rows::project_retention_days;
 use ou_model_hooks::rum_application::{put_page_paths_right, SETTINGS_WITH_PAGE_PATHS};
@@ -84,6 +85,17 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
             Some(private_metrics::leave_what_they_tell(deps).await)
         }
         "Repair:NothingUnwatchedStaysOpen" => Some(close_what_is_unwatched(deps).await),
+        "Repair:TablesNobodyReadsAreNotJudged" => Some(
+            stop_judging_tables_nobody_reads(&deps.pool)
+                .await
+                .map(|tables| {
+                    tracing::info!(
+                        tables,
+                        "Tables whose database is not watched are not called late any more."
+                    );
+                })
+                .map_err(|error| error.to_string()),
+        ),
         _ => None,
     }
 }

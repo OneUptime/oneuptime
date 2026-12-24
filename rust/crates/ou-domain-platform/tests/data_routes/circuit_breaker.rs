@@ -26,11 +26,11 @@ async fn pipeline(platform: &Platform) -> TestResult<Uuid> {
             ),
             &format!(
                 r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "dataStoreName", "assetKey",
-                                            "name", "lastChangedAt", "updateIntervalInSeconds")
-                   VALUES ('{orders}', 1, '{{project}}', '{store}', 'Shop', 'public.orders', 'orders', now(), 3600),
+                                            "name", "lastCollectedAt", "lastChangedAt", "updateIntervalInSeconds")
+                   VALUES ('{orders}', 1, '{{project}}', '{store}', 'Shop', 'public.orders', 'orders', now(), now(), 3600),
                           ('{refunds}', 1, '{{project}}', '{store}', 'Shop', 'public.refunds', 'refunds',
-                           now() - interval '4 hours', 3600),
-                          ('{revenue}', 1, '{{project}}', '{store}', 'Shop', 'public.revenue', 'revenue', now(), 3600)"#
+                           now(), now() - interval '4 hours', 3600),
+                          ('{revenue}', 1, '{{project}}', '{store}', 'Shop', 'public.revenue', 'revenue', now(), now(), 3600)"#
             ),
             &format!(
                 r#"INSERT INTO "DataPipeline" ("_id", "version", "projectId", "jobNamespace", "jobName", "pipelineKey")
@@ -276,6 +276,94 @@ async fn a_name_many_databases_share_is_judged_in_each_of_them() -> TestResult {
         assert_eq!(stop["tables"].as_array().map(Vec::len), Some(12));
         assert_eq!(stop["notFound"], json!([]));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_table_whose_database_was_stopped_is_not_called_late() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    pipeline(&platform).await?;
+    platform
+        .run(&[r#"UPDATE "DataAsset" SET "lateAt" = "lastChangedAt" + interval '2 hours'"#])
+        .await?;
+    let ada = platform.member("TelemetryAdmin").await?;
+    let of = platform
+        .read(r#"SELECT "_id", "dataStoreId" FROM "DataAsset" WHERE "name" = 'refunds'"#)
+        .await?;
+    let refunds = of[0]["_id"].clone();
+    let store = of[0]["dataStoreId"].as_str().unwrap_or_default();
+    // What the breaker, the API's answer, the lineage and the list of databases say of the table.
+    let told = async || {
+        let breaker = platform
+            .ask(
+                &ada,
+                "/circuit-breaker",
+                json!({ "tables": ["public.refunds"], "stopsOnLateTables": true }),
+            )
+            .await?;
+        let asked = platform
+            .ask(
+                &ada,
+                "/tables/freshness",
+                json!({ "table": "public.refunds" }),
+            )
+            .await?;
+        let lineage = platform
+            .ask(&ada, "/tables/lineage", json!({ "dataAssetId": refunds }))
+            .await?;
+        let drawn = lineage["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|node| node["name"] == "public.refunds"))
+            .cloned()
+            .unwrap_or_default();
+        let listed = platform.ask(&ada, "/stores", json!({})).await?;
+        assert_eq!(
+            asked["tables"][0]["freshness"],
+            breaker["tables"][0]["freshness"]
+        );
+        assert_eq!(
+            drawn["freshness"], breaker["tables"][0]["freshness"],
+            "{lineage}"
+        );
+        TestResult::Ok(json!({
+            "verdict": breaker["verdict"],
+            "freshness": breaker["tables"][0]["freshness"],
+            "isLate": asked["tables"][0]["lateBySeconds"].as_i64() > Some(0),
+            "lateTables": listed["stores"][0]["lateAssetCount"],
+        }))
+    };
+    let late = json!({ "verdict": "stop", "freshness": "Late", "isLate": true, "lateTables": 1 });
+    let not_judged =
+        json!({ "verdict": "go", "freshness": "Not Watched", "isLate": false, "lateTables": 0 });
+    assert_eq!(told().await?, late);
+
+    let watch = format!("/stores/{store}/watch");
+    platform
+        .ask(&ada, &watch, json!({ "isWatched": false }))
+        .await?;
+    assert_eq!(told().await?, not_judged);
+    let asked = platform
+        .ask(
+            &ada,
+            "/tables/freshness",
+            json!({ "table": "public.refunds" }),
+        )
+        .await?;
+    let answer = asked["tables"][0]["answer"].as_str().unwrap_or_default();
+    assert!(answer.contains("its database is not watched"), "{asked}");
+
+    // Watched again, it is judged once its database has read it.
+    platform
+        .ask(&ada, &watch, json!({ "isWatched": true }))
+        .await?;
+    assert_eq!(told().await?, not_judged);
+    platform
+        .run(&[r#"UPDATE "DataAsset" SET "lastCollectedAt" = now(),
+                      "lateAt" = "lastChangedAt" + interval '2 hours'"#])
+        .await?;
+    assert_eq!(told().await?, late);
     Ok(())
 }
 

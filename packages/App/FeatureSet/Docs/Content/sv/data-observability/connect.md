@@ -191,7 +191,7 @@ Varje databas har en sida **Inställningar**: välj **Inställningar** på dess 
 
 - **Redigera detaljer** byter namn på den. Datasäkerhet visar samma namn.
 - **Ändra anslutning** ger den en ny inloggning, en annan sond eller en Database Agent. En sparad anslutningssträng visas aldrig igen: lämna fältet tomt för att behålla den. Om du flyttar en databas till en Database Agent raderas dess sparade anslutningssträng, om inte Datasäkerhet tar stickprov av databasens innehåll med den.
-- **Sluta bevaka**, på dess **Översikt**, slutar läsa den ett tag och behåller dess tabeller och deras historik. **Bevaka igen** börjar igen.
+- **Sluta bevaka**, på dess **Översikt**, slutar läsa den ett tag och behåller dess tabeller och deras historik. **Bevaka igen** börjar igen. Tills den har lästs igen visar dess tabeller **Bevakas inte** i stället för hur färska de är: ingen av dem kallas sen, och en dataprodukt bedöms efter sina andra tabeller.
 - **Ta bort från Dataobserverbarhet** slutar läsa den och glömmer dess tabeller, deras kontroller och deras historik. Datasäkerhet behåller databasen, dess anslutning och det som skanningarna hittade, och den erbjuds igen under **Databaser du kan ansluta**.
 - **Ta bort databas** raderar den från OneUptime, tillsammans med det som Dataobserverbarhet och Datasäkerhet har sparat om den. Bekräftelsen listar först vad som försvinner.
 

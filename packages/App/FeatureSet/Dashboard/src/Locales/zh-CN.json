@@ -34482,6 +34482,7 @@
   "OneUptime last heard from this storage array {{lastHeard}}. The {{agentName}} is no longer reporting — check on it with the steps below.": "OneUptime 最后一次收到此存储阵列的数据是在 {{lastHeard}}。{{agentName}} 已不再上报数据，请按照以下步骤检查。",
   "OneUptime last heard from this vCenter {{lastHeard}}. The {{agentName}} is no longer reporting — check on it with the steps below.": "OneUptime 最后一次收到此 vCenter 的数据是在 {{lastHeard}}。{{agentName}} 已不再上报数据，请按照以下步骤检查。",
   "OneUptime learns how often a table changes from the changes it sees. It needs to see this one change twice.": "OneUptime 根据观察到的变化来学习表的更改频率。它需要看到此表发生两次更改。",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "它的数据库未被监控，或者重新监控后尚未读取，因此 OneUptime 无法判断该表是否新鲜。",
   "OneUptime learns the metric's usual range from its own history: the monitor alerts once each hour of the week has two weeks of data.": "OneUptime 从指标自身的历史中学习其通常范围：每周的每个时段都有两周的数据后，监视器才会发出警报。",
   "OneUptime lists every bucket and database it finds, the sensitive data in each, who can reach it, and the issues to fix, riskiest first.": "OneUptime 会列出它发现的每个存储桶和数据库、每个中的敏感数据、谁可以访问它，以及需要修复的问题，风险最高的排在最前。",
   "OneUptime looked for them among your hosts, clusters, devices, cloud resources, services, monitors and users, and found none.": "OneUptime 在你的主机、集群、设备、云资源、服务、监视器和用户中查找过，但一个也没有找到。",

@@ -34482,6 +34482,7 @@
   "OneUptime last heard from this storage array {{lastHeard}}. The {{agentName}} is no longer reporting — check on it with the steps below.": "OneUptime がこのストレージアレイから最後にデータを受信したのは {{lastHeard}} です。{{agentName}} は報告を停止しています — 以下の手順で確認してください。",
   "OneUptime last heard from this vCenter {{lastHeard}}. The {{agentName}} is no longer reporting — check on it with the steps below.": "OneUptime がこの vCenter から最後にデータを受信したのは {{lastHeard}} です。{{agentName}} は報告を停止しています — 以下の手順で確認してください。",
   "OneUptime learns how often a table changes from the changes it sees. It needs to see this one change twice.": "OneUptime は、検出した変更からテーブルの更新頻度を学習します。このテーブルについては、変更を 2 回確認する必要があります。",
+  "Its database is not watched, or has not been read since it is watched again, so OneUptime cannot say whether the table is fresh.": "このテーブルのデータベースは監視されていないか、監視を再開してからまだ読み取られていないため、テーブルが最新かどうかを OneUptime は判断できません。",
   "OneUptime learns the metric's usual range from its own history: the monitor alerts once each hour of the week has two weeks of data.": "OneUptime はメトリクスの通常の範囲をその履歴から学習します。週のすべての時間帯に 2 週間分のデータがそろうと、モニターはアラートします。",
   "OneUptime lists every bucket and database it finds, the sensitive data in each, who can reach it, and the issues to fix, riskiest first.": "OneUptime は、検出したすべてのバケットとデータベース、それぞれの機密データ、アクセスできる人、修正すべき問題を、リスクの高い順に一覧表示します。",
   "OneUptime looked for them among your hosts, clusters, devices, cloud resources, services, monitors and users, and found none.": "OneUptime は、お使いのホスト、クラスター、デバイス、クラウドリソース、サービス、モニター、ユーザーの中から探しましたが、見つかりませんでした。",
