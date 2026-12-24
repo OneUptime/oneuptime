@@ -13,6 +13,7 @@
 //! the fixture is, so suites run side by side against one server.
 
 mod captured_log;
+mod tls_database;
 mod transaction_pooler;
 
 pub use captured_log::CapturedLog;
@@ -20,6 +21,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::time::Duration;
 use thiserror::Error;
+pub use tls_database::{DatabaseProtocol, TlsDatabase};
 pub use transaction_pooler::{PreparedStatements, TransactionPooler};
 use url::Url;
 use uuid::Uuid;

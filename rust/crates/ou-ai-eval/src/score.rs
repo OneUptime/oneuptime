@@ -775,6 +775,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_http_kit::testing::{TestCa, TestError};
+    use ou_testkit::{DatabaseProtocol, TlsDatabase};
     use serde_json::json;
 
     #[test]
@@ -1005,5 +1007,30 @@ mod tests {
             ),
         ]);
         assert!(connect_read_only_postgres(&tls_env).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_database_with_an_authority_of_its_own_is_reached() -> Result<(), TestError> {
+        let ca = TestCa::new("Database CA")?;
+        let tls = ca.server_config(&["127.0.0.1"])?;
+        let database = TlsDatabase::start(DatabaseProtocol::Postgres, tls).await?;
+        let port = database.port().to_string();
+        for (authority, expected) in [
+            (ca.pem(), TlsDatabase::REFUSAL),
+            (TestCa::new("Another CA")?.pem(), "certificate"),
+        ] {
+            let env = EnvSource::from_pairs([
+                ("DATABASE_HOST", "127.0.0.1"),
+                ("DATABASE_PORT", port.as_str()),
+                ("DATABASE_SSL_REJECT_UNAUTHORIZED", "true"),
+                ("DATABASE_SSL_CA", authority.as_str()),
+            ]);
+            let error = connect_read_only_postgres(&env)
+                .await
+                .err()
+                .ok_or("the database let someone in")?;
+            assert!(error.contains(expected), "{error}");
+        }
+        Ok(())
     }
 }

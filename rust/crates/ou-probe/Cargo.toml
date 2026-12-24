@@ -70,6 +70,9 @@ webpki-roots.workspace = true
 tiberius = { workspace = true, features = ["integrated-auth-gssapi"] }
 
 [dev-dependencies]
+# A certificate authority of a test's own.
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

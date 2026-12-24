@@ -48,4 +48,5 @@ uuid.workspace = true
 [dev-dependencies]
 axum.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
