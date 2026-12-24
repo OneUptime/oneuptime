@@ -568,7 +568,7 @@ pub(super) async fn record_failed_jobs_audit(
         completed_at: Some(Utc::now()),
     };
 
-    tracing::info!("{}", entry.message());
+    tracing::info!(operator_notice = true, "{}", entry.message());
 
     let Some(pool) = state.postgres_pool() else {
         return;

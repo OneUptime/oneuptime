@@ -408,7 +408,7 @@ async fn record_self_monitoring_audit(
         metadata: settings_to_json(settings),
         completed_at: Some(Utc::now()),
     };
-    tracing::info!("{}", entry.message());
+    tracing::info!(operator_notice = true, "{}", entry.message());
 
     let table_exists: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'InstanceHealthLog')"#,
