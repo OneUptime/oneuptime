@@ -179,7 +179,7 @@ Enquanto um canal está desativado, ninguém no projeto pode adicionar um métod
 
 ## Exclua um método
 
-Clique em **Excluir** na linha do método. Excluir um método exclui todas as regras de plantão que o usam, então a caixa primeiro conta essas regras e nomeia qualquer gravidade que a exclusão deixaria sem nenhuma regra.
+Clique em **Excluir** na linha do método. Excluir um método exclui todas as regras de plantão que o usam, então a caixa primeiro conta essas regras e nomeia qualquer gravidade que a exclusão deixaria sem nenhuma regra. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## Solução de problemas
 

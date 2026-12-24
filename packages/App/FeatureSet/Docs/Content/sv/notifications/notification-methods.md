@@ -179,7 +179,7 @@ Så länge en kanal är avstängd kan ingen i projektet lägga till en metod på
 
 ## Ta bort en metod
 
-Klicka på **Ta bort** på metodens rad. Att ta bort en metod tar bort varje jourregel som använder den, så dialogen räknar först de reglerna och nämner varje allvarlighetsgrad som borttagningen skulle lämna helt utan regel.
+Klicka på **Ta bort** på metodens rad. Att ta bort en metod tar bort varje jourregel som använder den, så dialogen räknar först de reglerna och nämner varje allvarlighetsgrad som borttagningen skulle lämna helt utan regel. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## Felsökning
 

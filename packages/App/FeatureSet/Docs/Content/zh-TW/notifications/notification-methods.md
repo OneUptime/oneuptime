@@ -179,7 +179,7 @@ Webhook 不需要驗證，因此新增後會立即新增其規則。私有地址
 
 ## 刪除通知方式
 
-點選該方式所在列的 **刪除**。刪除一種方式會刪除所有使用它的待命規則，因此對話方塊會先計算這些規則，並列出刪除後將完全沒有規則的嚴重程度。
+點選該方式所在列的 **刪除**。刪除一種方式會刪除所有使用它的待命規則，因此對話方塊會先計算這些規則，並列出刪除後將完全沒有規則的嚴重程度。 It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## 疑難排解
 
