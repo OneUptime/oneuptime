@@ -353,6 +353,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
         migration!(timestamp: 1_809_358_570_000, name: "KeepMonitorsPeopleTurnedOff"),
         migration!(timestamp: 1_809_358_580_000, name: "EmptyWhatProjectsKeepNoLonger"),
         migration!(timestamp: 1_809_358_590_000, name: "NoteWhoJoinedWhileAChannelWasOff"),
+        migration!(timestamp: 1_809_358_634_000, name: "RememberTheGroupsOfCostViews"),
     ]
 }
 

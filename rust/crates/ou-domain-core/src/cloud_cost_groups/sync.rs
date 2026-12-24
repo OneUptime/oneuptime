@@ -5,9 +5,10 @@
 //! team that owns cloud resources, linked to the team. Each group's rule is OneUptime's ("Tag
 //! team is payments", "Owner team is Payments"), and what it was made for is kept
 //! (`CloudCostGroup.automaticKey`), so a value or a team never gets a second group. A value no
-//! longer seen keeps its group and its history, and a person may delete a group they do not want.
-//! OneUptime takes one away only when its view is made per something else now, and only while it
-//! is nobody's (`super::grouping`).
+//! longer seen keeps its group and its history. A person may delete a group they do not want: the
+//! view keeps what groups were made for, and one that is gone is made again only when a person
+//! asks for it ([`DeletedGroups`]). OneUptime takes one away only when its view is made per
+//! something else now, and only while it is nobody's (`super::grouping`).
 //!
 //! A view per tag value reads its tag's values over the whole of the cost history kept, and a
 //! new value can only come with costs written - by a read of an account's costs, twice a day.
@@ -15,7 +16,7 @@
 //! after a person changed the view since its groups were made, and reads each tag once per
 //! project however many views ask for it.
 
-use super::grouping::{read_groups, GroupOfView, MadePer, Standing};
+use super::grouping::{read_groups, GroupOfView, MadePer, MadeSoFar, Standing};
 use chrono::{DateTime, Duration, Utc};
 use ou_analytics_api::cloud_cost::allocation::query::tag_values;
 use ou_analytics_api::cloud_cost::allocation::split::MAX_GROUPS_PER_VIEW;
@@ -88,6 +89,15 @@ pub enum GroupsError {
     /// The groups made for some values could not be written.
     #[error("a group could not be made for {0}")]
     Groups(String),
+}
+
+/// What a run does about the groups that it made before and a person has deleted since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletedGroups {
+    /// It leaves them deleted.
+    StayAway,
+    /// It makes them again.
+    AreMadeAgain,
 }
 
 /// A group a view is missing.
@@ -230,9 +240,13 @@ impl<'a> GroupMaker<'a> {
     /// Makes the groups a view made per tag value or owner team is missing, and says how many
     /// it made (`makeGroupsForView`). Nothing for a view written by hand, or gone. In a view that
     /// was made per something else before, they come in the place of the groups made for that.
-    pub async fn make_for_view(&mut self, view_id: Uuid) -> Result<usize, GroupsError> {
+    pub async fn make_for_view(
+        &mut self,
+        view_id: Uuid,
+        deleted: DeletedGroups,
+    ) -> Result<usize, GroupsError> {
         let Some(view) = sqlx::query(
-            r#"SELECT "projectId", "grouping", "tagKey" FROM "CloudCostView"
+            r#"SELECT "projectId", "grouping", "tagKey", "groupsMadeFor" FROM "CloudCostView"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(view_id)
@@ -247,6 +261,7 @@ impl<'a> GroupMaker<'a> {
         let Some(made_per) = MadePer::of_view(Some(&grouping), tag_key.as_deref()) else {
             return Ok(0);
         };
+        let mut made_so_far = MadeSoFar::read(view.try_get("groupsMadeFor")?, &made_per);
 
         let wanted = self.wanted_groups(project_id, &made_per).await?;
         // Read after the costs, which can take a while: the view's groups as they are now.
@@ -262,6 +277,10 @@ impl<'a> GroupMaker<'a> {
                 Standing::Written | Standing::LeftOver { .. } => None,
             })
             .collect();
+        made_so_far.keys.extend(made_for.iter().cloned());
+        if deleted == DeletedGroups::StayAway {
+            made_for.extend(made_so_far.keys.iter().cloned());
+        }
         let missing: Vec<WantedGroup> = wanted
             .into_iter()
             .filter(|group| made_for.insert(compared(&group.key)))
@@ -287,6 +306,7 @@ impl<'a> GroupMaker<'a> {
             {
                 Ok(()) => {
                     taken.insert(name.to_lowercase());
+                    made_so_far.keys.insert(compared(&group.key));
                     made += 1;
                 }
                 // The others are still made; the next run tries this one again.
@@ -295,11 +315,13 @@ impl<'a> GroupMaker<'a> {
         }
         sqlx::query(
             r#"UPDATE "CloudCostView"
-               SET "groupsMadeAt" = $2, "updatedAt" = NOW(), "version" = "version" + 1
+               SET "groupsMadeAt" = $2, "groupsMadeFor" = $3, "updatedAt" = NOW(),
+                   "version" = "version" + 1
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(view_id)
         .bind(self.now)
+        .bind(sqlx::types::Json(&made_so_far))
         .execute(self.pool)
         .await?;
         if refused.is_empty() {
