@@ -5,6 +5,7 @@
 use crate::support::{refusal, TestResult, World};
 use ou_db_pg::InteractionProps;
 use ou_model_hooks::resource_defaults::CONTACT_ALREADY_SUBSCRIBED_MESSAGE;
+use ou_model_hooks::TEAMS_WEBHOOK_DOMAINS;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -130,6 +131,34 @@ async fn a_page_takes_addresses_at_its_domains_and_at_their_subdomains() -> Test
     world
         .update(SUBSCRIBER, &added[1..2], change, &owner)
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_teams_webhook_may_be_at_any_domain_the_guide_names() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    // No role changes the address of a Teams webhook: OneUptime alone does.
+    let editor = InteractionProps::root();
+    let page = status_page(&world, "").await?;
+    let column = "microsoftTeamsIncomingWebhookUrl";
+    for domain in TEAMS_WEBHOOK_DOMAINS {
+        let team = subscriber(page, column, &format!("https://{domain}/webhook/1"));
+        let team = world.create(SUBSCRIBER, team, &owner).await?;
+        let below = changed(column, &format!("https://outlook.{domain}/webhook/1"));
+        world.update(SUBSCRIBER, &[team], below, &editor).await?;
+
+        for host in [format!("not{domain}"), format!("{domain}.example.com")] {
+            let webhook = format!("https://{host}/webhook/1");
+            let refused = "Invalid Microsoft Teams Incoming Webhook URL.";
+            let added = subscriber(page, column, &webhook);
+            let answer = world.create(SUBSCRIBER, added, &owner).await;
+            assert_eq!(refusal(answer), refused, "{webhook}");
+            let change = changed(column, &webhook);
+            let answer = world.update(SUBSCRIBER, &[team], change, &editor).await;
+            assert_eq!(refusal(answer), refused, "{webhook}");
+        }
+    }
     Ok(())
 }
 
