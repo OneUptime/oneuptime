@@ -2,7 +2,8 @@
 //! `NetworkAlertPolicyEngineService` makes them: through the monitors' own create pipeline, from
 //! the policy's Network Device template, held to the project's plan - an unpaid subscription or a
 //! plan at its limit provisions nothing more and says so on the policy. And a deleted policy's
-//! monitors go with it, before it does (`NetworkAlertPolicyService.onBeforeDelete`).
+//! monitors go with it, before it does (`NetworkAlertPolicyService.onBeforeDelete`), as do those
+//! made for a deleted device (`NetworkDeviceService.onBeforeDelete`).
 
 use crate::support::{keyless, signed_in, AnyError, TestResult};
 use async_trait::async_trait;
@@ -10,7 +11,7 @@ use ou_billing::SubscriptionPlans;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     find_table, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete,
-    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
 };
 use ou_domain_core::infra_jobs::alert_policies::RECONCILE_POLICIES;
 use ou_domain_core::network_alert_policy_engine::{
@@ -98,6 +99,20 @@ async fn insert_monitor(
     .bind(template)
     .bind(policy)
     .bind(status)
+    .fetch_one(conn)
+    .await
+}
+
+/// Another template like `template`: a device has one monitor of each at most.
+async fn another_template(conn: &mut PgConnection, template: Uuid) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplate" ("projectId", "templateName", "slug", "monitorType", "monitorName",
+             "monitoringInterval", "monitorSteps", "version")
+           SELECT "projectId", 'Interfaces', 'interfaces-' || gen_random_uuid(), "monitorType",
+             'Interfaces', "monitoringInterval", "monitorSteps", 1
+           FROM "MonitorTemplate" WHERE "_id" = $1 RETURNING "_id""#,
+    )
+    .bind(template)
     .fetch_one(conn)
     .await
 }
@@ -480,6 +495,7 @@ struct WatchedDeletes {
 }
 
 const MONITOR_KEPT: &str = "This monitor is kept.";
+const MAY_NOT_DELETE_EVERY_MONITOR: &str = "You do not have permission to delete every auto-provisioned monitor linked to this Network Device.";
 
 #[async_trait]
 impl ModelHooks for WatchedDeletes {
@@ -726,5 +742,160 @@ async fn every_page_of_a_deleted_policys_monitors_goes() -> TestResult {
     .fetch_all(&pool)
     .await?;
     assert_eq!(kept, [fleet.unowned_monitor]);
+    Ok(())
+}
+
+/// Somebody deletes a device: the monitors made for it go before it, a policy's and a rule's,
+/// through the monitors' own delete, with their history. A monitor a person tied to the device
+/// stays, and only loses its device.
+#[tokio::test]
+async fn a_deleted_devices_own_monitors_go_before_it_and_one_tied_by_hand_stays() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, None, None).await?;
+    let mut conn = keyless(&db).await?;
+    // The device with a rule's monitor gets the policy's too, and one tied to it by hand.
+    let interfaces = another_template(&mut conn, fleet.template).await?;
+    let of_policy = insert_monitor(
+        &mut conn,
+        fleet.project,
+        fleet.adoptable,
+        interfaces,
+        Some(fleet.policy),
+        fleet.operational,
+    )
+    .await?;
+    let by_hand: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" ("projectId", "name", "slug", "monitorType", "networkDeviceId",
+             "currentMonitorStatusId", "version")
+           VALUES ($1, 'Access point', 'access-point-' || gen_random_uuid(), 'Ping', $2, $3, 1)
+           RETURNING "_id""#,
+    )
+    .bind(fleet.project)
+    .bind(fleet.adoptable)
+    .bind(fleet.operational)
+    .fetch_one(&mut conn)
+    .await?;
+    let monitors = [fleet.unowned_monitor, of_policy, by_hand];
+    let history: Vec<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatusTimeline" ("projectId", "monitorId", "monitorStatusId", "version")
+           SELECT $1, monitor, $3, 1 FROM unnest($2::uuid[]) WITH ORDINALITY AS m(monitor, place)
+           ORDER BY place RETURNING "_id""#,
+    )
+    .bind(fleet.project)
+    .bind(&monitors[..])
+    .bind(fleet.operational)
+    .fetch_all(&mut conn)
+    .await?;
+
+    let watched = Arc::new(WatchedDeletes::default());
+    let service = service_watching(&pool, &watched)?;
+    let devices = find_table("NetworkDevice").ok_or("NetworkDevice")?;
+    let delete = DeleteBy::by_id(fleet.adoptable, owner_of(fleet.project));
+    assert_eq!(service.delete_by(devices, delete).await?, 1);
+
+    let kept = left(&pool, "NetworkDevice", &[fleet.adoptable, fleet.covered]).await?;
+    assert_eq!(kept, [fleet.covered]);
+    assert_eq!(left(&pool, "Monitor", &monitors).await?, [by_hand]);
+    let device: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "networkDeviceId" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(by_hand)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(device, None);
+    assert_eq!(
+        left(&pool, "MonitorStatusTimeline", &history).await?,
+        [history[2]]
+    );
+    // The policy's first, as OneUptime itself; then the rule's, as the person.
+    assert_eq!(
+        *watched.asked.lock(),
+        [
+            (of_policy.to_string(), Some(fleet.policy.to_string())),
+            (fleet.unowned_monitor.to_string(), None),
+        ]
+    );
+    assert_eq!(*watched.deleted.lock(), [of_policy, fleet.unowned_monitor]);
+    let is_due: Option<bool> = sqlx::query_scalar(
+        r#"SELECT "nextRollupDueAt" <= now() FROM "NetworkSite" WHERE "_id" = $1"#,
+    )
+    .bind(fleet.site)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(is_due, Some(true), "the device's site is worked out again");
+    Ok(())
+}
+
+/// Somebody who may delete devices, but not every monitor made for them, deletes nothing: the
+/// monitors of every device are checked before the first one goes.
+#[tokio::test]
+async fn devices_stay_with_all_their_monitors_when_one_may_not_be_deleted() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, None, None).await?;
+    let mut conn = keyless(&db).await?;
+    let labelled = insert_monitor(
+        &mut conn,
+        fleet.project,
+        fleet.covered,
+        fleet.template,
+        None,
+        fleet.operational,
+    )
+    .await?;
+    sqlx::query(r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ($1, $2)"#)
+        .bind(labelled)
+        .bind(fleet.label)
+        .execute(&mut conn)
+        .await?;
+    let interfaces = another_template(&mut conn, fleet.template).await?;
+    let of_policy = insert_monitor(
+        &mut conn,
+        fleet.project,
+        fleet.covered,
+        interfaces,
+        Some(fleet.policy),
+        fleet.operational,
+    )
+    .await?;
+    let devices = [fleet.covered, fleet.adoptable];
+    let monitors = [labelled, of_policy, fleet.unowned_monitor];
+
+    let watched = Arc::new(WatchedDeletes::default());
+    let service = service_watching(&pool, &watched)?;
+    let table = find_table("NetworkDevice").ok_or("NetworkDevice")?;
+    let deletes = |ids: &[Uuid], more: Option<UserPermission>| {
+        let mut props = signed_in(Uuid::new_v4(), fleet.project, "DeleteNetworkDevice");
+        let access = props.user_tenant_access_permission.values_mut();
+        for access in access {
+            let reads = ["ReadNetworkDevice", "ReadProjectMonitor"];
+            access.permissions.extend(reads.map(UserPermission::allow));
+            access.permissions.extend(more.clone());
+        }
+        let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+        let query = Map::from_iter([(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": ids }),
+        )]);
+        DeleteBy::new(query, props)
+    };
+    // The second device's monitor has no label the person may delete monitors of.
+    let some = UserPermission::allow("DeleteProjectMonitor").with_labels([fleet.label.to_string()]);
+    for more in [Some(some.clone()), None] {
+        let refusal = service.delete_by(table, deletes(&devices, more)).await;
+        assert!(
+            matches!(&refusal, Err(DbError::NotAuthorized(message)) if message == MAY_NOT_DELETE_EVERY_MONITOR),
+            "{refusal:?}"
+        );
+        assert_eq!(left(&pool, "NetworkDevice", &devices).await?, devices);
+        assert_eq!(left(&pool, "Monitor", &monitors).await?, monitors);
+        assert!(watched.asked.lock().is_empty());
+    }
+
+    // The first device alone goes, and its policy's monitor needs no permission of the person's.
+    let first = deletes(&[fleet.covered], Some(some));
+    assert_eq!(service.delete_by(table, first).await?, 1);
+    assert_eq!(
+        left(&pool, "Monitor", &monitors).await?,
+        [fleet.unowned_monitor]
+    );
     Ok(())
 }
