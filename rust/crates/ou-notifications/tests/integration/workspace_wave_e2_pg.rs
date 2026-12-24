@@ -21,9 +21,16 @@ use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_markdown::FeedMarkdown;
 use ou_notifications::chat_ai::{
     ChatAiAnswer, ChatAiAnswerer, ChatAiCitation, ChatAiOutcome, ChatAiRequest,
     SLACK_AI_FAILED_TEXT,
+};
+use ou_notifications::chat_members::{ChatMember, ChatRefusal};
+use ou_notifications::public_note_approval::{
+    encode_public_note_approval_value, public_note_text_digest, PublicNoteApprovalPresses,
+    PublicNoteApprovalValue, PublicNoteKind, PublicNotePress, PublicNotePressed,
+    UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE,
 };
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
@@ -102,6 +109,33 @@ impl ChatAiAnswerer for StubChatAi {
                 stop_note_in_markdown: None,
             }),
         }
+    }
+}
+
+/// Stands in for what decides public notes: it keeps who pressed what, about which note.
+#[derive(Debug, Default)]
+struct RecordedNotePresses(Mutex<Vec<(Uuid, PublicNoteApprovalValue, String)>>);
+
+#[async_trait]
+impl PublicNoteApprovalPresses for RecordedNotePresses {
+    async fn press(
+        &self,
+        member: &ChatMember,
+        value: &PublicNoteApprovalValue,
+        press: PublicNotePress<'_>,
+    ) -> Result<PublicNotePressed, ChatRefusal> {
+        let answer = match press {
+            PublicNotePress::StartReject => PublicNotePressed::AskForReason,
+            PublicNotePress::Approve => {
+                PublicNotePressed::Answer(FeedMarkdown::as_markdown("You **approved** it."))
+            }
+            PublicNotePress::Reject { .. } => {
+                PublicNotePressed::Answer(FeedMarkdown::as_markdown("You **rejected** it."))
+            }
+        };
+        let pressed = (member.user_id, value.clone(), format!("{press:?}"));
+        self.0.lock().push(pressed);
+        Ok(answer)
     }
 }
 
@@ -1200,18 +1234,8 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     .await?;
     let project_id = seeded.project_id;
     let approver_id = seeded.user_id;
-    let author_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "User" (_id, email, name, slug, version) VALUES ($1, $2, 'Author', $3, 1)"#,
-    )
-    .bind(author_id)
-    .bind(format!("author-{author_id}@example.test"))
-    .bind(format!("author-{}", author_id.simple()))
-    .execute(&pool)
-    .await?;
 
-    // Seed Incident, IncidentState, IncidentSeverity, OnCallDutyPolicy, ScheduledMaintenance,
-    // PublicNoteApprovalStep, and a WaitingForApproval IncidentPublicNote.
+    // Seed Incident, IncidentState, IncidentSeverity, OnCallDutyPolicy, ScheduledMaintenance.
     let inc_state_id = Uuid::new_v4();
     let inc_sev_id = Uuid::new_v4();
     let inc_id = Uuid::new_v4();
@@ -1220,10 +1244,6 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     let sm_ended_id = Uuid::new_v4();
     let sm_id = Uuid::new_v4();
     let policy_id = Uuid::new_v4();
-    let step_id = Uuid::new_v4();
-    let note_id = Uuid::new_v4();
-    let submitted_at = "2026-12-23T01:00:00.000Z";
-    let note_text = "We are investigating checkout errors.";
 
     sqlx::query(
         r#"INSERT INTO "IncidentState" (_id, "projectId", name, slug, color, "order", "isCreatedState", version)
@@ -1289,43 +1309,8 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     .bind(format!("chk-{policy_id}"))
     .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "PublicNoteApprovalStep" (_id, "projectId", "eventType", name, "order", version)
-           VALUES ($1, $2, 'Incident', 'Comms', 1, 1)"#,
-    )
-    .bind(step_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "PublicNoteApprovalStepUser" ("publicNoteApprovalStepId", "userId")
-           VALUES ($1, $2)"#,
-    )
-    .bind(step_id)
-    .bind(approver_id)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentPublicNote" (
-               _id, "projectId", "incidentId", note, "postedAt", "isPublished",
-               "approvalStatus", approval, "createdByUserId", version
-           ) VALUES ($1, $2, $3, $4, NOW(), FALSE, 'WaitingForApproval', $5, $6, 1)"#,
-    )
-    .bind(note_id)
-    .bind(project_id)
-    .bind(inc_id)
-    .bind(note_text)
-    .bind(json!({
-        "submittedAt": submitted_at,
-        "submittedByUserId": author_id.to_string(),
-        "isEdit": false,
-        "approvals": []
-    }))
-    .bind(author_id)
-    .execute(&pool)
-    .await?;
-
     let signing_key = "a4-t3-17-signing-key";
+    let note_presses = Arc::new(RecordedNotePresses::default());
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
@@ -1334,6 +1319,7 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
         slack_signing_secret: Some(SLACK_SECRET.to_owned()),
         slack_client: Some(Arc::new(SlackClient::new(&slack_base, false))),
         token_signing_key: Some(signing_key.to_owned()),
+        public_note_approvals: Some(Arc::clone(&note_presses) as _),
         ..NotificationRouterState::default()
     }
     .with_pg_stores(pool.clone(), Arc::clone(&service), None);
@@ -1384,46 +1370,90 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
         "expected ViewAddIncidentNote to call views.open"
     );
 
-    // 3. `ApprovePublicNote` verifies signed value & approves/publishes the waiting public note!
-    let signed_pna = ou_notifications::public_note_approval::encode_public_note_approval_value(
-        &ou_notifications::public_note_approval::PublicNoteApprovalValue {
-            kind: ou_notifications::public_note_approval::PublicNoteKind::Incident,
-            project_id,
-            record_id: inc_id,
-            note_id,
-            submitted_at: submitted_at.to_owned(),
-            step_id: step_id.to_string(),
-            is_final: true,
-            is_edit: false,
-            text_digest: ou_notifications::public_note_approval::public_note_text_digest(note_text),
-        },
-        signing_key,
-    );
-    let approve_payload = json!({
-        "type": "block_actions",
-        "team": { "id": "T_A4_17" },
-        "user": { "id": "U_A4_APPROVER" },
-        "actions": [{ "action_id": "ApprovePublicNote", "value": signed_pna }]
-    })
-    .to_string();
-    let r = signed_slack(
-        &app,
-        "/api/slack/actions",
-        "application/json",
-        &approve_payload,
-        103,
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::OK);
-    assert!(r.text().contains("approved"), "got {}", r.text());
-    let (published, app_status): (bool, String) = sqlx::query_as(
-        r#"SELECT "isPublished", "approvalStatus" FROM "IncidentPublicNote" WHERE _id = $1"#,
-    )
-    .bind(note_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(published);
-    assert_eq!(app_status, "Approved");
+    // 3. A press on a public note's Approve or Reject goes to what decides public notes, with
+    //    what the button asked about, as the member the Slack account is connected to.
+    let asked = PublicNoteApprovalValue {
+        kind: PublicNoteKind::Incident,
+        project_id,
+        record_id: inc_id,
+        note_id: Uuid::new_v4(),
+        submitted_at: "2026-12-23T01:00:00.000Z".to_owned(),
+        step_id: Uuid::new_v4().to_string(),
+        is_final: true,
+        is_edit: false,
+        text_digest: public_note_text_digest("We are investigating checkout errors."),
+    };
+    let signed = encode_public_note_approval_value(&asked, signing_key);
+    let press = |action_id: &str, value: &str| {
+        json!({
+            "type": "block_actions",
+            "team": { "id": "T_A4_17" },
+            "user": { "id": "U_A4_APPROVER" },
+            "channel": { "id": "C_OPS" },
+            "trigger_id": "trig-pna",
+            "actions": [{ "action_id": action_id, "value": value }]
+        })
+        .to_string()
+    };
+    let interact = async |payload: String| -> Result<Reply, Box<dyn std::error::Error>> {
+        let reply = signed_slack(
+            &app,
+            "/api/slack/actions",
+            "application/json",
+            &payload,
+            103,
+        )
+        .await?;
+        assert_eq!(reply.status, StatusCode::OK);
+        Ok(reply)
+    };
+    let sent = |method: &str| -> Vec<Value> {
+        let calls = recorded_slack.lock();
+        let of_method = calls.iter().filter(|(called, _)| called == method);
+        of_method.map(|(_, body)| body.clone()).collect()
+    };
+    let r = interact(press("ApprovePublicNote", &signed)).await?;
+    assert!(r.text().contains("You *approved* it."), "got {}", r.text());
+
+    // Reject asks why in a form, and says what came of it where the button was pressed. Without
+    // a reason the form stays open.
+    interact(press("ViewRejectPublicNote", &signed)).await?;
+    let form = sent("views.open")
+        .into_iter()
+        .find(|call| call["trigger_id"] == "trig-pna")
+        .ok_or("no form was opened")?;
+    let give_reason = |reason: &str| {
+        json!({
+            "type": "view_submission",
+            "team": { "id": "T_A4_17" },
+            "user": { "id": "U_A4_APPROVER" },
+            "view": {
+                "callback_id": "SubmitRejectPublicNote",
+                "private_metadata": form["view"]["private_metadata"],
+                "state": { "values": { "reason": { "reason": { "value": reason } } } }
+            }
+        })
+        .to_string()
+    };
+    let r = interact(give_reason("  ")).await?;
+    assert!(r.text().contains("Say why the public note is rejected"));
+    interact(give_reason(" Name no vendor. ")).await?;
+    let told = sent("chat.postEphemeral");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["channel"], "C_OPS");
+    assert_eq!(told[0]["user"], "U_A4_APPROVER");
+    assert_eq!(told[0]["text"], "You *rejected* it.");
+
+    // A button somebody changed decides nothing.
+    let r = interact(press("ApprovePublicNote", &format!("{signed}x"))).await?;
+    assert!(r.text().contains(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE));
+    let pressed = [
+        "Approve",
+        "StartReject",
+        r#"Reject { reason: "Name no vendor." }"#,
+    ]
+    .map(|press| (approver_id, asked.clone(), press.to_owned()));
+    assert_eq!(*note_presses.0.lock(), pressed);
 
     // 4. `/oneuptime declare Checkout down` with trigger_id opens Declare Incident modal!
     let r = signed_slack(
