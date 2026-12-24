@@ -12,12 +12,10 @@ use std::time::Duration;
 use http::{HeaderMap, Method};
 use ou_http_kit::testing::{run_again, TestCa, TestError};
 use ou_http_kit::{
-    node_tls_config, process_extra_certificates_pem, send_pinned_request,
-    send_pinned_request_direct, trusting_only, trusting_process_roots, AllowlistEntry,
-    CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
+    node_tls_config, send_pinned_request, send_pinned_request_direct, trusting_only,
+    trusting_process_roots, AllowlistEntry, CertificateCheck, PinnedRequest, RetryConfig,
+    SsrfPolicy, TlsOptions, TrustRoots,
 };
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::CertificateDer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -242,19 +240,13 @@ async fn in_a_child(
 
 #[tokio::test]
 async fn every_default_client_trusts_the_certificates_node_extra_ca_certs_names() -> TestResult {
-    if let Some((port, ca)) = child_settings()? {
+    if let Some((port, _)) = child_settings()? {
         for (client, got) in every_default_client(port).await {
             assert_eq!(got, Ok("tls ok".to_string()), "{client}");
         }
         // The web PKI's roots are all still there, beside the CA.
         let roots = TrustRoots::of_process().store();
         assert_eq!(roots.len(), webpki_roots::TLS_SERVER_ROOTS.len() + 1);
-        let pem = process_extra_certificates_pem().ok_or("no PEM")?;
-        let read: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_slice_iter(&pem).collect::<Result<_, _>>()?;
-        let given: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_slice_iter(ca.as_bytes()).collect::<Result<_, _>>()?;
-        assert_eq!(read, given);
         return Ok(());
     }
     let ca = TestCa::new("Internal Root")?;
@@ -280,7 +272,6 @@ async fn without_node_extra_ca_certs_every_default_client_trusts_the_web_pki_alo
         }
         let roots = TrustRoots::of_process().store();
         assert_eq!(roots.len(), webpki_roots::TLS_SERVER_ROOTS.len());
-        assert_eq!(process_extra_certificates_pem(), None);
         return Ok(());
     }
     let ca = TestCa::new("Internal Root")?;

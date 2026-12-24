@@ -639,9 +639,16 @@ The CA each managed database needs:
 | Google Memorystore for Redis, with in-transit encryption | Valkey | The instance's server CA certificate (`serverCaCerts` in `gcloud redis instances describe`) |
 | ClickHouse Cloud | ClickHouse | None: a public CA signs its certificate (port 8443) |
 
+`ca` can also hold the server's own certificate, which is then trusted for
+itself: a self-signed one, or one whose CA you cannot name.
+
 OneUptime also checks that the certificate names the host it connects to
 (`host`): connect by a name the certificate holds, not by an address it does
-not.
+not. The certificate has to be for a server, neither it nor its CA may have
+expired, and the CA has to be marked as one (`CA:TRUE`). The migrate Job asks
+all three datastores before it migrates anything. When OneUptime refuses a
+certificate, the Job stops, its log says what is wrong with the certificate
+and which value to change, and the old pods serve.
 
 ClickHouse's and Valkey's certificates are always checked: no setting accepts
 one that does not pass. When one does not, give the CA that signed it, unless a
@@ -681,11 +688,10 @@ Health** say so until you set `verify: true`.
 `externalPostgres.ssl.rejectUnauthorized` is its other name, after
 `DATABASE_SSL_REJECT_UNAUTHORIZED`, which it sets: set one of them.
 
-When the certificate does not pass, OneUptime does not connect, and the app,
-the workers and the migrate Job log `TLS verification of PostgreSQL's
-certificate failed`, with what TLS verification found, such as `certificate
-signed by unknown issuer (UnknownIssuer)` or `certificate not valid for name
-... (NotValidForName)`.
+When the certificate does not pass, OneUptime does not connect. The app and
+the workers log `TLS failed`, and the migrate Job `TLS verification of
+PostgreSQL's certificate failed`, each with what the check found and the value
+to change.
 
 ### The CA and client certificate from a Secret
 

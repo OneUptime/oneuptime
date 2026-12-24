@@ -2216,9 +2216,10 @@ FLUENT_LOGS_CONCURRENCY=4
     Ok(())
 }
 
-/// Behind such a pooler the new release cannot start, and the one that runs can (#17259).
+/// Behind such a pooler, or with a certificate it refuses, the new release cannot start, and the
+/// one that runs can (#17259, #17370).
 #[tokio::test]
-async fn an_update_leaves_what_runs_when_the_pooler_keeps_no_prepared_statements() -> TestResult {
+async fn an_update_leaves_what_runs_when_the_new_release_cannot_use_a_datastore() -> TestResult {
     let refusal = Finished {
         stderr: "could not use PostgreSQL at pooler.example.com:6432: The connection pooler in front of PostgreSQL does not keep prepared statements.".to_string(),
         ..Finished::exited(1, "")
@@ -2228,17 +2229,28 @@ async fn an_update_leaves_what_runs_when_the_pooler_keeps_no_prepared_statements
             .to_string(),
         ..Finished::exited(1, "")
     };
-    for (host, answer, updated) in [
-        ("pooler.example.com", &refusal, false),
-        ("pooler.example.com", &away, true),
-        ("postgres", &refusal, true),
+    let expired = Finished {
+        stderr: "could not use Valkey at valkey.example.com:6380: TLS failed: its certificate has expired (CERT_HAS_EXPIRED). Check VALKEY_TLS_CA in config.env (Helm: externalValkey.tls.ca).\n"
+            .to_string(),
+        ..Finished::exited(1, "")
+    };
+    let of_the_pooler = "Set max_prepared_statements to 200";
+    let of_the_certificate = "✗ This release could not use Valkey at valkey.example.com:6380: TLS failed: its certificate has expired (CERT_HAS_EXPIRED). Check VALKEY_TLS_CA in config.env. Then run oneuptime update again. The release that runs was left running.";
+    for (host, tls, answer, said) in [
+        ("pooler.example.com", "", &refusal, Some(of_the_pooler)),
+        ("pooler.example.com", "", &away, None),
+        ("postgres", "", &refusal, None),
+        ("pooler.example.com", "", &expired, Some(of_the_certificate)),
+        // Compose's own PostgreSQL, and a Valkey reached over TLS.
+        ("postgres", "true", &expired, Some(of_the_certificate)),
+        ("postgres", "false", &expired, None),
     ] {
         let folder = tempfile::tempdir()?;
         let bundle = tempfile::tempdir()?;
         let config = folder.path().join("config.env");
         fs::write(
             &config,
-            format!("APP_TAG=18.6.0\nDATABASE_HOST={host}\nDATABASE_PORT=6432\n"),
+            format!("APP_TAG=18.6.0\nDATABASE_HOST={host}\nDATABASE_PORT=6432\nVALKEY_TLS_ENABLED={tls}\n"),
         )?;
         fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
         fs::write(
@@ -2263,12 +2275,19 @@ async fn an_update_leaves_what_runs_when_the_pooler_keeps_no_prepared_statements
             &mut term.console(),
         )
         .await;
-        assert_eq!(code == 0, updated, "{host}: {}", term.said());
-        assert_eq!(runner.ran("compose up --remove-orphans") == 1, updated);
+        assert_eq!(code == 0, said.is_none(), "{host}: {}", term.said());
         assert_eq!(
-            term.said().contains("Set max_prepared_statements to 200"),
-            !updated
+            runner.ran("compose up --remove-orphans") == 1,
+            said.is_none()
         );
+        for stop in [of_the_pooler, of_the_certificate] {
+            assert_eq!(
+                term.said().contains(stop),
+                said == Some(stop),
+                "{}",
+                term.said()
+            );
+        }
     }
     Ok(())
 }

@@ -33,7 +33,7 @@ ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-mongodb-relay.workspace = true
 ou-network-events.workspace = true
 ou-oracle-reader.workspace = true
-ou-postgres-relay.workspace = true
+ou-postgres-relay = { workspace = true, features = ["openssl"] }
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 parking_lot.workspace = true
@@ -50,7 +50,7 @@ serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 socket2.workspace = true
-sqlx = { workspace = true, features = ["mysql"] }
+sqlx = { workspace = true, features = ["mysql", "tls-native-tls"] }
 subtle.workspace = true
 thiserror.workspace = true
 tiberius.workspace = true
