@@ -2,6 +2,7 @@
 
 use crate::error::{line, TlsError};
 use crate::level;
+use crate::limits::{self, Limits};
 use openssl::ssl::SslContext;
 use openssl::x509::X509;
 use std::fmt;
@@ -14,6 +15,8 @@ use std::sync::{Arc, OnceLock};
 #[derive(Clone)]
 pub struct Roots {
     certificates: Arc<[X509]>,
+    /// Those of them that are trusted for some names alone, which they do not say themselves.
+    limited: Arc<[(X509, Limits)]>,
     context: Arc<OnceLock<SslContext>>,
 }
 
@@ -27,20 +30,23 @@ impl Roots {
     fn of(certificates: Vec<X509>) -> Self {
         Self {
             certificates: certificates.into(),
+            limited: Arc::default(),
             context: Arc::default(),
         }
     }
 
-    /// The authorities browsers trust (Mozilla's list), which Node has built in.
+    /// The authorities browsers trust (Mozilla's list), which Node has built in, each for the
+    /// names Mozilla trusts it for.
     pub fn public() -> Self {
         static PUBLIC: OnceLock<Roots> = OnceLock::new();
         PUBLIC
             .get_or_init(|| {
-                Self::of(read_der(
-                    webpki_root_certs::TLS_SERVER_ROOT_CERTS
-                        .iter()
-                        .map(AsRef::as_ref),
-                ))
+                let public = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter();
+                let roots = Self::of(read_der(public.map(AsRef::as_ref)));
+                Self {
+                    limited: limits::of_public(&roots.certificates).into(),
+                    ..roots
+                }
             })
             .clone()
     }
@@ -101,11 +107,24 @@ impl Roots {
             .collect()
     }
 
+    /// Those trusted for some names alone, and for which.
+    pub(crate) fn limited(&self) -> Arc<[(X509, Limits)]> {
+        Arc::clone(&self.limited)
+    }
+
+    /// These and `more`, which are trusted for every name, whatever these are trusted for.
     fn and(&self, more: Vec<X509>) -> Self {
         if more.is_empty() {
             return self.clone();
         }
-        Self::of(self.certificates.iter().cloned().chain(more).collect())
+        let limited = (self.limited.iter())
+            .filter(|(root, _)| !more.contains(root))
+            .cloned()
+            .collect();
+        Self {
+            limited,
+            ..Self::of(self.certificates.iter().cloned().chain(more).collect())
+        }
     }
 
     /// What all connections that trust these share. It is made for the first of them. Those
@@ -212,13 +231,51 @@ fn system_error(error: &io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_file, Roots};
-    use crate::testing::{Certificate, TestError, Wanted};
+    use super::{read_file, read_pem, Roots};
+    use crate::limits::Limits;
+    use crate::testing::{Certificate, Server, Speaks, TestError, Wanted, HOST};
+    use crate::{Connector, Options};
+    use openssl::x509::X509;
+    use tokio::net::TcpStream;
 
     #[test]
     fn every_public_authority_is_read() {
         let published = webpki_root_certs::TLS_SERVER_ROOT_CERTS.len();
         assert_eq!(Roots::public().certificates.len(), published);
+    }
+
+    /// As Mozilla trusts some, whose certificates do not say so.
+    #[tokio::test]
+    async fn an_authority_trusted_for_some_names_signs_for_no_other() -> Result<(), TestError> {
+        let read = |authority: &Certificate| -> Result<Vec<X509>, TestError> {
+            Ok(read_pem(authority.pem()?.as_bytes()).0)
+        };
+        let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+        let another = Certificate::self_signed(Wanted::authority("Other Root"))?;
+        let shown = Speaks::Tls13.server(&root.sign(Wanted::default())?, None)?;
+        let server = Server::answering(shown, "ok").await?;
+        let under_tr = Limits::read(b"\xa0\x07\x30\x05\x82\x03.tr").ok_or("no limits")?;
+        let root = read(&root)?;
+        let limited = Roots {
+            limited: root
+                .iter()
+                .map(|root| (root.clone(), under_tr.clone()))
+                .collect(),
+            ..Roots::of(root.clone())
+        };
+        for (roots, expected) in [
+            (limited.clone(), "permitted subtree violation"),
+            (limited.and(read(&another)?), "permitted subtree violation"),
+            // Somebody names it as an authority to trust.
+            (limited.and(root), ""),
+        ] {
+            let stream = TcpStream::connect(server.address).await?;
+            let client = Connector::new(&roots, Options::default())?;
+            let refusal = client.connect(HOST, stream).await.err();
+            let refusal = refusal.map(|error| error.to_string());
+            assert_eq!(refusal.unwrap_or_default(), expected);
+        }
+        Ok(())
     }
 
     /// What Node printed of each file, and how many certificates it took from it.

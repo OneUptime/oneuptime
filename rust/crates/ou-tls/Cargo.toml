@@ -21,6 +21,8 @@ tokio-openssl.workspace = true
 # The warning Node prints for a file of extra certificates it cannot read.
 tracing.workspace = true
 webpki-root-certs.workspace = true
+# The names Mozilla trusts an authority for, which its certificate does not say.
+webpki-roots.workspace = true
 
 [dev-dependencies]
 # The integration tests use the servers, which only the feature builds.

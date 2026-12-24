@@ -94,6 +94,8 @@ pub enum CertificateFault {
     DatesOfCa,
     /// The CA that signed it may not sign for servers.
     RightsOfCa,
+    /// The CA that signed it may not sign for a name it holds.
+    NamesOfCa,
     /// It is not made for a server.
     Usage,
 }
@@ -381,6 +383,7 @@ fn certificate_to_check(
         Fault::Dates => format!("Check the dates of {name}'s certificate, and renew it if this server's clock is right."),
         Fault::DatesOfCa => format!("Check the dates of the CA that signed {name}'s certificate, and renew it. Until then, put {name}'s own certificate in {ca}."),
         Fault::RightsOfCa => format!("Check that the CA that signed {name}'s certificate is marked as one (basicConstraints CA:TRUE), and make it anew if not. Until then, put {name}'s own certificate in {ca}."),
+        Fault::NamesOfCa => format!("Check the names the CA that signed {name}'s certificate may sign for (nameConstraints), and make either anew if {name}'s is not one of them. Until then, put {name}'s own certificate in {ca}."),
         Fault::Usage => format!("Check what {name}'s certificate may be used for (extendedKeyUsage and keyUsage), and make one for a server (serverAuth)."),
     }
 }
@@ -810,6 +813,14 @@ const WORDS: &[Words] = &[
         "INVALID_PURPOSE",
     ),
     Words {
+        any_of: &["subtree violation"],
+        kind: DatastoreFailureKind::Certificate(CertificateFault::NamesOfCa),
+        reason: Some(
+            "TLS failed: the CA that signed its certificate may not sign for the names in it",
+        ),
+        code: None,
+    },
+    Words {
         any_of: &["no common cipher"],
         kind: DatastoreFailureKind::Tls,
         reason: Some("TLS failed: it and this server have no TLS cipher in common"),
@@ -830,6 +841,12 @@ const WORDS: &[Words] = &[
     Words {
         any_of: &[
             "certificate",
+            // OpenSSL's words for some that it refuses.
+            "signature digest algorithm too weak",
+            "path length constraint exceeded",
+            "unhandled critical extension",
+            "name constraint",
+            "unsupported or invalid name",
             "tls failed",
             "tls could not be set up",
             "does not speak tls",
@@ -1069,6 +1086,11 @@ mod tests {
                 "make one for a server (serverAuth)",
             ),
             (
+                "permitted subtree violation",
+                "the CA that signed its certificate may not sign for the names in it",
+                "may sign for (nameConstraints)",
+            ),
+            (
                 "no common cipher, or no site under this name: the server refused every TLS cipher offered (alert 40, handshake failure) (ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE)",
                 "it and this server have no TLS cipher in common",
                 "_TLS_CA, ",
@@ -1076,6 +1098,16 @@ mod tests {
             (
                 "EE certificate key too weak",
                 "EE certificate key too weak",
+                "_TLS_CA, ",
+            ),
+            (
+                "CA signature digest algorithm too weak",
+                "CA signature digest algorithm too weak",
+                "_TLS_CA, ",
+            ),
+            (
+                "path length constraint exceeded",
+                "path length constraint exceeded",
                 "_TLS_CA, ",
             ),
             (

@@ -23,6 +23,8 @@ const NOT_YET: &str =
 const WEAK_KEY: &str = "UNSPECIFIED: EE certificate key too weak";
 const NO_CERTIFICATE: &str = "TLS failed: the server showed no certificate";
 const PURPOSE: &str = "INVALID_PURPOSE: unsuitable certificate purpose";
+const NOT_PERMITTED: &str = "UNSPECIFIED: permitted subtree violation";
+const EXCLUDED: &str = "UNSPECIFIED: excluded subtree violation";
 /// The extension `nameConstraints`.
 const MAY_SIGN_FOR: &str = "2.5.29.30";
 
@@ -472,32 +474,76 @@ async fn a_certificate_in_the_list_is_trusted_for_itself() -> TestResult {
 
 /// OpenSSL compares the names an authority may sign for after it has said yes to the chain. That
 /// late a no still counts. Of a certificate without a DNS name it compares the Common Name.
+/// Whatever way its certificate names the host. Node did not hold an authority to it where the
+/// certificate has a `*`.
 #[tokio::test]
 async fn an_authority_signs_only_for_the_names_it_may() -> TestResult {
-    // One DNS name that is permitted.
-    const THIS_ONE: Extensions = &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x82\x0bexample.com")];
+    const ANY: &str = "*.example.com";
+    // One DNS name, which is permitted or excluded.
+    const THIS_ZONE: Extensions = &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x82\x0bexample.com")];
     const ANOTHER: Extensions = &[(MAY_SIGN_FOR, b"\x30\x11\xa0\x0f\x30\x0d\x82\x0bexample.org")];
+    const NOT_THIS: Extensions = &[(
+        MAY_SIGN_FOR,
+        b"\x30\x15\xa1\x13\x30\x11\x82\x0ftls.example.com",
+    )];
+    const WITH_A_STAR: Extensions = &[(
+        MAY_SIGN_FOR,
+        b"\x30\x13\xa0\x11\x30\x0f\x82\x0d*.example.com",
+    )];
+    // The first in pieces, which OpenSSL puts together.
+    const IN_PIECES: Extensions = &[(
+        MAY_SIGN_FOR,
+        b"\x30\x13\xa0\x11\x30\x0f\xa2\x0d\x16\x0bexample.com",
+    )];
+    let named = |names| Wanted {
+        names,
+        ..Wanted::default()
+    };
+    let in_the_common_name = |common_name| Wanted {
+        common_name,
+        names: &[],
+        extensions: PRINCIPAL,
+        ..Wanted::default()
+    };
+    let certificates = [
+        named(&[HOST]),
+        in_the_common_name(HOST),
+        named(&[ANY]),
+        in_the_common_name(ANY),
+    ];
     for (extensions, expected) in [
-        (THIS_ONE, TAKEN),
-        (ANOTHER, "UNSPECIFIED: permitted subtree violation"),
+        (THIS_ZONE, [TAKEN; 4]),
+        (ANOTHER, [NOT_PERMITTED; 4]),
+        (NOT_THIS, [EXCLUDED; 4]),
+        (WITH_A_STAR, [NOT_PERMITTED, NOT_PERMITTED, TAKEN, TAKEN]),
+        (IN_PIECES, [NOT_PERMITTED; 4]),
     ] {
         let root = Certificate::self_signed(Wanted {
             extensions,
             ..Wanted::authority("Lab Root")
         })?;
-        let named = Wanted {
-            names: &[HOST],
-            ..Wanted::default()
-        };
-        let in_the_common_name = Wanted {
-            names: &[],
-            extensions: PRINCIPAL,
-            ..Wanted::default()
-        };
-        for wanted in [named, in_the_common_name] {
-            let server = serving(Speaks::Tls13, &root.sign(wanted)?).await?;
-            assert_eq!(reach(&server, &trusting(&root)?, HOST).await?, expected);
+        for (wanted, expected) in certificates.into_iter().zip(expected) {
+            let certificate = root.sign(wanted)?;
+            let server = serving(Speaks::Tls13, &certificate).await?;
+            let came = reach(&server, &trusting(&root)?, HOST).await?;
+            assert_eq!(came, expected, "{extensions:?} {wanted:?}");
+            // It is trusted for itself, whoever signed it.
+            let came = reach(&server, &trusting(&certificate)?, HOST).await?;
+            assert_eq!(came, TAKEN, "{extensions:?} {wanted:?}");
         }
+    }
+
+    // One the root signed is held to its own, and a host may have a name of one label.
+    let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+    let below = root.sign(Wanted {
+        extensions: THIS_ZONE,
+        ..Wanted::authority("Lab CA")
+    })?;
+    for (host, expected) in [(HOST, TAKEN), ("db", NOT_PERMITTED)] {
+        let certificate = below.sign(in_the_common_name(host))?.sent_with(&below);
+        let server = serving(Speaks::Tls13, &certificate).await?;
+        let came = reach(&server, &trusting(&root)?, host).await?;
+        assert_eq!(came, expected, "{host}");
     }
     Ok(())
 }

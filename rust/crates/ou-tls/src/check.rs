@@ -7,11 +7,12 @@
 //! that is refused gets neither the client's certificate nor a byte of what was to be sent.
 
 use crate::error::{ChainProblem, TlsError};
+use crate::limits::{self, Limits};
 use crate::name::{Host, NameMismatch};
 use crate::options::{Check, Options, Watcher};
 use crate::stream::Session;
 use openssl::ssl::{Error as SslError, Ssl, SslContext, SslMethod, SslRef, SslVerifyMode};
-use openssl::x509::{X509StoreContextRef, X509VerifyResult};
+use openssl::x509::{X509StoreContextRef, X509VerifyResult, X509};
 use parking_lot::Mutex;
 use std::io;
 use std::sync::Arc;
@@ -50,7 +51,7 @@ struct Findings {
     chain: Option<ChainProblem>,
     /// Whether the server sent its own certificate alone and nothing trusted signed it.
     alone: bool,
-    /// Why the server's own certificate does not name the host, if it does not.
+    /// Why the server's own certificate does not name the host, or may not, if so.
     name: Option<TlsError>,
     /// Whether OpenSSL got through the chain to the server's own certificate.
     judged: bool,
@@ -80,8 +81,14 @@ impl Findings {
 
 impl Judge {
     /// Has `ssl` check the server's certificates as `options` say. `host` is what the server's
-    /// own is to name, or why none can name it.
-    pub(crate) fn watch(ssl: &mut Ssl, options: &Options, host: Result<Host, TlsError>) -> Self {
+    /// own is to name, or why none can name it, and `limited` the authorities that are trusted
+    /// for some names alone.
+    pub(crate) fn watch(
+        ssl: &mut Ssl,
+        options: &Options,
+        host: Result<Host, TlsError>,
+        limited: Arc<[(X509, Limits)]>,
+    ) -> Self {
         let check = options.check;
         let mode = match check {
             Check::Required | Check::ChainOnly => SslVerifyMode::PEER,
@@ -99,9 +106,9 @@ impl Judge {
                 found.judged = true;
                 found.name = match &host {
                     _ if check == Check::ChainOnly => None,
-                    Ok(host) => {
-                        NameMismatch::between(host, context.current_cert()).map(TlsError::Name)
-                    }
+                    Ok(host) => NameMismatch::between(host, context.current_cert())
+                        .map(TlsError::Name)
+                        .or_else(|| beyond_limits(host, context, &limited)),
                     Err(no_name) => Some(no_name.clone()),
                 };
             }
@@ -156,6 +163,19 @@ impl Judge {
                 .then(|| TlsError::Certificate(ChainProblem::at(result, 0)))
         })
     }
+}
+
+/// Whether an authority above the server's own certificate, which names `host`, may not sign for
+/// it. An address counts in the `subjectAltName` alone, which OpenSSL holds against them itself.
+fn beyond_limits(
+    host: &Host,
+    context: &X509StoreContextRef,
+    limited: &[(X509, Limits)],
+) -> Option<TlsError> {
+    let Host::Dns(host) = host else {
+        return None;
+    };
+    limits::problem(host, context.chain()?, limited).map(TlsError::Certificate)
 }
 
 /// Prepares OpenSSL for the end of a handshake whose certificates are refused.

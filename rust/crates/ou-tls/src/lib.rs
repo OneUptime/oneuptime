@@ -15,6 +15,7 @@ mod der;
 mod error;
 mod identity;
 mod level;
+mod limits;
 mod name;
 mod options;
 mod roots;

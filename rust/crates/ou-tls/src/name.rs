@@ -112,7 +112,7 @@ impl NameMismatch {
 
 /// Whether `name`, one of a certificate's, stands for the DNS name `host`. A `*` stands for any
 /// part of the first label, but not in a name of two labels (`*.com`).
-fn is_for(name: &str, host: &str) -> bool {
+pub(crate) fn is_for(name: &str, host: &str) -> bool {
     let (name, host) = (name.to_ascii_lowercase(), host.to_ascii_lowercase());
     if name == host {
         return true;

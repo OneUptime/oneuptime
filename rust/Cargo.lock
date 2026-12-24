@@ -5251,6 +5251,7 @@ dependencies = [
  "tokio-openssl",
  "tracing",
  "webpki-root-certs",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

@@ -291,6 +291,8 @@ const BAD_NOT_AFTER: c_int = 14;
 const ISSUER_UNKNOWN: c_int = 20;
 const FIRST_UNVERIFIED: c_int = 21;
 const INVALID_PURPOSE: c_int = 26;
+const NOT_PERMITTED_NAME: c_int = 47;
+const EXCLUDED_NAME: c_int = 48;
 
 /// Node's code for what it had no name for.
 const UNSPECIFIED: &str = "UNSPECIFIED";
@@ -325,6 +327,20 @@ impl ChainProblem {
     pub(crate) const FIRST_UNVERIFIED: Self = Self {
         number: FIRST_UNVERIFIED,
         words: "unable to verify the first certificate",
+        depth: 0,
+    };
+
+    /// What OpenSSL says of a name that is not among those the authority may sign for.
+    pub(crate) const NOT_PERMITTED_NAME: Self = Self {
+        number: NOT_PERMITTED_NAME,
+        words: "permitted subtree violation",
+        depth: 0,
+    };
+
+    /// What OpenSSL says of a name among those the authority may not sign for.
+    pub(crate) const EXCLUDED_NAME: Self = Self {
+        number: EXCLUDED_NAME,
+        words: "excluded subtree violation",
         depth: 0,
     };
 

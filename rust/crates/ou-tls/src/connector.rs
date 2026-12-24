@@ -3,11 +3,13 @@
 use crate::blocking::{BlockingStream, Handshake, Unfinished};
 use crate::check::Judge;
 use crate::error::TlsError;
+use crate::limits::Limits;
 use crate::name::Host;
 use crate::options::{Check, Offer, Options};
 use crate::roots::Roots;
 use crate::stream::TlsStream;
 use openssl::ssl::{Ssl, SslContext};
+use openssl::x509::X509;
 use std::io::{self, Read, Write};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -18,6 +20,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 #[derive(Debug, Clone)]
 pub struct Connector {
     context: SslContext,
+    /// The authorities among those trusted that are so for some names alone.
+    limited: Arc<[(X509, Limits)]>,
     options: Arc<Options>,
     offer: Arc<Offer>,
 }
@@ -29,6 +33,7 @@ impl Connector {
     pub fn new(roots: &Roots, options: Options) -> Result<Self, TlsError> {
         let connector = Self {
             context: roots.context(options.groups.as_deref())?,
+            limited: roots.limited(),
             offer: Arc::new(Offer::of(&options)?),
             options: Arc::new(options),
         };
@@ -44,6 +49,7 @@ impl Connector {
         };
         Ok(Self {
             context: self.context.clone(),
+            limited: Arc::clone(&self.limited),
             offer: Arc::new(Offer::of(&options)?),
             options: Arc::new(options),
         })
@@ -97,7 +103,7 @@ impl Connector {
             Err(no_name) if self.options.check == Check::Required => return Err(no_name.clone()),
             _ => {}
         }
-        let judge = Judge::watch(&mut ssl, &self.options, host);
+        let judge = Judge::watch(&mut ssl, &self.options, host, Arc::clone(&self.limited));
         Ok((ssl, judge))
     }
 
