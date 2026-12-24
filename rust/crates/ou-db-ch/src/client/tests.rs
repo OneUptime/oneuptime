@@ -761,18 +761,32 @@ async fn streaming_rows_observer_read_endpoint_ping_and_readonly_error_paths(
     assert!(client.insert_settings().max_merged_batch_rows > 0);
     let _longer = client.with_request_timeout(Duration::from_secs(120))?;
 
-    // Insert observer fires once registered; second registration returns false.
-    let observed = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
-    let obs_clone = Arc::clone(&observed);
+    // One observer hears of every insert, the other of telemetry somebody sent, and only the
+    // first one registered does.
+    let inserted = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+    let hears = Arc::clone(&inserted);
     assert!(client.set_insert_observer(Arc::new(move |tbl, bytes| {
-        obs_clone.lock().push((tbl.to_string(), bytes.len()));
+        hears.lock().push((tbl.to_string(), bytes.len()));
     })));
     assert!(!client.set_insert_observer(Arc::new(|_, _| {})));
+    let received = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+    let hears = Arc::clone(&received);
+    assert!(
+        client.set_received_telemetry_observer(Arc::new(move |tbl, bytes| {
+            hears.lock().push((tbl.to_string(), bytes.len()));
+        }))
+    );
+    assert!(!client.set_received_telemetry_observer(Arc::new(|_, _| {})));
     mode.store(99, Ordering::SeqCst);
     client
-        .insert_json_each_row_bytes("LogItemV3", b"{\"x\":1}\n")
+        .insert_json_each_row_bytes("MetricItemV3", b"{\"own\":1}\n")
         .await?;
-    assert_eq!(observed.lock().as_slice(), &[("LogItemV3".to_string(), 8)]);
+    client
+        .insert_received_telemetry("LogItemV3", b"{\"x\":1}\n")
+        .await?;
+    let sent = ("LogItemV3".to_string(), 8);
+    assert_eq!(*received.lock(), std::slice::from_ref(&sent));
+    assert_eq!(*inserted.lock(), [("MetricItemV3".to_string(), 10), sent]);
 
     let stmt = Statement::from_sql("SELECT id FROM t");
     let settings = QuerySettings::interactive();
@@ -914,9 +928,18 @@ async fn wal_flush_covers_empty_segments_dlq_partial_splits_and_transient_rewrit
 
     let (ok_url, ok_handle) = spawn_custom_ch_server(|_, _| ("200 OK", Vec::new())).await?;
     let ok_client = ClickHouseClient::new(ClickHouseConfig::new(ok_url))?;
+    let received = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+    let hears = Arc::clone(&received);
+    ok_client.set_received_telemetry_observer(Arc::new(move |table, rows| {
+        hears.lock().push((table.to_string(), rows.to_vec()));
+    }));
     let report = ok_client.flush_wal_detailed(&wal).await?;
     assert_eq!(report.compacted_segments, 3);
     assert_eq!(report.flushed_records, 1);
+    assert_eq!(
+        *received.lock(),
+        [("LogItemV3".to_string(), b"{\"ok\":1}\n".to_vec())]
+    );
     ok_handle.abort();
 
     // 1b. Mid-split transient failure rejoins unsent chunks back into the sealed segment.
