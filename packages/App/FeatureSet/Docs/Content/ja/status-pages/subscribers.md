@@ -131,6 +131,8 @@ Docker Compose では、`config.env` で設定してから `npm start` をもう
 
 **モニターグループは、そこに含まれるすべてのモニターを表します。** ページのリソースはモニターかモニターグループのどちらかで、モニターグループを選んだ購読者は、グループ内のどのモニターのインシデント、メンテナンスイベント（そのメモを含む）、お知らせについても、そのモニターを選んだのとまったく同じように通知を受けます。ステータスページもそのように表示します。ほかのリソースだけを選んだ人には通知されず、モニターとそれを含むグループの両方を選んだ人が受け取る通知は 2 件ではなく 1 件です。
 
+**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+
 選択は、購読者のレコードに **すべてのリソースを購読**（`isSubscribedToAllResources`、既定は true）、 **すべてのイベントの種類を購読**（`isSubscribedToAllEventTypes`、既定は true）、 **購読しているリソース**、 **購読しているイベントの種類** として記録されます。
 
 **購読者は自分のページのリソースから選びます。** **購読しているリソース** には、誰が書き込んだかにかかわらず、購読者自身のステータスページのリソースが入ります。ページ上の訪問者、ダッシュボード上のチームメイト、API キー、またはワークフローです。訪問者はページが表示するものから選ぶので、モニターがアーカイブされていてページが非表示にしているリソースは選べません。別のステータスページのリソースや、ページが訪問者から隠しているリソースは、何にも一致しない ID と同様に、フィールドと ID を示す `400` で拒否されます。変更で確認されるのは追加するリソースだけなので、購読はすでに含んでいるリソース（選んだ後にモニターがアーカイブされたものなど）を保持します。購読者がイベントの通知を受けるのは、自分のページのリソースを通じてだけです。
