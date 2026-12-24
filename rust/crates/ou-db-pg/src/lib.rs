@@ -137,8 +137,8 @@ pub use pending_invitee_profiles::{
 };
 pub use permission_refresh::{PermissionRefreshRelay, PermissionRefresher};
 pub use project_references::{
-    describe_references, project_reference_table, project_reference_tables, refusal_message,
-    resolve_reference_id, resolve_reference_ids, unavailable_references,
+    describe_references, is_reference_refusal, project_reference_table, project_reference_tables,
+    refusal_message, resolve_reference_id, resolve_reference_ids, unavailable_references,
     validate_references_belong_to_project, ProjectReferenceTable, ProjectReferenceWrite,
     ProjectScopedReference, ReferenceColumn, ReferenceWriteKind,
 };
