@@ -289,6 +289,10 @@ const RedisHealth: FunctionComponent = (): ReactElement => {
 
         {isInitialLoading && !data ? (
           <DetailListSkeleton fields={4} />
+        ) : data?.["configured"] === false ? (
+          <div className="text-sm text-gray-600">
+            {translator.translateText("This OneUptime runs without Valkey.")}
+          </div>
         ) : (
           <div className="space-y-5">
             <div className="flex items-center justify-between">
