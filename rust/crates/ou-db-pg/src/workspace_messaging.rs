@@ -293,6 +293,14 @@ pub fn record_created_follow_up_key(record: &WorkspaceRecord) -> Option<String> 
     Some(record_follow_up_key(table, &record.id))
 }
 
+/// The job that does in the chats what could not be done when it was asked for, as the project's
+/// connections, its rules or the record could not be read. It runs on [`RECORD_FOLLOW_UP_QUEUE`].
+pub const OWED_POSTS_JOB: &str = "WorkspacePostsOwed";
+
+/// How often a job tries what cannot be done in the chats for now: for about half an hour, as its
+/// later tries are a minute apart.
+pub const TRIES_OF_OWED_POSTS: i32 = 40;
+
 /// What moved for an SLO a message is about, which its rules' SLO conditions read
 /// (`NotificationFor.serviceLevelObjectivePolicyChanges` and
 /// `serviceLevelObjectiveStatusChange`).
@@ -456,6 +464,32 @@ impl WorkspaceChannelsCreated {
             members_not_added,
         }
     }
+}
+
+/// What a new record's follow-up job does in the chats first
+/// ([`WorkspaceMessaging::announce_record`]).
+#[derive(Debug, Clone, Copy)]
+pub struct NewRecordPost<'a> {
+    /// The record.
+    pub record: &'a WorkspaceRecord,
+    /// What its own channels are named from; none when it opens none.
+    pub channels_named_from: Option<&'a WorkspaceChannelNameSource>,
+    /// Whether those channels are private.
+    pub is_private: bool,
+    /// Its Created message; none when it has none.
+    pub created: Option<&'a WorkspaceMessage>,
+    /// Whether the job is not run again.
+    pub is_last_try: bool,
+}
+
+/// What waits to be done in the chats, in its order ([`WorkspaceMessaging::post_waiting`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingPosts<'a> {
+    /// What was said of a new record while its Created message was not out.
+    OfNewRecord(&'a WorkspaceRecord),
+    /// What could not be done when it was asked for, by the key of the job it waits in
+    /// ([`OWED_POSTS_JOB`]).
+    Owed(&'a str),
 }
 
 /// Why people are invited to a record's channels, which says the rules that invite them.
@@ -835,7 +869,9 @@ pub struct PlaybookApprovalRendered {
 
 /// What a record's hooks ask of the workspaces, where Node's services ask
 /// `WorkspaceNotificationRuleService` and the workspace utilities around it. No call fails the
-/// write that makes it: what cannot be posted is logged, as in Node.
+/// write that makes it: what a chat refuses is written in Notification Logs, and what cannot be
+/// done as the project's connections, its rules or the record cannot be read is left to a job
+/// ([`OWED_POSTS_JOB`]).
 #[async_trait]
 pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// Opens the channels a new record's rules ask for, keeps them on the record, and invites
@@ -847,6 +883,29 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
         name: &WorkspaceChannelNameSource,
         is_private: bool,
     ) -> WorkspaceChannelsCreated;
+
+    /// Opens a new record's channels, posts its Created message in them and wherever its rules
+    /// say, and says in the channels who could not be added to them: what its follow-up job does
+    /// first. When the project's connections, its rules or the record cannot be read, no channel
+    /// is opened and nothing is posted: it fails with the reason, for the job to be run again, and
+    /// on the job's last run Notification Logs say that the message was not sent. Where an earlier
+    /// run posted the Created message, it is not posted again.
+    async fn announce_record(&self, new: &NewRecordPost<'_>) -> Result<(), String> {
+        let members_not_added = match new.channels_named_from {
+            Some(name) => {
+                self.open_record_channels(new.record, name, new.is_private)
+                    .await
+                    .members_not_added
+            }
+            None => Vec::new(),
+        };
+        if let Some(created) = new.created {
+            self.post_message(created).await;
+        }
+        self.note_members_not_added(new.record, &members_not_added)
+            .await;
+        Ok(())
+    }
 
     /// Opens the channels of the rules that match a record only now - a team made its owner
     /// (`createChannelsForRulesThatNowMatch`).
@@ -875,6 +934,21 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     async fn post_held_messages(&self, _record: &WorkspaceRecord) -> Result<(), String> {
         not_ported("post_held_messages");
         Ok(())
+    }
+
+    /// Does what waits in a job, in its order. It fails, for the job to be run again, at the first
+    /// that cannot be done yet: that one goes on waiting, with all behind it. On the job's last run
+    /// (`is_last_try`) Notification Logs say of such a message that it was not sent, and the rest
+    /// is done.
+    async fn post_waiting(
+        &self,
+        waiting: WaitingPosts<'_>,
+        _is_last_try: bool,
+    ) -> Result<(), String> {
+        match waiting {
+            WaitingPosts::OfNewRecord(record) => self.post_held_messages(record).await,
+            WaitingPosts::Owed(_) => Ok(()),
+        }
     }
 
     /// Posts the messages about the many records one change moved, together where they say
@@ -937,6 +1011,10 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
         Ok(())
     }
 
+    /// Has a job draw the message of the on-call run `run_id`, which could not be drawn now
+    /// ([`Self::draw_on_call_run`]).
+    async fn draw_on_call_run_later(&self, _run_id: &str) {}
+
     /// Posts a playbook step's approval request, with its buttons, in the channels and chats
     /// of the project's Security Case rules that want approval requests, in each workspace the
     /// project is connected to, and keeps each post
@@ -963,6 +1041,17 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// (`VideoCallRuleExecutor.startCallsForIncident` / `startCallsForAlert`). Never fails the
     /// write that asks: failures are written to Notification Logs and the record's feed.
     async fn start_video_calls_for_record(&self, _record: &WorkspaceRecord) {}
+
+    /// [`Self::start_video_calls_for_record`] for a new record, from its follow-up job. When what
+    /// its rules ask for cannot be read, it fails with the reason, for the job to be run again: a
+    /// call that was started is not started again.
+    async fn start_video_calls_of_new_record(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Result<(), String> {
+        self.start_video_calls_for_record(record).await;
+        Ok(())
+    }
 
     /// Edits every kept post stored under `message_key` (`WorkspaceLiveMessage`) in place,
     /// keeping each post's `leadBlocks` and replacing what follows them with the matching
@@ -1130,6 +1219,10 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
             .await
     }
 
+    async fn announce_record(&self, new: &NewRecordPost<'_>) -> Result<(), String> {
+        self.target().announce_record(new).await
+    }
+
     async fn open_channels_for_rules_that_now_match(
         &self,
         record: &WorkspaceRecord,
@@ -1153,6 +1246,14 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
 
     async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {
         self.target().post_held_messages(record).await
+    }
+
+    async fn post_waiting(
+        &self,
+        waiting: WaitingPosts<'_>,
+        is_last_try: bool,
+    ) -> Result<(), String> {
+        self.target().post_waiting(waiting, is_last_try).await
     }
 
     async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
@@ -1212,6 +1313,10 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
             .await
     }
 
+    async fn draw_on_call_run_later(&self, run_id: &str) {
+        self.target().draw_on_call_run_later(run_id).await;
+    }
+
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
         self.target().post_playbook_approval(approval).await
     }
@@ -1234,6 +1339,13 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
 
     async fn start_video_calls_for_record(&self, record: &WorkspaceRecord) {
         self.target().start_video_calls_for_record(record).await;
+    }
+
+    async fn start_video_calls_of_new_record(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Result<(), String> {
+        self.target().start_video_calls_of_new_record(record).await
     }
 
     async fn refresh_kept_message_blocks(

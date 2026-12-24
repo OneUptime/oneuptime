@@ -1,6 +1,9 @@
 //! What one message about a record, or one opening of its channels, reads on its way out, read
 //! once: the project's connections, the rules for this kind of record and which of them it matches,
-//! and the record with its channels (Node's `WorkspacePostReads`).
+//! and the record with its channels (Node's `WorkspacePostReads`). All of it is read before
+//! anything is posted: when a part cannot be read ([`Unread`]), nothing was.
+
+use std::fmt::Display;
 
 use chrono::Utc;
 use ou_db_pg::workspace_messaging::{
@@ -16,6 +19,48 @@ use super::rule::ChannelRule;
 use crate::workspace_broken_state::PayloadRule;
 use crate::workspace_connection::ProjectAuth;
 use crate::workspace_user_groups::organization;
+
+/// What a message goes by could not be read, so for now it cannot be posted. That is no answer:
+/// whoever asked for it tries it again.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("OneUptime could not read {what}: {error}")]
+pub(crate) struct Unread {
+    what: &'static str,
+    error: String,
+}
+
+/// What a message goes by, as [`Unread`] names it.
+pub(crate) const CONNECTIONS: &str = "the project's connections to its chats";
+pub(crate) const PROJECT: &str = "the project";
+pub(crate) const RULES: &str = "the project's notification rules";
+pub(crate) const RECORD: &str = "what the message is about";
+pub(crate) const WAITING: &str = "which messages come before it";
+pub(crate) const PEOPLE: &str = "the people to invite to its channels";
+pub(crate) const VIDEO_CALLS: &str = "the video calls it has";
+
+impl Unread {
+    /// `what` could not be read, for the error it is given.
+    pub(crate) fn of<E: Display>(what: &'static str) -> impl FnOnce(E) -> Self {
+        move |error| Self {
+            what,
+            error: error.to_string(),
+        }
+    }
+
+    /// Why a message was not sent, for whoever reads the project's Notification Logs.
+    pub(crate) fn for_people(&self) -> String {
+        format!(
+            "OneUptime could not read {}, so this message was not sent.",
+            self.what
+        )
+    }
+}
+
+impl From<sqlx::Error> for Unread {
+    fn from(error: sqlx::Error) -> Self {
+        Self::of("what it posted before")(error)
+    }
+}
 
 /// The project's rules for a kind of record, in every workspace, the oldest first.
 pub(crate) async fn rules_for(
@@ -122,20 +167,25 @@ impl Reads {
         pool: &PgPool,
         record: &WorkspaceRecord,
         connections: Vec<Connection>,
-    ) -> Result<Option<Self>, sqlx::Error> {
+    ) -> Result<Option<Self>, Unread> {
         let Ok(project_id) = Uuid::try_parse(&record.project_id) else {
             return Ok(None);
         };
-        let mut rules = rules_for(pool, project_id, record.event_type).await?;
+        let mut rules = rules_for(pool, project_id, record.event_type)
+            .await
+            .map_err(Unread::of(RULES))?;
         rules.retain(|rule| {
             connections
                 .iter()
                 .any(|connection| connection.workspace_type == rule.workspace_type)
         });
-        let Some(facts) = RecordFacts::read(pool, record).await? else {
+        let facts = RecordFacts::read(pool, record).await;
+        let Some(facts) = facts.map_err(Unread::of(RECORD))? else {
             return Ok(None);
         };
-        let owners = owner_ids_for(pool, record, &rules).await?;
+        let owners = owner_ids_for(pool, record, &rules)
+            .await
+            .map_err(Unread::of(RECORD))?;
         let values = facts.values(record, owners);
         let matching = rules
             .iter()
@@ -150,6 +200,12 @@ impl Reads {
             rules,
             matching,
         }))
+    }
+
+    /// The same with the channels opened for the record since.
+    pub(crate) fn with_channels(mut self, channels: Vec<WorkspaceRecordChannel>) -> Self {
+        self.facts.hold(channels);
+        self
     }
 
     /// The rules the record matches now.

@@ -6,12 +6,12 @@
 
 use async_trait::async_trait;
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, OnCallRunEnding, OnCallRunMessage, OnCallRunReader, PlaybookApproval,
-    SloChanges, WorkspaceAccount, WorkspaceChannelNameSource, WorkspaceChannelToSkip,
-    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
-    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessagesOfMany,
-    WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    ChannelMembersNotAdded, NewRecordPost, OnCallRunEnding, OnCallRunMessage, OnCallRunReader,
+    PlaybookApproval, SloChanges, WaitingPosts, WorkspaceAccount, WorkspaceChannelNameSource,
+    WorkspaceChannelToSkip, WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason,
+    WorkspaceMention, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany,
+    WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage,
+    WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -147,6 +147,32 @@ impl WorkspaceMessaging for Recording {
 
     async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
         self.ask(format!("together {}", messages.messages.len()));
+    }
+
+    async fn announce_record(&self, new: &NewRecordPost<'_>) -> Result<(), String> {
+        self.ask(format!("announce {} {}", new.record.id, new.is_last_try));
+        Err("not yet".to_string())
+    }
+
+    async fn post_waiting(
+        &self,
+        waiting: WaitingPosts<'_>,
+        is_last_try: bool,
+    ) -> Result<(), String> {
+        self.ask(format!("post {waiting:?} {is_last_try}"));
+        Ok(())
+    }
+
+    async fn draw_on_call_run_later(&self, run_id: &str) {
+        self.ask(format!("run {run_id} later"));
+    }
+
+    async fn start_video_calls_of_new_record(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Result<(), String> {
+        self.ask(format!("calls of new {}", record.id));
+        Ok(())
     }
 
     async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
@@ -305,6 +331,18 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
     };
     assert_eq!(relay.post_playbook_approval(&approval).await, 2);
     relay.refresh_playbook_approvals(PROJECT, "run-1").await;
+    let new = NewRecordPost {
+        record: &record,
+        channels_named_from: Some(&name),
+        is_private: false,
+        created: Some(&message),
+        is_last_try: true,
+    };
+    assert_eq!(relay.announce_record(&new).await, Err("not yet".into()));
+    let waiting = WaitingPosts::Owed("a line");
+    assert_eq!(relay.post_waiting(waiting, true).await, Ok(()));
+    relay.draw_on_call_run_later("run-1").await;
+    assert_eq!(relay.start_video_calls_of_new_record(&record).await, Ok(()));
 
     assert_eq!(
         engine.asked.lock().clone(),
@@ -325,6 +363,10 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
             "run run-1 of 11111111-1111-4111-8111-111111111111: false",
             "approval run-1 3",
             "approvals 11111111-1111-4111-8111-111111111111 run-1",
+            "announce incident-7 true",
+            "post Owed(\"a line\") true",
+            "run run-1 later",
+            "calls of new incident-7",
         ]
     );
     Ok(())

@@ -6,22 +6,25 @@
 use std::collections::{HashMap, HashSet};
 
 use ou_db_pg::workspace_messaging::{
+    record_created_follow_up_key, NewRecordPost, WaitingPosts, WorkspaceChannelsCreated,
     WorkspaceMention, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany,
     WorkspaceMessagesOfMany, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
     WorkspaceType, WorkspaceUpdateKind,
 };
+use ou_runtime::again::until_it_works;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::card::{self, CardState};
 use super::card_lines;
 use super::destination::{Destination, DestinationKey, Place};
-use super::held::{self, Next};
+use super::held;
 use super::lead::lead_with_author;
 use super::live::{self, NewKept};
 use super::log::{self, Action, Entry};
 use super::notification_text::notification_text;
-use super::reads::{Connection, Reads};
+use super::owed::Owed;
+use super::reads::{Connection, Reads, Unread, WAITING};
 use super::rule::is_channel_of_rule;
 use super::RecordChannels;
 use crate::workspace_bot_posts::{BotPost, PostBlock, PostButton, PostedThread};
@@ -31,7 +34,7 @@ use crate::workspace_people::without_mentions;
 
 /// What Notification Logs keep of a message: its words, with the people it mentions by their
 /// names and its moments in UTC (`WorkspaceMentions.toLogText`, `WorkspaceMessageTime`).
-fn log_text(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> String {
+pub(super) fn log_text(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> String {
     let said: Vec<&str> = blocks
         .iter()
         .filter_map(|block| match block {
@@ -41,6 +44,23 @@ fn log_text(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> String {
         .collect();
     let said = said.join(" \n");
     workspace_message_time::to_plain_text(&without_mentions(said.trim(), mentions))
+}
+
+/// What a message says in a workspace, and whom it mentions there on purpose.
+pub(super) fn own_words(
+    message: &WorkspaceMessage,
+    workspace: WorkspaceType,
+) -> (&str, &[WorkspaceMention]) {
+    let own = message.markdown_by_workspace_type.iter();
+    let Some((_, markdown)) = own.clone().find(|(of, _)| *of == workspace) else {
+        return (&message.markdown, &[]);
+    };
+    let mut mentions = message.mentions_by_workspace_type.iter();
+    let mentions = mentions.find(|(of, _)| *of == workspace);
+    (
+        markdown,
+        mentions.map_or(&[][..], |(_, mentions)| mentions.as_slice()),
+    )
 }
 
 /// The appended blocks a message carries under its lead Markdown (`appendMessageBlocks`), as a
@@ -227,46 +247,92 @@ impl RecordChannels {
         }
     }
 
+    /// Opens a new record's channels, posts its Created message in them and wherever its rules
+    /// say, and says in the channels who could not be added to them: all of it, or for now nothing.
+    /// On the last run of the record's follow-up job, Notification Logs say that the message was
+    /// not sent.
+    pub(crate) async fn announce(&self, new: &NewRecordPost<'_>) -> Result<(), Unread> {
+        let announced = self.announce_now(new).await;
+        if let (Err(why), Some(created), true) = (&announced, new.created, new.is_last_try) {
+            self.note_not_sent(created, why).await;
+        }
+        announced
+    }
+
+    async fn announce_now(&self, new: &NewRecordPost<'_>) -> Result<(), Unread> {
+        let record = new.record;
+        let Some(reads) = self.read(record).await? else {
+            return Ok(());
+        };
+        // An earlier run of the job posted it there, and could not write that it did.
+        let told_already = self.where_announced(record).await?;
+        let opened = match new.channels_named_from {
+            Some(name) => self.open(&reads, name, new.is_private).await,
+            None => WorkspaceChannelsCreated::default(),
+        };
+        let connections = reads.connections.clone();
+        if let Some(created) = new.created {
+            let now = match self.read(record).await {
+                Ok(None) => return Ok(()),
+                Ok(Some(now))
+                    if opened.channels.is_empty() || now.facts.held_channels().is_some() =>
+                {
+                    now
+                }
+                Err(why) if opened.channels.is_empty() => return Err(why),
+                // Its channels are open, and are not left without a word.
+                _ => reads.with_channels(opened.channels),
+            };
+            self.post_read(&now, created, &told_already).await;
+        }
+        self.note_not_added(&connections, record, &opened.members_not_added)
+            .await;
+        Ok(())
+    }
+
     /// Posts a message wherever its record's rules send it. While the record's Created card is not
-    /// out yet, any other message waits for it, and is posted from the record's follow-up job.
+    /// out yet, any other message waits for it, and is posted from the record's follow-up job. One
+    /// that cannot be posted yet is left to a job, and what is said of the record then waits
+    /// behind it.
     pub(crate) async fn post_message(
         &self,
         message: &WorkspaceMessage,
     ) -> Vec<WorkspacePostedMessage> {
-        if !message.announces_record && held::keep(&self.pool, message).await {
+        let owed = Owed::Message(Box::new(message.clone()));
+        if !message.announces_record && self.waits_in_line(&owed).await {
             return Vec::new();
         }
-        self.post_now(message, &[]).await
+        self.post_now(message, &[]).await.unwrap_or_else(|why| {
+            self.owe(&owed, &why);
+            Vec::new()
+        })
     }
 
-    /// Posts the messages that waited for a record's Created card, in the order they were made,
-    /// and from then on every message about the record is posted at once.
-    pub(crate) async fn post_held_messages(
+    /// Does what waits in a job, in its order: for a new record, from then on every message about
+    /// it is posted at once.
+    pub(crate) async fn post_waiting(
         &self,
-        record: &WorkspaceRecord,
-    ) -> Result<(), sqlx::Error> {
-        loop {
-            match held::next(&self.pool, record).await? {
-                Next::Nothing => return Ok(()),
-                Next::Waiting(message) => {
-                    if let Some(message) = message {
-                        self.post_held(&message).await;
-                    }
-                    held::take(&self.pool, record).await?;
-                }
-            }
+        waiting: WaitingPosts<'_>,
+        is_last_try: bool,
+    ) -> Result<(), Unread> {
+        match waiting {
+            WaitingPosts::OfNewRecord(record) => match record_created_follow_up_key(record) {
+                Some(line) => self.do_line(&line, is_last_try).await,
+                None => Ok(()),
+            },
+            WaitingPosts::Owed(line) => self.do_line(line, is_last_try).await,
         }
     }
 
     /// Posts a message that waited, but not where the card shows what it says.
-    async fn post_held(&self, message: &WorkspaceMessage) {
+    pub(super) async fn post_held(&self, message: &WorkspaceMessage) -> Result<(), Unread> {
         let shown = self
             .where_shown(&message.record, message.created_card_facts.as_deref())
             .await;
         if shown.is_missing_somewhere {
             self.refresh_card_soon(&message.record);
         }
-        self.post_now(message, &shown.shown_in).await;
+        self.post_now(message, &shown.shown_in).await.map(|_| ())
     }
 
     /// Posts a message now, except in `shown_in`.
@@ -274,13 +340,23 @@ impl RecordChannels {
         &self,
         message: &WorkspaceMessage,
         shown_in: &[(WorkspaceType, String)],
+    ) -> Result<Vec<WorkspacePostedMessage>, Unread> {
+        match self.read(&message.record).await? {
+            Some(reads) => Ok(self.post_read(&reads, message, shown_in).await),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Posts a message, by what was read of its record, except in `shown_in`.
+    async fn post_read(
+        &self,
+        reads: &Reads,
+        message: &WorkspaceMessage,
+        shown_in: &[(WorkspaceType, String)],
     ) -> Vec<WorkspacePostedMessage> {
         let record = &message.record;
-        let Some(reads) = self.read(record).await else {
-            return Vec::new();
-        };
         let mut channels = reads.facts.channels().to_vec();
-        channels.extend(self.open_for_rules_that_now_match(&reads).await);
+        channels.extend(self.open_for_rules_that_now_match(reads).await);
         let destinations = reads.destinations(message, &channels);
         if destinations.is_empty() {
             return Vec::new();
@@ -291,7 +367,10 @@ impl RecordChannels {
         {
             let lines =
                 card_lines::read(&self.pool, &self.service, &self.public_base_url, record).await;
-            let state = match card::read_state(&self.pool, record).await {
+            let state = until_it_works("reading the state a record is in for its card", || {
+                card::read_state(&self.pool, record)
+            });
+            let state = match state.await {
                 Ok(state) => state.unwrap_or_default(),
                 Err(error) => {
                     tracing::error!(
@@ -325,23 +404,9 @@ impl RecordChannels {
             if here.is_empty() {
                 continue;
             }
-            let own = message
-                .markdown_by_workspace_type
-                .iter()
-                .find(|(of, _)| *of == workspace);
-            let mentions = own
-                .and(
-                    message
-                        .mentions_by_workspace_type
-                        .iter()
-                        .find(|(of, _)| *of == workspace),
-                )
-                .map_or(&[][..], |(_, mentions)| mentions.as_slice());
+            let (markdown, mentions) = own_words(message, workspace);
             let author = self.author_of(message, connection).await;
-            let lead = [PostBlock::Markdown(lead_with_author(
-                &author,
-                own.map_or(&message.markdown, |(_, markdown)| markdown),
-            ))];
+            let lead = [PostBlock::Markdown(lead_with_author(&author, markdown))];
             let mut blocks = lead.to_vec();
             if let Some((state, lines)) = &card {
                 blocks.extend(card::blocks(
@@ -445,9 +510,9 @@ impl RecordChannels {
         kinds: &[WorkspaceUpdateKind],
         is_key: bool,
         told: &LivePost<'_>,
-    ) -> Vec<(WorkspaceType, String)> {
-        let Some(reads) = self.read(record).await else {
-            return Vec::new();
+    ) -> Result<Vec<(WorkspaceType, String)>, Unread> {
+        let Some(reads) = self.read(record).await? else {
+            return Ok(Vec::new());
         };
         let mut message = WorkspaceMessage::new(record.clone(), "");
         message.update_kinds = Some(kinds.to_vec());
@@ -483,7 +548,7 @@ impl RecordChannels {
             };
             posted_in.extend(self.post_and_keep(record, connection, &post, told).await);
         }
-        posted_in
+        Ok(posted_in)
     }
 
     /// Posts a message where `post` says, and keeps it there to edit it later (`postAndKeep`): the
@@ -529,7 +594,10 @@ impl RecordChannels {
                 content_hash: &hash,
                 data: &data,
             };
-            if let Err(error) = live::insert(&self.pool, kept).await {
+            let kept = until_it_works("keeping a message posted in a chat", || {
+                live::insert(&self.pool, kept)
+            });
+            if let Err(error) = kept.await {
                 tracing::error!(
                     %project_id,
                     error = %error,
@@ -545,33 +613,68 @@ impl RecordChannels {
     /// Posts messages about several records one change moved: a channel that hears of several of
     /// them is told in one message, which lists them.
     pub(crate) async fn post_messages_together(&self, told: &WorkspaceMessagesOfMany) {
+        if let Some((rest, why)) = self.tell_together(told).await {
+            self.owe(&Owed::Together(rest), &why);
+        }
+    }
+
+    /// Where one of several messages goes now, and what was read of its record. None when it waits
+    /// for its record's Created card, or is posted on its own.
+    async fn places_of_one(
+        &self,
+        told: &WorkspaceMessagesOfMany,
+        message: &WorkspaceMessage,
+    ) -> Result<Option<(Reads, Vec<Destination>)>, Unread> {
+        if !may_say_together(message) {
+            self.post_message(message).await;
+            return Ok(None);
+        }
+        let waits = if told.skips_records_not_announced {
+            held::is_waiting(&self.pool, &message.record).await
+        } else {
+            held::keep(&self.pool, message).await
+        };
+        if waits.map_err(Unread::of(WAITING))? {
+            return Ok(None);
+        }
+        let Some(reads) = self.read(&message.record).await? else {
+            return Ok(None);
+        };
+        let mut channels = reads.facts.channels().to_vec();
+        if !told.shared_channels_only {
+            channels.extend(self.open_for_rules_that_now_match(&reads).await);
+        }
+        let places = reads.destinations(message, &channels);
+        Ok(Some((reads, places)))
+    }
+
+    /// [`Self::post_messages_together`], as far as it can be done now: the messages that cannot be
+    /// posted yet, and why; none when all of them were.
+    pub(super) async fn tell_together(
+        &self,
+        told: &WorkspaceMessagesOfMany,
+    ) -> Option<(WorkspaceMessagesOfMany, Unread)> {
         let heard = match &told.except_where_heard {
-            Some((record, kinds)) => self.where_heard(record, kinds).await,
+            Some((record, kinds)) => match self.where_heard(record, kinds).await {
+                Ok(heard) => heard,
+                Err(why) => return Some((told.clone(), why)),
+            },
             None => HashSet::new(),
         };
         let mut channels_told: Vec<(ToldKey<'_>, Told<'_>)> = Vec::new();
+        let mut not_yet: Option<(Vec<WorkspaceMessageOfMany>, Unread)> = None;
         for one in &told.messages {
             let message = &one.message;
-            if !may_say_together(message) {
-                self.post_message(message).await;
-                continue;
-            }
-            let waits = if told.skips_records_not_announced {
-                held::is_waiting(&self.pool, &message.record).await
-            } else {
-                held::keep(&self.pool, message).await
+            let (reads, places) = match self.places_of_one(told, message).await {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                Err(why) => {
+                    let (messages, _) = not_yet.get_or_insert_with(|| (Vec::new(), why));
+                    messages.push(one.clone());
+                    continue;
+                }
             };
-            if waits {
-                continue;
-            }
-            let Some(reads) = self.read(&message.record).await else {
-                continue;
-            };
-            let mut channels = reads.facts.channels().to_vec();
-            if !told.shared_channels_only {
-                channels.extend(self.open_for_rules_that_now_match(&reads).await);
-            }
-            for place in reads.destinations(message, &channels) {
+            for place in places {
                 let is_left_out = told.shared_channels_only && place.is_of_record()
                     || heard.contains(&place.key());
                 let Some(connection) = reads
@@ -619,6 +722,12 @@ impl RecordChannels {
                 .collect();
             self.posts.record_posts(project_id, &of_project).await;
         }
+        let (messages, why) = not_yet?;
+        let rest = WorkspaceMessagesOfMany {
+            messages,
+            ..told.clone()
+        };
+        Some((rest, why))
     }
 
     /// Where a message about a record, an update of `kinds`, goes.
@@ -626,17 +735,14 @@ impl RecordChannels {
         &self,
         record: &WorkspaceRecord,
         kinds: &[WorkspaceUpdateKind],
-    ) -> HashSet<DestinationKey> {
-        let Some(reads) = self.read(record).await else {
-            return HashSet::new();
+    ) -> Result<HashSet<DestinationKey>, Unread> {
+        let Some(reads) = self.read(record).await? else {
+            return Ok(HashSet::new());
         };
         let mut message = WorkspaceMessage::new(record.clone(), "");
         message.update_kinds = Some(kinds.to_vec());
-        reads
-            .destinations(&message, reads.facts.channels())
-            .iter()
-            .map(Destination::key)
-            .collect()
+        let places = reads.destinations(&message, reads.facts.channels());
+        Ok(places.iter().map(Destination::key).collect())
     }
 
     /// Tells one channel what happened to the records it hears of; how the post went is added to
@@ -758,10 +864,23 @@ impl RecordChannels {
     }
 
     /// Posts a record's last message in its channels that a rule archives once it is over, and
-    /// archives them.
+    /// archives them: after what still waits to be posted there, and by a job when it cannot be
+    /// done yet.
     pub(crate) async fn archive(&self, record: &WorkspaceRecord, markdown: &str) {
-        let Some(reads) = self.read(record).await else {
-            return;
+        self.do_or_owe(Owed::Archive {
+            record: record.clone(),
+            markdown: markdown.to_string(),
+        })
+        .await;
+    }
+
+    pub(super) async fn archive_now(
+        &self,
+        record: &WorkspaceRecord,
+        markdown: &str,
+    ) -> Result<(), Unread> {
+        let Some(reads) = self.read(record).await? else {
+            return Ok(());
         };
         for channel in reads.facts.channels() {
             let is_archived = reads.rules.iter().any(|rule| {
@@ -811,6 +930,7 @@ impl RecordChannels {
                 );
             }
         }
+        Ok(())
     }
 }
 
