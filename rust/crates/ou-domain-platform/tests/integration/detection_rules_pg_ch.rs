@@ -5,12 +5,13 @@
 //! what each rule's row says of its run. Node's `DetectionRuleEvaluator` is the reference.
 
 // A security event row has more columns than `json!` expands by default.
+use super::stored_jobs::StoredJobs;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
-    format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient, QuerySettings,
-    Statement,
+    format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient, ClickHouseConfig,
+    QuerySettings, Statement,
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
@@ -20,7 +21,7 @@ use ou_domain_platform::sigma_clickhouse::compile as compile_sigma;
 use ou_jobs::PgJobQueue;
 use ou_security::sigma::parse_rule as parse_sigma_rule;
 use ou_security::sigma::screen::{screen_row, ScreenVerdict};
-use ou_security_rules::real_time::{self, RealTimeJob};
+use ou_security_rules::real_time::{self, RealTimeJob, REAL_TIME_JOB};
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -1151,6 +1152,354 @@ async fn a_rule_is_checked_when_saved_and_handed_over_as_it_moves_to_real_time()
             .fetch_one(&pool)
             .await?;
     assert!((Utc::now() - resumes).num_seconds() < 180);
+    Ok(())
+}
+
+/// What a rule's row says of its runs.
+#[derive(Debug)]
+struct RunsOf {
+    last_match_at: Option<DateTime<Utc>>,
+    last_error: Option<String>,
+}
+
+async fn runs_of(pool: &PgPool, rule: Uuid) -> TestResult<RunsOf> {
+    let row =
+        sqlx::query(r#"SELECT "lastMatchAt", "lastError" FROM "DetectionRule" WHERE "_id" = $1"#)
+            .bind(rule)
+            .fetch_one(pool)
+            .await?;
+    Ok(RunsOf {
+        last_match_at: row.try_get("lastMatchAt")?,
+        last_error: row.try_get("lastError")?,
+    })
+}
+
+/// The titles of the project's alerts, sorted here: how a database orders them is its own.
+async fn alerts_of(pool: &PgPool, project: Uuid) -> TestResult<Vec<String>> {
+    let titles = sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "projectId" = $1"#);
+    let mut titles: Vec<String> = titles.bind(project).fetch_all(pool).await?;
+    titles.sort();
+    Ok(titles)
+}
+
+/// A rule that runs in real time, saved without its hooks.
+async fn save_real_time_rule(
+    pool: &PgPool,
+    project: Uuid,
+    name: &str,
+    threshold: i32,
+) -> TestResult<Uuid> {
+    let rule = save_rule(
+        pool,
+        project,
+        name,
+        FAILED_SIGN_IN_SIGMA,
+        threshold,
+        None,
+        None,
+        None,
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "DetectionRule" SET "isRealTime" = true WHERE "_id" = $1"#)
+        .bind(rule)
+        .execute(pool)
+        .await?;
+    Ok(rule)
+}
+
+/// What a write queues is what the worker reads: the job as it is stored, run by the executor
+/// the worker's runtime has for it (#16970).
+#[tokio::test]
+async fn a_real_time_rule_opens_its_alert_and_case_from_the_job_its_events_queued() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?.project_id;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    let worker = StoredJobs::new(&deps).await?;
+    let each = save_real_time_rule(&pool, project, "Failed logon", 1).await?;
+    let burst = save_real_time_rule(&pool, project, "Failed logon burst", 2).await?;
+
+    let now = Utc::now();
+    let address = "198.51.100.9";
+    let write: Vec<Value> = ["root", "ana"]
+        .iter()
+        .map(|user| sign_in_event(project, user, address, now, now))
+        .collect();
+    store_events(&ch, &write).await?;
+    assert_eq!(real_time::screen(&pool, project, &write).await, 1);
+    // The rule that counts is judged by a job of its own, once its window had time to fill.
+    let ends = worker.run(REAL_TIME_JOB).await?;
+    assert!(
+        ends.len() == 2 && ends.iter().all(Result::is_ok),
+        "{ends:?}"
+    );
+
+    assert_eq!(
+        alerts_of(&pool, project).await?,
+        [
+            format!("[Detection] Failed logon burst — {address}"),
+            format!("[Detection] Failed logon — {address}"),
+        ]
+    );
+    let cases = r#"SELECT COUNT(*) FROM "SecurityCase" WHERE "projectId" = $1"#;
+    assert_eq!(count(&pool, cases, project).await?, 1);
+    for (rule, name, events) in [(each, "Failed logon", 2), (burst, "Failed logon burst", 2)] {
+        assert_eq!(
+            findings_by_message(&ch, rule).await?,
+            [format!("Detection: {name} — {address} ({events} events)")]
+        );
+        let runs = runs_of(&pool, rule).await?;
+        assert!(runs.last_match_at.is_some(), "{name}: {runs:?}");
+        assert_eq!(runs.last_error, None, "{name}");
+    }
+    Ok(())
+}
+
+/// A rule that is created in real time, moved to it or enabled again first reads what arrived
+/// before every process screens with it, from the job its hooks queued.
+#[tokio::test]
+async fn a_rule_that_begins_to_run_in_real_time_reads_what_arrived_before() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?.project_id;
+    let service = hooked_service(&pool)?;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    let worker = StoredJobs::new(&deps).await?;
+    let rules = ou_db_pg::metadata::find_table("DetectionRule").ok_or("DetectionRule")?;
+    let root = ou_db_pg::InteractionProps::root();
+    let arrived = Utc::now() - Duration::minutes(3);
+    let event = |address: &str, at| [sign_in_event(project, "root", address, at, at)];
+
+    store_events(&ch, &event("203.0.113.1", arrived)).await?;
+    let record = json!({
+        "projectId": project, "name": "Sign-in", "sigmaRuleYaml": FAILED_SIGN_IN_SIGMA,
+        "groupByField": "principalIp", "evaluationIntervalInMinutes": 5,
+        "isEnabled": true, "isRealTime": true,
+    });
+    let record = record.as_object().cloned().unwrap_or_default();
+    let created = service.create(rules, record, &root, Vec::new()).await?;
+    let rule: Uuid = serde_json::from_value(created.record["_id"].clone())?;
+    let change = |column: &str, value: bool| {
+        let (service, root) = (Arc::clone(&service), root.clone());
+        let data = json!({ column: value });
+        async move {
+            let data = data.as_object().cloned().unwrap_or_default();
+            service
+                .update_one_by_id(rules, rule, data, None, &root)
+                .await
+        }
+    };
+    let mut addresses = vec!["203.0.113.1".to_string()];
+    for (step, column) in ["", "isEnabled", "isRealTime"].iter().enumerate() {
+        if !column.is_empty() {
+            let address = format!("203.0.113.{}", step + 1);
+            change(column, false).await?;
+            store_events(&ch, &event(&address, Utc::now())).await?;
+            change(column, true).await?;
+            addresses.push(address);
+        }
+        let ends = worker.run(REAL_TIME_JOB).await?;
+        assert!(ends.len() == 1 && ends[0].is_ok(), "{column}: {ends:?}");
+        let found: Vec<String> = addresses
+            .iter()
+            .map(|address| format!("[Detection] Sign-in — {address}"))
+            .collect();
+        assert_eq!(alerts_of(&pool, project).await?, found, "{column}");
+    }
+    Ok(())
+}
+
+/// A job that fails before any rule is judged says so on every rule it was for; the next that
+/// works takes it back.
+#[tokio::test]
+async fn a_real_time_job_that_fails_is_the_last_error_of_its_rules() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?.project_id;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    );
+    let away = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let worker = StoredJobs::new(&deps.clone().with_clickhouse(away)).await?;
+    let first = save_real_time_rule(&pool, project, "First", 1).await?;
+    let second = save_real_time_rule(&pool, project, "Second", 1).await?;
+    let other =
+        save_real_time_rule(&pool, seed_project(&pool).await?.project_id, "Other", 1).await?;
+
+    let now = Utc::now();
+    let write = [sign_in_event(project, "root", "203.0.113.7", now, now)];
+    store_events(&ch, &write).await?;
+    assert_eq!(real_time::screen(&pool, project, &write).await, 1);
+    let ends = worker.run(REAL_TIME_JOB).await?;
+    let [Err(failure)] = ends.as_slice() else {
+        return Err(format!("{ends:?}").into());
+    };
+    for rule in [first, second] {
+        let error = runs_of(&pool, rule).await?.last_error.unwrap_or_default();
+        assert!(
+            !error.is_empty() && failure.contains(&error),
+            "{error}: {failure}"
+        );
+    }
+    assert_eq!(runs_of(&pool, other).await?.last_error, None);
+
+    // So does one whose events this release cannot read, by the rules it can.
+    sqlx::query(r#"UPDATE "DetectionRule" SET "lastError" = NULL"#)
+        .execute(&pool)
+        .await?;
+    PgJobQueue::new(pool.clone())
+        .enqueue(&ou_jobs::EnqueueJob {
+            max_attempts: 1,
+            ..ou_jobs::EnqueueJob::new(
+                "Worker",
+                json!({
+                    "jobName": REAL_TIME_JOB,
+                    "data": { "projectId": project, "events": "none", "rules": [{ "ruleId": first }] },
+                }),
+            )
+        })
+        .await?;
+    assert!(worker.run(REAL_TIME_JOB).await?[0].is_err());
+    let error = runs_of(&pool, first).await?.last_error.unwrap_or_default();
+    assert!(
+        error.starts_with("The events to judge could not be read"),
+        "{error}"
+    );
+    assert_eq!(runs_of(&pool, second).await?.last_error, None);
+
+    let worker = StoredJobs::new(&deps.with_clickhouse(ch)).await?;
+    real_time::screen(&pool, project, &write).await;
+    assert!(worker.run(REAL_TIME_JOB).await?[0].is_ok());
+    assert_eq!(runs_of(&pool, first).await?.last_error, None);
+    Ok(())
+}
+
+/// A handover with more windows than one job has time for goes on in the job after it.
+#[tokio::test]
+async fn a_handover_longer_than_a_job_goes_on_in_another() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?.project_id;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    let worker = StoredJobs::new(&deps).await?;
+    let rule = save_real_time_rule(&pool, project, "Burst", 2).await?;
+    let start_time = Utc::now() - Duration::hours(4);
+    let bursts: Vec<Value> = (0..14)
+        .flat_map(|n| {
+            let at = start_time + Duration::minutes(1 + 10 * i64::from(n));
+            let event = move || sign_in_event(project, "root", &format!("203.0.113.{n}"), at, at);
+            [event(), event()]
+        })
+        .collect();
+    store_events(&ch, &bursts).await?;
+    let window = real_time::TimeRange {
+        start_time,
+        end_time: Utc::now() - Duration::minutes(2),
+    };
+    real_time::enqueue_handover(&pool, project, rule, window).await?;
+
+    // The first job's time is up once it judged the windows it reads at once.
+    let mut running: Value =
+        sqlx::query_scalar(r#"UPDATE "ou_jobs" SET "status" = 'running' RETURNING "payload""#)
+            .fetch_one(&pool)
+            .await?;
+    let job: RealTimeJob = serde_json::from_value(running["data"].take())?;
+    evaluate_real_time(&deps, &job, StdDuration::ZERO).await?;
+    assert_eq!(findings_of(&ch, rule).await?.len(), 12);
+    let ends = worker.run(REAL_TIME_JOB).await?;
+    assert!(ends.len() == 1 && ends[0].is_ok(), "{ends:?}");
+    assert_eq!(findings_of(&ch, rule).await?.len(), 14);
+    Ok(())
+}
+
+/// What the rules missed while every job that judges them failed is judged after the update: from
+/// each rule's last run on, and no earlier than the first release that queued such jobs ran.
+#[tokio::test]
+async fn what_real_time_rules_missed_is_judged_after_the_update() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?.project_id;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    let worker = StoredJobs::new(&deps).await?;
+    let release = ou_db_pg::rust_schema_migrations();
+    let update = release
+        .iter()
+        .position(|migration| migration.name == "JudgeWhatRealTimeDetectionRulesMissed")
+        .ok_or("no such migration")?;
+    ou_db_pg::run_schema_migrations(&pool, &release[..update]).await?;
+    sqlx::query(r#"UPDATE "ou_schema_migrations" SET "appliedAt" = now() - interval '6 hours'"#)
+        .execute(&pool)
+        .await?;
+
+    let hours_ago = |hours: i64| Utc::now() - Duration::hours(hours);
+    let ran = save_real_time_rule(&pool, project, "Ran", 1).await?;
+    let never_ran = save_real_time_rule(&pool, project, "Never ran", 1).await?;
+    let off = save_real_time_rule(&pool, project, "Off", 1).await?;
+    sqlx::query(
+        r#"UPDATE "DetectionRule"
+           SET "createdAt" = now() - interval '30 days', "isEnabled" = "_id" <> $1,
+               "lastEvaluatedAt" = CASE WHEN "_id" = $2 THEN now() - interval '3 hours' END"#,
+    )
+    .bind(off)
+    .bind(ran)
+    .execute(&pool)
+    .await?;
+    let events: Vec<Value> = [7, 4, 2]
+        .map(|hours| {
+            let (address, at) = (format!("203.0.113.{hours}"), hours_ago(hours));
+            sign_in_event(project, "root", &address, at, at)
+        })
+        .into();
+    store_events(&ch, &events).await?;
+
+    // Twice, as the pods of a release start: the rules are read once.
+    for _ in 0..2 {
+        ou_db_pg::run_schema_migrations(&pool, &release).await?;
+    }
+    let (jobs, wait): (i64, f64) = sqlx::query_as(
+        r#"SELECT COUNT(*), EXTRACT(EPOCH FROM MIN("available_at") - now())::float8 FROM "ou_jobs""#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    // Once the servers of the release before have stopped.
+    assert!(jobs == 2 && wait > 15.0 * 60.0, "{jobs} jobs in {wait}s");
+    let ends = worker.run(REAL_TIME_JOB).await?;
+    assert!(
+        ends.len() == 2 && ends.iter().all(Result::is_ok),
+        "{ends:?}"
+    );
+    for (rule, name, hours) in [(ran, "Ran", vec![2]), (never_ran, "Never ran", vec![2, 4])] {
+        let mut found = findings_by_message(&ch, rule).await?;
+        found.sort();
+        let missed: Vec<String> = hours
+            .iter()
+            .map(|hours| format!("Detection: {name} — 203.0.113.{hours} (1 events)"))
+            .collect();
+        assert_eq!(found, missed);
+    }
+    assert!(findings_of(&ch, off).await?.is_empty());
     Ok(())
 }
 

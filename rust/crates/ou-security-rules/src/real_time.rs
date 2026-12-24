@@ -216,8 +216,10 @@ pub async fn enqueue_handover(
         rule_id: Some(rule_id),
         window: Some(window),
     };
+    // The rest of a handover, queued while it runs, ends as it does.
     let key = format!(
-        "real-time-handover-{rule_id}-{}",
+        "real-time-handover-{rule_id}-{}-{}",
+        window.start_time.timestamp_millis(),
         window.end_time.timestamp_millis()
     );
     let delay = until_end + Duration::from_secs(EVALUATION_DELAY_IN_SECONDS.unsigned_abs());

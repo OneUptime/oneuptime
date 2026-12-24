@@ -21,13 +21,19 @@ use ou_ai::ProjectLlm;
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
 use ou_security_rules::reader::RuleReader;
 use ou_security_rules::real_time::{
-    counts_in_windows, enqueue, Candidate, JobRule, RealTimeJob, TimeRange, MAX_ATTEMPTS,
+    counts_in_windows, enqueue, enqueue_handover, Candidate, JobRule, RealTimeJob, TimeRange,
+    MAX_ATTEMPTS,
 };
 use ou_workers::ExecutorDeps;
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
 
+/// The end of a job's time in which nothing more is begun.
+const TIME_TO_END: StdDuration = StdDuration::from_secs(60);
 /// How far around its events' times a read looks.
 const TIME_PADDING: Duration = Duration::seconds(1);
 
@@ -253,7 +259,7 @@ impl RuleRun<'_, '_> {
     }
 
     /// What arrived between the rule's last scheduled run and the moment every process screens
-    /// with it (`handOver`).
+    /// with it (`handOver`); what this job has no time for is left to another.
     async fn hand_over(&self, window: TimeRange) -> Result<Judgement, String> {
         let mut range = ArrivalRange {
             arrived_after: floor_to_second(window.start_time),
@@ -274,26 +280,53 @@ impl RuleRun<'_, '_> {
             .await?;
             total.add(judgement);
             range.arrived_after = judged_until;
+            if range.arrived_after < range.arrived_until && !self.context.has_time_left() {
+                let left = TimeRange {
+                    start_time: range.arrived_after,
+                    ..window
+                };
+                let pool = &self.context.deps.pool;
+                enqueue_handover(pool, self.rule.project_id, self.rule.id, left)
+                    .await
+                    .map_err(|e| format!("The rest of the events could not be queued: {e}"))?;
+                break;
+            }
         }
-        record_run(self.context, self.rule, &total, range.arrived_until).await?;
+        record_run(self.context, self.rule, &total, range.arrived_after).await?;
         Ok(total)
     }
 }
 
-/// A rule whose run failed says why; its next events are judged all the same.
-async fn record_failure(context: &RunContext<'_>, rule_id: Uuid, error: &str) {
-    tracing::error!(%rule_id, error, "DetectionRuleEvaluator: the rule's real-time run failed");
+/// Rules whose run failed say why; their next events are judged all the same.
+async fn record_failure(pool: &PgPool, rule_ids: &[Uuid], error: &str) {
+    tracing::error!(
+        ?rule_ids,
+        error,
+        "DetectionRuleEvaluator: the rules' real-time run failed"
+    );
     let message: String = error.chars().take(1000).collect();
     let written = sqlx::query(
-        r#"UPDATE "DetectionRule" SET "lastError" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
+        r#"UPDATE "DetectionRule" SET "lastError" = $2, "updatedAt" = NOW()
+           WHERE "_id" = ANY($1) AND "isEnabled" = true AND "isRealTime" = true"#,
     )
-    .bind(rule_id)
+    .bind(rule_ids)
     .bind(message)
-    .execute(&context.deps.pool)
+    .execute(pool)
     .await;
     if let Err(error) = written {
-        tracing::error!(%rule_id, error = %error, "DetectionRuleEvaluator: the rule's failure could not be recorded");
+        tracing::error!(?rule_ids, error = %error, "DetectionRuleEvaluator: the rules' failure could not be recorded");
     }
+}
+
+/// The rules a job is for, whatever else of it can be read.
+fn rules_named(data: &Value) -> Vec<Uuid> {
+    let rules = data.get("rules").and_then(Value::as_array);
+    rules
+        .into_iter()
+        .flatten()
+        .chain([data])
+        .filter_map(|named| Uuid::parse_str(named.get("ruleId")?.as_str()?).ok())
+        .collect()
 }
 
 /// What is left of a job once it read as many windows as one job does (`buildContinuation`).
@@ -338,13 +371,37 @@ pub async fn evaluate_real_time(
     evaluate_real_time_with_ai(deps, None, job, budget).await
 }
 
-/// Judges what a real-time job is for, using `project_llm` to gate automatic OneUptime AI triage
-/// on newly opened cases.
+/// Runs a job as the queue holds it, using `project_llm` to gate automatic OneUptime AI triage on
+/// newly opened cases: how many events it brought, and what was found. A job that fails says why
+/// on each rule it is for, as a rule's own run does.
 ///
 /// # Errors
 ///
-/// When ClickHouse or PostgreSQL cannot be reached, or what is left of the job cannot be queued.
-pub async fn evaluate_real_time_with_ai(
+/// When the job cannot be read, ClickHouse or PostgreSQL cannot be reached, what is left of the
+/// job cannot be queued, or `time_left` runs out.
+pub async fn run_real_time_job(
+    deps: &ExecutorDeps,
+    project_llm: Option<&dyn ProjectLlm>,
+    data: &Value,
+    time_left: StdDuration,
+) -> Result<(usize, DetectionEvalSummary), String> {
+    let run = async {
+        let job = RealTimeJob::deserialize(data)
+            .map_err(|error| format!("The events to judge could not be read: {error}"))?;
+        let budget = time_left.saturating_sub(TIME_TO_END);
+        let summary = evaluate_real_time_with_ai(deps, project_llm, &job, budget).await?;
+        Ok((job.events.len(), summary))
+    };
+    let done = tokio::time::timeout(time_left, run)
+        .await
+        .unwrap_or_else(|_| Err("Not every event was judged: the run took too long.".to_string()));
+    if let Err(error) = &done {
+        record_failure(&deps.pool, &rules_named(data), error).await;
+    }
+    done
+}
+
+async fn evaluate_real_time_with_ai(
     deps: &ExecutorDeps,
     project_llm: Option<&dyn ProjectLlm>,
     job: &RealTimeJob,
@@ -508,7 +565,7 @@ impl DetectionEvalSummary {
             }
             Err(error) => {
                 self.rules_failed += 1;
-                record_failure(context, rule_id, &error).await;
+                record_failure(&context.deps.pool, &[rule_id], &error).await;
             }
         }
     }

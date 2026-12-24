@@ -1,0 +1,123 @@
+//! A server's worker on a test's own database: it takes jobs off `ou_jobs` as they were queued
+//! and runs them with this crate's executors, through `ou-workers`' own runtime. A test that
+//! hands an executor its job itself does not see when the two do not fit (#16970).
+
+use async_trait::async_trait;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_domain_platform::register_executors;
+use ou_workers::catalog::{
+    core_job_catalog, DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec,
+};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::execution::{
+    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
+};
+use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
+use ou_workers::queues::QueueName;
+use ou_workers::{ExecutorDeps, PgQueueBackend, WorkerConfig, WorkerRuntime};
+use parking_lot::Mutex;
+use sqlx::PgPool;
+use std::sync::Arc;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// How a job ended: what it says it did, or why it failed.
+pub type Ended = Result<String, String>;
+
+/// An executor whose jobs' ends are kept.
+#[derive(Debug)]
+struct Watched {
+    executor: Arc<dyn DomainJobExecutor>,
+    ended: Arc<Mutex<Option<Ended>>>,
+}
+
+#[async_trait]
+impl DomainJobExecutor for Watched {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let done = self.executor.execute(spec, ctx).await;
+        *self.ended.lock() = Some(match &done {
+            Ok(done) => Ok(done.summary.clone()),
+            Err(error) => Err(error.to_string()),
+        });
+        done
+    }
+}
+
+/// The worker, and the queue it takes jobs from.
+pub struct StoredJobs {
+    runtime: WorkerRuntime,
+    pool: PgPool,
+    ended: Arc<Mutex<Option<Ended>>>,
+}
+
+impl StoredJobs {
+    /// A worker that runs jobs with `deps`, its queue empty.
+    pub async fn new(deps: &ExecutorDeps) -> TestResult<Self> {
+        let queue = PgQueueBackend::new(deps.pool.clone());
+        queue.ensure_schema().await?;
+        let runtime = WorkerRuntime::new(
+            WorkerConfig::from_env(&EnvSource::from_pairs([
+                ("APP_VERSION", "18.8.0"),
+                ("WORKER_QUEUES", "all"),
+            ])),
+            Arc::new(queue),
+            Arc::new(InMemoryCronLeaseStore::new()),
+            Arc::new(LocalCacheBackend::new(100)),
+            Arc::new(InMemoryProcessRegistry::new()),
+            Arc::new(InMemoryRunRecorder::new()),
+            Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+                InMemoryOwnerProbeRunner::new(),
+            ))),
+        );
+        let ended = Arc::new(Mutex::new(None));
+        let mut registry = DomainExecutorRegistry::ported_only();
+        register_executors(&mut registry, deps);
+        for spec in core_job_catalog() {
+            if registry.runs(spec) {
+                let executor = registry.resolve(spec);
+                let ended = Arc::clone(&ended);
+                registry.register_job(spec.name, Arc::new(Watched { executor, ended }));
+            }
+        }
+        runtime.init_catalog(registry).await?;
+        runtime
+            .boot(true, true, &NoopBootMigrationHooks, &[])
+            .await?;
+        // The jobs a server runs as it starts are not the test's.
+        sqlx::query(r#"DELETE FROM "ou_jobs""#)
+            .execute(&deps.pool)
+            .await?;
+        Ok(Self {
+            runtime,
+            pool: deps.pool.clone(),
+            ended,
+        })
+    }
+
+    /// Runs the waiting jobs named `name`, due or not, and those they queue under the same name:
+    /// how each ended. Jobs of other names keep waiting.
+    pub async fn run(&self, name: &str) -> TestResult<Vec<Ended>> {
+        let mut ends = Vec::new();
+        loop {
+            sqlx::query(
+                r#"UPDATE "ou_jobs"
+                   SET "available_at" = CASE WHEN "payload"->>'jobName' = $1 THEN NOW()
+                                             ELSE NOW() + interval '1 day' END
+                   WHERE "status" = 'queued'"#,
+            )
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
+            let Some(outcome) = self.runtime.process_next_job(QueueName::Worker).await? else {
+                return Ok(ends);
+            };
+            let ended = self.ended.lock().take();
+            ends.push(ended.unwrap_or_else(|| Err(format!("no executor ran it: {outcome:?}"))));
+        }
+    }
+}
