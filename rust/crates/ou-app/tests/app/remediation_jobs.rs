@@ -144,6 +144,24 @@ async fn a_fix_that_helped_resolves_its_incident_as_any_state_change_does() -> T
     .fetch_one(&pool)
     .await?;
 
+    // Its on-call policy still pages for it.
+    let run: Uuid = sqlx::query_scalar(
+        r#"WITH policy AS (
+               INSERT INTO "OnCallDutyPolicy" (version, "projectId", name, slug)
+               VALUES (1, $1, 'Checkout', 'checkout') RETURNING "_id"
+           )
+           INSERT INTO "OnCallDutyPolicyExecutionLog" (version, "projectId", "onCallDutyPolicyId",
+               "triggeredByIncidentId", status, "statusMessage", "userNotificationEventType",
+               "createdByActorType")
+           SELECT 1, $1, "_id", $2, 'Executing', 'Paging the first level.', 'Incident Created',
+                  'System'
+           FROM policy RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(incident)
+    .fetch_one(&pool)
+    .await?;
+
     let job = "AutoRemediation:VerifyRemediations";
     assert!(is_run_by_a_domain_crate(job));
     let spec = find_job_spec(job, false).ok_or("the job is in the catalog")?;
@@ -172,6 +190,13 @@ async fn a_fix_that_helped_resolves_its_incident_as_any_state_change_does() -> T
     .fetch_one(&pool)
     .await?;
     assert_eq!(state, "Resolved");
+    let paging: String = sqlx::query_scalar(
+        r#"SELECT "status" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
+    )
+    .bind(run)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(paging, "Execution Completed", "nobody is paged any more");
     let feed: Vec<String> = sqlx::query_scalar(
         r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed" WHERE "incidentId" = $1"#,
     )
