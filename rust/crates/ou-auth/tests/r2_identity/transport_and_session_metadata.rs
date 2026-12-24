@@ -326,7 +326,7 @@ async fn an_emailed_link_says_the_place_the_named_headers_tell() -> TestResult {
         ("TRUSTED_GEO_CITY_HEADER", "CF-IPCity"),
     ];
     for (email, headers, place) in [
-        ("ada@example.com", &named[..], "Berlin, DE"),
+        ("ada@example.com", &named[..], "Berlin, Germany"),
         ("grace@example.com", &[], ""),
     ] {
         let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
