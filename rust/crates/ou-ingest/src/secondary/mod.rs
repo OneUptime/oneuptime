@@ -182,7 +182,7 @@ pub fn router(state: TelemetryState) -> Router {
     if let Some(ref svc) = state.otlp_service {
         broker = broker.with_otlp_service(Arc::clone(svc));
     }
-    router_with_mqtt(state, Arc::new(broker))
+    router_with_mqtt(state, Some(Arc::new(broker)))
 }
 
 /// What a secondary route that reads a body takes its caller's key with, by the route's path (with
@@ -369,8 +369,9 @@ pub(super) async fn authorize_cluster_key_middleware(
         .await
 }
 
-/// Builds the secondary telemetry router with an explicitly configured `MqttBroker`.
-pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> Router {
+/// Builds the secondary telemetry router with an explicitly configured `MqttBroker`, or without
+/// MQTT for `None`.
+pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Option<Arc<MqttBroker>>) -> Router {
     let key_store = state.key_store.clone();
     let key_state = state.clone();
     let prefixed = Router::new()
@@ -425,9 +426,12 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
         )
         .with_state(state);
 
-    let ws_mqtt = Router::new()
-        .route("/mqtt", get(mqtt_ws_upgrade))
-        .with_state(mqtt_broker);
+    let ws_mqtt = match mqtt_broker {
+        Some(broker) => Router::new()
+            .route("/mqtt", get(mqtt_ws_upgrade))
+            .with_state(broker),
+        None => Router::new(),
+    };
 
     Router::new()
         .nest("/telemetry", prefixed.clone().merge(telemetry_only))

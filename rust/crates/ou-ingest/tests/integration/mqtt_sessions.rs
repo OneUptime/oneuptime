@@ -81,7 +81,7 @@ impl Server {
             let (_running, stopped) = tokio::sync::oneshot::channel();
             serving.serve_tcp(listener, stopped).await
         });
-        let app = secondary::router_with_mqtt(state, Arc::clone(&broker));
+        let app = secondary::router_with_mqtt(state, Some(Arc::clone(&broker)));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let web = listener.local_addr()?;
         tokio::spawn(async move { axum::serve(listener, app).await });
