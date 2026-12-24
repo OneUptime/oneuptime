@@ -14,8 +14,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use ou_admin::datastore_failure::{waiting_line, with_hint};
-pub use ou_admin::datastore_failure::{Datastore, DatastoreFailure, HintOptions};
+use ou_admin::datastore_failure::waiting_line;
+pub use ou_admin::datastore_failure::{with_hint, Datastore, DatastoreFailure, HintOptions};
 use ou_config::EnvSource;
 use tokio::time::Instant;
 

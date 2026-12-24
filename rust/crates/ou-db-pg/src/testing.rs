@@ -39,10 +39,24 @@ use ou_testkit::{
     execute_admin, quote_pg_ident, service_url, unique_name, TestPgDatabase, TestkitError,
     PG_URL_VAR,
 };
+use ou_tls::testing::TestError;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use sqlx::postgres::PgConnectOptions;
 use sqlx::{Connection, PgConnection, PgPool};
+
+/// What comes of connecting with `options` to a server of `ou_tls::testing::postgres_over_tls`:
+/// its `NO_USER_IS_LET_IN`, or why TLS failed.
+pub async fn outcome_over_tls(options: &PgConnectOptions) -> Result<String, TestError> {
+    let connected = PgConnection::connect_with(options).await;
+    let error = connected.err().ok_or("a user was let in")?;
+    match (crate::tls::tls_error(&error), &error) {
+        (Some(reason), _) => Ok(reason.to_string()),
+        (None, sqlx::Error::Database(refusal)) => Ok(refusal.message().to_string()),
+        (None, _) => Err(error.into()),
+    }
+}
 
 /// Why a fixture could not be set up.
 #[derive(Debug, thiserror::Error)]
