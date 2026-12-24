@@ -2403,6 +2403,40 @@ fn probe_post(uri: &str, body: Value) -> Result<Request<Body>, axum::http::Error
 }
 
 #[tokio::test]
+async fn a_job_says_which_probe_sent_a_report_and_not_its_key() -> TestResult {
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    edge_probe(&state);
+    let app = probe_ingest::router(state);
+    let failed = json!({
+        "packetCaptureId": "7d6c1a52-3d0e-4d5f-9a0b-1f2e3d4c5b6a",
+        "status": "Failed",
+    });
+    for (route, body) in [
+        ("response/monitor-test-ingest/t-1", json!({})),
+        ("packet-capture/response/ingest", failed),
+        ("network-device-diagnostic/response/ingest", json!({})),
+        ("openstack/checks/report", json!({})),
+        ("data-security/result", json!({})),
+        ("data-observability/result", json!({})),
+        ("host/test", json!({})),
+        ("vmware/collection", json!({ "resourceMetrics": [] })),
+    ] {
+        jobs.clear();
+        let (status, _, _) = send(&app, probe_post(&format!("/probe/{route}"), body)?).await?;
+        assert_eq!(status, StatusCode::OK, "{route}");
+        let queued: Vec<String> = jobs
+            .snapshot()
+            .iter()
+            .map(|job| job.payload.to_string())
+            .collect();
+        assert_eq!(queued.len(), 1, "{route}");
+        assert!(queued[0].contains("p-1"), "{route}: {}", queued[0]);
+        assert!(!queued[0].contains("probe-key-1"), "{route}: {}", queued[0]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn probe_syslog_batches_are_refused_and_skipped_as_node_does() -> TestResult {
     let (state, _jobs, buf) = ProbeIngestState::in_memory();
     edge_probe(&state);
