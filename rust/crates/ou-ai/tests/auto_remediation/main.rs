@@ -9,6 +9,7 @@ mod approval;
 mod approved_rollback;
 mod autonomy;
 mod chat_approvals;
+mod cloud_rounds;
 mod code_repositories;
 mod command_rounds;
 mod commands;

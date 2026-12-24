@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use ou_code_host::declared_code::managed_as_code;
 use ou_resource_policy::cloud_catalog::CloudProvider;
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -1370,16 +1371,15 @@ pub async fn get_resource_statuses_for_subject(
     Ok(statuses)
 }
 
-/// A linked `CloudResource` on the incident/alert belonging to a cloud account round, used to
-/// detect `managedAsCode` tags (Terraform / Pulumi / CloudFormation / CDK) and provide resource
-/// identity to the remediation prompt.
+/// A `CloudResource` linked to the incident or alert of a round on a cloud account, which the
+/// model is told of.
 #[derive(Debug, Clone)]
 pub struct LinkedCloudResourceInfo {
     /// CloudResource `_id`.
     pub id: Uuid,
     /// Display name.
     pub name: String,
-    /// Cloud provider (`AWS`, `Azure`, `GCP`).
+    /// Cloud provider (`aws`, `azure`, `gcp`).
     pub cloud_provider: Option<String>,
     /// Cloud account identifier string.
     pub cloud_account_id: Option<String>,
@@ -1389,7 +1389,7 @@ pub struct LinkedCloudResourceInfo {
     pub cloud_resource_type: Option<String>,
     /// Provider resource identifier (ARN, Azure resource ID, etc.).
     pub provider_resource_id: Option<String>,
-    /// Detected Infrastructure-as-Code manager label from tags, if any.
+    /// Which code declares it, as its tags say, if any does.
     pub managed_as_code: Option<String>,
 }
 
@@ -1451,61 +1451,13 @@ pub async fn load_linked_cloud_resources_for_account(
             cloud_region: row.try_get("cloudRegion")?,
             cloud_resource_type: row.try_get("cloudResourceType")?,
             provider_resource_id: row.try_get("providerResourceId")?,
-            managed_as_code: detect_managed_as_code(tags.as_ref()),
+            managed_as_code: tags.as_ref().and_then(Value::as_object).and_then(|tags| {
+                let tags = tags.iter();
+                managed_as_code(tags.map(|(key, tag)| (key, tag.as_str().unwrap_or_default())))
+            }),
         });
     }
     Ok(out)
-}
-
-/// Detects Infrastructure-as-Code management tags (`detectManagedAsCode` in Node's
-/// `CloudResourceManagedAsCode.ts`).
-pub fn detect_managed_as_code(tags: Option<&Value>) -> Option<String> {
-    let obj = tags?.as_object()?;
-    for (raw_key, raw_value) in obj {
-        let key = raw_key.trim().to_lowercase();
-        let value = raw_value.as_str().map(str::trim).unwrap_or_default();
-        let value_lower = value.to_lowercase();
-        if key == "aws:cloudformation:stack-name"
-            || key == "cloudformation:stack-name"
-            || key == "aws:cloudformation:stack-id"
-        {
-            return Some(if value.is_empty() {
-                "CloudFormation".to_string()
-            } else {
-                format!("CloudFormation ({value})")
-            });
-        }
-        if key.starts_with("pulumi:") || value_lower == "pulumi" {
-            return Some("Pulumi".to_string());
-        }
-        if key == "terraform" && matches!(value_lower.as_str(), "true" | "1" | "yes") {
-            return Some("Terraform".to_string());
-        }
-        if matches!(
-            key.as_str(),
-            "managed-by" | "managed_by" | "managedby" | "iac" | "provisioned-by" | "provisioned_by"
-        ) {
-            if value_lower.contains("terraform") || value_lower.contains("opentofu") {
-                return Some("Terraform".to_string());
-            }
-            if value_lower.contains("pulumi") {
-                return Some("Pulumi".to_string());
-            }
-            if value_lower.contains("cdk") {
-                return Some("AWS CDK".to_string());
-            }
-            if value_lower.contains("cloudformation") {
-                return Some("CloudFormation".to_string());
-            }
-            if value_lower.contains("bicep") {
-                return Some("Bicep".to_string());
-            }
-            if value_lower.contains("crossplane") {
-                return Some("Crossplane".to_string());
-            }
-        }
-    }
-    None
 }
 
 async fn read_subject_monitor_steps(
@@ -1577,8 +1529,6 @@ fn dedup_uuids(ids: Vec<Uuid>, max: usize) -> Vec<Uuid> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]
@@ -1612,22 +1562,5 @@ mod tests {
             assert_eq!(mode.lets_round_run_unattended(1), first, "{mode:?}");
             assert_eq!(mode.lets_round_run_unattended(2), second, "{mode:?}");
         }
-    }
-
-    #[test]
-    fn detects_managed_as_code_tags() {
-        assert_eq!(
-            detect_managed_as_code(Some(&json!({"managed-by": "terraform"}))),
-            Some("Terraform".to_string())
-        );
-        assert_eq!(
-            detect_managed_as_code(Some(&json!({"aws:cloudformation:stack-name": "prod-app"}))),
-            Some("CloudFormation (prod-app)".to_string())
-        );
-        assert_eq!(
-            detect_managed_as_code(Some(&json!({"pulumi:project": "core"}))),
-            Some("Pulumi".to_string())
-        );
-        assert_eq!(detect_managed_as_code(Some(&json!({"env": "prod"}))), None);
     }
 }
