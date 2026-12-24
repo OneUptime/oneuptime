@@ -3,6 +3,7 @@
 //! the form the Dashboard shows (`VideoCallProviderCatalog.ts`), and all of them are required.
 
 use super::*;
+use ou_model_hooks::saved_credentials::VIDEO_CALL_CONNECTION;
 
 /// What `authMethod` says of a connection somebody signed in for.
 pub const SIGNED_IN: &str = "OAuth";
@@ -163,9 +164,31 @@ pub fn check_settings_after_sign_in(
     checked(provider, fields, config, "Configuration")
 }
 
+/// The settings of a connection, and its credentials.
+pub type SettingsAndSecrets = (Map<String, Value>, Map<String, Value>);
+
+/// What is stored of a connection with the project's own app once it is changed, its settings and
+/// its credentials, or what is wrong with them. This is also what a test of the change uses: the
+/// sent settings are all of them, and the `sent` credentials go over the stored ones.
+pub fn changed_connection_settings(
+    provider: &str,
+    (stored_config, stored_secrets): (&Map<String, Value>, &Map<String, Value>),
+    (config, sent): (Map<String, Value>, &Map<String, Value>),
+) -> Result<SettingsAndSecrets, String> {
+    let secrets = merge_connection_secrets(provider, stored_secrets, sent)?;
+    let config = check_connection_settings(provider, config, &secrets)?;
+    let provider = provider_named(provider)?;
+    let title_of = |key: &str| {
+        let field = provider.secrets.iter().find(|field| field.key == key);
+        field.map(|field| field.title)
+    };
+    VIDEO_CALL_CONNECTION.check_documents((stored_config, &config), (&secrets, sent), title_of)?;
+    Ok((config, secrets))
+}
+
 /// Sent credentials over the stored ones (`mergeSecrets`): a value replaces the stored one, an
 /// empty text (a password field nobody touched) keeps it, null removes it.
-pub fn merge_connection_secrets(
+fn merge_connection_secrets(
     provider: &str,
     stored: &Map<String, Value>,
     sent: &Map<String, Value>,

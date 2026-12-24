@@ -16,8 +16,8 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_notifications::video_calls::{
-    check_connection_settings, check_settings_after_sign_in, create_meeting_for_ephemeral_settings,
-    create_meeting_for_saved_connection, merge_connection_secrets, provider_title,
+    changed_connection_settings, check_settings_after_sign_in,
+    create_meeting_for_ephemeral_settings, create_meeting_for_saved_connection, provider_title,
     read_connection_settings, EphemeralVideoCallConnection, UnifiedVideoCallTokenStore,
     VideoCallMeetingRequest, VideoCallProviderEndpoints,
 };
@@ -72,13 +72,12 @@ fn checked_settings(
     provider: &str,
     config: Option<&Value>,
     secrets: Option<&Value>,
-    stored_secrets: &Map<String, Value>,
+    (stored_config, stored_secrets): (Option<&Value>, &Map<String, Value>),
 ) -> Result<Settings, String> {
     let config = read_connection_settings(config, "Configuration")?;
     let sent = read_connection_settings(secrets, "Credentials")?;
-    let secrets = merge_connection_secrets(provider, stored_secrets, &sent)?;
-    let config = check_connection_settings(provider, config, &secrets)?;
-    Ok((config, secrets))
+    let stored_config = read_connection_settings(stored_config, "Configuration")?;
+    changed_connection_settings(provider, (&stored_config, stored_secrets), (config, &sent))
 }
 
 // ---------- VideoCallConnectionAPI (/test & /zoom-transcript-reconnect) ----------
@@ -191,7 +190,8 @@ pub(in super::super) async fn video_call_connection_test(
             } else {
                 let stored: Option<String> = row.try_get("secrets").ok().flatten();
                 let stored = token_store.decrypt_secrets_json(stored.as_deref());
-                checked_settings(&provider, config, payload.get("secrets"), &stored)
+                let stored = (stored_config.as_ref(), &stored);
+                checked_settings(&provider, config, payload.get("secrets"), stored)
             };
             let (config, secrets) = match checked {
                 Ok(checked) => checked,
@@ -228,7 +228,7 @@ pub(in super::super) async fn video_call_connection_test(
             provider,
             payload.get("config"),
             payload.get("secrets"),
-            &Map::new(),
+            (None, &Map::new()),
         );
         let (config, secrets) = match checked {
             Ok(checked) => checked,

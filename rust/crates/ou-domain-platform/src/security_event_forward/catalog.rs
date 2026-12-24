@@ -4,6 +4,7 @@
 //! SIEM's own rules.
 
 use super::siems::{validate_siem_rules, DestinationSettings, Siem, UNKNOWN_PROVIDER_MESSAGE};
+use ou_model_hooks::saved_credentials::{title_of, SECURITY_EVENT_DESTINATION};
 use ou_security_connectors::catalog::{ConnectorField, FieldKind, GOOGLE_SECOPS_REGIONS};
 use ou_security_connectors::settings::{merge_secret_values, validate_fields};
 use serde_json::{Map, Value};
@@ -197,12 +198,34 @@ pub fn validate_settings_of(
 /// # Errors
 ///
 /// When a `null` names a credential the SIEM does not have and none is stored under.
-pub fn merge_destination_secrets(
+fn merge_destination_secrets(
     definition: &DestinationDefinition,
     stored: &Map<String, Value>,
     provided: &Map<String, Value>,
 ) -> Result<Map<String, Value>, String> {
     merge_secret_values(definition.title, definition.secret_fields, stored, provided)
+}
+
+/// What is stored of a saved destination once it is changed, which is also what a test of the
+/// change sends with: `config` is all of its settings, and the `given` credentials go over the
+/// stored ones.
+///
+/// # Errors
+///
+/// The first thing wrong, in the words the form shows.
+pub fn changed_settings(
+    definition: &DestinationDefinition,
+    (stored_config, stored_secrets): (&Map<String, Value>, &Map<String, Value>),
+    (config, given): (Map<String, Value>, &Map<String, Value>),
+) -> Result<DestinationSettings, String> {
+    let secrets = merge_destination_secrets(definition, stored_secrets, given)?;
+    let changed = validate_settings_of(definition, config, secrets, true)?;
+    SECURITY_EVENT_DESTINATION.check_documents(
+        (stored_config, &changed.config),
+        (&changed.secrets, given),
+        |key| title_of(definition.secret_fields, key),
+    )?;
+    Ok(changed)
 }
 
 #[cfg(test)]

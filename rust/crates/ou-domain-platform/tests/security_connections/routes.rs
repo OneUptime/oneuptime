@@ -295,8 +295,8 @@ async fn a_test_of_a_connection_is_kept_only_when_it_was_tested_as_it_is() -> Te
     assert!(url.starts_with("https://acme.okta.com/"), "{url}");
     assert_eq!(authorization, format!("SSWS {OKTA_TOKEN}"));
 
-    // Overriding the target host (`orgUrl`) MUST drop stored secrets (A4-T5-05) so the stored
-    // token is never sent to an attacker-chosen host; re-entering a token tests the new host.
+    // The stored token is only sent to the address it was entered for: another one is tested once
+    // a token is entered again.
     let before_override = api.requests().len();
     let edited_host_without_secret = json!({
         "connectionId": connection,
@@ -305,7 +305,7 @@ async fn a_test_of_a_connection_is_kept_only_when_it_was_tested_as_it_is() -> Te
     });
     assert_eq!(
         admin.refusal("test", &edited_host_without_secret).await?,
-        bad_data("API token is required for Okta System Log.")
+        bad_data("Enter the API token again: a saved API token is only sent to the address it was entered for.")
     );
     assert_eq!(api.requests().len(), before_override);
 
