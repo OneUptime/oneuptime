@@ -196,6 +196,7 @@ pub(super) async fn prepare(
             described_arguments,
             ..CardWords::default()
         },
+        not_run_without_approval: None,
     }
 }
 

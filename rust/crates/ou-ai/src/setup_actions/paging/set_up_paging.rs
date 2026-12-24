@@ -254,6 +254,7 @@ impl SetupAction for SetUpPaging {
                     .collect(),
                 ..CardWords::default()
             },
+            not_run_without_approval: None,
         }
     }
 
@@ -460,6 +461,7 @@ impl SetupAction for SetUpPaging {
                     "policyName": policy_name
                 })),
             }),
+            record_seen: None,
         })
     }
 }

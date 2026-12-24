@@ -227,6 +227,7 @@ async fn create_workflow_action_traits_and_live_pg_execute_and_custom_fields() -
         enterprise_features: None,
         page: None,
         project_llm: None,
+        records_seen: None,
     };
 
     // Exercise describe_custom_fields through find_workflow_components on incident-create-one

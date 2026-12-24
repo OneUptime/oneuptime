@@ -69,6 +69,7 @@ impl DataSecurityButtons for AskAiButtons {
                     named_arguments: owned(prepared.named_arguments),
                     described_arguments: owned(prepared.described_arguments),
                 },
+                not_run_without_approval: None,
             },
             // Its card then lists the arguments as they were given, and asks.
             Err(error) => {
@@ -116,6 +117,7 @@ impl DataSecurityButtons for AskAiButtons {
             citation: done.citation,
             citation_target: done.citation_target.as_ref().map(CitationTarget::to_json),
             card: done.card,
+            record_seen: None,
         })
     }
 }

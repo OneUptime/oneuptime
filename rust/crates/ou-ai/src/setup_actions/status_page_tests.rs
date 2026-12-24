@@ -116,6 +116,7 @@ async fn publish_and_add_monitors_to_status_page_cover_prepare_check_and_execute
         enterprise_features: None,
         page: None,
         project_llm: None,
+        records_seen: None,
     };
 
     // PublishStatusPage refusals: short name, no monitors found

@@ -119,6 +119,7 @@ impl World {
                 enterprise_features: None,
                 page: None,
                 project_llm: None,
+                records_seen: None,
             },
             pool,
             project,
