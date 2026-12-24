@@ -1,7 +1,5 @@
 import { JSONObject } from "../../JSON";
 import MetricsViewConfig from "../../Metrics/MetricsViewConfig";
-import MonitorStep from "../MonitorStep";
-import MonitorSteps from "../MonitorSteps";
 import MonitorType from "../MonitorType";
 import SeriesLabelDisplay from "./SeriesLabelDisplay";
 import {
@@ -16,6 +14,11 @@ import {
   DeviceManagementConnectionReadingAttribute,
   MANAGED_DEVICE_CONNECTION_READ_AGE_METRIC_NAME,
 } from "../../DeviceManagement/DeviceManagementConnectionReading";
+import {
+  OPENSTACK_FIRST_COMMANDS,
+  OpenStackPartCommands,
+} from "../../OpenStack/OpenStackFirstCommands";
+import { getOpenStackShortHostName } from "../../OpenStack/OpenStackHealthRules";
 import {
   XCP_NG_ID_ATTRIBUTE,
   XCP_NG_SCOPE_ATTRIBUTE,
@@ -59,6 +62,12 @@ const COMMAND_LINE_BREAK_PATTERN: RegExp = /[\r\n]+/g;
  *     command that a human is being invited to paste into a production
  *     shell.
  */
+
+// A metric that a check reads, and the attributes its query asks for.
+export interface SeriesMetricRead {
+  metricName: string;
+  attributes: JSONObject;
+}
 
 export interface SeriesDebugCommand {
   // One-line explanation of what the command answers.
@@ -734,252 +743,147 @@ export default class SeriesDebugHints {
   }
 
   /*
-   * The `openstack` CLI for the part a series names, with the labels the shipped
-   * templates group by. Every command reads and none changes anything.
+   * The commands for the kind of part a series is of, from the table of all kinds
+   * (OPENSTACK_FIRST_COMMANDS). Every command reads and none changes anything.
    *
-   * It runs against one region at a time, so a series that names its region asks
-   * that one: a host name can repeat between regions, and the shell's OS_REGION_NAME
+   * The `openstack` CLI runs against one region at a time, so a series that names its region
+   * asks that one: a host name can repeat between regions, and the shell's OS_REGION_NAME
    * may be another's. That is a global option, so it comes before the command.
-   *
-   * Each host name is the one that command takes. Nova's workers say the short host
-   * name, which is what `--host` matches; hypervisors and Placement say the full
-   * name, which is what `hypervisor show` finds and `--host` does not. And the
-   * `status` label's word says whose it is: Nova writes its statuses in capitals,
-   * Cinder in lower case.
    */
   private static openstackCommands(
     seriesLabels: JSONObject,
+    metricsRead: ReadonlyArray<SeriesMetricRead>,
   ): Array<SeriesDebugCommand> {
-    const commands: Array<SeriesDebugCommand> = [];
-
     const label: (key: string) => string = (key: string): string => {
       return SeriesLabelDisplay.findLabelValue(seriesLabels, [key]);
     };
-    const quoted: (value: string) => string = (value: string): string => {
-      return SeriesDebugHints.quoteForShell(value);
+
+    // "short hostname", or the first of "router_id|id" that the series has.
+    const argument: (name: string) => string = (name: string): string => {
+      const value: string = name.startsWith("short ")
+        ? getOpenStackShortHostName(label(name.substring("short ".length)))
+        : name.split("|").map(label).find(Boolean) || "";
+
+      return value ? SeriesDebugHints.quoteForShell(value) : "";
     };
 
-    const region: string = label("openstack.region.name");
+    const region: string = argument("openstack.region.name");
     const cli: string = region
-      ? `openstack --os-region-name ${quoted(region)}`
-      : "openstack";
+      ? `openstack --os-region-name ${region} `
+      : "openstack ";
 
-    const host: string = label("hostname");
-    const binary: string = label("service");
+    for (const parts of OPENSTACK_FIRST_COMMANDS) {
+      const commands: Array<SeriesDebugCommand> = [];
 
-    if (binary) {
-      const hostFlag: string = host ? ` --host ${quoted(host)}` : "";
-
-      if (binary.startsWith("nova-")) {
-        commands.push({
-          purpose: "The worker's state, and why it was disabled if it was",
-          command: `${cli} compute service list${hostFlag} --service ${quoted(binary)} --long`,
-        });
-
-        if (host && binary === "nova-compute") {
-          commands.push({
-            purpose: "The instances Nova has on this host",
-            command: `${cli} server list --all-projects --host ${quoted(host)}`,
-          });
-          commands.push({
-            purpose: "This host's hypervisor, and whether Nova can reach it",
-            command: `${cli} hypervisor list --matching ${quoted(host)} --long`,
-          });
+      for (const part of parts) {
+        if (
+          !SeriesDebugHints.isOpenStackPart(part, seriesLabels, metricsRead)
+        ) {
+          continue;
         }
-      } else if (binary.startsWith("cinder-")) {
-        commands.push({
-          purpose: "The service's state, and why it was disabled if it was",
-          command: `${cli} volume service list${hostFlag} --service ${quoted(binary)} --long`,
-        });
-        commands.push({
-          purpose: "How full the storage pools behind it are",
-          command: `${cli} volume backend pool list --long`,
-        });
-      } else {
-        commands.push({
-          purpose: "The agents on this host, and which of them are alive",
-          command: `${cli} network agent list${hostFlag} --long`,
-        });
+
+        for (const { purpose, command } of part.commands) {
+          const filled: string | null = SeriesDebugHints.fillCommand(
+            command,
+            argument,
+          );
+          const written: string = (filled || "").replace(/^openstack /, () => {
+            return cli;
+          });
+
+          if (
+            written &&
+            !commands.some((other: SeriesDebugCommand): boolean => {
+              return other.command === written;
+            })
+          ) {
+            commands.push({ purpose, command: written });
+          }
+        }
       }
-    } else if (host) {
-      commands.push({
-        purpose: "What the hypervisor has, and what Nova has promised on it",
-        command: `${cli} hypervisor show ${quoted(host)}`,
-      });
-    }
 
-    const instance: string = label("uuid");
-
-    if (instance) {
-      commands.push({
-        purpose: "The instance's status, host and any fault Nova recorded",
-        command: `${cli} server show ${quoted(instance)}`,
-      });
-      commands.push({
-        purpose: "What was done to the instance, and which step failed",
-        command: `${cli} server event list ${quoted(instance)} --long`,
-      });
-    }
-
-    const router: string = label("router_id");
-
-    if (router) {
-      commands.push({
-        purpose: "The router's status and its external gateway",
-        command: `${cli} router show ${quoted(router)}`,
-      });
-      commands.push({
-        purpose: "Which L3 agents hold the router, and which is active",
-        command: `${cli} network agent list --router ${quoted(router)} --long`,
-      });
-    }
-
-    const network: string = label("network_id");
-
-    if (network) {
-      commands.push({
-        purpose: "How many addresses each of the network's subnets has left",
-        command: `${cli} ip availability show ${quoted(network)}`,
-      });
-      commands.push({
-        purpose:
-          "The floating IPs taken from it, and the spare ones to release",
-        command: `${cli} floating ip list --network ${quoted(network)} --long`,
-      });
-    }
-
-    /*
-     * `id` and `name` mean something else on every series, so only the labels that
-     * are on a volume or a pool's series alone say that is what this one is.
-     */
-    if (Object.prototype.hasOwnProperty.call(seriesLabels, "volume_type")) {
-      const volume: string = label("id");
-
-      if (volume) {
-        commands.push({
-          purpose: "The volume's status, and what it is attached to",
-          command: `${cli} volume show ${quoted(volume)}`,
-        });
+      if (commands.length > 0) {
+        return commands;
       }
     }
 
-    if (label("volume_backend_name")) {
-      commands.push({
-        purpose: "How full each storage pool is, and what its backend reports",
-        command: `${cli} volume backend pool list --long`,
+    return [];
+  }
+
+  // Whether a series is of this kind of part, by a metric its check reads and by its labels.
+  private static isOpenStackPart(
+    part: OpenStackPartCommands,
+    seriesLabels: JSONObject,
+    metricsRead: ReadonlyArray<SeriesMetricRead>,
+  ): boolean {
+    const isOneOf: (
+      patterns: ReadonlyArray<string>,
+      value: unknown,
+    ) => boolean = (
+      patterns: ReadonlyArray<string>,
+      value: unknown,
+    ): boolean => {
+      const said: string | undefined =
+        typeof value === "string" ? value : undefined;
+
+      return patterns.some((pattern: string): boolean => {
+        return pattern.endsWith("*")
+          ? Boolean(said?.startsWith(pattern.slice(0, -1)))
+          : (said || "") === pattern;
       });
-      commands.push({
-        purpose: "Whether the cinder-volume behind the pool is up",
-        command: `${cli} volume service list --service cinder-volume --long`,
-      });
+    };
+
+    const holds: (attributes: JSONObject) => boolean = (
+      attributes: JSONObject,
+    ): boolean => {
+      return Object.entries(part.where || {}).every(
+        ([key, values]: [string, ReadonlyArray<string>]): boolean => {
+          return isOneOf(
+            values,
+            seriesLabels[key] ??
+              seriesLabels[`resource.${key}`] ??
+              attributes[key],
+          );
+        },
+      );
+    };
+
+    if (!part.metrics) {
+      return holds({});
     }
 
-    const project: string = label("tenant_id");
+    const metrics: ReadonlyArray<string> = part.metrics;
 
-    if (project) {
-      commands.push({
-        purpose: "What the project has used of each quota",
-        command: `${cli} limits show --absolute --project ${quoted(project)}`,
-      });
-      commands.push({
-        purpose: "The project's quotas",
-        command: `${cli} quota show ${quoted(project)}`,
-      });
-    }
-
-    const status: string = label("status");
-
-    if (status && status === status.toUpperCase()) {
-      commands.push({
-        purpose: "The instances in this status, across every project",
-        command: `${cli} server list --all-projects --status ${quoted(status)} --long`,
-      });
-    } else if (status) {
-      commands.push({
-        purpose: "The volumes in this status, across every project",
-        command: `${cli} volume list --all-projects --status ${quoted(status)} --long`,
-      });
-    }
-
-    if (commands.length > 0) {
-      return commands;
-    }
-
-    return SeriesDebugHints.openstackServiceCommands({
-      cli,
-      serviceType: label("openstack_service"),
+    return metricsRead.some((read: SeriesMetricRead): boolean => {
+      return isOneOf(metrics, read.metricName) && holds(read.attributes);
     });
   }
 
-  // What a whole API, or a count the exporter only keeps per region, is about.
-  private static openstackServiceCommands(input: {
-    cli: string;
-    serviceType: string;
-  }): Array<SeriesDebugCommand> {
-    const cli: string = input.cli;
+  /*
+   * A command of a table with the series' own values in it: `{name}` is one, and what is
+   * between `[` and `]` is left out when the series does not have what it names. Null when
+   * the series does not have what the command needs.
+   */
+  private static fillCommand(
+    command: string,
+    argument: (name: string) => string,
+  ): string | null {
+    let isKnown: boolean = true;
 
-    switch (input.serviceType) {
-      case "identity":
-        return [
-          {
-            purpose: "Whether Keystone gives this credential a token",
-            command: `${cli} token issue`,
-          },
-        ];
-      case "compute":
-        return [
-          {
-            purpose: "Whether Nova's API answers, and the state of its workers",
-            command: `${cli} compute service list --long`,
-          },
-        ];
-      case "network":
-        return [
-          {
-            purpose:
-              "Whether Neutron's API answers, and which agents are alive",
-            command: `${cli} network agent list --long`,
-          },
-          {
-            purpose: "Each router's status",
-            command: `${cli} router list --long`,
-          },
-          {
-            purpose: "Each floating IP's status, and what it is attached to",
-            command: `${cli} floating ip list --long`,
-          },
-        ];
-      case "volume":
-        return [
-          {
-            purpose:
-              "Whether Cinder's API answers, and the state of its services",
-            command: `${cli} volume service list --long`,
-          },
-        ];
-      case "image":
-        return [
-          {
-            purpose: "Whether Glance's API answers",
-            command: `${cli} image list --limit 1`,
-          },
-        ];
-      default:
-        /*
-         * Placement has no commands of its own without the osc-placement plugin,
-         * and any series nothing above recognises still deserves a first command:
-         * where this region's APIs are.
-         */
-        return [
-          {
-            purpose: "Where this region publishes its APIs",
-            command:
-              input.serviceType === "placement"
-                ? `${cli} endpoint list --service placement`
-                : `${cli} endpoint list`,
-          },
-        ];
-    }
+    const filled: string = command.replace(
+      /\[([^\]]*)\]|\{([^}]*)\}/g,
+      (_part: string, optional?: string, name?: string): string => {
+        if (optional !== undefined) {
+          return SeriesDebugHints.fillCommand(optional, argument) || "";
+        }
+
+        const value: string = argument(name || "");
+        isKnown = isKnown && Boolean(value);
+        return value;
+      },
+    );
+
+    return isKnown ? filled : null;
   }
 
   /**
@@ -1256,7 +1160,7 @@ export default class SeriesDebugHints {
    */
   private static xcpNgCommands(
     seriesLabels: JSONObject,
-    metricNames: ReadonlyArray<string> | undefined,
+    metricsRead: ReadonlyArray<SeriesMetricRead> | undefined,
   ): Array<SeriesDebugCommand> {
     const commands: Array<SeriesDebugCommand> = [];
 
@@ -1265,7 +1169,7 @@ export default class SeriesDebugHints {
     ]);
 
     if (!scope) {
-      for (const metricName of metricNames || []) {
+      for (const { metricName } of metricsRead || []) {
         const metricScope: XcpNgScope | null =
           XcpNgTelemetryUtil.getScopeOfSeries(metricName);
 
@@ -1348,69 +1252,46 @@ export default class SeriesDebugHints {
   }
 
   /*
-   * The metrics a monitor's step reads, each once, in the order its queries
-   * name them: what narrows a managed device's commands to the reading its
-   * monitor alerts on (#10209). [] for a step with no metric query.
+   * What a check reads, in the order its queries name it, with the attributes each query asks
+   * for: a managed device's commands are those of the reading its monitor alerts on (#10209),
+   * and a part of a cloud is told by them (#18689). An event keeps what its own check read
+   * (TelemetryQuery.metricViewData). [] for a check of no metric.
    */
-  public static getMetricNamesOfView(
-    metricViewConfig: MetricsViewConfig | null | undefined,
-  ): Array<string> {
-    const names: Array<string> = [];
+  public static getMetricsReadBy(
+    metricViewConfig:
+      | Pick<MetricsViewConfig, "queryConfigs">
+      | null
+      | undefined,
+  ): Array<SeriesMetricRead> {
+    const metricsRead: Array<SeriesMetricRead> = [];
 
     for (const query of metricViewConfig?.queryConfigs || []) {
-      const name: unknown = query?.metricQueryData?.filterData?.metricName;
+      const metricName: unknown =
+        query?.metricQueryData?.filterData?.metricName;
 
-      if (typeof name === "string" && name && !names.includes(name)) {
-        names.push(name);
+      if (typeof metricName === "string" && metricName) {
+        metricsRead.push({
+          metricName,
+          attributes: (query.metricQueryData.filterData.attributes ||
+            {}) as JSONObject,
+        });
       }
     }
 
-    return names;
-  }
-
-  /*
-   * The metrics every step of a monitor reads, each once: of its steps as
-   * the model holds them, or as their JSON column hands them back. [] for
-   * steps that cannot be read.
-   */
-  public static getMetricNamesOfMonitorSteps(
-    monitorSteps: MonitorSteps | JSONObject | null | undefined,
-  ): Array<string> {
-    const names: Array<string> = [];
-    let steps: MonitorSteps | undefined = undefined;
-
-    try {
-      steps = monitorSteps
-        ? MonitorSteps.fromJSON(monitorSteps as JSONObject | MonitorSteps)
-        : undefined;
-    } catch {
-      return names;
-    }
-
-    for (const step of steps?.data?.monitorStepsInstanceArray || []) {
-      for (const name of SeriesDebugHints.getMetricNamesOfView(
-        MonitorStep.getMetricsViewConfig(step),
-      )) {
-        if (!names.includes(name)) {
-          names.push(name);
-        }
-      }
-    }
-
-    return names;
+    return metricsRead;
   }
 
   /*
    * The read-only commands worth running first for this monitor type
    * and this series, or [] when the series carries nothing to address.
-   * `metricNames` are the metrics the monitor's step reads, where the
-   * caller knows them (getMetricNamesOfView): a managed device's series
-   * then gets only the command of the reading its monitor reads.
+   * `metricsRead` is what the event's check read, where the caller knows it
+   * (getMetricsReadBy): a managed device's series then gets only the command
+   * of the reading its monitor reads, and a part of a cloud those of its kind.
    */
   public static getDebugCommands(input: {
     monitorType: MonitorType | undefined;
     seriesLabels: JSONObject | undefined;
-    metricNames?: ReadonlyArray<string> | undefined;
+    metricsRead?: ReadonlyArray<SeriesMetricRead> | undefined;
   }): Array<SeriesDebugCommand> {
     const seriesLabels: JSONObject | undefined = input.seriesLabels;
 
@@ -1445,7 +1326,10 @@ export default class SeriesDebugHints {
         return SeriesDebugHints.proxmoxCommands(seriesLabels);
 
       case MonitorType.OpenStack:
-        return SeriesDebugHints.openstackCommands(seriesLabels);
+        return SeriesDebugHints.openstackCommands(
+          seriesLabels,
+          input.metricsRead || [],
+        );
 
       case MonitorType.VMware:
         return SeriesDebugHints.vmwareCommands(seriesLabels);
@@ -1457,7 +1341,7 @@ export default class SeriesDebugHints {
         return SeriesDebugHints.storageArrayCommands(seriesLabels);
 
       case MonitorType.XcpNg:
-        return SeriesDebugHints.xcpNgCommands(seriesLabels, input.metricNames);
+        return SeriesDebugHints.xcpNgCommands(seriesLabels, input.metricsRead);
 
       /*
        * A Traces monitor grouped by a mobile app's install (#9711): the
@@ -1478,7 +1362,7 @@ export default class SeriesDebugHints {
       case MonitorType.Metrics:
         return SeriesDebugHints.managedDeviceCommands(
           seriesLabels,
-          input.metricNames,
+          input.metricsRead,
         );
 
       /*
@@ -1508,12 +1392,12 @@ export default class SeriesDebugHints {
    * check-ins - and, where its service says whether a device is on its
    * charger, its charging after it (#10288). A monitor that reads several
    * of them gets each of theirs; one whose readings are not known
-   * (`metricNames` not given, or none a device reading) gets them all,
+   * (`metricsRead` not given, or none a device reading) gets them all,
    * check-ins first. Read-only; only for a series that names the device.
    */
   private static managedDeviceCommands(
     seriesLabels: JSONObject,
-    metricNames?: ReadonlyArray<string> | undefined,
+    metricsRead?: ReadonlyArray<SeriesMetricRead> | undefined,
   ): Array<SeriesDebugCommand> {
     const device: string = SeriesLabelDisplay.findLabelValue(seriesLabels, [
       ManagedDeviceCheckInAttribute.DeviceName,
@@ -1562,7 +1446,11 @@ export default class SeriesDebugHints {
 
     const readByTheMonitor: Array<{ metricName: string; purpose: string }> =
       commands.filter((command: { metricName: string }): boolean => {
-        return Boolean(metricNames?.includes(command.metricName));
+        return Boolean(
+          metricsRead?.some((read: SeriesMetricRead): boolean => {
+            return read.metricName === command.metricName;
+          }),
+        );
       });
 
     return (readByTheMonitor.length > 0 ? readByTheMonitor : commands).map(
@@ -1675,14 +1563,14 @@ export default class SeriesDebugHints {
     monitorType: MonitorType | undefined;
     seriesLabels: JSONObject | undefined;
     maxCommands?: number | undefined;
-    // The metrics the monitor's step reads (getDebugCommands).
-    metricNames?: ReadonlyArray<string> | undefined;
+    // What the event's check read (getDebugCommands).
+    metricsRead?: ReadonlyArray<SeriesMetricRead> | undefined;
   }): string {
     const commands: Array<SeriesDebugCommand> =
       SeriesDebugHints.getDebugCommands({
         monitorType: input.monitorType,
         seriesLabels: input.seriesLabels,
-        metricNames: input.metricNames,
+        metricsRead: input.metricsRead,
       });
 
     if (commands.length === 0) {

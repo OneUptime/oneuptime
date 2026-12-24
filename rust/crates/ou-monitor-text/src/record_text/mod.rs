@@ -13,6 +13,7 @@ mod storage_map;
 #[cfg(test)]
 mod tests;
 
+pub use first_commands::short_host_name;
 pub use series_words::SeriesWords;
 pub use storage_map::*;
 

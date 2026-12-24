@@ -308,7 +308,10 @@ exporter 用访问机器所用的地址来命名机器，而 Neutron 用主机�
 | 路由器 | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | 网络 | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | 项目 | `openstack limits show --absolute --project <project>` |
-| 裸金属节点 | `openstack baremetal node show <node>`，处理完之后再运行 `openstack baremetal node maintenance unset <node>` |
+| Kubernetes 集群 | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| 裸金属节点 | `openstack baremetal node show <node>` |
+
+节点上的工作完成后，用 `openstack baremetal node maintenance unset <node>` 让它退出维护。这条命令会更改节点，因此事件不会建议它。
 
 ## 收集的指标
 

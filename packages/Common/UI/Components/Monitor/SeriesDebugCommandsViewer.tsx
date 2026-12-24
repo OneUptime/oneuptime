@@ -2,6 +2,7 @@ import { JSONObject } from "../../../Types/JSON";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import SeriesDebugHints, {
   SeriesDebugCommand,
+  SeriesMetricRead,
 } from "../../../Types/Monitor/SeriesContext/SeriesDebugHints";
 import CopyTextButton from "../CopyTextButton/CopyTextButton";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
@@ -9,11 +10,8 @@ import React, { Fragment, FunctionComponent, ReactElement } from "react";
 export interface ComponentProps {
   monitorType?: MonitorType | undefined;
   seriesLabels?: JSONObject | undefined;
-  /*
-   * The metrics the monitor's steps read, where known: a managed device's
-   * commands are then those of the reading its monitor reads (#10209).
-   */
-  metricNames?: ReadonlyArray<string> | undefined;
+  // What the event's check read, where known (SeriesDebugHints.getMetricsReadBy).
+  metricsRead?: ReadonlyArray<SeriesMetricRead> | undefined;
 }
 
 /**
@@ -36,7 +34,7 @@ const SeriesDebugCommandsViewer: FunctionComponent<ComponentProps> = (
     {
       monitorType: props.monitorType,
       seriesLabels: props.seriesLabels,
-      metricNames: props.metricNames,
+      metricsRead: props.metricsRead,
     },
   );
 
