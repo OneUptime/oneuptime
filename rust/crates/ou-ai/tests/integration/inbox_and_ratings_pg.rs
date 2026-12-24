@@ -766,6 +766,25 @@ async fn an_ask_ai_answer_is_listed_to_its_person_and_not_decided_here() -> Test
         json!(ASK_AI_DECIDE_NOT_AVAILABLE_MESSAGE)
     );
     assert_eq!(item["metadata"]["toolCallIds"], json!(["call-1"]));
+    assert_eq!(
+        item["deepLinkPath"],
+        json!(format!("/dashboard/{}/ai/chat/{conversation}", h.project))
+    );
+
+    // A question asked on an incident is answered on the incident's page.
+    sqlx::query(
+        r#"UPDATE "AIConversation" SET "incidentId" = $2, "createdByUserId" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(conversation)
+    .bind(h.incident)
+    .execute(&h.pool)
+    .await?;
+    let (_, listed) = h.list(&h.owner.1).await?;
+    let item = find_item(&listed, &source_record_id).ok_or("the answer is still listed")?;
+    assert_eq!(
+        item["deepLinkPath"],
+        json!(format!("/dashboard/{}/incidents/{}", h.project, h.incident))
+    );
 
     // Someone else's answer is theirs.
     let (_, theirs) = h.list(&h.second_owner.1).await?;
