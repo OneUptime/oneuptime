@@ -8,12 +8,9 @@
 //! its answer is reused for [`DEFAULT_PROBE_REFRESH`]: the agent looks once before it registers,
 //! then again every minute on a task of its own, so no heartbeat and no command waits for it.
 //!
-//! The Database, Cloud, XCP-ng, Proxmox, OpenStack, Ceph and Host executors look, and those of
-//! the container engines (Node's other executors' looks are not ported yet). An executor that has
-//! no look of its own ported reports none: its posture says what its configuration says, and
-//! OneUptime does not show it as unable to reach its resource.
+//! The executor of every kind of resource looks. Only an agent that was told no kind reports none.
 
-use crate::docker_ai::{is_container_engine, EngineLook};
+use crate::docker_ai::EngineLook;
 use crate::resource_ai::{
     merge_targets, ResourceAiConfig, MAX_POSTURE_LIST_ENTRIES, MAX_POSTURE_STRING_LENGTH,
 };
@@ -145,38 +142,20 @@ pub async fn probe_within(
     }
 }
 
-/// Whether the executor of `resource_type` has a look ported: the Database, Cloud, XCP-ng,
-/// Proxmox, OpenStack, Ceph and Host executors, and those of the container engines.
-pub fn has_probe(resource_type: Option<AiResourceType>) -> bool {
-    match resource_type {
-        Some(
-            AiResourceType::DatabaseServer
-            | AiResourceType::XcpNgPool
-            | AiResourceType::ProxmoxCluster
-            | AiResourceType::CephCluster
-            | AiResourceType::OpenStackCloud
-            | AiResourceType::Host,
-        ) => true,
-        Some(resource_type) => {
-            is_container_engine(resource_type)
-                || ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type).is_some()
-        }
-        None => false,
-    }
-}
-
-/// The executor's look at its resource, or `None` for an executor without one and for a
-/// container engine's, whose looks remember one another ([`EngineLook`]).
+/// The executor's look at its resource: `None` without a kind of resource, and for a container
+/// engine, whose looks remember one another ([`EngineLook`]).
 pub async fn probe_executor(config: &ResourceAiConfig, env: &EnvSource) -> Option<RawProbe> {
-    let resource_type = config.resource_type?;
-    if ou_resource_policy::cloud_catalog::CloudProvider::of(resource_type).is_some() {
-        return Some(crate::cloud_ai::posture::probe_posture(config, env).await);
-    }
-    match resource_type {
+    match config.resource_type? {
+        AiResourceType::AwsAccount
+        | AiResourceType::AzureSubscription
+        | AiResourceType::GoogleCloudProject => {
+            Some(crate::cloud_ai::posture::probe_posture(config, env).await)
+        }
         AiResourceType::XcpNgPool => Some(crate::xcp_ng_ai::probe_posture(config, env).await),
         AiResourceType::Host => Some(crate::host_ai::probe_posture(config, env).await),
         AiResourceType::ProxmoxCluster => Some(crate::proxmox_ai::probe_posture(config, env).await),
         AiResourceType::CephCluster => Some(crate::ceph_ai::probe_posture(env).await),
+        AiResourceType::VMwareVCenter => Some(crate::govc_ai::probe_posture(env).await),
         AiResourceType::OpenStackCloud => {
             Some(crate::openstack_ai::probe_posture(config, env).await)
         }
@@ -196,7 +175,9 @@ pub async fn probe_executor(config: &ResourceAiConfig, env: &EnvSource) -> Optio
                 protected_targets: Vec::new(),
             })
         }
-        _ => None,
+        AiResourceType::DockerHost
+        | AiResourceType::PodmanHost
+        | AiResourceType::DockerSwarmCluster => None,
     }
 }
 
@@ -249,16 +230,14 @@ impl PostureProber {
         self
     }
 
-    /// The last answer: `None` before the first look, and always for an executor without one.
+    /// The last answer: `None` before the first look, and always without a kind of resource.
     pub fn latest(&self) -> Option<NormalizedProbe> {
         self.latest.lock().clone()
     }
 
     /// One look now, its answer kept.
     pub async fn refresh(&self) -> Option<NormalizedProbe> {
-        if !has_probe(self.config.resource_type) {
-            return None;
-        }
+        self.config.resource_type?;
         let config = Arc::clone(&self.config);
         let (env, engine) = (self.env.clone(), self.engine.clone());
         let answer = probe_within(self.timeout, async move {
@@ -278,7 +257,7 @@ impl PostureProber {
         every: Duration,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) {
-        if !has_probe(self.config.resource_type) {
+        if self.config.resource_type.is_none() {
             return;
         }
         loop {
@@ -343,7 +322,7 @@ mod tests {
                 "Checking the resource took longer than 20ms, so it counts as unreachable for now."
             )
         );
-        // An agent without a look of its own reports none.
+        // An agent that was told no kind of resource looks at nothing.
         let env = EnvSource::new();
         let prober = PostureProber::new(&ResourceAiConfig::from_env(&env, None), &env);
         assert_eq!(prober.refresh().await, None);
