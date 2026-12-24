@@ -31,11 +31,11 @@ use chrono::{FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Ti
 use ou_schema_ir::{find_ch_table, ChColumnDescriptor, ChTableDescriptor};
 use serde_json::{json, Map, Value};
 
-/// What a telemetry tool's `query` takes (`QUERY_DESCRIPTION`).
+/// What a `query` takes (`QUERY_DESCRIPTION`).
 const QUERY_DESCRIPTION: &str = "A field's value, or an operator such as {\"_type\":\"GreaterThan\",\"value\":...}. Fields and operators: oneuptime_describe_resource.";
 
-/// The directions a telemetry list sorts by (`SORT_DIRECTIONS`: `SortOrder`'s values).
-const SORT_DIRECTIONS: [&str; 2] = ["ASC", "DESC"];
+/// The directions a list sorts by (`SORT_DIRECTIONS`: `SortOrder`'s values).
+pub(crate) const SORT_DIRECTIONS: [&str; 2] = ["ASC", "DESC"];
 
 /// What an agent is told to do after a filter the API would not read was refused.
 pub const FILTER_PROBLEM_SUGGESTION: &str = "Write the filter again and retry. oneuptime_describe_resource lists each field's operators and how each is written.";
@@ -128,13 +128,7 @@ pub(crate) fn telemetry_tools_of(table: &ChTableDescriptor) -> Vec<McpToolDescri
             name,
             description,
             input_schema,
-            annotations: ToolAnnotations {
-                title,
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
+            annotations: ToolAnnotations::reads(title),
             access: McpToolAccess::Read,
             operation,
             table_name: Some(table.table_name.to_string()),
@@ -187,9 +181,9 @@ pub(crate) fn telemetry_tools_of(table: &ChTableDescriptor) -> Vec<McpToolDescri
     ]
 }
 
-/// A telemetry tool's `query` (`buildQueryProperty`): any field, so the fields are not listed
-/// tool by tool.
-fn query_property() -> Value {
+/// The `query` of a tool that lists or counts (`buildQueryProperty`): any field, so the fields
+/// are not listed tool by tool.
+pub(crate) fn query_property() -> Value {
     json!({
         "type": "object",
         "description": QUERY_DESCRIPTION,
