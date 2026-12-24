@@ -109,7 +109,7 @@ fn key_of(monitor_id: Uuid, step: &Map<String, Value>) -> Option<String> {
 impl PgMonitorEvaluator {
     /// The series behind the status of a monitor. A read that fails fails the check, and it is
     /// tried again: without them the monitor would come back on any series.
-    pub(super) async fn read_series_behind_status(
+    pub(crate) async fn read_series_behind_status(
         &self,
         monitor_id: Uuid,
         step: &Map<String, Value>,

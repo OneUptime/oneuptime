@@ -23,17 +23,6 @@ export enum MetricMonitorQueryLanguage {
  */
 export const PROMQL_METRIC_ALIAS: string = "promql";
 
-/*
- * The most series one PromQL step judges per check, and so the most it
- * opens incidents and alerts for at once: the per-criteria cap every
- * monitor that fans out per entity has (PerEntityCriteriaFanOut's
- * MaxEntitiesPerCriteria, 100). An expression that returns more is judged
- * on the series that already have an open incident or alert first, then on
- * the rest in label order, up to this many; the others are left out of
- * that check, open nothing and resolve nothing.
- */
-export const PROMQL_MONITOR_MAX_SERIES: number = 100;
-
 export default interface MonitorStepMetricMonitor {
   /*
    * Builder (the default, and every step written before PromQL could be)
