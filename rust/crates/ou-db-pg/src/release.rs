@@ -21,10 +21,10 @@ use std::collections::BTreeSet;
 ///
 /// Each migration is recorded in `ou_schema_migrations`, checked against
 /// [`crate::validate_online_ddl`], and applied under the PostgreSQL schema
-/// migration advisory lock. Append new migrations here in ascending
-/// millisecond-timestamp order; see `Docs/migrations/README.md`.
+/// migration advisory lock. Append new migrations to [`newest_migrations`] in
+/// ascending millisecond-timestamp order; see `Docs/migrations/README.md`.
 pub fn rust_schema_migrations() -> Vec<SqlMigration> {
-    vec![
+    let mut migrations = vec![
         SqlMigration {
             timestamp: 1_809_354_000_000,
             name: "AddGlobalConfigBlockedEmailDomains".to_string(),
@@ -268,6 +268,21 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             timestamp: 1_809_358_300_000,
             name: "AddBalanceRecharges".to_string(),
             sql: include_str!("../migrations/1809358300000-AddBalanceRecharges.sql").to_string(),
+            non_transactional: false,
+        },
+    ];
+    migrations.extend(newest_migrations());
+    migrations
+}
+
+/// The end of [`rust_schema_migrations`], whose list is too long for one function.
+fn newest_migrations() -> Vec<SqlMigration> {
+    vec![
+        SqlMigration {
+            timestamp: 1_809_358_350_000,
+            name: "KeepNamesPeopleGiveDataStores".to_string(),
+            sql: include_str!("../migrations/1809358350000-KeepNamesPeopleGiveDataStores.sql")
+                .to_string(),
             non_transactional: false,
         },
         SqlMigration {

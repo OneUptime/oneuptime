@@ -4,6 +4,7 @@ import {
   fillRemediationText,
   getCheckRemediation,
 } from "Common/Types/DataSecurity/DataSecurityCheckCatalog";
+import { getDataStoreNameInCloud } from "Common/Types/DataSecurity/DataStoreKey";
 import {
   DataStoreKind,
   isDataStoreKind,
@@ -20,6 +21,8 @@ export interface ComponentProps {
   // The store's kind: which cloud's steps, command and Terraform to show.
   kind: string | undefined;
   storeName: string;
+  // The store's id in its cloud, which names it there.
+  providerResourceId?: string | undefined;
   region?: string | undefined;
 }
 
@@ -35,9 +38,10 @@ export const REMEDIATION_TAB_TERRAFORM: string = "Terraform";
 /*
  * How to fix a failing check on this store: the console steps, the CLI
  * command and the Terraform, for the store's own kind (then its cloud,
- * then any store - getCheckRemediation), with the store's name and region
- * filled in. The command and the Terraform are code, each with its copy
- * button; the store's name is placed as text, never as markup.
+ * then any store - getCheckRemediation), with the store's region and its
+ * name in its cloud filled in: people may call it something else here. The
+ * command and the Terraform are code, each with its copy button; the store's
+ * name is placed as text, never as markup.
  */
 const IssueRemediation: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -58,11 +62,14 @@ const IssueRemediation: FunctionComponent<ComponentProps> = (
     );
   }
 
+  const name: string =
+    getDataStoreNameInCloud({
+      kind: props.kind,
+      providerResourceId: props.providerResourceId,
+    }) || props.storeName;
+
   const fill: (text: string) => string = (text: string): string => {
-    return fillRemediationText(text, {
-      name: props.storeName,
-      region: props.region,
-    });
+    return fillRemediationText(text, { name, region: props.region });
   };
 
   const tabs: Array<Tab> = [

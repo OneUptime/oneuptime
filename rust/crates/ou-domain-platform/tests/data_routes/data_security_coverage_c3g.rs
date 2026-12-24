@@ -2067,10 +2067,12 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
     ] {
         sqlx::query(
             r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
-                   "provider", "region", "cloudAccountNumber", "cloudConnectionId", "isArchived", "posture")
-               VALUES ($1, 1, $2, $3, $4, $5, 'aws', 'us-east-1', '111122223333', $6, false, $7)"#,
+                   "provider", "region", "cloudAccountNumber", "cloudConnectionId", "isArchived", "posture",
+                   "providerResourceId")
+               VALUES ($1, 1, $2, $3, $4, $5, 'aws', 'us-east-1', '111122223333', $6, false, $7, $8)"#,
         )
         .bind(sid).bind(project_id).bind(name).bind(sk).bind(kind::AWS_S3_BUCKET).bind(cid).bind(posture)
+        .bind(format!("arn:aws:s3:::{name}"))
         .execute(&platform.pool).await?;
     }
     let win = Window {
@@ -2809,9 +2811,10 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
     let s_delconn = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
-               "provider", "region", "cloudAccountNumber", "cloudConnectionId", "isArchived", "posture")
+               "provider", "region", "cloudAccountNumber", "cloudConnectionId", "isArchived", "posture",
+               "providerResourceId")
            VALUES ($1, 1, $2, 'delconn-bkt', 'cloud:aws:AWS S3 Bucket:dc', $3, 'aws', 'us-east-1',
-                   '111122223333', $4, false, '{"accessLogging":true}'::jsonb)"#,
+                   '111122223333', $4, false, '{"accessLogging":true}'::jsonb, 'arn:aws:s3:::delconn-bkt')"#,
     )
     .bind(s_delconn).bind(project_id).bind(kind::AWS_S3_BUCKET).bind(conn_del).execute(&platform.pool).await?;
     let _lr_del = read_access_logs(

@@ -278,6 +278,72 @@ async fn a_store_whose_account_cannot_be_read_stays_with_its_issues_and_alerts()
 }
 
 #[tokio::test]
+async fn the_name_a_person_gave_a_store_stays_and_any_other_follows_its_source() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    sources(&h).await?;
+    // Services talk to a database that a cloud's read found, and that a person named since.
+    h.run(&[
+        r#"INSERT INTO "DataStore" ("version", "projectId", "name", "nameAtSource", "storeKey",
+               "kind", "provider", "discoveredFrom")
+           VALUES (1, '{project}', 'Read copy', 'replica.internal', 'cloud:aws:replica',
+                   'AWS RDS Instance', 'aws', 'Cloud read')"#,
+        r#"INSERT INTO "InventoryItem" ("version", "projectId", "entityType", "entityKey",
+               "identifyingAttributes")
+           VALUES (1, '{project}', 'database', 'd',
+                   '{"db.system.name": "postgresql", "server.address": "replica.internal"}')"#,
+    ])
+    .await?;
+    discover_project(&h.deps, h.project, at("2026-12-17T08:00:00Z")).await?;
+    // The database a person named is not a second store, by the address services call it at.
+    let all = h
+        .read(r#"SELECT "name" FROM "DataStore" ORDER BY "name" COLLATE "C""#)
+        .await?;
+    assert_eq!(
+        texts(&all, "name"),
+        [
+            "Read copy",
+            "crm on shadow.internal",
+            "ledger.internal",
+            "orders"
+        ]
+    );
+    let orders = r#"SELECT "name", "nameAtSource" FROM "DataStore"
+        WHERE "providerResourceId" = 'arn:aws:rds:eu-west-1:111122223333:db:orders'"#;
+    let named =
+        |name: &str, at_source: &str| vec![json!({ "name": name, "nameAtSource": at_source })];
+    assert_eq!(h.read(orders).await?, named("orders", "orders"));
+
+    // Nobody changed the name: it follows the cloud's.
+    h.run(&[r#"UPDATE "CloudResource" SET "name" = 'orders-eu' WHERE "name" = 'orders'"#])
+        .await?;
+    discover_project(&h.deps, h.project, at("2026-12-17T08:15:00Z")).await?;
+    assert_eq!(h.read(orders).await?, named("orders-eu", "orders-eu"));
+
+    // A person did: it stays, whatever the cloud's is.
+    h.run(&[
+        r#"UPDATE "DataStore" SET "name" = 'Customer orders' WHERE "name" = 'orders-eu'"#,
+        r#"UPDATE "CloudResource" SET "name" = 'orders-v2' WHERE "name" = 'orders-eu'"#,
+    ])
+    .await?;
+    for time in ["2026-12-17T08:30:00Z", "2026-12-17T08:45:00Z"] {
+        discover_project(&h.deps, h.project, at(time)).await?;
+        assert_eq!(h.read(orders).await?, named("Customer orders", "orders-v2"));
+    }
+
+    // Given the cloud's name, it follows that one again.
+    h.run(&[
+        r#"UPDATE "DataStore" SET "name" = 'orders-v2' WHERE "name" = 'Customer orders'"#,
+        r#"UPDATE "CloudResource" SET "name" = 'orders-v3' WHERE "name" = 'orders-v2'"#,
+    ])
+    .await?;
+    discover_project(&h.deps, h.project, at("2026-12-17T09:00:00Z")).await?;
+    assert_eq!(h.read(orders).await?, named("orders-v3", "orders-v3"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_cloud_read_writes_the_posture_and_who_can_reach_each_store() -> TestResult {
     let Some(h) = Harness::start().await? else {
         return Ok(());

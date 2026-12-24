@@ -16,6 +16,7 @@ use crate::data_security::ai::input::{
 };
 use crate::data_security::ai::strict_answer::to_one_line;
 use crate::data_security::checks::check_of;
+use crate::data_security::kinds::name_in_cloud;
 use crate::data_security::posture::exposure;
 use ou_ai::prompt_text::field;
 use ou_ai::tool_serialize::{iso, parse_js_date, Row};
@@ -296,21 +297,27 @@ pub(super) fn issue_row(issue: &PgRow, names: &DataTypeNamer, group: Option<&Gro
             check_description(check_id).unwrap_or_default(),
         )
         .own("whyItMatters", why_it_matters.unwrap_or_default());
-    with_fix(row, check_id, of_store("kind"))
-        .moment("firstDetectedAt", issue, "firstDetectedAt")
-        .moment("lastDetectedAt", issue, "lastDetectedAt")
-        .moment("resolvedAt", issue, "resolvedAt")
-        .moment("acceptedUntil", issue, "acceptedUntil")
-        .own("securityCaseId", text(issue, "securityCaseId"))
-        .own("alertId", text(issue, "alertId"))
-        .own("incidentId", text(issue, "incidentId"))
-        .group(group)
-        .done()
+    with_fix(
+        row,
+        check_id,
+        of_store("kind"),
+        of_store("providerResourceId"),
+    )
+    .moment("firstDetectedAt", issue, "firstDetectedAt")
+    .moment("lastDetectedAt", issue, "lastDetectedAt")
+    .moment("resolvedAt", issue, "resolvedAt")
+    .moment("acceptedUntil", issue, "acceptedUntil")
+    .own("securityCaseId", text(issue, "securityCaseId"))
+    .own("alertId", text(issue, "alertId"))
+    .own("incidentId", text(issue, "incidentId"))
+    .group(group)
+    .done()
 }
 
 /// `row` with how what the check `check_id` found is fixed on a store of `kind`: the steps in the
-/// cloud's console, the command and the Terraform, each for the store the row names.
-fn with_fix(row: Written, check_id: &str, kind: &str) -> Written {
+/// cloud's console, the command and the Terraform, each for the store of the row, by its name in
+/// its cloud, which its id there `cloud_id` says, else by the one it is shown under.
+fn with_fix(mut row: Written, check_id: &str, kind: &str, cloud_id: &str) -> Written {
     let key = match kind {
         "" => None,
         kind => check_of(check_id).and_then(|_| remediation_key(check_id, kind)),
@@ -318,6 +325,11 @@ fn with_fix(row: Written, check_id: &str, kind: &str) -> Written {
     let Some(key) = key else {
         return row;
     };
+    let in_cloud = row.line(
+        "store",
+        name_in_cloud(kind, cloud_id).unwrap_or_default(),
+        MAX_ISSUE_VALUE_LENGTH,
+    );
     let written = |key: &str| {
         row.row
             .iter()
@@ -326,10 +338,10 @@ fn with_fix(row: Written, check_id: &str, kind: &str) -> Written {
             .unwrap_or_default()
             .to_string()
     };
-    let name = match written("store") {
-        name if name.is_empty() => "<store>".to_string(),
-        name => name,
-    };
+    let name = [in_cloud, written("store")]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(|| "<store>".to_string());
     let region = written("region");
     let fill = |text: &str| fill_remediation_text(text, &name, &region);
     let steps: Vec<String> = CHECK_TEXTS
