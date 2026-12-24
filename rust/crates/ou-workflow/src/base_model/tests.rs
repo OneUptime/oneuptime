@@ -1471,6 +1471,14 @@ async fn a_trigger_passes_on_the_record_the_event_carried() {
             json!({ "data": { "_id": uid(1), "miscData": { "model": "x", "list": [1] } } }),
             json!({ "model": "x", "list": [1] }),
         ),
+        // A run that a release before queued: the names of what a check had changed (#17554).
+        (
+            json!({ "data": {
+                "_id": uid(1),
+                "miscData": { "updatedFields": ["currentMonitorStatusId"] }
+            } }),
+            json!({ "model": { "_id": uid(1) }, "updatedFields": ["currentMonitorStatusId"] }),
+        ),
         (
             json!({ "data": { "_id": uid(1), "miscData": "ab" } }),
             json!({ "model": { "_id": uid(1) }, "0": "a", "1": "b" }),

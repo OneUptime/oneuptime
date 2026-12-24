@@ -938,14 +938,13 @@ pub(super) async fn queue_status_change_follow_up(
     }
 }
 
-/// Runs what follows a committed `MonitorStatusTimeline` row (`#14433`), once the monitor's
-/// status lock is given back:
-/// 1. For a status change (not a row that only switches monitoring off or back on, Node's
-///    `monitoringSwitchCreates`): the network devices bound to the monitor take its status
-///    and their sites are rolled up (`bridgeIfCurrent`). When its follow-up job could not be
-///    queued ([`queue_status_change_follow_up`]), its feed item is filed here, as Node
-///    follows a status change up where it is made without its queue; its message is then not
-///    posted.
+/// Runs what follows a status change (`#14433`), once the monitor's status lock is given back.
+/// Nothing follows a row that only switches monitoring off or back on: no status changed
+/// (Node's `monitoringSwitchCreates`).
+/// 1. The network devices bound to the monitor take its status and their sites are rolled up
+///    (`bridgeIfCurrent`). When the change's follow-up job could not be queued
+///    ([`queue_status_change_follow_up`]), its feed item is filed here, as Node follows a
+///    status change up where it is made without its queue; its message is then not posted.
 /// 2. The workflows that wait for a new `MonitorStatusTimeline` start, and open pages read it.
 ///    The monitor's own took its new status where that was written.
 ///
@@ -956,21 +955,22 @@ pub(super) async fn run_monitor_status_change_side_effects(
     status_changed: bool,
     follow_up: StatusChangeFollowUp,
 ) {
+    if !status_changed {
+        return;
+    }
     let (Some(pool), Some(ids)) = (state.store.pg_pool(), StatusChangeIds::of(row)) else {
         return;
     };
-    if status_changed {
-        follow_monitor_status(pool, &[ids.monitor_id]).await;
-        if follow_up == StatusChangeFollowUp::NotQueued {
-            file_status_change_feed_item_here(
-                state,
-                pool,
-                ids.project_id,
-                ids.monitor_id,
-                ids.timeline_id,
-            )
-            .await;
-        }
+    follow_monitor_status(pool, &[ids.monitor_id]).await;
+    if follow_up == StatusChangeFollowUp::NotQueued {
+        file_status_change_feed_item_here(
+            state,
+            pool,
+            ids.project_id,
+            ids.monitor_id,
+            ids.timeline_id,
+        )
+        .await;
     }
 
     announce_insert("MonitorStatusTimeline", &[ids.timeline_id]).await;

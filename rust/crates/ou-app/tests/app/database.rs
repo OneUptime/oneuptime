@@ -8,6 +8,7 @@ use ou_app::database::{
     AppDatabase, BillingProviderRelay,
 };
 use ou_app::datastores::Datastores;
+use ou_base_api::InMemoryAuthResolver;
 use ou_billing::{
     BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
     InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
@@ -20,6 +21,7 @@ use ou_db_pg::{
     find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
     InteractionProps, PgHookRegistry,
 };
+use ou_domain_core::monitors_probes::{MonitorStatusTimelineEngine, RecordMonitorStatusInput};
 use ou_domain_core::network_alert_policy_engine::UNPAID_SUBSCRIPTION_CREATE_MONITOR_MESSAGE;
 use ou_model_hooks::ModelHookDeps;
 use ou_telemetry::{shared_generation_key, shared_verdict_key};
@@ -600,6 +602,156 @@ async fn a_workflow_deletes_an_incidents_states_by_the_timelines_own_rules() -> 
     let acknowledged = vec![(rows[1][0].clone(), false), (rows[1][1].clone(), true)];
     let after = left(reopened).await?;
     assert_eq!(after, (states[1].clone(), acknowledged));
+    Ok(())
+}
+
+/// A check that puts a monitor in another status starts the workflows that hear of the monitor,
+/// and hands them the new status just as a person's change of it does (#17554). Fields to watch
+/// are heard as they are stored: as text, or by the name the old list had for the status.
+#[tokio::test]
+async fn a_status_a_check_changes_reaches_workflows_as_a_persons_change_does() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let secret = concat!("workflow-runs-", "encryption-0123456789");
+    let composition = composition(&services, &[("ENCRYPTION_SECRET", secret)]).await?;
+    let pool = &composition.datastores.postgres;
+    ou_app::workers::ensure_queue(pool).await?;
+    let [project, up, down, monitor] = [(); 4].map(|()| Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', 'acme')"#,
+    )
+    .bind(project)
+    .execute(pool)
+    .await?;
+    for (id, name, is_up) in [(up, "Operational", true), (down, "Offline", false)] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color",
+                   "priority", "isOperationalState", "isOfflineState")
+               VALUES ($1, 1, $2, $3, $3, '#22c55e', $4, $5, NOT $5)"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(if is_up { 1 } else { 2 })
+        .bind(is_up)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType",
+               "currentMonitorStatusId")
+           VALUES ($1, 1, $2, 'Shop', 'shop', 'Manual', $3)"#,
+    )
+    .bind(monitor)
+    .bind(project)
+    .bind(up)
+    .execute(pool)
+    .await?;
+    for (name, trigger, arguments) in [
+        ("any change", "monitor-on-update", json!({})),
+        ("new or changed", "monitor-on-create-or-update", json!({})),
+        ("new event", "monitor-status-timeline-on-create", json!({})),
+        (
+            "the status",
+            "monitor-on-update",
+            json!({ "listen-on": { "currentMonitorStatus": true } }),
+        ),
+        (
+            "the name",
+            "monitor-on-update",
+            json!({ "listen-on": r#"{"name":true}"# }),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "isEnabled",
+                   "isArchived", "triggerId", "triggerArguments")
+               VALUES (gen_random_uuid(), 1, $1, $2, $2, true, false, $3, $4)"#,
+        )
+        .bind(project)
+        .bind(name)
+        .bind(trigger)
+        .bind(arguments)
+        .execute(pool)
+        .await?;
+    }
+    // The runs since the last look: the workflow, and what it was handed.
+    let runs = async || {
+        let runs: Vec<(String, String)> = sqlx::query_as(
+            r#"WITH "gone" AS (DELETE FROM "WorkflowLog" RETURNING "workflowId", "triggerValues")
+               SELECT "name", "triggerValues" FROM "gone"
+               JOIN "Workflow" ON "Workflow"."_id" = "workflowId" ORDER BY "name""#,
+        )
+        .fetch_all(pool)
+        .await?;
+        let read = |(name, values): (String, String)| -> TestResult<(String, Value)> {
+            let values = ou_crypto::decrypt(&values, secret)?;
+            Ok((name, serde_json::from_str(&values)?))
+        };
+        runs.into_iter().map(read).collect::<TestResult<Vec<_>>>()
+    };
+    let changed_to = |status: Uuid| {
+        let status = json!({ "_type": "ObjectID", "value": status });
+        let changed = json!({ "currentMonitorStatusId": status });
+        let data = json!({ "_id": monitor, "miscData": { "updatedFields": changed } });
+        [
+            ("any change", json!({ "data": data })),
+            (
+                "new or changed",
+                json!({ "data": data, "what-happened": "updated" }),
+            ),
+            ("the status", json!({ "data": data })),
+        ]
+        .map(|(name, values)| (name.to_string(), values))
+    };
+
+    let state = ou_app::core_domain::state(
+        &composition.config,
+        &composition.env,
+        &composition.datastores,
+        &composition.database,
+        &composition.edition,
+        Arc::new(InMemoryAuthResolver::new("a made-up secret")),
+        composition.datastores.app_cache(),
+    );
+    let offline = RecordMonitorStatusInput {
+        project_id: project.to_string(),
+        monitor_id: monitor.to_string(),
+        monitor_status_id: down.to_string(),
+        starts_at_ms: chrono::Utc::now().timestamp_millis() - 60_000,
+        ..RecordMonitorStatusInput::default()
+    };
+    let event = MonitorStatusTimelineEngine::record_status_change(&state, offline.clone()).await?;
+    let (of_the_event, of_the_monitor): (Vec<_>, Vec<_>) = runs()
+        .await?
+        .into_iter()
+        .partition(|(name, _)| name == "new event");
+    assert_eq!(of_the_monitor, changed_to(down));
+    let new_event = json!({ "data": { "_id": event.id } });
+    assert_eq!(of_the_event, [("new event".to_string(), new_event)]);
+
+    // An event that only says that monitoring was switched off starts none.
+    let switched_off = RecordMonitorStatusInput {
+        is_monitoring_off: true,
+        starts_at_ms: offline.starts_at_ms + 1_000,
+        ..offline
+    };
+    MonitorStatusTimelineEngine::record_status_change(&state, switched_off).await?;
+    assert!(runs().await?.is_empty());
+
+    let person = InteractionProps {
+        tenant_id: Some(project.to_string()),
+        ..InteractionProps::root()
+    };
+    let monitors = find_table("Monitor").ok_or("the Monitor table")?;
+    let change = Map::from_iter([("currentMonitorStatusId".to_string(), json!(up))]);
+    let records = composition.database.service();
+    records
+        .update_one_by_id(monitors, monitor, change, None, &person)
+        .await?;
+    let mut of_the_monitor = runs().await?;
+    of_the_monitor.retain(|(name, _)| name != "new event");
+    assert_eq!(of_the_monitor, changed_to(up));
     Ok(())
 }
 
