@@ -33,7 +33,7 @@ use ou_ai::code_fix::start_gate::{
 use ou_ai::code_fix::suggested_fixes::SuggestedFixes;
 use ou_ai::code_task::readiness::CodeFixReadiness;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
-use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::code_task::{CodeTaskApiState, RepositoryReaders};
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::PgAiPipelinesStore;
@@ -48,6 +48,7 @@ use ou_base_api::{
     HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
 use ou_cache::LocalCacheBackend;
+use ou_code_host::github::app::GitHubApp;
 use ou_db_pg::server_products::{ServerProducts, ServerProductsSource};
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
@@ -58,6 +59,8 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tower::ServiceExt;
 use uuid::Uuid;
+
+use super::profile_fix::serve_github;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Failure = Box<dyn std::error::Error>;
@@ -286,6 +289,11 @@ async fn learned() -> LessonStore {
 }
 
 async fn harness() -> Result<Option<Harness>, Failure> {
+    harness_reading(None).await
+}
+
+/// The server, its repositories' files read on `github`.
+async fn harness_reading(github: Option<GitHubApp>) -> Result<Option<Harness>, Failure> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -367,14 +375,20 @@ async fn harness() -> Result<Option<Harness>, Failure> {
         )
         .with_telemetry(Arc::new(Traces)),
     );
-    let readiness = Arc::new(CodeFixReadiness::new(
+    let mut readiness = CodeFixReadiness::new(
         Arc::clone(&service),
         pool.clone(),
         store.clone(),
         store,
         billing,
         false,
-    ));
+    );
+    if let Some(github) = github {
+        readiness = readiness.with_readers(
+            RepositoryReaders::new(Arc::clone(&service)).with_github_app(Arc::new(github)),
+        );
+    }
+    let readiness = Arc::new(readiness);
     let pipelines = Arc::new(
         PgAiPipelinesStore::with_service(pool.clone(), Arc::clone(&service))
             .with_encryption_keys(ENCRYPTION_SECRET, None),
@@ -399,6 +413,7 @@ async fn harness() -> Result<Option<Harness>, Failure> {
             pipelines,
         )
         .with_auth_resolver(auth)
+        .with_dashboard_url("https://oneuptime.example.com/dashboard")
         .with_server_products(ServerProducts::new(Arc::clone(&service), "", false))
         .with_suggested_fixes(SuggestedFixes::new(code, readiness))
         .with_lesson_store(learned().await),
@@ -508,17 +523,22 @@ impl Harness {
         run_id: &str,
         capabilities: Value,
     ) -> Result<(StatusCode, Value), Failure> {
+        let more = json!({ "taskId": run_id, "codeFixCapabilities": capabilities });
+        self.as_runner("get-instrumentation-task-details", more)
+            .await
+    }
+
+    /// A route of the Runners, as the project's own asks it.
+    async fn as_runner(&self, route: &str, more: Value) -> Result<(StatusCode, Value), Failure> {
+        let mut body = json!({ "aiAgentId": RUNNER, "aiAgentKey": RUNNER_KEY });
+        for (key, value) in more.as_object().into_iter().flatten() {
+            body[key] = value.clone();
+        }
         let request = Request::builder()
             .method(Method::POST)
-            .uri("/api/ai-agent-data/get-instrumentation-task-details")
+            .uri(format!("/api/ai-agent-data/{route}"))
             .header("content-type", "application/json")
-            .body(Body::from(
-                json!({
-                    "aiAgentId": RUNNER, "aiAgentKey": RUNNER_KEY, "taskId": run_id,
-                    "codeFixCapabilities": capabilities,
-                })
-                .to_string(),
-            ))?;
+            .body(Body::from(body.to_string()))?;
         send(&self.app, request).await
     }
 
@@ -689,6 +709,185 @@ async fn the_runner_is_told_the_analysis_the_fix_was_made_from() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK, "{private}");
     assert_eq!(private["subjectIsPrivate"], json!(true));
+    Ok(())
+}
+
+/// The one repository `answer` names.
+fn only_repository(answer: &Value) -> Result<&Value, Failure> {
+    match answer["repositories"].as_array().map(Vec::as_slice) {
+        Some([only]) => Ok(only),
+        _ => Err(format!("not one repository: {answer}").into()),
+    }
+}
+
+/// The fix of an exception starts in the folder its stack trace's files are in, and its Runner
+/// is told where the exception is in OneUptime and what started the fix.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_runner_of_an_exceptions_fix_is_told_its_folder_its_page_and_what_started_it(
+) -> TestResult {
+    const EXCEPTION: &str = "f1a00000-0000-4000-8000-0000000000f5";
+    const FIX: &str = "f1a00000-0000-4000-8000-0000000000c5";
+    const FINDING: &str = "f1a00000-0000-4000-8000-0000000000c6";
+    let h = ou_testkit::or_skip!(harness_reading(Some(serve_github().await?)).await?);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "Service" SET "name" = 'Payments API', "description" = 'Takes payments' WHERE "_id" = '{SERVICE}';
+           INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "message", "exceptionType", "stackTrace", "fingerprint", "isResolved")
+           VALUES ('{EXCEPTION}', 1, '{PROJ}', '{SERVICE}', 'Cannot read properties of undefined', 'TypeError',
+                   E'TypeError: Cannot read properties of undefined\n    at pay (/app/src/pay.js:4:16)', 'pay', false);
+           INSERT INTO "AIInsight" ("_id", "version", "projectId", "insightType", "status", "severity", "fingerprint", "title", "detailMarkdown", "firstSeenAt", "lastSeenAt")
+           VALUES ('{FINDING}', 1, '{PROJ}', 'NewException', 'ActionRequired', 'High', 'new-exception:pay', 'New exception in Payments API', 'It started today', now(), now());
+           INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType", "status", "userId", "aiAgentId", "codeRepositoryId", "triggeredByTelemetryExceptionId", "startedAt", "lastHeartbeatAt")
+           VALUES ('{FIX}', 1, '{PROJ}', 'CodeFix', 'FixException', 'Running', '{OWNER}', '{RUNNER}', '{REPO_BILLING}', '{EXCEPTION}', now(), now());"#
+    )))
+    .execute(&h.pool)
+    .await?;
+    let ask = json!({ "taskId": FIX });
+
+    // Started in its repository, and one no repository was decided for: the same answer.
+    for own in ["", r#""codeRepositoryId" = NULL"#] {
+        if !own.is_empty() {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "AIRun" SET {own} WHERE "_id" = '{FIX}'"#
+            )))
+            .execute(&h.pool)
+            .await?;
+        }
+        let (status, answer) = h.as_runner("get-code-repositories", ask.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let repository = only_repository(&answer)?;
+        assert_eq!(repository["id"], json!(REPO_BILLING));
+        for (field, value) in [
+            ("servicePathInRepository", "services/billing"),
+            ("resolutionMethod", "stack-trace"),
+            ("resolutionEvidence", "Matched src/pay.js in acme/billing"),
+            ("gitHubAppInstallationId", "4242"),
+        ] {
+            assert_eq!(repository[field], json!(value), "{field}: {repository}");
+        }
+    }
+
+    // A person started it from the exception's page.
+    let (status, details) = h.as_runner("get-exception-details", ask.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{details}");
+    assert_eq!(
+        details["exception"]["url"],
+        json!(format!(
+            "https://oneuptime.example.com/dashboard/{PROJ}/exceptions/{EXCEPTION}"
+        ))
+    );
+    assert_eq!(
+        details["service"],
+        json!({ "id": SERVICE, "name": "Payments API", "description": "Takes payments" })
+    );
+    assert_eq!(details["startedBy"], Value::Null);
+
+    // The fix of a finding: a person's, then one OneUptime started itself.
+    for (user, is_started_by_oneuptime) in [(Some(OWNER), false), (None, true)] {
+        sqlx::query(
+            r#"UPDATE "AIRun" SET "triggeredByAiInsightId" = $2::uuid, "userId" = $3::uuid WHERE "_id" = $1::uuid"#,
+        )
+        .bind(FIX)
+        .bind(FINDING)
+        .bind(user)
+        .execute(&h.pool)
+        .await?;
+        let (_, details) = h.as_runner("get-exception-details", ask.clone()).await?;
+        assert_eq!(
+            details["startedBy"],
+            json!({
+                "finding": "New exception in Payments API",
+                "findingUrl": format!(
+                    "https://oneuptime.example.com/dashboard/{PROJ}/exceptions/ai/insights/{FINDING}"
+                ),
+                "isStartedByOneUptime": is_started_by_oneuptime,
+            })
+        );
+    }
+
+    // Files no repository has, of a service no repository is named like: none is guessed at, but
+    // a fix keeps the repository it was started in.
+    sqlx::query(r#"UPDATE "TelemetryException" SET "stackTrace" = 'at refund (/app/src/refund.js:9:1)' WHERE "_id" = $1::uuid"#)
+        .bind(EXCEPTION)
+        .execute(&h.pool)
+        .await?;
+    let (status, answer) = h.as_runner("get-code-repositories", ask.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["repositories"], json!([]));
+    assert!(
+        answer["resolutionError"].as_str().is_some_and(
+            |error| error.starts_with("Could not resolve a repository for this exception:")
+        ),
+        "{answer}"
+    );
+    sqlx::query(r#"UPDATE "AIRun" SET "codeRepositoryId" = $2::uuid WHERE "_id" = $1::uuid"#)
+        .bind(FIX)
+        .bind(REPO_BILLING)
+        .execute(&h.pool)
+        .await?;
+    let (_, answer) = h.as_runner("get-code-repositories", ask).await?;
+    let repository = only_repository(&answer)?;
+    assert_eq!(repository["id"], json!(REPO_BILLING));
+    assert_eq!(repository["servicePathInRepository"], Value::Null);
+    assert_eq!(
+        repository["resolutionEvidence"],
+        json!("The repository this task was started in")
+    );
+    Ok(())
+}
+
+/// The fix of an incident and of an alert starts in the folder of the files its analysis names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_runner_of_an_incidents_or_alerts_fix_is_told_the_folder_of_its_code() -> TestResult {
+    const ALERT: &str = "f1a00000-0000-4000-8000-0000000000f6";
+    const NEWEST: &str = "f1a00000-0000-4000-8000-0000000000c7";
+    let h = ou_testkit::or_skip!(harness_reading(Some(serve_github().await?)).await?);
+    investigate(
+        &h.pool,
+        NEWEST,
+        "Recommended",
+        "## Root cause\n\nThe pool is never released in `/app/src/pool.ts:41:7`.",
+        Utc::now(),
+    )
+    .await?;
+    let (status, body) = h.open_fix(&h.owner, json!({ "aiRunId": NEWEST })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run_id = body["aiRunId"].as_str().ok_or("aiRunId")?.to_string();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "AIRun" SET "status" = 'Running', "aiAgentId" = '{RUNNER}' WHERE "_id" = '{run_id}';
+           INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ('f1a00000-0000-4000-8000-0000000000d6', 1, '{PROJ}', 'Created', '#ef4444', 1, true, false);
+           INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ('f1a00000-0000-4000-8000-0000000000d7', 1, '{PROJ}', 'Low', 'alert-low-fix', '#f59e0b', 1);
+           INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId", "monitorId", "alertNumber")
+           VALUES ('{ALERT}', 1, '{PROJ}', 'Checkout is slow', 'f1a00000-0000-4000-8000-0000000000d6', 'f1a00000-0000-4000-8000-0000000000d7', '{MONITOR}', 3);"#
+    )))
+    .execute(&h.pool)
+    .await?;
+    for subject in ["incident", "alert"] {
+        if subject == "alert" {
+            sqlx::query(
+                r#"UPDATE "AIRun" SET "triggeredByIncidentId" = NULL, "triggeredByAlertId" = $2::uuid WHERE "_id" = $1::uuid"#,
+            )
+            .bind(&run_id)
+            .bind(ALERT)
+            .execute(&h.pool)
+            .await?;
+        }
+        let (status, details) = h.details(&run_id, json!([])).await?;
+        assert_eq!(status, StatusCode::OK, "{details}");
+        assert_eq!(details["subjectType"], json!(subject));
+        let repository = only_repository(&details)?;
+        assert_eq!(repository["id"], json!(REPO_CHECKOUT));
+        assert_eq!(
+            repository["servicePathInRepository"],
+            json!("services/payments"),
+            "{subject}: {repository}"
+        );
+        assert_eq!(
+            repository["resolutionEvidence"],
+            json!("Matched src/pool.ts in acme/checkout")
+        );
+    }
     Ok(())
 }
 
