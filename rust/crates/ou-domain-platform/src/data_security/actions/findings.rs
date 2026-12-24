@@ -8,25 +8,21 @@ use super::gates::{
     ActionExecutionResult, ActionRefusal, PreparedAction,
 };
 use super::words::{
-    asks_because, changes, finding_at_place, plural_changes, quoted, reader_kind_term,
-    resource_by_name, scrub_words, stops_working, titles, CitationTarget, MAX_NAMES_ON_A_CARD,
+    asks_because, card_kinds, card_lines, changes, data_store_citation, finding_at_place,
+    plural_changes, quoted, reader_kind_term, resource_by_name, result_card, scrub_words,
+    stops_working, titles, CitationTarget, MAX_NAMES_ON_A_CARD,
 };
 use crate::data_security::ai::engine::read_data_types;
 use crate::data_security::similar_findings::{apply_to_similar, list_similar};
-use crate::data_security::telemetry::scrub_it::{get_scrub_impact, scrub_finding};
+use crate::data_security::telemetry::scrub_it::{
+    get_scrub_impact, read_telemetry_finding_for_caller, scrub_finding, ScrubImpactResponse,
+};
 use chrono::Utc;
 use ou_ai::setup_actions::words::{Sentence, SentenceValue};
 use ou_database_agent::js::utf16_prefix;
 use ou_db_pg::{find_table, DbError, PgRow};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
-
-/// Schema keys allowed for `scrub_data_security_finding`.
-pub const SCRUB_FINDING_SCHEMA_KEYS: &[&str] = &["dataStoreFindingId"];
-
-/// Schema keys allowed for `judge_data_security_finding`.
-pub const JUDGE_FINDING_SCHEMA_KEYS: &[&str] =
-    &["dataStoreFindingId", "decision", "reason", "alsoSimilar"];
 
 const MAX_NOT_SENSITIVE_REASON_LENGTH: usize = 500;
 const SIMILAR_FINDING_IDS_KEY: &str = "similarFindingIds";
@@ -145,14 +141,19 @@ async fn read_finding_for_person(
     }))
 }
 
+/// Its page of findings, where Scrub It, Confirm and Not Sensitive are.
 fn findings_page(data_store_id: Option<Uuid>) -> CitationTarget {
-    match data_store_id {
-        Some(store_id) => CitationTarget::store_findings(store_id),
-        None => CitationTarget::dashboard_page(
-            "/dashboard/:projectId/data-security/stores",
-            "Data Stores",
-        ),
-    }
+    data_store_id.map_or_else(
+        CitationTarget::data_stores_page,
+        CitationTarget::store_findings,
+    )
+}
+
+/// The page of the store a finding is in, or of every store where the finding cannot be read.
+fn store_page(finding: Option<&NamedFinding>) -> CitationTarget {
+    finding
+        .and_then(|finding| finding.data_store_id)
+        .map_or_else(CitationTarget::data_stores_page, CitationTarget::data_store)
 }
 
 // ============================================================================
@@ -372,6 +373,8 @@ pub async fn prepare_judge_finding(
             asks_because: asks_reason,
         }),
         button_page: Some(findings_page(named.data_store_id)),
+        named_arguments: &["dataStoreFindingId"],
+        described_arguments: &["decision", "reason", "alsoSimilar"],
     })
 }
 
@@ -415,7 +418,8 @@ pub async fn check_judge_finding(
     Ok(None)
 }
 
-/// Executes `judge_data_security_finding` (`Confirm` when critical issues do not page).
+/// Decides on the finding, and on the ones like it the card named, as the person
+/// (`JudgeDataSecurityFindingTool.execute`).
 pub async fn execute_judge_finding(
     args: &Map<String, Value>,
     ctx: &ActionContext<'_>,
@@ -450,14 +454,11 @@ pub async fn execute_judge_finding(
         }
     }
 
-    let table = find_table("DataStoreFinding")
-        .ok_or_else(|| DbError::Database("DataStoreFinding table missing".to_string()))?;
-    ctx.service
-        .update_one_by_id(table, finding_id, update, None, ctx.props)
+    ctx.update_record("DataStoreFinding", finding_id, update)
         .await?;
 
     let similar_ids = arg_string_array(args, SIMILAR_FINDING_IDS_KEY);
-    let similar_summary = if !similar_ids.is_empty() {
+    let (applied, similar_summary) = if !similar_ids.is_empty() {
         let ids_val = json!(similar_ids);
         let res = apply_to_similar(
             ctx.service,
@@ -469,9 +470,14 @@ pub async fn execute_judge_finding(
         .await?;
         let applied = res.get("applied").and_then(Value::as_u64).unwrap_or(0);
         let skipped = res.get("skipped").and_then(Value::as_u64).unwrap_or(0);
-        format!(" The same decision for {applied} finding(s) like it; {skipped} left as they were.")
+        (
+            applied,
+            format!(
+                " The same decision for {applied} finding(s) like it; {skipped} left as they were."
+            ),
+        )
     } else {
-        String::new()
+        (0, String::new())
     };
 
     let what = match &named {
@@ -486,14 +492,36 @@ pub async fn execute_judge_finding(
             format!("Marked {what} not sensitive, with the reason given: it stops counting.")
         }
     };
-    let target = named
-        .as_ref()
-        .and_then(|n| n.data_store_id)
-        .map(CitationTarget::data_store);
+    let (title, line) = match decision {
+        FindingDecision::Confirm => ("Finding confirmed", card_lines::FINDING_CONFIRMED),
+        FindingDecision::NotSensitive => (
+            "Finding marked not sensitive",
+            card_lines::FINDING_NOT_SENSITIVE,
+        ),
+    };
+    let mut lines = vec![Sentence::plain(line)];
+    if applied > 0 {
+        lines.push(Sentence::counting(
+            card_lines::ALSO_FOR_SIMILAR,
+            i64::try_from(applied).unwrap_or(i64::MAX),
+            Vec::new(),
+        ));
+    }
+    let store = named.as_ref().map_or("", |finding| finding.store.as_str());
+    let target = store_page(named.as_ref());
 
     Ok(ActionExecutionResult {
         data_for_llm: format!("{head}{similar_summary} The project is checked again."),
-        citation_target: target,
+        row_count: 1 + usize::try_from(applied).unwrap_or(usize::MAX - 1),
+        citation: data_store_citation(if store.is_empty() { &what } else { store }),
+        card: Some(result_card(
+            title,
+            store,
+            card_kinds::DATA_STORE,
+            lines,
+            Some(&target),
+        )),
+        citation_target: Some(target),
     })
 }
 
@@ -594,6 +622,26 @@ pub(crate) fn build_scrub_title(named: Option<&NamedFinding>) -> Sentence {
     }
 }
 
+/// What Scrub It would do about the finding, as the person: the rule and its test, the enabled
+/// rule that hides it already, and what reads what it hides.
+async fn read_impact(
+    finding_id: Uuid,
+    ctx: &ActionContext<'_>,
+) -> Result<ScrubImpactResponse, DbError> {
+    get_scrub_impact(
+        ctx.state,
+        ctx.pool,
+        ctx.service,
+        ctx.state.store.clickhouse_client(),
+        ctx.project_id,
+        finding_id,
+        ctx.props,
+        ctx.service.encryption_secret(),
+        Utc::now(),
+    )
+    .await
+}
+
 /// `ScrubDataSecurityFindingTool.prepareMutation`.
 pub async fn prepare_scrub_finding(
     args: &Map<String, Value>,
@@ -605,22 +653,9 @@ pub async fn prepare_scrub_finding(
     let Some(named) = read_finding_for_person(finding_id, ctx).await? else {
         return Ok(PreparedAction::unchanged(args.clone()));
     };
-    let impact = get_scrub_impact(
-        ctx.state,
-        ctx.pool,
-        ctx.service,
-        ctx.state.store.clickhouse_client(),
-        ctx.project_id,
-        finding_id,
-        ctx.props,
-        ctx.service.encryption_secret(),
-        Utc::now(),
-    )
-    .await?;
+    let impact = read_impact(finding_id, ctx).await?;
 
-    if !impact.is_available {
-        return Ok(PreparedAction::unchanged(args.clone()));
-    }
+    // An enabled rule hides it already: the button marks it scrubbed, and that is all.
     if let Some(existing) = impact.existing_rule {
         return Ok(PreparedAction {
             arguments: args.clone(),
@@ -636,10 +671,17 @@ pub async fn prepare_scrub_finding(
                 asks_because: None,
             }),
             button_page: Some(findings_page(named.data_store_id)),
+            named_arguments: &["dataStoreFindingId"],
+            described_arguments: &[],
         });
     }
-    let Some(rule) = impact.rule else {
-        return Ok(PreparedAction::unchanged(args.clone()));
+    // What cannot be scrubbed is refused by the check, under the finding's own name.
+    let Some(rule) = impact.rule.filter(|_| impact.is_available) else {
+        return Ok(PreparedAction {
+            title: Some(build_scrub_title(Some(&named))),
+            named_arguments: &["dataStoreFindingId"],
+            ..PreparedAction::unchanged(args.clone())
+        });
     };
 
     let (stop_lines, is_read, is_checked) =
@@ -667,7 +709,11 @@ pub async fn prepare_scrub_finding(
         },
         place_values,
     );
-    let proof_line = Sentence::plain(if rule.proof.is_some() {
+    let is_tested = rule
+        .proof
+        .as_ref()
+        .is_some_and(|proof| proof.finding_records_read > 0);
+    let proof_line = Sentence::plain(if is_tested {
         changes::SCRUB_PROVEN
     } else {
         changes::SCRUB_NOT_PROVEN
@@ -683,6 +729,8 @@ pub async fn prepare_scrub_finding(
             asks_because: asks_reason,
         }),
         button_page: Some(findings_page(named.data_store_id)),
+        named_arguments: &["dataStoreFindingId"],
+        described_arguments: &[],
     })
 }
 
@@ -696,30 +744,25 @@ pub async fn check_scrub_finding(
             "Nothing proposed: dataStoreFindingId must be a finding's ID. Read the store's findings with query_data_stores first.",
         )));
     };
-    let impact = match get_scrub_impact(
-        ctx.state,
+    let finding = read_telemetry_finding_for_caller(
         ctx.pool,
         ctx.service,
-        ctx.state.store.clickhouse_client(),
         ctx.project_id,
         finding_id,
         ctx.props,
-        ctx.service.encryption_secret(),
-        Utc::now(),
     )
-    .await
-    {
-        Ok(impact) => impact,
-        Err(error) => {
-            return Ok(Some(ActionRefusal::told(format!(
-                "Nothing proposed: {error}"
-            ))));
-        }
-    };
-    if !impact.is_available {
+    .await;
+    if let Err(DbError::BadData(reason)) = finding {
+        return Ok(Some(ActionRefusal::told(format!(
+            "Nothing proposed: {reason}"
+        ))));
+    }
+    finding?;
+    let impact = read_impact(finding_id, ctx).await?;
+    if !impact.is_available && impact.existing_rule.is_none() {
         let reason = impact
             .unavailable_reason
-            .unwrap_or_else(|| "No scrub rule can hide this finding.".to_string());
+            .unwrap_or_else(|| "no scrub rule can hide this finding.".to_string());
         return Ok(Some(ActionRefusal::told(format!(
             "Nothing proposed: {reason} Tell the person, in a sentence."
         ))));
@@ -727,7 +770,8 @@ pub async fn check_scrub_finding(
     Ok(None)
 }
 
-/// Executes `scrub_data_security_finding` (`DataSecurityButtons.scrubFinding`).
+/// Adds the scrub rule with Scrub It's own code, as the person
+/// (`ScrubDataSecurityFindingTool.execute`, `DataSecurityButtons.scrubFinding`).
 pub async fn execute_scrub_finding(
     args: &Map<String, Value>,
     ctx: &ActionContext<'_>,
@@ -761,16 +805,27 @@ pub async fn execute_scrub_finding(
     } else {
         ""
     };
-    let target = named
-        .as_ref()
-        .and_then(|n| n.data_store_id)
-        .map(CitationTarget::data_store);
+    let store = named.as_ref().map_or("", |finding| finding.store.as_str());
+    let rule_name = outcome.scrub_rule_name.as_str();
+    let target = store_page(named.as_ref());
 
     Ok(ActionExecutionResult {
         data_for_llm: format!(
             "Scrubbed: the {} scrub rule \"{}\" ({}) hides {place_desc} as new data arrives{proven_suffix}. The finding is marked scrubbed, and the project is checked again. What is stored already stays until its retention ends.",
-            outcome.signal, outcome.scrub_rule_name, outcome.scrub_rule_id
+            outcome.signal, rule_name, outcome.scrub_rule_id
         ),
-        citation_target: target,
+        row_count: 1,
+        citation: data_store_citation(if store.is_empty() { rule_name } else { store }),
+        card: Some(result_card(
+            "Finding scrubbed",
+            store,
+            card_kinds::DATA_STORE,
+            vec![Sentence::of(
+                card_lines::SCRUBBED,
+                vec![("rule", SentenceValue::Text(quoted(rule_name)))],
+            )],
+            Some(&target),
+        )),
+        citation_target: Some(target),
     })
 }

@@ -836,6 +836,7 @@ impl SetupAction for InvitePeople {
                     "teamName".to_string(),
                     "alreadyInProject".to_string(),
                 ],
+                ..CardWords::default()
             },
         }
     }

@@ -125,7 +125,6 @@ async fn set_up_monitor_covers_refusals_prepare_check_and_execute_for_all_kinds(
         public_origin: None,
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        code_tasks: None,
         enterprise_features: None,
         page: None,
         project_llm: None,

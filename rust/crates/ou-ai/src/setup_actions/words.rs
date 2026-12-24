@@ -34,6 +34,9 @@ pub enum SentenceValue {
     /// `inSentence: true`): "phone call" inside a sentence, "Phone call" at its start, "SMS"
     /// and proper nouns kept as written.
     TermInSentence(&'static str),
+    /// A moment (ISO 8601), which the Dashboard writes in the reader's language and time zone
+    /// (`AIActionMoment`); in English it reads as it is.
+    Moment(String),
 }
 
 /// One sentence of a card (`AIActionSentence`).
@@ -108,6 +111,7 @@ impl Sentence {
                         SentenceValue::TermInSentence(term) => {
                             json!({ "term": term, "inSentence": true })
                         }
+                        SentenceValue::Moment(moment) => json!({ "moment": moment }),
                     };
                     ((*name).to_string(), value)
                 })
@@ -131,7 +135,7 @@ impl Sentence {
             let placeholder = format!("{{{{{name}}}}}");
             let starts_sentence = template.starts_with(&placeholder) && ends_as_sentence(template);
             let written = match value {
-                SentenceValue::Text(text) => text.clone(),
+                SentenceValue::Text(text) | SentenceValue::Moment(text) => text.clone(),
                 SentenceValue::Figure(figure) => english_number(*figure),
                 SentenceValue::Number(number) => super::monitor_records::js_number_text(*number),
                 SentenceValue::Percent(figure) => format!(
@@ -393,6 +397,69 @@ pub fn english_lines(sentences: &[Sentence]) -> String {
         .join(" ")
 }
 
+/// What an action does, as its card says it under the title (`AIActionEffects`): what changes,
+/// what stops working and what it costs, and why it asks in every permission mode.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ActionEffects {
+    /// What changes.
+    pub changes: Vec<Sentence>,
+    /// What stops working.
+    pub stops_working: Vec<Sentence>,
+    /// What it costs.
+    pub costs: Vec<Sentence>,
+    /// Why it asks in every mode, when it does.
+    pub asks_because: Option<Sentence>,
+}
+
+impl ActionEffects {
+    /// As the action keeps them; none when there is nothing to say.
+    fn to_json(&self) -> Option<Value> {
+        let mut effects = Map::new();
+        for (name, sentences) in [
+            ("changes", &self.changes),
+            ("stopsWorking", &self.stops_working),
+            ("costs", &self.costs),
+        ] {
+            if !sentences.is_empty() {
+                effects.insert(name.to_string(), sentences_json(sentences));
+            }
+        }
+        if let Some(asks_because) = &self.asks_because {
+            effects.insert("asksBecause".to_string(), asks_because.to_json());
+        }
+        (!effects.is_empty()).then_some(Value::Object(effects))
+    }
+
+    /// In English, each under the name its part has on the card.
+    fn english(&self) -> String {
+        let named = |name: &str, sentences: &[Sentence]| {
+            let said = english_lines(sentences);
+            if said.is_empty() {
+                said
+            } else {
+                format!("{name}: {said}")
+            }
+        };
+        [
+            english_lines(&self.changes),
+            named("What stops working", &self.stops_working),
+            named("What it costs", &self.costs),
+            self.asks_because
+                .as_ref()
+                .map(Sentence::english)
+                .unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+    }
+}
+
+fn sentences_json(sentences: &[Sentence]) -> Value {
+    Value::Array(sentences.iter().map(Sentence::to_json).collect())
+}
+
 /// What an action's card says: its title, its line and the arguments those say in words
 /// (`AIActionWords`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -401,9 +468,12 @@ pub struct CardWords {
     pub title: Option<Sentence>,
     /// The line under it.
     pub description: Vec<Sentence>,
+    /// What it does; none for an action that does not say it, or could not work it out.
+    pub effects: Option<ActionEffects>,
     /// The arguments the title names by name, which the card's line of arguments leaves out.
     pub named_arguments: Vec<String>,
-    /// The arguments the line says in words, which the card's line of arguments leaves out.
+    /// The arguments the line or the effects say in words, which the card's line of arguments
+    /// leaves out.
     pub described_arguments: Vec<String>,
 }
 
@@ -413,17 +483,20 @@ impl CardWords {
         let title = self.title.as_ref()?;
         let mut words = Map::new();
         words.insert("title".to_string(), title.to_json());
-        if !self.description.is_empty() {
+        let effects = self.effects.as_ref().and_then(ActionEffects::to_json);
+        if !self.described_arguments.is_empty()
+            && (effects.is_some() || !self.description.is_empty())
+        {
             words.insert(
-                "description".to_string(),
-                Value::Array(self.description.iter().map(Sentence::to_json).collect()),
+                "describedArguments".to_string(),
+                json!(self.described_arguments),
             );
-            if !self.described_arguments.is_empty() {
-                words.insert(
-                    "describedArguments".to_string(),
-                    json!(self.described_arguments),
-                );
-            }
+        }
+        if !self.description.is_empty() {
+            words.insert("description".to_string(), sentences_json(&self.description));
+        }
+        if let Some(effects) = effects {
+            words.insert("effects".to_string(), effects);
         }
         if !self.named_arguments.is_empty() {
             words.insert("namedArguments".to_string(), json!(self.named_arguments));
@@ -437,7 +510,14 @@ impl CardWords {
             .title
             .as_ref()
             .map_or_else(|| fallback_title.to_string(), Sentence::english);
-        let description = english_lines(&self.description);
+        let mut description = english_lines(&self.description);
+        let effects = self.effects.as_ref().map(ActionEffects::english);
+        if let Some(effects) = effects.filter(|effects| !effects.is_empty()) {
+            if !description.is_empty() {
+                description.push(' ');
+            }
+            description.push_str(&effects);
+        }
         (title, (!description.is_empty()).then_some(description))
     }
 }
@@ -549,6 +629,74 @@ mod tests {
             words.english("set_up_website_monitoring"),
             ("set_up_website_monitoring".to_string(), None)
         );
+    }
+
+    #[test]
+    fn a_moment_is_kept_for_the_reader_to_write() {
+        let until = "2027-03-24T00:00:00.000Z";
+        let sentence = Sentence::of(
+            "Accept the risk of {{issue}} until {{until}}",
+            vec![
+                ("issue", json_text("Public bucket")),
+                ("until", SentenceValue::Moment(until.to_string())),
+            ],
+        );
+        assert_eq!(
+            sentence.to_json()["values"]["until"],
+            json!({ "moment": until })
+        );
+        assert_eq!(
+            sentence.english(),
+            "Accept the risk of \"Public bucket\" until 2027-03-24T00:00:00.000Z"
+        );
+    }
+
+    #[test]
+    fn a_card_says_what_changes_what_stops_what_it_costs_and_why_it_asks() {
+        let words = CardWords {
+            title: Some(Sentence::plain("Turn on versioning")),
+            effects: Some(ActionEffects {
+                changes: vec![
+                    Sentence::plain("It keeps versions."),
+                    Sentence::plain("Now."),
+                ],
+                stops_working: vec![Sentence::plain("Nothing.")],
+                costs: vec![Sentence::plain("Storage.")],
+                asks_because: Some(Sentence::plain("Asks first.")),
+            }),
+            described_arguments: vec!["action".to_string()],
+            ..CardWords::default()
+        };
+        assert_eq!(
+            words.to_json(),
+            Some(json!({
+                "title": { "template": "Turn on versioning" },
+                "effects": {
+                    "changes": [{ "template": "It keeps versions." }, { "template": "Now." }],
+                    "stopsWorking": [{ "template": "Nothing." }],
+                    "costs": [{ "template": "Storage." }],
+                    "asksBecause": { "template": "Asks first." }
+                },
+                "describedArguments": ["action"]
+            }))
+        );
+        assert_eq!(
+            words.english("").1.as_deref(),
+            Some("It keeps versions. Now. What stops working: Nothing. What it costs: Storage. Asks first.")
+        );
+
+        // The Dashboard takes no empty part.
+        let silent = CardWords {
+            title: Some(Sentence::plain("Turn on versioning")),
+            effects: Some(ActionEffects::default()),
+            described_arguments: vec!["action".to_string()],
+            ..CardWords::default()
+        };
+        assert_eq!(
+            silent.to_json(),
+            Some(json!({ "title": { "template": "Turn on versioning" } }))
+        );
+        assert_eq!(silent.english("").1, None);
     }
 
     #[test]

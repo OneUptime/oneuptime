@@ -6,6 +6,7 @@
 //! refusing callers in Node's exact words and envelope.
 
 use crate::caller_guard::CallerGuard;
+use crate::data_security::ai::proposal_actions::Press;
 use crate::service_map_details::{request_id_of, wire_answer};
 use crate::state::{CallerPrincipal, PlatformDomainState};
 use crate::RequestHeaders;
@@ -121,6 +122,22 @@ impl Call {
             code_tasks: state.code_tasks.clone(),
             project_llm: state.project_llm.clone(),
         })
+    }
+
+    /// The caller's press of one of Data Security's buttons.
+    pub(crate) fn press(&self) -> Press<'_> {
+        Press {
+            service: &self.service,
+            pool: &self.pool,
+            clickhouse: self.clickhouse.as_ref(),
+            props: &self.props,
+            project_id: self.project_id,
+            now: self.now,
+            code_tasks: self.code_tasks.as_deref(),
+            clouds: self.clouds.as_deref(),
+            secrets: (self.secrets.0.as_str(), self.secrets.1.as_deref()),
+            dashboard: &self.dashboard,
+        }
     }
 
     /// Refuses a trial without a card on OneUptime Cloud `feature`, which has OneUptime connect

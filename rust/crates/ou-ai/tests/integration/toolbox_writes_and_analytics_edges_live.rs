@@ -1,11 +1,8 @@
 //! Live PostgreSQL + ClickHouse + mock-backend behavioral tests covering the remaining
 //! `#16196` toolbox modules:
-//! - `toolbox/data_security_writes.rs` (`run_security_playbook`, `scrub_data_security_finding`,
-//!   `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`,
-//!   `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`,
-//!   `decide_data_security_proposal`)
+//! - `record_actions/cases.rs` (`run_security_playbook`)
 //! - `toolbox/data_obs_and_rules.rs` (`get_data_table_freshness`, `get_data_table_lineage`,
-//!   `draft_data_security_rule`, `search_docs`, `read_docs`, `find_dashboard_page`)
+//!   `search_docs`, `read_docs`, `find_dashboard_page`)
 //! - `toolbox/rollback_and_code_writes.rs` (`roll_back_change`, `open_code_pull_request`,
 //!   `commit_code_to_branch`, `update_workflow`)
 //! - `toolbox/backends.rs` (`HttpClickHouseQueryClient`, `enqueue_kubectl_job`,
@@ -16,102 +13,29 @@
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_ai::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
-use ou_ai::billing::{AiBilling, RechargeGuard};
-use ou_ai::code_task::CodeTaskApiState;
-use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::docs_tool_reads::{
     DocsPage, DocsSearchHit, DocsSection, DocsToolReader, DOCS_UNAVAILABLE_MESSAGE,
     MAX_DOCS_READ_CHARS,
 };
-use ou_ai::store::pg::PgAiStore;
-use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
-    enqueue_kubectl_job, enqueue_resource_command_job, test_resource_ai_access,
-    ApproveDataSecurityProposalRequest, BranchCommitResult, ClickHouseQueryClient,
-    CodeWriteBackend, CommitToBranchRequest, DataSecurityProposalBackend,
-    DataSecurityProposalDecisionResult, DataStoreResponseBackend, DataStoreResponseRequest,
-    DataStoreResponseResult, DismissDataSecurityProposalRequest, EnqueueKubectlJobRequest,
+    enqueue_kubectl_job, enqueue_resource_command_job, test_resource_ai_access, BranchCommitResult,
+    ClickHouseQueryClient, CodeWriteBackend, CommitToBranchRequest, EnqueueKubectlJobRequest,
     EnqueueResourceCommandJobRequest, HttpClickHouseQueryClient, OpenPullRequestRequest,
     OpenedPullRequestResult, PgClickHouseToolExecutor, ToolCallerContext,
 };
-use ou_ai::usage::AiUsage;
-use ou_base_api::InMemoryAuthResolver;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-async fn seed_ready_code_tasks(
-    pool: &sqlx::PgPool,
-    service: &Arc<PgService>,
-    project_id: Uuid,
-) -> Result<Arc<CodeTaskApiState>, Box<dyn std::error::Error>> {
-    let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(service)));
-    let usage = AiUsage::new(
-        ai_store.clone(),
-        ai_store.clone(),
-        ai_store.clone(),
-        AiDailyUsageCounter::without_valkey(),
-        false,
-    );
-    let billing = AiBilling::new(
-        ai_store.clone(),
-        RechargeGuard::without_valkey(),
-        false,
-        None,
-    );
-    let code_tasks = Arc::new(CodeTaskApiState::new(
-        Arc::new(InMemoryAuthResolver::new("jwt-ds-edges")),
-        Arc::clone(service),
-        pool.clone(),
-        ai_store.clone(),
-        ai_store,
-        usage,
-        billing,
-    ));
-    let llm_id = Uuid::new_v4();
-    let runner_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "modelName", "isDefault")
-           VALUES ($1, 1, $2, 'OpenAI', $3, 'OpenAI', 'gpt-4o', TRUE)"#,
-    )
-    .bind(llm_id)
-    .bind(project_id)
-    .bind(format!("llm-{}", llm_id.simple()))
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key",
-               "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes", "lastAlive")
-           VALUES ($1, 1, NULL, 'Global Runner', $2, 'test-key', TRUE, FALSE, TRUE, TRUE, NOW())"#,
-    )
-    .bind(runner_id)
-    .bind(format!("runner-{}", runner_id.simple()))
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"UPDATE "Project" SET "gitHubAppInstallationId" = 'inst-1', "useGlobalRunners" = TRUE WHERE "_id" = $1"#,
-    )
-        .bind(project_id)
-        .execute(pool)
-        .await?;
-    sqlx::query(
-        r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = 'inst-1' WHERE "projectId" = $1 AND "repositoryHostedAt" = 'GitHub'"#,
-    )
-    .bind(project_id)
-    .execute(pool)
-    .await?;
-    Ok(code_tasks)
-}
 
 fn owner_props(project_id: Uuid, user_id: Uuid) -> InteractionProps {
     InteractionProps {
@@ -157,58 +81,6 @@ async fn run_tool(
             row_count: None,
             error_message: Some(err),
         },
-    }
-}
-
-#[derive(Debug)]
-struct MockDataSecurityProposalBackend;
-
-#[async_trait]
-impl DataSecurityProposalBackend for MockDataSecurityProposalBackend {
-    async fn approve_proposal(
-        &self,
-        request: ApproveDataSecurityProposalRequest,
-    ) -> Result<DataSecurityProposalDecisionResult, String> {
-        Ok(DataSecurityProposalDecisionResult {
-            proposal_id: request.proposal_id,
-            status: "Applied".to_string(),
-            waits_for_second_approval: false,
-        })
-    }
-
-    async fn dismiss_proposal(
-        &self,
-        request: DismissDataSecurityProposalRequest,
-    ) -> Result<DataSecurityProposalDecisionResult, String> {
-        Ok(DataSecurityProposalDecisionResult {
-            proposal_id: request.proposal_id,
-            status: "Dismissed".to_string(),
-            waits_for_second_approval: false,
-        })
-    }
-}
-
-#[derive(Debug)]
-struct MockDataStoreResponder {
-    seen: Mutex<Vec<DataStoreResponseRequest>>,
-}
-
-#[async_trait]
-impl DataStoreResponseBackend for MockDataStoreResponder {
-    async fn execute_response(
-        &self,
-        request: DataStoreResponseRequest,
-    ) -> Result<DataStoreResponseResult, String> {
-        let action = request.action.clone();
-        let name = request.data_store_name.clone();
-        if let Ok(mut guard) = self.seen.lock() {
-            guard.push(request);
-        }
-        Ok(DataStoreResponseResult {
-            action: action.clone(),
-            summary: format!("Applied {action} on {name}"),
-            undo_instructions: Some(format!("Revert {action} in cloud console")),
-        })
     }
 }
 
@@ -312,32 +184,14 @@ impl ClickHouseQueryClient for ScriptedChClient {
 }
 
 #[tokio::test]
-async fn toolbox_data_security_writes_full_lifecycle_live_pg() -> TestResult {
+async fn a_security_playbook_runs_on_a_case_only_while_it_is_turned_on() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();
-    let team_id = Uuid::new_v4();
-    let label_id = Uuid::new_v4();
-    let service_id = Uuid::new_v4();
-    let cloud_account_id = Uuid::new_v4();
-    let repo_id = Uuid::new_v4();
-
-    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'DS Writes', 'ds-writes')"#)
+    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Playbooks', 'playbooks')"#)
         .bind(project_id).execute(&pool).await?;
     sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isBlocked", "isCompanyPhoneNumberAddedByAdmin", "isDisabled", "isMasterAdmin", "isPasswordGenerated", "twoFactorAuthEnabled") VALUES ($1, 1, 'alice@example.com', 'Alice Admin', 'alice-admin', FALSE, FALSE, FALSE, FALSE, FALSE, FALSE)"#)
         .bind(user_id).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Platform', 'platform')"#)
-        .bind(team_id).bind(project_id).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "userId", "teamId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, TRUE)"#)
-        .bind(Uuid::new_v4()).bind(project_id).bind(user_id).bind(team_id).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color", "isArchived") VALUES ($1, 1, $2, 'Sensitive', 'sensitive', '#ef4444', FALSE)"#)
-        .bind(label_id).bind(project_id).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceColor") VALUES ($1, 1, $2, 'checkout', 'checkout', '#3b82f6')"#)
-        .bind(service_id).bind(project_id).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId", "environment", "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled") VALUES ($1, 1, $2, 'prod-aws', 'AWS', '123456789012', 'Production', 'Suggest', TRUE, TRUE)"#)
-        .bind(cloud_account_id).bind(project_id).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "organizationName", "repositoryName", "repositoryHostedAt", "mainBranchName") VALUES ($1, 1, $2, 'infra', 'infra', 'acme', 'infra', 'GitHub', 'main')"#)
-        .bind(repo_id).bind(project_id).execute(&pool).await?;
 
     let prio_id = Uuid::new_v4();
     let status_id = Uuid::new_v4();
@@ -353,69 +207,10 @@ async fn toolbox_data_security_writes_full_lifecycle_live_pg() -> TestResult {
     sqlx::query(r#"INSERT INTO "SecurityPlaybook" ("_id", "version", "projectId", "name", "isEnabled", "runCount", "trigger") VALUES ($1, 1, $2, 'Off PB', FALSE, 0, 'Manual'), ($3, 1, $2, 'On PB', TRUE, 0, 'Manual')"#)
         .bind(pb_disabled).bind(project_id).bind(pb_enabled).execute(&pool).await?;
 
-    let pg_store = Uuid::new_v4();
-    let trace_store = Uuid::new_v4();
-    let log_store = Uuid::new_v4();
-    let cloud_store = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "storeKey", "name", "kind", "environment", "exposure", "sensitivity", "findingCount", "openIssueCount", "riskScore", "isAiData", "isArchived", "isContentScanEnabled", "isPublicByDesign", "isTableHealthEnabled", "serviceId", "cloudAccountId") VALUES
-        ($1, 1, $5, 'pg-main', 'pg-main', 'PostgreSQL', 'Production', 'Internal', 'Confidential', 0, 0, 10, FALSE, FALSE, TRUE, FALSE, TRUE, NULL, NULL),
-        ($2, 1, $5, 'otel-traces', 'otel-traces', 'TraceTelemetry', 'Production', 'Internal', 'Confidential', 0, 0, 10, FALSE, FALSE, TRUE, FALSE, TRUE, $6, NULL),
-        ($3, 1, $5, 'otel-logs', 'otel-logs', 'LogTelemetry', 'Production', 'Internal', 'Confidential', 0, 0, 10, FALSE, FALSE, TRUE, FALSE, TRUE, $6, NULL),
-        ($4, 1, $5, 's3-prod', 's3-prod', 'AwsS3', 'Production', 'Public', 'Restricted', 0, 1, 90, FALSE, FALSE, TRUE, FALSE, TRUE, NULL, $7)"#)
-        .bind(pg_store).bind(trace_store).bind(log_store).bind(cloud_store).bind(project_id).bind(service_id).bind(cloud_account_id)
-        .execute(&pool).await?;
-
-    let finding_pg = Uuid::new_v4();
-    let finding_trace_email = Uuid::new_v4();
-    let finding_log_secret = Uuid::new_v4();
-    let finding_peer = Uuid::new_v4();
-    let extra_types = [
-        ("credit_card", "span.attribute.cc"),
-        ("ssn", "span.attribute.ssn"),
-        ("phone", "span.attribute.phone"),
-        ("ip_address", "span.attribute.ip"),
-        ("postal_code", "span.attribute.zip"),
-        ("geo_coord", "span.attribute.lat"),
-        ("custom_blob", "span.attribute.blob"),
-    ];
-    sqlx::query(r#"INSERT INTO "DataStoreFinding" ("_id", "version", "projectId", "dataStoreId", "findingKey", "dataTypeId", "dataTypeName", "location", "confidence", "distinctValues", "matchCount", "matchPercent", "testValueCount", "valueCount", "isAiSuggested", "isConfirmed", "isConfirmedByAi", "isFoundByModel", "isFoundByName", "isFreeText", "isNameHinted", "isScrubbed", "isSuppressed") VALUES
-        ($1, 1, $5, $6, 'fk-pg', 'email', 'Email', 'users.email', 'High', 10, 10, 100, 0, 10, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE),
-        ($2, 1, $5, $7, 'fk-tr', 'email', 'Email', 'span.attribute.user_email', 'High', 10, 10, 100, 0, 10, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE),
-        ($3, 1, $5, $8, 'fk-lg', 'api_secret', 'API Secret', 'log.attribute.token', 'High', 5, 5, 100, 0, 5, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE),
-        ($4, 1, $5, $8, 'fk-peer', 'api_secret', 'API Secret', 'log.attribute.token', 'High', 5, 5, 100, 0, 5, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE)"#)
-        .bind(finding_pg).bind(finding_trace_email).bind(finding_log_secret).bind(finding_peer)
-        .bind(project_id).bind(pg_store).bind(trace_store).bind(log_store)
-        .execute(&pool).await?;
-    let mut extra_finding_ids = Vec::new();
-    for (idx, (dtype, loc)) in extra_types.iter().enumerate() {
-        let fid = Uuid::new_v4();
-        extra_finding_ids.push(fid);
-        sqlx::query(r#"INSERT INTO "DataStoreFinding" ("_id", "version", "projectId", "dataStoreId", "findingKey", "dataTypeId", "location", "confidence", "distinctValues", "matchCount", "matchPercent", "testValueCount", "valueCount", "isAiSuggested", "isConfirmed", "isConfirmedByAi", "isFoundByModel", "isFoundByName", "isFreeText", "isNameHinted", "isScrubbed", "isSuppressed") VALUES ($1, 1, $2, $3, $4, $5, $6, 'High', 1, 1, 100, 0, 1, FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE)"#)
-            .bind(fid).bind(project_id).bind(trace_store).bind(format!("fk-ex-{idx}")).bind(*dtype).bind(*loc)
-            .execute(&pool).await?;
-    }
-
-    let issue_id = Uuid::new_v4();
-    let prop_approve = Uuid::new_v4();
-    let prop_add_type = Uuid::new_v4();
-    let prop_done = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId", "checkId", "issueKey", "title", "severity", "status", "riskScore", "reopenCount", "isOwnerNotified") VALUES ($1, 1, $2, $3, 's3-public', 'ik-1', 'Bucket is public', 'Critical', 'Open', 90, 0, FALSE)"#)
-        .bind(issue_id).bind(project_id).bind(cloud_store).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "DataSecurityAiProposal" ("_id", "version", "projectId", "autonomy", "kind", "planFingerprint", "planKey", "riskScore", "safety", "status", "title", "work") VALUES
-        ($1, 1, $4, 'AskFirst', 'BlockPublic', 'fp-123', 'pk-1', 80, 'Safe', 'Proposed', 'Block public S3', 'Block public access'),
-        ($2, 1, $4, 'AskFirst', 'AddDataType', 'fp-type', 'pk-2', 50, 'Safe', 'Proposed', 'Add custom ID', 'New data type'),
-        ($3, 1, $4, 'AskFirst', 'BlockPublic', 'fp-done', 'pk-3', 50, 'Safe', 'Approved', 'Already done', 'Done')"#)
-        .bind(prop_approve).bind(prop_add_type).bind(prop_done).bind(project_id)
-        .execute(&pool).await?;
-
     let pg_service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
-    let code_tasks = seed_ready_code_tasks(&pool, &pg_service, project_id).await?;
-    let responder = Arc::new(MockDataStoreResponder {
-        seen: Mutex::new(Vec::new()),
-    });
     let exec = PgClickHouseToolExecutor::new(
         pool.clone(),
         None,
@@ -427,12 +222,8 @@ async fn toolbox_data_security_writes_full_lifecycle_live_pg() -> TestResult {
             shared_report_of: None,
         },
     )
-    .with_record_writer(pg_service.clone(), owner_props(project_id, user_id))
-    .with_data_store_responder(responder.clone())
-    .with_data_security_proposal_backend(Arc::new(MockDataSecurityProposalBackend))
-    .with_code_tasks(code_tasks);
+    .with_record_writer(pg_service, owner_props(project_id, user_id));
 
-    // 1. run_security_playbook
     assert!(
         !run_tool(&exec, "run_security_playbook", json!({}))
             .await
@@ -469,413 +260,6 @@ async fn toolbox_data_security_writes_full_lifecycle_live_pg() -> TestResult {
         r.text
     );
 
-    // 2. scrub_data_security_finding
-    let r = run_tool(
-        &exec,
-        "scrub_data_security_finding",
-        json!({ "dataStoreFindingId": finding_pg }),
-    )
-    .await;
-    assert!(
-        !r.success
-            && r.error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("only apply to telemetry")
-    );
-    let r = run_tool(
-        &exec,
-        "scrub_data_security_finding",
-        json!({ "dataStoreFindingId": finding_trace_email }),
-    )
-    .await;
-    assert!(
-        r.success && r.text.contains("TraceScrubRule") && r.text.contains("email"),
-        "trace scrub: {:?}",
-        r.error_message
-    );
-    let r = run_tool(
-        &exec,
-        "scrub_data_security_finding",
-        json!({ "dataStoreFindingId": finding_log_secret }),
-    )
-    .await;
-    assert!(
-        r.success && r.text.contains("LogScrubRule") && r.text.contains("sensitiveKeys"),
-        "log scrub: {:?}",
-        r.error_message
-    );
-    for fid in extra_finding_ids {
-        let r = run_tool(
-            &exec,
-            "scrub_data_security_finding",
-            json!({ "dataStoreFindingId": fid }),
-        )
-        .await;
-        assert!(r.success, "extra scrub failed: {:?}", r.error_message);
-    }
-
-    // 3. judge_data_security_finding
-    assert!(
-        !run_tool(
-            &exec,
-            "judge_data_security_finding",
-            json!({ "dataStoreFindingId": finding_log_secret, "decision": "bogus" })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "judge_data_security_finding",
-            json!({ "dataStoreFindingId": finding_log_secret, "decision": "not-sensitive" })
-        )
-        .await
-        .success
-    );
-    let r = run_tool(&exec, "judge_data_security_finding", json!({ "dataStoreFindingId": finding_log_secret, "decision": "confirm", "alsoSimilar": true })).await;
-    assert!(
-        r.success && r.text.contains("\"similarUpdated\":1"),
-        "judge confirm: {:?}",
-        r.error_message
-    );
-    let r = run_tool(&exec, "judge_data_security_finding", json!({ "dataStoreFindingId": finding_log_secret, "decision": "not-sensitive", "reason": "Synthetic test key", "alsoSimilar": true })).await;
-    assert!(r.success, "judge suppress: {:?}", r.error_message);
-
-    // 4. change_data_security_issue
-    assert!(!run_tool(&exec, "change_data_security_issue", json!({ "dataSecurityIssueId": issue_id, "change": "accept-risk", "acceptedUntil": "2020-01-01" })).await.success);
-    assert!(!run_tool(&exec, "change_data_security_issue", json!({ "dataSecurityIssueId": issue_id, "change": "accept-risk", "acceptedUntil": "2099-01-01" })).await.success);
-    assert!(!run_tool(&exec, "change_data_security_issue", json!({ "dataSecurityIssueId": issue_id, "change": "accept-risk", "acceptedUntil": "not-a-date" })).await.success);
-    let future_date = (Utc::now() + ChronoDuration::days(30))
-        .format("%Y-%m-%d")
-        .to_string();
-    assert!(run_tool(&exec, "change_data_security_issue", json!({ "dataSecurityIssueId": issue_id, "change": "accept-risk", "acceptedUntil": future_date, "reason": "Planned migration" })).await.success);
-    let future_iso = (Utc::now() + ChronoDuration::days(15)).to_rfc3339();
-    assert!(run_tool(&exec, "change_data_security_issue", json!({ "dataSecurityIssueId": issue_id, "change": "accept-risk", "acceptedUntil": future_iso })).await.success);
-    assert!(
-        run_tool(
-            &exec,
-            "change_data_security_issue",
-            json!({ "dataSecurityIssueId": issue_id, "change": "accept-risk" })
-        )
-        .await
-        .success
-    );
-    assert!(run_tool(&exec, "change_data_security_issue", json!({ "dataSecurityIssueId": issue_id, "change": "not-an-issue", "reason": "Public docs bucket" })).await.success);
-    assert!(
-        run_tool(
-            &exec,
-            "change_data_security_issue",
-            json!({ "dataSecurityIssueId": issue_id, "change": "reopen" })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "change_data_security_issue",
-            json!({ "dataSecurityIssueId": issue_id, "change": "assign" })
-        )
-        .await
-        .success
-    );
-    assert!(!run_tool(&exec, "change_data_security_issue", json!({ "dataSecurityIssueId": issue_id, "change": "assign", "assignee": "nobody@example.com" })).await.success);
-    assert!(run_tool(&exec, "change_data_security_issue", json!({ "dataSecurityIssueId": issue_id, "change": "assign", "assignee": "alice@example.com" })).await.success);
-    assert!(
-        run_tool(
-            &exec,
-            "change_data_security_issue",
-            json!({ "dataSecurityIssueId": issue_id, "change": "assign", "assignee": "Platform" })
-        )
-        .await
-        .success
-    );
-    assert!(
-        run_tool(
-            &exec,
-            "change_data_security_issue",
-            json!({ "dataSecurityIssueId": issue_id, "change": "unassign" })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "change_data_security_issue",
-            json!({ "dataSecurityIssueId": issue_id, "change": "invalid-op" })
-        )
-        .await
-        .success
-    );
-
-    // 5. set_data_store_owners
-    assert!(
-        !run_tool(
-            &exec,
-            "set_data_store_owners",
-            json!({ "dataStoreId": cloud_store })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "set_data_store_owners",
-            json!({ "dataStoreId": cloud_store, "add": ["Ghost User"] })
-        )
-        .await
-        .success
-    );
-    let r = run_tool(
-        &exec,
-        "set_data_store_owners",
-        json!({ "dataStoreId": cloud_store, "add": ["Alice Admin", "Platform", "Ghost"] }),
-    )
-    .await;
-    assert!(
-        r.success
-            && r.text.contains("Alice Admin")
-            && r.text.contains("Platform")
-            && r.text.contains("Ghost"),
-        "owners add: {:?}",
-        r.error_message
-    );
-    let r = run_tool(
-        &exec,
-        "set_data_store_owners",
-        json!({ "dataStoreId": cloud_store, "remove": [user_id.to_string(), team_id.to_string()] }),
-    )
-    .await;
-    assert!(r.success, "owners remove: {:?}", r.error_message);
-
-    // 6. save_data_security_rule
-    assert!(
-        !run_tool(
-            &exec,
-            "save_data_security_rule",
-            json!({ "kind": "residency", "name": "Bad" })
-        )
-        .await
-        .success
-    );
-    assert!(
-        run_tool(
-            &exec,
-            "save_data_security_rule",
-            json!({
-                "kind": "residency",
-                "name": "EU PII Residency",
-                "description": "Keep PII in EU",
-                "allowedRegions": ["eu-west-1"],
-                "dataCategories": ["Personal"],
-                "subjectCountries": ["EU"]
-            })
-        )
-        .await
-        .success
-    );
-    assert!(!run_tool(&exec, "save_data_security_rule", json!({ "kind": "owner", "name": "Bad Re", "nameRegexPattern": "[unclosed", "owners": ["Platform"] })).await.success);
-    assert!(
-        !run_tool(
-            &exec,
-            "save_data_security_rule",
-            json!({ "kind": "owner", "name": "No Owners", "owners": ["Ghost"] })
-        )
-        .await
-        .success
-    );
-    assert!(
-        run_tool(
-            &exec,
-            "save_data_security_rule",
-            json!({
-                "kind": "owner",
-                "name": "Platform Owner Rule",
-                "nameRegexPattern": "^s3-",
-                "descriptionRegexPattern": "prod",
-                "cloudTagPattern": "env=prod",
-                "matchLabels": ["Sensitive"],
-                "owners": ["Alice Admin", "Platform"]
-            })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "save_data_security_rule",
-            json!({ "kind": "label", "name": "No Labels", "labelsToAdd": ["MissingLabel"] })
-        )
-        .await
-        .success
-    );
-    assert!(
-        run_tool(
-            &exec,
-            "save_data_security_rule",
-            json!({
-                "kind": "label",
-                "name": "Tag Sensitive",
-                "nameRegexPattern": "^s3-",
-                "descriptionRegexPattern": "prod",
-                "cloudTagPattern": "env=prod",
-                "matchLabels": ["Sensitive"],
-                "labelsToAdd": ["Sensitive"]
-            })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "save_data_security_rule",
-            json!({ "kind": "other", "name": "Invalid" })
-        )
-        .await
-        .success
-    );
-
-    // 7. respond_on_data_store
-    assert!(
-        !run_tool(
-            &exec,
-            "respond_on_data_store",
-            json!({ "dataStoreId": cloud_store, "action": "delete-everything" })
-        )
-        .await
-        .success
-    );
-    let r = run_tool(
-        &exec,
-        "respond_on_data_store",
-        json!({ "dataStoreId": pg_store, "action": "block-public-access" }),
-    )
-    .await;
-    assert!(
-        !r.success
-            && r.error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("no connected cloud account")
-    );
-
-    let unwired_exec = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        None,
-        ToolCallerContext {
-            project_id,
-            user_id: Some(user_id),
-            ai_run_id: None,
-            allow_mutations: true,
-            shared_report_of: None,
-        },
-    )
-    .with_record_writer(pg_service.clone(), owner_props(project_id, user_id));
-    let r = run_tool(
-        &unwired_exec,
-        "respond_on_data_store",
-        json!({ "dataStoreId": cloud_store, "action": "block-public-access" }),
-    )
-    .await;
-    assert!(
-        !r.success
-            && r.error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("no cloud response backend")
-    );
-
-    let r = run_tool(&exec, "respond_on_data_store", json!({ "dataStoreId": cloud_store, "action": "block_public_access", "dataSecurityIssueId": issue_id })).await;
-    assert!(
-        r.success && r.text.contains("Applied block-public-access"),
-        "respond: {:?}",
-        r.error_message
-    );
-    assert_eq!(responder.seen.lock().map(|g| g.len()).unwrap_or(0), 1);
-
-    // 8. fix_data_security_issue_with_ai
-    let r1 = run_tool(
-        &exec,
-        "fix_data_security_issue_with_ai",
-        json!({ "dataSecurityIssueId": issue_id }),
-    )
-    .await;
-    assert!(
-        r1.success && r1.text.contains("\"status\":\"Queued\""),
-        "ai fix 1: {:?}",
-        r1.error_message
-    );
-    let r2 = run_tool(
-        &exec,
-        "fix_data_security_issue_with_ai",
-        json!({ "dataSecurityIssueId": issue_id }),
-    )
-    .await;
-    assert!(
-        r2.success && r2.text.contains("\"status\":\"AlreadyQueued\""),
-        "ai fix 2: {:?}",
-        r2.error_message
-    );
-
-    // 9. decide_data_security_proposal
-    assert!(
-        !run_tool(
-            &exec,
-            "decide_data_security_proposal",
-            json!({ "dataSecurityAiProposalId": prop_approve, "decision": "maybe" })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "decide_data_security_proposal",
-            json!({ "dataSecurityAiProposalId": prop_done, "decision": "approve" })
-        )
-        .await
-        .success
-    );
-    let r = run_tool(
-        &exec,
-        "decide_data_security_proposal",
-        json!({ "dataSecurityAiProposalId": prop_add_type, "decision": "approve" }),
-    )
-    .await;
-    assert!(
-        !r.success
-            && r.error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("Data Types")
-    );
-    let r = run_tool(
-        &exec,
-        "decide_data_security_proposal",
-        json!({ "dataSecurityAiProposalId": prop_add_type, "decision": "dismiss" }),
-    )
-    .await;
-    assert!(r.success, "dismiss AddDataType: {:?}", r.error_message);
-    let r = run_tool(&exec, "decide_data_security_proposal", json!({ "dataSecurityAiProposalId": prop_approve, "decision": "approve", "expectedPlanFingerprint": "wrong-fp" })).await;
-    assert!(
-        !r.success
-            && r.error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("changed since it was shown")
-    );
-    let r = run_tool(&exec, "decide_data_security_proposal", json!({ "dataSecurityAiProposalId": prop_approve, "decision": "approve", "expectedPlanFingerprint": "fp-123" })).await;
-    assert!(
-        r.success && r.text.contains("\"status\":\"Applied\""),
-        "approve proposal: {:?}",
-        r.error_message
-    );
     Ok(())
 }
 
@@ -1187,63 +571,7 @@ async fn toolbox_data_obs_rules_docs_and_rollback_code_workflow_live_pg_ch() -> 
     .await;
     assert!(ovr.success && ovr.text.contains("stg_orders is late"));
 
-    // B. draft_data_security_rule
-    assert!(
-        !run_tool(&exec, "draft_data_security_rule", json!({}))
-            .await
-            .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "draft_data_security_rule",
-            json!({ "kind": "unknown" })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "draft_data_security_rule",
-            json!({ "kind": "owner", "descriptionRegexPattern": "[bad" })
-        )
-        .await
-        .success
-    );
-    let d1 = run_tool(
-        &exec,
-        "draft_data_security_rule",
-        json!({ "sentence": "Customer health and payment data in Europe must stay in Europe" }),
-    )
-    .await;
-    assert!(
-        d1.success && d1.text.contains("\"breakingCount\":1"),
-        "d1={}",
-        d1.text
-    );
-    let d2 = run_tool(&exec, "draft_data_security_rule", json!({ "sentence": "Keep data in the United States", "kind": "residency", "allowedRegions": ["eu-*"] })).await;
-    assert!(d2.success);
-    let d3 = run_tool(
-        &exec,
-        "draft_data_security_rule",
-        json!({ "sentence": "Stores starting with prod_ are owned by DataEng" }),
-    )
-    .await;
-    assert!(d3.success && d3.text.contains("DataEng"));
-    let d4 = run_tool(&exec, "draft_data_security_rule", json!({ "sentence": "Stores matching ^prod_ owned by 'bob@example.com' and 'GhostOwner'", "kind": "owner" })).await;
-    assert!(d4.success && d4.text.contains("Bob Ops") && d4.text.contains("GhostOwner"));
-    let d5 = run_tool(&exec, "draft_data_security_rule", json!({ "sentence": "Tag stores with PII", "cloudTagPattern": "env", "descriptionRegexPattern": "prod", "matchLabels": ["PII", "MissingLabel"] })).await;
-    assert!(d5.success && d5.text.contains("PII") && d5.text.contains("MissingLabel"));
-    let d6 = run_tool(
-        &exec,
-        "draft_data_security_rule",
-        json!({ "sentence": "Add label 'PII' to billing stores" }),
-    )
-    .await;
-    assert!(d6.success && d6.text.contains("Label rule"));
-
-    // C. search_docs, read_docs, find_dashboard_page
+    // B. search_docs, read_docs, find_dashboard_page
     let sd_unwired = run_tool(&exec, "search_docs", json!({ "query": "monitor" })).await;
     assert!(sd_unwired.success && sd_unwired.text == DOCS_UNAVAILABLE_MESSAGE);
     let rd_unwired = run_tool(
@@ -2265,218 +1593,5 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         "query_feature_flag_impact failed: {:?}",
         ff_res.error_message
     );
-    Ok(())
-}
-
-/// Regression for #16408: `fix_data_security_issue_with_ai` emits valid Runner-claimable
-/// `CodeFixTaskType` values (`CodeRequest` / `FixSensitiveDataInTelemetry` — never the
-/// unclaimable `"DataSecurityIssue"`), populates `taskContext`, respects `enableAi`, and
-/// produces runs claimable by `PgAiPipelinesStore::claim_next_code_fix_run`.
-#[tokio::test]
-async fn fix_data_security_issue_with_ai_emits_claimable_task_types_and_context() -> TestResult {
-    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Project" (version, name, slug, "useGlobalRunners")
-           VALUES (1, 'DS Fix 16408', $1, TRUE) RETURNING "_id""#,
-    )
-    .bind(format!("ds-fix-16408-{}", Uuid::new_v4().simple()))
-    .fetch_one(&pool)
-    .await?;
-    let user_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "User" (version, email, slug, "isEmailVerified")
-           VALUES (1, $1, $2, TRUE) RETURNING "_id""#,
-    )
-    .bind(format!("ds-fix-{}@example.com", Uuid::new_v4().simple()))
-    .bind(format!("ds-fix-user-{}", Uuid::new_v4().simple()))
-    .fetch_one(&pool)
-    .await?;
-
-    let repo_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug, "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName", "gitHubAppInstallationId")
-           VALUES (1, $1, 'app', 'app', 'GitHub', 'acme', 'app', 'main', 'inst-1') RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-
-    let svc_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Service" (version, "projectId", name, slug)
-           VALUES (1, $1, 'checkout-api', 'checkout-api') RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-
-    let cloud_store: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "DataStore" (version, "projectId", name, kind, "storeKey", environment, exposure, sensitivity, "findingCount", "openIssueCount", "riskScore", "isAiData", "isArchived", "isContentScanEnabled", "isPublicByDesign", "isTableHealthEnabled")
-           VALUES (1, $1, 'prod-s3', 'Amazon S3', 'aws:s3:prod-s3', 'Production', 'Public', 'Restricted', 0, 1, 90, FALSE, FALSE, TRUE, FALSE, TRUE) RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-
-    let logs_store: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "DataStore" (version, "projectId", name, kind, "storeKey", "serviceId", environment, exposure, sensitivity, "findingCount", "openIssueCount", "riskScore", "isAiData", "isArchived", "isContentScanEnabled", "isPublicByDesign", "isTableHealthEnabled")
-           VALUES (1, $1, 'checkout logs', 'Logs', $2, $3, 'Production', 'Internal', 'Confidential', 1, 1, 80, FALSE, FALSE, TRUE, FALSE, TRUE) RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .bind(format!("telemetry:logs:{svc_id}"))
-    .bind(svc_id)
-    .fetch_one(&pool)
-    .await?;
-
-    let infra_issue: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "DataSecurityIssue" (version, "projectId", "dataStoreId", "issueKey", "checkId", title, evidence, severity, status)
-           VALUES (1, $1, $2, 'k-infra', 'public-bucket', 'S3 bucket is public', 'ACL grants AllUsers', 'High', 'Open') RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .bind(cloud_store)
-    .fetch_one(&pool)
-    .await?;
-
-    let telemetry_issue: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "DataSecurityIssue" (version, "projectId", "dataStoreId", "issueKey", "checkId", title, evidence, severity, status)
-           VALUES (1, $1, $2, 'k-tel', 'sensitive-data-in-telemetry', 'SSN logged in checkout-api', 'log.body matched ssn', 'Critical', 'Open') RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .bind(logs_store)
-    .fetch_one(&pool)
-    .await?;
-
-    let pg_service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
-    let code_tasks = seed_ready_code_tasks(&pool, &pg_service, project_id).await?;
-    let exec = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        None,
-        ToolCallerContext {
-            project_id,
-            user_id: Some(user_id),
-            ai_run_id: None,
-            allow_mutations: true,
-            shared_report_of: None,
-        },
-    )
-    .with_record_writer(pg_service, owner_props(project_id, user_id))
-    .with_code_tasks(code_tasks);
-
-    let pipelines = PgAiPipelinesStore::new(pool.clone());
-    let runner_task_types: Vec<String> =
-        ou_code_host::task_type::CodeFixTaskType::runner_task_types()
-            .into_iter()
-            .map(|t| t.as_str().to_string())
-            .collect();
-    let claimer = CodeFixClaimer {
-        kind: CodeWorkerKind::GlobalRunner,
-        worker_id: Some(Uuid::new_v4().to_string()),
-        project_id: Some(project_id.to_string()),
-        claimable_task_types: runner_task_types,
-        keeps_connection_repositories_off: false,
-        pushes_with_run_tokens: false,
-    };
-
-    // 1. Standard Data Security issue -> CodeRequest with request.message, claimable by Runner.
-    let res1 = run_tool(
-        &exec,
-        "fix_data_security_issue_with_ai",
-        json!({ "dataSecurityIssueId": infra_issue, "codeRepositoryId": repo_id }),
-    )
-    .await;
-    assert!(res1.success, "infra fix failed: {:?}", res1.error_message);
-    let out1: Value = serde_json::from_str(&res1.text)?;
-    let run1_id = out1["runId"].as_str().ok_or("missing runId")?;
-    assert_eq!(out1["codeFixTaskType"], json!("CodeRequest"));
-
-    let (tt1, ctx1): (String, Value) = sqlx::query_as(
-        r#"SELECT "codeFixTaskType", "taskContext" FROM "AIRun" WHERE "_id" = $1::uuid"#,
-    )
-    .bind(run1_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(ou_code_host::task_type::CodeFixTaskType::is_valid_task_type(&tt1));
-    assert_eq!(
-        ou_code_host::task_type::CodeFixTaskType::from_database_value(Some(&tt1)),
-        ou_code_host::task_type::CodeFixTaskType::CodeRequest
-    );
-    assert!(
-        ctx1["request"]["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("S3 bucket is public"),
-        "expected request.message in taskContext: {ctx1}"
-    );
-    let claimed1 = pipelines
-        .claim_next_code_fix_run(&claimer)
-        .await?
-        .ok_or("Runner must be able to claim CodeRequest run")?;
-    assert_eq!(claimed1.id, run1_id);
-
-    // 2. Telemetry leak issue -> FixSensitiveDataInTelemetry with telemetryLeakFix context, claimable by Runner.
-    let res2 = run_tool(
-        &exec,
-        "fix_data_security_issue_with_ai",
-        json!({ "dataSecurityIssueId": telemetry_issue, "codeRepositoryId": repo_id }),
-    )
-    .await;
-    assert!(
-        res2.success,
-        "telemetry fix failed: {:?}",
-        res2.error_message
-    );
-    let out2: Value = serde_json::from_str(&res2.text)?;
-    let run2_id = out2["runId"].as_str().ok_or("missing runId")?;
-    assert_eq!(
-        out2["codeFixTaskType"],
-        json!("FixSensitiveDataInTelemetry")
-    );
-
-    let (tt2, ctx2): (String, Value) = sqlx::query_as(
-        r#"SELECT "codeFixTaskType", "taskContext" FROM "AIRun" WHERE "_id" = $1::uuid"#,
-    )
-    .bind(run2_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(ou_code_host::task_type::CodeFixTaskType::is_valid_task_type(&tt2));
-    assert_eq!(
-        ou_code_host::task_type::CodeFixTaskType::from_database_value(Some(&tt2)),
-        ou_code_host::task_type::CodeFixTaskType::FixSensitiveDataInTelemetry
-    );
-    assert_eq!(
-        ctx2["telemetryLeakFix"]["serviceId"],
-        json!(svc_id.to_string())
-    );
-    assert_eq!(ctx2["telemetryLeakFix"]["ownerKind"], json!("Service"));
-    let claimed2 = pipelines
-        .claim_next_code_fix_run(&claimer)
-        .await?
-        .ok_or("Runner must be able to claim FixSensitiveDataInTelemetry run")?;
-    assert_eq!(claimed2.id, run2_id);
-
-    // 3. Disabled AI on project -> refuses cleanly without queueing a run.
-    let disabled_issue: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "DataSecurityIssue" (version, "projectId", "dataStoreId", "issueKey", "checkId", title, severity, status)
-           VALUES (1, $1, $2, 'k-disabled', 'public-bucket', 'Disabled AI check', 'Medium', 'Open') RETURNING "_id""#,
-    )
-    .bind(project_id)
-    .bind(cloud_store)
-    .fetch_one(&pool)
-    .await?;
-    sqlx::query(r#"UPDATE "Project" SET "enableAi" = FALSE WHERE "_id" = $1"#)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-    let res3 = run_tool(
-        &exec,
-        "fix_data_security_issue_with_ai",
-        json!({ "dataSecurityIssueId": disabled_issue, "codeRepositoryId": repo_id }),
-    )
-    .await;
-    assert!(
-        !res3.success,
-        "disabled AI project must refuse fix_data_security_issue_with_ai"
-    );
-
     Ok(())
 }
