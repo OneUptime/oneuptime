@@ -30,6 +30,7 @@ import {
   OpenStackLifecycleRecentRow,
   OpenStackLifecycleRegionView,
   OpenStackLifecycleStepRow,
+  canOpenStackApiChecksUseCloudCredential,
   getOpenStackLifecycleRegionViews,
 } from "./OpenStackChecksView";
 
@@ -289,6 +290,20 @@ const OpenStackLifecycleCheckCard: FunctionComponent<ComponentProps> = (
 
   const isOn: boolean = props.check?.isLifecycleCheckEnabled === true;
   const isSweeping: boolean = !isOn && props.check?.isSweepPending === true;
+  // The API checks have no credential but this check's, so it is kept for them.
+  const isCredentialKept: boolean =
+    props.check?.isApiCheckEnabled === true &&
+    !canOpenStackApiChecksUseCloudCredential({
+      cloud: props.cloud,
+      check: props.check,
+    });
+  // Its project was verified with the credential that is saved, and the API checks still use it.
+  const isCredentialLeft: boolean =
+    !isOn &&
+    !isSweeping &&
+    props.check?.isApiCheckEnabled === true &&
+    props.check.isCredentialSet === true &&
+    Boolean(props.check.pinnedLifecycleProjectId);
 
   const save: (data: JSONObject, after: () => void) => void = (
     data: JSONObject,
@@ -402,7 +417,21 @@ const OpenStackLifecycleCheckCard: FunctionComponent<ComponentProps> = (
             <OpenStackPartNotice
               testId="openstack-lifecycle-sweeping"
               tone="neutral"
-              text="It is off. A probe is clearing up anything named for this check, and the credential saved for it is deleted once nothing is left."
+              text={
+                isCredentialKept
+                  ? "It is off. A probe is clearing up anything named for this check. The API checks keep the credential saved for it. Once nothing is left, enter another one for them before you delete the project in OpenStack."
+                  : "It is off. A probe is clearing up anything named for this check, and the credential saved for it is deleted once nothing is left."
+              }
+            />
+          ) : (
+            <></>
+          )}
+
+          {isCredentialLeft ? (
+            <OpenStackPartNotice
+              testId="openstack-lifecycle-credential-left"
+              tone="warning"
+              text="The API checks still sign in with the credential saved for this check. Enter another one for them before you delete the project in OpenStack."
             />
           ) : (
             <></>
@@ -505,7 +534,11 @@ const OpenStackLifecycleCheckCard: FunctionComponent<ComponentProps> = (
       {isConfirmingOff ? (
         <ConfirmModal
           title="Turn Off the Lifecycle Check"
-          description="No more runs start. A probe clears up anything named for this check, then its credential and OSProfiler key are deleted. API checks stay on."
+          description={
+            isCredentialKept
+              ? "No more runs start. API checks stay on and keep this check's credential: enter another one for them before you delete the project in OpenStack."
+              : "No more runs start. A probe clears up anything named for this check, then its credential and OSProfiler key are deleted. API checks stay on."
+          }
           submitButtonText="Turn Off the Lifecycle Check"
           submitButtonType={ButtonStyleType.DANGER}
           isLoading={isSaving}

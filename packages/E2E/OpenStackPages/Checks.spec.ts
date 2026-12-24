@@ -319,7 +319,7 @@ test.describe("with the checks on", () => {
 
     await expect(page.getByRole("dialog")).toContainText("Turn Off");
     await expect(page.getByRole("dialog")).toContainText(
-      "clears up anything named for this check",
+      "No more runs start. API checks stay on and keep this check's credential",
     );
   });
 });

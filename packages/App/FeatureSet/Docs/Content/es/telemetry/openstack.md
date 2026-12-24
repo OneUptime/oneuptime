@@ -1536,7 +1536,11 @@ Guarda tu clave de [OSProfiler](#trazar-solicitudes-a-través-del-plano-de-contr
 
 #### Desactivarla
 
-Desactiva la comprobación y no empieza ninguna ejecución más. Hasta que no quede nada con su nombre, la sonda sigue ejecutando solo el janitor, y por eso se conserva la credencial tanto tiempo. Después OneUptime olvida la credencial y la clave, y puedes borrar el proyecto. Borrar la nube en OneUptime las olvida de inmediato y no limpia nada, así que desactiva primero la comprobación y espera a que la página deje de decir que está limpiando. Si la credencial desaparece antes, busca lo que queda por su nombre:
+Desactiva la comprobación y no empieza ninguna ejecución más. Hasta que no quede nada con su nombre, la sonda sigue ejecutando solo el janitor, y por eso se conserva la credencial tanto tiempo. Después OneUptime olvida la credencial y la clave, y puedes borrar el proyecto.
+
+Las comprobaciones de API siguen activas, con la credencial con la que una sonda recopila la nube. Una nube que recopila el agente no tiene ninguna en una sonda, y las comprobaciones que van a una dirección propia o pasan por una sonda propia no pueden usarla, así que estas conservan la credencial de la comprobación del ciclo de vida, y la página lo dice. Cuando deje de decir que está limpiando, elige **Editar** en **Comprobaciones de API** e introduce otra credencial para ellas. Borra el proyecto después de eso, o **Token Issue Failing** se abre en cada región.
+
+Borrar la nube en OneUptime olvida la credencial y la clave de inmediato y no limpia nada, así que desactiva primero la comprobación y espera a que la página deje de decir que está limpiando. Si la credencial desaparece antes, busca lo que queda por su nombre:
 
 ```bash
 openstack server list --name '^oneuptime-check-'

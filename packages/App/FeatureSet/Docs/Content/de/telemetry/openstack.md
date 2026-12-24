@@ -1536,7 +1536,11 @@ Speichern Sie Ihren [OSProfiler](#anfragen-durch-die-steuerungsebene-nachverfolg
 
 #### Ausschalten
 
-Schalten Sie die Prüfung aus, und es beginnen keine Läufe mehr. Bis nichts, was nach ihr benannt ist, übrig ist, führt die Sonde den Janitor allein weiter aus, weshalb die Credential so lange behalten wird. Dann vergisst OneUptime die Credential und den Schlüssel, und Sie können das Projekt löschen. Das Löschen der Cloud in OneUptime vergisst sie sofort und räumt nichts auf, schalten Sie die Prüfung also zuerst aus und warten Sie, bis die Seite nicht mehr sagt, dass sie aufräumt. Ist die Credential zuerst weg, finden Sie, was übrig ist, am Namen:
+Schalten Sie die Prüfung aus, und es beginnen keine Läufe mehr. Bis nichts, was nach ihr benannt ist, übrig ist, führt die Sonde den Janitor allein weiter aus, weshalb die Credential so lange behalten wird. Dann vergisst OneUptime die Credential und den Schlüssel, und Sie können das Projekt löschen.
+
+Die API-Prüfungen bleiben an, mit der Credential, mit der eine Sonde die Cloud erfasst. Eine Cloud, die der Agent erfasst, hat keine auf einer Sonde, und Prüfungen, die an eine eigene Adresse oder durch eine eigene Sonde gehen, können sie nicht verwenden. Diese behalten daher die Credential der Lebenszyklusprüfung, und die Seite sagt das. Sobald sie nicht mehr sagt, dass sie aufräumt, wählen Sie **Bearbeiten** bei **API-Prüfungen** und geben eine andere Credential für sie ein. Löschen Sie das Projekt erst danach, sonst öffnet sich **Token Issue Failing** für jede Region.
+
+Das Löschen der Cloud in OneUptime vergisst die Credential und den Schlüssel sofort und räumt nichts auf, schalten Sie die Prüfung also zuerst aus und warten Sie, bis die Seite nicht mehr sagt, dass sie aufräumt. Ist die Credential zuerst weg, finden Sie, was übrig ist, am Namen:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
