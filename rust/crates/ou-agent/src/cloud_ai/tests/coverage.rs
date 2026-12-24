@@ -94,6 +94,7 @@ fn runtime_fn(
             now_ms: Arc::new(|| 1_440_938_160_000),
             sleep: Arc::new(|_| Box::pin(async {})),
             user_agent: "oneuptime-resource-ai-agent/test".to_string(),
+            stop: StopRequest::never(),
         },
         sent,
     )
@@ -2825,6 +2826,7 @@ async fn cloud_credential_providers_and_api_error_helpers() -> TestResult {
         &mk_cfg(AiResourceType::AwsAccount, AWS_ACCT, &bad_proxy_env),
         &bad_proxy_env,
         &mk_guarded(AiResourceType::AwsAccount, "cloud whoami")?,
+        StopRequest::never(),
     )
     .await;
     assert!(!res.success);

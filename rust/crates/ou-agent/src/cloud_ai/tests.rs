@@ -51,6 +51,7 @@ fn fake_cloud(
             now_ms: Arc::new(|| 1_440_938_160_000),
             sleep: Arc::new(|_| Box::pin(async {})),
             user_agent: "oneuptime-resource-ai-agent/test".to_string(),
+            stop: StopRequest::never(),
         },
     }
 }
@@ -1146,5 +1147,80 @@ async fn a_google_cloud_change_runs_as_the_write_account_and_follows_its_operati
     assert!(!sent
         .iter()
         .any(|request| request.method == http::CloudHttpMethod::Post));
+    Ok(())
+}
+
+/// Enable AI was turned off for the account while the agent read what its change would replace.
+#[tokio::test]
+async fn a_change_that_was_not_sent_yet_is_not_sent_once_oneuptime_wants_it_stopped() -> TestResult
+{
+    let env = writable_aws_env(&[]);
+    let stop = tokio::sync::watch::Sender::new(Some("AI is off for this account.".to_string()));
+    let count_of_changes = |cloud: &FakeCloud| {
+        let sent = targets_of(&cloud.sent.lock());
+        let is_change = |target: &&String| target.ends_with("UpdateService");
+        sent.iter().filter(is_change).count()
+    };
+    let cloud = fake_aws((200, "{}"));
+    let runtime = CloudRuntime {
+        stop: StopRequest::of(&stop),
+        ..cloud.runtime.clone()
+    };
+    let config = config(AiResourceType::AwsAccount, "123456789012", &env);
+    let change = format!("cloud scale-out {ECS_SERVICE} --count 4");
+    let change = guarded(AiResourceType::AwsAccount, &change)?;
+    let result = execute_with(&config, &env, &change, runtime.clone()).await;
+    assert!(!result.success);
+    assert_eq!((result.exit_code, result.stdout.as_str()), (-1, ""));
+    assert_eq!(
+        result.error.as_deref(),
+        Some("The change was not sent, so nothing was changed: AI is off for this account.")
+    );
+    assert_eq!(count_of_changes(&cloud), 0);
+
+    // A command that changes nothing goes on to its end.
+    let dry_run = format!("cloud dry-run scale-out {ECS_SERVICE} --count 4");
+    let dry_run = guarded(AiResourceType::AwsAccount, &dry_run)?;
+    let result = execute_with(&config, &env, &dry_run, runtime).await;
+    assert!(result.success, "{result:?}");
+    assert_eq!(count_of_changes(&cloud), 0);
+    Ok(())
+}
+
+/// The same, after the change was sent: it is Google Cloud's now, and the agent says so.
+#[tokio::test]
+async fn a_change_that_was_sent_is_told_as_sent_once_oneuptime_wants_it_stopped() -> TestResult {
+    let env = EnvSource::from_pairs([("ONEUPTIME_AI_ALLOW_WRITES", "true")]);
+    let running = "{\"name\":\"op-1\",\"status\":\"RUNNING\"}";
+    let cloud = fake_gcp(running, running);
+    let stop = Arc::new(tokio::sync::watch::Sender::new(None));
+    let (transport, asks) = (Arc::clone(&cloud.runtime.transport), Arc::clone(&stop));
+    let runtime = CloudRuntime {
+        stop: StopRequest::of(&stop),
+        transport: Arc::new(move |request: CloudHttpRequest| -> CloudTransportFuture {
+            if request.method == http::CloudHttpMethod::Post {
+                asks.send_replace(Some("AI is off for this project.".to_string()));
+            }
+            transport(request)
+        }),
+        ..cloud.runtime.clone()
+    };
+    let result = execute_with(
+        &config(AiResourceType::GoogleCloudProject, "prod-project", &env),
+        &env,
+        &guarded(
+            AiResourceType::GoogleCloudProject,
+            &format!("cloud stop-instance {GCP_VM}"),
+        )?,
+        runtime,
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    let still = "Google Cloud accepted the change and was still carrying it out when the agent stopped waiting (operation op-1, RUNNING).";
+    assert!(result.stdout.contains(still), "{}", result.stdout);
+    let sent = cloud.sent.lock();
+    assert!(!sent
+        .iter()
+        .any(|request| request.url.contains("/operations/")));
     Ok(())
 }

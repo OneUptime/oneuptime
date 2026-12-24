@@ -3,6 +3,7 @@
 //! its own (its own ECS task, Cloud Run service or client id).
 
 use super::*;
+use crate::ai_agent::jobs::StopRequest;
 use crate::cloud_ai::http::{
     CloudHttpRequest, CloudHttpResponse, CloudTransport, CloudTransportFuture,
 };
@@ -63,6 +64,7 @@ fn fake_cloud(
             now_ms: Arc::new(|| 1_440_938_160_000),
             sleep: Arc::new(|_| Box::pin(async {})),
             user_agent: "oneuptime-resource-ai-agent/test".to_string(),
+            stop: StopRequest::never(),
         },
     }
 }

@@ -2280,3 +2280,55 @@ async fn main_cli_edge_cases_logs_follow_validation_and_resource_ai_exec() -> Te
 
     Ok(())
 }
+
+/// A collector that does not stop when it is told to.
+#[derive(Debug)]
+struct StuckCollector;
+
+#[async_trait::async_trait]
+impl Collector for StuckCollector {
+    fn name(&self) -> &'static str {
+        "host-ai"
+    }
+
+    async fn run(&self, _ctx: CollectorContext, _stop: watch::Receiver<bool>) -> AgentResult<()> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ai_agent_has_ended_ten_seconds_after_it_was_told_to_stop(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = CollectorRegistry::new();
+    registry.register(CollectorKind::HostAi, Arc::new(StuckCollector));
+    let env = EnvSource::from_pairs([("ONEUPTIME_URL", "http://127.0.0.1:1")]);
+    let collectors = vec![CollectorKind::HostAi];
+    let runtime = AgentRuntimeConfig::from_env(collectors.clone(), &env)?;
+    let (stop, stopped) = watch::channel(false);
+    let telling = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let _ = stop.send(true);
+        // Whoever told it is still there.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    });
+    let started = tokio::time::Instant::now();
+    run_daemon(collectors, runtime, env, false, &registry, stopped).await?;
+    assert_eq!(started.elapsed().as_secs(), 69);
+    telling.abort();
+    Ok(())
+}
+
+#[test]
+fn only_agents_that_run_commands_have_a_limit_to_stop() {
+    let limit = |collectors: &[CollectorKind]| stop_limit(collectors).map(|limit| limit.as_secs());
+    assert_eq!(limit(&[CollectorKind::Host]), None);
+    assert_eq!(
+        limit(&[CollectorKind::Host, CollectorKind::ResourceAi]),
+        Some(9)
+    );
+    // A pod has more time than a container.
+    assert_eq!(
+        limit(&[CollectorKind::K8sAi, CollectorKind::K8sLogs]),
+        Some(26)
+    );
+}
