@@ -8,6 +8,9 @@
 //! the private user is written (`PublicMessageRateLimit.assertTeamMaySend`, #10179), and a status
 //! page emails one address once an hour at most (`InvitationEmailWindow`, #10259).
 //!
+//! What tells a status page's private user, at the address they had, that it was changed goes the
+//! same way (`PrivateUserEmailAddressChangedNotice`, #10156).
+//!
 //! The hooks run in the model hooks' crate, which sends no mail: they ask a
 //! [`PrivateUserInvitations`], which the app puts in the [`PrivateUserInvitationsRelay`] once it
 //! has its mail service and its counts. Until then, private users are written with their link
@@ -62,6 +65,43 @@ pub struct PrivateUserInvitation {
     pub token: String,
 }
 
+/// Where OneUptime's own write of an address names who it is for: a key of the update's
+/// `misc_data_props`, under which SCIM names the identity provider. Read on a root write only: a
+/// request's `miscDataProps` are its caller's to write.
+pub const EMAIL_ADDRESS_CHANGED_BY_KEY: &str = "emailAddressChangedBy";
+
+/// What a write names there when the organization's identity provider made the change.
+pub const EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER: &str = "IdentityProvider";
+
+/// Who changed the address of a status page's private user, as the email that tells of it names
+/// them: by role, never by name (`PrivateUserEmailAddressChangedBy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateUserAddressChanger {
+    /// The team that runs the status page.
+    StatusPageTeam,
+    /// The organization's identity provider, through SCIM.
+    IdentityProvider,
+    /// OneUptime itself: said without a role.
+    OneUptime,
+}
+
+/// A status page's private user whose address a write changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivateUserAddressChange {
+    /// The private user, by whom the log names a notice that is not sent: never by an address.
+    pub private_user_id: String,
+    /// The status page.
+    pub status_page_id: String,
+    /// The page's language, when it names one.
+    pub language: Option<String>,
+    /// The address they had: the one told.
+    pub previous_email: String,
+    /// The address they have now, of which the email shows a part.
+    pub new_email: String,
+    /// Who changed it.
+    pub changed_by: PrivateUserAddressChanger,
+}
+
 /// What counts and sends the private users' invitations (the app's: its mail service and the
 /// message counts).
 #[async_trait]
@@ -84,6 +124,10 @@ pub trait PrivateUserInvitations: Send + Sync {
     /// Sends the invitation, once the user is written with the link's hash. A failure is
     /// logged, and fails nothing: the user is written.
     async fn send(&self, invitation: PrivateUserInvitation);
+
+    /// Tells a private user, at the address they had, that it was changed, once it is. A failure
+    /// is logged, and fails nothing.
+    async fn tell_previous_address(&self, change: PrivateUserAddressChange);
 }
 
 /// Where the private users' hooks find the [`PrivateUserInvitations`]: empty until the app fills

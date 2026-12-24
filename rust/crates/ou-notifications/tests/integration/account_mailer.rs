@@ -20,6 +20,7 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::private_user_invitations::{
     InvitationDecision, PrivateUserInvitation, PrivateUserInvitations, PrivateUserResource,
 };
+use ou_db_pg::private_user_invitations::{PrivateUserAddressChange, PrivateUserAddressChanger};
 use ou_db_pg::{DbError, PgRow};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_log::EmailLogRow;
@@ -1033,6 +1034,129 @@ async fn a_private_users_invitation_reaches_the_mail_server_for_each_kind_of_res
         for words in [link, template_words, name] {
             assert!(text.contains(words), "{resource:?} {words:?}: {text}");
         }
+    }
+    Ok(())
+}
+
+/// The address a status page's private user had is told that it was changed, by the page's own mail
+/// server, in the page's name, with its logo and in its language: who changed it, by role, and of
+/// the new address no more than its owner knows it by.
+#[tokio::test]
+async fn the_address_a_private_user_had_is_told_by_the_page_that_it_was_changed() -> TestResult {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::new(StubEmailStore {
+        settings: Some(sendgrid_settings()),
+        ..StubEmailStore::default()
+    });
+    let own_server = PgRow::from_iter([
+        ("_id".to_string(), json!("smtp-1")),
+        ("projectId".to_string(), json!("project-1")),
+        ("transportType".to_string(), json!("SendGrid")),
+        ("sendgridApiKey".to_string(), json!("SG.the-page-key")),
+        ("fromEmail".to_string(), json!("status@acme.test")),
+        ("fromName".to_string(), json!("Acme Status")),
+    ]);
+    store
+        .project_smtp_configs
+        .lock()
+        .insert("smtp-1".to_string(), own_server);
+    let service = MailService::new(
+        store,
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: None,
+        }),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let page = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    let logo = format!("https://oneuptime.test/status-page-api/logo/{page}");
+    let identity = InMemoryIdentityStore::new();
+    identity.seed_private_resource_details(PrivateResourceDetails {
+        config: PrivateResourceConfig {
+            kind: PrivateResourceKind::StatusPage,
+            resource_id: page.to_string(),
+            project_id: "project-1".to_string(),
+            require_sign_in: true,
+            allow_password_sign_in: true,
+            allow_magic_link_sign_in: false,
+            public_url: "https://status.acme.test".to_string(),
+            name: "Acme Status".to_string(),
+        },
+        is_archived: false,
+        has_master_password: false,
+        ip_allowlist: Vec::new(),
+        logo_url: Some(logo.clone()),
+        smtp_config_id: Some("smtp-1".to_string()),
+    });
+    let invitations = IdentityPrivateUserInvitations::new(
+        Arc::new(identity),
+        Arc::new(InMemoryChallengeStore::new()),
+        Arc::new(NotificationAccountMailer::new(
+            service,
+            "https://oneuptime.test",
+        )),
+        Arc::new(MessageLimits::default()),
+    );
+
+    let english = "Your email address for Acme Status was changed";
+    let german = "Ihre E-Mail-Adresse für Acme Status wurde geändert";
+    for (changed_by, language, subject, words) in [
+        (
+            PrivateUserAddressChanger::StatusPageTeam,
+            None,
+            english,
+            [
+                "The team that runs Acme Status changed the email address you sign in to it with",
+                "contact the team that runs Acme Status",
+            ],
+        ),
+        (
+            PrivateUserAddressChanger::IdentityProvider,
+            Some("de"),
+            german,
+            [
+                "Der Identitätsanbieter Ihrer Organisation hat die E-Mail-Adresse",
+                "wenden Sie sich an den Administrator Ihrer Organisation",
+            ],
+        ),
+        // A language that OneUptime does not write in.
+        (
+            PrivateUserAddressChanger::OneUptime,
+            Some("xx"),
+            english,
+            [
+                "The email address you sign in to Acme Status with was changed",
+                "contact the team that runs Acme Status",
+            ],
+        ),
+    ] {
+        invitations
+            .tell_previous_address(PrivateUserAddressChange {
+                private_user_id: "private-user-1".to_string(),
+                status_page_id: page.to_string(),
+                language: language.map(str::to_string),
+                previous_email: "ada@old.example".to_string(),
+                new_email: "ada.new@mail.example".to_string(),
+                changed_by,
+            })
+            .await;
+        let email = sent.lock().pop().ok_or("the old address was not told")?;
+        assert_eq!(
+            (email.to.as_str(), email.from_email.as_str()),
+            ("ada@old.example", "status@acme.test")
+        );
+        assert_eq!(email.subject, subject);
+        let html = &email.html;
+        for shown in ["a•••@m•••.example", &logo, "https://status.acme.test"] {
+            assert!(html.contains(shown), "{shown} is not in {html}");
+        }
+        for shown in words {
+            assert!(html.contains(shown), "{shown} is not in {html}");
+        }
+        assert!(!html.contains("ada.new"), "{html}");
+        assert!(sent.lock().is_empty());
     }
     Ok(())
 }

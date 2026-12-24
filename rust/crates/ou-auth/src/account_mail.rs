@@ -8,6 +8,7 @@
 
 use crate::request_origin::RequestOriginEmailVars;
 use async_trait::async_trait;
+use ou_db_pg::private_user_invitations::PrivateUserAddressChanger;
 use parking_lot::Mutex;
 
 /// The product name Node's subjects carry (`ProductBrandingText.getProductName`).
@@ -308,6 +309,34 @@ pub struct AccountSecurityMail {
     pub language: Option<String>,
 }
 
+/// What tells a status page's private user, at the address they had, that it was changed: written
+/// in the page's name and language, as the page's other emails to them are
+/// (`PrivateUserEmailAddressChangedNotice`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageAddressChangedMail {
+    /// The address they had.
+    pub to: String,
+    /// The private user, by whom the log names an email that is not sent.
+    pub private_user_id: String,
+    /// The page's name.
+    pub page_name: String,
+    /// Where the page is.
+    pub page_url: String,
+    /// The page's project.
+    pub project_id: String,
+    /// The page's logo and mail server.
+    pub delivery: StatusPageEmailDelivery,
+    /// The address they have now, as [`mask_email_address`] writes it: whoever reads the mailbox
+    /// of the old one may be somebody else.
+    pub masked_address: String,
+    /// Who changed it.
+    pub changed_by: PrivateUserAddressChanger,
+    /// When, as the page's readers read a time.
+    pub changed_at: String,
+    /// The page's language; none for English.
+    pub language: Option<String>,
+}
+
 /// Delivers account email.
 #[async_trait]
 pub trait AccountMailer: Send + Sync + std::fmt::Debug {
@@ -349,6 +378,12 @@ pub trait AccountMailer: Send + Sync + std::fmt::Debug {
 
     /// Tells an account's owner what was done with their account.
     async fn send_security(&self, mail: AccountSecurityMail);
+
+    /// Tells a status page's private user, at the address they had, that it was changed. A mailer
+    /// that cannot says so in the log.
+    async fn send_page_address_changed(&self, mail: PageAddressChangedMail) {
+        tracing::warn!(private_user_id = %mail.private_user_id, "{NOT_SENT}");
+    }
 }
 
 /// Keeps every email it is given, for tests and local wiring.

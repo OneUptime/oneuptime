@@ -1,6 +1,7 @@
 //! StatusPageResourceHooks, StatusPageGroupHooks, and PrivateUserHooks.
 
 use super::*;
+use crate::private_user_invitations::{address_changer, PrivateUserAddressChange};
 
 // ============================================================================
 // Shared relation-key helper & StatusPageResourceHooks (#14443 Finding 9)
@@ -913,6 +914,8 @@ impl PrivateUserTableKind {
 #[derive(Debug, Clone)]
 pub(super) struct PrivateUserUpdateCarry {
     pub(super) password_changed: bool,
+    /// The private users of status pages whose address the write changes, each told at the old one.
+    pub(super) address_changes: Vec<PrivateUserAddressChange>,
 }
 
 /// Shared lifecycle hooks for `StatusPagePrivateUser`, `DashboardPrivateUser`, and
@@ -926,6 +929,7 @@ pub(super) struct PrivateUserUpdateCarry {
 ///   `resetPasswordExpires` (+1 day).
 /// - Clears reset/magic tokens when email or password changes, and revokes active
 ///   private sessions on password change or user deletion.
+/// - Tells a status page's private user, at the address they had, that it was changed (#10156).
 #[derive(Debug, Clone)]
 pub struct PrivateUserHooks {
     pub(super) kind: PrivateUserTableKind,
@@ -986,6 +990,55 @@ impl PrivateUserHooks {
                 .unwrap_or(false);
             Some((project_id, require_sso))
         }))
+    }
+
+    /// The language the status page `page_id` names, if any. When it cannot be read, its emails
+    /// are written in English rather than not at all.
+    async fn page_language(&self, ctx: HookContext<'_>, page_id: &str) -> Option<String> {
+        let read = ctx
+            .service
+            .find_by(
+                find_table("StatusPage")?,
+                object_of([("_id", json!(page_id))]),
+                Some(&object_of([("defaultLanguage", json!(true))])),
+                None,
+                0,
+                1,
+                &InteractionProps::root_no_hooks(),
+                false,
+            )
+            .await;
+        match read {
+            Ok(found) => extract_str(found.rows.first()?.get("defaultLanguage")),
+            Err(error) => {
+                tracing::warn!(status_page_id = page_id, %error, "A status page's language could not be read.");
+                None
+            }
+        }
+    }
+
+    /// Tells each private user whose address a write of `updated_ids` changed, at the address they
+    /// had. The write does not wait for the emails.
+    async fn tell_previous_addresses(
+        &self,
+        ctx: HookContext<'_>,
+        changes: Vec<PrivateUserAddressChange>,
+        updated_ids: &[Uuid],
+    ) {
+        let Some(invitations) = self.invitations.get() else {
+            return;
+        };
+        for mut change in changes {
+            let id = Uuid::parse_str(change.private_user_id.trim());
+            if !id.is_ok_and(|id| updated_ids.contains(&id)) {
+                continue;
+            }
+            change.language = self.page_language(ctx, &change.status_page_id).await;
+            let invitations = Arc::clone(invitations);
+            ou_runtime::requests::spawn(async move {
+                invitations.tell_previous_address(change).await;
+            });
+        }
     }
 
     pub(super) async fn revoke_sessions_for_users(
@@ -1290,7 +1343,9 @@ impl ModelHooks for PrivateUserHooks {
         let password_changed = !is_missing_str(update_by.data.get("password"));
 
         let (id_key, _, _) = self.kind.parent_keys();
+        let mut address_changes = Vec::new();
         if let Some(ref email_norm) = new_email {
+            let changed_by = address_changer(&update_by);
             let mut sel = Map::new();
             sel.insert("_id".to_string(), Value::Bool(true));
             sel.insert(id_key.to_string(), Value::Bool(true));
@@ -1306,13 +1361,26 @@ impl ModelHooks for PrivateUserHooks {
                     .and_then(ou_db_pg::relation_id::read)
                     .unwrap_or_default();
                 let prev_email = extract_str(target.get("email"));
+                let parent_id = target.get(id_key).and_then(ou_db_pg::relation_id::read);
                 if prev_email
                     .as_deref()
                     .is_none_or(|e| !e.trim().eq_ignore_ascii_case(email_norm))
                 {
                     email_actually_changed = true;
+                    if let (PrivateUserTableKind::StatusPage, Some(previous_email), Some(page_id)) =
+                        (self.kind, prev_email, &parent_id)
+                    {
+                        address_changes.push(PrivateUserAddressChange {
+                            private_user_id: target_id.clone(),
+                            status_page_id: page_id.clone(),
+                            language: None,
+                            previous_email,
+                            new_email: email_norm.clone(),
+                            changed_by,
+                        });
+                    }
                 }
-                if let Some(parent_id) = target.get(id_key).and_then(ou_db_pg::relation_id::read) {
+                if let Some(parent_id) = parent_id {
                     let mut dup_q = Map::new();
                     dup_q.insert(id_key.to_string(), Value::String(parent_id));
                     let mut dup_sel = Map::new();
@@ -1365,7 +1433,10 @@ impl ModelHooks for PrivateUserHooks {
 
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(PrivateUserUpdateCarry { password_changed }),
+            CarryForward::new(PrivateUserUpdateCarry {
+                password_changed,
+                address_changes,
+            }),
         ))
     }
 
@@ -1404,11 +1475,12 @@ impl ModelHooks for PrivateUserHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let password_changed = on_update
-            .carry_forward
-            .take::<PrivateUserUpdateCarry>()
-            .is_some_and(|c| c.password_changed);
-        if password_changed {
+        let Some(carry) = on_update.carry_forward.take::<PrivateUserUpdateCarry>() else {
+            return Ok(());
+        };
+        self.tell_previous_addresses(ctx, carry.address_changes, updated_ids)
+            .await;
+        if carry.password_changed {
             self.revoke_sessions_for_users(ctx, updated_ids, "Password changed")
                 .await?;
         }

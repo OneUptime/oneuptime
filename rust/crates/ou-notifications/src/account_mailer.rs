@@ -14,11 +14,12 @@ use ou_auth::account_mail::{
     AccountSecurityMail, BackupCodeUse, EmailAddressChanger, ExtendedAccountMail,
     ExtendedAccountMailKind, PRODUCT_NAME,
 };
+use ou_auth::account_mail::{PageAddressChangedMail, StatusPageEmailDelivery};
 use ou_auth::request_origin::RequestOriginEmailVars;
+use ou_db_pg::private_user_invitations::PrivateUserAddressChanger;
 use ou_i18n::ServerTranslator;
 use serde_json::{json, Map, Value};
 
-use crate::email_log::EmailAbout;
 use crate::email_service::{
     EmailSendError, EmailSendOptions, MailService, OutgoingEmail, EMAIL_SERVER_NOT_FOUND_MESSAGE,
 };
@@ -458,6 +459,37 @@ impl NotificationAccountMailer {
         }
     }
 
+    /// What an email of `project_id` is sent with: one of a status page's goes through the page's
+    /// own mail server, when it has one that can be read, and is kept as the page's.
+    async fn send_options(
+        &self,
+        project_id: Option<String>,
+        page: Option<&StatusPageEmailDelivery>,
+    ) -> EmailSendOptions {
+        let mut options = EmailSendOptions {
+            project_id,
+            ..EmailSendOptions::default()
+        };
+        let Some(page) = page else {
+            return options;
+        };
+        options.about.status_page_id = Some(page.status_page_id.clone());
+        if let Some(smtp_id) = page.smtp_config_id.as_deref().filter(|id| !id.is_empty()) {
+            match self.mail_service.project_smtp_config_server(smtp_id).await {
+                Ok(server) => options.email_server = server,
+                Err(error) => {
+                    tracing::warn!(
+                        status_page_id = %page.status_page_id,
+                        smtp_config_id = smtp_id,
+                        %error,
+                        "A status page's own mail server could not be read, so its email goes through the server's"
+                    );
+                }
+            }
+        }
+        options
+    }
+
     /// Sends the email `mail` with its template's `vars`. A failure is logged, without the link
     /// it may carry: a link is a credential.
     async fn deliver(&self, mail: &AccountMail, template: &'static str, vars: Map<String, Value>) {
@@ -497,6 +529,44 @@ fn insert_origin_vars(vars: &mut Map<String, Value>, origin: &RequestOriginEmail
             .vars()
             .map(|(name, value)| (name.to_string(), Value::from(value))),
     );
+}
+
+/// What tells a status page's private user, at the address they had, that it was changed, as Node's
+/// `PrivateUserEmailAddressChangedEmail` words it.
+fn page_address_changed_email(mail: &PageAddressChangedMail) -> OutgoingEmail {
+    let changed_by = match mail.changed_by {
+        PrivateUserAddressChanger::StatusPageTeam => "changedByStatusPageTeam",
+        PrivateUserAddressChanger::IdentityProvider => "changedByIdentityProvider",
+        PrivateUserAddressChanger::OneUptime => "changedByOneUptime",
+    };
+    let vars = [
+        ("homeUrl", mail.page_url.as_str()),
+        ("homeURL", mail.page_url.as_str()),
+        ("logoUrl", mail.delivery.logo_url.as_deref().unwrap_or("")),
+        ("statusPageName", mail.page_name.as_str()),
+        ("changedAt", mail.changed_at.as_str()),
+        ("newEmailAddress", mail.masked_address.as_str()),
+        (changed_by, "true"),
+    ];
+    let subject = ServerTranslator::plain(mail.language.as_deref()).translate_template(
+        "Your email address for {{statusPage}} was changed",
+        &[("statusPage", mail.page_name.as_str())],
+    );
+    OutgoingEmail {
+        to_email: mail.to.clone(),
+        envelope: EmailEnvelope {
+            subject,
+            is_subject_literal: true,
+            template_type: Some("StatusPagePrivateUserEmailAddressChanged.hbs".to_string()),
+            vars: vars
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), Value::from(value)))
+                .collect(),
+            language: mail.language.clone(),
+            ..EmailEnvelope::default()
+        },
+        ..OutgoingEmail::default()
+    }
 }
 
 fn map_mail_send_error(error: EmailSendError) -> AccountMailError {
@@ -556,32 +626,9 @@ impl AccountMailer for NotificationAccountMailer {
 
     async fn send_extended(&self, mail: ExtendedAccountMail) {
         let (template, vars) = self.extended_template_and_vars(&mail);
-        let mut email_server = None;
-        let mut about = EmailAbout::default();
-
-        if let Some(delivery) = &mail.status_page_delivery {
-            about.status_page_id = Some(delivery.status_page_id.clone());
-            if let Some(smtp_id) = delivery.smtp_config_id.as_deref().filter(|s| !s.is_empty()) {
-                match self.mail_service.project_smtp_config_server(smtp_id).await {
-                    Ok(server) => email_server = server,
-                    Err(error) => {
-                        tracing::warn!(
-                            kind = ?mail.kind,
-                            smtp_config_id = smtp_id,
-                            %error,
-                            "Failed to load custom ProjectSMTPConfig for extended account email; falling back to server email settings"
-                        );
-                    }
-                }
-            }
-        }
-
-        let options = EmailSendOptions {
-            project_id: mail.project_id.clone(),
-            email_server,
-            timeout: None,
-            about,
-        };
+        let options = self
+            .send_options(mail.project_id.clone(), mail.status_page_delivery.as_ref())
+            .await;
 
         if let Err(error) = self
             .mail_service
@@ -595,6 +642,15 @@ impl AccountMailer for NotificationAccountMailer {
                 %error,
                 "Failed to deliver extended account email"
             );
+        }
+    }
+
+    async fn send_page_address_changed(&self, mail: PageAddressChangedMail) {
+        let email = page_address_changed_email(&mail);
+        let project_id = Some(mail.project_id);
+        let options = self.send_options(project_id, Some(&mail.delivery)).await;
+        if let Err(error) = self.mail_service.send(&email, &options).await {
+            tracing::warn!(private_user_id = %mail.private_user_id, %error, "A status page's private user was not told that their address was changed.");
         }
     }
 }

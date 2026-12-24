@@ -2415,6 +2415,12 @@ impl PrivateUserInvitations for RecordedInvitations {
     async fn send(&self, invitation: PrivateUserInvitation) {
         self.sent.lock().push(invitation);
     }
+
+    async fn tell_previous_address(
+        &self,
+        _change: ou_model_hooks::private_user_invitations::PrivateUserAddressChange,
+    ) {
+    }
 }
 
 /// A private user the team adds to a status page, a dashboard or a form is sent an invitation
