@@ -10,9 +10,10 @@
 //! first what Node's refuses first, and then answers, in Node's error shape
 //! (a 400 with its message), that this server does not serve it yet.
 
+use crate::custom_domains::DnsRecordCheck;
 use crate::state::{
     AiQueryConverter, CloudConnectionClient, ConnectionTestContext, ControllerProber,
-    DnsVerificationOutcome, DomainVerifier, GitHubClient, ProbeNotifier,
+    DomainVerifier, GitHubClient, ProbeNotifier,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -65,11 +66,12 @@ fn refused<T>(message: &str) -> Result<T, DomainError> {
 
 #[async_trait]
 impl DomainVerifier for NotServed {
-    async fn verify_txt(
+    async fn check_txt(
         &self,
         _domain: &str,
-        _token: &str,
-    ) -> Result<DnsVerificationOutcome, DomainError> {
+        _expected_value: &str,
+        _now_ms: i64,
+    ) -> Result<DnsRecordCheck, DomainError> {
         refused(TXT_CHECK_NOT_SERVED_MESSAGE)
     }
 }
