@@ -31,6 +31,7 @@ use ou_ai::insight_scan::change_rollback::{
 use ou_ai::insight_scan::deploy_regression_responder::respond_to_deploy_regression;
 use ou_ai::insight_scan::priority_ranker::rank_candidates_for_scan;
 use ou_ai::insight_scan::store::upsert_candidates;
+use ou_ai::insight_scan::turns::StillFound;
 use ou_ai::insight_scan::{InsightCandidate, InsightScanner};
 use ou_ai::insight_triage::start_waiting_triages;
 use ou_ai::investigation_start::InvestigationStarter;
@@ -1113,7 +1114,7 @@ async fn insight_correlator_groups_1_hop_episodes_promotes_primary_refreshes_and
         project_llm: Some(&llm),
         server_products: None,
     };
-    let triaged = start_waiting_triages(&starter, project_id).await?;
+    let triaged = start_waiting_triages(&starter, project_id, &StillFound::default()).await?;
     assert_eq!(
         triaged, 2,
         "expected only primary + solo finding to be triaged"

@@ -35,6 +35,7 @@ use crate::ai_rules::{telemetry_rules, telemetry_work, RuleFix, RuleService, Tel
 use crate::code_task::present::utf16_prefix;
 use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
 use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
+use crate::insight_scan::turns::StillFound;
 use crate::investigation_card::{database, AiRunRefusal, CardError, AI_OFF};
 use crate::investigation_engine::formatted_date;
 use crate::investigation_report::{did_not_finish, TERMINAL_RUN_STATUSES};
@@ -417,8 +418,6 @@ struct Product {
     insight_types: &'static [&'static str],
     /// Whether AI Insights works on them while its own switch is off.
     is_shared: bool,
-    /// How often it is looked at, in minutes.
-    scan_every_minutes: i64,
 }
 
 const PRODUCTS: [Product; 6] = [
@@ -427,21 +426,18 @@ const PRODUCTS: [Product; 6] = [
         switch: "enableExceptionInsights",
         insight_types: &["NewException", "ExceptionSpike"],
         is_shared: true,
-        scan_every_minutes: 15,
     },
     Product {
         trigger: "Exception",
         switch: "enableExceptionInsights",
         insight_types: &["ExceptionMissingStackTrace"],
         is_shared: false,
-        scan_every_minutes: 15,
     },
     Product {
         trigger: "Profile",
         switch: "enableProfileInsights",
         insight_types: &["ProfileHotspot"],
         is_shared: false,
-        scan_every_minutes: 60,
     },
     Product {
         trigger: "Trace",
@@ -452,14 +448,12 @@ const PRODUCTS: [Product; 6] = [
             "TraceMissingTracing",
         ],
         is_shared: false,
-        scan_every_minutes: 60,
     },
     Product {
         trigger: "Log",
         switch: "enableLogInsights",
         insight_types: &["LogErrorPattern", "LogMissingLogging", "LogNoisyPattern"],
         is_shared: false,
-        scan_every_minutes: 60,
     },
     Product {
         trigger: "Metric",
@@ -471,7 +465,6 @@ const PRODUCTS: [Product; 6] = [
             "MetricMissingRequestMetrics",
         ],
         is_shared: false,
-        scan_every_minutes: 60,
     },
 ];
 
@@ -863,6 +856,7 @@ fn rank_by_impact(insights: &mut [sqlx::postgres::PgRow]) {
 pub async fn start_waiting_triages(
     starter: &InvestigationStarter<'_>,
     project_id: Uuid,
+    still_found: &StillFound,
 ) -> Result<u64, sqlx::Error> {
     let pool = starter.pool;
     let Some(switches) = Switches::load(pool, project_id).await? else {
@@ -874,7 +868,8 @@ pub async fn start_waiting_triages(
     let now = Utc::now();
     let mut queued = 0;
     for (name, share) in untriaged_shares(pool, project_id, &switches, now).await? {
-        let look = start_triages_of(starter, project_id, &switches, now, &share).await?;
+        let look =
+            start_triages_of(starter, project_id, &switches, still_found, now, &share).await?;
         queued += look.queued;
         if look.left > 0 {
             tracing::info!(%project_id, worker = name, left = look.left, "AI insights: as many triages are on their way as there may be at a time; a later look comes to the insights that are left");
@@ -901,6 +896,7 @@ async fn start_triages_of(
     starter: &InvestigationStarter<'_>,
     project_id: Uuid,
     switches: &Switches,
+    still_found: &StillFound,
     now: DateTime<Utc>,
     share: &Share,
 ) -> Result<Look, sqlx::Error> {
@@ -946,8 +942,9 @@ async fn start_triages_of(
                 }
                 WorkedOnBy::Product(product) => {
                     let last_seen: DateTime<Utc> = insight.try_get("lastSeenAt")?;
-                    let is_found =
-                        now - last_seen <= Duration::minutes(2 * product.scan_every_minutes);
+                    let found_in: Option<Uuid> = insight.try_get("telemetryServiceId")?;
+                    let is_found = TelemetryAiLane::of_insight_type(&insight_type)
+                        .is_some_and(|lane| last_seen >= still_found.since(lane, found_in, now));
                     if is_started || !is_found {
                         continue;
                     }

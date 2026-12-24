@@ -147,6 +147,8 @@ OneUptime opretter tre slags fund:
 | **Manglende logning** | Mindst 20 af en operations spans fejlede i timen, 5 % eller flere af dem, mens mindst 100 af tjenestens logs bærer et sporings-id, og ingen af operationens 20 seneste fejlede forespørgsler skrev en loglinje. Eller en tjeneste sendte 500 logs eller flere og 100 spans eller flere i timen, og under 1 % af dens logs bærer et sporings-id. | Logger fejlen, hvor den sker, eller får tjenestens logs til at bære sporings-id'et. |
 | **Støjende log** | Én meddelelse logget under Error udgør 25 % eller mere af en tjenestes linjer i timen, omkring 10.000 linjer eller flere. | Logger linjen mindre: med Debug, én gang pr. batch eller slet ikke. |
 
+Hver time læser OneUptime op til tre tjenester grundigt for hver slags problem: tre med fejllogs, tre med fejl i deres operationer, tre, hvis logs ikke bærer et sporings-id, og tre med mange logs. I hver ser den på de to hyppigste fejl og de to operationer, der fejler mest. Har flere tjenester et problem, fortsætter de næste timer med dem, der er læst for længst siden, og en tjeneste, der endnu ikke er læst, kommer først.
+
 Et fund gemmer en meddelelse som dens mønster: de dele, der ændrer sig fra linje til linje, såsom tal og id'er, maskeres. Pull requesten bestilles med det mønster, aldrig med en linje, som den blev logget, og OneUptime AI får besked på aldrig at logge hemmeligheder eller personoplysninger eller kopiere loglinjer ind i pull requesten.
 
 OneUptime AI åbner kun selv pull requesten for en fejllog, når den finder den skyldige kode. En fejl, der kommer et andet sted fra, såsom en afhængighed, der er nede, får ingen pull request, medmindre nogen beder om en med **Ret med AI**.
