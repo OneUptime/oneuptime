@@ -487,8 +487,9 @@ pub(crate) async fn read_members(
 /// `EscalationRuleReach.readPolicyPathsOfPerson`): one of their rules names them, one of
 /// their teams has them, or one of their schedules has them on call now - or next in its
 /// rotation, for a rule that pages that way.
-async fn read_policies_still_paging(
-    deps: &HandoffDeps<'_>,
+pub(crate) async fn read_policies_still_paging(
+    pool: &PgPool,
+    store: &dyn OnCallStore,
     project_id: Uuid,
     user_id: Uuid,
     policy_ids: &[Uuid],
@@ -508,7 +509,7 @@ async fn read_policies_still_paging(
     .bind(project_id)
     .bind(user_id)
     .bind(policy_ids)
-    .fetch_all(deps.pool)
+    .fetch_all(pool)
     .await
     .map_err(db_err)?;
     paging.extend(named);
@@ -526,7 +527,7 @@ async fn read_policies_still_paging(
     .bind(project_id)
     .bind(user_id)
     .bind(policy_ids)
-    .fetch_all(deps.pool)
+    .fetch_all(pool)
     .await
     .map_err(db_err)?;
     paging.extend(by_team);
@@ -551,19 +552,19 @@ async fn read_policies_still_paging(
     )
     .bind(project_id)
     .bind(&unsettled)
-    .fetch_all(deps.pool)
+    .fetch_all(pool)
     .await
     .map_err(db_err)?;
     if schedule_rows.is_empty() {
         return Ok(paging);
     }
-    let overrides = read_overrides(deps.oncall_store, project_id).await?;
+    let overrides = read_overrides(store, project_id).await?;
     for (policy_id, schedule_id, next_in_rotation) in schedule_rows {
         if paging.contains(&policy_id) {
             continue;
         }
         let paged = paged_through_schedule(
-            deps.oncall_store,
+            store,
             &overrides,
             policy_id,
             schedule_id,
@@ -609,7 +610,15 @@ async fn read_handoff_reach(
     }
     if let Some(ended) = ended_user_id {
         if reach.is_member(ended) && !policy_ids.is_empty() {
-            match read_policies_still_paging(deps, project_id, ended, policy_ids, now).await {
+            let paging = read_policies_still_paging(
+                deps.pool,
+                deps.oncall_store,
+                project_id,
+                ended,
+                policy_ids,
+                now,
+            );
+            match paging.await {
                 Ok(paging) => reach.still_paging = paging,
                 Err(err) => {
                     tracing::error!(

@@ -13,6 +13,7 @@ use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::execute_pending::{
     execute_pending_runs, ExecutePendingDeps, EXECUTE_PENDING_EXECUTIONS,
 };
+use crate::policy_runs::joined_and_left::{read_news_of_joining, read_news_of_leaving};
 use crate::policy_runs::page_again::{
     page_again_after_ack_timeout, PageAgainDeps, PAGE_AGAIN_AFTER_ACK_TIMEOUT,
 };
@@ -37,8 +38,10 @@ use crate::state::{HolidayCalendarRecord, NotificationDispatcher, OnCallStore, S
 use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_auth::joined_and_left::{MemberJoined, MembersLeft, MEMBERS_LEFT_JOB, MEMBER_JOINED_JOB};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::decrypt_with_rotation;
+use ou_jobs::PgJobQueue;
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_workers::catalog::{
@@ -49,6 +52,7 @@ use ou_workers::executors::support::failed;
 use ou_workers::queues::QueueName;
 use ou_workers::user_notifications::UserNotificationService;
 use ou_workers::ExecutorDeps;
+use serde::Deserialize as _;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
@@ -87,15 +91,24 @@ fn holidays_digest(holidays: &[(String, String, String)]) -> String {
 pub const REFRESH_HOLIDAY_CALENDARS: &str = "OnCallDutySchedule:RefreshHolidayCalendars";
 
 /// The jobs of on-call policies that Node's catalog does not have.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
-    name: TELL_ADDED_OR_REMOVED_JOB,
-    domain: JobDomain::OnCallDuty,
-    kind: JobKind::OneOff,
-    queue: QueueName::Worker,
-    timeout_ms: 300_000,
-    allow_overlap: false,
-    is_enterprise: false,
-}];
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 3] = [
+    tells_people(TELL_ADDED_OR_REMOVED_JOB),
+    tells_people(MEMBER_JOINED_JOB),
+    tells_people(MEMBERS_LEFT_JOB),
+];
+
+/// A job that tells people which policies page them, when something queues it.
+const fn tells_people(name: &'static str) -> JobSpec {
+    JobSpec {
+        name,
+        domain: JobDomain::OnCallDuty,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: 300_000,
+        allow_overlap: false,
+        is_enterprise: false,
+    }
+}
 
 /// Puts every on-call policy run job this crate runs on the worker's executors, reading and
 /// writing through `deps` (`#14051`):
@@ -151,10 +164,12 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         WEEKLY_READINESS_DIGEST,
         Arc::new(WeeklyReadinessDigest { deps: deps.clone() }),
     );
-    registry.register_job(
-        TELL_ADDED_OR_REMOVED_JOB,
-        Arc::new(TellAddedOrRemoved { deps: deps.clone() }),
-    );
+    for job in &JOBS_NODE_DID_NOT_HAVE {
+        registry.register_job(
+            job.name,
+            Arc::new(TellWhomPoliciesPage { deps: deps.clone() }),
+        );
+    }
     registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
 }
 
@@ -935,24 +950,49 @@ impl DomainJobExecutor for WeeklyReadinessDigest {
     }
 }
 
-/// Runs [`TELL_ADDED_OR_REMOVED_JOB`] ([`policy_notices::tell`]).
+/// Tells people which on-call policies page them from now on, or no longer do.
 #[derive(Debug)]
-struct TellAddedOrRemoved {
+struct TellWhomPoliciesPage {
     deps: ExecutorDeps,
 }
 
 #[async_trait]
-impl DomainJobExecutor for TellAddedOrRemoved {
+impl DomainJobExecutor for TellWhomPoliciesPage {
     async fn execute(
         &self,
-        _spec: &'static JobSpec,
+        spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
+        let deps = &self.deps;
         let data = ctx.payload.get("data").unwrap_or(&serde_json::Value::Null);
-        let told = policy_notices::tell(&self.deps, data).await?;
+        let news = match spec.name {
+            MEMBER_JOINED_JOB => {
+                let joined = MemberJoined::deserialize(data).map_err(failed)?;
+                read_news_of_joining(&deps.pool, &joined).await
+            }
+            MEMBERS_LEFT_JOB => {
+                let left = MembersLeft::deserialize(data).map_err(failed)?;
+                let store = PgOnCallStore::new(
+                    deps.pool.clone(),
+                    deps.env.encryption_secret_or_default(),
+                    deps.env.previous_encryption_secret(),
+                );
+                read_news_of_leaving(&deps.pool, &store, &left, Utc::now()).await
+            }
+            name => {
+                let told = policy_notices::tell(deps, data).await?;
+                return Ok(JobExecutionResult {
+                    records_processed: told,
+                    summary: format!("{name}: told {told} people"),
+                });
+            }
+        };
+        let queue = PgJobQueue::new(deps.pool.clone());
+        let news = news.map_err(failed)?;
+        let queued = queue.enqueue_many(&news).await.map_err(failed)?;
         Ok(JobExecutionResult {
-            records_processed: told,
-            summary: format!("{TELL_ADDED_OR_REMOVED_JOB}: told {told} people"),
+            records_processed: queued,
+            summary: format!("{}: {queued} notices", spec.name),
         })
     }
 }
