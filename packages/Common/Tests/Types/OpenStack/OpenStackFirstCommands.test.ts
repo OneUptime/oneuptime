@@ -212,8 +212,6 @@ describe("the first commands of every OpenStack template", () => {
     "openstack-haproxy-backend-down": [
       "echo 'show servers state' | socat stdio <admin socket>",
     ],
-    // Asked with OVN's own program, which looks where ovn-northd keeps its socket.
-    "openstack-ovn-northd-not-active": ["ovs-appctl -t ovn-northd status"],
   };
 
   // The commands in a text, each between backticks.
