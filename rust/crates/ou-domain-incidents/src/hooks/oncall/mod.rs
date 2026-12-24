@@ -775,6 +775,16 @@ impl ModelHooks for PolicyHooks {
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
         assert_active_policies_remain_for_removal(ctx, &deleting).await?;
+        if let Some(pool) = &self.postgres {
+            let policies: Vec<Uuid> = deleting
+                .iter()
+                .filter_map(|policy| Uuid::parse_str(&id_of(policy, "_id")).ok())
+                .collect();
+            let kept = crate::policy_runs::page_endings::keep_what_was_sent(pool, &policies).await;
+            if let Err(error) = kept {
+                error!(%error, "Could not keep what the pages of a deleted on-call policy sent; the policies that left somebody to them send it again");
+            }
+        }
         Ok(OnDelete::new(delete_by))
     }
 
