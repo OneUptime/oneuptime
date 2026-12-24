@@ -1223,15 +1223,25 @@ pub(super) async fn test_page_policy(
     })))
 }
 
-/// Reads a monitor's failures and the on-call policies each failure pages directly from the
-/// monitor's criteria (`monitorSteps`) and the project's on-call rules (`WhoIsToldService.getForMonitor`,
-/// `#13876`). Policies are never taken from the request payload.
+/// Reads a monitor's failures and the on-call policies each failure pages from "When this goes
+/// down" (`WhoIsToldService.getForMonitor`), as the caller may read it: a drill offers what the
+/// card shows, and nothing the card keeps from them. Policies are never taken from the request
+/// payload. A store in memory, as tests have one, has no card: its drills are read from the
+/// monitor's criteria and the project's on-call rules.
 pub(super) async fn read_monitor_who_is_told(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,
     monitor_id: &str,
 ) -> Result<WhoIsToldResult, DomainError> {
+    if state.incidents_store.pg_pool().is_some() {
+        let told = monitor_who_is_told(state, props, project_id, monitor_id).await?;
+        return serde_json::from_value(told).map_err(|error| {
+            DomainError::Internal(format!(
+                "A fire drill could not read who the monitor tells: {error}"
+            ))
+        });
+    }
     let monitor = state
         .incidents_store
         .get_monitor(monitor_id)
@@ -1588,6 +1598,9 @@ pub(super) async fn build_test_page_result_summary(
     Ok(Value::Object(obj))
 }
 
+/// `GET /on-call-test-page/fire-drill/last/:monitorId`: the monitor's last drill
+/// (`OnCallFireDrillHistoryService.getLast`), for who may read the monitor and every one of the
+/// drill's tests in its policy's execution logs. None for anybody else.
 pub(super) async fn fire_drill_last(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(monitor_id): Path<String>,
@@ -1596,6 +1609,7 @@ pub(super) async fn fire_drill_last(
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
     let mid = parse_uuid(&monitor_id, "Invalid monitor ID.")?;
+    read_monitor_as_caller(&state, &props, &project_id, &mid).await?;
     let Some(last) = state
         .oncall_store
         .get_last_fire_drill(&project_id, &mid)
@@ -1603,6 +1617,23 @@ pub(super) async fn fire_drill_last(
     else {
         return Ok(json_no_cache(&json!({ "fireDrill": null })));
     };
+    // A drill with one test the reader may not read is not shown to them at all: without it
+    // the rest would say that all is well.
+    let readable_tests = find_readable_ids_via_pg(
+        &state,
+        &props,
+        &project_id,
+        "OnCallDutyPolicyExecutionLog",
+        &last.execution_log_ids,
+    )
+    .await?;
+    if !last
+        .execution_log_ids
+        .iter()
+        .all(|id| readable_tests.contains(&id.to_lowercase()))
+    {
+        return Ok(json_no_cache(&json!({ "fireDrill": null })));
+    }
     let starter_name = state
         .oncall_store
         .resolve_user_profiles(&project_id, std::slice::from_ref(&last.started_by_user_id))

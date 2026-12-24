@@ -8,7 +8,8 @@ use super::who_is_told_pg::{
 use super::*;
 use crate::who_is_told::criteria::MonitorOfChain;
 use crate::who_is_told::model::{
-    Break, BreakChannel, Channels, NotPagedCode, OwnerNotReached, Person, Policy, RecordKind, Rule,
+    break_message, breaks_for_reader, Break, BreakChannel, BreakKind, Channels, NotPagedCode,
+    OwnerNotReached, Person, Policy, RecordKind, Rule,
 };
 use crate::who_is_told::reader::HiddenFromCaller;
 use crate::who_is_told::resolve::{ResolvedCardCriteria, ResolvedCardEvent, ResolvedMonitorCard};
@@ -38,15 +39,17 @@ pub(super) struct ReadableIdInputs<'a> {
     pub(super) maintenance_windows: &'a [LoadedMaintenanceWindow],
 }
 
-pub(super) async fn find_readable_ids_via_pg(
+/// Which of `ids` the caller may read, asked as they would list them: none of a kind they may
+/// not read at all.
+pub(crate) async fn find_readable_ids_via_pg(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,
     table_name: &str,
     ids: &[String],
-) -> HashSet<String> {
+) -> Result<HashSet<String>, DomainError> {
     if ids.is_empty() {
-        return HashSet::new();
+        return Ok(HashSet::new());
     }
     let unique: Vec<String> = {
         let mut seen = HashSet::new();
@@ -59,13 +62,13 @@ pub(super) async fn find_readable_ids_via_pg(
         out
     };
     if unique.is_empty() {
-        return HashSet::new();
+        return Ok(HashSet::new());
     }
     let Some(service) = pg_service_for_request(state) else {
-        return unique.into_iter().map(|s| s.to_lowercase()).collect();
+        return Ok(unique.into_iter().map(|s| s.to_lowercase()).collect());
     };
     let Some(table) = find_table(table_name) else {
-        return HashSet::new();
+        return Ok(HashSet::new());
     };
     let mut caller_props = props.clone();
     caller_props.tenant_id = Some(project_id.to_string());
@@ -91,12 +94,18 @@ pub(super) async fn find_readable_ids_via_pg(
         )
         .await
     {
-        Ok(res) => res
+        Ok(res) => Ok(res
             .rows
             .iter()
             .filter_map(|r| r.get("_id").and_then(Value::as_str).map(str::to_lowercase))
-            .collect(),
-        Err(_) => HashSet::new(),
+            .collect()),
+        // What could not be read is not what may not be read.
+        Err(
+            error @ (DbError::Database(_)
+            | DbError::QueryTimeout(_)
+            | DbError::ServiceUnavailable(_)),
+        ) => Err(error.into()),
+        Err(_) => Ok(HashSet::new()),
     }
 }
 
@@ -153,7 +162,9 @@ fn collect_event_ref_ids(ev: &ResolvedCardEvent, tables: &mut HashMap<&'static s
     }
 }
 
-pub(super) async fn collect_readable_ids(inputs: ReadableIdInputs<'_>) -> ReadableIdSets {
+pub(super) async fn collect_readable_ids(
+    inputs: ReadableIdInputs<'_>,
+) -> Result<ReadableIdSets, DomainError> {
     let mut wanted: HashMap<&'static str, Vec<String>> = HashMap::new();
     for crit in &inputs.card.criteria {
         for ev in &crit.events {
@@ -192,10 +203,10 @@ pub(super) async fn collect_readable_ids(inputs: ReadableIdInputs<'_>) -> Readab
     for (table, ids) in wanted {
         let allowed =
             find_readable_ids_via_pg(inputs.state, inputs.props, inputs.project_id, table, &ids)
-                .await;
+                .await?;
         sets.by_table.insert(table, allowed);
     }
-    sets
+    Ok(sets)
 }
 
 pub(super) struct SerializeCtx<'a> {
@@ -460,22 +471,6 @@ fn serialize_event(
     let is_hidden = ctx.hidden.is_hidden(&ev.event);
     let mut obj = Map::new();
     obj.insert("kind".to_string(), json!(ev.event.kind.as_str()));
-    if is_hidden {
-        obj.insert("title".to_string(), json!(""));
-        obj.insert("severityName".to_string(), json!(""));
-        obj.insert(
-            "owners".to_string(),
-            json!({ "source": "ProjectOwners", "userNames": [], "teamNames": [] }),
-        );
-        obj.insert("ownerRules".to_string(), json!([]));
-        obj.insert("rules".to_string(), json!([]));
-        obj.insert("policies".to_string(), json!([]));
-        obj.insert("statusPages".to_string(), json!([]));
-        obj.insert("isPrivate".to_string(), json!(true));
-        obj.insert("isHidden".to_string(), json!(true));
-        return Value::Object(obj);
-    }
-
     let (owner_tbl, oncall_tbl, priv_tbl, group_tbl) = match ev.event.kind {
         RecordKind::Incident => (
             "IncidentOwnerRule",
@@ -490,6 +485,24 @@ fn serialize_event(
             "AlertGroupingRule",
         ),
     };
+    let privacy_rules = || serialize_rule_list(&ev.privacy_rules, priv_tbl, ctx.readable);
+    if is_hidden {
+        // That it opens, how bad it is and what makes it private: nothing of whom it tells.
+        obj.insert("title".to_string(), json!(""));
+        obj.insert("severityName".to_string(), json!(ev.severity_name));
+        obj.insert(
+            "owners".to_string(),
+            json!({ "source": "Named", "userNames": [], "teamNames": [] }),
+        );
+        obj.insert("ownerRules".to_string(), json!([]));
+        obj.insert("rules".to_string(), json!([]));
+        obj.insert("policies".to_string(), json!([]));
+        obj.insert("statusPages".to_string(), json!([]));
+        obj.insert("isPrivate".to_string(), json!(true));
+        obj.insert("privacyRules".to_string(), Value::Array(privacy_rules()));
+        obj.insert("isHidden".to_string(), json!(true));
+        return Value::Object(obj);
+    }
 
     if !ev.template_id.is_empty() {
         obj.insert("id".to_string(), json!(ev.template_id));
@@ -600,14 +613,7 @@ fn serialize_event(
     if ev.event.is_private {
         obj.insert("isPrivate".to_string(), json!(true));
         if !ev.privacy_rules.is_empty() {
-            obj.insert(
-                "privacyRules".to_string(),
-                Value::Array(serialize_rule_list(
-                    &ev.privacy_rules,
-                    priv_tbl,
-                    ctx.readable,
-                )),
-            );
+            obj.insert("privacyRules".to_string(), Value::Array(privacy_rules()));
         }
         if ev.shows_on_status_pages && !ctx.status_pages.is_empty() {
             obj.insert("isPrivateOffStatusPages".to_string(), json!(true));
@@ -709,7 +715,34 @@ pub(super) fn serialize_channels(ch: &Channels) -> Value {
     Value::Object(obj)
 }
 
-pub(super) fn serialize_break(b: &Break, readable: &ReadableIdSets) -> Value {
+/// The chain's breaks as the reader may see them (`redactWhoIsTold`): worked out again without
+/// the records that are hidden from them. Of a policy they may not read a break says that it is
+/// broken, and neither its name nor whom it pages.
+pub(super) fn serialize_breaks(
+    card: &ResolvedMonitorCard,
+    hidden: &HiddenFromCaller,
+    readable: &ReadableIdSets,
+) -> Vec<Value> {
+    breaks_for_reader(&card.chain, &|event| hidden.is_hidden(event))
+        .into_iter()
+        .filter_map(|mut brk| {
+            let may_read_policy = brk
+                .policy_id
+                .as_deref()
+                .is_none_or(|id| readable.can_read("OnCallDutyPolicy", id));
+            if !may_read_policy {
+                if brk.kind == BreakKind::PersonUnreachable {
+                    return None;
+                }
+                brk.policy_name = None;
+                brk.message = break_message(&brk);
+            }
+            Some(serialize_break(&brk))
+        })
+        .collect()
+}
+
+fn serialize_break(b: &Break) -> Value {
     let mut obj = Map::new();
     obj.insert("kind".to_string(), json!(b.kind.as_str()));
     obj.insert("message".to_string(), json!(b.message));
@@ -719,11 +752,9 @@ pub(super) fn serialize_break(b: &Break, readable: &ReadableIdSets) -> Value {
     }
     if let Some(ref pid) = b.policy_id {
         obj.insert("policyId".to_string(), json!(pid));
-        if readable.can_read("OnCallDutyPolicy", pid) {
-            if let Some(ref pname) = b.policy_name {
-                obj.insert("policyName".to_string(), json!(pname));
-            }
-        }
+    }
+    if let Some(ref pname) = b.policy_name {
+        obj.insert("policyName".to_string(), json!(pname));
     }
     if let Some(order) = b.level_order {
         obj.insert("levelOrder".to_string(), json!(order));
