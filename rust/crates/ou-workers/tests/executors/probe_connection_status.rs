@@ -31,6 +31,9 @@ use super::probe_major_release::{owned_by, person, probe, team};
 const JOB: &str = "Probe:UpdateConnectionStatus";
 /// The job that tells people what [`JOB`] found.
 const NOTICE: &str = "Probe:TellOwnersItConnectedOrDisconnected";
+/// The job that tells people which of their monitors [`JOB`] found without a probe.
+const WITHOUT_PROBE: &str = "Monitor:TellOwnersOfMonitorsWithoutProbe";
+const NO_PROBE_IS_ON: &str = "Send monitor notification when no probes are monitoring the monitor";
 const MONITORS_OF_A_PROBE: &str = "Send monitor notification when probe status changes";
 const PROBE_STATUS: &str =
     "Send probe status changed notification when I am the owner of the probe";
@@ -136,6 +139,54 @@ impl Lab {
     async fn not_monitored(&self) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar(
             r#"SELECT name FROM "Monitor" WHERE "isAllProbesDisconnectedFromThisMonitor" ORDER BY name"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// A website created `minutes_ago`, whose feed says so where `is_said`.
+    async fn monitor_of_long_ago(
+        &self,
+        name: &str,
+        (minutes_ago, is_said): (i32, bool),
+        probes: &[(Uuid, bool)],
+    ) -> Result<Uuid, sqlx::Error> {
+        let monitor = self.monitor(name, probes).await?;
+        sqlx::query(
+            r#"WITH created AS (
+                   UPDATE "Monitor" SET "createdAt" = NOW() - make_interval(mins => $2)
+                   WHERE _id = $1
+                   RETURNING _id, "projectId", "createdAt"
+               )
+               INSERT INTO "MonitorFeed"
+                 (version, "projectId", "monitorId", "feedInfoInMarkdown",
+                  "monitorFeedEventType", "displayColor", "postedAt", "createdAt")
+               SELECT 1, "projectId", _id, 'Monitor Created', 'MonitorCreated', '#00ff00',
+                      "createdAt", "createdAt"
+               FROM created WHERE $3"#,
+        )
+        .bind(monitor)
+        .bind(minutes_ago)
+        .bind(is_said)
+        .execute(&self.pool)
+        .await?;
+        Ok(monitor)
+    }
+
+    /// Switches a column of `monitor` on.
+    async fn is_set(&self, monitor: Uuid, column: &str) -> Result<(), sqlx::Error> {
+        let sql = format!(r#"UPDATE "Monitor" SET "{column}" = TRUE WHERE _id = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(monitor)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The monitors that say that no probe is switched on for them, by name.
+    async fn without_probe(&self) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT name FROM "Monitor" WHERE "isNoProbeEnabledOnThisMonitor" ORDER BY name"#,
         )
         .fetch_all(&self.pool)
         .await
@@ -341,6 +392,111 @@ async fn a_mark_that_was_left_behind_is_put_right() -> TestResult {
     lab.cache.delete("monitor-probe-flags-compared").await?;
     run_job(&lab.deps, JOB, JobDeadline::none()).await?;
     assert_eq!(lab.not_monitored().await?, ["unmarked"]);
+    Ok(())
+}
+
+/// Monitors that need a probe and have none never said so. Ada owns three of them and Ben the
+/// project, in which one has no owner. Each gets one message, also where the mail server is away at
+/// first. One that says so already, one that a probe checks, one that needs none or is switched off,
+/// one just created, and one whose create is still to be finished, which gives it its probes: of
+/// these nobody hears.
+#[tokio::test]
+async fn people_are_told_once_of_their_monitors_without_a_probe() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let lab = Lab::new(pool).await?;
+    let owners = team(&lab.pool, lab.project, "Owners").await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" (version, "projectId", "teamId", permission, "isBlockPermission")
+           VALUES (1, $1, $2, 'ProjectOwner', FALSE)"#,
+    )
+    .bind(lab.project)
+    .bind(owners)
+    .execute(&lab.pool)
+    .await?;
+    let ada = person(&lab.pool, lab.project, lab.members, "ada@example.com").await?;
+    let ben = person(&lab.pool, lab.project, owners, "ben@example.com").await?;
+    for user in [ada, ben] {
+        lab.is_told_of(user, NO_PROBE_IS_ON).await?;
+    }
+    let alpha = probe(&lab.pool, lab.project, "alpha", None).await?;
+    let mut of_ada = Vec::new();
+    // The shop is older than every entry of a feed.
+    for (name, created, probes) in [
+        ("Shop", (300, false), &[][..]),
+        ("API", (120, true), &[]),
+        ("Checkout", (120, true), &[(alpha, false)]),
+    ] {
+        let monitor = lab.monitor_of_long_ago(name, created, probes).await?;
+        lab.is_owned_by(monitor, ada).await?;
+        of_ada.push((name, monitor));
+    }
+    let said = (120, true);
+    lab.monitor_of_long_ago("Nightly jobs", said, &[]).await?;
+    let says_so = lab.monitor_of_long_ago("Old shop", said, &[]).await?;
+    let checked = [(alpha, true)];
+    let checked = lab.monitor_of_long_ago("Payments", said, &checked).await?;
+    let paused = lab.monitor_of_long_ago("Paused", said, &[]).await?;
+    for (monitor, column) in [
+        (says_so, "isNoProbeEnabledOnThisMonitor"),
+        (checked, "isNoProbeEnabledOnThisMonitor"),
+        (paused, "disableActiveMonitoring"),
+    ] {
+        lab.is_set(monitor, column).await?;
+    }
+    let needs_none = lab.monitor_of_long_ago("Backups", said, &[]).await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "monitorType" = 'Incoming Request' WHERE _id = $1"#)
+        .bind(needs_none)
+        .execute(&lab.pool)
+        .await?;
+    lab.monitor_of_long_ago("Just created", (5, true), &[])
+        .await?;
+    lab.monitor_of_long_ago("Half made", (120, false), &[])
+        .await?;
+
+    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+    let marked = ["API", "Checkout", "Nightly jobs", "Old shop", "Shop"];
+    assert_eq!(lab.without_probe().await?, marked);
+    let tries = || run_waiting_jobs(&lab.deps, WITHOUT_PROBE);
+    lab.mailbox.is_away.store(true, Ordering::Relaxed);
+    let (told, failed) = tries().await?;
+    assert_eq!((told, failed.len()), (0, 1), "{failed:?}");
+    lab.mailbox.is_away.store(false, Ordering::Relaxed);
+    assert_eq!(tries().await?, (1, Vec::new()));
+
+    let to_ada = lab.emails_to("ada@example.com");
+    let [(subject, text)] = to_ada.as_slice() else {
+        return Err(format!("{to_ada:?}").into());
+    };
+    assert_eq!(
+        subject,
+        "[No Probe Enabled] 3 monitors are not being monitored"
+    );
+    let monitors = format!("https://app.example.com/dashboard/{}/monitors", lab.project);
+    let mut parts = vec![
+        format!("{monitors}/probe-disabled"),
+        "because you are an owner of these monitors".to_string(),
+    ];
+    for (name, monitor) in of_ada {
+        parts.extend([name.to_string(), format!("{monitors}/{monitor}")]);
+    }
+    for part in parts {
+        assert!(text.contains(&part), "{part} is not in {text}");
+    }
+    let to_ben = lab.emails_to("ben@example.com");
+    let [(subject, text)] = to_ben.as_slice() else {
+        return Err(format!("{to_ben:?}").into());
+    };
+    assert_eq!(
+        subject,
+        "[No Probe Enabled] Nightly jobs is not being monitored"
+    );
+    let why = "because no owners have been added to this monitor";
+    assert!(text.contains(why), "{why} is not in {text}");
+
+    lab.cache.delete("monitor-probe-flags-compared").await?;
+    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+    assert_eq!(tries().await?, (0, Vec::new()));
+    assert_eq!(lab.without_probe().await?, marked);
     Ok(())
 }
 
