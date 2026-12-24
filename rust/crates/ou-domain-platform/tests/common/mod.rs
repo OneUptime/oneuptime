@@ -4,6 +4,7 @@
 
 pub mod contents;
 pub mod mailbox;
+pub mod real_time;
 pub mod statements;
 pub mod stored_jobs;
 

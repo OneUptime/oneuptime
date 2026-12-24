@@ -16,11 +16,11 @@ use uuid::Uuid;
 const OWN_ADDRESS: &str = "203.0.113.10";
 const OWN_ADDRESS_IS_BANNED: &str = "CrowdSec banned your own address 203.0.113.10";
 const NOT_IN_LINE: &str = "could not be put in line for their security cases";
-const EVERY_EVENT: &str = "eventUid != ''";
+pub(super) const EVERY_EVENT: &str = "eventUid != ''";
 
 /// A Falcon that was polled up to half an hour ago: the connection, and where its next poll
 /// starts.
-async fn connect_polled(server: &Server) -> TestResult<(Uuid, String)> {
+pub(super) async fn connect_polled(server: &Server) -> TestResult<(Uuid, String)> {
     let connection = connect(server).await?;
     let cursor = iso(minutes_ago(30));
     server
@@ -43,14 +43,14 @@ async fn open_line(server: &Server) -> TestResult {
 }
 
 /// From now on ClickHouse stores no batch with one of the `refused` events.
-async fn refuse_events(server: &Server, refused: &str) -> TestResult {
+pub(super) async fn refuse_events(server: &Server, refused: &str) -> TestResult {
     let events = format!("{}.SecurityEventItemV1Local", server.clickhouse.database());
     let sql = format!("ALTER TABLE {events} ADD CONSTRAINT refused CHECK NOT ({refused})");
     server.clickhouse.execute_on_server(&sql).await?;
     Ok(())
 }
 
-async fn take_events(server: &Server) -> TestResult {
+pub(super) async fn take_events(server: &Server) -> TestResult {
     let events = format!("{}.SecurityEventItemV1Local", server.clickhouse.database());
     let sql = format!("ALTER TABLE {events} DROP CONSTRAINT refused");
     server.clickhouse.execute_on_server(&sql).await?;

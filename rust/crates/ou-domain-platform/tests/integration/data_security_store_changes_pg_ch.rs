@@ -3,6 +3,9 @@
 //! stores it, made a security event by the worker's own jobs, and judged by the project's rules,
 //! those that run as events arrive and the scheduled ones (#17946).
 
+use crate::common::real_time::{
+    add_rule, close_queue, open_queue, stored, waiting, EVERY_EVENT, NOT_TOLD,
+};
 use crate::common::stored_jobs::StoredJobs;
 use crate::detection_rules_pg_ch::{hooked_service, seed_project};
 use chrono::{DateTime, Duration, Utc};
@@ -655,5 +658,37 @@ async fn a_change_oneuptime_made_itself_says_so_and_names_its_response() -> Test
     for key in ["oneuptime.actor", "oneuptime.data_store.response_action"] {
         assert_eq!(pretended.get(key), None, "{key}");
     }
+    Ok(())
+}
+
+/// The project's rules that run in real time hear of an event before it is stored (#18824).
+#[tokio::test]
+async fn a_change_the_rules_cannot_be_told_of_is_not_stored_and_read_again() -> TestResult {
+    let server = or_skip!(server().await?);
+    server.bucket("example-cards", "Restricted").await?;
+    add_rule(&server.pool, server.project, EVERY_EVENT, 1).await?;
+    let change = on_bucket("changed", "s3:PutBucketPolicy", "example-cards", json!({}));
+    server.read_log(&[change], Utc::now()).await?;
+
+    close_queue(&server.pool).await?;
+    let turn = json!({ "jobName": "DataSecurity:RecordStoreChanges" });
+    server.worker.run_alone(&turn).await?;
+    let job = "DataSecurity:RecordProjectStoreChanges";
+    let ended = server.worker.run_next(job).await?;
+    let Some(Err(error)) = &ended else {
+        return Err(format!("{ended:?}").into());
+    };
+    assert!(error.contains(NOT_TOLD), "{error}");
+    assert!(server.events().await?.is_empty());
+
+    open_queue(&server.pool).await?;
+    server.look_for_changes().await?;
+    let events = stored(&server.clickhouse, server.project).await?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(waiting(&server.pool).await?, events);
+    // The next turn finds it stored: the queue is empty when it begins.
+    server.look_for_changes().await?;
+    assert_eq!(stored(&server.clickhouse, server.project).await?, events);
+    assert!(waiting(&server.pool).await?.is_empty());
     Ok(())
 }
