@@ -5,8 +5,9 @@
 //! zone and on their clock (`getDateAsFormattedStringInTimezone`).
 
 use chrono::{DateTime, Utc};
-use ou_i18n::dates::{write_date, write_digits, Clock, DateShape};
 use ou_tz::Tz;
+
+use crate::dates::{write_date, write_digits, Clock, DateShape};
 
 /// The zones Node writes a moment in for somebody who chose none.
 pub const DEFAULT_TIMEZONES: [&str; 6] = [
@@ -102,6 +103,22 @@ pub fn date_in_timezone(
     format!("{date} {zone}")
 }
 
+/// `at` as whoever a message goes to reads a time: in the `timezone` they chose, or UTC, on the
+/// clock they chose, or the 12-hour one, and in `language` ("Dec 23, 2026, 2:14 PM UTC").
+pub fn date_for_reader(
+    at: DateTime<Utc>,
+    timezone: Option<&str>,
+    clock_format: Option<&str>,
+    language: &str,
+) -> String {
+    let zone = timezone
+        .map(str::trim)
+        .filter(|zone| !zone.is_empty())
+        .unwrap_or("UTC");
+    let clock = Clock::twelve_hour(prefers_twelve_hour(clock_format));
+    date_in_timezone(at, zone, DateShape::day_and_time(clock), language)
+}
+
 /// `at` on the server's clock, as Node's `getDateAsLocalFormattedString` writes it in a job:
 /// in UTC, on a 24-hour clock, with the zone's name ("Nov 5, 2025, 05:14 UTC").
 pub fn server_date(at: DateTime<Utc>) -> String {
@@ -163,6 +180,33 @@ mod tests {
             ("Europe/Berlin", DateShape::DAY, "de", "4. Dez. 2026"),
         ] {
             assert_eq!(date_in_timezone(at, timezone, shape, language), text);
+        }
+    }
+
+    #[test]
+    fn a_reader_who_chose_nothing_reads_utc_on_a_twelve_hour_clock() {
+        let at = Utc
+            .with_ymd_and_hms(2026, 12, 23, 14, 14, 0)
+            .single()
+            .unwrap_or_default();
+        for (timezone, clock_format, language, text) in [
+            (None, None, "en", "Dec 23, 2026, 2:14 PM UTC"),
+            (Some(" "), Some(""), "en", "Dec 23, 2026, 2:14 PM UTC"),
+            (None, Some("24-hour"), "en", "Dec 23, 2026, 14:14 UTC"),
+            (
+                Some("America/New_York"),
+                None,
+                "en",
+                "Dec 23, 2026, 9:14 AM EST",
+            ),
+            (
+                Some("Europe/Berlin"),
+                Some("24-hour"),
+                "de",
+                "23. Dez. 2026, 15:14 CET",
+            ),
+        ] {
+            assert_eq!(date_for_reader(at, timezone, clock_format, language), text);
         }
     }
 

@@ -14,11 +14,13 @@ use crate::record_ownership::read_record_ownership;
 use crate::wire_response::encode_row_for_wire;
 use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
+use ou_auth::request_origin::{RequestOrigin, RequestOriginReader};
 use ou_crypto::extract_inline_image_tokens;
 use ou_db_pg::{
     has_markdown_columns, is_retired_column, list_order_spec, parse_list_changes, validate_uuid,
@@ -36,6 +38,8 @@ use ou_wire::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 
@@ -173,6 +177,23 @@ pub struct BaseApiState {
     auth_resolver: Arc<dyn AuthResolver>,
     markdown_resolver: Option<Arc<dyn MarkdownFilesResolver>>,
     create_gate: Option<Arc<dyn CreateGate>>,
+    request_origins: RequestOriginReader,
+}
+
+/// Where a request came from: what a change to an account tells its owner.
+struct AskedFrom(RequestOrigin);
+
+impl FromRequestParts<BaseApiState> for AskedFrom {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &BaseApiState,
+    ) -> Result<Self, Infallible> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        let peer = peer.map(|ConnectInfo(address)| address.ip());
+        Ok(Self(state.request_origins.read(&parts.headers, peer)))
+    }
 }
 
 impl std::fmt::Debug for BaseApiState {
@@ -223,17 +244,23 @@ impl BaseApiRouter {
 
     /// Builds the Axum `Router` and returns exact mounted route statistics.
     pub fn build_with_summary(config: BaseApiConfig) -> (Router, MountedRouteSummary) {
-        Self::build_gated(config, None)
+        Self::build_gated(config, None, RequestOriginReader::default())
     }
 
-    /// [`Self::build`], with `gate` asked before each create the routes make.
-    pub fn build_with_create_gate(config: BaseApiConfig, gate: Arc<dyn CreateGate>) -> Router {
-        Self::build_gated(config, Some(gate)).0
+    /// [`Self::build`], with `gate` asked before each create the routes make, and where a request
+    /// came from read by `request_origins`.
+    pub fn build_with_create_gate(
+        config: BaseApiConfig,
+        gate: Arc<dyn CreateGate>,
+        request_origins: RequestOriginReader,
+    ) -> Router {
+        Self::build_gated(config, Some(gate), request_origins).0
     }
 
     fn build_gated(
         config: BaseApiConfig,
         create_gate: Option<Arc<dyn CreateGate>>,
+        request_origins: RequestOriginReader,
     ) -> (Router, MountedRouteSummary) {
         let mut pg_service = PgService::new(config.executor, config.service_config);
         for (table_name, hooks) in config.hooks {
@@ -244,6 +271,7 @@ impl BaseApiRouter {
             auth_resolver: config.auth_resolver,
             markdown_resolver: config.markdown_files_resolver,
             create_gate,
+            request_origins,
         };
 
         let prefix = config.mount_prefix.trim_end_matches('/').to_string();
@@ -360,10 +388,11 @@ impl BaseApiRouter {
             let by_id_route = put(
                 move |State(st): State<BaseApiState>,
                       Path(id): Path<String>,
+                      asked_from: AskedFrom,
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>,
                       body: Bytes| async move {
-                    handle_update_item(&st, table, id, headers, qp, body).await
+                    handle_update_item(&st, table, id, asked_from, headers, qp, body).await
                 },
             )
             .delete(
@@ -387,10 +416,11 @@ impl BaseApiRouter {
             let update_item_route = post(
                 move |State(st): State<BaseApiState>,
                       Path(id): Path<String>,
+                      asked_from: AskedFrom,
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>,
                       body: Bytes| async move {
-                    handle_update_item(&st, table, id, headers, qp, body).await
+                    handle_update_item(&st, table, id, asked_from, headers, qp, body).await
                 },
             );
             let update_item_route = if crud_update_uses_large_body_limit(crud_path) {

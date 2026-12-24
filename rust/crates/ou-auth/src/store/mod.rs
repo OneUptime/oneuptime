@@ -17,7 +17,7 @@ use crate::identity_provider_sign_out::{is_usable_saml_sign_out_value, OidcSessi
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
-    RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
+    EmailReader, RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
 };
 use crate::saml::{GlobalSsoAttachment, SamlNameId, SamlSigningKey, SsoTeamMembershipOutcome};
 use crate::server_sending::{
@@ -211,6 +211,30 @@ impl std::fmt::Debug for UserRecord {
             .field("enable_two_factor_auth", &self.enable_two_factor_auth)
             .finish_non_exhaustive()
     }
+}
+
+impl UserRecord {
+    /// How its person reads a time in an email that is written in English.
+    pub fn email_reader(&self) -> EmailReader<'_> {
+        EmailReader {
+            timezone: self.timezone.as_deref(),
+            clock_format: self.clock_format.as_deref(),
+            language: None,
+        }
+    }
+}
+
+/// An account that moved to the address its person asked for
+/// ([`IdentityStore::confirm_user_email_change`]), with what the address it
+/// left is told of it.
+#[derive(Debug, Clone)]
+pub struct ConfirmedEmailChange {
+    /// The address it left.
+    pub previous_email: String,
+    /// The language its person reads, when they chose one.
+    pub language: Option<String>,
+    /// The account as it is now.
+    pub user: UserRecord,
 }
 
 /// An authenticator app of an account (`UserTotpAuth`): verified once its

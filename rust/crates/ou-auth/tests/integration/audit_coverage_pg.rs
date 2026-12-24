@@ -9,7 +9,7 @@ use axum::body::Body;
 use chrono::{DateTime, Duration, Utc};
 use http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use ou_auth::account_mail::InMemoryAccountMailer;
+use ou_auth::account_mail::{AccountSecurityEvent, EmailAddressChanger, InMemoryAccountMailer};
 use ou_auth::attribution::SignUpAttribution;
 use ou_auth::default_notification_settings::seed_default_notification_settings_via_service;
 use ou_auth::identity_provider_sign_out::OidcSessionSignIn;
@@ -1155,7 +1155,6 @@ async fn router_account_signup_profile_email_change_and_sso_provider_names() -> 
     assert_eq!(body_inv["invitation"]["name"], json!("Invited User"));
     assert!(body_inv["invitation"]["ssoSignIn"].is_null());
 
-    let sent_before = mailer.sent().len();
     let change_tok = Uuid::new_v4().to_string();
     store
         .set_user_pending_email_change(&created_profile_user.id, Some("newaddr@example.com"))
@@ -1174,8 +1173,18 @@ async fn router_account_signup_profile_email_change_and_sso_provider_names() -> 
     assert_eq!(st_ver, StatusCode::OK);
     assert_eq!(body_ver["_miscData"]["emailChanged"], json!(true));
     assert_eq!(body_ver["_miscData"]["email"], json!("newaddr@example.com"));
-    assert!(mailer.sent().len() > sent_before);
-    assert!(mailer.sent().iter().any(|m| m.to == "profile@example.com"));
+    // The address the account left is told that it did, and where to, masked.
+    state.after_answer.wait().await;
+    let told = mailer.sent_security();
+    let told = told.last().ok_or("nobody was told of the change")?;
+    let moved = AccountSecurityEvent::EmailAddressChanged {
+        changed_by: EmailAddressChanger::AccountOwner,
+        masked_address: "n•••@e•••.com".to_string(),
+    };
+    assert_eq!(
+        (told.to.as_str(), &told.event),
+        ("profile@example.com", &moved)
+    );
 
     let clash_tok = Uuid::new_v4().to_string();
     store

@@ -14,12 +14,19 @@
 //! Each is written in its reader's language and time zone. Nothing here fails the write, which is
 //! saved and answered before an email goes: one that is not sent is logged by the account's id,
 //! never by an address.
+//!
+//! A route that changes an account without that hook tells its person with [`tell_owner`].
 
 use crate::hooks::{build_hook_mail_service, hook_home_url};
+use crate::state::{CoreDomainState, UserRecord};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use ou_auth::account_mail::PRODUCT_NAME;
+use ou_auth::account_mail::{
+    mask_email_address, AccountSecurityEvent, AccountSecurityMail, EmailAddressChanger,
+    PRODUCT_NAME,
+};
 use ou_auth::default_notification_settings::seed_default_notification_settings_for_user_all_projects;
+use ou_auth::request_origin::{EmailReader, RequestOrigin, RequestOriginEmailVars};
 use ou_config::EnvSource;
 use ou_db_pg::{
     find_table, relation_id, CarryForward, DbError, FindBy, HookContext, InteractionProps,
@@ -30,7 +37,6 @@ use ou_markdown::escape::safe_html_escape;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::operator_slack::{OperatorSlackWebhooks, UserCreatedNotice};
-use ou_notifications::telephony_config::format_time_in_user_preference;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -46,9 +52,6 @@ const PROFILE_FIELDS: [(&str, &str); 4] = [
     ("timezone", "Timezone"),
     ("language", "Language"),
 ];
-
-/// What stands for the part of an address an email leaves out (`MASKED_ADDRESS_PART`).
-const MASKED: &str = "•••";
 
 /// The emails of the changes to `User`, and operator Slack notice on creation (#14691).
 #[derive(Debug, Clone, Default)]
@@ -119,10 +122,30 @@ impl Account {
         })
     }
 
-    /// `at`, as this account's person reads a time.
-    fn time(&self, at: DateTime<Utc>) -> String {
-        format_time_in_user_preference(at, self.timezone.as_deref(), self.clock_format.as_deref())
+    /// What an email in `language` tells this account's person of the request it is about: when,
+    /// as they read a time, and from where, when `origin` is one they are told of.
+    fn asked(
+        &self,
+        language: Option<&str>,
+        origin: Option<&RequestOrigin>,
+        at: DateTime<Utc>,
+    ) -> RequestOriginEmailVars {
+        let reader = EmailReader {
+            timezone: self.timezone.as_deref(),
+            clock_format: self.clock_format.as_deref(),
+            language,
+        };
+        RequestOriginEmailVars::written_for(reader, origin, at)
     }
+}
+
+/// The variables of an email's template: its own, and what it says of the request it is about.
+fn with_origin(
+    mut vars: Vec<(&'static str, String)>,
+    origin: &RequestOriginEmailVars,
+) -> Vec<(&'static str, String)> {
+    vars.extend(origin.vars().map(|(name, value)| (name, value.to_string())));
+    vars
 }
 
 /// The accounts a write may tell of, as they were before it.
@@ -145,27 +168,6 @@ fn is_same_address(one: &str, other: &str) -> bool {
     one.trim().eq_ignore_ascii_case(other.trim())
 }
 
-/// An address as the email to the old one names it (`maskEmailAddress`): the first character of
-/// its name and of its domain, and the domain's last label, so its owner knows it and a stranger
-/// cannot write to it.
-pub fn mask_email_address(address: &str) -> String {
-    let Some((name, domain)) = address.trim().rsplit_once('@') else {
-        return MASKED.to_string();
-    };
-    let mut labels = domain.split('.').filter(|label| !label.is_empty());
-    let (Some(name), Some(host)) = (
-        name.chars().next(),
-        labels.next().and_then(|label| label.chars().next()),
-    ) else {
-        return MASKED.to_string();
-    };
-    let top_level = labels
-        .next_back()
-        .map(|label| format!(".{label}"))
-        .unwrap_or_default();
-    format!("{name}{MASKED}@{host}{MASKED}{top_level}")
-}
-
 /// Where OneUptime's own write of an address names who it is for: a key of the update's
 /// `misc_data_props`, under which SCIM names the identity provider. Read on a root write only: a
 /// request's `miscDataProps` are its caller's to write.
@@ -174,65 +176,64 @@ pub const EMAIL_ADDRESS_CHANGED_BY_KEY: &str = "emailAddressChangedBy";
 /// What a write names there when the organization's identity provider made the change.
 pub const EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER: &str = "IdentityProvider";
 
-/// Who changed an account's address, as its emails name them: by role, never by name
-/// (`EmailAddressChangedBy`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AddressChanger {
-    /// The account's own person.
-    AccountOwner,
-    /// A server admin, changing somebody else's address.
-    ServerAdmin,
-    /// The organization's identity provider, through SCIM.
-    IdentityProvider,
-    /// OneUptime itself: said without a role.
-    OneUptime,
+/// The changer a write names, or none when it names no such one (`isEmailAddressChangedBy`).
+fn named_changer(name: &Value) -> Option<EmailAddressChanger> {
+    match name.as_str()? {
+        "AccountOwner" => Some(EmailAddressChanger::AccountOwner),
+        "ServerAdmin" => Some(EmailAddressChanger::ServerAdmin),
+        EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER => Some(EmailAddressChanger::IdentityProvider),
+        "OneUptime" => Some(EmailAddressChanger::OneUptime),
+        _ => None,
+    }
 }
 
-impl AddressChanger {
-    /// The changer a write names, or none when it names no such one (`isEmailAddressChangedBy`).
-    fn named(name: &Value) -> Option<Self> {
-        match name.as_str()? {
-            "AccountOwner" => Some(Self::AccountOwner),
-            "ServerAdmin" => Some(Self::ServerAdmin),
-            EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER => Some(Self::IdentityProvider),
-            "OneUptime" => Some(Self::OneUptime),
-            _ => None,
-        }
+/// Who changed the address of `account`, from the write that did (`getEmailAddressChanger`):
+/// OneUptime's own write says so itself, or names nobody; a request's write of its caller's own
+/// account is the account's own change; and one of somebody else's a server admin's, the only
+/// callers who may write another account's address.
+fn address_changer(update_by: &UpdateBy, account: &str) -> EmailAddressChanger {
+    let props = &update_by.props;
+    if props.is_root {
+        return update_by
+            .misc_data_props
+            .get(EMAIL_ADDRESS_CHANGED_BY_KEY)
+            .and_then(named_changer)
+            .unwrap_or(EmailAddressChanger::OneUptime);
     }
+    let is_own = props
+        .user_id
+        .as_deref()
+        .is_some_and(|user| user.trim().eq_ignore_ascii_case(account));
+    match (is_own, props.is_master_admin) {
+        (true, _) => EmailAddressChanger::AccountOwner,
+        (false, true) => EmailAddressChanger::ServerAdmin,
+        (false, false) => EmailAddressChanger::OneUptime,
+    }
+}
 
-    /// Who changed the address of `account`, from the write that did (`getEmailAddressChanger`):
-    /// OneUptime's own write says so itself, or names nobody; a request's write of its caller's
-    /// own account is the account's own change; and one of somebody else's a server admin's, the
-    /// only callers who may write another account's address.
-    fn of(update_by: &UpdateBy, account: &str) -> Self {
-        let props = &update_by.props;
-        if props.is_root {
-            return update_by
-                .misc_data_props
-                .get(EMAIL_ADDRESS_CHANGED_BY_KEY)
-                .and_then(Self::named)
-                .unwrap_or(Self::OneUptime);
-        }
-        let is_own = props
-            .user_id
-            .as_deref()
-            .is_some_and(|user| user.trim().eq_ignore_ascii_case(account));
-        match (is_own, props.is_master_admin) {
-            (true, _) => Self::AccountOwner,
-            (false, true) => Self::ServerAdmin,
-            (false, false) => Self::OneUptime,
-        }
+/// Tells `user`, at the address on their account, what was just done with it, once the request is
+/// answered: when, as they read a time, and from where, when `origin` is one they are told of. An
+/// email that is not sent changes nothing.
+pub(crate) fn tell_owner(
+    state: &CoreDomainState,
+    user: &UserRecord,
+    event: AccountSecurityEvent,
+    origin: Option<&RequestOrigin>,
+) {
+    if user.email.trim().is_empty() {
+        return;
     }
-
-    /// The one variable the emails' templates read them by (`getEmailAddressChangerVariables`).
-    fn variable(self) -> &'static str {
-        match self {
-            Self::AccountOwner => "changedByAccountOwner",
-            Self::ServerAdmin => "changedByServerAdmin",
-            Self::IdentityProvider => "changedByIdentityProvider",
-            Self::OneUptime => "changedByOneUptime",
-        }
-    }
+    let now = DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
+    let mail = AccountSecurityMail {
+        to: user.email.clone(),
+        event,
+        origin: RequestOriginEmailVars::written_for(user.email_reader(), origin, now),
+        language: None,
+    };
+    let mailer = Arc::clone(&state.account_mailer);
+    state
+        .after_answer
+        .run(async move { mailer.send_security(mail).await });
 }
 
 /// Where an account's emails link to, and what sends them.
@@ -357,7 +358,7 @@ impl AccountEmailHooks {
         ctx: HookContext<'_>,
         sender: &Sender,
         account: &Account,
-        address: &str,
+        (address, origin): (&str, Option<&RequestOrigin>),
     ) -> Result<(), DbError> {
         let now = Utc::now();
         let link = read_one(
@@ -373,20 +374,23 @@ impl AccountEmailHooks {
             .and_then(|link| link.get("token"))
             .and_then(relation_id::read);
         let email = match token {
-            Some(token) => AccountEmail {
-                to: address.to_string(),
-                template: "ConfirmEmailChange.hbs",
-                subject: "Confirm your new {{product}} email address",
-                language: account.language.clone(),
-                vars: vec![
+            Some(token) => {
+                let vars = vec![
                     (
                         "tokenVerifyUrl",
                         sender.accounts_url(&format!("verify-email/{token}")),
                     ),
                     ("expiresInHours", "24".to_string()),
-                    ("requestedAt", account.time(now)),
-                ],
-            },
+                ];
+                let asked = account.asked(account.language.as_deref(), origin, now);
+                AccountEmail {
+                    to: address.to_string(),
+                    template: "ConfirmEmailChange.hbs",
+                    subject: "Confirm your new {{product}} email address",
+                    language: account.language.clone(),
+                    vars: with_origin(vars, &asked),
+                }
+            }
             None => {
                 let columns = ["_id", "language", "timezone", "clockFormat"];
                 let query = json!({ "email": address });
@@ -394,14 +398,12 @@ impl AccountEmailHooks {
                 let Some(holder) = holder.as_ref().and_then(Account::of) else {
                     return Ok(());
                 };
+                let asked = holder.asked(holder.language.as_deref(), origin, now);
                 AccountEmail {
                     to: address.to_string(),
                     template: "EmailChangeAddressTaken.hbs",
                     subject: "This address already has a {{product}} account",
-                    vars: vec![
-                        ("signInLink", sender.accounts_url("login")),
-                        ("requestedAt", holder.time(now)),
-                    ],
+                    vars: with_origin(vec![("signInLink", sender.accounts_url("login"))], &asked),
                     language: holder.language,
                 }
             }
@@ -417,7 +419,7 @@ impl AccountEmailHooks {
         ctx: HookContext<'_>,
         sender: &Sender,
         account: &Account,
-        (address, changer): (&str, &'static str),
+        (address, changer): (&str, EmailAddressChanger),
     ) -> Result<(), DbError> {
         if !sender.mail.is_server_email_configured().await? {
             return Ok(());
@@ -442,6 +444,7 @@ impl AccountEmailHooks {
         ctx.service
             .update_by(ctx.table, UpdateBy::new(only, unverified, root))
             .await?;
+        let changed = account.asked(account.language.as_deref(), None, now);
         sender.send_later(
             &account.id,
             AccountEmail {
@@ -454,8 +457,8 @@ impl AccountEmailHooks {
                         "tokenVerifyUrl",
                         sender.accounts_url(&format!("verify-email/{token}")),
                     ),
-                    ("changedAt", account.time(now)),
-                    (changer, "true".to_string()),
+                    ("changedAt", changed.requested_at),
+                    (changer.variable(), "true".to_string()),
                 ],
             },
         );
@@ -489,12 +492,13 @@ impl AccountEmailHooks {
             return Ok(());
         };
         let now = Utc::now();
+        let origin = props.request_origin.as_ref();
         let pending = data.get(PENDING_EMAIL).and_then(text_of);
         let written = data.get("email").and_then(text_of);
         let is_proven = data.get("isEmailVerified") == Some(&Value::Bool(true));
         for account in accounts {
             if let Some(address) = pending.as_deref().filter(|_| !props.is_root) {
-                self.tell_pending_address(ctx, &sender, account, address)
+                self.tell_pending_address(ctx, &sender, account, (address, origin))
                     .await?;
             }
             let moved = written.as_deref().filter(|address| {
@@ -504,11 +508,20 @@ impl AccountEmailHooks {
                     .is_some_and(|before| !is_same_address(before, address))
             });
             if let (Some(address), Some(left)) = (moved, &account.email) {
-                let changer = AddressChanger::of(update_by, &account.id).variable();
+                let changer = address_changer(update_by, &account.id);
                 if !is_proven {
                     self.verify_written_address(ctx, &sender, account, (address, changer))
                         .await?;
                 }
+                // Where a server admin or an identity provider wrote from is nobody's business in
+                // the email: only the account's own change says from where.
+                let theirs = origin.filter(|_| changer == EmailAddressChanger::AccountOwner);
+                let changed = account.asked(account.language.as_deref(), theirs, now);
+                let vars = vec![
+                    ("changedAt", changed.requested_at.clone()),
+                    ("newEmailAddress", mask_email_address(address)),
+                    (changer.variable(), "true".to_string()),
+                ];
                 sender.send_later(
                     &account.id,
                     AccountEmail {
@@ -516,17 +529,14 @@ impl AccountEmailHooks {
                         template: "EmailAddressChanged.hbs",
                         subject: "Your {{product}} email address was changed",
                         language: account.language.clone(),
-                        vars: vec![
-                            ("changedAt", account.time(now)),
-                            ("newEmailAddress", mask_email_address(address)),
-                            (changer, "true".to_string()),
-                        ],
+                        vars: with_origin(vars, &changed),
                     },
                 );
             }
             let has_new_password = data.get("password").is_some_and(|value| !value.is_null());
             if let (true, true, Some(to)) = (has_new_password, account.has_password, &account.email)
             {
+                let vars = vec![("forgotPasswordUrl", sender.accounts_url("forgot-password"))];
                 sender.send_later(
                     &account.id,
                     AccountEmail {
@@ -534,10 +544,7 @@ impl AccountEmailHooks {
                         template: "PasswordChanged.hbs",
                         subject: "Password Changed.",
                         language: None,
-                        vars: vec![
-                            ("forgotPasswordUrl", sender.accounts_url("forgot-password")),
-                            ("requestedAt", account.time(now)),
-                        ],
+                        vars: with_origin(vars, &account.asked(None, origin, now)),
                     },
                 );
             }
@@ -740,19 +747,6 @@ impl ModelHooks for AccountEmailHooks {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_address_is_masked_to_what_its_owner_knows() {
-        for (address, masked) in [
-            ("rosa@news.example.com", "r•••@n•••.com"),
-            ("é@localhost", "é•••@l•••"),
-            ("not an address", "•••"),
-            ("@example.com", "•••"),
-            ("rosa@", "•••"),
-        ] {
-            assert_eq!(mask_email_address(address), masked, "{address}");
-        }
-    }
-
     const ACCOUNT: &str = "5a000000-0000-4000-8000-00000000000a";
 
     /// A write of `props` that names `named` as who changed the address of [`ACCOUNT`].
@@ -770,43 +764,59 @@ mod tests {
         for (name, changer, variable) in [
             (
                 json!("AccountOwner"),
-                AddressChanger::AccountOwner,
+                EmailAddressChanger::AccountOwner,
                 "changedByAccountOwner",
             ),
             (
                 json!("ServerAdmin"),
-                AddressChanger::ServerAdmin,
+                EmailAddressChanger::ServerAdmin,
                 "changedByServerAdmin",
             ),
             (
                 json!("IdentityProvider"),
-                AddressChanger::IdentityProvider,
+                EmailAddressChanger::IdentityProvider,
                 "changedByIdentityProvider",
             ),
             (
                 json!("OneUptime"),
-                AddressChanger::OneUptime,
+                EmailAddressChanger::OneUptime,
                 "changedByOneUptime",
             ),
             // What names no such changer names nobody.
             (
                 json!("identityProvider"),
-                AddressChanger::OneUptime,
+                EmailAddressChanger::OneUptime,
                 "changedByOneUptime",
             ),
-            (json!(""), AddressChanger::OneUptime, "changedByOneUptime"),
-            (json!(3), AddressChanger::OneUptime, "changedByOneUptime"),
-            (json!({}), AddressChanger::OneUptime, "changedByOneUptime"),
-            (json!(null), AddressChanger::OneUptime, "changedByOneUptime"),
+            (
+                json!(""),
+                EmailAddressChanger::OneUptime,
+                "changedByOneUptime",
+            ),
+            (
+                json!(3),
+                EmailAddressChanger::OneUptime,
+                "changedByOneUptime",
+            ),
+            (
+                json!({}),
+                EmailAddressChanger::OneUptime,
+                "changedByOneUptime",
+            ),
+            (
+                json!(null),
+                EmailAddressChanger::OneUptime,
+                "changedByOneUptime",
+            ),
         ] {
             let write = write_naming(InteractionProps::root(), Some(name.clone()));
-            let said = AddressChanger::of(&write, ACCOUNT);
+            let said = address_changer(&write, ACCOUNT);
             assert_eq!((said, said.variable()), (changer, variable), "{name}");
         }
         let unnamed = write_naming(InteractionProps::root(), None);
         assert_eq!(
-            AddressChanger::of(&unnamed, ACCOUNT),
-            AddressChanger::OneUptime
+            address_changer(&unnamed, ACCOUNT),
+            EmailAddressChanger::OneUptime
         );
     }
 
@@ -819,23 +829,23 @@ mod tests {
             for (caller, changer) in [
                 (
                     InteractionProps::for_user(ACCOUNT.to_uppercase(), None::<String>),
-                    AddressChanger::AccountOwner,
+                    EmailAddressChanger::AccountOwner,
                 ),
                 (
                     InteractionProps::master_admin(Some(ACCOUNT.to_uppercase())),
-                    AddressChanger::AccountOwner,
+                    EmailAddressChanger::AccountOwner,
                 ),
                 (
                     InteractionProps::master_admin(Some(somebody)),
-                    AddressChanger::ServerAdmin,
+                    EmailAddressChanger::ServerAdmin,
                 ),
                 (
                     InteractionProps::for_user(somebody, None::<String>),
-                    AddressChanger::OneUptime,
+                    EmailAddressChanger::OneUptime,
                 ),
             ] {
                 let write = write_naming(caller, named.clone());
-                assert_eq!(AddressChanger::of(&write, ACCOUNT), changer, "{named:?}");
+                assert_eq!(address_changer(&write, ACCOUNT), changer, "{named:?}");
             }
         }
     }

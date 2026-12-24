@@ -146,8 +146,8 @@ pub use metadata::{
 pub use metrics::PgPoolWaiters;
 pub use props::{
     holds_project_wide, DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
-    TakenBy, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
-    WorkflowRunAsAudit, WriteSource,
+    RequestOrigin, TakenBy, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    UserType, WorkflowRunAsAudit, WriteSource,
 };
 pub use query::{
     column_expr_sql, compile_branches_where, compile_capped_count, compile_count_by_group,

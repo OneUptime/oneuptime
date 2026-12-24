@@ -288,6 +288,18 @@ pub enum WriteSource {
     PostmortemEditor,
 }
 
+/// Where a request came from (Node's `RequestOrigin`), as the email about a change to an account
+/// tells its owner: enough to know a phone of their own from somebody else's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestOrigin {
+    /// The client's address, as the trusted proxies tell it.
+    pub ip_address: Option<String>,
+    /// The place a CDN in front of the server names, when the server is set up to read it.
+    pub location: Option<String>,
+    /// The device, as its browser or app names it.
+    pub device: Option<String>,
+}
+
 /// What a workflow's step ran as, for the audit log (Node's `WorkflowRunAsAudit`, #9766): Default,
 /// Project Owner or a custom role by its name, and for the last two whose permissions it ran with -
 /// the person's or the project API key's that gave them, by name - as the run checked them when it
@@ -389,6 +401,10 @@ pub struct InteractionProps {
     /// reach the hooks as they were sent, cannot say so).
     #[serde(default)]
     pub write_source: Option<WriteSource>,
+    /// Where the request came from, for the email a change to an account sends its owner. Read
+    /// from the request by the route that writes; none on a write OneUptime makes itself.
+    #[serde(default)]
+    pub request_origin: Option<RequestOrigin>,
     /// Inbound request correlation ID.
     #[serde(default)]
     pub request_id: Option<String>,
@@ -434,6 +450,7 @@ impl InteractionProps {
             workflow_name: None,
             workflow_run_as_audit: None,
             write_source: None,
+            request_origin: None,
             request_id: None,
             use_read_replica: false,
         }
@@ -484,6 +501,7 @@ impl InteractionProps {
             workflow_name: None,
             workflow_run_as_audit: None,
             write_source: None,
+            request_origin: None,
             request_id: None,
             use_read_replica: false,
         }
