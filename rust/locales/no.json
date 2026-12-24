@@ -601,6 +601,7 @@
   "There was no level after yours, so the policy started over and is paging the first level again.": "Det fantes ikke noe nivå etter ditt, så policyen startet på nytt og varsler det første nivået igjen.",
   "There was no level after yours, so the policy started over and is paging {{level}} again.": "Det fantes ikke noe nivå etter ditt, så policyen startet på nytt og varsler {{level}} igjen.",
   "This Address Already Has an Account": "Denne adressen har allerede en konto",
+  "This OneUptime runs without Valkey.": "Denne OneUptime kjører uten Valkey.",
   "This address already has a {{product}} account": "Denne adressen har allerede en {{product}}-konto",
   "This alert episode in the project {{project}} is still not resolved after it was acknowledged.": "Denne varselsepisoden i prosjektet {{project}} er fortsatt ikke løst etter bekreftelsen.",
   "This alert episode in the project {{project}} is still not resolved {{duration}} after it was acknowledged.": "Denne varselsepisoden i prosjektet {{project}} er fortsatt ikke løst {{duration}} etter bekreftelsen.",

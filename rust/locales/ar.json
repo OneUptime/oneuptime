@@ -601,6 +601,7 @@
   "There was no level after yours, so the policy started over and is paging the first level again.": "لم يكن هناك مستوى بعد مستواك، لذا بدأت السياسة من جديد وتستدعي المستوى الأول مرة أخرى.",
   "There was no level after yours, so the policy started over and is paging {{level}} again.": "لم يكن هناك مستوى بعد مستواك، لذا بدأت السياسة من جديد وتستدعي {{level}} مرة أخرى.",
   "This Address Already Has an Account": "لهذا العنوان حساب بالفعل",
+  "This OneUptime runs without Valkey.": "يعمل OneUptime هذا دون Valkey.",
   "This address already has a {{product}} account": "لهذا العنوان حساب على {{product}} بالفعل",
   "This alert episode in the project {{project}} is still not resolved after it was acknowledged.": "حلقة التنبيهات هذه في المشروع {{project}} لم تُحل بعد رغم الإقرار بها.",
   "This alert episode in the project {{project}} is still not resolved {{duration}} after it was acknowledged.": "حلقة التنبيهات هذه في المشروع {{project}} لم تُحل بعد مرور {{duration}} على الإقرار بها.",

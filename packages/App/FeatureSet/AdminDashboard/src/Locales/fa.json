@@ -7008,6 +7008,7 @@
   "Its pool holds {{inUse}} of the {{poolSize}} connections it may open.": "استخر آن {{inUse}} از {{poolSize}} اتصالی را که می‌تواند باز کند در اختیار دارد.",
   "PostgreSQL's volume is {{percent}} full: {{used}} of {{total}} used, by its databases and WAL.": "ولوم PostgreSQL به اندازهٔ {{percent}} پر است: {{used}} از {{total}} استفاده شده، توسط پایگاه‌های داده و WAL آن.",
   "This install does not tell the size of PostgreSQL's volume.": "این نصب اندازهٔ ولوم PostgreSQL را نمی‌گوید.",
+  "This OneUptime runs without Valkey.": "این OneUptime بدون Valkey اجرا می‌شود.",
   "Critical from {{critical}}: master admins are emailed again.": "از {{critical}} بحرانی: دوباره به مدیران ارشد ایمیل زده می‌شود.",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. Its volume grows in place when its StorageClass allows volume expansion.": "به PostgreSQL دیسک بیشتری بدهید: {{size}} را در مقادیر Helm افزایش دهید و {{upgrade}} را اجرا کنید. وقتی StorageClass ولوم آن گسترش ولوم را مجاز بداند، ولوم در جای خود بزرگ می‌شود.",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.": "به PostgreSQL دیسک بیشتری بدهید: {{size}} را در مقادیر Helm افزایش دهید و {{upgrade}} را اجرا کنید. وقتی StorageClass ولوم‌های CloudNativePG گسترش ولوم را مجاز بداند، CloudNativePG آن‌ها را در جای خود بزرگ می‌کند.",

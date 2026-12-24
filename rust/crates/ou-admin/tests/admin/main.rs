@@ -23,3 +23,4 @@ mod stored_answer;
 mod support;
 mod telemetry_refusals;
 mod tls_certificates;
+mod valkey_memory;

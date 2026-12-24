@@ -117,13 +117,10 @@ async fn within<T, E: std::fmt::Display>(
 /// unread when it does not answer, so the check never calls a Valkey it
 /// could not see healthy. This release keeps its jobs in PostgreSQL, so
 /// there is no Queue Valkey.
-pub async fn read_valkey_memory(valkey: Option<&ValkeyCacheBackend>) -> Vec<ValkeyReading> {
-    let info = match valkey {
-        Some(valkey) => within("Valkey's memory", valkey.server_info())
-            .await
-            .map(|info| ValkeyInfo::parse(&info)),
-        None => None,
-    };
+pub async fn read_valkey_memory(valkey: &ValkeyCacheBackend) -> Vec<ValkeyReading> {
+    let info = within("Valkey's memory", valkey.info_section("memory"))
+        .await
+        .map(|info| ValkeyInfo::parse(&info));
     let as_bytes = |value: Option<u64>| value.map(|value| value as f64);
     vec![ValkeyReading {
         instance: CapacityValkey::Valkey,
@@ -538,7 +535,12 @@ pub async fn read_capacity_facts(
         clickhouse_disk_settings,
         probes,
     ) = tokio::join!(
-        read_valkey_memory(valkey),
+        async {
+            match valkey {
+                Some(valkey) => read_valkey_memory(valkey).await,
+                None => Vec::new(),
+            }
+        },
         async {
             match pool {
                 Some(pool) => read_queue_waits(pool, now).await,
@@ -622,6 +624,7 @@ pub async fn read_capacity_facts(
         disks
     });
     CapacityFacts {
+        is_without_valkey: sources.valkey.is_none(),
         valkey,
         queues,
         postgres,
