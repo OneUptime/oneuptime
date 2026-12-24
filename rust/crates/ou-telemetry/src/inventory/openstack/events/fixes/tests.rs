@@ -12,6 +12,8 @@ type TestResult = Result<(), Box<dyn Error>>;
 const SERVER: &str = "358ee736-ba74-40ba-a354-7ead413c5df6";
 const OTHER: &str = "4d955c70-df91-45ae-be57-044f4bcaefec";
 const AGENT: &str = "f1fe06bd-337d-4ee0-b1df-3284823c1490";
+/// What a line of an agent's answer starts with that says what a change touches.
+const REACH_LINE: &str = "oneuptime-openstack-reach ";
 
 fn change_of(command: &str) -> Result<OpenStackChange, Box<dyn Error>> {
     let request = parse_openstack_command(&tokenize_resource_command(command)?)?;
@@ -86,6 +88,7 @@ fn an_evacuation_is_a_change_of_each_instance_it_moved() -> TestResult {
     let output = format!(
         "This changes 2 instances in 1 project.\n\
          {REACH_LINE}route server evacuate\n\
+         {REACH_LINE}kind changes\n\
          {REACH_LINE}left-behind-instance {SERVER} - - - - left behind\n\
          {REACH_LINE}instance {SERVER} 9aee824c compute-01.example.internal ACTIVE pay\u{a0}ments web one\n\
          {REACH_LINE}instance {OTHER} - - - - -"
@@ -259,8 +262,11 @@ fn a_network_agent_is_told_by_what_was_read_of_it() -> TestResult {
         has_succeeded: true,
         ..disable.clone()
     };
-    let output =
-        format!("{REACH_LINE}agent {AGENT} net-01.example.internal neutron-ovs-agent\r\nDone.");
+    let output = format!(
+        "{REACH_LINE}route network agent set --disable\r\n\
+         {REACH_LINE}kind changes\r\n\
+         {REACH_LINE}agent {AGENT} net-01.example.internal neutron-ovs-agent\r\nDone."
+    );
     let undone = Fix {
         is_rollback: true,
         ..fix(&undone, &change, &output)

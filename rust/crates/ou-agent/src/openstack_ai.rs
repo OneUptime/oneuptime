@@ -2,7 +2,8 @@
 //! HTTP REST executor for `oneuptime-agent --collector=resource-ai` (#14331).
 //!
 //! Mirrors `packages/Common/Utils/AiRemediation/Resource/OpenStackCommandPolicy.ts`,
-//! `OpenStackChangeReach.ts`, and `OpenStackExecutor.ts`:
+//! `OpenStackChangeReach.ts` (both in `ou_resource_policy::openstack`), and
+//! `OpenStackExecutor.ts`:
 //! - No `openstack` CLI or shell is ever spawned; commands are parsed from argv into
 //!   exact OpenStack REST API calls (Keystone, Nova, Placement, Neutron, Cinder,
 //!   Glance, Manila, Designate, Swift, Trove, Gnocchi).
@@ -28,7 +29,10 @@ mod executor;
 pub use executor::*;
 
 pub use ou_resource_policy::openstack::{
-    get_openstack_live_scope_refusal, OpenStackLiveTarget, OPENSTACK_COMMAND_ROUTES,
+    build_openstack_change_reach, describe_openstack_change_reach_counts,
+    get_openstack_live_scope_refusal, render_openstack_change_reach, OpenStackChangeReachInput,
+    OpenStackLiveTarget, OpenStackReachAgent, OpenStackReachHost, OpenStackReachInstance,
+    OpenStackReachKind, OPENSTACK_COMMAND_ROUTES, OPENSTACK_REACH_MAX_LISTED_PROJECTS,
     PROTECTED_WINS_NOTE,
 };
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -67,8 +71,6 @@ pub const VOLUME_MICROVERSION: &str = "3.50";
 pub const PLACEMENT_MICROVERSION: &str = "1.14";
 /// Manila microversion.
 pub const MANILA_MICROVERSION: &str = "2.65";
-/// Wire prefix for every line of rendered `OpenStackChangeReach`.
-pub const OPENSTACK_REACH_LINE_PREFIX: &str = "oneuptime-openstack-reach ";
 /// Redaction placeholder matching Node's `RESOURCE_REDACTED_MARKER`.
 pub const OPENSTACK_REDACTED_MARKER: &str = "[redacted]";
 
@@ -76,18 +78,6 @@ pub const OPENSTACK_REDACTED_MARKER: &str = "[redacted]";
 const MAX_OPENSTACK_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum clouds.yaml file size (1 MiB).
 const MAX_CLOUDS_FILE_BYTES: usize = 1024 * 1024;
-
-const OPENSTACK_REACH_MAX_LISTED_INSTANCES: usize = 60;
-const OPENSTACK_REACH_MAX_LISTED_PROJECTS: usize = 50;
-const OPENSTACK_REACH_MAX_LISTED_LEFT_BEHIND: usize = 20;
-const OPENSTACK_REACH_MAX_HOSTS: usize = 20;
-const OPENSTACK_REACH_MAX_PROBLEMS: usize = 10;
-
-const MAX_NAME_LENGTH: usize = 80;
-const MAX_ID_LENGTH: usize = 64;
-const MAX_STATUS_LENGTH: usize = 32;
-const MAX_HOST_LENGTH: usize = 255;
-const MAX_TEXT_LENGTH: usize = 500;
 
 /// OpenStack service identifier in the Keystone catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -204,6 +194,8 @@ pub struct OpenStackApiRequest {
     pub format: OpenStackOutputFormat,
     pub list_key: Option<String>,
     pub limit: Option<usize>,
+    /// The region it is for, where the command names one.
+    pub region_name: Option<String>,
     pub targets: Vec<String>,
     pub change: Option<OpenStackChange>,
     pub dry_run_of: Option<Box<OpenStackApiRequest>>,
@@ -262,6 +254,7 @@ fn executor_request(request: policy::OpenStackApiRequest, argv: &[String]) -> Op
         },
         list_key: request.list_key.map(str::to_string),
         limit: request.limit.and_then(|limit| usize::try_from(limit).ok()),
+        region_name: request.region_name,
         targets: verdict.targets,
         change: request.change.map(|change| OpenStackChange {
             route: change.route,
@@ -302,449 +295,6 @@ pub fn evaluate_openstack_argv(argv: &[String]) -> ResourceCommandPolicyResult {
 /// `openstack dry-run <change>` of a change the policy allows (`getOpenStackDryRunCommand`).
 pub fn get_openstack_dry_run_command(command: &str) -> Option<String> {
     policy::get_openstack_dry_run_command(command)
-}
-
-// ---------------------------------------------------------------------------
-// OpenStack Change Reach (exact port of OpenStackChangeReach.ts)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenStackReachInstance {
-    pub id: String,
-    pub name: Option<String>,
-    pub project_id: Option<String>,
-    pub project_name: Option<String>,
-    pub host: Option<String>,
-    pub status: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenStackReachProject {
-    pub id: String,
-    pub name: Option<String>,
-    pub instance_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenStackReachHost {
-    pub name: String,
-    pub state: Option<String>,
-    pub status: Option<String>,
-    pub forced_down: Option<bool>,
-    pub disabled_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenStackReachAgent {
-    pub id: String,
-    pub binary: Option<String>,
-    pub host: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenStackChangeReach {
-    pub route: String,
-    pub kind: String,
-    pub instance_count: usize,
-    pub project_count: usize,
-    pub instances: Vec<OpenStackReachInstance>,
-    pub projects: Vec<OpenStackReachProject>,
-    pub hosts: Vec<OpenStackReachHost>,
-    pub agent: Option<OpenStackReachAgent>,
-    pub left_behind_count: usize,
-    pub left_behind: Vec<OpenStackReachInstance>,
-    pub is_complete: bool,
-    pub problems: Vec<String>,
-    pub would_be_refused: Option<String>,
-}
-
-fn cut_text(value: Option<&str>, max_len: usize) -> Option<String> {
-    let raw = value?;
-    let mut flat = String::with_capacity(raw.len().min(max_len));
-    for ch in raw.chars() {
-        if flat.chars().count() >= max_len {
-            break;
-        }
-        let code = ch as u32;
-        if code < 32 || code == 127 {
-            flat.push(' ');
-        } else {
-            flat.push(ch);
-        }
-    }
-    let trimmed = flat.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-fn as_word(value: Option<&str>, max_len: usize) -> Option<String> {
-    let text = cut_text(value, max_len)?;
-    if text.contains(' ') {
-        None
-    } else {
-        Some(text)
-    }
-}
-
-fn or_dash(value: Option<String>) -> String {
-    value.unwrap_or_else(|| "-".to_string())
-}
-
-fn from_dash(value: Option<&str>) -> Option<String> {
-    match value {
-        None | Some("-") | Some("") => None,
-        Some(s) => Some(s.to_string()),
-    }
-}
-
-fn instance_fields(instance: &OpenStackReachInstance) -> String {
-    let proj_name = or_dash(cut_text(instance.project_name.as_deref(), MAX_NAME_LENGTH))
-        .replace(' ', "\u{00A0}");
-    let inst_name = or_dash(cut_text(instance.name.as_deref(), MAX_NAME_LENGTH));
-    [
-        instance.id.clone(),
-        or_dash(as_word(instance.project_id.as_deref(), MAX_ID_LENGTH)),
-        or_dash(as_word(instance.host.as_deref(), MAX_HOST_LENGTH)),
-        or_dash(as_word(instance.status.as_deref(), MAX_STATUS_LENGTH)),
-        proj_name,
-        inst_name,
-    ]
-    .join(" ")
-}
-
-/// Inputs for building a normalized [`OpenStackChangeReach`] summary.
-#[derive(Debug, Clone)]
-pub struct OpenStackChangeReachInput<'a> {
-    pub route: &'a str,
-    pub kind: &'a str,
-    pub instances: &'a [OpenStackReachInstance],
-    pub project_names: &'a HashMap<String, String>,
-    pub hosts: &'a [OpenStackReachHost],
-    pub agent: Option<OpenStackReachAgent>,
-    pub left_behind: &'a [OpenStackReachInstance],
-    pub is_complete: bool,
-    pub problems: &'a [String],
-    pub would_be_refused: Option<String>,
-}
-
-/// Builds a normalized [`OpenStackChangeReach`] summary.
-pub fn build_openstack_change_reach(input: OpenStackChangeReachInput<'_>) -> OpenStackChangeReach {
-    let OpenStackChangeReachInput {
-        route,
-        kind,
-        instances,
-        project_names,
-        hosts,
-        agent,
-        left_behind,
-        is_complete,
-        problems,
-        would_be_refused,
-    } = input;
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for inst in instances {
-        if let Some(pid) = &inst.project_id {
-            *counts.entry(pid.clone()).or_insert(0) += 1;
-        }
-    }
-    let mut projects: Vec<OpenStackReachProject> = counts
-        .into_iter()
-        .map(|(id, instance_count)| OpenStackReachProject {
-            name: project_names.get(&id).cloned(),
-            id,
-            instance_count,
-        })
-        .collect();
-    projects.sort_by(|a, b| {
-        b.instance_count
-            .cmp(&a.instance_count)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-
-    let attach_project_name = |inst: &OpenStackReachInstance| {
-        let mut cloned = inst.clone();
-        if let Some(pid) = &cloned.project_id {
-            if let Some(name) = project_names.get(pid) {
-                cloned.project_name = Some(name.clone());
-            }
-        }
-        cloned
-    };
-
-    OpenStackChangeReach {
-        route: route.to_string(),
-        kind: kind.to_string(),
-        instance_count: instances.len(),
-        project_count: projects.len(),
-        instances: instances
-            .iter()
-            .take(OPENSTACK_REACH_MAX_LISTED_INSTANCES)
-            .map(attach_project_name)
-            .collect(),
-        projects: projects
-            .into_iter()
-            .take(OPENSTACK_REACH_MAX_LISTED_PROJECTS)
-            .collect(),
-        hosts: hosts
-            .iter()
-            .take(OPENSTACK_REACH_MAX_HOSTS)
-            .cloned()
-            .collect(),
-        agent,
-        left_behind_count: left_behind.len(),
-        left_behind: left_behind
-            .iter()
-            .take(OPENSTACK_REACH_MAX_LISTED_LEFT_BEHIND)
-            .map(attach_project_name)
-            .collect(),
-        is_complete,
-        problems: problems
-            .iter()
-            .take(OPENSTACK_REACH_MAX_PROBLEMS)
-            .cloned()
-            .collect(),
-        would_be_refused,
-    }
-}
-
-/// Renders an [`OpenStackChangeReach`] into `oneuptime-openstack-reach ...` lines.
-pub fn render_openstack_change_reach(reach: &OpenStackChangeReach) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let mut push = |text: String| lines.push(format!("{OPENSTACK_REACH_LINE_PREFIX}{text}"));
-
-    push(format!("route {}", reach.route));
-    push(format!("kind {}", reach.kind));
-    push(format!(
-        "complete {}",
-        if reach.is_complete { "yes" } else { "no" }
-    ));
-    push(format!("instances {}", reach.instance_count));
-    push(format!("projects {}", reach.project_count));
-    push(format!("left-behind {}", reach.left_behind_count));
-
-    for inst in &reach.instances {
-        push(format!("instance {}", instance_fields(inst)));
-    }
-    for inst in &reach.left_behind {
-        push(format!("left-behind-instance {}", instance_fields(inst)));
-    }
-    for proj in &reach.projects {
-        push(format!(
-            "project {} {} {}",
-            proj.id,
-            proj.instance_count,
-            or_dash(cut_text(proj.name.as_deref(), MAX_NAME_LENGTH))
-        ));
-    }
-    for host in &reach.hosts {
-        let forced = match host.forced_down {
-            None => "-",
-            Some(true) => "yes",
-            Some(false) => "no",
-        };
-        push(format!(
-            "host {} {} {} {} {}",
-            host.name,
-            or_dash(as_word(host.state.as_deref(), MAX_STATUS_LENGTH)),
-            or_dash(as_word(host.status.as_deref(), MAX_STATUS_LENGTH)),
-            forced,
-            or_dash(cut_text(host.disabled_reason.as_deref(), MAX_NAME_LENGTH)),
-        ));
-    }
-    if let Some(agent) = &reach.agent {
-        push(format!(
-            "agent {} {} {}",
-            agent.id,
-            or_dash(as_word(agent.host.as_deref(), MAX_HOST_LENGTH)),
-            or_dash(as_word(agent.binary.as_deref(), MAX_NAME_LENGTH)),
-        ));
-    }
-    for problem in &reach.problems {
-        push(format!(
-            "problem {}",
-            or_dash(cut_text(Some(problem.as_str()), MAX_TEXT_LENGTH))
-        ));
-    }
-    if let Some(refused) = &reach.would_be_refused {
-        push(format!(
-            "refused {}",
-            or_dash(cut_text(Some(refused.as_str()), MAX_TEXT_LENGTH))
-        ));
-    }
-
-    lines.join("\n")
-}
-
-/// Parses `oneuptime-openstack-reach ...` lines from command output.
-pub fn read_openstack_change_reach(output: &str) -> Option<OpenStackChangeReach> {
-    if !output.contains(OPENSTACK_REACH_LINE_PREFIX) {
-        return None;
-    }
-
-    let mut route: Option<String> = None;
-    let mut kind: Option<String> = None;
-    let mut reach = OpenStackChangeReach {
-        route: String::new(),
-        kind: "changes".to_string(),
-        instance_count: 0,
-        project_count: 0,
-        instances: Vec::new(),
-        projects: Vec::new(),
-        hosts: Vec::new(),
-        agent: None,
-        left_behind_count: 0,
-        left_behind: Vec::new(),
-        is_complete: false,
-        problems: Vec::new(),
-        would_be_refused: None,
-    };
-
-    let parse_instance = |fields: &str| -> Option<OpenStackReachInstance> {
-        let words: Vec<&str> = fields.split(' ').collect();
-        if words.len() < 6 {
-            return None;
-        }
-        let id = as_word(Some(words[0]), MAX_ID_LENGTH)?;
-        let project_name = from_dash(Some(words[4])).map(|s| s.replace('\u{00A0}', " "));
-        let name = from_dash(Some(&words[5..].join(" ")));
-        Some(OpenStackReachInstance {
-            id,
-            project_id: from_dash(Some(words[1])),
-            host: from_dash(Some(words[2])),
-            status: from_dash(Some(words[3])),
-            project_name,
-            name,
-        })
-    };
-
-    for raw in output.lines() {
-        let Some(body) = raw.strip_prefix(OPENSTACK_REACH_LINE_PREFIX) else {
-            continue;
-        };
-        let Some((key, rest)) = body.split_once(' ') else {
-            continue;
-        };
-        match key {
-            "route" => route = cut_text(Some(rest), MAX_NAME_LENGTH),
-            "kind" => {
-                kind = if rest == "changes" || rest == "on-host" {
-                    Some(rest.to_string())
-                } else {
-                    None
-                };
-            }
-            "complete" => reach.is_complete = rest == "yes",
-            "instances" => reach.instance_count = rest.parse().unwrap_or(0),
-            "projects" => reach.project_count = rest.parse().unwrap_or(0),
-            "left-behind" => reach.left_behind_count = rest.parse().unwrap_or(0),
-            "instance" => {
-                if reach.instances.len() < OPENSTACK_REACH_MAX_LISTED_INSTANCES {
-                    if let Some(inst) = parse_instance(rest) {
-                        reach.instances.push(inst);
-                    }
-                }
-            }
-            "left-behind-instance" => {
-                if reach.left_behind.len() < OPENSTACK_REACH_MAX_LISTED_LEFT_BEHIND {
-                    if let Some(inst) = parse_instance(rest) {
-                        reach.left_behind.push(inst);
-                    }
-                }
-            }
-            "project" => {
-                let words: Vec<&str> = rest.split(' ').collect();
-                if words.len() >= 3 && reach.projects.len() < OPENSTACK_REACH_MAX_LISTED_PROJECTS {
-                    if let Some(id) = as_word(Some(words[0]), MAX_ID_LENGTH) {
-                        reach.projects.push(OpenStackReachProject {
-                            id,
-                            instance_count: words[1].parse().unwrap_or(0),
-                            name: from_dash(Some(&words[2..].join(" "))),
-                        });
-                    }
-                }
-            }
-            "host" => {
-                let words: Vec<&str> = rest.split(' ').collect();
-                if words.len() >= 5 && reach.hosts.len() < OPENSTACK_REACH_MAX_HOSTS {
-                    if let Some(name) = as_word(Some(words[0]), MAX_HOST_LENGTH) {
-                        let forced_down = match words[3] {
-                            "yes" => Some(true),
-                            "no" => Some(false),
-                            _ => None,
-                        };
-                        reach.hosts.push(OpenStackReachHost {
-                            name,
-                            state: from_dash(Some(words[1])),
-                            status: from_dash(Some(words[2])),
-                            forced_down,
-                            disabled_reason: from_dash(Some(&words[4..].join(" "))),
-                        });
-                    }
-                }
-            }
-            "agent" => {
-                let words: Vec<&str> = rest.split(' ').collect();
-                if words.len() >= 3 {
-                    if let Some(id) = as_word(Some(words[0]), MAX_ID_LENGTH) {
-                        reach.agent = Some(OpenStackReachAgent {
-                            id,
-                            host: from_dash(Some(words[1])),
-                            binary: from_dash(Some(words[2])),
-                        });
-                    }
-                }
-            }
-            "problem" => {
-                if reach.problems.len() < OPENSTACK_REACH_MAX_PROBLEMS {
-                    if let Some(p) = cut_text(Some(rest), MAX_TEXT_LENGTH) {
-                        reach.problems.push(p);
-                    }
-                }
-            }
-            "refused" => {
-                reach.would_be_refused = cut_text(Some(rest), MAX_TEXT_LENGTH);
-            }
-            _ => {}
-        }
-    }
-
-    let route = route?;
-    let kind = kind?;
-    reach.route = route;
-    reach.kind = kind;
-    Some(reach)
-}
-
-/// Human-readable one-line reach summary matching `describeOpenStackChangeReachCounts`.
-pub fn describe_openstack_change_reach_counts(reach: &OpenStackChangeReach) -> String {
-    let at_least = if reach.is_complete { "" } else { "at least " };
-    let inst_word = if reach.instance_count == 1 {
-        "instance"
-    } else {
-        "instances"
-    };
-    let proj_word = if reach.project_count == 1 {
-        "project"
-    } else {
-        "projects"
-    };
-    let counts = format!(
-        "{at_least}{} {inst_word} in {at_least}{} {proj_word}",
-        reach.instance_count, reach.project_count
-    );
-    if reach.kind == "changes" {
-        format!("This changes {counts}.")
-    } else {
-        format!("This changes no instance, and the host it is about holds {counts}.")
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1475,5 +1025,7 @@ fn render_table(rows: &[Value]) -> String {
     lines.join("\n")
 }
 
+#[cfg(test)]
+mod change_tests;
 #[cfg(test)]
 mod tests;

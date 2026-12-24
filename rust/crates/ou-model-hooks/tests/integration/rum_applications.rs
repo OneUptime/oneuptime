@@ -1,0 +1,375 @@
+//! A RUM application as the Dashboard and the API write it (Node's `RumApplicationService`), on
+//! a real PostgreSQL: a new one sends product analytics events (#17171), its session replay and
+//! product analytics settings are checked on every write and stored as the recorders read them
+//! (#17172), and a recording that is switched off stops on every server at once (#17173).
+
+use crate::support::{refusal, TestResult, World};
+use chrono::{Duration, Utc};
+use ou_cache::generations::{register_listener, GenerationBumpListener};
+use ou_cache::{CacheBackend, PubSubBackend};
+use ou_db_pg::InteractionProps;
+use ou_model_hooks::cache_generations::CACHE_GENERATIONS_PUBSUB_CHANNEL;
+use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::sync::{Arc, Weak};
+use uuid::Uuid;
+
+const TABLE: &str = "RumApplication";
+const PRODUCT_ANALYTICS: &str = "isProductAnalyticsEnabled";
+
+/// An application of the world's project, with `setting` when there is one.
+fn named(world: &World, name: &str, setting: Option<(&str, Value)>) -> Value {
+    let mut row = json!({"projectId": world.project, "name": name, "appIdentifier": name});
+    if let Some((column, value)) = setting {
+        row[column] = value;
+    }
+    row
+}
+
+#[tokio::test]
+async fn a_new_application_sends_product_analytics_events_unless_it_says_otherwise() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    for (number, (sent, stored)) in [
+        (None, true),
+        (Some(json!(null)), true),
+        (Some(json!(true)), true),
+        (Some(json!(false)), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let setting = sent.map(|sent| (PRODUCT_ANALYTICS, sent));
+        let row = named(&world, &format!("shop-{number}"), setting);
+        let id = world.create(TABLE, row, &owner).await?;
+        // An update that does not name the switch leaves it.
+        world
+            .update(TABLE, &[id], json!({"description": "The shop"}), &owner)
+            .await?;
+        assert_eq!(
+            world.stored(TABLE, PRODUCT_ANALYTICS, &[id]).await?,
+            [json!(stored)]
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_setting_that_could_not_do_what_it_says_is_refused_on_create_and_on_update() -> TestResult
+{
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let shop = world
+        .create(TABLE, named(&world, "shop", None), &owner)
+        .await?;
+    let before = world.row(TABLE, shop).await?;
+    let paths: Vec<String> = (0..60).map(|n| format!("/page-{n}")).collect();
+    let keys: Vec<String> = (0..120).map(|n| format!("key{n}")).collect();
+    for (number, (column, sent, problem)) in [
+        (
+            "sessionReplayNeverRecordPages",
+            json!(["checkout"]),
+            "Never record these pages: \"checkout\" is not a page path. A page pattern starts with / (or with * to match the end of any path), such as /checkout/error.",
+        ),
+        (
+            "sessionReplayNeverRecordPages",
+            json!(paths),
+            "Never record these pages can name at most 50 page paths. Use a * to name many pages with one path.",
+        ),
+        (
+            "sessionReplayRecordOnlyPages",
+            json!(["/x?y=1"]),
+            "Record only these pages: \"/x?y=1\" is not a page path. Match the page's path only, without ? or #.",
+        ),
+        (
+            "sessionReplayRecordOnlyPages",
+            json!("/checkout"),
+            "Record only these pages must be a list of page paths, such as [\"/checkout*\"].",
+        ),
+        (
+            "sessionReplayReadableEventProperties",
+            json!(keys),
+            "Readable event properties can name at most 20 property keys.",
+        ),
+        (
+            "sessionReplayFrustrationSignals",
+            json!({"rageClick": {"clickCount": 1}}),
+            "Rage clicks: the number of clicks must be a whole number from 3 to 10.",
+        ),
+        (
+            "sessionReplayFrustrationSignals",
+            json!({"customSignals": [{"name": "Pay", "trigger": "hover", "match": "x"}]}),
+            "Custom signal \"Pay\": choose what it reacts to (click, tap, page, event or error).",
+        ),
+        (
+            "productAnalyticsUserPropertyKeys",
+            json!("plan"),
+            "Product analytics user properties must be a list of trait keys.",
+        ),
+        (
+            "productAnalyticsRetentionInMonths",
+            json!(4),
+            "Product analytics can be kept for 3, 6, 13 or 25 months. Choose one of these.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = named(&world, &format!("new-{number}"), Some((column, sent.clone())));
+        let created = world.create(TABLE, row, &owner).await;
+        assert_eq!(refusal(created), problem, "{column} on create");
+        let updated = world
+            .update(TABLE, &[shop], json!({ column: sent }), &owner)
+            .await;
+        assert_eq!(refusal(updated), problem, "{column} on update");
+    }
+    assert_eq!(world.row(TABLE, shop).await?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_are_stored_as_the_recorders_read_them_and_cleared_to_their_defaults() -> TestResult
+{
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let sent = [
+        (
+            "sessionReplayNeverRecordPages",
+            json!([" /admin* ", "/admin*"]),
+        ),
+        (
+            "sessionReplayRecordOnlyPages",
+            json!(["/checkout*", " /cart"]),
+        ),
+        (
+            "sessionReplayReadableEventProperties",
+            json!([" step ", "step", ""]),
+        ),
+        (
+            "productAnalyticsUserPropertyKeys",
+            json!([" plan ", "Plan", 7]),
+        ),
+        ("productAnalyticsRetentionInMonths", json!(25)),
+        (
+            "sessionReplayFrustrationSignals",
+            json!({"customSignals": [{"id": "a", "name": " Paid ", "trigger": "event", "match": " paid "}]}),
+        ),
+    ];
+    let settings = [
+        json!(["/admin*"]),
+        json!(["/checkout*", "/cart"]),
+        json!(["step"]),
+        json!(["plan"]),
+        json!(25),
+        json!({
+            "rageClick": {"isEnabled": true, "clickCount": 3, "windowMs": 1000, "radiusPx": 30, "ignoreSelectors": []},
+            "deadClick": {"isEnabled": true, "timeoutMs": 3000, "ignoreSelectors": []},
+            "errorClick": {"isEnabled": true, "windowMs": 1000},
+            "refreshRage": {"isEnabled": true, "reloadCount": 3, "windowSeconds": 60},
+            "customSignals": [
+                {"id": "a", "name": "Paid", "trigger": "event", "match": "paid", "isFrustration": true, "isEnabled": true},
+            ],
+        }),
+    ];
+    let mut row = named(&world, "new", None);
+    let mut all = json!({});
+    for (column, value) in &sent {
+        row[*column] = value.clone();
+        all[*column] = value.clone();
+    }
+    let created = world.create(TABLE, row, &owner).await?;
+    let updated = world
+        .create(TABLE, named(&world, "older", None), &owner)
+        .await?;
+    world.update(TABLE, &[updated], all, &owner).await?;
+    for ((column, _), stored) in sent.iter().zip(&settings) {
+        assert_eq!(
+            world.stored(TABLE, column, &[created, updated]).await?,
+            [stored.clone(), stored.clone()],
+            "{column}"
+        );
+    }
+
+    let defaults = [
+        json!([]),
+        json!([]),
+        json!([]),
+        json!([]),
+        json!(13),
+        json!(null),
+    ];
+    for ((column, _), default) in sent.iter().zip(&defaults) {
+        world
+            .update(TABLE, &[created], json!({ *column: null }), &owner)
+            .await?;
+        assert_eq!(
+            world.stored(TABLE, column, &[created]).await?,
+            [default.clone()],
+            "{column}"
+        );
+    }
+    Ok(())
+}
+
+/// The applications a Rust server left switched off are switched on once, and only those.
+#[tokio::test]
+async fn applications_made_with_the_switch_off_get_it_on_at_the_upgrade() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    // The database came from a Node server a day ago.
+    let first_start = Utc::now() - Duration::days(1);
+    sqlx::query(
+        r#"INSERT INTO public.ou_schema_migrations ("name", "timestamp", "appliedAt") VALUES ('First', 1, $1)"#,
+    )
+    .bind(first_start)
+    .execute(&world.pool)
+    .await?;
+    let since = first_start + Duration::hours(1);
+    let mut expected: Vec<(Uuid, Value)> = Vec::new();
+    for (name, made_by, made_at, version, is_on) in [
+        ("found", "System", since, 1, true),
+        ("added", "User", since, 1, true),
+        ("saved-since", "User", since, 2, false),
+        ("terraform", "APIKey", since, 1, false),
+        (
+            "of-node",
+            "System",
+            first_start - Duration::hours(1),
+            1,
+            false,
+        ),
+    ] {
+        let row = named(&world, name, Some((PRODUCT_ANALYTICS, json!(false))));
+        let id = world.insert(TABLE, row).await?;
+        sqlx::query(
+            r#"UPDATE "RumApplication" SET "createdByActorType" = $2, "createdAt" = $3, "version" = $4
+               WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .bind(made_by)
+        .bind(made_at)
+        .bind(version)
+        .execute(&world.pool)
+        .await?;
+        expected.push((id, json!(is_on)));
+    }
+    let migration = include_str!(
+        "../../../ou-db-pg/migrations/1809358100000-NewRumApplicationsSendProductAnalyticsEvents.sql"
+    );
+    sqlx::raw_sql(migration).execute(&world.pool).await?;
+    let (ids, expected): (Vec<Uuid>, Vec<Value>) = expected.into_iter().unzip();
+    assert_eq!(
+        world.stored(TABLE, PRODUCT_ANALYTICS, &ids).await?,
+        expected
+    );
+    Ok(())
+}
+
+/// What this server was told of: the projects whose session replay settings changed.
+#[derive(Default)]
+struct Told(Mutex<Vec<String>>);
+
+impl GenerationBumpListener for Told {
+    fn namespace(&self) -> &str {
+        REPLAY_SETTINGS_NAMESPACE
+    }
+
+    fn apply_remote_bump(&self, project: &str, _: &str) {
+        self.0.lock().push(project.to_string());
+    }
+
+    fn clear_shared(&self) {}
+}
+
+/// The writes that switch a recording off have the project's recordings refused, any other
+/// change of the replay settings ends that, and no other write touches it.
+#[tokio::test]
+async fn switching_session_replay_off_is_felt_by_every_server_and_on_again_too() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let (owner, root) = (world.as_owner(), InteractionProps::root());
+    let shop = world
+        .create(TABLE, named(&world, "shop", None), &owner)
+        .await?;
+    let told = Arc::new(Told::default());
+    let listener: Weak<dyn GenerationBumpListener> = Arc::<Told>::downgrade(&told);
+    register_listener(listener);
+    let mut announced = world
+        .cache
+        .subscribe(CACHE_GENERATIONS_PUBSUB_CHANNEL)
+        .await?;
+    let project_id = world.project.to_string();
+    let key = kill_key(&project_id);
+    let (off, on) = (Some("1"), None);
+    let application = |data: Value| (TABLE, shop, data);
+    let project = |data: Value| ("Project", world.project, data);
+    for ((table, id, data), props, expected, is_told) in [
+        (
+            application(json!({"isSessionReplayEnabled": false})),
+            &owner,
+            off,
+            true,
+        ),
+        (
+            application(json!({"description": "The shop"})),
+            &owner,
+            off,
+            false,
+        ),
+        (
+            application(json!({"isSessionReplayEnabled": true})),
+            &owner,
+            on,
+            true,
+        ),
+        // Written by OneUptime itself, which names no project.
+        (
+            application(json!({"isSessionReplayEnabled": false})),
+            &root,
+            off,
+            true,
+        ),
+        (
+            application(json!({"sessionReplayMaskingMode": "MaskAllText"})),
+            &root,
+            on,
+            true,
+        ),
+        (
+            project(json!({"isSessionReplayAllowed": false})),
+            &owner,
+            off,
+            true,
+        ),
+        (project(json!({"name": "Acme shops"})), &owner, off, false),
+        (
+            project(json!({"isSessionReplayAllowed": true})),
+            &owner,
+            on,
+            true,
+        ),
+    ] {
+        told.0.lock().clear();
+        world.update(table, &[id], data.clone(), props).await?;
+        assert_eq!(world.cache.get(&key).await?.as_deref(), expected, "{data}");
+        assert_eq!(told.0.lock().contains(&project_id), is_told, "{data}");
+    }
+    world.delete(TABLE, &[shop], &root).await?;
+    assert_eq!(world.cache.get(&key).await?.as_deref(), off);
+
+    // The other servers are told what this one was.
+    let first = async {
+        while let Some(message) = announced.recv().await {
+            let message: Value = serde_json::from_str(&message).unwrap_or_default();
+            if message[0] == REPLAY_SETTINGS_NAMESPACE {
+                return message[1].clone();
+            }
+        }
+        json!(null)
+    };
+    let limit = std::time::Duration::from_secs(10);
+    assert_eq!(
+        tokio::time::timeout(limit, first).await?,
+        project_id.as_str()
+    );
+    Ok(())
+}

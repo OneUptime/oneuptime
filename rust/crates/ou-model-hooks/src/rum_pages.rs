@@ -69,7 +69,7 @@ pub fn page(page: &str) -> String {
 }
 
 /// What follows an address's scheme (`https://`, `app://`), when it starts with one.
-fn after_scheme(address: &str) -> Option<&str> {
+pub(crate) fn after_scheme(address: &str) -> Option<&str> {
     let (scheme, rest) = address.split_once("://")?;
     let mut chars = scheme.chars();
     (chars.next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -79,7 +79,7 @@ fn after_scheme(address: &str) -> Option<&str> {
 
 /// The path of a hash router's route (`#/orders/42`, `#!/orders/42`), without the query it can
 /// carry; `None` for a fragment that is an anchor or a token (`getHashRoute`).
-fn hash_route(hash: &str) -> Option<&str> {
+pub(crate) fn hash_route(hash: &str) -> Option<&str> {
     let route = hash.strip_prefix('#')?;
     let route = route.strip_prefix('!').unwrap_or(route);
     route

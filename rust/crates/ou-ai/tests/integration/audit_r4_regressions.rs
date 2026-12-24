@@ -39,7 +39,6 @@ use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, U
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
 };
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
@@ -1482,9 +1481,10 @@ async fn a4_t8_09_scrub_data_security_finding_enforces_scrub_impact_guard() -> T
         public_origin: None,
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
         enterprise_features: None,
+        page: None,
+        project_llm: None,
     };
 
     let scrub = ask_ai_action("scrub_data_security_finding")
@@ -2323,7 +2323,6 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
         products: None,
         public_origin: None,
         plan_limits: PlanLimits::default(),
-        run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
         enterprise_features: None,
     };

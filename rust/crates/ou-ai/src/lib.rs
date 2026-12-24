@@ -115,6 +115,7 @@ pub mod prompt_text;
 pub mod provider_exchanges;
 pub mod provider_test;
 pub mod recent_changes;
+mod record_actions;
 pub mod redaction;
 pub(crate) mod redaction_readings;
 pub mod rejected_parameter;

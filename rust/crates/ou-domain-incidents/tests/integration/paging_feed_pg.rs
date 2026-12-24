@@ -2346,8 +2346,7 @@ async fn monitor_takeover_and_ai_writers_tell_the_records_feed() -> TestResult {
             shared_report_of: None,
         },
     )
-    .with_record_writer(Arc::clone(&w.service), ada_props)
-    .with_run_feed(relay.clone());
+    .with_record_writer(Arc::clone(&w.service), ada_props);
     let mut tool_args = Map::new();
     tool_args.insert("onCallDutyPolicyId".to_string(), json!(POLICY));
     tool_args.insert("incidentId".to_string(), json!(INC_1));
@@ -2355,7 +2354,7 @@ async fn monitor_takeover_and_ai_writers_tell_the_records_feed() -> TestResult {
         .execute_observability_tool(PROJ, "page_on_call_policy", &tool_args)
         .await?;
     assert!(
-        tool_outcome.success && tool_outcome.text.contains("executionLogId"),
+        tool_outcome.success && tool_outcome.text.starts_with("Paged on-call policy "),
         "{tool_outcome:?}"
     );
     let ai_tool_entry = (

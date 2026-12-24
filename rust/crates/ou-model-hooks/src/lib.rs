@@ -87,6 +87,7 @@ pub mod resource_rules;
 pub mod rule_criteria;
 pub mod rule_matching;
 pub mod rule_patterns;
+pub mod rum_application;
 pub mod rum_pages;
 pub mod rum_saved_views;
 pub mod rum_session_pin;
@@ -371,6 +372,10 @@ fn telemetry_and_resource_default_hooks(
             )),
         ),
         (
+            "RumApplication",
+            Arc::new(rum_application::RumApplicationHooks),
+        ),
+        (
             "VercelMarketplaceInstallation",
             Arc::new(vercel_marketplace_installation::VercelMarketplaceInstallationHooks),
         ),
@@ -594,6 +599,7 @@ pub fn register_model_hooks(
         "CloudResource",
         Arc::new(cloud_resource::CloudResourceHooks),
     )?;
+    rum_application::replay_gate::register_replay_gate_hooks(registry, deps)?;
     team_owned_rules::register_team_owned_rule_hooks(registry)?;
     // Each kind's rules, once its feed says how it came; a monitor's own hooks apply its rules.
     resource_rules::register_new_resource_rule_hooks(registry, deps)?;

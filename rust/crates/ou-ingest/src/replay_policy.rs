@@ -2,18 +2,22 @@
 //! `SessionReplayGateCache` and the settings it reads, from the project's
 //! switch and the application's `RumApplication` row.
 //!
-//! A policy is kept a minute (`POLICY_CACHE_TTL_MS`), whatever it said. An
-//! application switched off is felt sooner, through the project's kill key
-//! (`replay:gate:off:<projectId>`), which the process that saved the switch
-//! sets and every process reads at most every five seconds.
+//! A policy is kept a minute (`POLICY_CACHE_TTL_MS`), whatever it said. A
+//! change is felt sooner (`ou_model_hooks::rum_application::replay_gate`): a
+//! process that hears of it forgets the project's policies, and one that does
+//! not still reads the project's kill key, which an application switched off
+//! sets, at most every five seconds.
 
 use crate::replay_artifacts::js_number;
 use crate::replay_valkey::ReplayValkey;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_config::js::{substring, trim as trim_js, utf16_len as js_length};
+use ou_cache::generations::{register_listener, GenerationBumpListener};
+use ou_config::js::{trim as trim_js, utf16_len as js_length};
 use ou_db_pg::Slug;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::rum_application::normalize_user_property_keys;
+use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
 use ou_telemetry::ttl_cache::{CacheClock, TtlCache};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -22,7 +26,8 @@ use sqlx::types::Json;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
@@ -33,8 +38,6 @@ pub const POLICY_CACHE_TTL: Duration = Duration::from_secs(60);
 pub const KILL_KEY_CACHE_TTL: Duration = Duration::from_secs(5);
 /// How many policies, and kill keys, a process keeps (`MAX_POLICY_CACHE_ENTRIES`).
 pub const MAX_POLICY_CACHE_ENTRIES: usize = 10_000;
-/// The kill key's prefix; the project's id follows (`KILL_KEY_PREFIX`).
-pub const KILL_KEY_PREFIX: &str = "replay:gate:off:";
 /// An application's sample percentage when its row has none.
 pub const DEFAULT_SESSION_REPLAY_SAMPLE_PERCENTAGE: f64 = 100.0;
 /// An application's retention when it asks for none (`DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS`).
@@ -437,9 +440,36 @@ fn signal_ids_by_name(signals: &[CustomSignal]) -> BTreeMap<String, String> {
     ids
 }
 
-/// The kill key of a project.
-pub fn kill_key(project_id: &str) -> String {
-    format!("{KILL_KEY_PREFIX}{project_id}")
+/// What a process keeps of the projects' policies and kill keys, until it hears that a
+/// project's settings changed.
+struct Kept {
+    policies: Mutex<TtlCache<SessionReplayPolicyResolution>>,
+    kills: Mutex<TtlCache<bool>>,
+    // Moves on with every change: a policy read before one is not kept after it.
+    changes: AtomicU64,
+}
+
+impl GenerationBumpListener for Kept {
+    fn namespace(&self) -> &str {
+        REPLAY_SETTINGS_NAMESPACE
+    }
+
+    /// Forgets the project's policies and its kill key (`clearCache`).
+    fn apply_remote_bump(&self, project_id: &str, _token: &str) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        self.policies
+            .lock()
+            .delete_prefix(&policy_key(project_id, ""));
+        self.kills.lock().delete(project_id);
+    }
+
+    /// Nothing is kept for longer because changes are heard of.
+    fn clear_shared(&self) {}
+}
+
+/// What a policy is kept under.
+fn policy_key(project_id: &str, app_identifier: &str) -> String {
+    format!("{project_id}:{}", app_identifier.to_lowercase())
 }
 
 /// Session replay's policies, kept as Node's `SessionReplayGateCache` keeps them.
@@ -447,8 +477,7 @@ pub struct SessionReplayGate {
     source: Arc<dyn SessionReplayPolicySource>,
     valkey: Option<Arc<dyn ReplayValkey>>,
     clock: Arc<dyn CacheClock>,
-    policies: Mutex<TtlCache<SessionReplayPolicyResolution>>,
-    kills: Mutex<TtlCache<bool>>,
+    kept: Arc<Kept>,
 }
 
 impl fmt::Debug for SessionReplayGate {
@@ -467,12 +496,18 @@ impl SessionReplayGate {
         valkey: Option<Arc<dyn ReplayValkey>>,
         clock: Arc<dyn CacheClock>,
     ) -> Self {
+        let kept = Arc::new(Kept {
+            policies: Mutex::new(TtlCache::new(MAX_POLICY_CACHE_ENTRIES)),
+            kills: Mutex::new(TtlCache::new(MAX_POLICY_CACHE_ENTRIES)),
+            changes: AtomicU64::new(0),
+        });
+        let listener: Weak<dyn GenerationBumpListener> = Arc::<Kept>::downgrade(&kept);
+        register_listener(listener);
         Self {
             source,
             valkey,
             clock,
-            policies: Mutex::new(TtlCache::new(MAX_POLICY_CACHE_ENTRIES)),
-            kills: Mutex::new(TtlCache::new(MAX_POLICY_CACHE_ENTRIES)),
+            kept,
         }
     }
 
@@ -489,18 +524,18 @@ impl SessionReplayGate {
                 SessionReplayPolicyRefusal::IdentifierMissing,
             ));
         }
-        let cache_key = format!("{project_id}:{}", app_identifier.to_lowercase());
-        let cached = self.policies.lock().get(&cache_key, self.clock.now());
+        let cache_key = policy_key(project_id, app_identifier);
+        let cached = self.kept.policies.lock().get(&cache_key, self.clock.now());
         let resolution = match cached {
             Some(cached) => cached,
             None => {
+                let changes = self.kept.changes.load(Ordering::SeqCst);
                 let loaded = load_policy(self.source.as_ref(), project_id, app_identifier).await?;
-                self.policies.lock().set(
-                    &cache_key,
-                    loaded.clone(),
-                    POLICY_CACHE_TTL,
-                    self.clock.now(),
-                );
+                let mut policies = self.kept.policies.lock();
+                if changes == self.kept.changes.load(Ordering::SeqCst) {
+                    let now = self.clock.now();
+                    policies.set(&cache_key, loaded.clone(), POLICY_CACHE_TTL, now);
+                }
                 loaded
             }
         };
@@ -515,7 +550,7 @@ impl SessionReplayGate {
     /// Whether the project's kill key is set (`isProjectKilled`): read at
     /// most every five seconds, and not set when it cannot be read.
     async fn is_project_killed(&self, project_id: &str) -> bool {
-        if let Some(killed) = self.kills.lock().get(project_id, self.clock.now()) {
+        if let Some(killed) = self.kept.kills.lock().get(project_id, self.clock.now()) {
             return killed;
         }
         let killed = match &self.valkey {
@@ -528,7 +563,8 @@ impl SessionReplayGate {
                 }
             },
         };
-        self.kills
+        self.kept
+            .kills
             .lock()
             .set(project_id, killed, KILL_KEY_CACHE_TTL, self.clock.now());
         killed
@@ -910,33 +946,6 @@ pub fn application_retention_in_days(requested: f64) -> i64 {
         .copied()
         .find(|allowed| requested <= *allowed as f64)
         .unwrap_or(90)
-}
-
-/// `normalizeProductAnalyticsUserPropertyKeys` (and the readable event
-/// properties, read the same way): at most 20 keys of at most 40 units,
-/// trimmed, each case once.
-pub fn normalize_user_property_keys(value: Option<&Value>) -> Vec<String> {
-    let mut keys: Vec<String> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    for entry in value.and_then(Value::as_array).into_iter().flatten() {
-        let Some(entry) = entry.as_str() else {
-            continue;
-        };
-        let key = substring(trim_js(entry), 40);
-        if key.is_empty() || key == "__proto__" {
-            continue;
-        }
-        let lower = key.to_lowercase();
-        if seen.contains(&lower) {
-            continue;
-        }
-        seen.push(lower);
-        keys.push(key);
-        if keys.len() >= 20 {
-            break;
-        }
-    }
-    keys
 }
 
 /// `readSessionReplayPagePatterns`: none is an empty list; anything but a

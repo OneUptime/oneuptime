@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
@@ -59,9 +58,10 @@ fn owner_ctx(
         public_origin: None,
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
         enterprise_features: None,
+        page: None,
+        project_llm: None,
     }
 }
 

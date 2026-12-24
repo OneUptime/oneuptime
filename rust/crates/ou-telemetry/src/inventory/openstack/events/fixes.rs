@@ -21,15 +21,14 @@ use ou_db_ch::change_events::{
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, RED_500};
-use ou_resource_policy::openstack::OpenStackChange;
+use ou_resource_policy::openstack::{
+    read_openstack_change_reach, OpenStackChange, OpenStackReachInstance,
+};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// `OPENSTACK_REACH_LINE_PREFIX`: what a line of an agent's answer starts with that says what a
-/// change touches.
-const REACH_LINE: &str = "oneuptime-openstack-reach ";
 /// The longest reason an event keeps.
 const MAX_FAILURE_LENGTH: usize = 1000;
 /// `OpenStackCloudFeedEventType.AiFix`.
@@ -75,29 +74,6 @@ pub(crate) struct Fix<'a> {
     pub(crate) is_rollback: bool,
 }
 
-/// An instance as the agent read it before it changed it (`OpenStackReachInstance`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ReadInstance<'a> {
-    name: Option<&'a str>,
-    project_id: Option<&'a str>,
-    host: Option<&'a str>,
-}
-
-/// The words of the lines of `output` that say `what` a change touches: a word of its own each,
-/// and at the end what may hold spaces. A missing one is a dash (`readOpenStackChangeReach`).
-fn reach_lines<'a>(output: &'a str, what: &'a str) -> impl Iterator<Item = Vec<&'a str>> {
-    output.split('\n').filter_map(move |line| {
-        let line = line.strip_prefix(REACH_LINE)?;
-        let said = line.strip_prefix(what)?.strip_prefix(' ')?;
-        Some(said.splitn(6, ' ').collect())
-    })
-}
-
-fn unless_dash<'a>(words: &[&'a str], at: usize) -> Option<&'a str> {
-    let word = words.get(at)?.trim_end_matches('\r');
-    (!word.is_empty() && word != "-").then_some(word)
-}
-
 impl Fix<'_> {
     fn outcome(&self) -> Outcome {
         if self.command.has_succeeded {
@@ -107,26 +83,6 @@ impl Fix<'_> {
         } else {
             Outcome::Failed
         }
-    }
-
-    /// The instance `id`, as far as the agent's answer tells of it.
-    fn read_instance(&self, id: &str) -> Option<ReadInstance<'_>> {
-        reach_lines(self.output, "instance")
-            .find(|words| words.len() == 6 && words[0] == id)
-            .map(|words| ReadInstance {
-                name: unless_dash(&words, 5),
-                project_id: unless_dash(&words, 1),
-                host: unless_dash(&words, 2),
-            })
-    }
-
-    /// The binary and the host of the network agent it changed, as far as they were read.
-    fn read_network_agent(&self) -> (Option<&str>, Option<&str>) {
-        reach_lines(self.output, "agent")
-            .find(|words| words.len() >= 3)
-            .map_or((None, None), |words| {
-                (unless_dash(&words, 2), unless_dash(&words, 1))
-            })
     }
 
     /// `describeApproval`.
@@ -261,11 +217,14 @@ impl Fix<'_> {
         }
     }
 
-    /// `instanceEntry`.
-    fn instance_entry(&self, id: &str) -> ParsedChangeEventEntry {
-        let read = self.read_instance(id);
-        let name = read.and_then(|read| read.name).unwrap_or(id);
-        let host = read.and_then(|read| read.host);
+    /// `instanceEntry`, with the instance as its agent read it, if it did.
+    fn instance_entry(
+        &self,
+        id: &str,
+        read: Option<&OpenStackReachInstance>,
+    ) -> ParsedChangeEventEntry {
+        let name = read.and_then(|read| read.name.as_deref()).unwrap_or(id);
+        let host = read.and_then(|read| read.host.as_deref());
         let some = |text: &str| Some(text.to_string());
         self.entry(
             &format!("{} on {name}", self.change.route),
@@ -279,7 +238,7 @@ impl Fix<'_> {
                 ("openstack.instance_id", some(id)),
                 (
                     "openstack.project_id",
-                    read.and_then(|read| read.project_id).map(str::to_string),
+                    read.and_then(|read| read.project_id.clone()),
                 ),
                 // The hypervisor it was on says this too.
                 (
@@ -295,11 +254,13 @@ impl Fix<'_> {
     /// the service or the network agent it changes.
     pub(crate) fn entries(&self) -> Vec<ParsedChangeEventEntry> {
         let change = self.change;
+        let reach = read_openstack_change_reach(self.output);
         if !change.instance_ids.is_empty() {
+            let read = reach.map(|reach| reach.instances).unwrap_or_default();
             return change
                 .instance_ids
                 .iter()
-                .map(|id| self.instance_entry(id))
+                .map(|id| self.instance_entry(id, read.iter().find(|read| read.id == *id)))
                 .collect();
         }
         let some = |text: &str| Some(text.to_string());
@@ -318,7 +279,9 @@ impl Fix<'_> {
         let Some(id) = &change.agent_id else {
             return Vec::new();
         };
-        let (binary, host) = self.read_network_agent();
+        let agent = reach.and_then(|reach| reach.agent);
+        let binary = agent.as_ref().and_then(|agent| agent.binary.as_deref());
+        let host = agent.as_ref().and_then(|agent| agent.host.as_deref());
         let on_host = host.map(|host| format!(" on {host}")).unwrap_or_default();
         vec![self.entry(
             &format!("{} on {}{on_host}", change.route, binary.unwrap_or(id)),

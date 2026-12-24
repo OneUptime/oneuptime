@@ -78,48 +78,7 @@ async fn data_security_writes_cover_validation_not_found_and_permission_refusals
 
     let ghost = Uuid::new_v4().to_string();
 
-    // 1. tool_add_affected_resources (Incident & Alert): missing id, empty list, missing parent
-    assert!(exec
-        .tool_add_affected_resources(&json!({}), true)
-        .await
-        .is_err());
-    assert!(exec
-        .tool_add_affected_resources(&json!({}), false)
-        .await
-        .is_err());
-    assert!(exec
-        .tool_add_affected_resources(&json!({"incidentId": ghost, "affectedResources": []}), true)
-        .await
-        .is_err());
-    assert!(exec
-        .tool_add_affected_resources(
-            &json!({
-                "incidentId": ghost,
-                "affectedResources": [{"resourceType": "Service", "resourceId": ghost}]
-            }),
-            true,
-        )
-        .await
-        .is_err());
-    assert!(exec
-        .tool_add_affected_resources(
-            &json!({
-                "alertId": ghost,
-                "affectedResources": [{"resourceType": "Service", "resourceId": ghost}]
-            }),
-            false,
-        )
-        .await
-        .is_err());
-
-    // 2. tool_run_security_playbook: missing args & non-existent records
-    assert!(exec.tool_run_security_playbook(&json!({})).await.is_err());
-    assert!(exec
-        .tool_run_security_playbook(&json!({"securityCaseId": ghost, "playbookId": ghost}))
-        .await
-        .is_err());
-
-    // 3. tool_scrub_data_security_finding: missing id, missing ClickHouse, missing finding
+    // 1. tool_scrub_data_security_finding: missing id, missing ClickHouse, missing finding
     assert!(exec
         .tool_scrub_data_security_finding(&json!({}))
         .await
@@ -129,7 +88,7 @@ async fn data_security_writes_cover_validation_not_found_and_permission_refusals
         .await
         .is_err());
 
-    // 4. tool_judge_data_security_finding: missing id, invalid verdict, missing finding
+    // 2. tool_judge_data_security_finding: missing id, invalid verdict, missing finding
     assert!(exec
         .tool_judge_data_security_finding(&json!({}))
         .await
@@ -147,7 +106,7 @@ async fn data_security_writes_cover_validation_not_found_and_permission_refusals
         .await
         .is_err());
 
-    // 5. tool_change_data_security_issue: missing id, invalid status, missing issue
+    // 3. tool_change_data_security_issue: missing id, invalid status, missing issue
     assert!(exec
         .tool_change_data_security_issue(&json!({}))
         .await
@@ -167,7 +126,7 @@ async fn data_security_writes_cover_validation_not_found_and_permission_refusals
         .await
         .is_err());
 
-    // 6. tool_set_data_store_owners: missing storeId, missing owners, missing store
+    // 4. tool_set_data_store_owners: missing storeId, missing owners, missing store
     assert!(exec.tool_set_data_store_owners(&json!({})).await.is_err());
     assert!(exec
         .tool_set_data_store_owners(&json!({"dataStoreId": ghost}))
@@ -182,7 +141,7 @@ async fn data_security_writes_cover_validation_not_found_and_permission_refusals
         .await
         .is_err());
 
-    // 7. tool_save_data_security_rule: missing name / invalid type / invalid regex / missing update id
+    // 5. tool_save_data_security_rule: missing name / invalid type / invalid regex / missing update id
     assert!(exec.tool_save_data_security_rule(&json!({})).await.is_err());
     assert!(exec
         .tool_save_data_security_rule(&json!({"name": "Rule", "ruleType": "Invalid"}))
@@ -207,7 +166,7 @@ async fn data_security_writes_cover_validation_not_found_and_permission_refusals
         .await
         .is_err());
 
-    // 8. A store is changed in its cloud as the person who asked: by an action there is, of a
+    // 6. A store is changed in its cloud as the person who asked: by an action there is, of a
     //    store there is, for an issue of that store.
     assert!(exec.tool_respond_on_data_store(&json!({})).await.is_err());
     for unsupported in [

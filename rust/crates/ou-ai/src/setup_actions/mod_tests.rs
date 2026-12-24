@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
@@ -178,9 +177,10 @@ async fn setup_action_gates_check_before_approval_and_execute_branches() -> Test
         public_origin: None,
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
         enterprise_features: None,
+        page: None,
+        project_llm: None,
     };
 
     let fake_ok = FakeAction { mode: "ok" };

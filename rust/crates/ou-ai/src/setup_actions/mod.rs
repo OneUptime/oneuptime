@@ -41,7 +41,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::{product_off_message, ServerProducts};
 use ou_db_pg::table_permission::ModelPermissions;
 use ou_db_pg::{
@@ -52,7 +51,9 @@ use serde_json::{Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::ask_ai::page_context::PageContext;
 use crate::llm::LLMToolDefinition;
+use crate::service::ProjectLlm;
 use words::{CardWords, Sentence};
 
 /// Where a setup action runs (Node's `ToolContext`): the project of the request, never an
@@ -83,12 +84,16 @@ pub struct SetupActionContext {
     /// Whether it runs outside Ask AI's chat (`isOutsideChat`): an MCP client's, which draws no
     /// card, so what a card offers is said in words.
     pub is_outside_chat: bool,
-    /// Relays on-call policy runs into `ou-domain-incidents`' record feed.
-    pub run_feed: OnCallRunFeedRelay,
     /// Code-task gate and starter for Data Security AI code fixes (`fix_data_security_issue_with_ai`).
     pub code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
     /// Active Enterprise Edition features (used to gate SCIM Push Groups team locks).
     pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+    /// The page the conversation is about, which an action goes by where its call does not say
+    /// (`ToolContext.pageContext`); none outside Ask AI's chat.
+    pub page: Option<PageContext>,
+    /// The projects' AI service, which an investigation is started for; none while the server
+    /// has none.
+    pub project_llm: Option<Arc<dyn ProjectLlm>>,
 }
 
 impl std::fmt::Debug for SetupActionContext {
