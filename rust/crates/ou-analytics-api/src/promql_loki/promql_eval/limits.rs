@@ -63,6 +63,11 @@ impl WorkTime {
             return Ok(());
         }
         self.since_look.set(0);
+        self.check()
+    }
+
+    /// An error once the time is over: for what takes long itself.
+    pub(in crate::promql_loki) fn check(&self) -> Result<(), PromEvalError> {
         if self.is_abandoned.load(Ordering::Relaxed) || Instant::now() >= self.until {
             return Err(PromEvalError::Timeout(TOOK_TOO_LONG.to_string()));
         }
