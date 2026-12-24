@@ -24,7 +24,7 @@ use ou_db_pg::{
     CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
     PgHookRegistry, PgRow, PgService,
 };
-use ou_model_hooks::feed::{create_feed_item, FeedItem, SCHEDULED_MAINTENANCE_FEED};
+use ou_model_hooks::feed::{create_feed_item_once, FeedItem, SCHEDULED_MAINTENANCE_FEED};
 use ou_model_hooks::note_entries::INDIGO_500;
 use ou_model_hooks::openstack_notice_deliveries::{
     record_if_new, DeliveryToRecord, SUBSCRIBER_NOTIFICATION_SENT,
@@ -410,7 +410,7 @@ async fn try_name_maintenance_reach_in_feed(
             .await
             .map_err(|error| error.to_string())?;
         let lines = maintenance_reach_feed_markdown(&radius);
-        create_feed_item(
+        create_feed_item_once(
             service,
             SCHEDULED_MAINTENANCE_FEED,
             FeedItem {
@@ -515,7 +515,7 @@ async fn try_record_for_maintenance(
             .await
             .map_err(|error| error.to_string())?;
         if let Some(line) = describe_decision(&decision) {
-            create_feed_item(
+            create_feed_item_once(
                 service,
                 SCHEDULED_MAINTENANCE_FEED,
                 FeedItem {

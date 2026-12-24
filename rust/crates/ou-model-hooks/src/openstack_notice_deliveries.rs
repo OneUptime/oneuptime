@@ -5,10 +5,10 @@
 //! incident exists, and handed over with its create (`miscDataProps.monitorCreateAdditions
 //! .openStackNotices`): the incident's first steps write it down here, one delivery per recipient,
 //! `Pending`, for `OpenStack:SendProjectNotices` to send. Each is written at most once, however
-//! often this runs, so a step run again after a stop writes its feed line again only if it wrote a
-//! notice the first run did not.
+//! often this runs, and so is the line in the incident's feed: a step run again after a stop
+//! writes what the first run did not.
 
-use crate::feed::{create_feed_item, FeedItem};
+use crate::feed::{create_feed_item_once, FeedItem};
 use crate::incident_feed::INCIDENT_FEED;
 use crate::note_entries::INDIGO_500;
 use ou_db_pg::PgService;
@@ -160,30 +160,23 @@ pub async fn record_prepared_for_incident(
             },
         )
         .collect();
-    let written = match record_if_new(pool, &rows).await {
-        Ok(written) => written,
-        Err(error) => {
-            tracing::error!(
-                "Could not write down who to tell about an OpenStack incident: {error}"
-            );
-            return;
-        }
-    };
+    if let Err(error) = record_if_new(pool, &rows).await {
+        tracing::error!("Could not write down who to tell about an OpenStack incident: {error}");
+        return;
+    }
     if let Some(line) = notices.line {
-        if notices.told.is_empty() || written > 0 {
-            create_feed_item(
-                service,
-                INCIDENT_FEED,
-                FeedItem {
-                    record_id: incident_id.to_string(),
-                    project_id: project_id.to_string(),
-                    event_type: SUBSCRIBER_NOTIFICATION_SENT.to_string(),
-                    feed_info_in_markdown: line,
-                    display_color: Some(INDIGO_500.to_string()),
-                    ..FeedItem::default()
-                },
-            )
-            .await;
-        }
+        create_feed_item_once(
+            service,
+            INCIDENT_FEED,
+            FeedItem {
+                record_id: incident_id.to_string(),
+                project_id: project_id.to_string(),
+                event_type: SUBSCRIBER_NOTIFICATION_SENT.to_string(),
+                feed_info_in_markdown: line,
+                display_color: Some(INDIGO_500.to_string()),
+                ..FeedItem::default()
+            },
+        )
+        .await;
     }
 }

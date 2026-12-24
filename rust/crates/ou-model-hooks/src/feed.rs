@@ -124,6 +124,54 @@ pub async fn create_feed_item(
     }
 }
 
+/// [`create_feed_item`] for a step that may run twice, such as one of a create that goes on
+/// after its server stopped: nothing is written when the record's feed has an item of this type
+/// that says the same.
+pub async fn create_feed_item_once(
+    service: &PgService,
+    feed: FeedTable,
+    item: FeedItem,
+) -> Option<PgRow> {
+    let is_written = has_feed_item(service, feed, &item.record_id, &item.event_type, |said| {
+        said == item.feed_info_in_markdown
+    });
+    if matches!(is_written.await, Ok(true)) {
+        return None;
+    }
+    create_feed_item(service, feed, item).await
+}
+
+/// Whether the record's feed holds an item of `event_type` whose words `is_the_one` knows.
+pub async fn has_feed_item(
+    service: &PgService,
+    feed: FeedTable,
+    record_id: &str,
+    event_type: &str,
+    is_the_one: impl Fn(&str) -> bool,
+) -> Result<bool, DbError> {
+    let query = Map::from_iter([
+        (feed.record_column.to_string(), json!(record_id)),
+        (feed.event_type_column.to_string(), json!(event_type)),
+    ]);
+    let written = service
+        .find_by(
+            table(feed.table)?,
+            query,
+            Some(&columns(&["feedInfoInMarkdown"])),
+            None,
+            0,
+            LIMIT_MAX,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(written
+        .rows
+        .iter()
+        .filter_map(|row| row.get("feedInfoInMarkdown").and_then(Value::as_str))
+        .any(is_the_one))
+}
+
 /// [`create_feed_item`] for a caller that writes the item again when it was not written
 /// (Node's `throwIfNotWritten`): the row written, or why it was not - an item naming no
 /// record, saying nothing, of no event type or of no project refused as bad data before

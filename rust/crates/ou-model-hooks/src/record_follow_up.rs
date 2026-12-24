@@ -2,31 +2,153 @@
 //! Microsoft Teams, Mattermost and Matrix channels, posts its Created message in them, and then
 //! what was said about the record meanwhile.
 //!
-//! The job is queued as the record's create begins its work, so that the owners and roles the
-//! create adds wait for the Created message, and is let go once that work is done. Where the
-//! server stops in between, the job runs by itself after [`HELD_FOR_AT_MOST_SECONDS`].
+//! The job of an incident, an alert, an episode and a maintenance event is queued with the record
+//! itself, in one write ([`job_of_create`]), and holds what its create needs to go on
+//! ([`CreateToGoOnWith`]). While the create's steps run they hold the job back ([`keep`]), so that
+//! the owners and roles they add wait for the Created message; once they are done the create lets
+//! it go ([`let_go_when_done`]). Where the server stops in between, the job runs by itself after
+//! [`HELD_FOR_AT_MOST_SECONDS`] and does first what the create had left to do.
+//!
+//! The job of other records is queued as their create begins its work ([`hold`]).
 
+use ou_db_pg::hooks::{CreateBy, OnCreate};
+use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::props::InteractionProps;
 use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
 };
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::time::Duration;
+use tokio::task::JoinHandle;
 
 /// The job's name.
 pub const RECORD_CREATED_FOLLOW_UP_JOB: &str = "RecordCreatedFollowUp";
 
 /// How long a record's create may hold its job back.
-const HELD_FOR_AT_MOST_SECONDS: i32 = 45;
+const HELD_FOR_AT_MOST_SECONDS: u32 = 45;
+
+/// How often a create whose steps still run says so, and how often it may: steps that take
+/// longer than ten minutes are stuck, and the job goes on with them.
+const KEPT_EVERY: Duration = Duration::from_secs(15);
+const KEPT_AT_MOST_TIMES: u32 = 40;
 
 /// What the workers listen on for jobs that are ready.
 const JOBS_AVAILABLE: &str = "ou_jobs_available";
+
+/// Where a job's data keeps what its create needs to go on.
+pub const CREATE_TO_GO_ON_WITH: &str = "create";
+
+/// What a job keeps of the create of its record until the create's steps are done.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateToGoOnWith {
+    /// Who created the record.
+    pub props: InteractionProps,
+    /// What the create carried beside the record.
+    #[serde(default)]
+    pub misc_data_props: Map<String, Value>,
+    /// What the hook that queued the job had handed on to its later steps.
+    #[serde(default)]
+    pub handed_on: Value,
+}
 
 fn payload(record: &WorkspaceRecord) -> Value {
     json!({
         "jobName": RECORD_CREATED_FOLLOW_UP_JOB,
         "data": { "recordType": record.event_type.table(), "recordId": record.id },
     })
+}
+
+/// The job a create queues with its record ([`ou_db_pg::hooks::OnCreate::job`]), which goes on
+/// with the create, as `create_by` and `handed_on` leave it, should the server stop. None for a
+/// kind that has no channels of its own.
+pub fn job_of_create(
+    record: &WorkspaceRecord,
+    create_by: &CreateBy,
+    handed_on: Value,
+) -> Option<JobWithRecord> {
+    let idempotency_key = record_created_follow_up_key(record)?;
+    let mut payload = payload(record);
+    payload["data"][CREATE_TO_GO_ON_WITH] = json!(CreateToGoOnWith {
+        props: create_by.props.clone(),
+        misc_data_props: create_by.misc_data_props.clone(),
+        handed_on,
+    });
+    Some(JobWithRecord {
+        queue: RECORD_FOLLOW_UP_QUEUE,
+        idempotency_key,
+        payload,
+        held_for: Duration::from_secs(u64::from(HELD_FOR_AT_MOST_SECONDS)),
+    })
+}
+
+/// A new record's job, held back for as long as this is kept.
+#[derive(Debug)]
+#[must_use = "the job is held back only while this is kept"]
+pub struct KeptFollowUp(Option<JoinHandle<()>>);
+
+impl Drop for KeptFollowUp {
+    fn drop(&mut self) {
+        if let Some(keeping) = self.0.take() {
+            keeping.abort();
+        }
+    }
+}
+
+/// Holds a new record's job back while its create's steps run: every [`KEPT_EVERY`] the job's
+/// time is put off again. Ends with the server, and then the job runs.
+pub fn keep(pool: Option<&PgPool>, record: &WorkspaceRecord) -> KeptFollowUp {
+    let (Some(pool), Some(key)) = (pool.cloned(), record_created_follow_up_key(record)) else {
+        return KeptFollowUp(None);
+    };
+    let record_id = record.id.clone();
+    KeptFollowUp(Some(tokio::spawn(async move {
+        for _ in 0..KEPT_AT_MOST_TIMES {
+            tokio::time::sleep(KEPT_EVERY).await;
+            let put_off = sqlx::query(
+                r#"UPDATE "ou_jobs"
+                   SET "available_at" = NOW() + make_interval(secs => $3), "updated_at" = NOW()
+                   WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'queued'"#,
+            )
+            .bind(RECORD_FOLLOW_UP_QUEUE)
+            .bind(&key)
+            .bind(f64::from(HELD_FOR_AT_MOST_SECONDS))
+            .execute(&pool)
+            .await;
+            if let Err(error) = put_off {
+                tracing::debug!(%record_id, %error, "a new record's follow-up job could not be held back");
+            }
+        }
+        tracing::warn!(
+            %record_id,
+            "The first steps of a new record take longer than ten minutes: its follow-up job goes on with them."
+        );
+    })))
+}
+
+/// What a create's `on_create_success` carries to its `after_create_owners` once its steps are
+/// done, for [`let_go_when_done`].
+#[derive(Debug)]
+pub struct StepsDone {
+    /// Holds the job back until then.
+    pub kept: KeptFollowUp,
+    /// Whether no channel hears of the record by itself ([`let_go`]).
+    pub is_quiet: bool,
+}
+
+/// Lets a new record's job go at the end of its create, when its steps came to their end: its
+/// creator is one of its owners by now, whom the project's rules may ask for.
+pub async fn let_go_when_done(
+    pool: Option<&PgPool>,
+    record: &WorkspaceRecord,
+    on_create: &mut OnCreate,
+) {
+    if let Some(done) = on_create.carry_forward.take::<StepsDone>() {
+        let_go(pool, record, done.is_quiet).await;
+    }
 }
 
 /// Queues a new record's follow-up job, to run once [`let_go`] says its create is done: until its
@@ -61,7 +183,8 @@ pub async fn hold(pool: Option<&PgPool>, record: &WorkspaceRecord) {
 
 /// Lets a new record's follow-up job run now that its create is done, queueing it if it is not.
 /// `is_quiet` for one no channel hears of by itself: an alert whose grouping rule tells of its
-/// episode instead.
+/// episode instead. The job's data then names the record alone, which says that nothing is left
+/// of its create.
 pub async fn let_go(pool: Option<&PgPool>, record: &WorkspaceRecord, is_quiet: bool) {
     let (Some(pool), Some(key)) = (pool, record_created_follow_up_key(record)) else {
         return;
@@ -96,10 +219,13 @@ async fn try_let_go(
     .execute(pool)
     .await?;
     if held.rows_affected() == 0 {
-        // Not held: queued now.
+        // Not held: queued now, unless it has run already, for a create that took too long.
         let queued = sqlx::query(
             r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
-               VALUES ($1, $2, 'queued', $3, NOW())
+               SELECT $1, $2, 'queued', $3, NOW()
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM "ou_jobs" WHERE "queue" = $1 AND "idempotency_key" = $3
+               )
                ON CONFLICT DO NOTHING"#,
         )
         .bind(RECORD_FOLLOW_UP_QUEUE)
@@ -135,5 +261,31 @@ mod tests {
             payload(&record)["data"],
             json!({ "recordType": "AlertEpisode", "recordId": "AB-1" })
         );
+    }
+
+    /// What the job keeps of a create is what the create had: who made the record, and what it
+    /// carried beside it.
+    #[test]
+    fn the_job_keeps_what_its_create_needs_to_go_on() -> Result<(), Box<dyn std::error::Error>> {
+        let record = WorkspaceRecord::new("p", WorkspaceEventType::Incident, "ab-1");
+        let mut create_by = CreateBy::new(
+            Map::new(),
+            InteractionProps::for_user("u".to_string(), Some("p".to_string())),
+        );
+        create_by
+            .misc_data_props
+            .insert("ownerTeams".to_string(), json!(["t"]));
+        let job = job_of_create(&record, &create_by, json!({ "memberIds": ["m"] }))
+            .ok_or("an incident has a job")?;
+        let kept: CreateToGoOnWith =
+            serde_json::from_value(job.payload["data"][CREATE_TO_GO_ON_WITH].clone())?;
+        assert_eq!(kept.props, create_by.props);
+        assert_eq!(kept.misc_data_props["ownerTeams"], json!(["t"]));
+        assert_eq!(kept.handed_on["memberIds"], json!(["m"]));
+        assert_eq!(
+            Some(job.idempotency_key),
+            record_created_follow_up_key(&record)
+        );
+        Ok(())
     }
 }

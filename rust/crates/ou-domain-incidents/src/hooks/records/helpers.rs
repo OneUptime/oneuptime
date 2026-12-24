@@ -344,15 +344,18 @@ pub(super) async fn validate_incident_alert_links_on_create(
 }
 
 /// Post-create execution for `alertIdsToLink`, `carryOverAlertOwners`, and `acknowledgeAlertsToLink`.
+/// In a create that goes on after its server stopped (`is_resumed`), what follows from a link that
+/// server had written is done as well.
 pub(super) async fn apply_carried_incident_alerts(
     ctx: HookContext<'_>,
     feeds: &RecordFeeds,
-    incident_id: &str,
-    project_id: &str,
+    incident: &WorkspaceRecord,
     created: &PgRow,
     caller_props: &InteractionProps,
     alerts: &CarriedIncidentAlerts,
+    is_resumed: bool,
 ) -> Result<(), DbError> {
+    let (incident_id, project_id) = (incident.id.as_str(), incident.project_id.as_str());
     let root = InteractionProps::root();
     let link_table = table("IncidentAlert")?;
 
@@ -369,7 +372,7 @@ pub(super) async fn apply_carried_incident_alerts(
     super::lifecycle::write_declared_from_alerts(
         ctx.service,
         feeds,
-        &WorkspaceRecord::new(project_id, WorkspaceEventType::Incident, incident_id),
+        incident,
         &alerts.alert_ids_to_link,
         (Some(declaring_user.as_str()), caller_props),
         (
@@ -382,47 +385,51 @@ pub(super) async fn apply_carried_incident_alerts(
 
     // 1. Insert IncidentAlert links.
     for alert_id in &alerts.alert_ids_to_link {
-        let existing = ctx
-            .service
-            .count_by(
-                link_table,
-                object([
-                    ("projectId", json!(project_id)),
-                    ("incidentId", json!(incident_id)),
-                    ("alertId", json!(alert_id)),
-                ]),
-                None,
-                &root,
-                false,
-            )
-            .await?;
-        if existing.count == 0 {
-            let mut link_row = object([
-                ("projectId", json!(project_id)),
-                ("incidentId", json!(incident_id)),
-                ("alertId", json!(alert_id)),
-            ]);
-            if !declaring_user.is_empty() {
-                link_row.insert("createdByUserId".to_string(), json!(declaring_user));
-            }
-            let mut link = CreateBy::new(link_row, root.clone());
-            link.misc_data_props.insert(
-                super::lifecycle::DECLARED_WITH_INCIDENT_KEY.to_string(),
-                json!(true),
-            );
-            ctx.service
-                .create_with(link_table, link)
-                .await
-                .map_err(|err| {
-                    tracing::error!(
-                        incident_id = %incident_id,
-                        alert_id = %alert_id,
-                        error = %err,
-                        "Creating IncidentAlert link failed in IncidentService.onCreateSuccess"
-                    );
-                    err
-                })?;
+        let mut link_row = object([
+            ("projectId", json!(project_id)),
+            ("incidentId", json!(incident_id)),
+            ("alertId", json!(alert_id)),
+        ]);
+        let written = find_rows(
+            ctx,
+            "IncidentAlert",
+            link_row.clone(),
+            columns(&["_id"]),
+            None,
+            1,
+        )
+        .await?;
+        let written = written
+            .first()
+            .and_then(|link| Uuid::parse_str(&id_of(link, "_id")).ok());
+        if written.is_some() && !is_resumed {
+            continue;
         }
+        if !declaring_user.is_empty() {
+            link_row.insert("createdByUserId".to_string(), json!(declaring_user));
+        }
+        let mut link = CreateBy::new(link_row, root.clone());
+        link.misc_data_props.insert(
+            super::lifecycle::DECLARED_WITH_INCIDENT_KEY.to_string(),
+            json!(true),
+        );
+        let linked = match written {
+            Some(link_id) => ctx
+                .service
+                .go_on_with_create(link_table, link_id, link, Value::Null)
+                .await
+                .map(drop),
+            None => ctx.service.create_with(link_table, link).await.map(drop),
+        };
+        linked.map_err(|err| {
+            tracing::error!(
+                incident_id = %incident_id,
+                alert_id = %alert_id,
+                error = %err,
+                "Creating IncidentAlert link failed in IncidentService.onCreateSuccess"
+            );
+            err
+        })?;
     }
 
     // 2. Carry over alert owners (users & teams) to the new incident when enabled.
@@ -1257,12 +1264,14 @@ pub(super) async fn move_postmortem_status_after_update(
 
 /// Node's `changeIncidentState` / `changeAlertState`, as `onCreateSuccess` runs them: the new
 /// record's first state timeline row, in the state it was created in - unless its timeline is
-/// in that state already - written by OneUptime, its owners told already.
+/// in that state already - written by OneUptime, its owners told already. A create that goes on
+/// after its server stopped gives its `feeds`, and does what is left of a row that is there.
 pub(super) async fn first_state(
     ctx: HookContext<'_>,
     record: Record,
     created: &PgRow,
     by: &InteractionProps,
+    feeds: Option<&RecordFeeds>,
 ) -> Result<(), DbError> {
     let names = record.names();
     let [state_column, _] = names.timeline_state_keys;
@@ -1284,14 +1293,19 @@ pub(super) async fn first_state(
     let in_state_already = last
         .first()
         .is_some_and(|row| id_of(row, state_column) == state_id);
+    let mut props = InteractionProps::root();
+    if record == Record::Incident {
+        written_by_api_key(&mut props, by);
+    }
     if !in_state_already {
         let row = first_state_row(record, created, last.is_empty());
-        let mut props = InteractionProps::root();
-        if record == Record::Incident {
-            written_by_api_key(&mut props, by);
-        }
         ctx.service
             .create(table(names.timeline_table)?, row, &props, Vec::new())
+            .await?;
+    } else if let Some(feeds) = feeds {
+        let record = record.workspace(&project_id, &record_id);
+        feeds
+            .go_on_with_first_state(ctx.service, &record, props)
             .await?;
     }
     Ok(())

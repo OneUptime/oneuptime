@@ -1054,18 +1054,33 @@ pub(super) async fn finish_runbook_rule_starts(
         return Ok(0);
     }
 
-    let active_runbooks: Vec<(Uuid, String, Option<Value>, bool)> = sqlx::query_as(
-        r#"SELECT "_id", COALESCE("name", ''), "steps", COALESCE("isEnabled", TRUE)
-           FROM "Runbook"
-           WHERE "projectId" = $1
-             AND "_id" = ANY($2)
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(runbooks_to_start)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| pg_failed("Runbook.lookup", e))?;
+    // Once for each record: the rules are asked again when a create goes on after its server
+    // stopped.
+    let record_column = match kind {
+        RuleRecordKind::Alert => "alertId",
+        RuleRecordKind::ScheduledMaintenance => "scheduledMaintenanceId",
+        _ => "incidentId",
+    };
+    let active_runbooks: Vec<(Uuid, String, Option<Value>, bool)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id", COALESCE("name", ''), "steps", COALESCE("isEnabled", TRUE)
+               FROM "Runbook"
+               WHERE "projectId" = $1
+                 AND "_id" = ANY($2)
+                 AND "deletedAt" IS NULL
+                 AND NOT EXISTS (
+                     SELECT 1 FROM "RunbookExecution" started
+                     WHERE started."{record_column}" = $3
+                       AND started."runbookId" = "Runbook"."_id"
+                       AND started."triggerType" = 'Rule'
+                 )"#
+        )))
+        .bind(project_id)
+        .bind(runbooks_to_start)
+        .bind(record_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| pg_failed("Runbook.lookup", e))?;
 
     let (inc_id, alert_id, maint_id) = match kind {
         RuleRecordKind::Incident => (Some(record_id), None, None),

@@ -47,7 +47,7 @@ async fn suppressing_rule(
 }
 
 /// Whether an alert's grouping rule pages for its episode instead of the alert.
-pub(super) async fn is_paged_by_episode(
+pub(crate) async fn is_paged_by_episode(
     pool: &PgPool,
     project_id: Uuid,
     alert_id: Uuid,

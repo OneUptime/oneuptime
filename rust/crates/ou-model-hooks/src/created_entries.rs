@@ -519,6 +519,26 @@ impl RecordFeeds {
             ),
         }
     }
+
+    /// Whether a record's feed says that it was created. An episode's says which grouping rule
+    /// opened it in an entry of the same type, which is not this one.
+    pub async fn has_created_entry(
+        &self,
+        service: &PgService,
+        record: &WorkspaceRecord,
+    ) -> Result<bool, DbError> {
+        let Some(kind) = kind_of(record.event_type) else {
+            return Ok(false);
+        };
+        let is_episode = matches!(
+            record.event_type,
+            WorkspaceEventType::IncidentEpisode | WorkspaceEventType::AlertEpisode
+        );
+        self.has_entry(service, record, kind.event_type, |said| {
+            !is_episode || said.starts_with(kind.heading.0)
+        })
+        .await
+    }
 }
 
 #[cfg(test)]

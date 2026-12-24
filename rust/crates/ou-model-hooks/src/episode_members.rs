@@ -138,6 +138,25 @@ impl RecordFeeds {
         log_failure(episode, told.await);
     }
 
+    /// Whether an episode's feed says that these records were added to it at once
+    /// ([`Self::tell_members_added`]).
+    pub async fn has_told_members_added(
+        &self,
+        service: &PgService,
+        episode: &WorkspaceRecord,
+        member_ids: &[String],
+    ) -> Result<bool, DbError> {
+        let Some(members) = members_of(episode.event_type) else {
+            return Ok(false);
+        };
+        let (_, mentions) = members.mentions_of_those_there(service, member_ids).await?;
+        let Some(told) = members_added(&mentions, &members.label.to_lowercase()) else {
+            return Ok(false);
+        };
+        self.has_entry(service, episode, members.added, |said| said == told)
+            .await
+    }
+
     /// Writes in an episode's feed that a record was taken out of it, posts it in its channels,
     /// and writes it in the record's own feed.
     pub async fn tell_member_removed(

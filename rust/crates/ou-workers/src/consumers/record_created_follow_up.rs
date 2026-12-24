@@ -2,10 +2,10 @@
 //! `RecordCreatedFollowUpRun`): what a new record, or a change of one, still needs once its write
 //! has answered. Three jobs:
 //!
-//! - `RecordCreatedFollowUp`, for a new record: its first state and the entry its feed opens with,
-//!   if its create did not get to them; its on-call policies' pages; then its Slack, Microsoft
-//!   Teams, Mattermost and Matrix channels, opened as the project's rules say, with its Created
-//!   message first and what was said of it meanwhile after it.
+//! - `RecordCreatedFollowUp`, for a new record: whatever its create had left to do when its server
+//!   stopped; its on-call policies' pages; then its Slack, Microsoft Teams, Mattermost and Matrix
+//!   channels, opened as the project's rules say, with its Created message first and what was said
+//!   of it meanwhile after it.
 //! - `RecordStateChangeFollowUp`: a state change whose writer could not wait for a workspace, such
 //!   as a monitor's evaluation, written in its record's feed and posted in its channels.
 //! - `EpisodeMembersAddedPost`: the records added to an episode at once, in one entry.
@@ -15,6 +15,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::Utc;
 use fred::interfaces::LuaInterface;
+use ou_db_pg::hooks::CreateBy;
 use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, WorkspaceChannelNameSource, WorkspaceEventType,
     WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
@@ -23,8 +24,10 @@ use ou_db_pg::{find_table, InteractionProps, PgRow};
 use ou_model_hooks::created_entries::created_entry;
 use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
 use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::record_follow_up::{CreateToGoOnWith, CREATE_TO_GO_ON_WITH};
 use ou_model_hooks::state_changes::{RecordStates, StateChangePost};
 use ou_model_hooks::DashboardUrl;
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::AssertSqlSafe;
 use std::sync::Arc;
@@ -184,6 +187,36 @@ fn text<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
+/// Whether the job of a kind of record is queued with the record and goes on with its create.
+const fn goes_on_with_create(record: WorkspaceEventType) -> bool {
+    timeline_of(record).is_some() || matches!(record, WorkspaceEventType::ScheduledMaintenance)
+}
+
+/// Who created a record whose job does not say, as its row has it: OneUptime itself, an API key or
+/// a person, without what they may do. A step that needs their permission is left out.
+fn creator_of(row: &PgRow, project_id: &str) -> InteractionProps {
+    let user_id = text(row, "createdByUserId");
+    let actor = (
+        text(row, "createdByActorType"),
+        text(row, "createdByActorId"),
+    );
+    match (actor, user_id) {
+        ((Some("System"), _), user_id) => InteractionProps {
+            user_id: user_id.map(str::to_string),
+            ..InteractionProps::root()
+        },
+        ((None, _), None) => InteractionProps::root(),
+        ((Some("APIKey"), Some(key_id)), _) => {
+            InteractionProps::for_api_key(project_id, key_id, None::<String>)
+        }
+        (_, Some(user_id)) => InteractionProps::for_user(user_id, Some(project_id)),
+        (_, None) => InteractionProps {
+            tenant_id: Some(project_id.to_string()),
+            ..InteractionProps::public()
+        },
+    }
+}
+
 /// What a record's channels are named from.
 fn name_source(record: WorkspaceEventType, row: &PgRow) -> WorkspaceChannelNameSource {
     match number_column(record) {
@@ -217,24 +250,83 @@ impl RecordCreatedFollowUpConsumer {
         let (Some(kind), Some(id)) = (kind, parse_uuid(data, &id_keys)) else {
             return Ok(());
         };
-        let Some(row) = self.read(kind, id).await? else {
+        let Some(mut row) = self.read(kind, id).await? else {
             return Ok(());
         };
         let project_id = text(&row, "projectId").unwrap_or_default();
         let record = WorkspaceRecord::new(project_id, kind, id.to_string());
+        // One part that fails is run again; the others are not kept from the record.
+        let mut created = Ok(());
         let is_quiet = match data.get("isQuiet").and_then(Value::as_bool) {
             Some(is_quiet) => is_quiet,
             // The create ended before it said so.
-            None => self.is_paged_by_episode(&record).await?,
+            None => {
+                if goes_on_with_create(kind) {
+                    created = self.go_on_with_create(&record, id, &row, data).await;
+                    let Some(as_it_is_now) = self.read(kind, id).await? else {
+                        return Ok(());
+                    };
+                    row = as_it_is_now;
+                }
+                self.is_paged_by_episode(&record).await?
+            }
         };
 
-        // One part that fails is run again; the others are not kept from the record.
         let written = self.write_what_is_missing(&record, &row).await;
         let paged = self.start_on_call_policies(&record, is_quiet).await;
         let told = self
             .tell_channels(&record, &row, is_quiet, is_created_posted)
             .await;
-        written.and(paged).and(told)
+        created.and(written).and(paged).and(told)
+    }
+
+    /// Does what a record's create had left to do when its server stopped, as whoever created it
+    /// (`PgService::go_on_with_create`).
+    async fn go_on_with_create(
+        &self,
+        record: &WorkspaceRecord,
+        id: Uuid,
+        row: &PgRow,
+        data: &Value,
+    ) -> Result<(), HandlerError> {
+        let Some(table) = record.event_type.table().and_then(find_table) else {
+            return Ok(());
+        };
+        let kept = data.get(CREATE_TO_GO_ON_WITH).and_then(|create| {
+            CreateToGoOnWith::deserialize(create)
+                .inspect_err(|error| {
+                    tracing::error!(
+                        record_id = %record.id,
+                        %error,
+                        "what the job of a new record keeps of its create could not be read"
+                    );
+                })
+                .ok()
+        });
+        let (mut create_by, handed_on) = match kept {
+            Some(kept) => {
+                let mut create_by = CreateBy::new(PgRow::new(), kept.props);
+                create_by.misc_data_props = kept.misc_data_props;
+                (create_by, kept.handed_on)
+            }
+            None => (
+                CreateBy::new(PgRow::new(), creator_of(row, &record.project_id)),
+                Value::Null,
+            ),
+        };
+        // The request that created the record is over.
+        create_by.props.request_id = None;
+        tracing::warn!(
+            record_type = table.table_name,
+            record_id = %record.id,
+            "the create of a record ended before its steps were done: they are done now"
+        );
+        self.deps
+            .service
+            .go_on_with_create(table, id, create_by, handed_on)
+            .await
+            .map(|_| ())
+            .map_err(failed)
     }
 
     async fn read(
@@ -252,7 +344,16 @@ impl RecordCreatedFollowUpConsumer {
                 .flat_map(|number| [number.to_string(), format!("{number}WithPrefix")]),
         );
         columns.extend(timeline_of(kind).map(|timeline| timeline.current_state.to_string()));
-        columns.extend(["name", "isPrivate"].map(str::to_string));
+        columns.extend(
+            [
+                "name",
+                "isPrivate",
+                "createdByUserId",
+                "createdByActorType",
+                "createdByActorId",
+            ]
+            .map(str::to_string),
+        );
         let select: Map<String, Value> = columns
             .into_iter()
             .filter(|column| table.find_column(column).is_some())
@@ -276,9 +377,28 @@ impl RecordCreatedFollowUpConsumer {
         Ok(found.rows.into_iter().next())
     }
 
-    /// Writes a new record's first state and what its feed opens with, where the server that
-    /// created it stopped before it did.
+    /// Writes a new record's first state and what its feed opens with, where its create could not.
     async fn write_what_is_missing(
+        &self,
+        record: &WorkspaceRecord,
+        row: &PgRow,
+    ) -> Result<(), HandlerError> {
+        self.write_first_state(record, row).await?;
+        // The creates of the others write it before their job is queued.
+        if !goes_on_with_create(record.event_type) {
+            return Ok(());
+        }
+        let service = &self.deps.service;
+        let is_written = self.feeds.has_created_entry(service, record).await;
+        if !is_written.map_err(failed)? {
+            self.feeds
+                .write_created(service, record, &InteractionProps::root())
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn write_first_state(
         &self,
         record: &WorkspaceRecord,
         row: &PgRow,
@@ -329,56 +449,7 @@ impl RecordCreatedFollowUpConsumer {
             .await
             .map_err(failed)?;
         }
-        if !self.has_created_entry(record, id).await? {
-            self.feeds
-                .write_created(&self.deps.service, record, &InteractionProps::root())
-                .await;
-        }
         Ok(())
-    }
-
-    /// Whether a record's feed says it was created.
-    async fn has_created_entry(
-        &self,
-        record: &WorkspaceRecord,
-        id: Uuid,
-    ) -> Result<bool, HandlerError> {
-        let (feed, record_column, type_column, created) = match record.event_type {
-            WorkspaceEventType::Incident => (
-                "IncidentFeed",
-                "incidentId",
-                "incidentFeedEventType",
-                "IncidentCreated",
-            ),
-            WorkspaceEventType::Alert => {
-                ("AlertFeed", "alertId", "alertFeedEventType", "AlertCreated")
-            }
-            WorkspaceEventType::IncidentEpisode => (
-                "IncidentEpisodeFeed",
-                "incidentEpisodeId",
-                "incidentEpisodeFeedEventType",
-                "EpisodeCreated",
-            ),
-            WorkspaceEventType::AlertEpisode => (
-                "AlertEpisodeFeed",
-                "alertEpisodeId",
-                "alertEpisodeFeedEventType",
-                "EpisodeCreated",
-            ),
-            // The others' creates write it before their job is queued.
-            _ => return Ok(true),
-        };
-        sqlx::query_scalar(AssertSqlSafe(format!(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM "{feed}"
-                   WHERE "{record_column}" = $1 AND "{type_column}" = $2 AND "deletedAt" IS NULL
-               )"#
-        )))
-        .bind(id)
-        .bind(created)
-        .fetch_one(&self.deps.pool)
-        .await
-        .map_err(failed)
     }
 
     /// Whether an alert's grouping rule pages for its episode instead of the alert.
