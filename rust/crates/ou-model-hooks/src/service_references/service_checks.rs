@@ -173,7 +173,7 @@ pub(super) fn refuse_unreadable_ids(
 }
 
 /// A template read as the caller; `refusal` unless it is one of the project's.
-pub(super) async fn check_template_read_by_caller(
+pub async fn check_template_read_by_caller(
     service: &PgService,
     target: &str,
     id: &str,

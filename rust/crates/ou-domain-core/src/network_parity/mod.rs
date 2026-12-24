@@ -34,6 +34,7 @@ pub(super) use std::net::IpAddr;
 pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
 
+mod alert_policy_checks;
 mod deleted_devices;
 mod discovery_scan_hooks;
 mod hooks;
