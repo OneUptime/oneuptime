@@ -1,7 +1,6 @@
 //! The Prometheus that a cost engine reads, as the engine's own pods are told in their environment.
 
-use super::engines::{listed, SERVICES};
-use super::services::ports_of;
+use super::engines::{addresses_in, listed, SERVICES};
 use crate::k8s_logs::api::{answer_to, KubernetesApi};
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -286,24 +285,16 @@ pub(super) async fn beside_kubecost(
     api: &KubernetesApi,
     namespace: &str,
 ) -> Result<Vec<Place>, String> {
-    let path = format!("/api/v1/namespaces/{namespace}/services");
-    let mut places = BTreeMap::new();
+    let mut addresses = BTreeMap::new();
     for labels in PROMETHEUS_OF_KUBECOST {
-        for service in listed(api, &path, ("labelSelector", labels)).await? {
-            let name = name_of(&service);
-            let ports = ports_of(&service);
-            let named = ports.iter().find(|(name, _)| name == "http");
-            if let Some((_, port)) = named.or(ports.first()) {
-                let place = Place {
-                    url: format!("http://{name}.{namespace}.svc:{port}"),
-                    found_in: format!("the Service {namespace}/{name}"),
-                    ..Place::default()
-                };
-                places.insert(name.to_string(), place);
-            }
-        }
+        addresses.extend(addresses_in(api, namespace, labels).await?);
     }
-    Ok(places.into_values().collect())
+    let places = addresses.into_iter().map(|(name, url)| Place {
+        url,
+        found_in: format!("the Service {namespace}/{name}"),
+        ..Place::default()
+    });
+    Ok(places.collect())
 }
 
 #[cfg(test)]

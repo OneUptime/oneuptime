@@ -49,6 +49,8 @@ pub(super) struct Cluster {
     pub(super) minutes: Option<i64>,
     /// What they answer about anything else: the path and the question, below what stands before.
     pub(super) answers: HashMap<&'static str, Value>,
+    /// The metrics that programs serve: their Service, the path and the text.
+    pub(super) metrics: Vec<(&'static str, &'static str, &'static str)>,
     /// The Services and the paths that were asked.
     pub(super) asked: Vec<String>,
     pub(super) are_engines_down: bool,
@@ -144,10 +146,16 @@ impl Cluster {
         if let Some((_, series)) = self.prometheus.iter().find(|(name, _)| *name == host) {
             return Json(memory_of(series, uri)).into_response();
         }
-        let engine = self.engines.iter().find(|(service, ..)| {
+        let is_host = |service: &str| {
             let (namespace, name) = service.split_once('/').unwrap_or_default();
             host == format!("{name}.{namespace}.svc")
-        });
+        };
+        let mut metrics = self.metrics.iter();
+        let metrics = metrics.find(|(service, path, _)| is_host(service) && *path == uri.path());
+        if let Some((.., text)) = metrics.filter(|_| !self.are_engines_down) {
+            return text.into_response();
+        }
+        let engine = self.engines.iter().find(|(service, ..)| is_host(service));
         let Some((_, before, clusters)) = engine else {
             return StatusCode::NOT_FOUND.into_response();
         };
@@ -416,6 +424,16 @@ impl World {
         env: EnvSource,
         mut done: impl FnMut(&mut Cluster) -> bool,
     ) -> Result<Arc<HealthState>, Failure> {
+        self.collect_until_told(env, |cluster, _| done(cluster))
+            .await
+    }
+
+    /// The same, for a `done` that also sees what the health page is told.
+    pub(super) async fn collect_until_told(
+        &self,
+        env: EnvSource,
+        mut done: impl FnMut(&mut Cluster, &HealthState) -> bool,
+    ) -> Result<Arc<HealthState>, Failure> {
         let env = Arc::new(env);
         let health = Arc::new(HealthState::new("test"));
         let exporter = OtlpExporterConfig::new(&self.url, "cost-token");
@@ -434,7 +452,7 @@ impl World {
         let collector = K8sCostCollector::new().with_interval(Duration::from_millis(20));
         let collecting = tokio::spawn(async move { collector.collect(http, ctx, stopped).await });
         for _ in 0..3000 {
-            if done(&mut self.cluster.lock()) {
+            if done(&mut self.cluster.lock(), &health) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
