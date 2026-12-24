@@ -1774,7 +1774,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
         assert!(parse_list_changes(incident, bad_lc.as_object().ok_or("obj")?, None).is_err());
     }
 
-    // Exercise SqlxPgExecutor construction, Debug, bind_sqlx_params (all 10 variants), & translate_sqlx!
+    // Exercise SqlxPgExecutor construction, Debug, bind_sqlx_params (every variant), & translate_sqlx!
     let lazy_primary =
         sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://u:p@127.0.0.1:1/db")?;
     let lazy_replica =
@@ -1794,9 +1794,10 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
         SqlParam::TextArray(vec!["a".into()]),
         SqlParam::UuidArray(vec![id1]),
         SqlParam::Null,
+        SqlParam::NullI64,
     ];
     let _bound = bind_sqlx_params(
-        sqlx::query("SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11"),
+        sqlx::query("SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12"),
         &all_params,
     );
     let translated =

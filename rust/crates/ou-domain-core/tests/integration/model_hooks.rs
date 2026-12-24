@@ -1583,39 +1583,53 @@ async fn project_hooks_enforce_sso_lockout_guard_and_announce_access_changes() -
         project_ids: Vec::new(),
         global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
     });
-    let create_err = svc
-        .create(
-            project_table,
-            json!({ "name": "Locked Out", "requireSsoForLogin": true })
-                .as_object()
-                .cloned()
-                .ok_or("obj")?,
-            &create_props,
-            Vec::new(),
-        )
-        .await;
-    assert_eq!(
-        create_err.err(),
-        Some(DbError::BadData(
-            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
-        ))
-    );
+    // However the switch is sent, as it is stored as true.
+    let on = [
+        json!(true),
+        json!("true"),
+        json!("1"),
+        json!("yes"),
+        json!(1),
+    ];
+    for switch in &on {
+        let create_err = svc
+            .create(
+                project_table,
+                json!({ "name": "Locked Out", "requireSsoForLogin": switch })
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &create_props,
+                Vec::new(),
+            )
+            .await;
+        assert_eq!(
+            create_err.err(),
+            Some(DbError::BadData(
+                NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
+            )),
+            "{switch}"
+        );
+    }
 
     // 2. Updating Project.requireSsoForLogin = true without any provider is refused.
-    let no_provider = update(
-        &svc,
-        "Project",
-        PROJECT,
-        json!({ "requireSsoForLogin": true }),
-        &owner(ADA),
-    )
-    .await?;
-    assert_eq!(
-        no_provider,
-        Err(DbError::BadData(
-            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
-        ))
-    );
+    for switch in &on {
+        let no_provider = update(
+            &svc,
+            "Project",
+            PROJECT,
+            json!({ "requireSsoForLogin": switch }),
+            &owner(ADA),
+        )
+        .await?;
+        assert_eq!(
+            no_provider,
+            Err(DbError::BadData(
+                NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
+            )),
+            "{switch}"
+        );
+    }
 
     // 3. A disabled ProjectSSO still refuses requiring SSO and refuses pinning it.
     let sso_id = Uuid::new_v4();

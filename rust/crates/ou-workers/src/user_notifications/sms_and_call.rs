@@ -8,8 +8,8 @@ use ou_notifications::email_log::{clip_text, redact_subscription_credentials};
 // which the Notification service's internal send routes and the workflows check too.
 use super::*;
 use ou_notifications::project_messaging::{
-    check_project_channel_gate_with_notice, deduct_project_messaging_balance, ChannelGateOutcome,
-    PaidMessagingChannel,
+    check_project_channel_gate_with_notice, deduct_project_messaging_balance, CannotSend,
+    ChannelGateOutcome, PaidMessagingChannel,
 };
 use ou_notifications::router::alt_callbacks::{
     alt_provider_status_callback_url, project_call_sms_config_to_alternative_config,
@@ -505,7 +505,7 @@ impl ChannelDispatcher {
                     .await
                     .map_err(|e| failed_with(delivery, &e))
             } else {
-                Err("SMS provider is not configured.".to_string())
+                Err(CannotSend::NoAccount.message(PaidMessagingChannel::Sms))
             }
         } else if let Some((ref sid, ref tok, _, ref sms_from)) = self.global_twilio {
             let client = TwilioClient::new(
@@ -520,7 +520,7 @@ impl ChannelDispatcher {
                 .await
                 .map_err(|e| failed_with(delivery, &e))
         } else {
-            Err("SMS provider is not configured.".to_string())
+            Err(CannotSend::NoAccount.message(PaidMessagingChannel::Sms))
         }
     }
 
@@ -1278,7 +1278,7 @@ impl ChannelDispatcher {
                     .await
                     .map_err(|e| failed_with(delivery, &e))
             } else {
-                Err("Voice call provider is not configured.".to_string())
+                Err(CannotSend::NoAccount.message(PaidMessagingChannel::Call))
             }
         } else if let Some((ref sid, ref tok, ref primary, _)) = self.global_twilio {
             let client = TwilioClient::new(
@@ -1300,7 +1300,7 @@ impl ChannelDispatcher {
                 .await
                 .map_err(|e| failed_with(delivery, &e))
         } else {
-            Err("Voice call provider is not configured.".to_string())
+            Err(CannotSend::NoAccount.message(PaidMessagingChannel::Call))
         }
     }
 

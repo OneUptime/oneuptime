@@ -3,6 +3,7 @@
 use crate::schedule_math::{HolidayDates, LayerConfig, RestrictionTimes, UserOverrideRecord};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 // ============================================================================
 // Wave 4 Data Models
@@ -386,8 +387,46 @@ pub struct PagingLadderKeepCard {
     pub severity_id: String,
 }
 
+impl From<PagingLadderStep> for PagingLadderSaveStep {
+    fn from(step: PagingLadderStep) -> Self {
+        Self {
+            start_after_minutes: step.start_after_minutes,
+            method_type: step.method_type,
+            method_id: step.method_id,
+            push_notification_level: None,
+            repeat_every_minutes: None,
+        }
+    }
+}
+
+/// One rule that saving a ladder wrote, as the audit log is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PagingLadderRuleChange {
+    /// A new rule.
+    Created {
+        /// Rule UUID.
+        rule_id: String,
+    },
+    /// A rule changed in place.
+    Updated {
+        /// Rule UUID.
+        rule_id: String,
+        /// The columns it changed, as they were.
+        before: Map<String, Value>,
+        /// The same columns, as they are now.
+        after: Map<String, Value>,
+    },
+    /// A rule that is gone.
+    Deleted {
+        /// Rule UUID.
+        rule_id: String,
+        /// Its row, as it was.
+        rule: Map<String, Value>,
+    },
+}
+
 /// Row counts answered by `POST /paging-ladder/apply` (`PagingLadderSaveResult`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PagingLadderSaveResult {
     /// Number of new rule rows inserted.
@@ -398,12 +437,26 @@ pub struct PagingLadderSaveResult {
     pub deleted_count: usize,
     /// Number of existing rule rows kept unchanged.
     pub unchanged_count: usize,
+    /// Each rule that was written.
+    #[serde(skip)]
+    pub changes: Vec<PagingLadderRuleChange>,
 }
 
 impl PagingLadderSaveResult {
     /// Total rules changed (created + updated + deleted).
-    pub fn changed_rule_count(self) -> usize {
+    pub fn changed_rule_count(&self) -> usize {
         self.created_count + self.updated_count + self.deleted_count
+    }
+
+    /// What happened to the rules as a whole (`"Create"`, `"Delete"` or `"Update"`); `None` where
+    /// none changed.
+    pub fn action(&self) -> Option<&'static str> {
+        match (self.created_count, self.updated_count, self.deleted_count) {
+            (0, 0, 0) => None,
+            (_, 0, 0) => Some("Create"),
+            (0, 0, _) => Some("Delete"),
+            _ => Some("Update"),
+        }
     }
 }
 

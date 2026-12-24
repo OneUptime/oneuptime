@@ -1336,6 +1336,19 @@ impl ChannelDispatcher {
         Ok(Some((rec, sms_from)))
     }
 
+    /// Whether the project's texts, or its calls, go out through an account of its own, which
+    /// it then pays itself: its balance here is not asked for.
+    pub async fn project_has_own_account(
+        &self,
+        project_id: Uuid,
+        is_call: bool,
+    ) -> Result<bool, sqlx::Error> {
+        let account = self
+            .load_project_call_sms_config(project_id, None, is_call)
+            .await?;
+        Ok(account.is_some())
+    }
+
     async fn load_server_telephony_config(&self) -> ServerTelephonyConfig {
         let env = Arc::clone(&self.env);
         let secret = self.encryption_secret.clone();

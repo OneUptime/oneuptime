@@ -4,8 +4,9 @@ use super::escalation_rule_entries::{
     self as rule_entries, RuleChange, RuleTarget, RuleTargetKind,
 };
 use super::{
-    columns, find_rows, id_of, invalidate_on_duty_policies_projects, is_set, is_uuid, moment_of,
-    object, project_of, refuse, table, whole_number, IncidentsHookDeps, LIMIT_PER_PROJECT,
+    columns, find_rows, id_of, in_the_background, invalidate_on_duty_policies_projects, is_set,
+    is_uuid, moment_of, object, project_of, read, refuse, table, whole_number, IncidentsHookDeps,
+    LIMIT_PER_PROJECT,
 };
 use crate::live_notifications::{
     normalize_external_calendar_link, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
@@ -28,7 +29,9 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, SecondsF
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
-use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord};
+use ou_db_pg::workspace_messaging::{
+    WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord, WorkspaceType,
+};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService,
@@ -49,7 +52,8 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::telephony_config::{
     build_channel_verification_call, build_channel_verification_email,
-    build_channel_verification_sms,
+    build_channel_verification_sms, build_incoming_call_number_verification_sms,
+    code_not_sent_message,
 };
 use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
 use ou_tz::Tz;
@@ -131,54 +135,63 @@ pub(super) fn register(
     for (tbl, rule_col, method_kind) in [
         (
             "UserEmail",
-            "userEmailId",
+            Some("userEmailId"),
             MethodHookKind::Verifiable(VerifiableChannel::Email),
         ),
         (
             "UserSMS",
-            "userSmsId",
+            Some("userSmsId"),
             MethodHookKind::Verifiable(VerifiableChannel::Sms),
         ),
         (
             "UserCall",
-            "userCallId",
+            Some("userCallId"),
             MethodHookKind::Verifiable(VerifiableChannel::Call),
         ),
         (
             "UserWhatsApp",
-            "userWhatsAppId",
+            Some("userWhatsAppId"),
             MethodHookKind::Verifiable(VerifiableChannel::WhatsApp),
         ),
         (
             "UserTelegram",
-            "userTelegramId",
+            Some("userTelegramId"),
             MethodHookKind::Verifiable(VerifiableChannel::Telegram),
         ),
-        ("UserPush", "userPushId", MethodHookKind::Standard),
-        ("UserWebhook", "userWebhookId", MethodHookKind::Webhook),
+        (
+            "UserIncomingCallNumber",
+            None,
+            MethodHookKind::Verifiable(VerifiableChannel::IncomingCallNumber),
+        ),
+        ("UserPush", Some("userPushId"), MethodHookKind::Standard),
+        (
+            "UserWebhook",
+            Some("userWebhookId"),
+            MethodHookKind::Webhook,
+        ),
         (
             "UserSlack",
-            "userSlackId",
+            Some("userSlackId"),
             MethodHookKind::Workspace {
-                workspace_type: "Slack",
+                workspace_type: WorkspaceType::Slack,
                 account_id_col: "slackUserId",
                 account_name_col: "slackUserName",
             },
         ),
         (
             "UserMicrosoftTeams",
-            "userMicrosoftTeamsId",
+            Some("userMicrosoftTeamsId"),
             MethodHookKind::Workspace {
-                workspace_type: "MicrosoftTeams",
+                workspace_type: WorkspaceType::MicrosoftTeams,
                 account_id_col: "microsoftTeamsUserId",
                 account_name_col: "microsoftTeamsUserName",
             },
         ),
         (
             "UserMattermost",
-            "userMattermostId",
+            Some("userMattermostId"),
             MethodHookKind::Workspace {
-                workspace_type: "Mattermost",
+                workspace_type: WorkspaceType::Mattermost,
                 account_id_col: "mattermostUserId",
                 account_name_col: "mattermostUserName",
             },
@@ -190,8 +203,10 @@ pub(super) fn register(
                 rule_column: rule_col,
                 kind: method_kind,
                 postgres: deps.postgres.clone(),
+                workspace_messaging: Arc::new(deps.workspace_messaging.clone()),
                 encryption_secret: deps.encryption_secret.clone(),
                 billing_enabled: deps.billing_enabled,
+                teller: deps.schedule_change_teller.clone(),
                 cache: deps.cache.clone(),
             }),
         )?;

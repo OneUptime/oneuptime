@@ -1,13 +1,19 @@
 use super::*;
+use ou_auth::exposes_verification_code_for_e2e;
 use ou_config::should_block_private_addresses;
 use ou_http_kit::{
     classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
     WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use ou_notifications::model_hooks::only_links_made_by_sign_in;
+use ou_notifications::project_messaging::{CannotSend, PaidMessagingChannel};
 use ou_notifications::user_notification_rule_defaults::{
     add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
 };
+use ou_notifications::workspace_bot_posts::cannot_post_as_bot_reason;
+use ou_notifications::workspace_connection::read_project_auth;
+use ou_notifications::workspace_refusal::workspace_display_name;
 use std::future::Future;
 use std::net::IpAddr;
 
@@ -23,6 +29,21 @@ pub(super) enum VerifiableChannel {
     Call,
     WhatsApp,
     Telegram,
+    /// A number whose calls are routed as its person's own. No rule pages by it.
+    IncomingCallNumber,
+}
+
+impl VerifiableChannel {
+    /// What its code goes out on, and the project pays for; `None` for email.
+    fn paid_channel(self) -> Option<PaidMessagingChannel> {
+        match self {
+            Self::Email => None,
+            Self::Sms | Self::IncomingCallNumber => Some(PaidMessagingChannel::Sms),
+            Self::Call => Some(PaidMessagingChannel::Call),
+            Self::WhatsApp => Some(PaidMessagingChannel::WhatsApp),
+            Self::Telegram => Some(PaidMessagingChannel::Telegram),
+        }
+    }
 }
 
 pub(super) enum MethodHookKind {
@@ -30,26 +51,37 @@ pub(super) enum MethodHookKind {
     Verifiable(VerifiableChannel),
     Webhook,
     Workspace {
-        workspace_type: &'static str,
+        workspace_type: WorkspaceType,
         account_id_col: &'static str,
         account_name_col: &'static str,
     },
 }
 
 pub(super) struct NotificationMethodHooks {
-    pub(super) rule_column: &'static str,
+    /// The column a notification rule names such a method in, where one can.
+    pub(super) rule_column: Option<&'static str>,
     pub(super) kind: MethodHookKind,
     pub(super) postgres: Option<PgPool>,
+    /// What says how Slack calls the account a person connected.
+    pub(super) workspace_messaging: Arc<dyn WorkspaceMessaging>,
     pub(super) encryption_secret: String,
     pub(super) billing_enabled: bool,
+    /// Holds the server's own channels, which send the codes.
+    pub(super) teller: ScheduleChangeTellerRelay,
     /// Where the words of a call that holds a code are kept for the provider that says them.
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
 }
 
+/// What a new method that a code verifies still needs once it is written.
 #[derive(Debug, Clone)]
-pub(super) struct PendingVerificationDispatch {
-    pub(super) channel: VerifiableChannel,
-    pub(super) code: String,
+enum NewMethodNeeds {
+    /// Its first code.
+    Code {
+        channel: VerifiableChannel,
+        code: String,
+    },
+    /// Its rules, as its person proved its number before: they page by it from now on.
+    Rules,
 }
 
 pub(super) const VERIFICATION_CODE_HASH_SCHEME: &str = "v1";
@@ -167,99 +199,86 @@ impl NotificationMethodHooks {
         (mail, base_url)
     }
 
-    pub(super) async fn dispatch_verification_code(
-        &self,
-        pool: &PgPool,
-        channel: VerifiableChannel,
-        code: &str,
-        created: &PgRow,
-    ) {
-        let destination = match channel {
-            VerifiableChannel::Email => created.get("email").and_then(Value::as_str),
-            VerifiableChannel::Sms | VerifiableChannel::Call | VerifiableChannel::WhatsApp => {
-                created.get("phone").and_then(Value::as_str)
-            }
-            VerifiableChannel::Telegram => return,
-        };
-        let Some(destination) = destination.map(str::trim).filter(|s| !s.is_empty()) else {
-            return;
-        };
-        let project_id = created
-            .get("projectId")
-            .and_then(read_id)
-            .and_then(|s| Uuid::parse_str(&s).ok());
-        let user_id = created
-            .get("userId")
-            .and_then(read_id)
-            .and_then(|s| Uuid::parse_str(&s).ok());
-
+    /// The channels codes go out through: the server's own, or, where it has not set those up,
+    /// channels made as its environment says.
+    fn channels(&self, ctx: HookContext<'_>) -> Option<ChannelDispatcher> {
+        if let Some(teller) = self.teller.get() {
+            return Some(teller.dispatcher().clone());
+        }
+        let pool = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())?;
         let mut env = EnvSource::from_process_env().unwrap_or_default();
         let enc_secret = self.effective_encryption_secret();
         if !enc_secret.is_empty() && env.encryption_secret().is_none() {
             env.set("ENCRYPTION_SECRET", enc_secret);
         }
         let (mail_service, base_url) = self.build_verification_mail_service(pool, &env);
-
-        let mut dispatcher = ChannelDispatcher::new(
+        let dispatcher = ChannelDispatcher::new(
             pool.clone(),
             Some(mail_service),
             &env,
             self.billing_enabled,
             base_url,
         );
-        if let Some(cache) = &self.cache {
-            dispatcher = dispatcher.with_cache(Arc::clone(cache));
-        }
+        Some(match &self.cache {
+            Some(cache) => dispatcher.with_cache(Arc::clone(cache)),
+            None => dispatcher,
+        })
+    }
+
+    /// Sends a new method its first code. One whose code did not go out could never be verified:
+    /// it is taken out again, and its person told why (`sendFirstCodeOrRemoveItem`). An email is
+    /// not waited for.
+    async fn send_first_code(
+        &self,
+        ctx: HookContext<'_>,
+        channel: VerifiableChannel,
+        code: &str,
+        created: &PgRow,
+    ) -> Result<(), DbError> {
+        let address = match channel {
+            VerifiableChannel::Email => created.get("email"),
+            _ => created.get("phone"),
+        };
+        let destination = read_typed_text(address).unwrap_or_default().trim();
+        let id_under = |column: &str| Uuid::parse_str(&id_of(created, column)).ok();
+        let (project_id, user_id) = (id_under("projectId"), id_under("userId"));
         let about = NotificationAbout {
             project_id,
             user_id,
             is_sensitive: true,
             ..NotificationAbout::default()
         };
-
-        let outcome = match channel {
-            VerifiableChannel::Email => {
-                let envelope = build_channel_verification_email(code);
-                dispatcher
-                    .send_email(destination, envelope, &about, None)
-                    .await
-            }
-            VerifiableChannel::Sms => {
-                let text = build_channel_verification_sms(code);
-                dispatcher.send_sms(destination, &text, &about).await
-            }
-            VerifiableChannel::Call => {
-                let (plain, steps) = build_channel_verification_call(code);
-                dispatcher
-                    .make_call(destination, &plain, &steps, "en", None, &about)
-                    .await
-            }
-            VerifiableChannel::WhatsApp => {
-                let wa = build_whatsapp_verification_code(code);
-                dispatcher
-                    .send_whatsapp(
-                        destination,
-                        &wa.template_key,
-                        &wa.language_code,
-                        &wa.body_template,
-                        &wa.ordered_param_names,
-                        &wa.variables,
-                        &wa.preview_text,
-                        &about,
-                    )
-                    .await
-            }
-            VerifiableChannel::Telegram => return,
+        let channels = self.channels(ctx);
+        if channel == VerifiableChannel::Email {
+            let (destination, code) = (destination.to_string(), code.to_string());
+            in_the_background(async move {
+                let sent = send_code(channels.as_ref(), channel, &destination, &code, &about).await;
+                if let Err(reason) = sent {
+                    warn!(%reason, "The code for a new email address was not sent");
+                }
+            })
+            .await;
+            return Ok(());
+        }
+        let sent = send_code(channels.as_ref(), channel, destination, code, &about).await;
+        let Err(reason) = sent else {
+            return Ok(());
         };
-        if !outcome.sent {
-            warn!(
-                channel = ?channel,
-                status = %outcome.log_status,
-                reason = %outcome.status_message,
-                "Best-effort verification code dispatch did not deliver on channel create"
+        let this_method = object([("_id", json!(id_of(created, "_id")))]);
+        let removal = DeleteBy::new(this_method, InteractionProps::root());
+        if let Err(error) = ctx.service.delete_by(ctx.table, removal).await {
+            error!(
+                table = ctx.table.table_name,
+                %error,
+                "Could not take out a notification method whose first code was not sent"
             );
         }
+        refuse(code_not_sent_message(destination, &reason))
     }
+
     fn webhook_ssrf_policy(&self) -> SsrfPolicy {
         let mut policy = webhook_ssrf_policy_from_process_env();
         let env = EnvSource::from_process_env().unwrap_or_default();
@@ -272,6 +291,7 @@ impl NotificationMethodHooks {
     fn default_rule_method_for_create(
         &self,
         created: &PgRow,
+        needs_rules: bool,
     ) -> Option<VerifiedNotificationMethod> {
         let id = created
             .get("_id")
@@ -280,21 +300,318 @@ impl NotificationMethodHooks {
         match self.kind {
             MethodHookKind::Webhook => Some(VerifiedNotificationMethod::Webhook(id)),
             MethodHookKind::Workspace {
-                workspace_type: "Slack",
+                workspace_type: WorkspaceType::Slack,
                 ..
             } => Some(VerifiedNotificationMethod::Slack(id)),
             MethodHookKind::Workspace {
-                workspace_type: "MicrosoftTeams",
+                workspace_type: WorkspaceType::MicrosoftTeams,
                 ..
             } => Some(VerifiedNotificationMethod::MicrosoftTeams(id)),
             MethodHookKind::Workspace {
-                workspace_type: "Mattermost",
+                workspace_type: WorkspaceType::Mattermost,
                 ..
             } => Some(VerifiedNotificationMethod::Mattermost(id)),
+            MethodHookKind::Verifiable(VerifiableChannel::Call) if needs_rules => {
+                Some(VerifiedNotificationMethod::Call(id))
+            }
             MethodHookKind::Standard
             | MethodHookKind::Verifiable(_)
             | MethodHookKind::Workspace { .. } => None,
         }
+    }
+
+    /// Readies a new method that a code sent to it verifies: gives it its first code, unless its
+    /// person proved the number before, and refuses one that no code can be sent to.
+    async fn prepare_verification(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+        channel: VerifiableChannel,
+    ) -> Result<Option<NewMethodNeeds>, DbError> {
+        let is_root = create_by.props.is_root;
+        let caller = create_by.props.user_id.clone();
+        let project_id = project_of(&create_by.data, create_by.props.tenant_id.as_deref());
+        let data = &mut create_by.data;
+        let user_id = read_consistent(data, &USER_KEYS, "User")?.or_else(|| caller.clone());
+        let (Some(project_id), Some(user_id)) = (project_id, user_id) else {
+            return refuse("projectId and userId are required");
+        };
+        let of_the_person = object([("projectId", json!(project_id)), ("userId", json!(user_id))]);
+
+        // A phone that receives texts takes calls, so a number verified for one is not asked for
+        // a code for the other. Not the other way round: a landline takes calls and no texts.
+        let is_proven = match channel {
+            VerifiableChannel::Call
+                if caller.is_some_and(|caller| caller.eq_ignore_ascii_case(&user_id)) =>
+            {
+                has_verified_number(ctx, "UserSMS", &of_the_person, data).await?
+            }
+            VerifiableChannel::IncomingCallNumber => {
+                has_verified_number(ctx, "UserCall", &of_the_person, data).await?
+            }
+            _ => false,
+        };
+        let is_incoming = channel == VerifiableChannel::IncomingCallNumber;
+        if !(is_incoming && is_proven) {
+            self.check_code_can_be_sent(ctx, channel, &project_id)
+                .await?;
+        }
+        if is_incoming {
+            let mut verified = of_the_person;
+            verified.insert("isVerified".to_string(), json!(true));
+            let props = InteractionProps::root();
+            let standing = ctx
+                .service
+                .count_by(ctx.table, verified, None, &props, false)
+                .await?;
+            if standing.count > 0 {
+                return refuse(SECOND_INCOMING_CALL_NUMBER);
+            }
+        }
+        if channel == VerifiableChannel::Telegram {
+            // Never accept a caller-selected bearer token: every `UserTelegram` create gets a
+            // fresh server-minted 256-bit linking capability, matching Node's
+            // `UserTelegramService.onBeforeCreate`.
+            let token = mint_telegram_verification_token(Utc::now().timestamp_millis());
+            data.insert("verificationCode".to_string(), Value::String(token));
+            if !is_root {
+                data.insert("isVerified".to_string(), Value::Bool(false));
+            }
+            return Ok(None);
+        }
+
+        let is_verified = is_proven || (is_root && is_set(data, "isVerified"));
+        data.insert("isVerified".to_string(), Value::Bool(is_verified));
+        let item_id = data.get("_id").and_then(read_id).unwrap_or_else(|| {
+            let id = Uuid::new_v4().to_string();
+            data.insert("_id".to_string(), Value::String(id.clone()));
+            id
+        });
+        let code = generate_six_digit_verification_code();
+        let digest = compute_channel_verification_digest(
+            &self.effective_encryption_secret(),
+            &item_id,
+            &code,
+        );
+        if is_verified || self.is_usable_unverified(ctx, data, channel).await? {
+            // It is sent no code: what it holds is the digest of one that nobody is told.
+            if !is_set(data, "verificationCode") {
+                data.insert("verificationCode".to_string(), Value::String(digest));
+            }
+            let needs_rules = is_proven && !is_incoming;
+            return Ok(needs_rules.then_some(NewMethodNeeds::Rules));
+        }
+        let now = Utc::now();
+        let expires_at = now + ChronoDuration::minutes(VERIFICATION_CODE_EXPIRY_MINUTES);
+        for (column, value) in [
+            ("verificationCode", json!(digest)),
+            ("verificationCodeExpiresAt", json!(expires_at.to_rfc3339())),
+            ("verificationFailedAttempts", json!(0)),
+            ("verificationCodeSentAt", json!(now.to_rfc3339())),
+        ] {
+            data.insert(column.to_string(), value);
+        }
+        Ok(Some(NewMethodNeeds::Code { channel, code }))
+    }
+
+    /// Refuses a method no code can be sent to in its project as things are: the channel is off
+    /// there, or the balance that pays for it too low (`onBeforeCreate` of Node's
+    /// `UserSmsService` and the services like it).
+    async fn check_code_can_be_sent(
+        &self,
+        ctx: HookContext<'_>,
+        channel: VerifiableChannel,
+        project_id: &str,
+    ) -> Result<(), DbError> {
+        const BALANCE: &str = "smsOrCallCurrentBalanceInUSDCents";
+        let Some(paid) = channel.paid_channel() else {
+            return Ok(());
+        };
+        let switch = paid.project_flag_column();
+        let project = find_rows(
+            ctx,
+            "Project",
+            object([("_id", json!(project_id))]),
+            columns(&[switch, BALANCE]),
+            None,
+            1,
+        )
+        .await?;
+        let Some(project) = project.first() else {
+            return refuse("Project not found");
+        };
+        let reason = if !is_set(project, switch) {
+            CannotSend::ChannelOff
+        } else if self.billing_enabled
+            && project.get(BALANCE).and_then(Value::as_i64).unwrap_or(0) <= 100
+            && !self.project_pays_itself(ctx, paid, project_id).await?
+        {
+            CannotSend::BalanceTooLow
+        } else {
+            return Ok(());
+        };
+        refuse(if channel == VerifiableChannel::IncomingCallNumber {
+            reason.message_for_incoming_call_number()
+        } else {
+            reason.message(paid)
+        })
+    }
+
+    /// Whether the project's texts, or its calls, go out through an account of its own.
+    async fn project_pays_itself(
+        &self,
+        ctx: HookContext<'_>,
+        paid: PaidMessagingChannel,
+        project_id: &str,
+    ) -> Result<bool, DbError> {
+        let is_call = match paid {
+            PaidMessagingChannel::Sms => false,
+            PaidMessagingChannel::Call => true,
+            PaidMessagingChannel::WhatsApp | PaidMessagingChannel::Telegram => return Ok(false),
+        };
+        let (Some(channels), Ok(project_id)) = (self.channels(ctx), Uuid::parse_str(project_id))
+        else {
+            return Ok(false);
+        };
+        channels
+            .project_has_own_account(project_id, is_call)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))
+    }
+
+    /// Whether a number an administrator adds for somebody pages them before they verified it:
+    /// it is sent no code until they ask for one. Only the administrator of a server that does
+    /// not bill its projects can allow that (`getAllowUnverifiedAdminPhoneNotifications`).
+    async fn is_usable_unverified(
+        &self,
+        ctx: HookContext<'_>,
+        data: &PgRow,
+        channel: VerifiableChannel,
+    ) -> Result<bool, DbError> {
+        const ALLOWED: &str = "allowUnverifiedAdminPhoneNotifications";
+        let is_phone = matches!(channel, VerifiableChannel::Sms | VerifiableChannel::Call);
+        if self.billing_enabled || !is_phone || !is_set(data, "isAddedByAdmin") {
+            return Ok(false);
+        }
+        let settings = find_rows(
+            ctx,
+            "GlobalConfig",
+            Map::new(),
+            columns(&[ALLOWED]),
+            None,
+            1,
+        )
+        .await?;
+        Ok(settings.first().is_some_and(|row| is_set(row, ALLOWED)))
+    }
+
+    /// Gives a new Slack, Microsoft Teams or Mattermost method the account its person connected
+    /// in the project themselves (`onBeforeCreate` of Node's `UserSlackService` and the two like
+    /// it), which is also what verifies it. A request that names an account is refused: anybody
+    /// could have their pages sent to somebody else.
+    async fn take_connected_account(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+        workspace_type: WorkspaceType,
+        account_id_col: &str,
+        account_name_col: &str,
+    ) -> Result<(), DbError> {
+        let data = &mut create_by.data;
+        if !create_by.props.is_root {
+            if is_set(data, "isVerified") {
+                return refuse("isVerified cannot be set to true");
+            }
+            let is_name_refused = workspace_type == WorkspaceType::Mattermost;
+            let refused = [
+                Some(account_id_col),
+                is_name_refused.then_some(account_name_col),
+            ];
+            if let Some(column) = refused.into_iter().flatten().find(|col| is_set(data, col)) {
+                return refuse(format!("{column} cannot be set directly"));
+            }
+        }
+        let project_id = project_of(data, create_by.props.tenant_id.as_deref());
+        let user_id =
+            read_consistent(data, &USER_KEYS, "User")?.or_else(|| create_by.props.user_id.clone());
+        let (Some(project_id), Some(user_id)) = (project_id, user_id) else {
+            return refuse("projectId and userId are required");
+        };
+        stamp(data, &USER_KEYS, Some(&user_id));
+
+        let workspace = workspace_display_name(workspace_type);
+        let of_the_person = object([("projectId", json!(project_id)), ("userId", json!(user_id))]);
+        let added = ctx
+            .service
+            .count_by(
+                ctx.table,
+                of_the_person.clone(),
+                None,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        if added.count > 0 {
+            return refuse(format!(
+                "{workspace} is already added as a notification method for this project."
+            ));
+        }
+
+        let connection =
+            read_project_auth(ctx.service, &project_id, workspace_type.as_str()).await?;
+        if !connection.is_some_and(|connection| !connection.auth_token.is_empty()) {
+            return refuse(cannot_post_as_bot_reason(workspace_type, false));
+        }
+
+        let mut link_query = of_the_person;
+        link_query.insert("workspaceType".to_string(), json!(workspace_type.as_str()));
+        let link = find_rows(
+            ctx,
+            "WorkspaceUserAuthToken",
+            only_links_made_by_sign_in(link_query),
+            columns(&["workspaceUserId", "miscData"]),
+            Some(("createdAt", "DESC")),
+            1,
+        )
+        .await?
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+        let Some(account_id) = link
+            .get("workspaceUserId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+        else {
+            return refuse(format!(
+                "Your {workspace} account is not connected to OneUptime in this project yet. Connect it under User Settings > Workspace > {workspace}, then add it here."
+            ));
+        };
+        data.insert(account_id_col.to_string(), json!(account_id));
+        data.insert("isVerified".to_string(), Value::Bool(true));
+
+        // Only a label: without one the method is added all the same.
+        let named_when_connected = |key: &str| {
+            link.get("miscData")
+                .and_then(|misc| misc.get(key))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let name = match workspace_type {
+            WorkspaceType::Slack => self
+                .workspace_messaging
+                .account_in_workspace(&project_id, &user_id, workspace_type)
+                .await
+                .filter(|account| account.id == account_id.trim())
+                .and_then(|account| account.name),
+            WorkspaceType::Mattermost => named_when_connected("username"),
+            WorkspaceType::MicrosoftTeams | WorkspaceType::Matrix => {
+                named_when_connected("displayName")
+            }
+        };
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            data.insert(account_name_col.to_string(), json!(name));
+        }
+        Ok(())
     }
 }
 
@@ -307,9 +624,88 @@ const WEBHOOK_URL_NOT_HTTP: &str = "Webhook URL must use http or https protocol.
 /// its network: the same words for a name nobody has and one that names a private address.
 const WEBHOOK_URL_NOT_REACHED: &str = "Webhook URL could not be reached.";
 
-/// The webhook URL a write names: text, or the typed value a client sends a URL as
-/// (`{"_type":"URL","value":...}`), which the write stores as its text.
-fn read_webhook_url_str(value: Option<&Value>) -> Option<&str> {
+/// What a person who adds a second number for incoming calls is told.
+const SECOND_INCOMING_CALL_NUMBER: &str = "You already have a verified phone number for this project. Please delete the existing one before adding a new one.";
+
+/// Whether the person has a verified number in `table_name` that is the one `data` adds, however
+/// the two are written (`Phone.isSameNumber`).
+async fn has_verified_number(
+    ctx: HookContext<'_>,
+    table_name: &str,
+    of_the_person: &Map<String, Value>,
+    data: &PgRow,
+) -> Result<bool, DbError> {
+    let digits = |phone: Option<&Value>| -> String {
+        let phone = read_typed_text(phone).unwrap_or_default();
+        phone.chars().filter(char::is_ascii_digit).collect()
+    };
+    let added = digits(data.get("phone"));
+    let mut verified = of_the_person.clone();
+    verified.insert("isVerified".to_string(), json!(true));
+    let numbers = read(ctx, table_name, verified, &["phone"], None).await?;
+    Ok(!added.is_empty() && numbers.iter().any(|row| digits(row.get("phone")) == added))
+}
+
+/// Sends `code` to `destination`; when it does not go out, answers why as its sender says it.
+async fn send_code(
+    channels: Option<&ChannelDispatcher>,
+    channel: VerifiableChannel,
+    destination: &str,
+    code: &str,
+    about: &NotificationAbout,
+) -> Result<(), String> {
+    let Some(channels) = channels else {
+        return Err(String::new());
+    };
+    let outcome = match channel {
+        VerifiableChannel::Email => {
+            let envelope = build_channel_verification_email(code);
+            channels
+                .send_email(destination, envelope, about, None)
+                .await
+        }
+        VerifiableChannel::Sms => {
+            let text = build_channel_verification_sms(code);
+            channels.send_sms(destination, &text, about).await
+        }
+        VerifiableChannel::IncomingCallNumber => {
+            let text = build_incoming_call_number_verification_sms(code);
+            channels.send_sms(destination, &text, about).await
+        }
+        VerifiableChannel::Call => {
+            let (plain, steps) = build_channel_verification_call(code);
+            channels
+                .make_call(destination, &plain, &steps, "en", None, about)
+                .await
+        }
+        VerifiableChannel::WhatsApp => {
+            let wa = build_whatsapp_verification_code(code);
+            channels
+                .send_whatsapp(
+                    destination,
+                    &wa.template_key,
+                    &wa.language_code,
+                    &wa.body_template,
+                    &wa.ordered_param_names,
+                    &wa.variables,
+                    &wa.preview_text,
+                    about,
+                )
+                .await
+        }
+        // Its person sends its code to the bot themselves.
+        VerifiableChannel::Telegram => return Ok(()),
+    };
+    if outcome.sent {
+        Ok(())
+    } else {
+        Err(outcome.status_message)
+    }
+}
+
+/// The text of an address or a URL a write names: text, or the typed value a client sends one
+/// as (`{"_type":"URL","value":...}`), which the write stores as its text.
+fn read_typed_text(value: Option<&Value>) -> Option<&str> {
     match value? {
         Value::String(s) => Some(s.as_str()),
         Value::Object(map) => map.get("value").and_then(Value::as_str),
@@ -453,85 +849,16 @@ impl ModelHooks for NotificationMethodHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let mut pending_dispatch: Option<PendingVerificationDispatch> = None;
+        let mut needs = None;
         match self.kind {
             MethodHookKind::Standard => {}
             MethodHookKind::Verifiable(channel) => {
-                if !create_by.props.is_root {
-                    create_by
-                        .data
-                        .insert("isVerified".to_string(), Value::Bool(false));
-                }
-                let is_verified = create_by
-                    .data
-                    .get("isVerified")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let item_id = create_by
-                    .data
-                    .get("_id")
-                    .and_then(read_id)
-                    .unwrap_or_else(|| {
-                        let id = Uuid::new_v4().to_string();
-                        create_by
-                            .data
-                            .insert("_id".to_string(), Value::String(id.clone()));
-                        id
-                    });
-
-                match channel {
-                    VerifiableChannel::Telegram => {
-                        // Never accept a caller-selected bearer token (nor `ou-model-hooks`'s
-                        // generic 6-digit verification code default): every `UserTelegram`
-                        // create gets a fresh server-minted 256-bit linking capability,
-                        // matching Node's `UserTelegramService.onBeforeCreate`.
-                        let token = mint_telegram_verification_token(Utc::now().timestamp_millis());
-                        create_by
-                            .data
-                            .insert("verificationCode".to_string(), Value::String(token));
-                    }
-                    VerifiableChannel::Email
-                    | VerifiableChannel::Sms
-                    | VerifiableChannel::Call
-                    | VerifiableChannel::WhatsApp => {
-                        let secret = self.effective_encryption_secret();
-                        if is_verified {
-                            if !is_set(&create_by.data, "verificationCode") {
-                                let code = generate_six_digit_verification_code();
-                                let digest =
-                                    compute_channel_verification_digest(&secret, &item_id, &code);
-                                create_by
-                                    .data
-                                    .insert("verificationCode".to_string(), Value::String(digest));
-                            }
-                        } else {
-                            let code = generate_six_digit_verification_code();
-                            let digest =
-                                compute_channel_verification_digest(&secret, &item_id, &code);
-                            let now = Utc::now();
-                            let expires_at =
-                                now + ChronoDuration::minutes(VERIFICATION_CODE_EXPIRY_MINUTES);
-                            create_by
-                                .data
-                                .insert("verificationCode".to_string(), Value::String(digest));
-                            create_by.data.insert(
-                                "verificationCodeExpiresAt".to_string(),
-                                Value::String(expires_at.to_rfc3339()),
-                            );
-                            create_by
-                                .data
-                                .insert("verificationFailedAttempts".to_string(), json!(0));
-                            create_by.data.insert(
-                                "verificationCodeSentAt".to_string(),
-                                Value::String(now.to_rfc3339()),
-                            );
-                            pending_dispatch = Some(PendingVerificationDispatch { channel, code });
-                        }
-                    }
-                }
+                needs = self
+                    .prepare_verification(ctx, &mut create_by, channel)
+                    .await?;
             }
             MethodHookKind::Webhook => {
-                let raw = read_webhook_url_str(create_by.data.get("webhookUrl")).unwrap_or("");
+                let raw = read_typed_text(create_by.data.get("webhookUrl")).unwrap_or("");
                 if raw.trim().is_empty() {
                     return refuse("Webhook URL is required");
                 }
@@ -546,120 +873,48 @@ impl ModelHooks for NotificationMethodHooks {
                 account_id_col,
                 account_name_col,
             } => {
-                let Some(project_id) =
-                    project_of(&create_by.data, create_by.props.tenant_id.as_deref())
-                else {
-                    return refuse("projectId is required");
-                };
-                let user_id = read_consistent(&create_by.data, &USER_KEYS, "User")?
-                    .or(create_by.props.user_id.clone());
-                if let Some(ref uid) = user_id {
-                    stamp(&mut create_by.data, &USER_KEYS, Some(uid));
-                    // Refuse duplicates for (projectId, userId).
-                    let dup = ctx
-                        .service
-                        .count_by(
-                            ctx.table,
-                            object([("projectId", json!(project_id)), ("userId", json!(uid))]),
-                            None,
-                            &InteractionProps::root(),
-                            false,
-                        )
-                        .await?;
-                    if dup.count > 0 {
-                        return refuse(format!(
-                            "You already have a {workspace_type} notification method in this project."
-                        ));
-                    }
-                    // Look up WorkspaceUserAuthToken to populate account ID/name if missing.
-                    let has_account_id = create_by
-                        .data
-                        .get(account_id_col)
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.trim().is_empty());
-                    if !has_account_id {
-                        if let (Some(ref pool), Ok(proj_uuid), Ok(user_uuid)) = (
-                            &self.postgres,
-                            Uuid::parse_str(&project_id),
-                            Uuid::parse_str(uid),
-                        ) {
-                            let token_row: Option<(String, Value)> = sqlx::query_as(
-                                r#"SELECT "workspaceUserId", "miscData"
-                                   FROM "WorkspaceUserAuthToken"
-                                   WHERE "projectId" = $1
-                                     AND "userId" = $2
-                                     AND "workspaceType" = $3
-                                     AND "deletedAt" IS NULL
-                                   ORDER BY "updatedAt" DESC
-                                   LIMIT 1"#,
-                            )
-                            .bind(proj_uuid)
-                            .bind(user_uuid)
-                            .bind(workspace_type)
-                            .fetch_optional(pool)
-                            .await
-                            .ok()
-                            .flatten();
-                            if let Some((ws_uid, misc)) = token_row {
-                                create_by
-                                    .data
-                                    .insert(account_id_col.to_string(), json!(ws_uid));
-                                if !is_set(&create_by.data, account_name_col) {
-                                    if let Some(name) = misc
-                                        .get("userName")
-                                        .or_else(|| misc.get("displayName"))
-                                        .or_else(|| misc.get("name"))
-                                        .and_then(Value::as_str)
-                                    {
-                                        create_by
-                                            .data
-                                            .insert(account_name_col.to_string(), json!(name));
-                                    }
-                                }
-                                create_by
-                                    .data
-                                    .insert("isVerified".to_string(), Value::Bool(true));
-                            } else if !create_by.props.is_root {
-                                return refuse(format!(
-                                    "Connect your {workspace_type} account in this project first before adding it as a notification method."
-                                ));
-                            }
-                        }
-                    } else {
-                        create_by
-                            .data
-                            .insert("isVerified".to_string(), Value::Bool(true));
-                    }
-                }
+                self.take_connected_account(
+                    ctx,
+                    &mut create_by,
+                    workspace_type,
+                    account_id_col,
+                    account_name_col,
+                )
+                .await?;
             }
         }
-        match pending_dispatch {
-            Some(dispatch) => Ok(OnCreate::with_carry_forward(
-                create_by,
-                CarryForward::new(dispatch),
-            )),
-            None => Ok(OnCreate::new(create_by)),
-        }
+        Ok(match needs {
+            Some(needs) => OnCreate::with_carry_forward(create_by, CarryForward::new(needs)),
+            None => OnCreate::new(create_by),
+        })
     }
 
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
-        created: PgRow,
+        mut created: PgRow,
     ) -> Result<PgRow, DbError> {
-        if let Some(dispatch) = on_create
-            .carry_forward
-            .take::<PendingVerificationDispatch>()
+        let needs = on_create.carry_forward.take::<NewMethodNeeds>();
+        if matches!(self.kind, MethodHookKind::Verifiable(channel) if channel != VerifiableChannel::Telegram)
         {
-            if let Some(ref pool) = self.postgres {
-                self.dispatch_verification_code(pool, dispatch.channel, &dispatch.code, &created)
-                    .await;
+            created.remove("verificationCode");
+        }
+        if let Some(NewMethodNeeds::Code { channel, code }) = &needs {
+            self.send_first_code(ctx, *channel, code, &created).await?;
+            // The end-to-end tests have no mailbox to read the code from: a switch that no
+            // shipped configuration sets hands it to them.
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            if *channel == VerifiableChannel::Email
+                && exposes_verification_code_for_e2e(&env, &mut Vec::new())
+            {
+                created.insert("verificationCode".to_string(), json!(code));
             }
         }
         // Webhooks and connected workspace channels (Slack, Microsoft Teams, Mattermost) skip
         // verification, so seed default UserNotificationRule rows on create (`A5-T2-08`).
-        if let Some(method) = self.default_rule_method_for_create(&created) {
+        let needs_rules = matches!(needs, Some(NewMethodNeeds::Rules));
+        if let Some(method) = self.default_rule_method_for_create(&created, needs_rules) {
             if let Some(pool) = self
                 .postgres
                 .as_ref()
@@ -706,7 +961,7 @@ impl ModelHooks for NotificationMethodHooks {
         // The URL can be edited after the create, so a check there alone would stop nothing.
         let named = update_by.data.get("webhookUrl").filter(|v| !v.is_null());
         if matches!(self.kind, MethodHookKind::Webhook) && named.is_some() {
-            let raw = read_webhook_url_str(named).unwrap_or_default();
+            let raw = read_typed_text(named).unwrap_or_default();
             let policy = self.webhook_ssrf_policy();
             let validated = validate_user_webhook_url_with_policy(raw, &policy).await?;
             update_by
@@ -726,6 +981,9 @@ impl ModelHooks for NotificationMethodHooks {
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
+        let Some(rule_column) = self.rule_column else {
+            return Ok(OnDelete::new(delete_by));
+        };
         let methods = ctx
             .service
             .find_rows_and_hold_delete_to_them(
@@ -742,7 +1000,7 @@ impl ModelHooks for NotificationMethodHooks {
                 continue;
             }
             let of_the_method = object([
-                (self.rule_column, json!(method_id)),
+                (rule_column, json!(method_id)),
                 ("projectId", json!(project_id)),
             ]);
             ctx.service
@@ -1121,6 +1379,7 @@ impl ModelHooks for PageHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
     use ou_http_kit::AllowlistEntry;
     use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
     use ou_notifications::email_settings::{EmailServer, MailTransportType};
@@ -1133,11 +1392,13 @@ mod tests {
             return Ok(());
         };
         let cloud_hooks = NotificationMethodHooks {
-            rule_column: "userEmailId",
+            rule_column: Some("userEmailId"),
             kind: MethodHookKind::Verifiable(VerifiableChannel::Email),
             postgres: Some(pool.clone()),
+            workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
             encryption_secret: "secret".to_string(),
             billing_enabled: true,
+            teller: ScheduleChangeTellerRelay::default(),
             cache: None,
         };
         let cloud_env = EnvSource::from_pairs([
@@ -1181,11 +1442,13 @@ mod tests {
         }
 
         let self_hosted_hooks = NotificationMethodHooks {
-            rule_column: "userEmailId",
+            rule_column: Some("userEmailId"),
             kind: MethodHookKind::Verifiable(VerifiableChannel::Email),
             postgres: Some(pool.clone()),
+            workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
             encryption_secret: "secret".to_string(),
             billing_enabled: false,
+            teller: ScheduleChangeTellerRelay::default(),
             cache: None,
         };
         let self_hosted_env = EnvSource::from_pairs([

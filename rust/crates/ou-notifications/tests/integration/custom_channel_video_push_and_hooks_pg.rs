@@ -2971,7 +2971,8 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
         .get("nextSendAt")
         .is_some_and(|v| !v.is_null()));
 
-    // UserIncomingCallNumberHooks: generates 6-digit code & forces isVerified=false for non-root.
+    // UserIncomingCallNumberHooks: writes no code anybody could type in, & forces isVerified=false
+    // for non-root.
     let uicn = find_table(USER_INCOMING_CALL_NUMBER_TABLE).ok_or("missing uicn")?;
     let created_uicn = service
         .create(
@@ -2992,7 +2993,7 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
             .get("verificationCode")
             .and_then(Value::as_str)
             .map(str::len),
-        Some(6)
+        Some(64)
     );
 
     // ProjectSmtpConfigSesRoleHooks: rejects bad ARN, accepts valid ARN, resets sendingHealth on credential change.

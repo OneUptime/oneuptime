@@ -20,7 +20,11 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
+use ou_db_pg::testing::RecordedChannels;
+use ou_db_pg::workspace_messaging::{
+    NotPortedWorkspaceMessaging, WorkspaceAccount, WorkspaceMessaging, WorkspaceMessagingRelay,
+    WorkspaceType,
+};
 use ou_db_pg::{
     DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
@@ -122,9 +126,21 @@ impl EnterpriseFeatures for AllEnterpriseEnabled {
 }
 
 fn build_hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+    build_hooked_service_with(pool, Arc::new(NotPortedWorkspaceMessaging))
+}
+
+/// The service, whose hooks reach the project's chats through `channels`.
+fn build_hooked_service_with(
+    pool: &PgPool,
+    channels: Arc<dyn WorkspaceMessaging>,
+) -> TestResult<Arc<PgService>> {
+    let relay = WorkspaceMessagingRelay::new();
+    relay.fill(channels);
     let mut registry = PgHookRegistry::new();
     register_base_model_hooks(&mut registry, &ModelHookDeps::default())?;
-    let deps = IncidentsHookDeps::default().with_postgres(pool.clone());
+    let deps = IncidentsHookDeps::default()
+        .with_postgres(pool.clone())
+        .with_workspace_messaging(relay);
     register_model_hooks(&mut registry, &deps)?;
     Ok(Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -1449,8 +1465,27 @@ async fn oncall_hooks_notification_methods_runs_and_pages_pg() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let seed = seed_base_project(&pool, "hooks").await?;
-    let service = build_hooked_service(&pool)?;
+    let maya_in_slack = WorkspaceAccount {
+        id: "U_SLACK_PROV".to_string(),
+        name: Some("maya.sre".to_string()),
+        connected_as: None,
+    };
+    let channels = RecordedChannels::connected_to(
+        vec![WorkspaceType::Slack],
+        vec![(
+            seed.user_id.to_string(),
+            WorkspaceType::Slack,
+            maya_in_slack,
+        )],
+    );
+    let service = build_hooked_service_with(&pool, Arc::new(channels))?;
     let root = InteractionProps::root();
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableSmsNotifications" = TRUE, "enableCallNotifications" = TRUE,
+               "enableWhatsAppNotifications" = TRUE, "enableTelegramNotifications" = TRUE"#,
+    )
+    .execute(&pool)
+    .await?;
 
     // 1. Verifiable channels (Email, SMS, Call, WhatsApp, Telegram) — unverified create stamps code + expiry + dispatches, delete cascades to UserNotificationRule!
     let email_tbl = find_table("UserEmail").ok_or("UserEmail")?;
@@ -1463,18 +1498,22 @@ async fn oncall_hooks_notification_methods_runs_and_pages_pg() -> TestResult {
         .create(email_tbl, email_row, &root, Vec::new())
         .await?
         .record;
-    assert!(created_email
-        .get("verificationCode")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.len() == 64));
+    // Nobody is answered a code, nor the digest of it that the row keeps.
+    assert_eq!(created_email.get("verificationCode"), None);
     assert!(created_email.get("verificationCodeExpiresAt").is_some());
     let created_email_id = created_email
         .get("_id")
         .and_then(Value::as_str)
         .ok_or("email id")?
         .to_string();
+    let digest: String =
+        sqlx::query_scalar(r#"SELECT "verificationCode" FROM "UserEmail" WHERE "_id" = $1"#)
+            .bind(Uuid::parse_str(&created_email_id)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(digest.len(), 64);
 
-    // Root pre-verified SMS, Call, WhatsApp, Telegram
+    // Root pre-verified SMS, Call, WhatsApp: no code is sent, so no account is needed.
     for (tbl_name, dest_col, dest_val) in [
         ("UserSMS", "phone", "+15552223333"),
         ("UserCall", "phone", "+15552224444"),
@@ -1485,10 +1524,10 @@ async fn oncall_hooks_notification_methods_runs_and_pages_pg() -> TestResult {
         r.insert("projectId".to_string(), json!(seed.project_id.to_string()));
         r.insert("userId".to_string(), json!(seed.user_id.to_string()));
         r.insert(dest_col.to_string(), json!(dest_val));
-        r.insert("isVerified".to_string(), json!(false));
+        r.insert("isVerified".to_string(), json!(true));
         r.insert("isAddedByAdmin".to_string(), json!(false));
         let created = service.create(tbl, r, &root, Vec::new()).await?.record;
-        assert!(created.get("verificationCode").is_some());
+        assert_eq!(created.get("isVerified"), Some(&json!(true)));
     }
     let tg_tbl = find_table("UserTelegram").ok_or("UserTelegram")?;
     let mut tg_row = PgRow::new();
@@ -1583,9 +1622,17 @@ async fn oncall_hooks_notification_methods_runs_and_pages_pg() -> TestResult {
 
     // 3. UserSlack provisioning from WorkspaceUserAuthToken + duplicate refusal
     sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           (version, "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData")
+           VALUES (1, $1, 'Slack', 'T1', 'xoxb-1', '{}'::jsonb)"#,
+    )
+    .bind(seed.project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
         r#"INSERT INTO "WorkspaceUserAuthToken"
            ("_id", version, "projectId", "userId", "workspaceType", "workspaceUserId", "authToken", "miscData")
-           VALUES ($1, 1, $2, $3, 'Slack', 'U_SLACK_PROV', 'tok', '{"userName":"maya.sre"}'::jsonb)"#,
+           VALUES ($1, 1, $2, $3, 'Slack', 'U_SLACK_PROV', 'tok', '{"userId":"U_SLACK_PROV"}'::jsonb)"#,
     )
     .bind(Uuid::new_v4())
     .bind(seed.project_id)

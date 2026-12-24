@@ -217,13 +217,84 @@ pub(super) fn describe_channels_sentence(channels: &[String]) -> String {
     }
 }
 
+/// Tells the audit log and the person of a ladder that somebody else saved for them
+/// (`PagingLadderService.applyLadder`): an entry for each rule that changed, and one email however
+/// many did. What people change of their own goes to neither.
+async fn tell_ladder_change(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    caller_id: &str,
+    user_id: &str,
+    saved: &PagingLadderSaveResult,
+) {
+    let Some(action) = saved
+        .action()
+        .filter(|_| !caller_id.eq_ignore_ascii_case(user_id))
+    else {
+        return;
+    };
+    if let Some(audit_log) = state.audit_emitter() {
+        let (actor_type, actor_id) = props.actor_attribution();
+        let event = |operation: &str, rule_id: &str| AuditEvent {
+            table_name: "UserNotificationRule".to_string(),
+            operation: operation.to_string(),
+            record_id: rule_id.to_string(),
+            tenant_id: Some(project_id.to_string()),
+            user_id: props.user_id.clone(),
+            actor_type: actor_type.to_string(),
+            actor_id: actor_id.clone(),
+            api_key_name: props.api_key_name.clone(),
+            mcp_client_name: props.mcp_client_name.clone(),
+            workflow_name: props.workflow_name.clone(),
+            workflow_run_as_audit: props.workflow_run_as_audit.clone(),
+        };
+        for change in &saved.changes {
+            match change {
+                PagingLadderRuleChange::Created { rule_id } => {
+                    audit_log.emit_audit(event("create", rule_id)).await;
+                }
+                PagingLadderRuleChange::Updated {
+                    rule_id,
+                    before,
+                    after,
+                } => {
+                    let update = AuditUpdate {
+                        event: event("update", rule_id),
+                        before: before.clone(),
+                        after: after.clone(),
+                        include_columns: Vec::new(),
+                    };
+                    audit_log.record_update(update).await;
+                }
+                PagingLadderRuleChange::Deleted { rule_id, rule } => {
+                    let event = event("delete", rule_id);
+                    audit_log.record_delete(event, rule.clone()).await;
+                }
+            }
+        }
+    }
+    if let Err(err) = state
+        .notification_dispatcher
+        .dispatch_admin_notification_rule_change(project_id, caller_id, user_id, action)
+        .await
+    {
+        tracing::warn!(
+            error = %err,
+            project_id,
+            target_user_id = user_id,
+            "could not send the email about a paging ladder an administrator changed"
+        );
+    }
+}
+
 /// `POST /paging-ladder/apply-default`: applies the project's configured default paging ladder
 /// to the named `userIds` (`PagingLadderService.applyDefaultLadderToMembers`, `#14416` Finding 1).
 ///
 /// Requires `PAGING_LADDER_ADMIN_PERMS`, requires `userIds`, requires a configured project default
 /// ladder (never invents one and NEVER overwrites the caller's own rules), skips members with no
 /// verified methods matching the default, preserves custom/own fallback channels when some default
-/// channels are left out, writes an audit event per modified member, and returns `{ results }`.
+/// channels are left out, tells of each member's changed rules, and returns `{ results }`.
 pub(super) async fn paging_ladder_apply_default(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -266,7 +337,7 @@ pub(super) async fn paging_ladder_apply_default(
 
     let default_steps = state
         .oncall_store
-        .get_default_paging_ladder(&project_id)
+        .get_default_paging_ladder_steps(&project_id)
         .await?;
     if default_steps.is_empty() {
         return Err(DomainError::BadData(
@@ -284,7 +355,6 @@ pub(super) async fn paging_ladder_apply_default(
         .filter_map(|s| canonical_page_channel(&s.method_type))
         .map(str::to_string)
         .collect();
-    let (actor_type, actor_id) = props.actor_attribution();
 
     let mut results: Vec<Value> = Vec::with_capacity(target_user_ids.len());
     for uid in target_user_ids {
@@ -343,17 +413,22 @@ pub(super) async fn paging_ladder_apply_default(
                 }
                 continue;
             }
-            applied_steps_json.push(json!({
+            let mut applied = json!({
                 "channel": ch,
                 "notifyAfterMinutes": dstep.start_after_minutes,
-            }));
+            });
+            if let Some(level) = &dstep.push_notification_level {
+                applied["pushNotificationLevel"] = json!(level);
+            }
+            if let Some(minutes) = dstep.repeat_every_minutes {
+                applied["repeatEveryMinutes"] = json!(minutes);
+            }
+            applied_steps_json.push(applied);
             for mid in methods {
                 mapped_steps.push(PagingLadderSaveStep {
-                    start_after_minutes: dstep.start_after_minutes,
                     method_type: ch.to_string(),
                     method_id: Some(mid),
-                    push_notification_level: None,
-                    repeat_every_minutes: None,
+                    ..dstep.clone()
                 });
             }
         }
@@ -375,7 +450,7 @@ pub(super) async fn paging_ladder_apply_default(
         // while any default channel is left out (`getPagingLadderFromDefault`).
         let current_steps = state
             .oncall_store
-            .get_user_paging_ladder(&project_id, &uid)
+            .get_user_paging_ladder_steps(&project_id, &uid)
             .await?;
         let mut kept_steps: Vec<PagingLadderSaveStep> = Vec::new();
         let mut kept_channels: Vec<String> = Vec::new();
@@ -397,11 +472,8 @@ pub(super) async fn paging_ladder_apply_default(
                     kept_channels.push(ch.to_string());
                 }
                 kept_steps.push(PagingLadderSaveStep {
-                    start_after_minutes: cur.start_after_minutes,
                     method_type: ch.to_string(),
-                    method_id: cur.method_id,
-                    push_notification_level: None,
-                    repeat_every_minutes: None,
+                    ..cur
                 });
             }
         }
@@ -411,43 +483,7 @@ pub(super) async fn paging_ladder_apply_default(
             .oncall_store
             .apply_user_paging_ladder(&project_id, &uid, &mapped_steps, &[])
             .await?;
-
-        state
-            .record_audit_event(AuditEvent {
-                table_name: "UserNotificationRule".to_string(),
-                operation: "update".to_string(),
-                record_id: uid.clone(),
-                tenant_id: Some(project_id.clone()),
-                user_id: props.user_id.clone(),
-                actor_type: actor_type.to_string(),
-                actor_id: actor_id.clone(),
-                api_key_name: None,
-                mcp_client_name: None,
-                workflow_name: None,
-                workflow_run_as_audit: None,
-            })
-            .await;
-        if uid != caller_id && save_res.changed_rule_count() > 0 {
-            let action = if save_res.created_count > 0 && save_res.deleted_count == 0 {
-                "Create"
-            } else if save_res.deleted_count > 0 && save_res.created_count == 0 {
-                "Delete"
-            } else {
-                "Update"
-            };
-            if let Err(err) = state
-                .notification_dispatcher
-                .dispatch_admin_notification_rule_change(&project_id, &caller_id, &uid, action)
-                .await
-            {
-                tracing::warn!(
-                    error = %err,
-                    project_id = %project_id,
-                    target_user_id = %uid,
-                    "could not send admin default-ladder change notification email"
-                );
-            }
-        }
+        tell_ladder_change(&state, &props, &project_id, &caller_id, &uid, &save_res).await;
 
         let mut sentences =
             vec!["Applied the default ladder to their rules for every severity.".to_string()];
@@ -607,44 +643,15 @@ pub(super) async fn paging_ladder_apply(
         .oncall_store
         .apply_user_paging_ladder(&project_id, &target_uid, &save_steps, &keep_cards)
         .await?;
-    let (actor_type, actor_id) = props.actor_attribution();
-    state
-        .record_audit_event(AuditEvent {
-            table_name: "UserNotificationRule".to_string(),
-            operation: "update".to_string(),
-            record_id: target_uid.clone(),
-            tenant_id: Some(project_id.clone()),
-            user_id: props.user_id.clone(),
-            actor_type: actor_type.to_string(),
-            actor_id,
-            api_key_name: None,
-            mcp_client_name: None,
-            workflow_name: None,
-            workflow_run_as_audit: None,
-        })
-        .await;
-    // R6: send a single summary email notice when an admin updates another member's ladder (#16605).
-    if target_uid != caller_id && save_res.changed_rule_count() > 0 {
-        let action = if save_res.created_count > 0 && save_res.deleted_count == 0 {
-            "Create"
-        } else if save_res.deleted_count > 0 && save_res.created_count == 0 {
-            "Delete"
-        } else {
-            "Update"
-        };
-        if let Err(err) = state
-            .notification_dispatcher
-            .dispatch_admin_notification_rule_change(&project_id, &caller_id, &target_uid, action)
-            .await
-        {
-            tracing::warn!(
-                error = %err,
-                project_id = %project_id,
-                target_user_id = %target_uid,
-                "could not send admin paging ladder change notification email"
-            );
-        }
-    }
+    tell_ladder_change(
+        &state,
+        &props,
+        &project_id,
+        &caller_id,
+        &target_uid,
+        &save_res,
+    )
+    .await;
     let plain_steps: Vec<PagingLadderStep> = save_steps
         .iter()
         .map(PagingLadderSaveStep::to_plain)

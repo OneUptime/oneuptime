@@ -506,7 +506,8 @@ impl sqlx::Encode<'_, sqlx::Postgres> for UntypedNull {
     }
 }
 
-pub(crate) fn bind_sqlx_params<'q>(
+/// Binds a compiled statement's parameters, `$1` first.
+pub fn bind_sqlx_params<'q>(
     mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     params: &'q [SqlParam],
 ) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
@@ -523,6 +524,7 @@ pub(crate) fn bind_sqlx_params<'q>(
             SqlParam::TextArray(arr) => q.bind(arr),
             SqlParam::UuidArray(arr) => q.bind(arr),
             SqlParam::Null => q.bind(UntypedNull),
+            SqlParam::NullI64 => q.bind(None::<i64>),
         };
     }
     q

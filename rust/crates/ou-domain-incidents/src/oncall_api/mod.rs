@@ -79,9 +79,9 @@ use crate::state::{
     assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
     authenticate_http, holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of,
     DomainError, FireDrillRecord, IncidentsDomainState, OnCallPolicyRecord, OnCallRuleKind,
-    OnCallScheduleRecord, PagingLadderKeepCard, PagingLadderSaveStep, PagingLadderStep,
-    ProjectReadinessSettings, StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord,
-    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    OnCallScheduleRecord, PagingLadderKeepCard, PagingLadderRuleChange, PagingLadderSaveResult,
+    PagingLadderSaveStep, PagingLadderStep, ProjectReadinessSettings, StoredScheduleLayer,
+    StoredScheduleLayerUser, TeamRecord, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, RawQuery, State};
@@ -91,7 +91,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, SecondsFormat, Timelike, Utc};
 use ou_db_pg::rbac::{plan_required_message, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE};
-use ou_db_pg::service::AuditEvent;
+use ou_db_pg::service::{AuditEvent, AuditUpdate};
 use ou_db_pg::table_permission::{
     assert_can_operate_on_table, check_model_permissions, ModelPermissions,
 };

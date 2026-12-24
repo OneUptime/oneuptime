@@ -542,7 +542,12 @@ async fn a_phone_subscriber_is_texted_through_its_page_s_sms_config_or_the_serve
     };
     assert_eq!(not_sent.to_number, second);
     assert_eq!(not_sent.status, "Error", "{not_sent:?}");
-    assert_eq!(not_sent.status_message, "SMS provider is not configured.");
+    assert!(
+        not_sent
+            .status_message
+            .starts_with("No Twilio account is set up to send SMS."),
+        "{not_sent:?}"
+    );
     assert_eq!(not_sent.status_page_id, Some(seeded.servers_page_id));
     assert_eq!(not_sent.cost_cents, 0);
     assert_eq!(balance_after, balance_before_nothing);

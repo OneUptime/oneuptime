@@ -247,32 +247,42 @@ async fn the_last_label_a_rule_was_limited_to_switches_it_off_when_it_is_deleted
         assert_eq!(update.include_columns, ["isEnabled", "emptiedLimits"]);
     }
 
-    // Switched on as it is, it would page for every incident: refused, nothing written.
+    // Switched on as it is, it would page for every incident: refused, nothing written, however
+    // the switch is sent.
     let rules = table("IncidentOnCallRule")?;
     let only_blue = Uuid::parse_str(ONLY_BLUE)?;
-    let refused = service
-        .update_one_by_id(
-            rules,
-            only_blue,
-            object(json!({ "isEnabled": true }))?,
-            None,
-            &owner,
-        )
-        .await;
-    let Err(DbError::BadData(words)) = refused else {
-        return Err(format!("switching on was not refused: {refused:?}").into());
-    };
-    assert!(
-        words.contains(
-            "because every record it was limited to in Incident Labels was deleted: Blue."
-        ),
-        "{words}"
-    );
-    assert!(
-        words.contains("send incidentLabels with the update"),
-        "{words}"
-    );
-    assert!(!rule_state(&pool, "IncidentOnCallRule", ONLY_BLUE).await?.0);
+    let on = [
+        json!(true),
+        json!("true"),
+        json!("1"),
+        json!("yes"),
+        json!(1),
+    ];
+    for switch in on {
+        let refused = service
+            .update_one_by_id(
+                rules,
+                only_blue,
+                object(json!({ "isEnabled": switch }))?,
+                None,
+                &owner,
+            )
+            .await;
+        let Err(DbError::BadData(words)) = refused else {
+            return Err(format!("switching on ({switch}) was not refused: {refused:?}").into());
+        };
+        assert!(
+            words.contains(
+                "because every record it was limited to in Incident Labels was deleted: Blue."
+            ),
+            "{words}"
+        );
+        assert!(
+            words.contains("send incidentLabels with the update"),
+            "{words}"
+        );
+        assert!(!rule_state(&pool, "IncidentOnCallRule", ONLY_BLUE).await?.0);
+    }
 
     // Switched on with what its list holds now, it is on, and its note goes.
     service

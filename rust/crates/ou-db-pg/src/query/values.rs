@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::props::DbError;
+use crate::stored_boolean::{not_a_boolean, to_stored_boolean};
 use chrono::{DateTime, Utc};
 use ou_schema_ir::PgColumnDescriptor;
 use ou_wire::ObjectType;
@@ -181,22 +182,7 @@ pub fn decode_pg_bytea_hex(raw: &str) -> Option<Vec<u8>> {
 /// for null, and for a value the write refuses. A hook that weighs a flag a write sets reads it
 /// here, so a `"false"` or a `0` is weighed as the `false` it is written as.
 pub fn written_boolean(raw: &Value) -> Option<bool> {
-    boolean_of(&unwrap_typed_wire_scalar(raw).ok()?)
-}
-
-/// A boolean column's value: `true` and `false`, and the words and digits forms send for them.
-fn boolean_of(value: &Value) -> Option<bool> {
-    match value {
-        Value::Bool(b) => Some(*b),
-        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" => Some(true),
-            "false" | "0" | "no" => Some(false),
-            _ => None,
-        },
-        Value::Number(n) if n.as_i64() == Some(1) => Some(true),
-        Value::Number(n) if n.as_i64() == Some(0) => Some(false),
-        _ => None,
-    }
+    to_stored_boolean(Some(&unwrap_typed_wire_scalar(raw).ok()?))
 }
 
 /// Binds a value according to `col.sql_type` into `ParamBinder`.
@@ -206,22 +192,17 @@ pub fn bind_column_value(
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let val = unwrap_typed_wire_scalar(raw)?;
-    if val.is_null() {
-        return Ok(binder.push(SqlParam::Null));
-    }
     match col.sql_type {
+        "integer" | "int4" | "smallint" | "bigint" if val.is_null() => {
+            Ok(binder.push(SqlParam::NullI64))
+        }
+        _ if val.is_null() => Ok(binder.push(SqlParam::Null)),
         "uuid" => {
             let uuid = extract_uuid(&val)?;
             Ok(binder.push(SqlParam::Uuid(uuid)))
         }
         "boolean" => {
-            let b = boolean_of(&val).ok_or_else(|| match &val {
-                Value::String(s) => DbError::BadData(format!(
-                    "Invalid boolean value \"{s}\" for column '{}'.",
-                    col.name
-                )),
-                _ => DbError::BadData(format!("Invalid boolean value for column '{}'.", col.name)),
-            })?;
+            let b = to_stored_boolean(Some(&val)).ok_or_else(|| not_a_boolean(col.name))?;
             Ok(binder.push(SqlParam::Bool(b)))
         }
         "integer" | "int4" | "smallint" | "bigint" => {

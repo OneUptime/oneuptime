@@ -83,10 +83,12 @@ pub(super) use ou_notifications::email_settings::{
 pub(super) use ou_notifications::email_store::PgEmailStore;
 pub(super) use ou_notifications::email_templates::EmailRenderSettings;
 pub(super) use ou_notifications::operator_slack::UserCreatedNotice;
+pub(super) use ou_notifications::project_messaging::{CannotSend, PaidMessagingChannel};
 pub(super) use ou_notifications::smtp_egress::EgressPolicy;
 pub(super) use ou_notifications::telephony_config::{
     build_channel_verification_call, build_channel_verification_email,
-    build_channel_verification_sms, build_telegram_verification_info,
+    build_channel_verification_sms, build_incoming_call_number_verification_sms,
+    build_telegram_verification_info,
 };
 pub(super) use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
 pub(super) use ou_security::{
@@ -875,8 +877,12 @@ pub(super) async fn dispatch_channel_verification_code(
                 .send_email(destination, envelope, &about, None)
                 .await
         }
-        VerificationChannelKind::Sms | VerificationChannelKind::IncomingCallNumber => {
+        VerificationChannelKind::Sms => {
             let text = build_channel_verification_sms(code);
+            dispatcher.send_sms(destination, &text, &about).await
+        }
+        VerificationChannelKind::IncomingCallNumber => {
+            let text = build_incoming_call_number_verification_sms(code);
             dispatcher.send_sms(destination, &text, &about).await
         }
         VerificationChannelKind::Call => {
@@ -973,15 +979,6 @@ pub(super) async fn handle_channel_status(
     Ok(Json(verification_status_json(&state, &channel).await?))
 }
 
-pub(super) const WHO_MAY_TURN_CHANNELS_ON_SENTENCE: &str =
-    "A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.";
-pub(super) const WHO_MAY_TURN_CALLS_ON_SENTENCE: &str =
-    "A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Channels.";
-pub(super) const WHO_CAN_ADD_BALANCE_SENTENCE: &str =
-    "A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels.";
-pub(super) const WHO_CAN_ADD_TWILIO_SENTENCE: &str =
-    "The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner or Project Admin can add one for this project in Project Settings > Notifications > Call and SMS.";
-
 /// Computes why a verification code cannot currently be sent for `channel`, matching
 /// Node's `getReasonCodeCannotBeSent` on `UserSmsService`, `UserCallService`,
 /// `UserWhatsAppService`, `UserIncomingCallNumberService`, and `UserEmailService`.
@@ -998,88 +995,44 @@ pub(crate) async fn compute_cannot_send_reason(
     let global = state.store.get_global_config().await?;
     let billing_enabled = state.config.billing_enabled;
 
-    match channel.kind {
-        VerificationChannelKind::Email => Ok(None),
-        VerificationChannelKind::Sms => {
-            if !project.enable_sms_notifications {
-                return Ok(Some(format!(
-                    "SMS is off in this project. {WHO_MAY_TURN_CHANNELS_ON_SENTENCE}"
-                )));
-            }
-            if !project.project_twilio_can_send_sms
-                && project.sms_or_call_balance_cents <= 100
-                && billing_enabled
-            {
-                return Ok(Some(format!(
-                    "This project's balance is too low to send SMS. {WHO_CAN_ADD_BALANCE_SENTENCE}"
-                )));
-            }
-            let server_sms_ok = global.twilio_configured && global.sms_set_up_problem.is_none();
-            if !project.project_twilio_can_send_sms && !server_sms_ok {
-                return Ok(Some(format!(
-                    "No Twilio account is set up to send SMS. {WHO_CAN_ADD_TWILIO_SENTENCE}"
-                )));
-            }
-            Ok(None)
-        }
-        VerificationChannelKind::Call => {
-            if !project.enable_call_notifications {
-                return Ok(Some(format!(
-                    "Phone calls are off in this project. {WHO_MAY_TURN_CALLS_ON_SENTENCE}"
-                )));
-            }
-            if !project.project_twilio_can_send_call
-                && project.sms_or_call_balance_cents <= 100
-                && billing_enabled
-            {
-                return Ok(Some(format!(
-                    "This project's balance is too low to make phone calls. {WHO_CAN_ADD_BALANCE_SENTENCE}"
-                )));
-            }
-            let server_call_ok = global.twilio_configured && global.call_set_up_problem.is_none();
-            if !project.project_twilio_can_send_call && !server_call_ok {
-                return Ok(Some(format!(
-                    "No Twilio account is set up to make phone calls. {WHO_CAN_ADD_TWILIO_SENTENCE}"
-                )));
-            }
-            Ok(None)
-        }
-        VerificationChannelKind::WhatsApp => {
-            if !project.enable_whatsapp_notifications {
-                return Ok(Some(format!(
-                    "WhatsApp is off in this project. {WHO_MAY_TURN_CHANNELS_ON_SENTENCE}"
-                )));
-            }
-            if project.sms_or_call_balance_cents <= 100 && billing_enabled {
-                return Ok(Some(format!(
-                    "This project's balance is too low to send WhatsApp messages. {WHO_CAN_ADD_BALANCE_SENTENCE}"
-                )));
-            }
-            Ok(None)
-        }
-        VerificationChannelKind::IncomingCallNumber => {
-            if !project.enable_sms_notifications {
-                return Ok(Some(format!(
-                    "Numbers for incoming calls are verified by SMS, which is off in this project. {WHO_MAY_TURN_CHANNELS_ON_SENTENCE}"
-                )));
-            }
-            if !project.project_twilio_can_send_sms
-                && project.sms_or_call_balance_cents <= 100
-                && billing_enabled
-            {
-                return Ok(Some(format!(
-                    "Numbers for incoming calls are verified by SMS, and this project's balance is too low to send SMS. {WHO_CAN_ADD_BALANCE_SENTENCE}"
-                )));
-            }
-            let server_sms_ok = global.twilio_configured && global.sms_set_up_problem.is_none();
-            if !project.project_twilio_can_send_sms && !server_sms_ok {
-                return Ok(Some(format!(
-                    "Numbers for incoming calls are verified by SMS, and no Twilio account is set up to send SMS. {WHO_CAN_ADD_TWILIO_SENTENCE}"
-                )));
-            }
-            Ok(None)
-        }
-    }
+    // A project with an account of its own pays for its texts and calls itself.
+    let (paid, is_on, has_own_account, can_server_send) = match channel.kind {
+        VerificationChannelKind::Email => return Ok(None),
+        VerificationChannelKind::Sms | VerificationChannelKind::IncomingCallNumber => (
+            PaidMessagingChannel::Sms,
+            project.enable_sms_notifications,
+            project.project_twilio_can_send_sms,
+            global.twilio_configured && global.sms_set_up_problem.is_none(),
+        ),
+        VerificationChannelKind::Call => (
+            PaidMessagingChannel::Call,
+            project.enable_call_notifications,
+            project.project_twilio_can_send_call,
+            global.twilio_configured && global.call_set_up_problem.is_none(),
+        ),
+        VerificationChannelKind::WhatsApp => (
+            PaidMessagingChannel::WhatsApp,
+            project.enable_whatsapp_notifications,
+            false,
+            true,
+        ),
+    };
+    let reason = if !is_on {
+        CannotSend::ChannelOff
+    } else if !has_own_account && billing_enabled && project.sms_or_call_balance_cents <= 100 {
+        CannotSend::BalanceTooLow
+    } else if !has_own_account && !can_server_send {
+        CannotSend::NoAccount
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(
+        if channel.kind == VerificationChannelKind::IncomingCallNumber {
+            reason.message_for_incoming_call_number()
+        } else {
+            reason.message(paid)
+        },
+    ))
 }
 
 /// Where a row's code stands, in the shape the dashboard's verify dialog

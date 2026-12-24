@@ -12,6 +12,7 @@ use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{is_virtual_column, unwrap_typed_wire_scalar, ScopedQueryBranch};
 use crate::relation_id;
 use crate::rule_emptied_limits;
+use crate::stored_boolean::to_stored_boolean;
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -1017,7 +1018,11 @@ pub(super) fn is_column_value_changed(
     }
 
     if matches!(sql_type, "boolean" | "bool") || col_type == Some("Boolean") {
-        if let (Some(a), Some(b)) = (to_stored_bool(stored), to_stored_bool(written)) {
+        let switches = (
+            to_stored_boolean(Some(stored)),
+            to_stored_boolean(Some(written)),
+        );
+        if let (Some(a), Some(b)) = switches {
             return a != b;
         }
     }
@@ -1126,23 +1131,6 @@ pub(super) fn json_values_deep_equal(a: &Value, b: &Value) -> bool {
                     .all(|(k, xv)| ym.get(k).is_some_and(|yv| json_values_deep_equal(xv, yv)))
         }
         _ => false,
-    }
-}
-
-fn to_stored_bool(value: &Value) -> Option<bool> {
-    match value {
-        Value::Bool(b) => Some(*b),
-        Value::Number(n) => match n.as_i64() {
-            Some(1) => Some(true),
-            Some(0) => Some(false),
-            _ => None,
-        },
-        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-            "true" | "1" | "t" => Some(true),
-            "false" | "0" | "f" => Some(false),
-            _ => None,
-        },
-        _ => None,
     }
 }
 
@@ -1277,16 +1265,6 @@ mod tests {
 
     #[test]
     fn value_change_helpers_cover_every_column_and_wire_type() -> Result<(), String> {
-        // to_stored_bool
-        assert_eq!(to_stored_bool(&json!(true)), Some(true));
-        assert_eq!(to_stored_bool(&json!(1)), Some(true));
-        assert_eq!(to_stored_bool(&json!(0)), Some(false));
-        assert_eq!(to_stored_bool(&json!(2)), None);
-        assert_eq!(to_stored_bool(&json!("t")), Some(true));
-        assert_eq!(to_stored_bool(&json!("FALSE")), Some(false));
-        assert_eq!(to_stored_bool(&json!("maybe")), None);
-        assert_eq!(to_stored_bool(&Value::Null), None);
-
         // to_instant_millis
         let iso = to_instant_millis(&json!("2026-01-02T03:04:05.123Z")).ok_or("rfc3339")?;
         assert_eq!(

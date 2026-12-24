@@ -1256,7 +1256,7 @@ async fn query_helpers_sort_sql_error_mapping_and_live_telemetry_list() -> TestR
     .await
     .is_err());
 
-    // Live PG: resolved_state_ids (unknown table + real IncidentState rows) & bind_params (all variants)
+    // Live PG: resolved_state_ids (unknown table + real IncidentState rows) & bind_sqlx_params (all variants)
     if let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
         let svc = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -1271,7 +1271,7 @@ async fn query_helpers_sort_sql_error_mapping_and_live_telemetry_list() -> TestR
         .await
         .is_err());
 
-        // Exercise bind_params with every SqlParam variant against live PostgreSQL
+        // Exercise bind_sqlx_params with every SqlParam variant against live PostgreSQL
         let params = vec![
             SqlParam::Text("hi".to_string()),
             SqlParam::Uuid(Uuid::new_v4()),
@@ -1284,9 +1284,10 @@ async fn query_helpers_sort_sql_error_mapping_and_live_telemetry_list() -> TestR
             SqlParam::TextArray(vec!["x".to_string()]),
             SqlParam::UuidArray(vec![Uuid::new_v4()]),
             SqlParam::Null,
+            SqlParam::NullI64,
         ];
-        let sql = "SELECT $1::text, $2::uuid, $3::bool, $4::bigint, $5::float8, $6::jsonb, $7::bytea, $8::timestamptz, $9::text[], $10::uuid[], $11::text";
-        let bound_rows = bind_params(sqlx::query(sql), &params)
+        let sql = "SELECT $1::text, $2::uuid, $3::bool, $4::bigint, $5::float8, $6::jsonb, $7::bytea, $8::timestamptz, $9::text[], $10::uuid[], $11::text, $12::bigint";
+        let bound_rows = ou_db_pg::bind_sqlx_params(sqlx::query(sql), &params)
             .fetch_all(&pool)
             .await?;
         assert_eq!(bound_rows.len(), 1);

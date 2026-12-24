@@ -648,10 +648,7 @@ async fn an_update_is_checked_as_node_checks_it() -> TestResult {
     );
     let message =
         refused(update(&harness, by_id(&v.secret), json!({ "isSecret": [] }), &root).await)?;
-    assert!(
-        message.starts_with("\"hidden\" is marked secret"),
-        "{message}"
-    );
+    assert_eq!(message, "isSecret must be true or false.");
 
     // An OAuth 2.0 variable's value is its token.
     let message = refused(
