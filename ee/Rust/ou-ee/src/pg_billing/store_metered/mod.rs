@@ -31,6 +31,7 @@ mod report_pass;
 mod report_visits;
 mod spend_alerts;
 mod telemetry_usage;
+mod unanswered_reports;
 
 pub use spend_alerts::{
     evaluate_telemetry_spend_alert, TelemetrySpendEvaluation, TelemetrySpendRow,

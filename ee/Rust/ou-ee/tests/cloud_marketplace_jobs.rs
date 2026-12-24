@@ -19,33 +19,45 @@ use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use fake_marketplace::{FakeMarketplace, Seen};
 use fred::prelude::ClientLike;
 use google_service_account::service_account_key;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::store::pg::PgAiStore;
+use ou_app::ai_billing::BillingProviderAiCreditCharger;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{
-    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    find_table, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor,
 };
+use ou_ee::billing::{BillingProvider, StripeBillingProvider};
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
 };
 use ou_ee::cloud_marketplace_adapters::{
     AwsMarketplaceAdapter, AzureMarketplaceAdapter, CloudMarketplaceAdapters,
-    GoogleCloudMarketplaceAdapter, VercelMarketplaceAdapter,
+    GoogleCloudMarketplaceAdapter, MarketplacePurchaseFacts, PurchaseStatus,
+    VercelMarketplaceAdapter,
 };
 use ou_ee::cloud_marketplace_apis::{AwsSellerApi, AzureSaasApi};
 use ou_ee::cloud_marketplace_usage::months_in_period;
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
+use ou_ee::marketplace::{CloudMarketplaceKind, ResolvedMarketplacePurchase};
 use ou_ee::marketplace_api::{
     marketplace_http_client, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
     GoogleServiceAccountKey, MARKETPLACE_HTTP_TIMEOUT,
 };
-use ou_ee::pg_billing::subscription_plans_from_env;
+use ou_ee::pg_billing::{subscription_plans_from_env, EnterpriseBillingProvider};
 use ou_ee::pg_license::PgLicenseStore;
+use ou_ee::pg_marketplace::{LinkTarget, PgMarketplaceStore, PurchaseLink};
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
+use ou_notifications::project_messaging::{
+    check_project_channel_gate_with_notice, register_auto_recharge_handler, ChannelGateOutcome,
+    PaidMessagingChannel,
+};
+use ou_notifications::sms_or_call_auto_recharge::SmsOrCallAutoRecharge;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
@@ -1197,6 +1209,220 @@ async fn a_deal_the_marketplace_charges_in_full_bills_only_its_top_ups() -> Test
     .fetch_one(&pool)
     .await?;
     assert_eq!(seats, None);
+    Ok(())
+}
+
+/// A project set up from a purchase on AWS, Microsoft, Google Cloud or Vercel adds to its balances
+/// on that bill (#17263): by hand, and by Auto Recharge when a text message, a call or OneUptime AI
+/// finds them used up, and the message goes out. The next report has every amount, once. While the
+/// purchase is not active there nothing is added, and the refusal names the marketplace to go to.
+#[tokio::test]
+async fn what_a_project_adds_to_its_balances_is_on_its_marketplaces_next_bill() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // Nobody answers there: no card is asked for anything.
+    let stripe = StripeBillingProvider::new("sk_test_unused", Some("http://127.0.0.1:1".into()))?;
+    let provider: Arc<dyn BillingProvider> = Arc::new(EnterpriseBillingProvider::new(
+        Arc::new(stripe),
+        pool.clone(),
+        None,
+        "https://oneuptime.example.com",
+    ));
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let ai = AiBilling::new(
+        Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service))),
+        RechargeGuard::new(Arc::clone(&cache) as _, Arc::clone(&cache) as _),
+        true,
+        Some(Arc::new(BillingProviderAiCreditCharger::new(Arc::clone(
+            &provider,
+        )))),
+    );
+    let sms_or_call = Arc::new(SmsOrCallAutoRecharge::new(
+        pool.clone(),
+        service,
+        provider,
+        Arc::clone(&cache) as _,
+        Arc::clone(&cache) as _,
+        cache,
+    ));
+    register_auto_recharge_handler(Some(Arc::clone(&sms_or_call) as _));
+
+    let buyer = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, 'buyer@acme.test', 'buyer')"#,
+    )
+    .bind(buyer)
+    .execute(&pool)
+    .await?;
+    let plans = subscription_plans_from_env(&cloud_env());
+    let growth = plans.by_id(GROWTH_MONTHLY).ok_or("the Growth plan")?;
+    let store = PgMarketplaceStore::new(pool.clone());
+    let said = |customer: &str, entitlement: Option<&str>, plan: Option<&str>| {
+        let facts = MarketplacePurchaseFacts {
+            external_customer_id: Some(customer.to_string()),
+            external_entitlement_id: entitlement.map(str::to_string),
+            external_plan_id: plan.map(str::to_string),
+            ..MarketplacePurchaseFacts::default()
+        };
+        MarketplacePurchaseFacts {
+            usage_reporting_id: (customer == GOOGLE_ACCOUNT).then(|| GOOGLE_CONSUMER.to_string()),
+            ..facts
+        }
+    };
+    let mut set_up = Vec::new();
+    for (marketplace, name, external_id, facts) in [
+        (
+            CloudMarketplaceKind::Aws,
+            "AWS Marketplace",
+            LICENSE_ARN,
+            said(BUYER_ACCOUNT, Some(AGREEMENT), None),
+        ),
+        (
+            CloudMarketplaceKind::Azure,
+            "Microsoft Marketplace",
+            AZURE_SUBSCRIPTION,
+            said("buyer-tenant", None, Some(AZURE_PLAN)),
+        ),
+        (
+            CloudMarketplaceKind::GoogleCloud,
+            "Google Cloud Marketplace",
+            GOOGLE_ACCOUNT,
+            said(GOOGLE_ACCOUNT, Some("ent-1"), Some("pay-as-you-go")),
+        ),
+        (
+            CloudMarketplaceKind::Vercel,
+            "Vercel Marketplace",
+            "5f3b1c52-7f0e-4f0f-9a55-0b5f8f0f3c11",
+            said("icfg_vercel_installation", None, None),
+        ),
+    ] {
+        // The buyer arrives, and an hour ago chose a new project for the purchase to pay for.
+        let bought = ResolvedMarketplacePurchase {
+            external_subscription_id: external_id.to_string(),
+            facts,
+            status: Some(PurchaseStatus::Active),
+        };
+        store.record_claim(marketplace, &bought).await?;
+        let on_record = store.find_purchase(marketplace, external_id).await?;
+        let purchase_id = on_record.ok_or("the purchase")?.id;
+        let linked = store
+            .link_to_project(PurchaseLink {
+                purchase_id,
+                marketplace,
+                user_id: buyer,
+                target: LinkTarget::New {
+                    name: "Acme",
+                    plan: growth,
+                },
+                facts: &bought.facts,
+                now: start_of_hour(Utc::now()) - ChronoDuration::hours(1),
+            })
+            .await?;
+        let project = linked.project_id;
+
+        assert_eq!(sms_or_call.recharge_balance(project, 20.0).await?, 2_000);
+        assert_eq!(ai.recharge_balance(project, 20.0).await?, 2_000);
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "enableSmsNotifications" = TRUE, "enableCallNotifications" = TRUE,
+                   "enableAutoRechargeSmsOrCallBalance" = TRUE,
+                   "autoRechargeSmsOrCallByBalanceInUSD" = 25,
+                   "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD" = 10,
+                   "enableAutoRechargeAiBalance" = TRUE,
+                   "autoAiRechargeByBalanceInUSD" = 30,
+                   "autoRechargeAiWhenCurrentBalanceFallsInUSD" = 10
+               WHERE "_id" = $1"#,
+        )
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        for channel in [PaidMessagingChannel::Sms, PaidMessagingChannel::Call] {
+            sqlx::query(
+                r#"UPDATE "Project"
+                   SET "smsOrCallCurrentBalanceInUSDCents" = 0, "aiCurrentBalanceInUSDCents" = 0
+                   WHERE "_id" = $1"#,
+            )
+            .bind(project)
+            .execute(&pool)
+            .await?;
+            let url = "https://oneuptime.example.com";
+            let page =
+                check_project_channel_gate_with_notice(&pool, project, channel, 5, true, None, url);
+            assert_eq!(page.await?, ChannelGateOutcome::Allowed, "{name}");
+        }
+        assert_eq!(ai.recharge_if_balance_is_low(project, None).await?, 3_000);
+        let charges: Vec<(String, String, f64, bool)> = sqlx::query_as(
+            r#"SELECT "marketplace", "balanceType", "amountInUSD"::float8, "isAutomatic"
+               FROM "MarketplaceCharge" WHERE "projectId" = $1 ORDER BY "createdAt""#,
+        )
+        .bind(project)
+        .fetch_all(&pool)
+        .await?;
+        let charge = |balance: &str, amount: f64, is_automatic: bool| {
+            let marketplace = marketplace.as_db_str().to_string();
+            (marketplace, balance.to_string(), amount, is_automatic)
+        };
+        assert_eq!(
+            charges,
+            [
+                charge("SmsOrCall", 20.0, false),
+                charge("AI", 20.0, false),
+                charge("SmsOrCall", 25.0, true),
+                charge("SmsOrCall", 25.0, true),
+                charge("AI", 30.0, true),
+            ]
+        );
+        set_up.push((marketplace, name, bought, purchase_id, project));
+    }
+
+    let mut marketplaces = marketplaces().await?;
+    let recorded = json!({ "Status": "Success", "MeteringRecordId": "mr-0001" });
+    marketplaces
+        .aws
+        .answer_json(200, json!({ "Results": [recorded] }));
+    marketplaces.entra_answers_a_token();
+    let accepted = json!({ "status": "Accepted", "usageEventId": "ue-0001" });
+    marketplaces
+        .microsoft
+        .answer_json(200, json!({ "result": [accepted], "count": 1 }));
+    marketplaces.google_answers_a_token();
+    marketplaces.google.answer_json(200, json!({}));
+    marketplaces.google.answer_json(200, json!({}));
+    let executor = marketplaces.executor(&pool, cloud_env())?;
+    for _ in 0..2 {
+        let (_, context) = run(&executor, "Marketplace:ReportUsage").await?;
+        assert!(!context.report.has_failed());
+    }
+    for (marketplace, name, bought, purchase_id, project) in set_up {
+        // The plan's trial has just begun, so the balances are all there is to pay.
+        let report = only_report(&pool, purchase_id).await?;
+        assert_eq!(report.status, "Reported", "{name}");
+        assert_eq!(report.quantity, 12_000, "{name}");
+        for (part, amount) in [
+            ("smsOrCallBalanceInUSD", 70.0),
+            ("aiBalanceInUSD", 50.0),
+            ("chargesInUSD", 120.0),
+        ] {
+            assert_eq!(report.breakdown[part], json!(amount), "{name}: {part}");
+        }
+
+        let suspended = ResolvedMarketplacePurchase {
+            status: Some(PurchaseStatus::Suspended),
+            ..bought
+        };
+        store.record_claim(marketplace, &suspended).await?;
+        let refusal = DbError::BadData(format!(
+            "This project is billed through {name}, and its subscription there is not active. Resolve it on {name}, then try again."
+        ));
+        let by_hand = sms_or_call.recharge_balance(project, 20.0).await;
+        assert_eq!(by_hand, Err(refusal.clone()));
+        assert_eq!(ai.recharge_balance(project, 20.0).await, Err(refusal));
+    }
     Ok(())
 }
 

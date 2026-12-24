@@ -67,6 +67,8 @@ const DECLINED: &str = "Your card was declined.";
 
 /// What an SMS costs on these tests' billed server.
 const SMS_COST_CENTS: i32 = 5;
+/// What a call of up to a minute costs.
+const CALL_COST_CENTS: i32 = 7;
 
 /// What the fake payment provider was asked to charge.
 #[derive(Debug, Clone, PartialEq)]
@@ -368,14 +370,14 @@ impl World {
         let project_id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" (
-                   "_id", "name", "slug", "enableSmsNotifications",
+                   "_id", "name", "slug", "enableSmsNotifications", "enableCallNotifications",
                    "smsOrCallCurrentBalanceInUSDCents", "enableAutoRechargeSmsOrCallBalance",
                    "autoRechargeSmsOrCallByBalanceInUSD",
                    "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD",
                    "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail",
                    "financeAccountingEmail", "createdOwnerName", "createdOwnerEmail",
                    "lowCallAndSMSBalanceNotificationSentToOwners", "version"
-               ) VALUES ($1, 'Acme', $2, TRUE, $3, TRUE, 25, 10, $4, $5, TRUE,
+               ) VALUES ($1, 'Acme', $2, TRUE, TRUE, $3, TRUE, 25, 10, $4, $5, TRUE,
                          'Finance@Acme.test; ap@acme.test', 'Jane Doe', 'jane@acme.test',
                          TRUE, 1)"#,
         )
@@ -437,6 +439,7 @@ impl World {
             true,
             MessagingCostConfig {
                 sms_default_cents: SMS_COST_CENTS,
+                call_default_cents_per_min: CALL_COST_CENTS,
                 ..MessagingCostConfig::default()
             },
         );
@@ -478,7 +481,19 @@ impl World {
         Ok(())
     }
 
-    /// The SMS that reached Twilio.
+    /// Places a call of the project through the internal send route.
+    async fn call(&self) -> Result<(), BoxError> {
+        let call = json!({
+            "to": TO,
+            "steps": [{ "type": "say", "message": "Checkout API is down" }],
+            "projectId": self.project_id,
+        });
+        let reply = post_json(&self.app, "/call/make-call", &call).await?;
+        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.json());
+        Ok(())
+    }
+
+    /// The SMS and calls that reached Twilio.
     fn sent(&self) -> usize {
         self.twilio.requests().len()
     }
@@ -806,27 +821,35 @@ async fn a_project_without_a_payment_method_is_not_charged_and_its_owners_are_to
 }
 
 /// A project a cloud marketplace bills has the recharge billed through the marketplace, as Auto
-/// Recharge's, and no card is charged; the SMS goes out on the balance it added.
+/// Recharge's, and no card is charged; the SMS, or the call, goes out on the balance it added.
 #[tokio::test]
 async fn a_project_a_cloud_marketplace_bills_is_recharged_through_it() -> TestResult {
-    let Some(world) = World::start(0, Billed::ThroughAwsMarketplace).await? else {
-        return Ok(());
-    };
+    for is_call in [false, true] {
+        let Some(world) = World::start(0, Billed::ThroughAwsMarketplace).await? else {
+            return Ok(());
+        };
 
-    world.sms().await?;
+        let cost_cents = if is_call {
+            world.call().await?;
+            CALL_COST_CENTS
+        } else {
+            world.sms().await?;
+            SMS_COST_CENTS
+        };
 
-    assert_eq!(
-        world.payments.marketplace.lock().clone(),
-        vec![MarketplaceTopUp {
-            project_id: world.project_id.to_string(),
-            balance_type: MarketplaceBalanceType::SmsOrCall,
-            amount_in_usd: 25.0,
-            is_automatic: true,
-        }]
-    );
-    assert_eq!(world.payments.tries(), 0, "no card is charged");
-    assert_eq!(world.sent(), 1);
-    assert_eq!(world.balance().await?, 2500 - SMS_COST_CENTS);
+        assert_eq!(
+            world.payments.marketplace.lock().clone(),
+            vec![MarketplaceTopUp {
+                project_id: world.project_id.to_string(),
+                balance_type: MarketplaceBalanceType::SmsOrCall,
+                amount_in_usd: 25.0,
+                is_automatic: true,
+            }]
+        );
+        assert_eq!(world.payments.tries(), 0, "no card is charged");
+        assert_eq!(world.sent(), 1);
+        assert_eq!(world.balance().await?, 2500 - cost_cents);
+    }
     Ok(())
 }
 
