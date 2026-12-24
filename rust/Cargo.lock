@@ -3365,6 +3365,7 @@ dependencies = [
  "ou-realtime",
  "ou-runbook",
  "ou-runtime",
+ "ou-schema-ir",
  "ou-security",
  "ou-setup",
  "ou-sqlx",

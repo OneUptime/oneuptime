@@ -43,6 +43,7 @@ ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-realtime.workspace = true
 ou-runbook.workspace = true
 ou-runtime.workspace = true
+ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-setup.workspace = true
 ou-telemetry.workspace = true
