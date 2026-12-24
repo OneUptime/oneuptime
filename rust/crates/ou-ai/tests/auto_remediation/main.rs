@@ -14,6 +14,7 @@ mod code_repositories;
 mod command_rounds;
 mod commands;
 mod commands_of_a_fix;
+mod decision_card;
 mod decisions;
 mod fix_card;
 mod lasting_fix;

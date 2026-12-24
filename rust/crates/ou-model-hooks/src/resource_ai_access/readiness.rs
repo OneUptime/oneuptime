@@ -47,6 +47,14 @@ pub fn is_online(
     is_connected && last_alive_at.is_some_and(|at| at >= since)
 }
 
+/// When an agent reported in last, as a person is told it.
+pub fn last_report(last_alive_at: Option<DateTime<Utc>>) -> String {
+    last_alive_at.map_or_else(
+        || "an unknown time".to_string(),
+        |at| at.format("%b %-d, %Y, %H:%M UTC").to_string(),
+    )
+}
+
 /// The AI agent of a resource, as its row holds it.
 #[derive(Debug, Clone, Copy)]
 pub struct Agent<'a> {
@@ -255,10 +263,7 @@ fn agent_gap(resource: &Resource<'_>, now: DateTime<Utc>) -> Option<Gap> {
         );
     };
     if !is_online(agent.connection_status, agent.last_alive_at, now) {
-        let last = agent.last_alive_at.map_or_else(
-            || "an unknown time".to_string(),
-            |at| at.format("%b %-d, %Y, %H:%M UTC").to_string(),
-        );
+        let last = last_report(agent.last_alive_at);
         let is_connected = agent
             .connection_status
             .is_some_and(|status| status.eq_ignore_ascii_case("connected"));

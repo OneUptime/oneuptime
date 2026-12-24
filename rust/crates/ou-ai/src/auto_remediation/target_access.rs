@@ -287,15 +287,6 @@ impl ClusterAiAccessStatus {
         }
         titles.join("; ")
     }
-
-    /// Remediation gap codes.
-    pub fn remediation_gap_codes(&self) -> Vec<&'static str> {
-        self.gaps
-            .iter()
-            .filter(|g| g.blocks_remediation())
-            .map(|g| g.code)
-            .collect()
-    }
 }
 
 struct ClusterRow {
@@ -416,13 +407,13 @@ async fn build_cluster_status(
                 String::new()
             };
             gaps.push(AiAccessGap {
-                code: "runner_missing",
-                title: "Kubernetes AI agent is not installed".to_string(),
+                code: readiness::AGENT_NOT_CONNECTED,
+                title: "The Kubernetes AI agent is not connected".to_string(),
                 description: format!(
-                    "No Kubernetes AI agent is connected for this cluster, so OneUptime AI cannot run kubectl commands on it.{note}"
+                    "OneUptime AI runs kubectl on this cluster through the Kubernetes AI agent, and no agent has connected for this cluster yet.{note}"
                 ),
                 next_step: format!(
-                    "Install and enable the Kubernetes AI agent from {CLUSTER_AI_AGENT_PAGE}."
+                    "Install the Kubernetes AI agent from {CLUSTER_AI_AGENT_PAGE} (--set aiAgent.enabled=true)."
                 ),
                 blocks: GapBlocks::Both,
             });
@@ -430,7 +421,7 @@ async fn build_cluster_status(
         Some(exec) => {
             gaps.extend(exec.gaps(&cluster.name));
             if remediation_mode != TargetRemediationMode::Disabled {
-                gaps.extend(exec.read_only_gap(&cluster.name));
+                gaps.extend(exec.read_only_gap());
             }
         }
     }
@@ -769,15 +760,6 @@ impl ResourceAiAccessStatus {
             titles.push("resource is not ready for AI remediation");
         }
         titles.join("; ")
-    }
-
-    /// Remediation gap codes.
-    pub fn remediation_gap_codes(&self) -> Vec<&'static str> {
-        self.gaps
-            .iter()
-            .filter(|g| g.blocks_remediation())
-            .map(|g| g.code)
-            .collect()
     }
 }
 
