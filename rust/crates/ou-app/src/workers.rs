@@ -1035,15 +1035,18 @@ fn executor_deps_watching(
     .with_enterprise_features(enterprise_features)
     .with_installation_health(installation_health)
     .with_mail_service(mail_service)
-    .with_on_call_policy_starter(Arc::new(FollowUpPaging::new(
-        composition.datastores.postgres.clone(),
-        composition.database.service(),
-        RecordFeeds::new(
-            DashboardUrl::from_env(&composition.env),
-            Arc::new(composition.database.workspace_messaging()),
-        ),
-        composition.database.on_call_run_feed(),
-    )))
+    .with_on_call_policy_starter(Arc::new(
+        FollowUpPaging::new(
+            composition.datastores.postgres.clone(),
+            composition.database.service(),
+            RecordFeeds::new(
+                DashboardUrl::from_env(&composition.env),
+                Arc::new(composition.database.workspace_messaging()),
+            ),
+            composition.database.on_call_run_feed(),
+        )
+        .with_run_starter(composition.database.run_starter()),
+    ))
     .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
     .with_trial_gate(composition.database.trial_gate())
     .with_auto_import_rules(Arc::new(
