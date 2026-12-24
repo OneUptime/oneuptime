@@ -4,6 +4,7 @@
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
+use axum::routing::post;
 use axum::{Json, Router};
 use ou_config::EnvSource;
 use ou_runbook::{RunnerConfig, RunnerRuntime};
@@ -11,12 +12,13 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -114,9 +116,22 @@ async fn run(
     done: impl Fn(&Calls) -> bool,
     within: Duration,
 ) -> Result<Calls, Box<dyn std::error::Error>> {
+    run_with(vars, |_| {}, responder, done, within).await
+}
+
+/// [`run`], for a Runner that `hurry` makes quicker than its settings can.
+async fn run_with(
+    vars: &[(&str, &str)],
+    hurry: impl FnOnce(&mut RunnerConfig),
+    responder: Responder,
+    done: impl Fn(&Calls) -> bool,
+    within: Duration,
+) -> Result<Calls, Box<dyn std::error::Error>> {
     let (calls, base) = stand_in(responder).await?;
     let (env, _temp) = runner_env(&base, vars)?;
-    let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?;
+    let mut config = RunnerConfig::from_env(&env)?;
+    hurry(&mut config);
+    let runtime = RunnerRuntime::from_config(config)?;
     let (stop, stopped) = watch::channel(false);
     let running = tokio::spawn(runtime.run_until(stopped));
     let deadline = Instant::now() + within;
@@ -150,6 +165,32 @@ fn bash_job(script: &str) -> Value {
 
 fn origins(claim: &Value) -> Value {
     claim["allowedOrigins"].clone()
+}
+
+const HEARTBEAT: &str = "/runner-ingest/heartbeat";
+const REGISTER: &str = "/runner-ingest/register-kubernetes-agent";
+
+/// The settings of the Runner that older Kubernetes agent charts install in a cluster.
+const IN_CLUSTER: &[(&str, &str)] = &[
+    ("ONEUPTIME_RUNNER_ID", ""),
+    ("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "prod-eu"),
+    ("ONEUPTIME_INGESTION_KEY", "ingestion-key"),
+    ("ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION", "14.0.8"),
+    ("ONEUPTIME_KUBECTL_WRITE_NAMESPACES", "web"),
+];
+
+/// What a registration is answered that makes the cluster's Runner one with `key`.
+fn registered(key: &str) -> (StatusCode, Value) {
+    let mut answer = granting(false, true);
+    answer["runnerId"] = json!(Uuid::new_v4());
+    answer["runnerKey"] = json!(key);
+    answer["bindingState"] = json!("already_bound");
+    (StatusCode::OK, answer)
+}
+
+fn in_a_hurry(config: &mut RunnerConfig) {
+    config.heartbeat_interval_ms = 50;
+    config.poll_interval_ms = 20;
 }
 
 #[tokio::test]
@@ -575,5 +616,220 @@ async fn a_runner_removes_nothing_but_what_is_in_its_own_step_directories() -> T
     assert!(held);
     assert!(!other.exists());
     assert_eq!(names_in(&elsewhere)?, ["keep"]);
+    Ok(())
+}
+
+/// OneUptime keeps what a heartbeat says of the Runner in place of what it said before, so
+/// every one says all of it: without its cluster no Runner is used for one.
+#[tokio::test]
+async fn every_heartbeat_says_where_a_runner_runs_and_what_its_host_allows() -> TestResult {
+    let machine = ["arch", "hostname", "kubernetes", "platform", "release"];
+    for (vars, cluster, fields) in [
+        (IN_CLUSTER, json!("prod-eu"), machine.to_vec()),
+        (
+            &IN_CLUSTER[1..],
+            Value::Null,
+            [&["arch", "codeAgentSandbox"], &machine[1..]].concat(),
+        ),
+    ] {
+        let calls = run_with(
+            vars,
+            in_a_hurry,
+            Arc::new(|path: &str, _: usize| match path {
+                REGISTER => registered("key-1"),
+                _ => (StatusCode::OK, json!({"status": "ok"})),
+            }),
+            |calls| calls.to(HEARTBEAT).len() >= 2,
+            Duration::from_secs(20),
+        )
+        .await?;
+        let heartbeats = calls.to(HEARTBEAT);
+        assert!(heartbeats.len() >= 2);
+        for heartbeat in heartbeats {
+            let host = heartbeat["hostInfo"].as_object().ok_or("no hostInfo")?;
+            assert_eq!(host.keys().collect::<Vec<_>>(), fields);
+            assert_eq!(host["kubernetes"]["writeNamespaces"], json!(["web"]));
+            assert_eq!(
+                host["kubernetes"].get("clusterIdentifier").cloned(),
+                Some(cluster.clone()).filter(|cluster| !cluster.is_null())
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Somebody reset the key of the in-cluster Runner in the dashboard, or deleted the Runner.
+#[tokio::test]
+async fn an_in_cluster_runner_whose_key_is_refused_registers_again_and_goes_on() -> TestResult {
+    let is_refused = Arc::new(AtomicBool::new(true));
+    let refused = Arc::clone(&is_refused);
+    let calls = run_with(
+        IN_CLUSTER,
+        in_a_hurry,
+        Arc::new(move |path: &str, seen: usize| match path {
+            REGISTER if seen == 0 => registered("key-1"),
+            REGISTER => {
+                refused.store(false, Ordering::SeqCst);
+                registered("key-2")
+            }
+            HEARTBEAT if refused.load(Ordering::SeqCst) => (
+                StatusCode::BAD_REQUEST,
+                json!({"message": "Invalid agentId or agentKey"}),
+            ),
+            // A command it was handed before, whose result goes out with the new key.
+            path if path.ends_with("/result") && refused.load(Ordering::SeqCst) => {
+                (StatusCode::SERVICE_UNAVAILABLE, json!({}))
+            }
+            path if path.ends_with("/claim-next-job") && seen == 0 => (
+                StatusCode::OK,
+                bash_job("echo never run here")["job"].clone(),
+            ),
+            _ => (StatusCode::OK, json!({"status": "ok", "accepted": true})),
+        }),
+        |calls| {
+            calls
+                .to("/result")
+                .iter()
+                .any(|result| result["agentKey"] == "key-2")
+                && calls
+                    .to(HEARTBEAT)
+                    .iter()
+                    .any(|heartbeat| heartbeat["agentKey"] == "key-2")
+        },
+        Duration::from_secs(20),
+    )
+    .await?;
+
+    let registrations = calls.to(REGISTER);
+    assert_eq!(registrations.len(), 2);
+    assert_eq!(registrations[0].get("previousRunnerKey"), None);
+    assert_eq!(registrations[1]["previousRunnerKey"], "key-1");
+    for registration in &registrations {
+        assert_eq!(registration["clusterName"], "prod-eu");
+        assert_eq!(registration["agentChartVersion"], "14.0.8");
+        assert_eq!(registration["writeNamespaces"], json!(["web"]));
+    }
+    let with_the_old_key = |calls: Vec<Value>| {
+        calls
+            .iter()
+            .filter(|call| call["agentKey"] == "key-1")
+            .count()
+    };
+    assert_eq!(with_the_old_key(calls.to(HEARTBEAT)), 3);
+    assert_eq!(calls.to("/disconnect")[0]["agentKey"], "key-2");
+    Ok(())
+}
+
+/// A server that is away, or restarting, says nothing about the key: giving the Runner another
+/// one then would only add to the outage.
+#[tokio::test]
+async fn a_runner_whose_server_is_away_keeps_its_key() -> TestResult {
+    let calls = run_with(
+        IN_CLUSTER,
+        in_a_hurry,
+        Arc::new(|path: &str, _: usize| match path {
+            REGISTER => registered("key-1"),
+            HEARTBEAT => (StatusCode::BAD_GATEWAY, json!({})),
+            _ => (StatusCode::OK, json!({"job": null})),
+        }),
+        |calls| calls.to(HEARTBEAT).len() >= 8,
+        Duration::from_secs(20),
+    )
+    .await?;
+    assert!(calls.to(HEARTBEAT).len() >= 8);
+    assert_eq!(calls.to(REGISTER).len(), 1);
+    Ok(())
+}
+
+/// A project's own Runner has the key an operator gave it, and nothing to register with.
+#[tokio::test]
+async fn a_projects_own_runner_whose_key_is_refused_does_not_register() -> TestResult {
+    let calls = run_with(
+        &IN_CLUSTER[1..],
+        in_a_hurry,
+        Arc::new(|path: &str, seen: usize| match path {
+            HEARTBEAT if seen > 0 => (StatusCode::BAD_REQUEST, json!({})),
+            _ => (StatusCode::OK, json!({"job": null})),
+        }),
+        |calls| calls.to(HEARTBEAT).len() >= 8,
+        Duration::from_secs(20),
+    )
+    .await?;
+    assert!(calls.to(HEARTBEAT).len() >= 8);
+    assert!(calls.to(REGISTER).is_empty());
+    Ok(())
+}
+
+/// A registration that keeps being refused, by an ingestion key that was revoked for example,
+/// is not tried without an end: five times, then after three refused heartbeats again.
+#[tokio::test]
+async fn a_runner_that_cannot_register_again_goes_on_with_its_key_for_a_while() -> TestResult {
+    let calls = run_with(
+        IN_CLUSTER,
+        in_a_hurry,
+        Arc::new(|path: &str, seen: usize| match path {
+            REGISTER if seen == 0 => registered("key-1"),
+            REGISTER => (
+                StatusCode::UNAUTHORIZED,
+                json!({"message": "Invalid ingestion token."}),
+            ),
+            HEARTBEAT => (StatusCode::BAD_REQUEST, json!({})),
+            _ => (StatusCode::OK, json!({"job": null})),
+        }),
+        |calls| calls.to(REGISTER).len() >= 8,
+        Duration::from_secs(20),
+    )
+    .await?;
+    let order: Vec<bool> = calls
+        .0
+        .lock()
+        .iter()
+        .filter(|(path, _)| [REGISTER, HEARTBEAT].contains(&path.as_str()))
+        .map(|(path, _)| path == REGISTER)
+        .collect();
+    let rounds: Vec<usize> = order.chunk_by(|a, b| a == b).map(<[bool]>::len).collect();
+    assert_eq!(rounds[..5], [1, 3, 5, 3, rounds[4]], "{order:?}");
+    assert!((1..=5).contains(&rounds[4]));
+    Ok(())
+}
+
+/// OneUptime has made it the cluster's Runner by the time it answers. Without its sign-off the
+/// pod that follows would be refused until this one counts as offline.
+#[tokio::test]
+async fn a_runner_stopped_while_it_registers_signs_off_with_the_key_it_is_given() -> TestResult {
+    let calls = Calls::default();
+    let is_asked = Arc::new(Notify::new());
+    let asked = Arc::clone(&is_asked);
+    let app = Router::new()
+        .route(
+            REGISTER,
+            post(move || async move {
+                asked.notify_one();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let (status, answer) = registered("key-1");
+                (status, Json(answer))
+            }),
+        )
+        .fallback(record)
+        .with_state(StandIn {
+            calls: calls.clone(),
+            responder: Arc::new(|_: &str, _: usize| (StatusCode::OK, json!({"status": "ok"}))),
+        });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (env, _temp) = runner_env(&base, IN_CLUSTER)?;
+    let runtime = RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?;
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(runtime.run_until(stopped));
+    tokio::time::timeout(Duration::from_secs(15), is_asked.notified()).await?;
+
+    stop.send(true)?;
+    tokio::time::timeout(Duration::from_secs(20), running).await???;
+
+    let left = calls.to("/disconnect");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["agentKey"], "key-1");
+    assert!(calls.to(HEARTBEAT).is_empty());
     Ok(())
 }
