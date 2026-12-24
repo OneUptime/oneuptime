@@ -1,5 +1,6 @@
 //! Email send and provider webhook event handlers (`/email/send`, `/email/events/{provider}`).
 
+use super::email_event_refusals::refuse;
 use super::*;
 use crate::delivery_reports::email_event_provider;
 use crate::email::{
@@ -258,8 +259,10 @@ pub(super) async fn handle_email_events(
     body: Bytes,
 ) -> Response {
     let secrets = merge_email_event_secrets(&state).await;
+    let service = email_event_provider(&provider);
     let not_set_up = || {
-        json_error(
+        refuse(
+            service,
             StatusCode::FORBIDDEN,
             "nothing is saved to check this mail service's events with",
         )
@@ -279,7 +282,7 @@ pub(super) async fn handle_email_events(
                 return not_set_up();
             };
             let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
-                return json_error(StatusCode::BAD_REQUEST, "invalid json");
+                return refuse(service, StatusCode::BAD_REQUEST, "invalid json");
             };
             verify_mailgun_event(key, &parsed)
         }
@@ -309,7 +312,8 @@ pub(super) async fn handle_email_events(
                 .ok()
                 .filter(Value::is_object)
             else {
-                return json_error(
+                return refuse(
+                    service,
                     StatusCode::UNAUTHORIZED,
                     "the message is not signed the way Amazon SNS signs one",
                 );
@@ -349,10 +353,8 @@ pub(super) async fn handle_email_events(
     };
 
     if !verification.verified {
-        return json_error(
-            StatusCode::UNAUTHORIZED,
-            verification.message.unwrap_or_default(),
-        );
+        let why = verification.message.unwrap_or_default();
+        return refuse(service, StatusCode::UNAUTHORIZED, &why);
     }
 
     // Its address was checked with its signature: only one of Amazon's comes this far.
@@ -362,25 +364,31 @@ pub(super) async fn handle_email_events(
         }
     }
 
-    let mut is_every_one_written = true;
+    // How many events could not be written, and why the first could not.
+    let mut unwritten: Option<(usize, String)> = None;
     if let Some(store) = &state.data_store {
         let posted = serde_json::from_slice::<Value>(&body).unwrap_or_default();
-        for event in email_events::read(email_event_provider(&provider), &posted) {
+        for event in email_events::read(service, &posted) {
             if !is_first_email_event(&state, &event).await {
                 continue;
             }
             if let Err(err) = store.record_email_delivery_event(&event).await {
-                tracing::error!(error = %err, %provider, "What became of an email could not be written down; its mail service is asked to say it again.");
                 forget_email_event(&state, &event).await;
-                is_every_one_written = false;
+                match &mut unwritten {
+                    Some((count, _)) => *count += 1,
+                    None => unwritten = Some((1, err.to_string())),
+                }
             }
         }
     }
-    if !is_every_one_written {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "an event could not be written down: send it again",
+    if let Some((count, why)) = unwritten {
+        let status = StatusCode::SERVICE_UNAVAILABLE;
+        tracing::error!(
+            "Could not write {count} email event(s) of {}, which is asked to send them again (HTTP {}): {why}",
+            email_events::service_name(service),
+            status.as_u16()
         );
+        return json_error(status, "an event could not be written down: send it again");
     }
 
     (

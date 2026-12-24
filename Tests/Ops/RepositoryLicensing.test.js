@@ -951,7 +951,7 @@ describe("ee/README.md", () => {
       'Single sign-on is not affected: its routes have no license gate, and "Require SSO to sign in" stays enforced whatever the license state.',
     );
     expect(text).toContain(
-      "the relaxed SCIM team locks are listed by `packages/Common/Server/Utils/RelaxedScimTeamLocksReport.ts`",
+      "Each process reads the license once a minute (`rust/crates/ou-app/src/licensing/watch.rs`) and logs a warning once when features stop and an info line when they resume, with the projects whose SCIM team locks are lifted or enforced again.",
     );
     expect(text).toContain(
       "while the single sign-on routes answer exactly as in phase A",

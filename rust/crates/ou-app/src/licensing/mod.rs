@@ -17,6 +17,7 @@ mod marketplace;
 mod release;
 mod response;
 mod route;
+mod watch;
 
 use std::fmt;
 use std::sync::Arc;
@@ -38,6 +39,7 @@ pub use response::{
     LICENSE_RESPONSE_CONFIG_SELECT,
 };
 pub use route::{router, LicenseRoute, LICENSE_PATH};
+pub(crate) use watch::watch;
 
 /// Where a license stands (Node's `EnterpriseLicenseStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
