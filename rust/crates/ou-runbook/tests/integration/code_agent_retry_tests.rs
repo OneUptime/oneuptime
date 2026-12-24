@@ -604,6 +604,34 @@ async fn a_command_that_runs_long_keeps_the_run_alive() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_build_that_is_silent_for_a_quarter_of_an_hour_keeps_the_run_alive() -> TestResult {
+    let workspace = workspace(&[])?;
+    let copy = WorkingCopy::open(workspace.path()).await?;
+    let server = Server::scripted([refused(400, Some("ProviderRejected"), "No repair today.")]);
+    let (agent, _waits) = agent(server.clone());
+    let ctx = CodeFixTaskContext {
+        build_command: Some("sleep 3600".to_string()),
+        ..context()
+    };
+    // From here on the clock jumps to the next thing that is waited for.
+    tokio::time::pause();
+
+    let verified = agent.verify_with_repairs(&ctx, &copy, "Fix it").await;
+
+    // The build ran for as long as it may.
+    let output = verified.output_tail.unwrap_or_default();
+    assert!(
+        output.contains(
+            "(The build command was killed after exceeding the 900s verification timeout.)"
+        ),
+        "{output}"
+    );
+    // After 2, 4, 6, 8, 10, 12 and 14 minutes.
+    assert_eq!(*server.kept_alive.lock(), vec!["task-1".to_string(); 7]);
+    Ok(())
+}
+
 /// The model's call that reads `path`, numbered by its round.
 fn read(path: &str, round: usize, call_index: usize) -> LlmToolCall {
     call(
