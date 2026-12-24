@@ -1,10 +1,12 @@
 //! Product analytics retention enforcement and RUM session finalization.
 
+use super::waiting_sessions::{waiting_sessions, WaitingSession};
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::support::{failed, ExecutorDeps};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
+use futures::stream::{self, StreamExt};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, SettingValue, Statement};
@@ -450,13 +452,11 @@ pub(super) const MAX_EXCEPTION_FINGERPRINTS_PER_SESSION: usize = 100;
 /// Padding of the correlation reads' window, for clock skew and ingest
 /// delay (`SESSION_CORRELATION_WINDOW_PADDING_MS`).
 pub(super) const SESSION_CORRELATION_WINDOW_PADDING_MS: i64 = 30 * 60 * 1000;
-/// How old a never-finalized session must be to be swept: past the longest
-/// a session records, and half an hour more (`SWEEP_MIN_SESSION_AGE_MS`).
-pub(super) const SWEEP_MIN_SESSION_AGE_MS: i64 = SESSION_REPLAY_MAX_SESSION_MS + 30 * 60 * 1000;
-/// How far back one sweep looks (`SWEEP_LOOKBACK_MS`).
-pub(super) const SWEEP_LOOKBACK_DAYS: i64 = 35;
-/// Sessions one sweep takes (`MAX_SWEEP_SESSIONS_PER_RUN`).
-pub(super) const MAX_SWEEP_SESSIONS_PER_RUN: usize = 500;
+/// Sessions whose headers are written together, with one read of the traces and one of the
+/// exceptions of each project.
+const SESSIONS_PER_WRITE: usize = 1_000;
+/// Sessions whose chunks are read at the same time.
+const SESSIONS_AT_ONCE: usize = 8;
 
 /// Why a session was sealed, as Node's `resolveSealedReason` says it: the
 /// ingest's own reason (`budget`, `truncated`) stands; else a tab that sent
@@ -617,94 +617,6 @@ pub(super) async fn session_correlation(
         ),
     }
     correlation
-}
-
-#[derive(Debug, Deserialize)]
-struct RumCandidateSession {
-    #[serde(rename = "projectId")]
-    project_id: String,
-    #[serde(rename = "rumApplicationId")]
-    rum_application_id: String,
-    #[serde(rename = "sessionId")]
-    session_id: String,
-}
-
-fn build_rum_candidate_sql(db: &str, mode: FinalizeMode, now: DateTime<Utc>) -> String {
-    match mode {
-        FinalizeMode::Ended => {
-            let grace_cutoff = (now - ChronoDuration::seconds(SESSION_REPLAY_ENDED_GRACE_SECS))
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string();
-            let max_idx_cap = SESSION_REPLAY_MAX_CHUNKS_PER_TAB - 1;
-            // Sessions currently unfinalized whose every tab has sealed and newest chunk is older than 60s.
-            format!(
-                "SELECT s.projectId AS projectId, s.rumApplicationId AS rumApplicationId, s.sessionId AS sessionId \
-                 FROM ( \
-                   SELECT projectId, rumApplicationId, sessionId \
-                   FROM {db}.RumSessionV1 \
-                   WHERE retentionDate >= now() \
-                   GROUP BY projectId, rumApplicationId, sessionId \
-                   HAVING argMax(isFinalized, version) = false \
-                 ) AS s \
-                 INNER JOIN ( \
-                   SELECT projectId, rumApplicationId, sessionId \
-                   FROM ( \
-                     SELECT projectId, rumApplicationId, sessionId, tabId, \
-                            max(isFinal) AS tabFinal, max(chunkIndex) AS tabMaxIdx, max(createdAt) AS tabLastAt \
-                     FROM {db}.RumSessionChunkV1 \
-                     WHERE retentionDate >= now() \
-                     GROUP BY projectId, rumApplicationId, sessionId, tabId \
-                   ) \
-                   GROUP BY projectId, rumApplicationId, sessionId \
-                   HAVING min(if(tabFinal = true OR tabMaxIdx >= {max_idx_cap}, 1, 0)) = 1 \
-                      AND max(tabLastAt) <= '{grace_cutoff}' \
-                 ) AS c \
-                 ON s.projectId = c.projectId AND s.rumApplicationId = c.rumApplicationId AND s.sessionId = c.sessionId \
-                 LIMIT 200"
-            )
-        }
-        FinalizeMode::IdleTimeout => {
-            let cutoff = (now - ChronoDuration::minutes(10))
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string();
-            format!(
-                "SELECT projectId, rumApplicationId, sessionId \
-                 FROM {db}.RumSessionV1 \
-                 WHERE retentionDate >= now() \
-                 GROUP BY projectId, rumApplicationId, sessionId \
-                 HAVING argMax(isFinalized, version) = false \
-                    AND greatest(argMax(endTime, version), argMax(startTime, version)) <= '{cutoff}' \
-                 LIMIT 200"
-            )
-        }
-        FinalizeMode::OrphanSweep => {
-            // Sessions with a provisional row in the last 35 days, past the
-            // longest a session records; re-checked from a session length
-            // before the floor, so a finalized row at an earlier start is seen
-            // (`buildNeverFinalizedStatement`).
-            let format = |at: DateTime<Utc>| at.format("%Y-%m-%d %H:%M:%S%.3f").to_string();
-            let cutoff = format(now - ChronoDuration::milliseconds(SWEEP_MIN_SESSION_AGE_MS));
-            let floor = now - ChronoDuration::days(SWEEP_LOOKBACK_DAYS);
-            let recheck_floor =
-                format(floor - ChronoDuration::milliseconds(SESSION_REPLAY_MAX_SESSION_MS));
-            let floor = format(floor);
-            format!(
-                "SELECT projectId, rumApplicationId, sessionId \
-                 FROM {db}.RumSessionV1 \
-                 WHERE startTime >= '{recheck_floor}' AND startTime < '{cutoff}' \
-                   AND retentionDate >= now() \
-                   AND (projectId, rumApplicationId, sessionId) GLOBAL IN ( \
-                     SELECT projectId, rumApplicationId, sessionId FROM {db}.RumSessionV1 \
-                     WHERE startTime >= '{floor}' AND startTime < '{cutoff}' \
-                       AND retentionDate >= now() AND isFinalized = false \
-                   ) \
-                 GROUP BY projectId, rumApplicationId, sessionId \
-                 HAVING argMax(toUInt8(isFinalized), version) = 0 \
-                 ORDER BY max(startTime) DESC \
-                 LIMIT {MAX_SWEEP_SESSIONS_PER_RUN}"
-            )
-        }
-    }
 }
 
 struct RumChunkAggregates {
@@ -869,8 +781,11 @@ async fn build_finalized_rum_session_row(
     ch: &ou_db_ch::ClickHouseClient,
     db: &str,
     mode: FinalizeMode,
-    cand: &RumCandidateSession,
+    cand: &WaitingSession,
 ) -> Result<Option<Value>, HandlerError> {
+    // Before anything is read, so a chunk that arrives meanwhile outranks this header, and the
+    // session is finished again with it.
+    let new_version = Utc::now().timestamp_millis().max(1) as u64;
     // An erased session gets no header: its deletes are in flight, and a
     // row written now would outlive them (`isSessionErased`). Fails closed.
     match is_session_erased(deps, &cand.project_id, &cand.session_id).await {
@@ -893,6 +808,10 @@ async fn build_finalized_rum_session_row(
     hdr_stmt.push_param(ChParamType::String, &cand.rum_application_id);
     hdr_stmt.push_sql(" AND sessionId = ");
     hdr_stmt.push_param(ChParamType::String, &cand.session_id);
+    hdr_stmt.push_sql(" AND startTime >= ");
+    hdr_stmt.push_param(ChParamType::DateTime64, &cand.first_start);
+    hdr_stmt.push_sql(" AND startTime <= ");
+    hdr_stmt.push_param(ChParamType::DateTime64, &cand.last_start);
     hdr_stmt.push_sql(" AND retentionDate >= now() ORDER BY version DESC LIMIT 1");
     let hdr_settings = QuerySettings {
         max_execution_time_secs: Some(15),
@@ -1015,8 +934,6 @@ async fn build_finalized_rum_session_row(
             )),
         );
     }
-    let new_version = Utc::now().timestamp_millis().max(1) as u64;
-
     hdr_obj.insert("version".to_string(), json!(new_version));
     hdr_obj.insert("isFinalized".to_string(), json!(true));
     hdr_obj.insert("sealedReason".to_string(), json!(sealed_reason));
@@ -1159,11 +1076,13 @@ async fn merge_rum_session_correlations(
 
 /// Finalizes ended/idle/orphaned `RumSessionV1` headers by computing real aggregate
 /// stats from `RumSessionChunkV1` and inserting a finalized `ReplacingMergeTree` row
-/// into `RumSessionV1` (NEVER `ALTER TABLE` on a Distributed table; propagates errors).
+/// into `RumSessionV1` (NEVER `ALTER TABLE` on a Distributed table). A session that could not be
+/// finished waits for the next run and is told to `report`, and the others go on.
 pub(super) async fn finalize_rum_sessions(
     deps: &ExecutorDeps,
     mode: FinalizeMode,
     deadline: &JobDeadline,
+    report: &CronRunReport,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
@@ -1175,32 +1094,71 @@ pub(super) async fn finalize_rum_sessions(
     // primary so read-replica lag never seals a session with missing chunks or
     // drops recently ingested sessions.
     let ch = ch.reading_from_primary();
-    let db = ch.database();
-    let candidate_sql = build_rum_candidate_sql(db, mode, Utc::now());
-
-    let candidates = ch
-        .query_readonly_json_rows::<RumCandidateSession>(&candidate_sql, 30)
+    let mut waiting = waiting_sessions(&ch, mode, Utc::now(), mode.most_per_run())
         .await
-        .map_err(failed)?;
-
-    if candidates.is_empty() {
-        return Ok(0);
-    }
-
-    let mut finalized_rows: Vec<Value> = Vec::new();
-    for cand in candidates {
-        if deadline.has_passed() {
+        .map_err(failed)?
+        .into_iter();
+    let mut finished = 0;
+    while !deadline.has_passed() {
+        let sessions: Vec<_> = waiting.by_ref().take(SESSIONS_PER_WRITE).collect();
+        if sessions.is_empty() {
             break;
         }
-        if let Some(row) = build_finalized_rum_session_row(deps, &ch, db, mode, &cand).await? {
-            finalized_rows.push(row);
+        finished += finish_sessions(deps, &ch, mode, sessions, deadline, report).await?;
+    }
+    Ok(finished)
+}
+
+/// Finishes `sessions` and writes their headers in one insert: how many.
+async fn finish_sessions(
+    deps: &ExecutorDeps,
+    ch: &ClickHouseClient,
+    mode: FinalizeMode,
+    sessions: Vec<WaitingSession>,
+    deadline: &JobDeadline,
+    report: &CronRunReport,
+) -> Result<u64, HandlerError> {
+    let built: Vec<_> = stream::iter(sessions)
+        .map(|session| async move {
+            if deadline.has_passed() {
+                return None;
+            }
+            let row =
+                build_finalized_rum_session_row(deps, ch, ch.database(), mode, &session).await;
+            Some((session, row))
+        })
+        .buffer_unordered(SESSIONS_AT_ONCE)
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
+    let checked = built.len();
+    let mut finalized_rows: Vec<Value> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    for (session, row) in built {
+        match row {
+            Ok(row) => finalized_rows.extend(row),
+            Err(error) => {
+                tracing::error!(
+                    project_id = %session.project_id,
+                    session_id = %session.session_id,
+                    "a replay session could not be finished and waits for the next run: {error}"
+                );
+                errors.push(error.to_string());
+            }
         }
     }
+    let failures = errors.len();
+    report.partial(
+        "sessions",
+        u64::try_from(failures).unwrap_or(u64::MAX),
+        u64::try_from(checked - failures).unwrap_or(u64::MAX),
+        errors.into_iter().next(),
+    );
 
     // The traces and exception groups each session took part in, one read
     // of each table per project, merged after the ids its header showed
     // while live.
-    merge_rum_session_correlations(&ch, mode, &mut finalized_rows).await;
+    merge_rum_session_correlations(ch, mode, &mut finalized_rows).await;
 
     // Checked again right before the insert: an erasure may have tombstoned
     // a session while its header was being built.

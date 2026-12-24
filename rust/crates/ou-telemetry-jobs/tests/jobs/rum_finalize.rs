@@ -54,7 +54,7 @@ async fn run(deps: &ExecutorDeps, name: &'static str) -> Result<u64, AnyError> {
 }
 
 /// A session as the ingest records it: a provisional header, and its chunks
-/// (`(tab, index, isFinal)`), stored `stored_ago` ago.
+/// (`(tab, index, isFinal)`), which arrived at `stored`.
 #[allow(clippy::too_many_arguments)]
 async fn record(
     ch: &ClickHouseClient,
@@ -74,7 +74,7 @@ async fn record(
         "sessionId": session,
         "startTime": ch_time(started),
         "endTime": ch_time(started),
-        "version": 1,
+        "version": stored.timestamp_millis(),
         "isFinalized": false,
         "sealedReason": "",
         "entryUrl": "https://shop.example/",
@@ -93,7 +93,7 @@ async fn record(
                 "sessionId": session,
                 "tabId": tab,
                 "chunkIndex": index,
-                "version": 1,
+                "version": stored.timestamp_millis(),
                 "isFinal": is_final,
                 "payload": "{}",
                 "payloadBytes": 100,
