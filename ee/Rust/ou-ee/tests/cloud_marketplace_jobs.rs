@@ -145,11 +145,11 @@ async fn marketplaces() -> Fallible<Marketplaces> {
     };
     let slack = FakeMarketplace::default();
     let notices = SubscriptionNotices {
-        cache: None,
         operator_slack: Some(OperatorSlack {
             webhook: slack.serve().await?,
             client: SlackClient::new("https://slack.test/api", false),
         }),
+        ..SubscriptionNotices::default()
     };
     Ok(Marketplaces {
         aws,

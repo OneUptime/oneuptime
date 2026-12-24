@@ -8,6 +8,8 @@
 //! as the notification says - and the effects are the requests each marketplace is sent, the
 //! purchase and project rows, and the final usage report an ending bills.
 
+#[path = "support/access_checks.rs"]
+mod access_checks;
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
 #[path = "support/google_service_account.rs"]
@@ -17,6 +19,7 @@ mod identity;
 #[path = "support/put_off_check.rs"]
 mod put_off_check;
 
+use access_checks::AccessChecks;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::RsaKeyPair;
 use axum::body::Body;
@@ -86,6 +89,7 @@ struct World {
     /// The channel where the people who run the server read of subscriptions.
     slack: FakeMarketplace,
     cache: Arc<dyn CacheBackend>,
+    access: AccessChecks,
 }
 
 async fn world() -> TestResult<Option<(TestPgDatabase, World)>> {
@@ -161,12 +165,14 @@ async fn world_with(
     ]);
     let slack = FakeMarketplace::default();
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let (access, plans) = AccessChecks::over(&pool);
     let notices = SubscriptionNotices {
         cache: Some(Arc::clone(&cache)),
         operator_slack: Some(OperatorSlack {
             webhook: slack.serve().await?,
             client: SlackClient::new("https://slack.test/api", false),
         }),
+        plans,
     };
     let store = PgMarketplaceStore::new(pool.clone()).telling(notices);
     let mut state = PgCloudMarketplaceState::from_env(store, &env);
@@ -183,6 +189,7 @@ async fn world_with(
             google,
             slack,
             cache,
+            access,
         },
     )))
 }
@@ -1499,7 +1506,8 @@ async fn an_unsubscription_bills_its_last_usage_first() -> TestResult {
 /// Microsoft suspends a purchase, has it active again and ends it. The people who run the server
 /// read of each change once, with the project's plan and status. And from that moment the project
 /// may use what is billed by usage or may not, whatever was answered just before: both to the
-/// telemetry it sends and to who asks the Enterprise Edition's billing (#17389).
+/// telemetry it sends and to who asks the Enterprise Edition's billing (#17389). So is its next
+/// request answered or refused (#17594).
 #[tokio::test]
 async fn a_change_of_a_purchase_is_told_and_decides_at_once_what_the_project_may_use() -> TestResult
 {
@@ -1535,6 +1543,7 @@ async fn a_change_of_a_purchase_is_told_and_decides_at_once_what_the_project_may
         Ok::<_, Box<dyn std::error::Error>>((billing, telemetry))
     };
     assert_eq!(may_use().await?, (PaygVerdict::Marketplace, true));
+    assert!(!world.access.are_unpaid(project).await?);
 
     let steps = [
         ("Suspend", "Suspended", "unpaid", PaygVerdict::None),
@@ -1554,6 +1563,11 @@ async fn a_change_of_a_purchase_is_told_and_decides_at_once_what_the_project_may
         }
         let allowed = verdict != PaygVerdict::None;
         assert_eq!(may_use().await?, (verdict, allowed), "{action}");
+        assert_eq!(
+            world.access.are_unpaid(project).await?,
+            !allowed,
+            "{action}"
+        );
         told.push(format!(
             "*Project Plan Changed:*\n*Project Name:* Acme\n*Project ID:* {project}\n*Plan:* Growth\n*Subscription Status:* {status}"
         ));
