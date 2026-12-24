@@ -10,7 +10,6 @@ use crate::js;
 use crate::project_default_row::ProjectDefaultRow;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
-use chrono::Utc;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     quote_table_ident, relation_id, CarryForward, CreateBy, DbError, HookContext,
@@ -139,7 +138,6 @@ pub const REMINDER_RULE_TABLES: &[&str] = &[
 pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "IoTDeviceCredential",
     "NetworkDeviceRole",
-    "RumSessionErasureRequest",
     "MessageQueue",
     "InventoryItem",
     "IncomingRequestSecret",
@@ -209,10 +207,6 @@ pub fn register_wave4_hooks(
         }),
     )?;
     registry.register_additional("NetworkDeviceRole", Arc::new(NetworkDeviceRoleHooks))?;
-    registry.register_additional(
-        "RumSessionErasureRequest",
-        Arc::new(RumSessionErasureRequestHooks),
-    )?;
     registry.register_additional("MessageQueue", Arc::new(MessageQueueHooks))?;
     registry.register_additional("InventoryItem", Arc::new(InventoryItemHooks))?;
     registry.register_additional(
@@ -596,26 +590,6 @@ impl ModelHooks for IoTDeviceCredentialHooks {
     ) -> Result<(), DbError> {
         self.forget_credentials(deleted_ids).await;
         Ok(())
-    }
-}
-
-#[derive(Debug, Default)]
-struct RumSessionErasureRequestHooks;
-
-#[async_trait]
-impl ModelHooks for RumSessionErasureRequestHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if create_by.data.get("requestedAt").is_none_or(Value::is_null) {
-            create_by.data.insert(
-                "requestedAt".to_string(),
-                Value::String(Utc::now().to_rfc3339()),
-            );
-        }
-        Ok(OnCreate::new(create_by))
     }
 }
 
