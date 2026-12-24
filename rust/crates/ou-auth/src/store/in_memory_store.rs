@@ -1169,13 +1169,14 @@ impl IdentityStore for InMemoryIdentityStore {
         if filtered.is_empty() {
             return Ok(SsoTeamMembershipOutcome::NoTeams);
         }
+        let is_held = guard.is_billing_enabled;
         let limit = guard.project_seat_limits.get(project_id).copied();
         let members = guard
             .project_members
             .entry(project_id.to_string())
             .or_default();
         if !members.contains(user_id) {
-            if let Some(max_seats) = limit.filter(|&l| l > 0) {
+            if let Some(max_seats) = limit.filter(|&l| is_held && l > 0) {
                 if members.len() >= max_seats {
                     return Ok(SsoTeamMembershipOutcome::NoRoom);
                 }

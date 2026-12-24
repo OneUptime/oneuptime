@@ -1311,13 +1311,19 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
         scim_store(&pool, false)?
             .with_encryption_secrets("new-secret".into(), Some("old-secret".into())),
     );
-    let state = Arc::new(PgScimApiState {
-        license: license.clone(),
-        token_signing_key: TokenSigningKey::from_encryption_secret(Some("secret")),
-        public_url: "https://oneuptime.test".into(),
-        store: store.clone(),
-    });
-    let app = build_pg_scim_identity_router(state);
+    let state = |store: Arc<PgScimStore>| {
+        Arc::new(PgScimApiState {
+            license: license.clone(),
+            token_signing_key: TokenSigningKey::from_encryption_secret(Some("secret")),
+            public_url: "https://oneuptime.test".into(),
+            store,
+        })
+    };
+    let app = build_pg_scim_identity_router(state(store.clone()));
+    // The same project on a server that bills it.
+    let billing_app = build_pg_scim_identity_router(state(Arc::new(
+        scim_store(&pool, true)?.with_encryption_secrets("new-secret".into(), None),
+    )));
     let auth_hdr = format!("Bearer {plain_token}");
     let sp_auth_hdr = format!("Bearer {sp_token}");
 
@@ -1506,9 +1512,10 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     assert!(remaining_teams.contains(&manual_team));
     assert!(remaining_teams.contains(&default_team));
 
-    // 8. Project.seatLimit = 2: 2nd user succeeds, 3rd user refused (#14489 #7)
+    // 8. Project.seatLimit = 2 on a server that bills: 2nd user succeeds, 3rd user refused
+    //    (#14489 #7); a server that bills nobody has room for a 3rd.
     let (st, _, _) = send_json(
-        &app,
+        &billing_app,
         "POST",
         &format!("/scim/v2/{scim_id}/Users"),
         &[("authorization", &auth_hdr)],
@@ -1516,15 +1523,20 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::CREATED);
-    let (st, _, _) = send_json(
-        &app,
-        "POST",
-        &format!("/scim/v2/{scim_id}/Users"),
-        &[("authorization", &auth_hdr)],
-        Some(json!({ "userName": "third-over-limit@scim.test" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    for (server, status) in [
+        (&billing_app, StatusCode::BAD_REQUEST),
+        (&app, StatusCode::CREATED),
+    ] {
+        let (st, _, _) = send_json(
+            server,
+            "POST",
+            &format!("/scim/v2/{scim_id}/Users"),
+            &[("authorization", &auth_hdr)],
+            Some(json!({ "userName": "third-over-limit@scim.test" })),
+        )
+        .await?;
+        assert_eq!(st, status);
+    }
 
     // 9. Status Page SCIM: invalid email -> 400; emails[0] -> 201; PATCH email -> 200; DELETE hard-deletes (#14489 #11)
     let (st, _, bad_sp) = send_json(

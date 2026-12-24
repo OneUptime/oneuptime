@@ -8,6 +8,7 @@
 //! hands it to each `PgService` through `PgServiceConfig::hooks`.
 
 pub mod create_limit;
+pub mod people_limit;
 
 use crate::job_with_record::JobWithRecord;
 use crate::metadata::find_table;

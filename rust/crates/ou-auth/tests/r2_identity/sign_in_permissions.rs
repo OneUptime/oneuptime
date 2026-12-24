@@ -4,7 +4,7 @@
 //! sign-on has added them to its project's teams. One whose permissions cannot
 //! be built fails, as Node's does, and makes no session.
 
-use crate::common::{saml_provider, user, App, Idp, TestResult, HOST, PROJECT};
+use crate::common::{saml_provider, user, App, Idp, TestResult, HOST, PROJECT, TEAM};
 use axum::http::{header, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -351,6 +351,57 @@ async fn a_server_wide_sign_in_proves_the_address() -> TestResult {
     Ok(())
 }
 
+/// A project whose plan has no room for one more person keeps a newcomer out, on a server that
+/// bills its projects. Its own provider tells them so and signs them in to nothing; the server's
+/// signs them in to the other projects it is attached to.
+async fn a_full_project_takes_nobody_who_signs_in() -> TestResult {
+    let app = App::cloud()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 1);
+    let mut accounts = Vec::new();
+    for email in ["ada@example.com", "bo@example.com", "cy@example.com"] {
+        let account = app.store.upsert_user(user(email, &password())?).await?;
+        app.store
+            .grant_project_sso_consent(PROJECT, &account.id)
+            .await?;
+        accounts.push(account);
+    }
+    let [ada, bo, cy] = accounts.as_slice() else {
+        return Err("three accounts".into());
+    };
+
+    let (status, _, _) = app.saml_sign_in(&idp, &ada.email).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    let (status, headers, page) = app.saml_sign_in(&idp, &bo.email).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&page).contains("No room in this project."));
+    assert!(headers.get(header::SET_COOKIE).is_none());
+    assert!(app.store.list_user_sessions(&bo.id).await?.is_empty());
+    assert!(app.store.user_projects(&bo.id).await?.is_empty());
+
+    app.store
+        .seed_project(ATTACHED, vec![ATTACHED_TEAM.to_string()], None);
+    let global = Uuid::new_v4().to_string();
+    let mut provider = saml_provider(&global, &idp, &[]);
+    provider.owner_id = None;
+    provider.global_attachments = [(PROJECT, TEAM), (ATTACHED, ATTACHED_TEAM)]
+        .map(|(project, team)| GlobalSsoAttachment {
+            project_id: project.to_string(),
+            is_enabled: true,
+            valid_team_ids: vec![team.to_string()],
+        })
+        .to_vec();
+    app.store.seed_saml_provider(provider);
+    let sp = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, &global);
+    let response = STANDARD.encode(idp.response(&sp, &cy.email)?);
+    let acs = format!("/api/identity/global-idp-login/{global}");
+    let (status, _, _) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    let projects = app.store.user_projects(&cy.id).await?;
+    assert!(projects.contains(ATTACHED) && !projects.contains(PROJECT));
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_password_sign_in_builds_its_persons_permissions_once_proved,
     a_single_sign_on_builds_its_persons_permissions_once_they_joined,
@@ -358,6 +409,7 @@ ou_auth::twin_tests!(
     a_server_wide_sign_in_leaves_whom_a_project_has_as_they_are,
     the_log_says_why_the_servers_provider_turned_somebody_away,
     the_log_says_that_an_attached_project_has_no_room,
+    a_full_project_takes_nobody_who_signs_in,
     a_server_wide_sign_in_is_kept_as_a_single_sign_on,
     a_server_wide_sign_in_proves_the_address,
 );
