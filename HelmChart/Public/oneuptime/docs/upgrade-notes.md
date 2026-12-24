@@ -99,6 +99,16 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   pods are not ready, their log names what to set, and the old ones serve. The
   chart's own PgBouncer keeps them. See
   [Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
+- **Unreleased (after 18.7.0)** — **The migrate Job names a datastore's
+  certificate that OneUptime refuses, before it migrates anything.** With TLS
+  to a PostgreSQL, Valkey or ClickHouse of your own (`externalPostgres.ssl`,
+  `externalValkey.tls`, `externalClickhouse.tls`), the Job asks each of them
+  first. When OneUptime refuses a certificate, the Job stops, its log says what
+  is wrong and which value to change, and the old pods serve. The certificates
+  that Node.js took are taken, with one exception: a CA in a `BEGIN TRUSTED
+  CERTIFICATE` block is no longer read. Write it anew, with `openssl x509 -in
+  old.pem -out new.pem`. See
+  [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
 - **Unreleased (after 18.7.0)** — **The telemetry writer tier takes telemetry
   again.** Where it runs (`medium`, `large` and `petabyte`, or
   `telemetryWriter.enabled: true`), the app, ingest and worker pods post the

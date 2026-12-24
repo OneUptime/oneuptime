@@ -273,7 +273,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## 加密與 FIPS 140
 
-OneUptime 的映像不是經過 FIPS 140 驗證的建置。它的服務在 Node.js 上執行，而 Node.js 的密碼功能來自建置它時所用的 OpenSSL：只有在針對經過 FIPS 140 驗證的模組建置並以 FIPS 模式啟動時，Node.js 才會使用這樣的模組，而 OneUptime 的映像並不是這樣建置的。PostgreSQL、ClickHouse 和 Valkey 使用它們自己的密碼程式庫。以 FIPS 模式執行你的節點，並不會改變容器內執行的內容。
+OneUptime 的映像不是經過 FIPS 140 驗證的建置。它的服務在建置時就帶有所用的密碼程式庫，例如 OpenSSL 和 AWS-LC，而其中沒有一個是經過 FIPS 140 驗證的模組。PostgreSQL、ClickHouse 和 Valkey 使用它們自己的密碼程式庫。以 FIPS 模式執行你的節點，並不會改變容器內執行的內容。
 
 在要求使用經過 FIPS 140 驗證之密碼功能的地方：
 

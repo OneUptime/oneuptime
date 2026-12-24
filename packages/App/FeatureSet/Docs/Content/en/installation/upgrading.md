@@ -479,6 +479,35 @@ you are still on 16, do 16 → 17 first.
    replaces the release that runs, and on Kubernetes the old pods serve
    until a new one has connected. The PgBouncer that OneUptime brings keeps
    them.
+6. **If the certificate of PostgreSQL, Valkey or ClickHouse stops the
+   upgrade, change what the message names.** OneUptime checks the
+   certificate of a datastore it reaches over TLS, as before, and does not
+   start while it refuses one. So `npm start` and `npm run update` ask each
+   datastore before they replace the release that runs, and on Kubernetes
+   the migrate Job stops and the old pods serve. The message says what is
+   wrong and which setting to change. A certificate passes when it is for a
+   server and names the host OneUptime connects to, when neither it nor the
+   CA that signed it has expired, and when the setting for the CA holds
+   that CA, marked as one (`CA:TRUE`), or the certificate itself. Leave the
+   setting empty for a public CA. For the standalone quickstart, ask before
+   you start the new release:
+
+   ```bash
+   docker compose -f compose.quickstart.yml pull app
+   docker compose -f compose.quickstart.yml run --rm --no-deps -T app migrate --check-connection
+   ```
+
+   This makes a certificate that passes, for `db.example.com`. Give the
+   datastore `server.crt` and `server.key`, and put `server.crt` in
+   `DATABASE_SSL_CA`, `VALKEY_TLS_CA` or `CLICKHOUSE_TLS_CA` (on Helm, in the
+   `ca` value of the datastore):
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=db.example.com" -addext "subjectAltName=DNS:db.example.com" -keyout server.key -out server.crt
+   ```
+
+   A CA in a `BEGIN TRUSTED CERTIFICATE` block is no longer read in these
+   settings. Write it anew: `openssl x509 -in old.pem -out new.pem`.
 
 ### Other changes in 18
 

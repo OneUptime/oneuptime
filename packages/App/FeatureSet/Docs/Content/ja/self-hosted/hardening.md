@@ -273,7 +273,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## 暗号と FIPS 140
 
-OneUptime のイメージは、FIPS 140 検証済みのビルドではありません。サービスは Node.js で動き、その暗号は Node.js のビルドに使われた OpenSSL によるものです: Node.js が FIPS 140 検証済みのモジュールを使うのは、それに対してビルドされ、FIPS モードで起動されたときだけで、OneUptime のイメージはそのようにはビルドされていません。PostgreSQL、ClickHouse、Valkey は、それぞれ独自の暗号ライブラリを使います。ノードを FIPS モードで動かしても、コンテナーの中で動くものは変わりません。
+OneUptime のイメージは、FIPS 140 検証済みのビルドではありません。サービスは、OpenSSL や AWS-LC など、使用する暗号ライブラリを組み込んでビルドされていますが、そのいずれも FIPS 140 検証済みのモジュールではありません。PostgreSQL、ClickHouse、Valkey は、それぞれ独自の暗号ライブラリを使います。ノードを FIPS モードで動かしても、コンテナーの中で動くものは変わりません。
 
 FIPS 140 検証済みの暗号が必要な場合:
 

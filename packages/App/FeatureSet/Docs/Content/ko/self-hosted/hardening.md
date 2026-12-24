@@ -273,7 +273,7 @@ curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.co
 
 ## 암호화와 FIPS 140
 
-OneUptime의 이미지는 FIPS 140 검증 빌드가 아닙니다. 서비스는 Node.js에서 실행되며, Node.js의 암호화는 함께 빌드된 OpenSSL에서 나옵니다. Node.js는 FIPS 140 검증 모듈로 빌드되고 FIPS 모드로 시작될 때만 그 모듈을 사용하며, OneUptime의 이미지는 그렇게 빌드되지 않습니다. PostgreSQL, ClickHouse, Valkey는 자체 암호화 라이브러리를 사용합니다. 노드를 FIPS 모드로 실행해도 컨테이너 안에서 실행되는 것은 바뀌지 않습니다.
+OneUptime의 이미지는 FIPS 140 검증 빌드가 아닙니다. 서비스는 OpenSSL, AWS-LC 등 사용하는 암호화 라이브러리와 함께 빌드되며, 그중 어느 것도 FIPS 140 검증 모듈이 아닙니다. PostgreSQL, ClickHouse, Valkey는 자체 암호화 라이브러리를 사용합니다. 노드를 FIPS 모드로 실행해도 컨테이너 안에서 실행되는 것은 바뀌지 않습니다.
 
 FIPS 140 검증 암호화가 필요한 경우:
 
